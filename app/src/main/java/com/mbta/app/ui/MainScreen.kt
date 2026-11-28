@@ -90,6 +90,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.mbta.app.chat.InterruptedMessages
 import com.mbta.app.data.WorkspaceStore
 import com.mbta.app.service.AgentKeepAliveService
 import com.mbta.app.model.AgentSession
@@ -153,7 +154,13 @@ fun MainScreen(
     var customSkills by remember { mutableStateOf(store.loadCustomSkills()) }
     var projects by remember { mutableStateOf(store.loadProjects()) }
     var useProjectContext by remember { mutableStateOf(true) }
-    var sessions by remember { mutableStateOf(store.loadSessions()) }
+    var sessions by remember {
+        // 화면을 새로 만든 시점에는 실행 중인 작업이 없으므로, 남아 있는 진행 표시는 중단된 것
+        val loaded = store.loadSessions()
+        val restored = loaded.map { InterruptedMessages.interrupt(it, InterruptedMessages.RESTARTED, "앱 재시작으로 중단됨") }
+        if (restored != loaded) store.saveSessions(restored)
+        mutableStateOf(restored)
+    }
     var activeProjectId by remember { mutableStateOf(store.loadActiveProjectId()) }
     var activeSessionId by remember { mutableStateOf(store.loadActiveSessionId()) }
     var secondarySessionId by remember { mutableStateOf(store.loadSecondarySessionId()) }
@@ -1237,16 +1244,13 @@ fun MainScreen(
         }
         sessions = sessions.map { s ->
             if (s.id == session.id) {
-                val last = s.messages.lastOrNull()
-                val updated = if (last != null && last.role == MessageRole.ASSISTANT && (last.content.startsWith("⏳") || last.content.startsWith("⚡") || last.content.startsWith("Orch ·") || last.content == "응답 대기 중...")) {
-                    s.messages.dropLast(1) + last.copy(content = "⛔ 작업이 취소되었습니다.", isError = true)
+                val closed = InterruptedMessages.interrupt(s, InterruptedMessages.CANCELLED, "메인 작업 취소로 중단됨")
+                if (closed.messages != s.messages) {
+                    closed
                 } else {
-                    s.messages + ChatMessage(id = "msg_${UUID.randomUUID()}", role = MessageRole.SYSTEM, content = "⛔ 작업이 취소되었습니다.")
+                    // 진행 문구가 없으면(답이 일부 표시된 상태) 취소 안내를 따로 남김
+                    closed.copy(messages = closed.messages + ChatMessage(id = "msg_${UUID.randomUUID()}", role = MessageRole.SYSTEM, content = InterruptedMessages.CANCELLED))
                 }
-                val updatedRuns = s.subagentRuns.map { r ->
-                    if (r.status == "running") r.copy(status = "cancelled", output = "메인 작업 취소로 중단됨", finishedAt = System.currentTimeMillis()) else r
-                }
-                s.copy(messages = updated, subagentRuns = updatedRuns)
             } else s
         }
         store.saveSessions(sessions)

@@ -2217,7 +2217,8 @@ class HeadlessWebBridge(
                             try {
                                 var nodes = queryAllDeep(msgSelectors[i]);
                                 if (nodes && nodes.length > 0) {
-                                    return { count: nodes.length, text: (nodes[nodes.length - 1].innerText || '').trim() };
+                                    var lastNode = nodes[nodes.length - 1];
+                                    return { count: nodes.length, text: kind === 'CLAUDE_WEB' ? replyText(lastNode) : (lastNode.innerText || '').trim() };
                                 }
                             } catch(e) {}
                         }
@@ -2589,6 +2590,18 @@ class HeadlessWebBridge(
                 }
                 if (node.nodeType !== 1) return;
                 var tag = (node.tagName || '').toLowerCase();
+                if (node.classList && node.classList.contains('sr-only')) return; // 화면 낭독용 숨은 글
+                if (tag === 'table') {
+                    var trs = node.querySelectorAll('tr'), lines = [];
+                    for (var ti = 0; ti < trs.length; ti++) {
+                        var cells = trs[ti].querySelectorAll('th, td'), cols = [];
+                        for (var ci = 0; ci < cells.length; ci++) cols.push((cells[ci].textContent || '').replace(/\s+/g, ' ').trim().replace(/\|/g, '/'));
+                        lines.push('| ' + cols.join(' | ') + ' |');
+                        if (ti === 0) lines.push('|' + cols.map(function() { return ' --- '; }).join('|') + '|');
+                    }
+                    out.push('\u0002' + lines.join('\n') + '\u0002');
+                    return;
+                }
                 if (tag === 'script' || tag === 'style' || tag === 'svg' || tag === 'button' || tag === 'noscript') return;
                 var tid = node.getAttribute ? node.getAttribute('data-testid') : null;
                 if (tid && ROW_SKIP_TESTIDS[tid]) return;
@@ -2621,6 +2634,20 @@ class HeadlessWebBridge(
                     .replace(/\n(Text|text|plaintext|bash|shell|sh|json|kotlin|kt|python|py|js|javascript|ts|typescript|html|css|xml|yaml|yml|java|sql|diff|markdown|md)[ \t]*\n+```/g, '\n```')
                     .trim();
                 return t.replace(/^Claude\s*(응답|said|responded)\s*[:：]\s*/i, '');
+            }
+            // Claude 웹 답변: 본문(markdown) 영역만 읽어 낭독용 제목·생각 요약·버튼 글자를 제외
+            function replyText(message) {
+                var found = Array.prototype.slice.call(message.querySelectorAll('.standard-markdown, .progressive-markdown'));
+                var blocks = found.filter(function(b) {
+                    for (var p = b.parentElement; p && p !== message; p = p.parentElement) {
+                        if (found.indexOf(p) >= 0) return false;
+                    }
+                    return true;
+                });
+                if (!blocks.length) {
+                    return message.getAttribute('data-is-streaming') === 'true' ? '' : rowText(message);
+                }
+                return blocks.map(rowText).filter(function(t) { return t; }).join('\n\n');
             }
         """
 

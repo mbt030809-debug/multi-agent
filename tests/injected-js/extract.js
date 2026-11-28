@@ -24,4 +24,8 @@ function automationScript({ kind = 'GEMINI_WEB', prompt, checkMs }) {
   return js;
 }
 
-module.exports = { automationScript };
+function sharedScript(name) {
+  return rawString(fs.readFileSync(SOURCE, 'utf8'), name);
+}
+
+module.exports = { automationScript, sharedScript };
