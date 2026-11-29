@@ -753,6 +753,7 @@ class HeadlessWebBridge(
                 $PICKER_FIND_JS
                 $MODEL_CONFIRM_JS
                 $MODEL_MATCH_JS
+                $MODEL_LIST_JS
                 var target = $quoted;
                 var res = { picker: null, clicked: null, after: '', sample: [] };
                 function send() { try { window.MbtABridge.onChunk($quotedReq, JSON.stringify(res)); } catch(e) {} }
@@ -787,7 +788,9 @@ class HeadlessWebBridge(
                     if (best) {
                         done = true;
                         res.clicked = best.txt.replace(/\s+/g, ' ').slice(0, 40);
-                        fullClick(best.el);
+                        // 이미 선택된 모델은 누르지 않음 (눌러도 표시가 안 바뀌고 메뉴가 남을 수 있음)
+                        if (isChecked(best.el)) res.already = true;
+                        else fullClick(best.el);
                     }
                 }
                 fullClick(picker);
@@ -809,9 +812,15 @@ class HeadlessWebBridge(
                         }
                     }
                     confirmPicked();
-                    var p2 = findPicker();
-                    res.after = p2 ? pickerLabel(p2).replace(/\s+/g, ' ').slice(0, 40) : '';
-                    send();
+                    // 메뉴가 남아 있으면 다음 전송의 입력이 막히므로 닫은 뒤 결과를 알림
+                    closeModelMenu(picker, function() {
+                        return queryAllDeep('[role="menuitem"], [role="option"], [role="menuitemradio"]').some(function(e) { return !visBefore.has(e) && isShown(e); });
+                    });
+                    setTimeout(function() {
+                        var p2 = findPicker();
+                        res.after = p2 ? pickerLabel(p2).replace(/\s+/g, ' ').slice(0, 40) : '';
+                        send();
+                    }, 600);
                 }, 2100);
             })();
         """.trimIndent()
@@ -2743,18 +2752,34 @@ class HeadlessWebBridge(
         /** 모델/effort 선택 버튼 찾기: 입력창 근처의 '모델명+숫자' 버튼 우선 (사이드바의 'Claude' 같은 버튼을 잘못 고르지 않도록) */
         /** 메뉴 항목 글자가 고른 모델인지 판정. 등급 1=완전 일치, 2=항목이 이름을 포함, 3=이름의 단어를 모두 포함, 0=아님 */
         private const val MODEL_MATCH_JS = """
+            // 이미 선택된 항목인지 (항목 안쪽 글자를 골랐으면 감싸는 항목을 확인)
+            function isChecked(el) {
+                for (var p = el, i = 0; p && i < 4; i++, p = p.parentElement) {
+                    if (p.getAttribute && (p.getAttribute('aria-checked') === 'true' || p.getAttribute('aria-selected') === 'true')) return true;
+                }
+                return false;
+            }
             function modelMatcher(target) {
-                // 정규화: 소문자, 공백/하이픈/점 제거
-                function normText(s) { return (s || '').toLowerCase().replace(/[\s\-.]+/g, ''); }
+                // 정규화: 소문자, 공백/하이픈 제거. 점은 버전 숫자 사이만 남김 (5 와 5.5 를 구분)
+                function normText(s) { return (s || '').toLowerCase().replace(/[\s\-]+/g, ' ').replace(/\.(?![0-9])/g, '').replace(/(^|[^0-9])\./g, '$1').replace(/ /g, ''); }
+                // 숫자로 시작하거나 끝나는 이름은 그 앞뒤에 숫자나 '.'으로 이어진 숫자가 있으면 다른 버전
+                function has(text, name) {
+                    for (var i = text.indexOf(name); i !== -1; i = text.indexOf(name, i + 1)) {
+                        var headOk = !/^[0-9]/.test(name) || !/[0-9]\.?$/.test(text.slice(0, i));
+                        var tailOk = !/[0-9]$/.test(name) || !/^\.?[0-9]/.test(text.slice(i + name.length));
+                        if (headOk && tailOk) return true;
+                    }
+                    return false;
+                }
                 var targetN = normText(target);
                 // 웹 메뉴에는 회사 이름이 없음 (Gemini 웹의 항목은 '4 Neon', '4 Hydrogen')
-                var toks = String(target).toLowerCase().split(/[\s\-.]+/).filter(function(t) { return t && t !== 'claude' && t !== 'gemini'; });
+                var toks = String(target).toLowerCase().split(/[\s\-]+/).filter(function(t) { return t && t !== 'claude' && t !== 'gemini'; });
                 return function(txt) {
                     var nt = normText(txt);
                     if (!nt || !targetN) return 0;
                     if (nt === targetN) return 1;
-                    if (nt.indexOf(targetN) !== -1) return 2;
-                    if (toks.length && toks.every(function(t) { return nt.indexOf(normText(t)) !== -1; })) return 3;
+                    if (has(nt, targetN)) return 2;
+                    if (toks.length && toks.every(function(t) { return has(nt, normText(t)); })) return 3;
                     return 0;
                 };
             }
@@ -2764,6 +2789,8 @@ class HeadlessWebBridge(
         private const val MODEL_LIST_JS = """
             // 모델 버튼을 다시 눌러 닫음. Claude Code 에서는 Escape 가 진행 중인 답변을 멈출 수 있어 보내지 않음
             function closeModelMenu(picker, stillOpen) {
+                // 닫혀 있는데 누르면 오히려 열림
+                if (!stillOpen()) return;
                 fullClick(picker);
                 setTimeout(function() {
                     if (!stillOpen() || location.pathname.indexOf('/code') === 0) return;

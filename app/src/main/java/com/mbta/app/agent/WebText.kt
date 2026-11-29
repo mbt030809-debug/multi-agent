@@ -67,7 +67,7 @@ fun summarizeWebSwitch(label: String, json: String, target: String? = null): Pai
         val picker = o.optString("picker")
         val err = o.optString("error")
         // 모델은 눌렀는데 버튼 표시가 안 바뀌고 목표 모델 이름도 없으면 실제로는 적용되지 않은 것으로 봄
-        val verified = target == null || after.isBlank() || after != picker ||
+        val verified = target == null || o.optBoolean("already") || after.isBlank() || after != picker ||
             after.lowercase().contains(target.lowercase())
         if (clicked.isNotBlank() && verified) {
             true to "웹 $label 전환: $clicked → 현재 표시: ${after.ifBlank { "?" }}"

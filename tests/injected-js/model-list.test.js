@@ -27,7 +27,7 @@ test('처음 보는 새 모델도 그대로 읽음', () => {
 });
 
 test('메뉴 닫기: Claude Code 화면에는 Escape 를 보내지 않음', () => {
-  for (const [path, stillOpen, expected] of [['/code/session_1', true, 0], ['/app', true, 1], ['/app', false, 0]]) {
+  for (const [path, stillOpen, expected, expectedClicks] of [['/code/session_1', true, 0, 1], ['/app', true, 1, 1], ['/app', false, 0, 0]]) {
     let escapes = 0, clicks = 0;
     const ctx = {
       location: { pathname: path }, fullClick: () => clicks++, setTimeout: f => f(),
@@ -36,6 +36,6 @@ test('메뉴 닫기: Claude Code 화면에는 Escape 를 보내지 않음', () =
     vm.createContext(ctx);
     vm.runInContext(sharedScript('MODEL_LIST_JS'), ctx);
     ctx.closeModelMenu({}, () => stillOpen);
-    assert.deepStrictEqual([clicks, escapes], [1, expected], path);
+    assert.deepStrictEqual([clicks, escapes], [expectedClicks, expected], path);
   }
 });
