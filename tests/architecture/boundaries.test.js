@@ -24,6 +24,10 @@ test('화면은 AI 전송·모델 전환·진행 확인을 직접 부르지 않�
   assert.deepStrictEqual(violations('ui', direct), []);
 });
 
+test('화면은 세션 저장을 직접 부르지 않고 SessionRepository 를 씀', () => {
+  assert.deepStrictEqual(violations('ui', /\bsaveSessions\(/), []);
+});
+
 test('agent·orch·chat·model 은 화면을 참조하지 않음', () => {
   for (const dir of ['agent', 'orch', 'chat', 'model']) {
     assert.deepStrictEqual(violations(dir, /com\.mbta\.app\.ui\./), [], dir);
