@@ -41,6 +41,18 @@ class HeadlessWebBridge(
 ) {
     private val pool = mutableMapOf<String, WebView>()
     private val loadedUrls = mutableMapOf<String, Boolean>()
+    /** 마지막으로 사용한 시각 — 유휴 WebView 휴면 판정용 */
+    private val lastUsedAt = mutableMapOf<String, Long>()
+    /** 휴면시킨 WebView 의 마지막 주소 — 다시 만들 때 같은 대화를 연다 */
+    private val sleptUrls = mutableMapOf<String, String>()
+    /** 웹 화면 직접 보기·로그인처럼 작업이 없어도 닫으면 안 되는 key */
+    private var keepAliveKeys: Set<String> = emptySet()
+    /** 지금 화면에서 보고 있는 세션의 key */
+    private var viewedKeys: Set<String> = emptySet()
+    private var appForeground = true
+    /** 요청별로 답변이 마지막으로 바뀐 시각 — 정지 안내용 */
+    private val lastProgressAt = mutableMapOf<String, Long>()
+    private var hiddenHost: FrameLayout? = null
     private val targetUrls = mutableMapOf<String, String>()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val logs = ArrayDeque<String>()
@@ -110,6 +122,10 @@ class HeadlessWebBridge(
     /** 메인 프레임 로드 실패가 난 key — 이후 onPageFinished 가 loaded=true 로 덮어쓰지 않게 함 */
     private val loadFailedKeys = mutableSetOf<String>()
 
+    init {
+        mainHandler.postDelayed({ idleSweep.run() }, IdleWebViewPolicy.SWEEP_MS)
+    }
+
     /** 렌더러 종료 등으로 WebView 가 풀에서 사라졌을 때 호출 (세션 키). 외부 캐시 무효화용 */
     var onWebViewDropped: ((String) -> Unit)? = null
     /** 웹 자동화가 로그인 필요(NEED_LOGIN)를 보고했을 때 호출 (세션 키) */
@@ -118,7 +134,7 @@ class HeadlessWebBridge(
     fun cancelActiveRequest(key: String) {
         pendingSendRunnables.remove(key)?.let { mainHandler.removeCallbacks(it) }
         val reqId = activeReqByKey.remove(key)
-        if (reqId != null) pending.remove(reqId)
+        if (reqId != null) { pending.remove(reqId); lastProgressAt.remove(reqId) }
         val wv = pool[key] ?: return
         val js = """
             (function() {
@@ -146,6 +162,7 @@ class HeadlessWebBridge(
         @JavascriptInterface
         fun onChunk(requestId: String, text: String) {
             mainHandler.post {
+                lastProgressAt[requestId] = System.currentTimeMillis()
                 pending[requestId]?.onChunk?.invoke(cleanWebText(text, final = false))
             }
         }
@@ -154,6 +171,8 @@ class HeadlessWebBridge(
         fun onDone(requestId: String, finalText: String) {
             mainHandler.post {
                 log("onDone req=$requestId len=${finalText.length}")
+                lastProgressAt.remove(requestId)
+                activeReqByKey.entries.firstOrNull { it.value == requestId }?.let { touch(it.key) }
                 val req = pending.remove(requestId) ?: return@post
                 val cleaned = cleanWebText(finalText)
                 val outTokens = ceil(cleaned.length / 3.0).toLong().coerceAtLeast(1L)
@@ -165,6 +184,8 @@ class HeadlessWebBridge(
         fun onError(requestId: String, code: String, message: String) {
             mainHandler.post {
                 log("onError req=$requestId code=$code msg=$message")
+                lastProgressAt.remove(requestId)
+                activeReqByKey.entries.firstOrNull { it.value == requestId }?.let { touch(it.key) }
                 if (code == "NEED_LOGIN") {
                     activeReqByKey.entries.firstOrNull { it.value == requestId }?.key?.let { onNeedLogin?.invoke(it) }
                 }
@@ -184,8 +205,11 @@ class HeadlessWebBridge(
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    fun getOrCreateWebView(key: String, url: String): WebView {
+    fun getOrCreateWebView(key: String, requestedUrl: String): WebView {
+        touch(key)
         pool[key]?.let { return it }
+        // 휴면했던 창은 마지막 주소로 복원. 호출자가 대화 주소를 따로 주면 navigateIfNeeded 가 이어서 이동시킴
+        val url = sleptUrls.remove(key) ?: requestedUrl
         targetUrls[key] = url
         log("createWebView key=$key url=$url")
 
@@ -333,7 +357,108 @@ class HeadlessWebBridge(
         }
 
         pool[key] = webView
+        hiddenHost?.addView(webView)
         return webView
+    }
+
+    private fun touch(key: String) {
+        lastUsedAt[key] = System.currentTimeMillis()
+    }
+
+    private fun isBusy(key: String): Boolean =
+        pendingSendRunnables.containsKey(key) || activeReqByKey[key]?.let { pending.containsKey(it) } == true
+
+    fun setViewState(viewed: Set<String>, keepAlive: Set<String>) {
+        // 목록에서 빠지는 창은 이 순간부터 유휴 시간을 잼
+        (keepAliveKeys - keepAlive).forEach { touch(it) }
+        keepAliveKeys = keepAlive
+        if (viewed == viewedKeys) return
+        viewedKeys = viewed
+        applyCheckIntervals()
+    }
+
+    fun setAppForeground(foreground: Boolean) {
+        if (foreground == appForeground) return
+        appForeground = foreground
+        applyCheckIntervals()
+    }
+
+    fun checkIntervalFor(key: String): Long =
+        IdleWebViewPolicy.checkIntervalMs(appForeground && key in viewedKeys)
+
+    private fun applyCheckIntervals() {
+        pool.forEach { (key, wv) ->
+            if (isBusy(key)) {
+                wv.evaluateJavascript("window.__mbtaSetInterval && window.__mbtaSetInterval(${checkIntervalFor(key)});", null)
+            }
+        }
+    }
+
+    /** 팬딩으로 닫힌 창을 입력을 시작할 때 미리 열어 둠 */
+    fun prewake(key: String, url: String) {
+        getOrCreateWebView(key, url)
+    }
+
+    /** 이 세션(서브 대화 포함)의 웹 답변이 안내 기준 이상 멈춰 있으면 멈춘 초, 아니면 0 */
+    fun stalledSeconds(sessionId: String): Long {
+        val now = System.currentTimeMillis()
+        val stalledMs = activeReqByKey.entries
+            .filter { it.key.substringAfter('#', "").substringBefore('~') == sessionId && pending.containsKey(it.value) }
+            .mapNotNull { entry -> lastProgressAt[entry.value]?.let { now - it } }
+            .maxOrNull() ?: 0L
+        return if (stalledMs >= IdleWebViewPolicy.STALL_NOTICE_MS) stalledMs / 1000L else 0L
+    }
+
+    /** 작업이 끝나고 보고 있지 않은 WebView 를 닫아 메모리·CPU 를 돌려줌 (대화 주소는 기억) */
+    private fun sleepIdleWebViews() {
+        val now = System.currentTimeMillis()
+        pool.keys.toList()
+            .filter { IdleWebViewPolicy.shouldSleep(it in keepAliveKeys, isBusy(it), now - (lastUsedAt[it] ?: now)) }
+            .forEach { key ->
+                val lastUrl = pool[key]?.url.orEmpty()
+                val loadOk = loadedUrls[key] == true
+                log("sleepWebView key=$key url=$lastUrl")
+                releaseWebView(key)
+                if (loadOk && lastUrl.startsWith("http")) sleptUrls[key] = lastUrl
+                onWebViewDropped?.invoke(key)
+            }
+    }
+
+    private val idleSweep = object : Runnable {
+        override fun run() {
+            runCatching { sleepIdleWebViews() }
+            mainHandler.postDelayed(this, IdleWebViewPolicy.SWEEP_MS)
+        }
+    }
+
+    /** 창을 만들고(또는 깨우고) 로딩이 끝날 때까지 기다림. 모델 전환처럼 페이지가 필요한 작업 전에 호출 */
+    suspend fun ensureLoaded(key: String, url: String) {
+        val fresh = pool[key] == null
+        getOrCreateWebView(key, url)
+        if (!fresh && loadedUrls[key] == true) return
+        var waited = 0L
+        while (loadedUrls[key] != true && key !in loadFailedKeys && waited < 15000L) {
+            kotlinx.coroutines.delay(250L)
+            waited += 250L
+        }
+        // 로딩 완료 후에도 웹 앱이 화면과 이전 대화를 그릴 시간이 필요
+        kotlinx.coroutines.delay(IdleWebViewPolicy.SETTLE_MS)
+        touch(key)
+    }
+
+    /** 같은 연결(같은 로그인 쿠키·출처)의 열려 있는 창 — 사용량·계정 조회는 아무 창이나 쓰면 됨 */
+    private fun anyViewOf(connKey: String): WebView? =
+        pool[connKey] ?: pool.entries.firstOrNull { it.key.startsWith("$connKey#") && loadedUrls[it.key] == true }?.value
+
+    /** 숨은 호스트를 등록하고 이미 열려 있는 창을 모두 붙임 (여기서는 새 창을 만들지 않음) */
+    fun bindHiddenHost(host: FrameLayout) {
+        hiddenHost = host
+        pool.values.forEach { wv ->
+            if (wv.parent !== host) {
+                (wv.parent as? ViewGroup)?.removeView(wv)
+                host.addView(wv)
+            }
+        }
     }
 
     fun attachToHiddenHost(host: FrameLayout, key: String, url: String) {
@@ -538,16 +663,32 @@ class HeadlessWebBridge(
         val estInput = ceil(prompt.length / 3.0).toLong().coerceAtLeast(1L)
         pending[reqId] = PendingRequest(estInput, onChunk, onDone, onError)
 
-        val delayMs = if (!navigated && loadedUrls[key] == true) 50L else 3500L
+        val ready = !navigated && loadedUrls[key] == true
         // 같은 key 의 이전 지연 전송은 새 요청으로 대체되므로 취소 (이전 프롬프트가 뒤늦게 주입되지 않게)
         pendingSendRunnables.remove(key)?.let { mainHandler.removeCallbacks(it) }
-        val sendRunnable = Runnable {
-            pendingSendRunnables.remove(key)
-            val js = buildAutomationJs(reqId, kind.name, prompt)
-            wv.evaluateJavascript(js, null)
+        var waitedMs = 0L
+        val sendRunnable = object : Runnable {
+            var settled = ready
+            override fun run() {
+                if (!settled) {
+                    if (loadedUrls[key] != true && waitedMs < 15000L) {
+                        waitedMs += 250L
+                        mainHandler.postDelayed(this, 250L)
+                    } else {
+                        // 이전 대화가 다 그려지기 전에 보내면 옛 답변을 새 답변으로 읽을 수 있어 잠시 더 기다림
+                        settled = true
+                        mainHandler.postDelayed(this, IdleWebViewPolicy.SETTLE_MS)
+                    }
+                    return
+                }
+                pendingSendRunnables.remove(key)
+                touch(key)
+                lastProgressAt[reqId] = System.currentTimeMillis()
+                wv.evaluateJavascript(buildAutomationJs(reqId, kind.name, prompt, checkIntervalFor(key)), null)
+            }
         }
         pendingSendRunnables[key] = sendRunnable
-        mainHandler.postDelayed(sendRunnable, delayMs)
+        mainHandler.postDelayed(sendRunnable, if (ready) 50L else 500L)
     }
 
     suspend fun sendPromptSuspend(
@@ -555,13 +696,20 @@ class HeadlessWebBridge(
         kind: ConnectionKind,
         url: String,
         prompt: String,
+        conversationUrl: String = "",
         onChunk: (String) -> Unit = {}
     ): Pair<Triple<String, Long, Long>, String?> = suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation {
+            // 앱에서 중지하면 웹 AI의 생성도 멈춤
+            if (Looper.myLooper() == Looper.getMainLooper()) cancelActiveRequest(key)
+            else mainHandler.post { cancelActiveRequest(key) }
+        }
         sendPrompt(
             key = key,
             kind = kind,
             url = url,
             prompt = prompt,
+            conversationUrl = conversationUrl,
             onChunk = onChunk,
             onDone = { finalText, inTok, outTok ->
                 if (cont.isActive) cont.resume(Triple(finalText, inTok, outTok) to null)
@@ -770,7 +918,9 @@ class HeadlessWebBridge(
     /** 세션 삭제 시 해당 세션 전용 WebView 해제 */
     fun releaseWebView(key: String) {
         pendingSendRunnables.remove(key)?.let { mainHandler.removeCallbacks(it) }
-        activeReqByKey.remove(key)?.let { pending.remove(it) }
+        activeReqByKey.remove(key)?.let { pending.remove(it); lastProgressAt.remove(it) }
+        sleptUrls.remove(key)
+        lastUsedAt.remove(key)
         val wv = pool.remove(key) ?: return
         loadedUrls.remove(key)
         loadFailedKeys.remove(key)
@@ -780,6 +930,13 @@ class HeadlessWebBridge(
     }
 
     fun clickWebActionButton(key: String, label: String, onResult: (Boolean) -> Unit = {}) {
+        val slept = sleptUrls[key]
+        if (pool[key] == null && slept != null) {
+            getOrCreateWebView(key, slept)
+            mainHandler.postDelayed({ clickWebActionButton(key, label, onResult) }, 6000L)
+            return
+        }
+        touch(key)
         val wv = pool[key]
         if (wv == null) {
             onResult(false)
@@ -829,7 +986,7 @@ class HeadlessWebBridge(
     }
 
     fun fetchClaudeWebUsagePercent(key: String, onResult: (Int?, String, Long, Long) -> Unit) {
-        val wv = pool[key]
+        val wv = anyViewOf(key)
         if (wv == null) {
             onResult(null, "", 0L, 0L)
             return
@@ -883,7 +1040,7 @@ class HeadlessWebBridge(
     }
 
     fun fetchChatGptWebUsagePercent(key: String, onResult: (Int?, String) -> Unit) {
-        val wv = pool[key]
+        val wv = anyViewOf(key)
         if (wv == null) {
             onResult(null, "")
             return
@@ -1744,7 +1901,7 @@ class HeadlessWebBridge(
 
     /** 로그인된 웹 계정의 이메일/이름을 읽어옴 (Claude/ChatGPT는 계정 API, 그 외는 화면의 계정 아바타 라벨) */
     fun fetchWebAccountName(key: String, kind: ConnectionKind, url: String, onResult: (String) -> Unit) {
-        val wv = pool[key]
+        val wv = anyViewOf(key)
         if (wv == null) {
             onResult("")
             return
@@ -1861,6 +2018,11 @@ class HeadlessWebBridge(
     }
 
     fun destroyAll() {
+        mainHandler.removeCallbacks(idleSweep)
+        hiddenHost = null
+        sleptUrls.clear()
+        lastUsedAt.clear()
+        lastProgressAt.clear()
         pendingSendRunnables.values.forEach { mainHandler.removeCallbacks(it) }
         pendingSendRunnables.clear()
         pending.clear()
@@ -1881,7 +2043,7 @@ class HeadlessWebBridge(
         }
     }
 
-    private fun buildAutomationJs(reqId: String, kindName: String, prompt: String): String {
+    private fun buildAutomationJs(reqId: String, kindName: String, prompt: String, checkMs: Long): String {
         val quotedPrompt = JSONObject.quote(prompt)
         val quotedReqId = JSONObject.quote(reqId)
         val quotedKind = JSONObject.quote(kindName)
@@ -1891,6 +2053,7 @@ class HeadlessWebBridge(
                 var reqId = $quotedReqId;
                 var kind = $quotedKind;
                 var promptText = $quotedPrompt;
+                var checkMs = $checkMs;
                 // 이전 요청의 타이머를 모두 정리하고, 이 요청의 타이머만 유효하도록 등록
                 var prevTimers = Array.isArray(window.__mbtaTimers) ? window.__mbtaTimers : [];
                 prevTimers.forEach(function(t) { clearTimeout(t); clearInterval(t); });
@@ -1927,7 +2090,7 @@ class HeadlessWebBridge(
                 var msgSelectors = [];
                 if (kind === 'CHATGPT_WEB') {
                     inputSelectors = ['#prompt-textarea', '[contenteditable]:not([contenteditable="false"])', 'textarea', '[role="textbox"]'];
-                    msgSelectors = ['[data-message-author-role="assistant"] .markdown', '[data-message-author-role="assistant"]'];
+                    msgSelectors = ['[data-message-author-role="assistant"] .markdown', '[data-message-author-role="assistant"]', '[data-response-body]'];
                 } else if (kind === 'CLAUDE_WEB') {
                     inputSelectors = ['div.ProseMirror', 'fieldset [contenteditable]', '[contenteditable]:not([contenteditable="false"])', 'textarea', '[role="textbox"]'];
                     msgSelectors = ['.font-claude-response', '.font-claude-message', '[data-testid="assistant-message"]', '[data-is-streaming]', '.prose'];
@@ -2054,7 +2217,8 @@ class HeadlessWebBridge(
                             try {
                                 var nodes = queryAllDeep(msgSelectors[i]);
                                 if (nodes && nodes.length > 0) {
-                                    return { count: nodes.length, text: (nodes[nodes.length - 1].innerText || '').trim() };
+                                    var lastNode = nodes[nodes.length - 1];
+                                    return { count: nodes.length, text: kind === 'CLAUDE_WEB' ? replyText(lastNode) : (lastNode.innerText || '').trim() };
                                 }
                             } catch(e) {}
                         }
@@ -2103,35 +2267,48 @@ class HeadlessWebBridge(
                             var excludeRe = /내보내기|공유|export|share|stop|중지|취소|cancel|opus|sonnet|haiku|fable|flash|\bpro\b|모델/i;
                             var exactSendSelectors = ['button[aria-label="메시지 보내기"]', 'button[aria-label="Send message"]'];
                             var sb = null;
+                            // 1) 정확 일치 셀렉터: 요소가 있으면 가시성·화면 위치와 무관하게 첫 요소 선택 (disabled 여부는 trySend 에서 판단)
+                            for (var ei = 0; ei < exactSendSelectors.length && !sb; ei++) {
+                                var exEls = [];
+                                try { exEls = queryAllDeep(exactSendSelectors[ei]); } catch(e) { exEls = []; }
+                                if (exEls && exEls.length > 0 && exEls[0]) sb = exEls[0];
+                            }
+                            // 2) 그 외 셀렉터: 가시 + 화면 안 우선, 없으면 제외 패턴에 안 걸리는 첫 후보(가시성 무관)를 폴백
+                            var fallbackCand = null;
                             for (var si = 0; si < sendSelectors.length && !sb; si++) {
-                                var isExact = exactSendSelectors.indexOf(sendSelectors[si]) >= 0;
+                                if (exactSendSelectors.indexOf(sendSelectors[si]) >= 0) continue;
                                 var sEls = [];
                                 try { sEls = queryAllDeep(sendSelectors[si]); } catch(e) { sEls = []; }
                                 for (var se = 0; se < sEls.length; se++) {
                                     var cand = sEls[se];
-                                    if (!cand || !isVisible(cand)) continue;
+                                    if (!cand) continue;
                                     var candLabel = (cand.getAttribute('aria-label') || '') + ' ' + (cand.innerText || '');
-                                    if (!isExact) {
-                                        if (/mic|voice|마이크|음성/i.test(candLabel)) continue;
-                                        if (excludeRe.test(candLabel)) continue;
-                                    }
+                                    if (/mic|voice|마이크|음성/i.test(candLabel)) continue;
+                                    if (excludeRe.test(candLabel)) continue;
+                                    if (!fallbackCand) fallbackCand = cand;
+                                    if (!isVisible(cand)) continue;
                                     var cr = cand.getBoundingClientRect();
                                     if (!(cr.bottom > 0 && cr.top < innerHeight)) continue;
                                     sb = cand;
                                     break;
                                 }
                             }
+                            if (!sb && fallbackCand) sb = fallbackCand;
                             if (!sb) {
                                 var scopeEl = (inputEl.closest && inputEl.closest('form')) || (inputEl.parentElement && inputEl.parentElement.parentElement && inputEl.parentElement.parentElement.parentElement);
                                 if (scopeEl && scopeEl.querySelectorAll) {
                                     var btns = scopeEl.querySelectorAll('button');
-                                    for (var b = btns.length - 1; b >= 0; b--) {
-                                        var btn = btns[b];
-                                        if (!btn || btn.disabled || !isVisible(btn)) continue;
-                                        var bLabel = ((btn.getAttribute('aria-label') || '') + ' ' + (btn.innerText || '')).toLowerCase();
-                                        if (/attach|upload|mic|voice|record|plus|add|menu|model|gemini|claude|마이크|음성|첨부|업로드|추가|도구|모델|내보내기|공유|export|share|stop|중지|취소|cancel|opus|sonnet|haiku|fable|flash|\bpro\b/.test(bLabel)) continue;
-                                        sb = btn;
-                                        break;
+                                    // 입력창 주변 버튼: 가시 버튼 우선, 없으면 가시성 무관 첫 비제외 버튼
+                                    for (var pass = 0; pass < 2 && !sb; pass++) {
+                                        for (var b = btns.length - 1; b >= 0; b--) {
+                                            var btn = btns[b];
+                                            if (!btn || btn.disabled) continue;
+                                            if (pass === 0 && !isVisible(btn)) continue;
+                                            var bLabel = ((btn.getAttribute('aria-label') || '') + ' ' + (btn.innerText || '')).toLowerCase();
+                                            if (/attach|upload|mic|voice|record|plus|add|menu|model|gemini|claude|마이크|음성|첨부|업로드|추가|도구|모델|내보내기|공유|export|share|stop|중지|취소|cancel|opus|sonnet|haiku|fable|flash|\bpro\b/.test(bLabel)) continue;
+                                            sb = btn;
+                                            break;
+                                        }
                                     }
                                 }
                             }
@@ -2226,16 +2403,34 @@ class HeadlessWebBridge(
                         var lastActiveAt = startAt;
                         var lastActivityAt = startAt;
                         var stableSince = startAt;
-                        var lastBodyLen = beforeBodyLen;
+                        // 변화 감지는 textContent 길이로 (innerText 와 달리 화면 배치 계산이 필요 없음)
+                        function bodySize() { return (document.body && document.body.textContent) ? document.body.textContent.length : 0; }
+                        var lastBodyLen = bodySize();
+                        var STOP_SEL = 'button[aria-label*="Stop"], button[aria-label*="중지"], button[data-testid="stop-button"], [data-is-streaming="true"]';
+                        var timer = null, observer = null, confirmTimer = null, finished = false;
+                        function stopWatch() {
+                            finished = true;
+                            clearInterval(timer);
+                            clearTimeout(confirmTimer);
+                            if (observer) observer.disconnect();
+                            if (window.__mbtaSetInterval === setCheckInterval) window.__mbtaSetInterval = null;
+                        }
+                        function setCheckInterval(ms) {
+                            if (finished) return;
+                            clearInterval(timer);
+                            timer = setInterval(check, ms);
+                            window.__mbtaTimers.push(timer);
+                        }
                         // 일반 채팅(ChatGPT/Claude/Gemini)은 셀렉터만 사용, 그 외(Claude Code 웹 등)는 화면 텍스트 증가분도 보조로 사용
                         var useBodyFallback = (!isCodeWeb && kind !== 'CHATGPT_WEB' && kind !== 'CLAUDE_WEB' && kind !== 'GEMINI_WEB');
-                        var timer = setInterval(function() {
-                            if (window.__mbtaReqId !== reqId) { clearInterval(timer); return; }
+                        function check() {
+                            if (finished) return;
+                            if (window.__mbtaReqId !== reqId) { stopWatch(); return; }
                             var now = Date.now();
-                            var bodyNow = (document.body && document.body.innerText) ? document.body.innerText.length : 0;
+                            var bodyNow = bodySize();
                             var activity = bodyNow !== lastBodyLen;
                             lastBodyLen = bodyNow;
-                            var streamingNow = !!document.querySelector('button[aria-label*="Stop"], button[aria-label*="중지"], button[data-testid="stop-button"], [data-is-streaming="true"]');
+                            var streamingNow = !!document.querySelector(STOP_SEL);
                             // 질문 카드(건너뛰기 버튼)가 떠 있으면 사용자 답을 기다리는 중이므로 시간 초과/완료로 보지 않음
                             if (!streamingNow && liveSkipOnScreen()) streamingNow = true;
                             if (!streamingNow && isCodeWeb) {
@@ -2249,7 +2444,7 @@ class HeadlessWebBridge(
                             if (activity || streamingNow) lastActiveAt = now;
                             // 화면이 계속 변하거나 생성 중이면 오래 걸려도 계속 기다림. 3분간 변화가 없거나 90분이 넘으면 종료
                             if (now - startAt > 90 * 60 * 1000 || now - lastActiveAt > 180 * 1000) {
-                                clearInterval(timer);
+                                stopWatch();
                                 if (lastText) {
                                     var doneText = isCodeWeb ? lastText + '\n\n(⚠️ 응답 대기 시간 초과 — 일부만 수신되었을 수 있음)' : lastText;
                                     window.MbtABridge.onDone(reqId, doneText);
@@ -2282,15 +2477,39 @@ class HeadlessWebBridge(
                                 if (!streamingNow && !activity) {
                                     // 마지막 텍스트 변화 후 2.5초 경과하면 완료
                                     if (now - stableSince >= 2500) {
-                                        clearInterval(timer);
+                                        stopWatch();
                                         if (window.MbtABridge) window.MbtABridge.onDone(reqId, lastText);
                                     }
                                 } else {
                                     stableSince = now;
                                 }
                             }
-                        }, 500);
-                        window.__mbtaTimers.push(timer);
+                        }
+                        window.__mbtaSetInterval = setCheckInterval;
+                        setCheckInterval(checkMs);
+                        // 생성이 끝나는 순간(중지 버튼이 사라짐)은 확인 간격을 기다리지 않고 바로 확인
+                        var wasStreaming = false, lastProbeAt = 0;
+                        function confirmDone(left) {
+                            clearTimeout(confirmTimer);
+                            confirmTimer = setTimeout(function() {
+                                check();
+                                if (!finished && left > 1) confirmDone(left - 1);
+                            }, 2700);
+                            window.__mbtaTimers.push(confirmTimer);
+                        }
+                        try {
+                            observer = new MutationObserver(function() {
+                                if (finished) return;
+                                if (window.__mbtaReqId !== reqId) { stopWatch(); return; }
+                                var t = Date.now();
+                                if (t - lastProbeAt < 500) return;
+                                lastProbeAt = t;
+                                var s = !!document.querySelector(STOP_SEL);
+                                if (wasStreaming && !s) { check(); confirmDone(2); }
+                                wasStreaming = s;
+                            });
+                            observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-label', 'data-is-streaming'] });
+                        } catch(e) {}
                     }, proceedDelay));
                 }
 
@@ -2371,6 +2590,18 @@ class HeadlessWebBridge(
                 }
                 if (node.nodeType !== 1) return;
                 var tag = (node.tagName || '').toLowerCase();
+                if (node.classList && node.classList.contains('sr-only')) return; // 화면 낭독용 숨은 글
+                if (tag === 'table') {
+                    var trs = node.querySelectorAll('tr'), lines = [];
+                    for (var ti = 0; ti < trs.length; ti++) {
+                        var cells = trs[ti].querySelectorAll('th, td'), cols = [];
+                        for (var ci = 0; ci < cells.length; ci++) cols.push((cells[ci].textContent || '').replace(/\s+/g, ' ').trim().replace(/\|/g, '/'));
+                        lines.push('| ' + cols.join(' | ') + ' |');
+                        if (ti === 0) lines.push('|' + cols.map(function() { return ' --- '; }).join('|') + '|');
+                    }
+                    out.push('\u0002' + lines.join('\n') + '\u0002');
+                    return;
+                }
                 if (tag === 'script' || tag === 'style' || tag === 'svg' || tag === 'button' || tag === 'noscript') return;
                 var tid = node.getAttribute ? node.getAttribute('data-testid') : null;
                 if (tid && ROW_SKIP_TESTIDS[tid]) return;
@@ -2403,6 +2634,20 @@ class HeadlessWebBridge(
                     .replace(/\n(Text|text|plaintext|bash|shell|sh|json|kotlin|kt|python|py|js|javascript|ts|typescript|html|css|xml|yaml|yml|java|sql|diff|markdown|md)[ \t]*\n+```/g, '\n```')
                     .trim();
                 return t.replace(/^Claude\s*(응답|said|responded)\s*[:：]\s*/i, '');
+            }
+            // Claude 웹 답변: 본문(markdown) 영역만 읽어 낭독용 제목·생각 요약·버튼 글자를 제외
+            function replyText(message) {
+                var found = Array.prototype.slice.call(message.querySelectorAll('.standard-markdown, .progressive-markdown'));
+                var blocks = found.filter(function(b) {
+                    for (var p = b.parentElement; p && p !== message; p = p.parentElement) {
+                        if (found.indexOf(p) >= 0) return false;
+                    }
+                    return true;
+                });
+                if (!blocks.length) {
+                    return message.getAttribute('data-is-streaming') === 'true' ? '' : rowText(message);
+                }
+                return blocks.map(rowText).filter(function(t) { return t; }).join('\n\n');
             }
         """
 

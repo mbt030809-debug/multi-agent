@@ -3,8 +3,6 @@ package com.mbta.app.ui
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
-import android.view.ViewGroup
-import android.widget.FrameLayout
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.RepeatMode
@@ -43,7 +41,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
@@ -56,15 +53,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.AttachFile
-import androidx.compose.material.icons.filled.CallSplit
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.GppMaybe
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Visibility
@@ -77,7 +70,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -104,9 +96,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.mbta.app.agent.stripAskMarker
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AgentTokenUsage
 import com.mbta.app.model.AiConnection
@@ -118,8 +110,6 @@ import com.mbta.app.model.MessageRole
 import com.mbta.app.model.Project
 import com.mbta.app.model.availableEffortsFor
 import com.mbta.app.model.availableModelsFor
-import com.mbta.app.model.defaultContextLimitFor
-import com.mbta.app.model.defaultContextLimitForKind
 import com.mbta.app.model.defaultModelFor
 import com.mbta.app.model.displayLabel
 import com.mbta.app.model.extractParenEffort
@@ -321,26 +311,6 @@ private fun formatBytes(n: Long): String = when {
     else -> "${n}B"
 }
 
-/** 웹 화면에서 긁은 응답 텍스트에서 질문 카드(질문/선택지/기타/건너뛰기/제출) 줄을 제거 */
-internal fun removeCardLines(text: String, cardJson: String?): String {
-    if (cardJson.isNullOrBlank()) return text
-    return runCatching {
-        val obj = org.json.JSONObject(cardJson)
-        val drop = mutableSetOf("기타", "건너뛰기", "제출", "skip", "submit", "other")
-        obj.optString("question").trim().takeIf { it.isNotEmpty() }?.let { drop.add(it) }
-        val arr = obj.optJSONArray("options")
-        if (arr != null) {
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                o.optString("label").trim().takeIf { it.isNotEmpty() }?.let { drop.add(it) }
-                o.optString("description").trim().takeIf { it.isNotEmpty() }?.let { drop.add(it) }
-            }
-        }
-        text.lines().filter { it.trim() !in drop && !it.trim().matches(Regex("^\\d+$")) }
-            .joinToString("\n").replace(Regex("\\n{3,}"), "\n\n").trim()
-    }.getOrDefault(text)
-}
-
 internal data class FileRef(val name: String, val url: String?, val path: String?)
 
 private const val FILE_EXTS = "apk|zip|pdf|png|jpe?g|gif|webp|mp4|mp3|csv|xlsx?|docx?|pptx?|tar|gz|7z|html?|txt|md|json|log"
@@ -500,7 +470,6 @@ private val loginWarningDismissed = mutableSetOf<String>()
 
 private val askMarkerRegex = Regex("<<ASK>>([\\s\\S]*?)<</ASK>>")
 
-internal fun stripAskMarker(text: String): String = text.replace(askMarkerRegex, "").trim()
 
 /** AI가 보낸 구조화 질문(<<ASK>>{json}<</ASK>>)을 그대로 파싱 — AskUserQuestion 입력 형식과 단순 형식 모두 지원 */
 internal fun parseAskMarker(raw: String): DetectedQuestion? {
@@ -685,6 +654,7 @@ fun SessionPane(
     headlessWebBridge: HeadlessWebBridge,
     queuedMessages: List<String> = emptyList(),
     onCancelSending: () -> Unit = {},
+    onRetryStalled: () -> Unit = {},
     onRemoveQueued: (Int) -> Unit = {},
     onSendQueuedNow: (Int) -> Unit = {},
     onRenameSession: (String) -> Unit = {},
@@ -692,7 +662,8 @@ fun SessionPane(
     drafts: SessionDraftStore? = null,
     onStopSubagent: (String) -> Unit = {},
     onRetrySubagent: (String) -> Unit = {},
-    onAttachOrchestration: (enabled: Boolean, subConnId: String?, subModel: String, subEffort: String, maxParallel: Int, maxRounds: Int, sensitivity: String) -> Unit = { _, _, _, _, _, _, _ -> },
+    onAttachOrchestration: (enabled: Boolean, subs: List<com.mbta.app.model.SubAgentConfig>, maxRounds: Int, sensitivity: String) -> Unit = { _, _, _, _ -> },
+    onResetSubagents: () -> Unit = {},
     onToggleSkipPermissions: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -701,6 +672,15 @@ fun SessionPane(
     val attachmentsState = remember(drafts) { drafts?.attsState ?: mutableStateOf<List<PendingAttachment>>(emptyList()) }
     var inputText by inputState
     var attachments by attachmentsState
+    // 팬딩으로 닫힌 웹 창은 글을 쓰기 시작하면 미리 열어 전송 대기를 줄임 (입력 중에는 닫히지 않음)
+    LaunchedEffect(session.id, inputText, isFocused) {
+        if (isFocused && inputText.isNotBlank() && connection != null && connection.kind.isHiddenWebBridge()) {
+            headlessWebBridge.prewake(
+                com.mbta.app.model.webSessionKey(connection.id, session.id),
+                session.webConversationUrl.ifBlank { connection.endpointUrl }
+            )
+        }
+    }
     var showHandoffDialog by remember { mutableStateOf(false) }
     var showAttachOrchDialog by remember { mutableStateOf(false) }
     var showModelMenu by remember { mutableStateOf(false) }
@@ -1066,7 +1046,7 @@ fun SessionPane(
         }
 
         if (session.isOrchestration) {
-            val subConn = enabledConnections.find { it.id == (session.subConnectionId ?: session.connectionId) }
+            val subConn = enabledConnections.find { it.id == session.effectiveSubAgents().firstOrNull()?.connectionId }
             val sensLabel = when (session.subagentSensitivity) {
                 "high" -> "높음"
                 "low" -> "낮음"
@@ -1102,7 +1082,7 @@ fun SessionPane(
                         monochrome = true
                     )
                     Text(
-                        text = "${session.maxParallelSubagents}×${session.maxDelegationRounds} $sensLabel",
+                        text = "서브 ${session.effectiveSubAgents().size} · 실행 ${session.subagentRuns.size} · 최대 ${session.maxDelegationRounds}회 · $sensLabel",
                         fontSize = 9.5.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1348,6 +1328,36 @@ fun SessionPane(
                             color = if (useProjectContext) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
+                    }
+                }
+            }
+
+            // 웹 답변이 한동안 멈추면 알려주고, 어떻게 할지는 사용자가 정함
+            var stalledSec by remember(session.id) { mutableStateOf(0L) }
+            LaunchedEffect(session.id, isSending) {
+                stalledSec = 0L
+                while (isSending) {
+                    kotlinx.coroutines.delay(5000L)
+                    stalledSec = headlessWebBridge.stalledSeconds(session.id)
+                }
+            }
+            if (isSending && stalledSec > 0L && parseAskMarker(session.messages.lastOrNull()?.content.orEmpty()) == null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "답변이 ${stalledSec}초째 그대로예요. 다시 보내면 웹 대화에 같은 글이 두 번 남을 수 있어요.",
+                            fontSize = 10.5.sp,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = onRetryStalled) { Text("재시도", fontSize = 11.sp) }
+                        TextButton(onClick = onCancelSending) { Text("중지", fontSize = 11.sp) }
                     }
                 }
             }
@@ -2216,30 +2226,12 @@ fun SessionPane(
     }
 
     if (showAttachOrchDialog) {
-        var subConnId by remember(session.id) {
-            mutableStateOf(session.subConnectionId ?: session.connectionId ?: enabledConnections.firstOrNull()?.id)
-        }
-        val subConn = enabledConnections.find { it.id == subConnId } ?: connection ?: enabledConnections.firstOrNull()
-        val subModels = remember(subConn?.id) { subConn?.let { availableModelsFor(it) } ?: emptyList() }
-        var subModel by remember(subConn?.id) {
+        var subs by remember(session.id) {
             mutableStateOf(
-                if (session.isOrchestration && session.subConnectionId == subConn?.id && session.subModel.isNotBlank()) {
-                    session.subModel
-                } else {
-                    subModels.lastOrNull { m ->
-                        val l = m.lowercase()
-                        l.contains("mini") || l.contains("haiku") || l.contains("flash") || l.contains("fast") || l.contains("lite")
-                    } ?: subConn?.let { it.model.ifBlank { defaultModelFor(it) } } ?: ""
-                }
+                if (session.isOrchestration) session.effectiveSubAgents()
+                else (connection ?: enabledConnections.firstOrNull())?.let { listOf(newSubAgent(emptyList(), it)) }.orEmpty()
             )
         }
-        val subEfforts = remember(subConn?.id, subModel) {
-            if (subConn != null) availableEffortsFor(subConn, subModel) else emptyList()
-        }
-        var subEffort by remember(subConn?.id, subModel) {
-            mutableStateOf(if (session.isOrchestration && session.subConnectionId == subConn?.id) session.subEffort else "")
-        }
-        var maxParallel by remember(session.id) { mutableStateOf(session.maxParallelSubagents.coerceIn(1, 8)) }
         var maxRounds by remember(session.id) { mutableStateOf(session.maxDelegationRounds.coerceIn(1, 6)) }
         var sensitivity by remember(session.id) { mutableStateOf(session.subagentSensitivity.ifBlank { "medium" }) }
 
@@ -2247,185 +2239,41 @@ fun SessionPane(
             onDismissRequest = { showAttachOrchDialog = false },
             title = {
                 Text(
-                    text = if (session.isOrchestration) "서브 모델 설정" else "현재 세션에 서브 모델 연결",
+                    text = if (session.isOrchestration) "서브 에이전트 설정" else "현재 세션을 메인(지휘)으로",
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
                 )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
-                        text = "현재 세션(${connection?.labelIn(enabledConnections) ?: "메인"})을 메인으로 유지하면서, 필요 시 병렬 호출할 하위 모델을 연결합니다.",
+                        text = "메인(${connection?.labelIn(enabledConnections) ?: "메인"})이 지휘하고, 앱이 아래 서브에게 작업과 결과를 전달합니다.",
                         fontSize = 11.5.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Text("서브 AI 선택", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        enabledConnections.forEach { c ->
-                            val selected = c.id == subConnId
-                            Surface(
-                                onClick = { subConnId = c.id },
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                            ) {
-                                Text(
-                                    text = c.name,
-                                    fontSize = 11.sp,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                                )
-                            }
-                        }
-                    }
-                    if (subModels.isNotEmpty()) {
-                        Text("서브 모델 선택", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            subModels.forEach { m ->
-                                val selected = m == subModel
-                                Surface(
-                                    onClick = { subModel = m },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                                    border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                                ) {
-                                    Text(
-                                        text = m,
-                                        fontSize = 10.sp,
-                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    if (subEfforts.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Effort:", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            subEfforts.forEach { ef ->
-                                val selected = ef == subEffort
-                                Surface(
-                                    onClick = { subEffort = if (selected) "" else ef },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                                    border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                                ) {
-                                    Text(
-                                        text = ef,
-                                        fontSize = 10.sp,
-                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    SubAgentEditor(subs, enabledConnections) { subs = it }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("최대 동시 서브에이전트", fontSize = 12.sp)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = { if (maxParallel > 1) maxParallel-- },
-                                contentPadding = PaddingValues(0.dp),
-                                modifier = Modifier.size(26.dp)
-                            ) { Text("-", fontSize = 13.sp) }
-                            Text("${maxParallel}개", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            OutlinedButton(
-                                onClick = { if (maxParallel < 8) maxParallel++ },
-                                contentPadding = PaddingValues(0.dp),
-                                modifier = Modifier.size(26.dp)
-                            ) { Text("+", fontSize = 13.sp) }
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("최대 위임 라운드", fontSize = 12.sp)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = { if (maxRounds > 1) maxRounds-- },
-                                contentPadding = PaddingValues(0.dp),
-                                modifier = Modifier.size(26.dp)
-                            ) { Text("-", fontSize = 13.sp) }
-                            Text("${maxRounds}회", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            OutlinedButton(
-                                onClick = { if (maxRounds < 6) maxRounds++ },
-                                contentPadding = PaddingValues(0.dp),
-                                modifier = Modifier.size(26.dp)
-                            ) { Text("+", fontSize = 13.sp) }
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("호출 민감도", fontSize = 12.sp)
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            listOf("low" to "낮음", "medium" to "보통", "high" to "높음").forEach { (key, lbl) ->
-                                val sel = sensitivity == key
-                                Surface(
-                                    onClick = { sensitivity = key },
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (sel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                                    border = BorderStroke(1.dp, if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                                ) {
-                                    Text(
-                                        text = lbl,
-                                        fontSize = 10.5.sp,
-                                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
-                                }
+                    OrchLimits(maxRounds, { maxRounds = it }, sensitivity, { sensitivity = it })
+                    if (session.isOrchestration) {
+                        TextButton(
+                            enabled = !isSending,
+                            onClick = {
+                                showAttachOrchDialog = false
+                                onResetSubagents()
                             }
-                        }
+                        ) { Text("서브 대화 초기화") }
                     }
-                    Text(
-                        text = when (sensitivity) {
-                            "high" -> "단순 인사 외 대부분 작업을 서브에이전트에 분할 위임"
-                            "low" -> "대규모 병렬 작업에만 최소한으로 서브에이전트 호출"
-                            else -> "2개 이상 파일 수정·조사·검증 시 적극 위임 (추천)"
-                        },
-                        fontSize = 10.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
             },
             confirmButton = {
                 Button(
+                    enabled = !isSending && subs.isNotEmpty(),
                     onClick = {
                         showAttachOrchDialog = false
-                        onAttachOrchestration(true, subConn?.id, subModel, subEffort, maxParallel, maxRounds, sensitivity)
+                        onAttachOrchestration(true, subs, maxRounds, sensitivity)
                     }
                 ) {
                     Text(if (session.isOrchestration) "적용" else "서브 연결")
@@ -2435,9 +2283,10 @@ fun SessionPane(
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (session.isOrchestration) {
                         TextButton(
+                            enabled = !isSending,
                             onClick = {
                                 showAttachOrchDialog = false
-                                onAttachOrchestration(false, null, "", "", maxParallel, maxRounds, sensitivity)
+                                onAttachOrchestration(false, emptyList(), maxRounds, sensitivity)
                             }
                         ) { Text("연결 해제", color = MaterialTheme.colorScheme.error) }
                     }

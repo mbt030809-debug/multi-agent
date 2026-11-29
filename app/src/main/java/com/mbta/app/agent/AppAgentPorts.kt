@@ -1,0 +1,78 @@
+package com.mbta.app.agent
+
+import com.mbta.app.network.AiApiClient
+import com.mbta.app.network.GitBridgeClient
+import com.mbta.app.webview.HeadlessWebBridge
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** AgentGateway 의 포트를 앱의 실제 웹 창·API 클라이언트에 연결 */
+class HiddenWebPort(private val bridge: HeadlessWebBridge) : WebPort {
+    override suspend fun ensureLoaded(key: String, url: String) = bridge.ensureLoaded(key, url)
+
+    override suspend fun readQuestion(key: String): String? = await { done -> bridge.readWebQuestion(key) { done(it) } }
+
+    override suspend fun skipQuestion(key: String): Boolean =
+        await<Boolean> { done -> bridge.skipWebQuestion(key) { done(it) } } == true
+
+    override suspend fun switchSetting(isModel: Boolean, key: String, value: String): String {
+        val result = CompletableDeferred<String>()
+        if (isModel) bridge.switchWebModel(key, value) { result.complete(it) }
+        else bridge.switchWebEffort(key, value) { result.complete(it) }
+        return result.await()
+    }
+
+    override suspend fun send(request: AgentRequest, onChunk: (String) -> Unit): AgentReply {
+        val (reply, error) = bridge.sendPromptSuspend(
+            key = request.webKey,
+            kind = request.connection.kind,
+            url = request.connection.endpointUrl,
+            prompt = request.prompt,
+            conversationUrl = request.conversationUrl,
+            onChunk = onChunk
+        )
+        return AgentReply(text = reply.first, error = error, inputTokens = reply.second, outputTokens = reply.third)
+    }
+
+    override fun currentUrl(key: String): String = bridge.currentUrl(key).orEmpty()
+
+    override fun checkIntervalMs(key: String): Long = bridge.checkIntervalFor(key)
+
+    /** 창이 닫혔거나 페이지가 응답하지 않으면 콜백이 오지 않을 수 있어 기다리는 시간을 제한 */
+    private suspend fun <T> await(call: ((T?) -> Unit) -> Unit): T? {
+        val result = CompletableDeferred<T?>()
+        call { result.complete(it) }
+        return withTimeoutOrNull(CALLBACK_TIMEOUT_MS) { result.await() }
+    }
+
+    private companion object {
+        const val CALLBACK_TIMEOUT_MS = 2500L
+    }
+}
+
+class AppDirectPort : DirectPort {
+    override suspend fun send(request: AgentRequest): AgentReply {
+        val reply = AiApiClient.send(
+            connection = request.connection,
+            history = request.history,
+            userMessage = request.prompt,
+            sessionId = request.sessionId,
+            cwd = request.cwd,
+            cliSessionId = request.cliSessionId,
+            effort = request.effort,
+            skipPermissions = request.skipPermissions,
+            systemPrompt = request.systemPrompt
+        )
+        return AgentReply(
+            text = reply.text,
+            error = reply.error,
+            inputTokens = reply.inputTokens,
+            outputTokens = reply.outputTokens,
+            servedModel = reply.servedModel,
+            quotaPercent = reply.quotaPercent,
+            quotaLabel = reply.quotaLabel
+        )
+    }
+
+    override suspend fun progress(sessionId: String): List<String> = GitBridgeClient.fetchProgress(sessionId)
+}

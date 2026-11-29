@@ -1,0 +1,81 @@
+package com.mbta.app.agent
+
+import com.mbta.app.model.AiConnection
+import com.mbta.app.model.ChatMessage
+
+/** AI에게 보낼 요청 하나. 웹·API·CLI 에 필요한 값을 함께 담고 통로가 골라 씀 */
+data class AgentRequest(
+    /** 모델이 반영된 연결 (API·CLI 는 이 연결의 model 을 사용) */
+    val connection: AiConnection,
+    val prompt: String,
+    /** 웹 창 이름. 같은 값이면 같은 창·대화를 이어 씀 */
+    val webKey: String,
+    /** 이어갈 웹 대화 주소 (없으면 새 대화) */
+    val conversationUrl: String = "",
+    /** 웹 화면에서 맞출 모델·effort. 비우면 웹 설정 그대로 */
+    val webModel: String = "",
+    val webEffort: String = "",
+    /** false 면 웹 모델·effort 전환을 건너뜀 (한 명령 안의 두 번째 전송부터) */
+    val applyWebSettings: Boolean = true,
+    // API·CLI 전용
+    val history: List<ChatMessage> = emptyList(),
+    /** CLI 브리지의 대화 식별자. 진행 표시와 중지도 이 값으로 함 */
+    val sessionId: String = "",
+    val cwd: String = "",
+    val cliSessionId: String = "",
+    val effort: String = "",
+    val skipPermissions: Boolean = false,
+    val systemPrompt: String = ""
+)
+
+/** 답을 기다리는 동안의 알림. 필요한 것만 구현 */
+interface AgentListener {
+    /** 생성 중인 웹 답변 (질문 카드 글자는 제거됨) */
+    fun onPartial(text: String) {}
+    /** 웹 AI 의 질문 카드가 나타나거나(json) 사라짐(null) */
+    fun onQuestion(json: String?) {}
+    /** CLI 브리지의 진행 줄. 확인할 때마다 호출되며 비어 있을 수 있음 */
+    fun onProgress(lines: List<String>) {}
+    /** 사용자에게 잠깐 보여줄 안내 */
+    fun onNotice(message: String, long: Boolean) {}
+
+    companion object {
+        val NONE: AgentListener = object : AgentListener {}
+    }
+}
+
+data class AgentReply(
+    val text: String,
+    val error: String? = null,
+    val inputTokens: Long = 0L,
+    val outputTokens: Long = 0L,
+    /** 저장해 둘 웹 대화 주소. 저장할 수 없는 주소면 null */
+    val conversationUrl: String? = null,
+    val servedModel: String = "",
+    val quotaPercent: Int? = null,
+    val quotaLabel: String = "",
+    /** 웹 모델·effort 전환 실패 등 답 앞에 붙일 경고 */
+    val warnings: List<String> = emptyList()
+) {
+    fun withWarnings(body: String): String =
+        if (warnings.isEmpty()) body else warnings.joinToString("\n") + "\n\n" + body
+}
+
+/** 숨은 웹 창을 다루는 부분 (앱에서는 HeadlessWebBridge) */
+interface WebPort {
+    suspend fun ensureLoaded(key: String, url: String)
+    suspend fun readQuestion(key: String): String?
+    suspend fun skipQuestion(key: String): Boolean
+    /** 모델(isModel) 또는 effort 전환. 결과 JSON 을 돌려줌 */
+    suspend fun switchSetting(isModel: Boolean, key: String, value: String): String
+    /** 보내고 끝날 때까지 기다림. 코루틴이 취소되면 웹 생성도 중지 */
+    suspend fun send(request: AgentRequest, onChunk: (String) -> Unit): AgentReply
+    fun currentUrl(key: String): String
+    fun checkIntervalMs(key: String): Long
+}
+
+/** API·CLI 브리지 (앱에서는 AiApiClient·GitBridgeClient) */
+interface DirectPort {
+    suspend fun send(request: AgentRequest): AgentReply
+    suspend fun progress(sessionId: String): List<String>
+}
