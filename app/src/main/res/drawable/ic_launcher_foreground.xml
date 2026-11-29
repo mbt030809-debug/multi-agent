@@ -1,36 +1,48 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Soft drop shadow under the opaque M -->
+    <!-- Bridge deck connecting the three AIs -->
     <path
         android:fillColor="#00000000"
-        android:strokeWidth="10.5"
+        android:strokeWidth="2.6"
         android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:strokeColor="#40180A40"
-        android:pathData="M36,74 L36,43 L54,61 L72,43 L72,74" />
+        android:strokeColor="#B3FFFFFF"
+        android:pathData="M26,73 L82,73" />
 
-    <!-- Opaque white M -->
+    <!-- Hanger from arch center down to deck -->
     <path
         android:fillColor="#00000000"
-        android:strokeWidth="10.5"
+        android:strokeWidth="2.6"
+        android:strokeLineCap="round"
+        android:strokeColor="#FFFFFFFF"
+        android:pathData="M54,60 L54,73" />
+
+    <!-- Twin arches forming an M (opaque white) -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeWidth="8"
         android:strokeLineCap="round"
         android:strokeLineJoin="round"
-        android:pathData="M36,71 L36,40 L54,58 L72,40 L72,71">
-        <aapt:attr name="android:strokeColor">
-            <gradient
-                android:startX="36"
-                android:startY="36"
-                android:endX="72"
-                android:endY="74"
-                android:type="linear">
-                <item android:color="#FFFFFFFF" android:offset="0.0" />
-                <item android:color="#FFF4F1FF" android:offset="1.0" />
-            </gradient>
-        </aapt:attr>
-    </path>
+        android:strokeColor="#FFFFFFFF"
+        android:pathData="M32,73 C32,36 54,36 54,60 C54,36 76,36 76,73" />
+
+    <!-- Three AI nodes: coral / violet / teal -->
+    <path
+        android:fillColor="#FFFF7A59"
+        android:strokeWidth="2.4"
+        android:strokeColor="#FFFFFFFF"
+        android:pathData="M32,73m-5.4,0a5.4,5.4 0 1,0 10.8,0a5.4,5.4 0 1,0 -10.8,0" />
+    <path
+        android:fillColor="#FF8C73FF"
+        android:strokeWidth="2.4"
+        android:strokeColor="#FFFFFFFF"
+        android:pathData="M54,73m-5.4,0a5.4,5.4 0 1,0 10.8,0a5.4,5.4 0 1,0 -10.8,0" />
+    <path
+        android:fillColor="#FF18D0B4"
+        android:strokeWidth="2.4"
+        android:strokeColor="#FFFFFFFF"
+        android:pathData="M76,73m-5.4,0a5.4,5.4 0 1,0 10.8,0a5.4,5.4 0 1,0 -10.8,0" />
 </vector>
