@@ -2786,7 +2786,7 @@ private fun NewSessionDialog(
     }
 
     val mainConn = enabledConnections.find { it.id == selectedConnId }
-    val mainModels = remember(mainConn?.id) { mainConn?.let { availableModelsFor(it) } ?: emptyList() }
+    val mainModels = mainConn?.let { rememberModels(it) }.orEmpty()
 
     var mainModel by remember(mainConn?.id) {
         mutableStateOf(mainConn?.let { com.mbta.app.model.initialModelFor(it) } ?: "")

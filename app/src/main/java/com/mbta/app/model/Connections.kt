@@ -96,10 +96,7 @@ fun defaultModelFor(kind: ConnectionKind): String = when (kind) {
     ConnectionKind.CLAUDE_API -> "claude-sonnet-5-5"
     ConnectionKind.OPENAI_API -> "gpt-4o"
     ConnectionKind.GEMINI_API -> "gemini-2.5-flash"
-    ConnectionKind.CLAUDE_WEB -> "Sonnet"
-    ConnectionKind.CHATGPT_WEB -> ""
-    ConnectionKind.GEMINI_WEB -> "Gemini Neon"
-    ConnectionKind.REMOTE_WEB, ConnectionKind.REMOTE_CONTROL -> "Gemini 4 Neon (Medium)"
+    ConnectionKind.REMOTE_CONTROL -> "Gemini 4 Neon (Medium)"
     else -> ""
 }
 
@@ -116,11 +113,9 @@ fun availableModelsFor(kind: ConnectionKind): List<String> = when (kind) {
     )
     ConnectionKind.OPENAI_API -> listOf("gpt-4o", "gpt-4.1", "o3-mini", "o4-mini")
     ConnectionKind.GEMINI_API -> listOf("gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.0-flash")
-    ConnectionKind.CLAUDE_WEB -> listOf("Sonnet", "Opus", "Haiku")
-    // 확인한 계정의 웹 화면에는 모델 선택 버튼이 없었음 → 고정 목록을 두지 않음 (직접 입력은 가능)
-    ConnectionKind.CHATGPT_WEB -> emptyList()
-    ConnectionKind.GEMINI_WEB -> listOf("Gemini Neon", "Gemini Hydrogen", "자동")
-    ConnectionKind.REMOTE_WEB, ConnectionKind.REMOTE_CONTROL -> listOf(
+    // 웹 연결의 모델은 저장하지 않고 웹 메뉴에서 읽음 (새 모델이 생겨도 바로 보이도록)
+    ConnectionKind.CLAUDE_WEB, ConnectionKind.CHATGPT_WEB, ConnectionKind.GEMINI_WEB, ConnectionKind.REMOTE_WEB -> emptyList()
+    ConnectionKind.REMOTE_CONTROL -> listOf(
         "Gemini 4 Neon (Low)",
         "Gemini 4 Neon (Medium)",
         "Gemini 4 Neon (High)",
@@ -133,7 +128,7 @@ fun availableModelsFor(kind: ConnectionKind): List<String> = when (kind) {
 
 fun defaultModelFor(connection: AiConnection): String {
     val lower = connection.endpointUrl.lowercase()
-    if ((connection.kind == ConnectionKind.REMOTE_CONTROL || connection.kind == ConnectionKind.REMOTE_WEB) &&
+    if (connection.kind == ConnectionKind.REMOTE_CONTROL &&
         (lower.contains("/claude") || lower.contains("claude.ai"))
     ) {
         return "sonnet"
@@ -143,7 +138,7 @@ fun defaultModelFor(connection: AiConnection): String {
 
 fun availableModelsFor(connection: AiConnection): List<String> {
     val lower = connection.endpointUrl.lowercase()
-    if ((connection.kind == ConnectionKind.REMOTE_CONTROL || connection.kind == ConnectionKind.REMOTE_WEB) &&
+    if (connection.kind == ConnectionKind.REMOTE_CONTROL &&
         (lower.contains("/claude") || lower.contains("claude.ai"))
     ) {
         return listOf("sonnet", "opus", "haiku", "claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5")

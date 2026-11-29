@@ -802,14 +802,21 @@ fun SessionPane(
             }
             if (connection != null) {
                 var dynamicModels by remember(connection.id, connection.endpointUrl) { mutableStateOf<List<String>>(emptyList()) }
+                var loadingModels by remember(connection.id) { mutableStateOf(false) }
                 LaunchedEffect(showModelMenu, connection.id) {
                     if (showModelMenu) {
-                        dynamicModels = com.mbta.app.network.AiApiClient.fetchAvailableModels(connection)
+                        loadingModels = true
+                        // 웹은 이 세션의 창에서 읽음. 이전에 읽은 목록은 남기지 않고 새로 받음
+                        if (connection.usesHiddenWebBridge()) dynamicModels = emptyList()
+                        dynamicModels = com.mbta.app.network.AiApiClient.fetchAvailableModels(
+                            connection, com.mbta.app.model.webSessionKey(connection.id, session.id)
+                        )
+                        loadingModels = false
                     }
                 }
                 val models = dynamicModels.ifEmpty { availableModelsFor(connection) }
-                // 목록이 없어도 저장된 모델이 있으면 '웹 기본'으로 되돌릴 수 있게 보여줌
-                if ((models.isNotEmpty() || session.selectedModel.isNotBlank()) && showModelControls) {
+                // 웹 연결은 목록을 메뉴를 열 때 읽으므로 항상 보여줌
+                if ((models.isNotEmpty() || session.selectedModel.isNotBlank() || connection.usesHiddenWebBridge()) && showModelControls) {
                     val activeModel = session.selectedModel.ifBlank {
                         connection.model.ifBlank { defaultModelFor(connection) }
                     }
@@ -849,6 +856,13 @@ fun SessionPane(
                                         showModelMenu = false
                                         onSelectModel("")
                                     }
+                                )
+                            }
+                            if (connection.usesHiddenWebBridge() && models.isEmpty()) {
+                                DropdownMenuItem(
+                                    text = { Text(if (loadingModels) "웹에서 불러오는 중…" else "웹에서 모델 목록을 읽지 못함", fontSize = 12.sp) },
+                                    enabled = false,
+                                    onClick = {}
                                 )
                             }
                             models.forEach { m ->

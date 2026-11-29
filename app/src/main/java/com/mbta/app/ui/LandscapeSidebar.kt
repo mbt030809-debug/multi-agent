@@ -1,5 +1,6 @@
 package com.mbta.app.ui
 
+import com.mbta.app.model.usesHiddenWebBridge
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -272,11 +273,19 @@ private fun SidebarModelPicker(
     onSelectEffort: (AgentSession, AiConnection, String) -> Unit
 ) {
     var dynamicModels by remember(connection.id) { mutableStateOf<List<String>>(emptyList()) }
-    LaunchedEffect(connection.id) {
-        dynamicModels = com.mbta.app.network.AiApiClient.fetchAvailableModels(connection)
+    var showModel by remember { mutableStateOf(false) }
+    val isWeb = connection.usesHiddenWebBridge()
+    // 웹은 메뉴를 열 때마다 읽음 (그리기만 해도 웹 메뉴가 열리지 않게)
+    LaunchedEffect(connection.id, showModel) {
+        if (!isWeb || showModel) {
+            if (isWeb) dynamicModels = emptyList()
+            dynamicModels = com.mbta.app.network.AiApiClient.fetchAvailableModels(
+                connection, com.mbta.app.model.webSessionKey(connection.id, session.id)
+            )
+        }
     }
     val models = dynamicModels.ifEmpty { availableModelsFor(connection) }
-    if (models.isEmpty()) return
+    if (models.isEmpty() && !isWeb) return
     val activeModel = session.selectedModel.ifBlank { connection.model.ifBlank { defaultModelFor(connection) } }
     val efforts = availableEffortsFor(connection, activeModel, models)
     val activeEffort = when {
@@ -284,7 +293,6 @@ private fun SidebarModelPicker(
         efforts.any { it.equals("medium", ignoreCase = true) } -> "medium"
         else -> efforts.firstOrNull().orEmpty()
     }
-    var showModel by remember { mutableStateOf(false) }
     var showEffort by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
@@ -298,7 +306,7 @@ private fun SidebarModelPicker(
                 modifier = Modifier.clickable { showModel = true }
             ) {
                 Text(
-                    text = "$activeModel ▾",
+                    text = "${if (isWeb && session.selectedModel.isBlank()) "웹 기본" else activeModel} ▾",
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.primary,
                     maxLines = 1,
@@ -307,6 +315,15 @@ private fun SidebarModelPicker(
                 )
             }
             DropdownMenu(expanded = showModel, onDismissRequest = { showModel = false }) {
+                if (isWeb) {
+                    DropdownMenuItem(
+                        text = { Text("웹 기본", fontSize = 13.sp) },
+                        onClick = { showModel = false; onSelectModel(session, connection, "") }
+                    )
+                    if (models.isEmpty()) {
+                        DropdownMenuItem(text = { Text("웹에서 불러오는 중…", fontSize = 12.sp) }, enabled = false, onClick = {})
+                    }
+                }
                 models.forEach { m ->
                     DropdownMenuItem(
                         text = {

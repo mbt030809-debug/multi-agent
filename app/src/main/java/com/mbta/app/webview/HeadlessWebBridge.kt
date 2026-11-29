@@ -1,5 +1,9 @@
 package com.mbta.app.webview
 
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CompletableDeferred
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
@@ -822,6 +826,63 @@ class HeadlessWebBridge(
             onError = { _ -> }
         )
         wv.evaluateJavascript(js, null)
+    }
+
+    /** 웹 화면의 모델 메뉴를 열어 지금 고를 수 있는 모델 이름을 읽고 닫음. 이름은 저장하지 않으며, 읽지 못하면 빈 목록 */
+    suspend fun listWebModels(key: String, url: String): List<String> = withContext(Dispatchers.Main) {
+        // 전송 중에는 메뉴를 열면 입력이 섞일 수 있어 읽지 않음
+        if (pendingSendRunnables.containsKey(key)) return@withContext emptyList<String>()
+        ensureLoaded(key, url)
+        val wv = pool[key] ?: return@withContext emptyList<String>()
+        val reqId = "__lwm_$key"
+        val quotedReq = JSONObject.quote(reqId)
+        val result = CompletableDeferred<String>()
+        val js = """
+            (function() {
+                $DEEP_QUERY_JS
+                $FULL_CLICK_JS
+                $PICKER_FIND_JS
+                $MODEL_LIST_JS
+                var reported = false;
+                function send(names) { if (reported) return; reported = true; try { window.MbtABridge.onChunk($quotedReq, JSON.stringify(names)); } catch(e) {} }
+                var picker = findPicker();
+                if (!picker) { send([]); return; }
+                var visBefore = snapshotVisible();
+                function opened(selector) {
+                    return queryAllDeep(selector).filter(function(e) { return !visBefore.has(e) && isShown(e); }).map(function(e) {
+                        return { text: e.innerText || '', testId: (e.getAttribute('data-test-id') || '') + ' ' + (e.getAttribute('data-testid') || '') };
+                    });
+                }
+                function read() {
+                    var names = modelNames(opened('[role="menuitemradio"], [role="option"]'));
+                    if (!names.length) names = modelNames(opened('[role="menuitem"]').filter(function(i) { return /gpt|o[0-9]|opus|sonnet|haiku|gemini/i.test(i.text); }));
+                    return names;
+                }
+                function close() {
+                    var esc = { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true };
+                    (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', esc));
+                    setTimeout(function() { if (opened('[role="menuitemradio"], [role="option"], [role="menuitem"]').length) fullClick(picker); }, 250);
+                }
+                function finish(names) { close(); send(names); }
+                fullClick(picker);
+                setTimeout(function() { var n = read(); if (n.length) finish(n); }, 700);
+                setTimeout(function() { if (!reported) finish(read()); }, 1700);
+            })();
+        """.trimIndent()
+        pending[reqId] = PendingRequest(
+            inputTokens = 0L,
+            onChunk = { payload -> result.complete(payload) },
+            onDone = { _, _, _ -> },
+            onError = { _ -> }
+        )
+        wv.evaluateJavascript(js, null)
+        val payload = withTimeoutOrNull(5000L) { result.await() }
+        pending.remove(reqId)
+        log("listWebModels key=$key -> $payload")
+        runCatching {
+            val arr = org.json.JSONArray(payload ?: "[]")
+            List(arr.length()) { arr.getString(it) }
+        }.getOrDefault(emptyList())
     }
 
     /** claude.ai/code 모델 메뉴 하단 '노력(effort)' 항목을 눌러 적용 (낮음/중간/높음/엑스트라/최대) */
@@ -2698,6 +2759,23 @@ class HeadlessWebBridge(
                     if (toks.length && toks.every(function(t) { return nt.indexOf(normText(t)) !== -1; })) return 3;
                     return 0;
                 };
+            }
+        """
+
+        /** 모델 메뉴에서 읽은 항목 글자 → 모델 이름 목록. effort 항목과 업그레이드 안내 항목은 뺌 */
+        private const val MODEL_LIST_JS = """
+            function modelNames(items) {
+                var names = [];
+                for (var i = 0; i < items.length; i++) {
+                    if (/upsell/i.test(items[i].testId || '')) continue;
+                    var lines = String(items[i].text || '').split('\n').map(function(l) { return l.trim(); }).filter(function(l) { return l; });
+                    if (!lines.length) continue;
+                    if (/^(낮음|중간|보통|높음|매우 높음|엑스트라|최대|low|medium|high|extra( high)?|x-?high|max)( |$)/i.test(lines[0])) continue;
+                    // 설명이 첫 줄인 메뉴(Gemini)는 버전 숫자가 있는 짧은 줄이 모델 이름
+                    var name = lines.filter(function(l) { return /[0-9]/.test(l) && l.length <= 24; })[0] || lines[0];
+                    if (name.length <= 40 && names.indexOf(name) < 0) names.push(name);
+                }
+                return names;
             }
         """
 

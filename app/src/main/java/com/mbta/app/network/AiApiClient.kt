@@ -1,5 +1,6 @@
 package com.mbta.app.network
 
+import com.mbta.app.model.usesHiddenWebBridge
 import com.mbta.app.model.AiConnection
 import com.mbta.app.model.ChatMessage
 import com.mbta.app.model.ConnectionKind
@@ -135,7 +136,14 @@ object AiApiClient {
         Unit
     }
 
-    suspend fun fetchAvailableModels(connection: AiConnection): List<String> = withContext(Dispatchers.IO) {
+    /** 웹 연결의 모델 목록을 웹 화면에서 읽는 곳 (MainActivity 가 웹 창과 연결) */
+    var webModelSource: (suspend (AiConnection, String) -> List<String>)? = null
+
+    /** webKey: 읽을 웹 창. 세션이 없으면(설정 창) 연결의 창을 씀 */
+    suspend fun fetchAvailableModels(connection: AiConnection, webKey: String = connection.id): List<String> = withContext(Dispatchers.IO) {
+        if (connection.usesHiddenWebBridge()) {
+            return@withContext webModelSource?.invoke(connection, webKey).orEmpty()
+        }
         val fallback = com.mbta.app.model.availableModelsFor(connection)
         try {
             when (connection.kind) {
