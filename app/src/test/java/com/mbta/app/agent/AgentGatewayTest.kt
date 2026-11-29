@@ -1,0 +1,147 @@
+package com.mbta.app.agent
+
+import com.mbta.app.model.AiConnection
+import com.mbta.app.model.ConnectionKind
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AgentGatewayTest {
+    private val gemini = AiConnection(id = "g", name = "Gemini", kind = ConnectionKind.GEMINI_WEB, endpointUrl = "https://gemini.google.com/app")
+    private val api = AiConnection(id = "a", name = "API", kind = ConnectionKind.CLAUDE_API)
+
+    private class FakeWeb : WebPort {
+        val calls = mutableListOf<String>()
+        var switchJson = "{\"clicked\":\"Neon\",\"after\":\"Neon\",\"picker\":\"Old\"}"
+        var leftoverCard: String? = null
+        var url = "https://gemini.google.com/app/abc123"
+        var gate: CompletableDeferred<Unit>? = null
+        var sendCancelled = false
+        override suspend fun ensureLoaded(key: String, url: String) { calls.add("load $url") }
+        override suspend fun readQuestion(key: String): String? = leftoverCard
+        override suspend fun skipQuestion(key: String): Boolean { calls.add("skip"); leftoverCard = null; return true }
+        override suspend fun switchSetting(isModel: Boolean, key: String, value: String): String { calls.add("switch $value"); return switchJson }
+        override suspend fun send(request: AgentRequest, onChunk: (String) -> Unit): AgentReply {
+            calls.add("send ${request.prompt}")
+            onChunk("부분")
+            try { gate?.await() } catch (e: Throwable) { sendCancelled = true; throw e }
+            return AgentReply("답", inputTokens = 3, outputTokens = 4)
+        }
+        override fun currentUrl(key: String) = url
+        override fun checkIntervalMs(key: String) = 5L
+    }
+
+    private class FakeDirect : DirectPort {
+        var last: AgentRequest? = null
+        var progressCalls = 0
+        var delayMs = 0L
+        override suspend fun send(request: AgentRequest): AgentReply { last = request; delay(delayMs); return AgentReply("api답") }
+        override suspend fun progress(sessionId: String): List<String> { progressCalls++; return listOf("💬 a", "⚙️ tool", "💬 a") }
+    }
+
+    @Test
+    fun webPreparesThenSendsAndReturnsSavableUrl() = runBlocking {
+        val web = FakeWeb().apply { leftoverCard = "{\"question\":\"q\"}" }
+        val partials = mutableListOf<String>()
+        val notices = mutableListOf<String>()
+        val reply = AgentGateway(web, FakeDirect()).ask(
+            AgentRequest(gemini, "안녕", "g#1", webModel = "Neon"),
+            object : AgentListener {
+                override fun onPartial(text: String) { partials.add(text) }
+                override fun onNotice(message: String, long: Boolean) { notices.add(message) }
+            }
+        )
+        assertEquals(listOf("load https://gemini.google.com/app", "skip", "switch Neon", "send 안녕"), web.calls)
+        assertEquals("답", reply.text)
+        assertEquals("https://gemini.google.com/app/abc123", reply.conversationUrl)
+        assertEquals(listOf("부분"), partials)
+        assertTrue(reply.warnings.isEmpty())
+        assertEquals(2, notices.size)
+    }
+
+    @Test
+    fun appliedModelIsNotSwitchedAgainUntilForgotten() = runBlocking {
+        val web = FakeWeb()
+        val gateway = AgentGateway(web, FakeDirect())
+        val request = AgentRequest(gemini, "p", "g#1", webModel = "Neon")
+        gateway.ask(request)
+        gateway.ask(request)
+        assertEquals(1, web.calls.count { it == "switch Neon" })
+        gateway.forgetWebSettings("g#1")
+        gateway.ask(request)
+        assertEquals(2, web.calls.count { it == "switch Neon" })
+    }
+
+    @Test
+    fun failedSwitchAddsWarningAndRetriesNextTime() = runBlocking {
+        val web = FakeWeb().apply { switchJson = "{\"error\":\"nopicker\"}" }
+        val gateway = AgentGateway(web, FakeDirect())
+        val request = AgentRequest(gemini, "p", "g#1", webModel = "Neon")
+        val reply = gateway.ask(request)
+        assertTrue(reply.warnings.single().contains("모델 버튼을 못 찾음"))
+        assertTrue(reply.withWarnings(reply.text).endsWith("\n\n답"))
+        gateway.ask(request)
+        assertEquals(2, web.calls.count { it == "switch Neon" })
+        gateway.ask(request.copy(applyWebSettings = false))
+        assertEquals(2, web.calls.count { it == "switch Neon" })
+    }
+
+    @Test
+    fun unsavableUrlIsNotReturned() = runBlocking {
+        val web = FakeWeb().apply { url = "https://gemini.google.com/app" }
+        assertNull(AgentGateway(web, FakeDirect()).ask(AgentRequest(gemini, "p", "g#1")).conversationUrl)
+    }
+
+    @Test
+    fun cancellingAskCancelsWebSend() = runBlocking {
+        val web = FakeWeb().apply { gate = CompletableDeferred() }
+        val job = launch { AgentGateway(web, FakeDirect()).ask(AgentRequest(gemini, "p", "g#1")) }
+        while (web.calls.none { it.startsWith("send") }) yield()
+        job.cancelAndJoin()
+        assertTrue(web.sendCancelled)
+    }
+
+    @Test
+    fun apiGoesDirectWithoutProgressPolling() = runBlocking {
+        val direct = FakeDirect()
+        val web = FakeWeb()
+        val reply = AgentGateway(web, direct).ask(AgentRequest(api, "p", "a#1", sessionId = "s"))
+        assertEquals("api답", reply.text)
+        assertEquals("s", direct.last?.sessionId)
+        assertEquals(0, direct.progressCalls)
+        assertTrue(web.calls.isEmpty())
+    }
+
+    @Test
+    fun bridgeReportsFilteredProgressAndStopsAfterReply() = runBlocking {
+        val direct = FakeDirect().apply { delayMs = AgentGateway.PROGRESS_CHECK_MS * 2 + 300 }
+        val seen = mutableListOf<List<String>>()
+        val cli = AiConnection(id = "c", name = "CLI", kind = ConnectionKind.TERMUX_CLI)
+        val result = async {
+            AgentGateway(FakeWeb(), direct).ask(
+                AgentRequest(cli, "p", "c#1", sessionId = "s"),
+                object : AgentListener { override fun onProgress(lines: List<String>) { seen.add(lines) } }
+            )
+        }
+        result.await()
+        assertEquals(listOf("💬 a"), seen.first())
+        val calls = direct.progressCalls
+        delay(AgentGateway.PROGRESS_CHECK_MS + 200)
+        assertEquals(calls, direct.progressCalls)
+    }
+
+    @Test
+    fun cardLinesAreRemovedFromReplyText() {
+        val card = "{\"question\":\"색을 고르세요\",\"options\":[{\"label\":\"빨강\"}]}"
+        assertEquals("본문", removeCardLines("본문\n색을 고르세요\n1\n빨강\n건너뛰기", card))
+        assertEquals("글", stripAskMarker(withAskMarker("글", card)))
+    }
+}

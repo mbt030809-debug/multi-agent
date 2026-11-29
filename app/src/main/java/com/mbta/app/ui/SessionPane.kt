@@ -98,6 +98,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.mbta.app.agent.stripAskMarker
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AgentTokenUsage
 import com.mbta.app.model.AiConnection
@@ -310,26 +311,6 @@ private fun formatBytes(n: Long): String = when {
     else -> "${n}B"
 }
 
-/** 웹 화면에서 긁은 응답 텍스트에서 질문 카드(질문/선택지/기타/건너뛰기/제출) 줄을 제거 */
-internal fun removeCardLines(text: String, cardJson: String?): String {
-    if (cardJson.isNullOrBlank()) return text
-    return runCatching {
-        val obj = org.json.JSONObject(cardJson)
-        val drop = mutableSetOf("기타", "건너뛰기", "제출", "skip", "submit", "other")
-        obj.optString("question").trim().takeIf { it.isNotEmpty() }?.let { drop.add(it) }
-        val arr = obj.optJSONArray("options")
-        if (arr != null) {
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                o.optString("label").trim().takeIf { it.isNotEmpty() }?.let { drop.add(it) }
-                o.optString("description").trim().takeIf { it.isNotEmpty() }?.let { drop.add(it) }
-            }
-        }
-        text.lines().filter { it.trim() !in drop && !it.trim().matches(Regex("^\\d+$")) }
-            .joinToString("\n").replace(Regex("\\n{3,}"), "\n\n").trim()
-    }.getOrDefault(text)
-}
-
 internal data class FileRef(val name: String, val url: String?, val path: String?)
 
 private const val FILE_EXTS = "apk|zip|pdf|png|jpe?g|gif|webp|mp4|mp3|csv|xlsx?|docx?|pptx?|tar|gz|7z|html?|txt|md|json|log"
@@ -489,7 +470,6 @@ private val loginWarningDismissed = mutableSetOf<String>()
 
 private val askMarkerRegex = Regex("<<ASK>>([\\s\\S]*?)<</ASK>>")
 
-internal fun stripAskMarker(text: String): String = text.replace(askMarkerRegex, "").trim()
 
 /** AI가 보낸 구조화 질문(<<ASK>>{json}<</ASK>>)을 그대로 파싱 — AskUserQuestion 입력 형식과 단순 형식 모두 지원 */
 internal fun parseAskMarker(raw: String): DetectedQuestion? {
