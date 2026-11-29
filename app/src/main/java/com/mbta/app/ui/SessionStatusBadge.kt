@@ -1,0 +1,121 @@
+package com.mbta.app.ui
+
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import com.mbta.app.model.AgentSession
+import com.mbta.app.model.AiConnection
+import com.mbta.app.model.MessageRole
+
+/** 모든 상태 마크가 차지하는 칸 */
+private val BadgeSize = 12.dp
+
+/** 마크를 그리는 격자 크기. 아래 모든 좌표는 이 격자 기준이며 마크는 칸을 거의 가득 채움 */
+private const val GRID = 24f
+private const val STROKE = 4f
+
+/** 선으로 긋는 부분(strokes), 채우는 부분(fills), 점(dots: x, y, 반지름) */
+private class Mark(
+    val strokes: List<String> = emptyList(),
+    val fills: List<String> = emptyList(),
+    val dots: List<Triple<Float, Float, Float>> = emptyList(),
+    val strokeWidth: Float = STROKE
+)
+
+private val ExclaimMark = Mark(
+    strokes = listOf("M12 4.2 L12 12.8"),
+    dots = listOf(Triple(12f, 20.2f, 3.2f)),
+    // 폭이 좁은 모양이라 다른 마크와 비슷한 무게로 보이도록 더 굵게
+    strokeWidth = 5.8f
+)
+private val QuestionMark = Mark(
+    strokes = listOf("M6 7.8 C6 4.4 8.6 2.6 12 2.6 C15.5 2.6 18.1 4.6 18.1 7.8 C18.1 11.8 12 11.7 12 15.4"),
+    dots = listOf(Triple(12f, 21f, 2.6f))
+)
+private val CheckMark = Mark(
+    strokes = listOf("M3.4 12.8 L9.2 18.6 L20.6 6")
+)
+private val SpinnerMark = Mark(
+    strokes = listOf(
+        "M19.73 9.93 C18.18 4.16 11.09 2.06 6.65 6.05",
+        "M4.27 14.07 C5.82 19.84 12.91 21.94 17.35 17.95"
+    ),
+    fills = listOf(
+        "M3.76 8.66 L4.52 2.72 L9.74 8.52 Z",
+        "M20.24 15.34 L19.48 21.28 L14.26 15.48 Z"
+    )
+)
+/** 확인을 마치고 쉬는 세션: 초승달 */
+private val MoonMark = Mark(
+    fills = listOf("M13.6 2.4 C7.6 3 3 7.8 3 13.4 C3 18.4 7.2 22 12.4 22 C16.6 22 20.2 19.6 21.6 15.8 C15.2 17.8 9.8 13.6 10.2 8.2 C10.4 5.8 11.6 3.8 13.6 2.4 Z")
+)
+
+@Composable
+private fun StatusIcon(description: String, color: Color, mark: Mark, rotation: Float = 0f) {
+    val strokes = remember(mark) { mark.strokes.map { PathParser().parsePathString(it).toPath() } }
+    val fills = remember(mark) { mark.fills.map { PathParser().parsePathString(it).toPath() } }
+    Canvas(Modifier.size(BadgeSize).semantics { contentDescription = description }) {
+        val unit = size.minDimension / GRID
+        scale(unit, unit, pivot = Offset.Zero) {
+            rotate(rotation, pivot = Offset(GRID / 2, GRID / 2)) {
+                strokes.forEach { drawPath(it, color, style = Stroke(mark.strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)) }
+                fills.forEach { drawPath(it, color) }
+                mark.dots.forEach { (x, y, r) -> drawCircle(color, radius = r, center = Offset(x, y)) }
+            }
+        }
+    }
+}
+
+/** 세션 상태 마크(배경 없이 색을 마크에 넣음): 진행중(파랑 회전 화살표) / 오류(빨강 !) / 질문(주황 ?) / 완료 미확인(초록 체크) / 확인함(회색 초승달) */
+@Composable
+internal fun SessionStatusBadge(
+    sess: AgentSession,
+    conn: AiConnection?,
+    sending: Boolean,
+    unreadDone: Boolean
+) {
+    val last = sess.messages.lastOrNull()
+    val hasQuestion = remember(last?.id, last?.content, sending) {
+        !sending && last != null && last.role == MessageRole.ASSISTANT && !last.isError &&
+            detectQuestionPrompt(
+                last.content,
+                structuredOnly = conn?.endpointUrl?.lowercase()?.let { it.contains("/claude") || it.contains("claude.ai") } == true
+            ) != null
+    }
+    when {
+        sending -> {
+            val rot by rememberInfiniteTransition(label = "spin").animateFloat(
+                initialValue = 0f,
+                targetValue = 360f,
+                animationSpec = infiniteRepeatable(tween(1000, easing = LinearEasing), RepeatMode.Restart),
+                label = "rot"
+            )
+            // 화살촉이 반시계 방향이므로 반대로 회전
+            StatusIcon("진행 중", Color(0xFF3B82F6), SpinnerMark, rotation = -rot)
+        }
+        last?.isError == true -> StatusIcon("오류", Color(0xFFEF4444), ExclaimMark)
+        hasQuestion -> StatusIcon("질문", Color(0xFFF59E0B), QuestionMark)
+        unreadDone -> StatusIcon("완료", Color(0xFF22C55E), CheckMark)
+        else -> StatusIcon("대기", Color(0xFF8B90A5), MoonMark)
+    }
+}

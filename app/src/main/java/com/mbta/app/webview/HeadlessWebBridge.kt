@@ -10,9 +10,12 @@ import android.os.Looper
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -38,9 +41,26 @@ class HeadlessWebBridge(
 ) {
     private val pool = mutableMapOf<String, WebView>()
     private val loadedUrls = mutableMapOf<String, Boolean>()
+    /** 마지막으로 사용한 시각 — 유휴 WebView 휴면 판정용 */
+    private val lastUsedAt = mutableMapOf<String, Long>()
+    /** 휴면시킨 WebView 의 마지막 주소 — 다시 만들 때 같은 대화를 연다 */
+    private val sleptUrls = mutableMapOf<String, String>()
+    /** 웹 화면 직접 보기·로그인처럼 작업이 없어도 닫으면 안 되는 key */
+    private var keepAliveKeys: Set<String> = emptySet()
+    /** 지금 화면에서 보고 있는 세션의 key */
+    private var viewedKeys: Set<String> = emptySet()
+    private var appForeground = true
+    /** 요청별로 답변이 마지막으로 바뀐 시각 — 정지 안내용 */
+    private val lastProgressAt = mutableMapOf<String, Long>()
+    private var hiddenHost: FrameLayout? = null
     private val targetUrls = mutableMapOf<String, String>()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val logs = ArrayDeque<String>()
+
+    init {
+        // adb(무선 디버깅) 승인된 기기에서만 접근 가능한 WebView 원격 디버깅 (DOM/전송 버튼 구조 확인용)
+        runCatching { WebView.setWebContentsDebuggingEnabled(true) }
+    }
 
     private fun log(msg: String) {
         val ts = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
@@ -97,22 +117,33 @@ class HeadlessWebBridge(
     private val pending = mutableMapOf<String, PendingRequest>()
     private val activeReqByKey = mutableMapOf<String, String>()
     private val pendingAutoUploadUris = mutableMapOf<String, Uri>()
+    /** 지연 전송(postDelayed) 중인 프롬프트 주입 작업 — 중지/해제 시 제거하려고 key별로 보관 */
+    private val pendingSendRunnables = mutableMapOf<String, Runnable>()
+    /** 메인 프레임 로드 실패가 난 key — 이후 onPageFinished 가 loaded=true 로 덮어쓰지 않게 함 */
+    private val loadFailedKeys = mutableSetOf<String>()
+
+    init {
+        mainHandler.postDelayed({ idleSweep.run() }, IdleWebViewPolicy.SWEEP_MS)
+    }
+
+    /** 렌더러 종료 등으로 WebView 가 풀에서 사라졌을 때 호출 (세션 키). 외부 캐시 무효화용 */
+    var onWebViewDropped: ((String) -> Unit)? = null
+    /** 웹 자동화가 로그인 필요(NEED_LOGIN)를 보고했을 때 호출 (세션 키) */
+    var onNeedLogin: ((String) -> Unit)? = null
 
     fun cancelActiveRequest(key: String) {
+        pendingSendRunnables.remove(key)?.let { mainHandler.removeCallbacks(it) }
         val reqId = activeReqByKey.remove(key)
-        if (reqId != null) pending.remove(reqId)
+        if (reqId != null) { pending.remove(reqId); lastProgressAt.remove(reqId) }
         val wv = pool[key] ?: return
         val js = """
             (function() {
                 try {
-                    if (window.__mbtaTimers) {
-                        Object.keys(window.__mbtaTimers).forEach(function(k) {
-                            var t = window.__mbtaTimers[k];
-                            if (t && t.wait) clearInterval(t.wait);
-                            if (t && t.poll) clearInterval(t.poll);
-                        });
-                        window.__mbtaTimers = {};
+                    if (Array.isArray(window.__mbtaTimers)) {
+                        window.__mbtaTimers.forEach(function(t) { clearTimeout(t); clearInterval(t); });
                     }
+                    window.__mbtaTimers = [];
+                    window.__mbtaReqId = null;
                     var stopBtn = document.querySelector('button[aria-label*="Stop" i], button[aria-label*="중지"], button[data-testid="stop-button"]');
                     if (stopBtn) stopBtn.click();
                 } catch(e) {}
@@ -122,22 +153,17 @@ class HeadlessWebBridge(
     }
 
     /** 웹 화면에서 긁어온 텍스트의 아이콘 폰트 글리프(사설 영역 문자)와 낱자 한자 줄을 제거 */
-    private fun cleanWebText(raw: String): String {
+    private fun cleanWebText(raw: String, final: Boolean = true): String {
         if (raw.startsWith("__")) return raw
-        return raw
-            .replace(Regex("[\\uE000-\\uF8FF]"), "")
-            .lines()
-            .filter { line -> !Regex("^\\s*[\\u4E00-\\u9FFF]\\s*$").matches(line) }
-            .joinToString("\n")
-            .replace(Regex("\\n{3,}"), "\n\n")
-            .trim()
+        return WebTextCleaner.clean(raw, final)
     }
 
     private inner class JsBridge {
         @JavascriptInterface
         fun onChunk(requestId: String, text: String) {
             mainHandler.post {
-                pending[requestId]?.onChunk?.invoke(cleanWebText(text))
+                lastProgressAt[requestId] = System.currentTimeMillis()
+                pending[requestId]?.onChunk?.invoke(cleanWebText(text, final = false))
             }
         }
 
@@ -145,6 +171,8 @@ class HeadlessWebBridge(
         fun onDone(requestId: String, finalText: String) {
             mainHandler.post {
                 log("onDone req=$requestId len=${finalText.length}")
+                lastProgressAt.remove(requestId)
+                activeReqByKey.entries.firstOrNull { it.value == requestId }?.let { touch(it.key) }
                 val req = pending.remove(requestId) ?: return@post
                 val cleaned = cleanWebText(finalText)
                 val outTokens = ceil(cleaned.length / 3.0).toLong().coerceAtLeast(1L)
@@ -156,15 +184,32 @@ class HeadlessWebBridge(
         fun onError(requestId: String, code: String, message: String) {
             mainHandler.post {
                 log("onError req=$requestId code=$code msg=$message")
+                lastProgressAt.remove(requestId)
+                activeReqByKey.entries.firstOrNull { it.value == requestId }?.let { touch(it.key) }
+                if (code == "NEED_LOGIN") {
+                    activeReqByKey.entries.firstOrNull { it.value == requestId }?.key?.let { onNeedLogin?.invoke(it) }
+                }
                 val req = pending.remove(requestId) ?: return@post
                 req.onError(message)
             }
         }
     }
 
+    /** 메인 프레임 로드 실패: 진행 중 요청이 있으면 오류로 끝내고 로드 상태를 미완료로 둠 */
+    private fun markLoadFailed(key: String, msg: String) {
+        loadFailedKeys.add(key)
+        loadedUrls[key] = false
+        val reqId = activeReqByKey.remove(key) ?: return
+        val req = pending.remove(reqId) ?: return
+        req.onError(msg)
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
-    fun getOrCreateWebView(key: String, url: String): WebView {
+    fun getOrCreateWebView(key: String, requestedUrl: String): WebView {
+        touch(key)
         pool[key]?.let { return it }
+        // 휴면했던 창은 마지막 주소로 복원. 호출자가 대화 주소를 따로 주면 navigateIfNeeded 가 이어서 이동시킴
+        val url = sleptUrls.remove(key) ?: requestedUrl
         targetUrls[key] = url
         log("createWebView key=$key url=$url")
 
@@ -174,6 +219,8 @@ class HeadlessWebBridge(
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
             setBackgroundColor(Color.parseColor("#11111B"))
+            // 백그라운드에서도 렌더러 우선순위를 유지해 페이지 정지를 줄임
+            runCatching { setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false) }
 
             settings.apply {
                 javaScriptEnabled = true
@@ -196,6 +243,7 @@ class HeadlessWebBridge(
             webViewClient = object : WebViewClient() {
                 override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                     super.onPageStarted(view, url, favicon)
+                    loadFailedKeys.remove(key)
                     log("onPageStarted key=$key url=$url")
                     view?.evaluateJavascript(
                         """
@@ -218,9 +266,50 @@ class HeadlessWebBridge(
 
                 override fun onPageFinished(view: WebView?, loadedUrl: String?) {
                     super.onPageFinished(view, loadedUrl)
-                    loadedUrls[key] = true
-                    log("onPageFinished key=$key url=$loadedUrl")
+                    if (key !in loadFailedKeys) loadedUrls[key] = true
+                    log("onPageFinished key=$key url=$loadedUrl failed=${key in loadFailedKeys}")
                     CookieManager.getInstance().flush()
+                }
+
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: WebResourceError?
+                ) {
+                    super.onReceivedError(view, request, error)
+                    if (request?.isForMainFrame != true) return
+                    val desc = error?.description?.toString()?.takeIf { it.isNotBlank() } ?: "알 수 없는 오류"
+                    log("onReceivedError key=$key code=${error?.errorCode} desc=$desc")
+                    markLoadFailed(key, "페이지 로드 실패: $desc")
+                }
+
+                override fun onReceivedHttpError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    errorResponse: WebResourceResponse?
+                ) {
+                    super.onReceivedHttpError(view, request, errorResponse)
+                    if (request?.isForMainFrame != true) return
+                    val status = errorResponse?.statusCode ?: 0
+                    // 401/403/429 등은 로그인·보안 확인 페이지가 뒤이어 정상 로드되는 경우가 많아 서버 오류(5xx)만 실패로 처리
+                    if (status < 500) { log("onReceivedHttpError key=$key status=$status (무시)"); return }
+                    log("onReceivedHttpError key=$key status=$status")
+                    markLoadFailed(key, "페이지 로드 실패: HTTP $status")
+                }
+
+                override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                    log("onRenderProcessGone key=$key didCrash=${detail?.didCrash()}")
+                    markLoadFailed(key, "페이지 로드 실패: 웹 렌더러가 종료되었습니다")
+                    // 죽은 WebView 는 풀에서 빼고 해제 — 다음 요청 때 새로 만든다
+                    pool.remove(key)?.let { dead ->
+                        (dead.parent as? ViewGroup)?.removeView(dead)
+                        mainHandler.post { runCatching { dead.destroy() } }
+                    }
+                    loadedUrls.remove(key)
+                    targetUrls.remove(key)
+                    loadFailedKeys.remove(key)
+                    onWebViewDropped?.invoke(key)
+                    return true
                 }
 
                 override fun shouldOverrideUrlLoading(
@@ -268,7 +357,108 @@ class HeadlessWebBridge(
         }
 
         pool[key] = webView
+        hiddenHost?.addView(webView)
         return webView
+    }
+
+    private fun touch(key: String) {
+        lastUsedAt[key] = System.currentTimeMillis()
+    }
+
+    private fun isBusy(key: String): Boolean =
+        pendingSendRunnables.containsKey(key) || activeReqByKey[key]?.let { pending.containsKey(it) } == true
+
+    fun setViewState(viewed: Set<String>, keepAlive: Set<String>) {
+        // 목록에서 빠지는 창은 이 순간부터 유휴 시간을 잼
+        (keepAliveKeys - keepAlive).forEach { touch(it) }
+        keepAliveKeys = keepAlive
+        if (viewed == viewedKeys) return
+        viewedKeys = viewed
+        applyCheckIntervals()
+    }
+
+    fun setAppForeground(foreground: Boolean) {
+        if (foreground == appForeground) return
+        appForeground = foreground
+        applyCheckIntervals()
+    }
+
+    fun checkIntervalFor(key: String): Long =
+        IdleWebViewPolicy.checkIntervalMs(appForeground && key in viewedKeys)
+
+    private fun applyCheckIntervals() {
+        pool.forEach { (key, wv) ->
+            if (isBusy(key)) {
+                wv.evaluateJavascript("window.__mbtaSetInterval && window.__mbtaSetInterval(${checkIntervalFor(key)});", null)
+            }
+        }
+    }
+
+    /** 팬딩으로 닫힌 창을 입력을 시작할 때 미리 열어 둠 */
+    fun prewake(key: String, url: String) {
+        getOrCreateWebView(key, url)
+    }
+
+    /** 이 세션(서브 대화 포함)의 웹 답변이 안내 기준 이상 멈춰 있으면 멈춘 초, 아니면 0 */
+    fun stalledSeconds(sessionId: String): Long {
+        val now = System.currentTimeMillis()
+        val stalledMs = activeReqByKey.entries
+            .filter { it.key.substringAfter('#', "").substringBefore('~') == sessionId && pending.containsKey(it.value) }
+            .mapNotNull { entry -> lastProgressAt[entry.value]?.let { now - it } }
+            .maxOrNull() ?: 0L
+        return if (stalledMs >= IdleWebViewPolicy.STALL_NOTICE_MS) stalledMs / 1000L else 0L
+    }
+
+    /** 작업이 끝나고 보고 있지 않은 WebView 를 닫아 메모리·CPU 를 돌려줌 (대화 주소는 기억) */
+    private fun sleepIdleWebViews() {
+        val now = System.currentTimeMillis()
+        pool.keys.toList()
+            .filter { IdleWebViewPolicy.shouldSleep(it in keepAliveKeys, isBusy(it), now - (lastUsedAt[it] ?: now)) }
+            .forEach { key ->
+                val lastUrl = pool[key]?.url.orEmpty()
+                val loadOk = loadedUrls[key] == true
+                log("sleepWebView key=$key url=$lastUrl")
+                releaseWebView(key)
+                if (loadOk && lastUrl.startsWith("http")) sleptUrls[key] = lastUrl
+                onWebViewDropped?.invoke(key)
+            }
+    }
+
+    private val idleSweep = object : Runnable {
+        override fun run() {
+            runCatching { sleepIdleWebViews() }
+            mainHandler.postDelayed(this, IdleWebViewPolicy.SWEEP_MS)
+        }
+    }
+
+    /** 창을 만들고(또는 깨우고) 로딩이 끝날 때까지 기다림. 모델 전환처럼 페이지가 필요한 작업 전에 호출 */
+    suspend fun ensureLoaded(key: String, url: String) {
+        val fresh = pool[key] == null
+        getOrCreateWebView(key, url)
+        if (!fresh && loadedUrls[key] == true) return
+        var waited = 0L
+        while (loadedUrls[key] != true && key !in loadFailedKeys && waited < 15000L) {
+            kotlinx.coroutines.delay(250L)
+            waited += 250L
+        }
+        // 로딩 완료 후에도 웹 앱이 화면과 이전 대화를 그릴 시간이 필요
+        kotlinx.coroutines.delay(IdleWebViewPolicy.SETTLE_MS)
+        touch(key)
+    }
+
+    /** 같은 연결(같은 로그인 쿠키·출처)의 열려 있는 창 — 사용량·계정 조회는 아무 창이나 쓰면 됨 */
+    private fun anyViewOf(connKey: String): WebView? =
+        pool[connKey] ?: pool.entries.firstOrNull { it.key.startsWith("$connKey#") && loadedUrls[it.key] == true }?.value
+
+    /** 숨은 호스트를 등록하고 이미 열려 있는 창을 모두 붙임 (여기서는 새 창을 만들지 않음) */
+    fun bindHiddenHost(host: FrameLayout) {
+        hiddenHost = host
+        pool.values.forEach { wv ->
+            if (wv.parent !== host) {
+                (wv.parent as? ViewGroup)?.removeView(wv)
+                host.addView(wv)
+            }
+        }
     }
 
     fun attachToHiddenHost(host: FrameLayout, key: String, url: String) {
@@ -464,16 +654,41 @@ class HeadlessWebBridge(
         val wv = getOrCreateWebView(key, conversationUrl.ifBlank { url })
         val navigated = if (conversationUrl.isNotBlank()) navigateIfNeeded(key, conversationUrl) else false
         val reqId = UUID.randomUUID().toString()
+        // 같은 WebView에서 진행 중이던 이전 요청은 새 요청이 타이머를 정리하므로 끝나지 않음 → 오류로 종료시켜 대기 상태로 남지 않게 함
+        activeReqByKey[key]?.let { oldId ->
+            pending.remove(oldId)?.let { old -> mainHandler.post { old.onError("새 요청이 시작되어 이전 요청을 중단했습니다.") } }
+        }
         activeReqByKey[key] = reqId
         log("sendPrompt key=$key kind=${kind.name} navigated=$navigated loaded=${loadedUrls[key]} wvUrl=${wv.url}")
         val estInput = ceil(prompt.length / 3.0).toLong().coerceAtLeast(1L)
         pending[reqId] = PendingRequest(estInput, onChunk, onDone, onError)
 
-        val delayMs = if (!navigated && loadedUrls[key] == true) 50L else 3500L
-        mainHandler.postDelayed({
-            val js = buildAutomationJs(reqId, kind.name, prompt)
-            wv.evaluateJavascript(js, null)
-        }, delayMs)
+        val ready = !navigated && loadedUrls[key] == true
+        // 같은 key 의 이전 지연 전송은 새 요청으로 대체되므로 취소 (이전 프롬프트가 뒤늦게 주입되지 않게)
+        pendingSendRunnables.remove(key)?.let { mainHandler.removeCallbacks(it) }
+        var waitedMs = 0L
+        val sendRunnable = object : Runnable {
+            var settled = ready
+            override fun run() {
+                if (!settled) {
+                    if (loadedUrls[key] != true && waitedMs < 15000L) {
+                        waitedMs += 250L
+                        mainHandler.postDelayed(this, 250L)
+                    } else {
+                        // 이전 대화가 다 그려지기 전에 보내면 옛 답변을 새 답변으로 읽을 수 있어 잠시 더 기다림
+                        settled = true
+                        mainHandler.postDelayed(this, IdleWebViewPolicy.SETTLE_MS)
+                    }
+                    return
+                }
+                pendingSendRunnables.remove(key)
+                touch(key)
+                lastProgressAt[reqId] = System.currentTimeMillis()
+                wv.evaluateJavascript(buildAutomationJs(reqId, kind.name, prompt, checkIntervalFor(key)), null)
+            }
+        }
+        pendingSendRunnables[key] = sendRunnable
+        mainHandler.postDelayed(sendRunnable, if (ready) 50L else 500L)
     }
 
     suspend fun sendPromptSuspend(
@@ -481,13 +696,20 @@ class HeadlessWebBridge(
         kind: ConnectionKind,
         url: String,
         prompt: String,
+        conversationUrl: String = "",
         onChunk: (String) -> Unit = {}
     ): Pair<Triple<String, Long, Long>, String?> = suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation {
+            // 앱에서 중지하면 웹 AI의 생성도 멈춤
+            if (Looper.myLooper() == Looper.getMainLooper()) cancelActiveRequest(key)
+            else mainHandler.post { cancelActiveRequest(key) }
+        }
         sendPrompt(
             key = key,
             kind = kind,
             url = url,
             prompt = prompt,
+            conversationUrl = conversationUrl,
             onChunk = onChunk,
             onDone = { finalText, inTok, outTok ->
                 if (cont.isActive) cont.resume(Triple(finalText, inTok, outTok) to null)
@@ -531,22 +753,44 @@ class HeadlessWebBridge(
                 var picker = findPicker();
                 if (!picker) { res.error = 'nopicker'; send(); return; }
                 res.picker = pickerLabel(picker).replace(/\s+/g, ' ').slice(0, 40);
+                var visBefore = snapshotVisible();
                 var done = false;
+                // 정규화: 소문자, 공백/하이픈/점 제거. 등급 1=완전 일치, 2=메뉴 텍스트가 target 포함, 3=target 토큰(claude 제외) 전부 포함
+                function normText(s) { return (s || '').toLowerCase().replace(/[\s\-.]+/g, ''); }
+                var targetN = normText(target);
+                var targetToks = target.toLowerCase().split(/[\s\-.]+/).filter(function(t) { return t && t !== 'claude'; });
+                function matchTier(txt) {
+                    var nt = normText(txt);
+                    if (!nt || !targetN) return 0;
+                    if (nt === targetN) return 1;
+                    if (nt.indexOf(targetN) !== -1) return 2;
+                    if (targetToks.length && targetToks.every(function(t) { return nt.indexOf(normText(t)) !== -1; })) return 3;
+                    return 0;
+                }
                 function pick() {
                     if (done) return;
                     var items = queryAllDeep('[role="menuitem"], [role="option"], [role="menuitemradio"], li, button, div');
+                    var best = null;
                     for (var j = 0; j < items.length; j++) {
                         var el = items[j];
+                        if (visBefore.has(el) || !isShown(el)) continue;
                         if (el === picker || picker.contains(el) || el.contains(picker)) continue;
                         if (el.children && el.children.length > 4) continue;
                         var txt = (el.innerText || '').toLowerCase().trim();
                         if (!txt || txt.length > 60) continue;
-                        if (txt.indexOf(target) !== -1 || target.indexOf(txt) !== -1) {
-                            done = true;
-                            res.clicked = txt.replace(/\s+/g, ' ').slice(0, 40);
-                            fullClick(el);
-                            return;
+                        var tier = matchTier(txt);
+                        if (!tier) continue;
+                        // 순위: 등급 → 역할 없는 일반 div 는 마지막 → 가장 짧은 텍스트
+                        var divPen = (el.tagName === 'DIV' && !(el.getAttribute && el.getAttribute('role'))) ? 1 : 0;
+                        var key = [tier, divPen, txt.length];
+                        if (!best || key[0] < best.key[0] || (key[0] === best.key[0] && (key[1] < best.key[1] || (key[1] === best.key[1] && key[2] < best.key[2])))) {
+                            best = { el: el, txt: txt, key: key };
                         }
+                    }
+                    if (best) {
+                        done = true;
+                        res.clicked = best.txt.replace(/\s+/g, ' ').slice(0, 40);
+                        fullClick(best.el);
                     }
                 }
                 fullClick(picker);
@@ -557,6 +801,7 @@ class HeadlessWebBridge(
                         var items = queryAllDeep('[role="menuitem"], [role="option"], [role="menuitemradio"], li, button, div');
                         for (var q = 0; q < items.length && res.sample.length < 14; q++) {
                             var e2 = items[q];
+                            if (visBefore.has(e2) || !isShown(e2)) continue;
                             if (e2.children && e2.children.length > 4) continue;
                             var t2 = (e2.innerText || '').trim().replace(/\s+/g, ' ');
                             if (t2 && t2.length <= 40) res.sample.push(t2);
@@ -611,10 +856,12 @@ class HeadlessWebBridge(
                 var res = { picker: null, clicked: null, after: '', sample: [] };
                 function send() { try { window.MbtABridge.onChunk($quotedReq, JSON.stringify(res)); } catch(e) {} }
                 var picker = findPicker();
+                var visBefore = snapshotVisible();
                 function clickEffort() {
                     var items = queryAllDeep('[role="menuitem"], [role="option"], [role="menuitemradio"], li, button, div');
                     for (var j = 0; j < items.length; j++) {
                         var el = items[j];
+                        if (visBefore.has(el) || !isShown(el)) continue;
                         if (el.children && el.children.length > 4) continue;
                         if (picker && (el === picker || picker.contains(el) || el.contains(picker))) continue;
                         var txt = (el.innerText || '').trim().split('\n')[0].trim().toLowerCase();
@@ -641,6 +888,7 @@ class HeadlessWebBridge(
                         var items = queryAllDeep('[role="menuitem"], [role="option"], [role="menuitemradio"], li, button, div');
                         for (var q = 0; q < items.length && res.sample.length < 14; q++) {
                             var e2 = items[q];
+                            if (visBefore.has(e2) || !isShown(e2)) continue;
                             if (e2.children && e2.children.length > 4) continue;
                             var t2 = (e2.innerText || '').trim().replace(/\s+/g, ' ');
                             if (t2 && t2.length <= 40) res.sample.push(t2);
@@ -669,15 +917,26 @@ class HeadlessWebBridge(
 
     /** 세션 삭제 시 해당 세션 전용 WebView 해제 */
     fun releaseWebView(key: String) {
-        activeReqByKey.remove(key)?.let { pending.remove(it) }
+        pendingSendRunnables.remove(key)?.let { mainHandler.removeCallbacks(it) }
+        activeReqByKey.remove(key)?.let { pending.remove(it); lastProgressAt.remove(it) }
+        sleptUrls.remove(key)
+        lastUsedAt.remove(key)
         val wv = pool.remove(key) ?: return
         loadedUrls.remove(key)
+        loadFailedKeys.remove(key)
         targetUrls.remove(key)
         (wv.parent as? ViewGroup)?.removeView(wv)
         wv.destroy()
     }
 
     fun clickWebActionButton(key: String, label: String, onResult: (Boolean) -> Unit = {}) {
+        val slept = sleptUrls[key]
+        if (pool[key] == null && slept != null) {
+            getOrCreateWebView(key, slept)
+            mainHandler.postDelayed({ clickWebActionButton(key, label, onResult) }, 6000L)
+            return
+        }
+        touch(key)
         val wv = pool[key]
         if (wv == null) {
             onResult(false)
@@ -726,10 +985,10 @@ class HeadlessWebBridge(
         }
     }
 
-    fun fetchClaudeWebUsagePercent(key: String, onResult: (Int?, String) -> Unit) {
-        val wv = pool[key]
+    fun fetchClaudeWebUsagePercent(key: String, onResult: (Int?, String, Long, Long) -> Unit) {
+        val wv = anyViewOf(key)
         if (wv == null) {
-            onResult(null, "")
+            onResult(null, "", 0L, 0L)
             return
         }
         val js = """
@@ -753,7 +1012,9 @@ class HeadlessWebBridge(
                             var parts = [];
                             if (h5 !== null) parts.push('5시간 ' + h5 + '%');
                             if (d7 !== null) parts.push('주간 ' + d7 + '%');
-                            var payload = primary + '|' + parts.join(' · ');
+                            var r5 = data.five_hour && data.five_hour.resets_at ? (new Date(data.five_hour.resets_at).getTime() || 0) : 0;
+                            var r7 = data.seven_day && data.seven_day.resets_at ? (new Date(data.seven_day.resets_at).getTime() || 0) : 0;
+                            var payload = primary + '|' + parts.join(' · ') + '|' + r5 + '|' + r7;
                             window.MbtABridge && window.MbtABridge.onChunk('__usage_' + '$key', payload);
                         })
                         .catch(function(){});
@@ -765,10 +1026,12 @@ class HeadlessWebBridge(
             inputTokens = 0L,
             onChunk = { payload ->
                 pending.remove(usageReqId)
-                val parts = payload.split("|", limit = 2)
+                val parts = payload.split("|")
                 val remPct = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 100)
                 val lbl = parts.getOrNull(1).orEmpty().ifBlank { "Claude 계정" }
-                onResult(remPct, lbl)
+                val r5 = parts.getOrNull(2)?.toLongOrNull() ?: 0L
+                val r7 = parts.getOrNull(3)?.toLongOrNull() ?: 0L
+                onResult(remPct, lbl, r5, r7)
             },
             onDone = { _, _, _ -> },
             onError = { _ -> }
@@ -777,7 +1040,7 @@ class HeadlessWebBridge(
     }
 
     fun fetchChatGptWebUsagePercent(key: String, onResult: (Int?, String) -> Unit) {
-        val wv = pool[key]
+        val wv = anyViewOf(key)
         if (wv == null) {
             onResult(null, "")
             return
@@ -848,6 +1111,7 @@ class HeadlessWebBridge(
         } else false
         val expectedPath = runCatching { Uri.parse(url).path.orEmpty() }.getOrDefault("")
         val delayMs = if (navigated || reloaded) 1800L else 300L
+        val codeWebFetch = kind == ConnectionKind.REMOTE_WEB && url.contains("claude.ai", ignoreCase = true)
         val selector = when (kind) {
             ConnectionKind.CHATGPT_WEB -> "[data-message-author-role=\"user\"], [data-message-author-role=\"assistant\"]"
             ConnectionKind.CLAUDE_WEB -> "[data-testid=\"user-message\"], .font-user-message, .font-claude-response, .font-claude-message"
@@ -867,9 +1131,23 @@ class HeadlessWebBridge(
                     for (var s = 0; s < scrollers.length; s++) {
                         try { scrollers[s].scrollTop = scrollers[s].scrollHeight; } catch(se) {}
                     }
+                    $ROW_TEXT_JS
                     var nodes = queryAllDeep('$selector');
                     var out = [];
                     var lastTxt = '';
+                    // claude.ai/code: 대화 행 단위로 읽어 코드 블록 등 assistant-message 바깥 내용도 포함
+                    var codeRows = $codeWebFetch ? queryAllDeep('[data-testid="transcript-row"]') : [];
+                    if (codeRows.length) {
+                        for (var ci = 0; ci < codeRows.length; ci++) {
+                            var cr = codeRows[ci];
+                            var um = cr.querySelector('[data-testid="user-message"]');
+                            var ct = um ? (um.innerText || '').trim() : rowText(cr);
+                            if (!ct || ct === lastTxt) continue;
+                            lastTxt = ct;
+                            out.push({ role: um ? 'user' : 'assistant', content: ct });
+                        }
+                        nodes = [];
+                    }
                     for (var i = 0; i < nodes.length; i++) {
                         var el = nodes[i];
                         var tag = (el.tagName || '').toLowerCase();
@@ -877,7 +1155,7 @@ class HeadlessWebBridge(
                         var cls = (el.className || '').toString().toLowerCase();
                         var testId = (el.getAttribute && el.getAttribute('data-testid')) || '';
                         var isUser = roleAttr === 'user' || tag === 'user-query' || testId === 'user-message' || cls.indexOf('user-message') !== -1 || cls.indexOf('user-query') !== -1;
-                        var txt = (el.innerText || '').trim();
+                        var txt = (el.innerText || '').trim().replace(/^Claude\s*(응답|said|responded)\s*[:：]\s*/i, '');
                         if (isUser) {
                             txt = txt.replace(/^(?:말씀하신\s*내용|You\s*said)\s*[:：]?\s*\n+/i, '').trim();
                         } else {
@@ -1250,6 +1528,58 @@ class HeadlessWebBridge(
                     if (inner.length >= 2) return { card: card, opts: inner, question: questionOf(card, inner[0]) };
                     return null;
                 }
+                // 전략 D: 동그라미(라디오) 표시가 있는 행들 — 행마다 동그라미가 하나씩 있는 카드
+                function isCircle(e) {
+                    if (e.getAttribute && (e.getAttribute('role') === 'radio' || e.getAttribute('role') === 'checkbox' || (e.tagName === 'INPUT' && /radio|checkbox/.test(e.type)))) return true;
+                    if ((e.innerText || '').trim()) return false;
+                    var r = e.getBoundingClientRect();
+                    if (r.width < 10 || r.width > 34 || Math.abs(r.width - r.height) > 3) return false;
+                    var br = '';
+                    try { br = window.getComputedStyle(e).borderRadius || ''; } catch(x) {}
+                    var v = parseFloat(br) || 0;
+                    return br.indexOf('%') >= 0 ? v >= 45 : v >= r.width / 2 - 1;
+                }
+                function strategyD(card) {
+                    var all = Array.prototype.slice.call(card.querySelectorAll('*'));
+                    var circles = all.filter(isCircle).filter(function(c) { return !all.some(function(o) { return o !== c && c.contains(o) && isCircle(o); }); });
+                    if (circles.length < 3) return null;
+                    function cnt(n) { return circles.filter(function(c) { return n.contains(c); }).length; }
+                    var opts = [];
+                    circles.forEach(function(c) {
+                        var row = c;
+                        while (row.parentElement && row.parentElement !== card && cnt(row.parentElement) === 1) row = row.parentElement;
+                        var o = mkOpt(row);
+                        if (o) opts.push(o);
+                    });
+                    if (opts.length >= 2) return { card: card, opts: opts, question: questionOf(card, opts[0]) };
+                    return null;
+                }
+                // 전략 E: 마지막 수단 — 카드 글자 줄(질문, 선택지[, 설명], 기타)을 해석하고 글자로 요소를 찾아 누름
+                function strategyE(card) {
+                    var ls = lns(card);
+                    var oi = -1;
+                    for (var k = 0; k < ls.length; k++) if (/^(기타|other)$/i.test(ls[k])) { oi = k; break; }
+                    if (oi < 3) return null;
+                    var L = ls.slice(0, oi);
+                    var rest = L.slice(1);
+                    var items = [];
+                    if (rest.length % 2 === 0 && rest.length >= 4) {
+                        for (var a = 0; a < rest.length; a += 2) items.push({ label: rest[a], description: rest[a + 1] });
+                    } else {
+                        rest.forEach(function(x) { items.push({ label: x, description: '' }); });
+                    }
+                    if (items.length < 2) return null;
+                    var els = Array.prototype.slice.call(card.querySelectorAll('*'));
+                    var opts = items.map(function(it) {
+                        var m = null;
+                        for (var i = 0; i < els.length; i++) {
+                            var l2 = lns(els[i]);
+                            if (l2.length && l2[0] === it.label && (!m || m.contains(els[i]))) m = els[i];
+                        }
+                        return { label: it.label, description: it.description, el: m || card };
+                    });
+                    return { card: card, opts: opts, question: L[0] };
+                }
                 function findCard() {
                     var btns = queryAllDeep('button, [role="button"]');
                     var skip = null;
@@ -1262,7 +1592,7 @@ class HeadlessWebBridge(
                     for (var up = 0; up < 8 && el; up++) {
                         el = el.parentElement;
                         if (!el) break;
-                        var r = strategyA(el) || strategyC(el) || strategyB(el);
+                        var r = strategyA(el) || strategyC(el) || strategyD(el) || strategyB(el) || strategyE(el);
                         if (r && r.question) return r;
                     }
                     return null;
@@ -1390,6 +1720,58 @@ class HeadlessWebBridge(
                     if (inner.length >= 2) return { card: card, opts: inner, question: questionOf(card, inner[0]) };
                     return null;
                 }
+                // 전략 D: 동그라미(라디오) 표시가 있는 행들 — 행마다 동그라미가 하나씩 있는 카드
+                function isCircle(e) {
+                    if (e.getAttribute && (e.getAttribute('role') === 'radio' || e.getAttribute('role') === 'checkbox' || (e.tagName === 'INPUT' && /radio|checkbox/.test(e.type)))) return true;
+                    if ((e.innerText || '').trim()) return false;
+                    var r = e.getBoundingClientRect();
+                    if (r.width < 10 || r.width > 34 || Math.abs(r.width - r.height) > 3) return false;
+                    var br = '';
+                    try { br = window.getComputedStyle(e).borderRadius || ''; } catch(x) {}
+                    var v = parseFloat(br) || 0;
+                    return br.indexOf('%') >= 0 ? v >= 45 : v >= r.width / 2 - 1;
+                }
+                function strategyD(card) {
+                    var all = Array.prototype.slice.call(card.querySelectorAll('*'));
+                    var circles = all.filter(isCircle).filter(function(c) { return !all.some(function(o) { return o !== c && c.contains(o) && isCircle(o); }); });
+                    if (circles.length < 3) return null;
+                    function cnt(n) { return circles.filter(function(c) { return n.contains(c); }).length; }
+                    var opts = [];
+                    circles.forEach(function(c) {
+                        var row = c;
+                        while (row.parentElement && row.parentElement !== card && cnt(row.parentElement) === 1) row = row.parentElement;
+                        var o = mkOpt(row);
+                        if (o) opts.push(o);
+                    });
+                    if (opts.length >= 2) return { card: card, opts: opts, question: questionOf(card, opts[0]) };
+                    return null;
+                }
+                // 전략 E: 마지막 수단 — 카드 글자 줄(질문, 선택지[, 설명], 기타)을 해석하고 글자로 요소를 찾아 누름
+                function strategyE(card) {
+                    var ls = lns(card);
+                    var oi = -1;
+                    for (var k = 0; k < ls.length; k++) if (/^(기타|other)$/i.test(ls[k])) { oi = k; break; }
+                    if (oi < 3) return null;
+                    var L = ls.slice(0, oi);
+                    var rest = L.slice(1);
+                    var items = [];
+                    if (rest.length % 2 === 0 && rest.length >= 4) {
+                        for (var a = 0; a < rest.length; a += 2) items.push({ label: rest[a], description: rest[a + 1] });
+                    } else {
+                        rest.forEach(function(x) { items.push({ label: x, description: '' }); });
+                    }
+                    if (items.length < 2) return null;
+                    var els = Array.prototype.slice.call(card.querySelectorAll('*'));
+                    var opts = items.map(function(it) {
+                        var m = null;
+                        for (var i = 0; i < els.length; i++) {
+                            var l2 = lns(els[i]);
+                            if (l2.length && l2[0] === it.label && (!m || m.contains(els[i]))) m = els[i];
+                        }
+                        return { label: it.label, description: it.description, el: m || card };
+                    });
+                    return { card: card, opts: opts, question: L[0] };
+                }
                 function findCard() {
                     var btns = queryAllDeep('button, [role="button"]');
                     var skip = null;
@@ -1402,7 +1784,7 @@ class HeadlessWebBridge(
                     for (var up = 0; up < 8 && el; up++) {
                         el = el.parentElement;
                         if (!el) break;
-                        var r = strategyA(el) || strategyC(el) || strategyB(el);
+                        var r = strategyA(el) || strategyC(el) || strategyD(el) || strategyB(el) || strategyE(el);
                         if (r && r.question) return r;
                     }
                     return null;
@@ -1519,7 +1901,7 @@ class HeadlessWebBridge(
 
     /** 로그인된 웹 계정의 이메일/이름을 읽어옴 (Claude/ChatGPT는 계정 API, 그 외는 화면의 계정 아바타 라벨) */
     fun fetchWebAccountName(key: String, kind: ConnectionKind, url: String, onResult: (String) -> Unit) {
-        val wv = pool[key]
+        val wv = anyViewOf(key)
         if (wv == null) {
             onResult("")
             return
@@ -1636,6 +2018,13 @@ class HeadlessWebBridge(
     }
 
     fun destroyAll() {
+        mainHandler.removeCallbacks(idleSweep)
+        hiddenHost = null
+        sleptUrls.clear()
+        lastUsedAt.clear()
+        lastProgressAt.clear()
+        pendingSendRunnables.values.forEach { mainHandler.removeCallbacks(it) }
+        pendingSendRunnables.clear()
         pending.clear()
         pool.values.forEach { wv ->
             (wv.parent as? ViewGroup)?.removeView(wv)
@@ -1644,7 +2033,17 @@ class HeadlessWebBridge(
         pool.clear()
     }
 
-    private fun buildAutomationJs(reqId: String, kindName: String, prompt: String): String {
+    /** 앱이 포그라운드로 돌아올 때 풀의 WebView 타이머·렌더링을 다시 켬 */
+    fun resumeAll() {
+        pool.values.forEach { wv ->
+            runCatching {
+                wv.onResume()
+                wv.resumeTimers()
+            }
+        }
+    }
+
+    private fun buildAutomationJs(reqId: String, kindName: String, prompt: String, checkMs: Long): String {
         val quotedPrompt = JSONObject.quote(prompt)
         val quotedReqId = JSONObject.quote(reqId)
         val quotedKind = JSONObject.quote(kindName)
@@ -1654,6 +2053,12 @@ class HeadlessWebBridge(
                 var reqId = $quotedReqId;
                 var kind = $quotedKind;
                 var promptText = $quotedPrompt;
+                var checkMs = $checkMs;
+                // 이전 요청의 타이머를 모두 정리하고, 이 요청의 타이머만 유효하도록 등록
+                var prevTimers = Array.isArray(window.__mbtaTimers) ? window.__mbtaTimers : [];
+                prevTimers.forEach(function(t) { clearTimeout(t); clearInterval(t); });
+                window.__mbtaTimers = [];
+                window.__mbtaReqId = reqId;
 
                 $DEEP_QUERY_JS
 
@@ -1685,7 +2090,7 @@ class HeadlessWebBridge(
                 var msgSelectors = [];
                 if (kind === 'CHATGPT_WEB') {
                     inputSelectors = ['#prompt-textarea', '[contenteditable]:not([contenteditable="false"])', 'textarea', '[role="textbox"]'];
-                    msgSelectors = ['[data-message-author-role="assistant"] .markdown', '[data-message-author-role="assistant"]'];
+                    msgSelectors = ['[data-message-author-role="assistant"] .markdown', '[data-message-author-role="assistant"]', '[data-response-body]'];
                 } else if (kind === 'CLAUDE_WEB') {
                     inputSelectors = ['div.ProseMirror', 'fieldset [contenteditable]', '[contenteditable]:not([contenteditable="false"])', 'textarea', '[role="textbox"]'];
                     msgSelectors = ['.font-claude-response', '.font-claude-message', '[data-testid="assistant-message"]', '[data-is-streaming]', '.prose'];
@@ -1708,18 +2113,50 @@ class HeadlessWebBridge(
                     }
                 }
 
-                // claude.ai/code: 실제 화면 구조(진단 로그 기준) - 마지막 사용자 메시지 이후의 assistant-message 블록들을 이어 붙여 응답으로 사용
+                $ROW_TEXT_JS
+                // claude.ai/code: 실제 화면 구조(진단 로그 기준) - 마지막 사용자 메시지 이후의 대화 행을 읽음.
+                // 코드 블록이 assistant-message 바깥에 있어도 포함되도록 행 단위로 읽고, 행이 없으면 assistant-message 방식으로 대체
                 var isCodeWeb = (kind === 'REMOTE_WEB' && (location.hostname || '').indexOf('claude.ai') >= 0);
+                function getCodeRowsReply() {
+                    var rows = queryAllDeep('[data-testid="transcript-row"]');
+                    if (!rows.length) return null;
+                    var users = queryAllDeep('[data-testid="user-message"]');
+                    var lastUser = users.length ? users[users.length - 1] : null;
+                    var parts = [];
+                    for (var ri = 0; ri < rows.length; ri++) {
+                        var r = rows[ri];
+                        if (lastUser && !(lastUser.compareDocumentPosition(r) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+                        if (r.querySelector('[data-testid="user-message"]')) continue;
+                        var t = rowText(r);
+                        if (t && parts.indexOf(t) < 0) parts.push(t);
+                        var ls = r.querySelectorAll('a[href]');
+                        for (var li = 0; li < ls.length; li++) {
+                            var l = ls[li];
+                            var href = l.href || '';
+                            if (!href || href.indexOf('blob:') === 0 || t.indexOf(href) >= 0) continue;
+                            if (l.hasAttribute('download') || /\.(apk|zip|pdf|png|jpe?g|gif|webp|mp4|mp3|csv|xlsx?|docx?|pptx?|tar|gz|7z|txt|md|json)(\?|#|$)/i.test(href) || /\/(download|files)\//i.test(href)) {
+                                var nm = ((l.getAttribute('download') || l.innerText || '') + '').trim().split('\n')[0] || href.split('?')[0].split('/').pop();
+                                parts.push('[📎 ' + nm + '](' + href + ')');
+                            }
+                        }
+                    }
+                    return { count: rows.length, text: parts.join('\n') };
+                }
                 function getCodeReply() {
+                    var viaRows = getCodeRowsReply();
+                    if (viaRows) return viaRows;
                     var users = queryAllDeep('[data-testid="user-message"]');
                     var assts = queryAllDeep('[data-testid="assistant-message"]');
                     var lastUser = users.length ? users[users.length - 1] : null;
+                    // 중첩된 assistant-message는 바깥쪽 하나만 사용 (같은 글이 두 번 잡히는 것 방지)
+                    assts = assts.filter(function(a) { return !assts.some(function(b) { return b !== a && b.contains(a); }); });
                     var parts = [];
                     for (var ai = 0; ai < assts.length; ai++) {
                         var a = assts[ai];
                         if (lastUser && !(lastUser.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
-                        var t = (a.innerText || '').trim();
-                        if (t) parts.push(t);
+                        // 화면 낭독용 숨은 머리말("Claude 응답:") 제거, 똑같은 블록은 한 번만
+                        var t = (a.innerText || '').trim().replace(/^Claude\s*(응답|said|responded)\s*[:：]\s*/i, '');
+                        if (t && parts.indexOf(t) < 0) parts.push(t);
                         // 파일 카드/다운로드 링크는 글자만으로는 안 보이므로 [📎 이름](주소) 줄로 덧붙임 (앱이 다운로드 버튼으로 표시)
                         var ls = a.querySelectorAll('a[href]');
                         for (var li = 0; li < ls.length; li++) {
@@ -1780,7 +2217,8 @@ class HeadlessWebBridge(
                             try {
                                 var nodes = queryAllDeep(msgSelectors[i]);
                                 if (nodes && nodes.length > 0) {
-                                    return { count: nodes.length, text: (nodes[nodes.length - 1].innerText || '').trim() };
+                                    var lastNode = nodes[nodes.length - 1];
+                                    return { count: nodes.length, text: kind === 'CLAUDE_WEB' ? replyText(lastNode) : (lastNode.innerText || '').trim() };
                                 }
                             } catch(e) {}
                         }
@@ -1810,30 +2248,71 @@ class HeadlessWebBridge(
                         }
                     }
 
-                    setTimeout(function() {
-                        var sendBtn = findFirst([
-                            'button[data-testid="send-button"]',
-                            'button[aria-label*="send" i]',
-                            'button[aria-label*="submit" i]',
-                            'button[aria-label*="run" i]',
-                            'button[aria-label*="전송"]',
-                            'button[aria-label*="보내기"]',
-                            'button.send-button',
-                            'button[type="submit"]'
-                        ]);
-                        if (!sendBtn) {
-                            var scopeEl = (inputEl.closest && inputEl.closest('form')) || (inputEl.parentElement && inputEl.parentElement.parentElement && inputEl.parentElement.parentElement.parentElement);
-                            if (scopeEl && scopeEl.querySelectorAll) {
-                                var btns = scopeEl.querySelectorAll('button');
-                                for (var b = btns.length - 1; b >= 0; b--) {
-                                    var btn = btns[b];
-                                    if (!btn || btn.disabled || !isVisible(btn)) continue;
-                                    var bLabel = ((btn.getAttribute('aria-label') || '') + ' ' + (btn.innerText || '')).toLowerCase();
-                                    if (/attach|upload|mic|voice|record|plus|add|menu|model|gemini|claude/.test(bLabel)) continue;
-                                    sendBtn = btn;
+                    var proceedDelay = promptText.length > 1000 ? 1200 : 300;
+                    window.__mbtaTimers.push(setTimeout(function() {
+                        if (window.__mbtaReqId !== reqId) return;
+                        function findSendBtn() {
+                            var sendSelectors = [
+                                'button[aria-label="메시지 보내기"]',
+                                'button[aria-label="Send message"]',
+                                'button[data-testid="send-button"]',
+                                'button.send-button',
+                                'button[aria-label*="send" i]',
+                                'button[aria-label*="submit" i]',
+                                'button[aria-label*="run" i]',
+                                'button[aria-label*="전송"]',
+                                'button[aria-label*="보내기"]',
+                                'button[type="submit"]'
+                            ];
+                            var excludeRe = /내보내기|공유|export|share|stop|중지|취소|cancel|opus|sonnet|haiku|fable|flash|\bpro\b|모델/i;
+                            var exactSendSelectors = ['button[aria-label="메시지 보내기"]', 'button[aria-label="Send message"]'];
+                            var sb = null;
+                            // 1) 정확 일치 셀렉터: 요소가 있으면 가시성·화면 위치와 무관하게 첫 요소 선택 (disabled 여부는 trySend 에서 판단)
+                            for (var ei = 0; ei < exactSendSelectors.length && !sb; ei++) {
+                                var exEls = [];
+                                try { exEls = queryAllDeep(exactSendSelectors[ei]); } catch(e) { exEls = []; }
+                                if (exEls && exEls.length > 0 && exEls[0]) sb = exEls[0];
+                            }
+                            // 2) 그 외 셀렉터: 가시 + 화면 안 우선, 없으면 제외 패턴에 안 걸리는 첫 후보(가시성 무관)를 폴백
+                            var fallbackCand = null;
+                            for (var si = 0; si < sendSelectors.length && !sb; si++) {
+                                if (exactSendSelectors.indexOf(sendSelectors[si]) >= 0) continue;
+                                var sEls = [];
+                                try { sEls = queryAllDeep(sendSelectors[si]); } catch(e) { sEls = []; }
+                                for (var se = 0; se < sEls.length; se++) {
+                                    var cand = sEls[se];
+                                    if (!cand) continue;
+                                    var candLabel = (cand.getAttribute('aria-label') || '') + ' ' + (cand.innerText || '');
+                                    if (/mic|voice|마이크|음성/i.test(candLabel)) continue;
+                                    if (excludeRe.test(candLabel)) continue;
+                                    if (!fallbackCand) fallbackCand = cand;
+                                    if (!isVisible(cand)) continue;
+                                    var cr = cand.getBoundingClientRect();
+                                    if (!(cr.bottom > 0 && cr.top < innerHeight)) continue;
+                                    sb = cand;
                                     break;
                                 }
                             }
+                            if (!sb && fallbackCand) sb = fallbackCand;
+                            if (!sb) {
+                                var scopeEl = (inputEl.closest && inputEl.closest('form')) || (inputEl.parentElement && inputEl.parentElement.parentElement && inputEl.parentElement.parentElement.parentElement);
+                                if (scopeEl && scopeEl.querySelectorAll) {
+                                    var btns = scopeEl.querySelectorAll('button');
+                                    // 입력창 주변 버튼: 가시 버튼 우선, 없으면 가시성 무관 첫 비제외 버튼
+                                    for (var pass = 0; pass < 2 && !sb; pass++) {
+                                        for (var b = btns.length - 1; b >= 0; b--) {
+                                            var btn = btns[b];
+                                            if (!btn || btn.disabled) continue;
+                                            if (pass === 0 && !isVisible(btn)) continue;
+                                            var bLabel = ((btn.getAttribute('aria-label') || '') + ' ' + (btn.innerText || '')).toLowerCase();
+                                            if (/attach|upload|mic|voice|record|plus|add|menu|model|gemini|claude|마이크|음성|첨부|업로드|추가|도구|모델|내보내기|공유|export|share|stop|중지|취소|cancel|opus|sonnet|haiku|fable|flash|\bpro\b/.test(bLabel)) continue;
+                                            sb = btn;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            return sb;
                         }
                         function fireEnter(el) {
                             var opts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
@@ -1841,54 +2320,136 @@ class HeadlessWebBridge(
                             el.dispatchEvent(new KeyboardEvent('keypress', opts));
                             el.dispatchEvent(new KeyboardEvent('keyup', opts));
                         }
-                        if (sendBtn && !sendBtn.disabled) {
-                            sendBtn.click();
-                            setTimeout(function() {
-                                var rem = (inputEl.value !== undefined ? inputEl.value : inputEl.innerText) || '';
-                                if (rem.trim().length > 0) {
-                                    fireEnter(inputEl);
+                        function inputRemaining() {
+                            return ((inputEl.value !== undefined ? inputEl.value : inputEl.innerText) || '').trim().length > 0;
+                        }
+                        // 프레임워크가 전송 버튼을 활성화할 때까지 기다리며 여러 번 시도 (Gemini 등은 입력 반영이 늦음)
+                        var sendAttempts = 0;
+                        var lastSendAction = 'none';
+                        var lastClickAt = 0;
+                        function describeBtn(b) {
+                            try {
+                                return '[' + (b.getAttribute('aria-label') || '').slice(0, 20) + '|' + (b.innerText || '').trim().slice(0, 12) + '|dis=' + (b.disabled ? 1 : 0) + '|ariaDis=' + (b.getAttribute('aria-disabled') || '-') + '|vis=' + (isVisible(b) ? 1 : 0) + ']';
+                            } catch(e) { return '[?]'; }
+                        }
+                        // 전송 실패 진단: 입력창 글자 수, 마지막 전송 동작, 입력창 주변 버튼 목록
+                        function sendDiag() {
+                            var info = 'input=' + (((inputEl.value !== undefined ? inputEl.value : inputEl.innerText) || '').trim().length) + '/' + promptText.length + ', last=' + lastSendAction + ', attempts=' + sendAttempts;
+                            try {
+                                var sc = (inputEl.closest && inputEl.closest('form')) || (inputEl.parentElement && inputEl.parentElement.parentElement && inputEl.parentElement.parentElement.parentElement && inputEl.parentElement.parentElement.parentElement.parentElement);
+                                if (sc && sc.querySelectorAll) {
+                                    var bl = sc.querySelectorAll('button');
+                                    var parts = [];
+                                    for (var bi = 0; bi < bl.length && bi < 10; bi++) parts.push(describeBtn(bl[bi]));
+                                    info += ', buttons=' + parts.join('');
                                 }
-                            }, 350);
-                        } else {
-                            fireEnter(inputEl);
+                            } catch(e) {}
+                            return info;
+                        }
+                        var firstSendAt = 0;
+                        function trySend() {
+                            sendAttempts++;
+                            if (!firstSendAt) firstSendAt = Date.now();
+                            var sb = findSendBtn();
+                            var enabled = !!sb && !sb.disabled && sb.getAttribute('aria-disabled') !== 'true';
+                            if (enabled && (lastClickAt === 0 || Date.now() - lastClickAt >= 1500)) {
+                                // 클릭 후 1.5초 안에는 다시 누르지 않음. 그래도 입력이 남아 있으면 다음 시도에서 다시 클릭
+                                lastClickAt = Date.now();
+                                lastSendAction = 'click#' + sendAttempts + ':' + describeBtn(sb);
+                                try { sb.click(); } catch(e) {}
+                            } else if (!enabled && sendAttempts >= 7 && (sendAttempts - 7) % 4 === 0) {
+                                // 버튼이 없거나 비활성인 상태가 이어지면 7회차부터 Enter를 보내되, 과다 입력을 막기 위해 4회마다 한 번만
+                                lastSendAction = 'enter#' + sendAttempts + (sb ? ' (btn disabled:' + describeBtn(sb) + ')' : ' (no btn)');
+                                fireEnter(inputEl);
+                            } else {
+                                lastSendAction = 'wait#' + sendAttempts + (sb ? ' (btn ' + (enabled ? 'cooldown' : 'disabled') + ':' + describeBtn(sb) + ')' : ' (no btn)');
+                            }
+                            var retryTimer = setTimeout(function() {
+                                if (window.__mbtaReqId !== reqId) return;
+                                // 첫 시도 후 30초(500ms 간격 약 60회) 안에서만 재시도
+                                if (Date.now() - firstSendAt < 30000 && inputRemaining()) trySend();
+                            }, 500);
+                            window.__mbtaTimers.push(retryTimer);
+                        }
+                        trySend();
+
+                        // 화면 안에 떠 있고 마지막 사용자 메시지 이후에 있는 '건너뛰기' 버튼만 질문 카드로 인정 (옛 대화 내용 오탐 방지)
+                        function liveSkipOnScreen() {
+                            var anchor = null;
+                            var uSels = isCodeWeb ? ['[data-testid="user-message"]'] : ['user-query', '[data-message-author-role="user"]', '[data-testid="user-message"]'];
+                            for (var ui = 0; ui < uSels.length; ui++) {
+                                var uEls = [];
+                                try { uEls = queryAllDeep(uSels[ui]); } catch(e) { uEls = []; }
+                                for (var uj = 0; uj < uEls.length; uj++) {
+                                    var uc = uEls[uj];
+                                    if (uc && (!anchor || (anchor.compareDocumentPosition(uc) & Node.DOCUMENT_POSITION_FOLLOWING))) anchor = uc;
+                                }
+                            }
+                            var sbs = document.querySelectorAll('button, [role="button"]');
+                            for (var si2 = 0; si2 < sbs.length; si2++) {
+                                var sk = sbs[si2];
+                                if (!/^(건너뛰기|skip)$/i.test((sk.innerText || '').trim())) continue;
+                                if (!isVisible(sk)) continue;
+                                var skr = sk.getBoundingClientRect();
+                                if (!(skr.bottom > 0 && skr.top < innerHeight)) continue;
+                                if (!anchor || (anchor.compareDocumentPosition(sk) & Node.DOCUMENT_POSITION_FOLLOWING)) return true;
+                            }
+                            return false;
                         }
 
                         var lastText = '';
-                        var stableTicks = 0;
-                        var totalTicks = 0;
-                        var idleTicks = 0;
-                        var lastBodyLen = beforeBodyLen;
+                        // 틱 수 대신 실제 경과 시간으로 판정 (백그라운드에서 타이머가 늦게 돌아도 시간 기준은 유지)
+                        var startAt = Date.now();
+                        var lastActiveAt = startAt;
+                        var lastActivityAt = startAt;
+                        var stableSince = startAt;
+                        // 변화 감지는 textContent 길이로 (innerText 와 달리 화면 배치 계산이 필요 없음)
+                        function bodySize() { return (document.body && document.body.textContent) ? document.body.textContent.length : 0; }
+                        var lastBodyLen = bodySize();
+                        var STOP_SEL = 'button[aria-label*="Stop"], button[aria-label*="중지"], button[data-testid="stop-button"], [data-is-streaming="true"]';
+                        var timer = null, observer = null, confirmTimer = null, finished = false;
+                        function stopWatch() {
+                            finished = true;
+                            clearInterval(timer);
+                            clearTimeout(confirmTimer);
+                            if (observer) observer.disconnect();
+                            if (window.__mbtaSetInterval === setCheckInterval) window.__mbtaSetInterval = null;
+                        }
+                        function setCheckInterval(ms) {
+                            if (finished) return;
+                            clearInterval(timer);
+                            timer = setInterval(check, ms);
+                            window.__mbtaTimers.push(timer);
+                        }
                         // 일반 채팅(ChatGPT/Claude/Gemini)은 셀렉터만 사용, 그 외(Claude Code 웹 등)는 화면 텍스트 증가분도 보조로 사용
                         var useBodyFallback = (!isCodeWeb && kind !== 'CHATGPT_WEB' && kind !== 'CLAUDE_WEB' && kind !== 'GEMINI_WEB');
-                        var silentWorking = 0;
-                        var timer = setInterval(function() {
-                            totalTicks++;
-                            var bodyNow = (document.body && document.body.innerText) ? document.body.innerText.length : 0;
+                        function check() {
+                            if (finished) return;
+                            if (window.__mbtaReqId !== reqId) { stopWatch(); return; }
+                            var now = Date.now();
+                            var bodyNow = bodySize();
                             var activity = bodyNow !== lastBodyLen;
                             lastBodyLen = bodyNow;
-                            var streamingNow = !!document.querySelector('button[aria-label*="Stop"], button[aria-label*="중지"], button[data-testid="stop-button"], [data-is-streaming="true"]');
+                            var streamingNow = !!document.querySelector(STOP_SEL);
                             // 질문 카드(건너뛰기 버튼)가 떠 있으면 사용자 답을 기다리는 중이므로 시간 초과/완료로 보지 않음
-                            if (!streamingNow) {
-                                var qbtns = document.querySelectorAll('button, [role="button"]');
-                                for (var qi = 0; qi < qbtns.length; qi++) {
-                                    if (/^(건너뛰기|skip)$/i.test((qbtns[qi].innerText || '').trim())) { streamingNow = true; break; }
-                                }
-                            }
+                            if (!streamingNow && liveSkipOnScreen()) streamingNow = true;
                             if (!streamingNow && isCodeWeb) {
-                                // Claude Code 웹의 '작업 중' 줄에 글자가 있으면 생성 중 (화면 변화 없이 2분이 지나면 무시)
+                                // Claude Code 웹의 '작업 중' 줄에 글자가 있으면 생성 중 (화면 변화 없이 10분(500ms 틱 1200회)이 지나면 무시)
                                 var wl = document.querySelector('[data-testid="code-working-line"]');
                                 var working = !!(wl && (wl.innerText || '').trim());
-                                if (working && !activity) silentWorking++; else silentWorking = 0;
-                                streamingNow = working && silentWorking < 240;
+                                // 마지막 화면 변화 시각 기준: 화면 변화 없이 10분이 지나면 '작업 중' 줄이 있어도 생성 중으로 보지 않음
+                                if (activity || !working) lastActivityAt = now;
+                                streamingNow = working && (now - lastActivityAt) < 600000;
                             }
-                            if (activity || streamingNow) idleTicks = 0; else idleTicks++;
+                            if (activity || streamingNow) lastActiveAt = now;
                             // 화면이 계속 변하거나 생성 중이면 오래 걸려도 계속 기다림. 3분간 변화가 없거나 90분이 넘으면 종료
-                            if (totalTicks > 10800 || idleTicks > 360) {
-                                clearInterval(timer);
+                            if (now - startAt > 90 * 60 * 1000 || now - lastActiveAt > 180 * 1000) {
+                                stopWatch();
                                 if (lastText) {
-                                    window.MbtABridge.onDone(reqId, lastText);
+                                    var doneText = isCodeWeb ? lastText + '\n\n(⚠️ 응답 대기 시간 초과 — 일부만 수신되었을 수 있음)' : lastText;
+                                    window.MbtABridge.onDone(reqId, doneText);
                                 } else {
-                                    window.MbtABridge.onError(reqId, 'TIMEOUT', '응답 시간이 초과되었습니다.');
+                                    window.MbtABridge.onError(reqId, 'TIMEOUT', '응답 시간이 초과되었습니다. [전송 진단 ' + sendDiag() + ']');
                                 }
                                 return;
                             }
@@ -1910,25 +2471,51 @@ class HeadlessWebBridge(
 
                             if (candidate && candidate !== lastText) {
                                 lastText = candidate;
-                                stableTicks = 0;
+                                stableSince = now;
                                 if (window.MbtABridge) window.MbtABridge.onChunk(reqId, lastText);
                             } else if (lastText) {
                                 if (!streamingNow && !activity) {
-                                    stableTicks++;
-                                    if (stableTicks >= 5) {
-                                        clearInterval(timer);
+                                    // 마지막 텍스트 변화 후 2.5초 경과하면 완료
+                                    if (now - stableSince >= 2500) {
+                                        stopWatch();
                                         if (window.MbtABridge) window.MbtABridge.onDone(reqId, lastText);
                                     }
                                 } else {
-                                    stableTicks = 0;
+                                    stableSince = now;
                                 }
                             }
-                        }, 500);
-                    }, 300);
+                        }
+                        window.__mbtaSetInterval = setCheckInterval;
+                        setCheckInterval(checkMs);
+                        // 생성이 끝나는 순간(중지 버튼이 사라짐)은 확인 간격을 기다리지 않고 바로 확인
+                        var wasStreaming = false, lastProbeAt = 0;
+                        function confirmDone(left) {
+                            clearTimeout(confirmTimer);
+                            confirmTimer = setTimeout(function() {
+                                check();
+                                if (!finished && left > 1) confirmDone(left - 1);
+                            }, 2700);
+                            window.__mbtaTimers.push(confirmTimer);
+                        }
+                        try {
+                            observer = new MutationObserver(function() {
+                                if (finished) return;
+                                if (window.__mbtaReqId !== reqId) { stopWatch(); return; }
+                                var t = Date.now();
+                                if (t - lastProbeAt < 500) return;
+                                lastProbeAt = t;
+                                var s = !!document.querySelector(STOP_SEL);
+                                if (wasStreaming && !s) { check(); confirmDone(2); }
+                                wasStreaming = s;
+                            });
+                            observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-label', 'data-is-streaming'] });
+                        } catch(e) {}
+                    }, proceedDelay));
                 }
 
                 var waitTries = 0;
                 var waitTimer = setInterval(function() {
+                    if (window.__mbtaReqId !== reqId) { clearInterval(waitTimer); return; }
                     var found = findAnyEditable();
                     if (found) {
                         clearInterval(waitTimer);
@@ -1955,6 +2542,7 @@ class HeadlessWebBridge(
                         }
                     }
                 }, 400);
+                window.__mbtaTimers.push(waitTimer);
             })();
         """.trimIndent()
     }
@@ -1964,6 +2552,17 @@ class HeadlessWebBridge(
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
         /** React/Radix 메뉴는 click만으로는 안 열리는 경우가 있어 포인터/마우스 이벤트 전체를 발생시킴 */
         private const val FULL_CLICK_JS = """
+            // 메뉴를 열기 전에 화면에 보이던 요소를 기억해 두었다가, 열린 뒤 새로 보이는 요소만 메뉴 항목 후보로 사용
+            // (대화 내용에 "opus", "높음" 같은 글자가 있어도 그걸 누르지 않도록)
+            function isShown(el) {
+                try { return !!(el.offsetParent || (el.getClientRects && el.getClientRects().length)); } catch (e) { return true; }
+            }
+            function snapshotVisible() {
+                var set = new Set();
+                var all = queryAllDeep('*');
+                for (var i = 0; i < all.length; i++) { if (isShown(all[i])) set.add(all[i]); }
+                return set;
+            }
             function fullClick(el) {
                 try {
                     el.scrollIntoView({ block: 'center' });
@@ -1976,6 +2575,79 @@ class HeadlessWebBridge(
                         el.dispatchEvent(ev);
                     });
                 } catch (e) { try { el.click(); } catch (e2) {} }
+            }
+        """
+
+        /** claude.ai/code 대화 행의 텍스트 추출: 코드 블록(pre)을 ```로 감싸 포함하고 shadow DOM까지 읽음 (innerText는 둘 다 놓칠 수 있음) */
+        private const val ROW_TEXT_JS = """
+            var ROW_SKIP_TESTIDS = { 'message-actions': 1, 'epitaxy-read-aloud': 1, 'user-message-actions': 1, 'user-message-copy': 1, 'code-working-line': 1, 'response-status-announcer': 1, 'jump-to-latest': 1, 'user-message': 1 };
+            function rowWalk(node, out, inPre) {
+                if (node.nodeType === 3) {
+                    var v = node.nodeValue || '';
+                    if (!inPre) v = v.replace(/\s+/g, ' ');
+                    out.push(v);
+                    return;
+                }
+                if (node.nodeType !== 1) return;
+                var tag = (node.tagName || '').toLowerCase();
+                if (node.classList && node.classList.contains('sr-only')) return; // 화면 낭독용 숨은 글
+                if (tag === 'table') {
+                    var trs = node.querySelectorAll('tr'), lines = [];
+                    for (var ti = 0; ti < trs.length; ti++) {
+                        var cells = trs[ti].querySelectorAll('th, td'), cols = [];
+                        for (var ci = 0; ci < cells.length; ci++) cols.push((cells[ci].textContent || '').replace(/\s+/g, ' ').trim().replace(/\|/g, '/'));
+                        lines.push('| ' + cols.join(' | ') + ' |');
+                        if (ti === 0) lines.push('|' + cols.map(function() { return ' --- '; }).join('|') + '|');
+                    }
+                    out.push('\u0002' + lines.join('\n') + '\u0002');
+                    return;
+                }
+                if (tag === 'script' || tag === 'style' || tag === 'svg' || tag === 'button' || tag === 'noscript') return;
+                var tid = node.getAttribute ? node.getAttribute('data-testid') : null;
+                if (tid && ROW_SKIP_TESTIDS[tid]) return;
+                if (node.getAttribute && node.getAttribute('role') === 'button') return;
+                var st = null;
+                try { st = window.getComputedStyle(node); } catch (e) {}
+                if (st && (st.display === 'none' || st.visibility === 'hidden')) return;
+                if (tag === 'br') { out.push('\n'); return; }
+                var isPre = (tag === 'pre');
+                var block = st ? (st.display !== 'inline' && st.display !== 'inline-block' && st.display !== 'contents')
+                               : /^(div|p|pre|li|ul|ol|h[1-6]|table|tr|blockquote)$/.test(tag);
+                var hardBlock = /^(p|h[1-6]|ul|ol|blockquote|table)$/.test(tag);
+                var BRK = hardBlock ? '\u0002' : '\u0001';
+                if (isPre) out.push('\n```\n'); else if (block) out.push(BRK);
+                var kids = node.shadowRoot ? node.shadowRoot.childNodes : node.childNodes;
+                for (var i = 0; i < kids.length; i++) rowWalk(kids[i], out, inPre || isPre);
+                if (isPre) out.push('\n```\n'); else if (block) out.push(BRK);
+            }
+            function rowText(row) {
+                var out = [];
+                rowWalk(row, out, false);
+                // 블록 경계: 중첩 div가 빈 줄을 만들지 않도록 연속 경계는 하나로 합침 (문단/제목/목록만 빈 줄 유지)
+                var t = out.join('')
+                    .replace(/([\u0001\u0002])[ \t]+/g, '$1').replace(/[ \t]+([\u0001\u0002])/g, '$1')
+                    .replace(/[\u0001\u0002]*\u0002[\u0001\u0002]*/g, '\n\n')
+                    .replace(/\u0001+/g, '\n')
+                    .replace(/[ \t]+\n/g, '\n')
+                    .replace(/\n[ \t]+/g, '\n')
+                    .replace(/\n{3,}/g, '\n\n')
+                    .replace(/\n(Text|text|plaintext|bash|shell|sh|json|kotlin|kt|python|py|js|javascript|ts|typescript|html|css|xml|yaml|yml|java|sql|diff|markdown|md)[ \t]*\n+```/g, '\n```')
+                    .trim();
+                return t.replace(/^Claude\s*(응답|said|responded)\s*[:：]\s*/i, '');
+            }
+            // Claude 웹 답변: 본문(markdown) 영역만 읽어 낭독용 제목·생각 요약·버튼 글자를 제외
+            function replyText(message) {
+                var found = Array.prototype.slice.call(message.querySelectorAll('.standard-markdown, .progressive-markdown'));
+                var blocks = found.filter(function(b) {
+                    for (var p = b.parentElement; p && p !== message; p = p.parentElement) {
+                        if (found.indexOf(p) >= 0) return false;
+                    }
+                    return true;
+                });
+                if (!blocks.length) {
+                    return message.getAttribute('data-is-streaming') === 'true' ? '' : rowText(message);
+                }
+                return blocks.map(rowText).filter(function(t) { return t; }).join('\n\n');
             }
         """
 

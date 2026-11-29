@@ -165,10 +165,13 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         isAppInForeground = true
+        headlessWebBridge.resumeAll()
+        headlessWebBridge.setAppForeground(true)
     }
 
     override fun onPause() {
         isAppInForeground = false
+        headlessWebBridge.setAppForeground(false)
         super.onPause()
     }
 

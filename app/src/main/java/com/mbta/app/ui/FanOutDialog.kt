@@ -34,11 +34,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mbta.app.agent.AgentGateway
+import com.mbta.app.agent.AgentRequest
 import com.mbta.app.model.AiConnection
 import com.mbta.app.model.labelIn
-import com.mbta.app.model.isHiddenWebBridge
-import com.mbta.app.network.AiApiClient
-import com.mbta.app.webview.HeadlessWebBridge
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -56,7 +55,7 @@ data class FanOutResult(
 @Composable
 fun FanOutDialog(
     enabledConnections: List<AiConnection>,
-    headlessWebBridge: HeadlessWebBridge,
+    gateway: AgentGateway,
     onDismiss: () -> Unit,
     onAdopt: (prompt: String, winner: FanOutResult) -> Unit
 ) {
@@ -152,30 +151,16 @@ fun FanOutDialog(
                         val out = coroutineScope {
                             targets.map { conn ->
                                 async {
-                                    if (conn.kind.isHiddenWebBridge()) {
-                                        val (triple, err) = headlessWebBridge.sendPromptSuspend(
-                                            key = conn.id,
-                                            kind = conn.kind,
-                                            url = conn.endpointUrl,
-                                            prompt = p
-                                        )
-                                        FanOutResult(
-                                            connection = conn,
-                                            text = err ?: triple.first,
-                                            inTok = triple.second,
-                                            outTok = triple.third,
-                                            isError = err != null
-                                        )
-                                    } else {
-                                        val reply = AiApiClient.send(conn, emptyList(), p, "fanout")
-                                        FanOutResult(
-                                            connection = conn,
-                                            text = reply.error ?: reply.text,
-                                            inTok = reply.inputTokens,
-                                            outTok = reply.outputTokens,
-                                            isError = reply.error != null
-                                        )
-                                    }
+                                    val reply = gateway.ask(
+                                        AgentRequest(connection = conn, prompt = p, webKey = conn.id, sessionId = "fanout")
+                                    )
+                                    FanOutResult(
+                                        connection = conn,
+                                        text = reply.error ?: reply.text,
+                                        inTok = reply.inputTokens,
+                                        outTok = reply.outputTokens,
+                                        isError = reply.error != null
+                                    )
                                 }
                             }.awaitAll()
                         }

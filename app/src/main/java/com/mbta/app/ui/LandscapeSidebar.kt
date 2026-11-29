@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -16,7 +15,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -195,12 +193,6 @@ internal fun LandscapeSidebar(
                 } else {
                     sess.id == primarySession?.id || sess.id == secondarySession?.id
                 }
-                val dotColor = when {
-                    sendingMap[sess.id] == true -> Color(0xFFF59E0B)
-                    sess.messages.lastOrNull()?.isError == true -> Color(0xFFEF4444)
-                    unreadDoneSessions[sess.id] == true -> Color(0xFF22C55E)
-                    else -> Color.Black
-                }
                 Surface(
                     onClick = { onSelectSession(sess) },
                     shape = RoundedCornerShape(10.dp),
@@ -218,7 +210,7 @@ internal fun LandscapeSidebar(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Box(modifier = Modifier.size(7.dp).background(dotColor, CircleShape))
+                        SessionStatusBadge(sess, conn, sendingMap[sess.id] == true, unreadDoneSessions[sess.id] == true)
                         ProviderMarkIcon(connection = conn, size = 19.dp)
                         val t = sess.title.trim()
                         val isDefault = t.isBlank() || t.matches(Regex("^세션\\s*\\d+$")) || t == "기본 세션" ||
