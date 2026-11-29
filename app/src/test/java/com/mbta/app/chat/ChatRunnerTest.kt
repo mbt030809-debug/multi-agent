@@ -1,0 +1,202 @@
+package com.mbta.app.chat
+
+import com.mbta.app.agent.AgentGateway
+import com.mbta.app.agent.AgentReply
+import com.mbta.app.agent.AgentRequest
+import com.mbta.app.agent.DirectPort
+import com.mbta.app.agent.WebPort
+import com.mbta.app.data.SessionRepository
+import com.mbta.app.data.SessionStorage
+import com.mbta.app.model.AgentSession
+import com.mbta.app.model.AiConnection
+import com.mbta.app.model.ConnectionKind
+import com.mbta.app.model.MessageRole
+import com.mbta.app.model.Project
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ChatRunnerTest {
+    private val api = AiConnection(id = "a", name = "API", kind = ConnectionKind.CLAUDE_API)
+
+    private class FakeStorage(var stored: List<AgentSession>) : SessionStorage {
+        override fun loadSessions(): List<AgentSession> = stored
+        override fun saveSessions(sessions: List<AgentSession>) { stored = sessions }
+    }
+
+    private class NoWeb : WebPort {
+        override suspend fun ensureLoaded(key: String, url: String) = error("web")
+        override suspend fun readQuestion(key: String): String? = error("web")
+        override suspend fun skipQuestion(key: String): Boolean = error("web")
+        override suspend fun switchSetting(isModel: Boolean, key: String, value: String): String = error("web")
+        override suspend fun showsModel(key: String, model: String): Boolean? = error("web")
+        override suspend fun send(request: AgentRequest, onChunk: (String) -> Unit): AgentReply = error("web")
+        override fun currentUrl(key: String) = ""
+        override fun checkIntervalMs(key: String) = 5L
+    }
+
+    /** 보낸 요청마다 답을 시험이 직접 정함 */
+    private class ManualDirect : DirectPort {
+        val requests = mutableListOf<AgentRequest>()
+        val replies = mutableListOf<CompletableDeferred<AgentReply>>()
+        override suspend fun send(request: AgentRequest): AgentReply {
+            val reply = CompletableDeferred<AgentReply>()
+            requests.add(request)
+            replies.add(reply)
+            return reply.await()
+        }
+        override suspend fun progress(sessionId: String): List<String> = emptyList()
+    }
+
+    private class FakeEnv(private val conn: AiConnection) : ChatEnv {
+        val notices = mutableListOf<String>()
+        val usage = mutableListOf<AgentReply>()
+        val orchestrated = mutableListOf<String>()
+        var autoResume = true
+        var projects = mapOf("p" to Project(id = "p", name = "내 프로젝트", memoryText = "세션 프로젝트 지침"))
+        var contextOn = false
+        override fun connectionList() = listOf(conn)
+        override fun enabledConnections() = listOf(conn)
+        override fun projectFor(session: AgentSession) = projects.getValue(session.projectId)
+        override fun projectContextOn() = contextOn
+        override fun currentActiveSessionId() = "다른 세션"
+        override fun toast(message: String, long: Boolean) {}
+        override fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) { notices.add(title) }
+        override fun recordReplyUsage(conn: AiConnection, reply: AgentReply) { usage.add(reply) }
+        override fun skipWebQuestion(key: String, onResult: (Boolean) -> Unit) {}
+        override fun cancelWebRequest(key: String) {}
+        override suspend fun cancelBridgeSession(sessionId: String) {}
+        override fun autoResumeEnabled() = autoResume
+        override fun startOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String) { orchestrated.add(text) }
+        override val autoRetryDelayMs = 0L
+        override val webCancelDelayMs = 0L
+    }
+
+    private class Fixture(scope: CoroutineScope, conn: AiConnection, orchestration: Boolean = false) {
+        val repo = SessionRepository(FakeStorage(listOf(AgentSession(id = "s", projectId = "p", title = "t", connectionId = conn.id, isOrchestration = orchestration))))
+        val state = ChatRunState()
+        val direct = ManualDirect()
+        val env = FakeEnv(conn)
+        val runner = ChatRunner(repo, state, AgentGateway(NoWeb(), direct), scope, env)
+        val session get() = repo.sessions.single()
+        val texts get() = session.messages.map { it.content }
+    }
+
+    private suspend fun until(condition: () -> Boolean) = withTimeout(5000L) { while (!condition()) yield() }
+
+    @Test
+    fun replyIsAppendedAndStateCleared() = runBlocking {
+        val f = Fixture(this, api)
+        f.runner.send(f.session, api, "질문")
+        until { f.direct.replies.size == 1 }
+        assertEquals(true, f.state.sendingMap["s"])
+        f.direct.replies[0].complete(AgentReply("답", inputTokens = 1, outputTokens = 2))
+        until { f.state.activeJobs.isEmpty() && f.state.sendingMap["s"] == false }
+        assertEquals(listOf("질문", "답"), f.texts)
+        assertEquals(1, f.env.usage.size)
+        assertEquals(true, f.state.unreadDoneSessions["s"])
+        assertEquals(1, f.env.notices.size)
+    }
+
+    @Test
+    fun messagesSentWhileBusyAreQueuedAndSentInOrder() = runBlocking {
+        val f = Fixture(this, api)
+        f.runner.send(f.session, api, "하나")
+        f.runner.send(f.session, api, "둘")
+        f.runner.send(f.session, api, "셋")
+        assertEquals(listOf("둘", "셋"), f.state.queuedPromptsMap["s"])
+        until { f.direct.replies.size == 1 }
+        f.direct.replies[0].complete(AgentReply("답1"))
+        until { f.direct.replies.size == 2 }
+        f.direct.replies[1].complete(AgentReply("답2"))
+        until { f.direct.replies.size == 3 }
+        f.direct.replies[2].complete(AgentReply("답3"))
+        until { f.state.sendingMap["s"] == false }
+        assertEquals(listOf("하나", "둘", "셋"), f.direct.requests.map { it.prompt })
+        assertEquals(listOf("하나", "답1", "둘", "답2", "셋", "답3"), f.texts)
+    }
+
+    @Test
+    fun cancelLeavesNoteAndContinuesWithQueue() = runBlocking {
+        val f = Fixture(this, api)
+        f.runner.send(f.session, api, "하나")
+        f.runner.send(f.session, api, "둘")
+        until { f.direct.replies.size == 1 }
+        f.runner.cancelSessionTask(f.session, api)
+        until { f.direct.replies.size == 2 }
+        assertTrue(f.texts.contains(InterruptedMessages.CANCELLED))
+        assertEquals("둘", f.direct.requests[1].prompt)
+        f.direct.replies[1].complete(AgentReply("답2"))
+        until { f.state.sendingMap["s"] == false }
+        assertEquals("답2", f.texts.last())
+    }
+
+    @Test
+    fun sendQueuedNowStopsCurrentAndSendsThatItem() = runBlocking {
+        val f = Fixture(this, api)
+        f.runner.send(f.session, api, "하나")
+        f.runner.send(f.session, api, "둘")
+        f.runner.send(f.session, api, "셋")
+        until { f.direct.replies.size == 1 }
+        f.runner.sendQueuedNow(f.session, api, 1)
+        until { f.direct.replies.size == 2 }
+        assertEquals("셋", f.direct.requests[1].prompt)
+        assertEquals(listOf("둘"), f.state.queuedPromptsMap["s"])
+        f.direct.replies[1].complete(AgentReply("답3"))
+        until { f.direct.replies.size == 3 }
+        f.direct.replies[2].complete(AgentReply("답2"))
+        until { f.state.sendingMap["s"] == false }
+    }
+
+    @Test
+    fun transientErrorRetriesTwiceOnly() = runBlocking {
+        val f = Fixture(this, api)
+        f.runner.send(f.session, api, "질문")
+        for (i in 0..2) {
+            until { f.direct.replies.size == i + 1 }
+            f.direct.replies[i].complete(AgentReply("", error = "429 rate limit"))
+            until { f.state.sendingMap["s"] != true || f.direct.replies.size > i + 1 }
+        }
+        repeat(200) { yield() }
+        assertEquals(listOf("질문", "Keep going", "Keep going"), f.direct.requests.map { it.prompt })
+        assertTrue(f.session.messages.last().isError)
+    }
+
+    @Test
+    fun permanentErrorDoesNotRetry() = runBlocking {
+        val f = Fixture(this, api)
+        f.runner.send(f.session, api, "질문")
+        until { f.direct.replies.size == 1 }
+        f.direct.replies[0].complete(AgentReply("", error = "invalid api key"))
+        until { f.state.sendingMap["s"] == false }
+        repeat(200) { yield() }
+        assertEquals(1, f.direct.requests.size)
+    }
+
+    @Test
+    fun projectContextComesFromTheSessionsProject() = runBlocking {
+        val f = Fixture(this, api)
+        f.env.contextOn = true
+        f.runner.send(f.session, api, "질문")
+        until { f.direct.replies.size == 1 }
+        assertTrue(f.direct.requests[0].prompt.contains("세션 프로젝트 지침"))
+        assertEquals("질문", f.session.messages.first { it.role == MessageRole.USER }.content)
+        f.direct.replies[0].complete(AgentReply("답"))
+        until { f.state.sendingMap["s"] == false }
+    }
+
+    @Test
+    fun orchestrationSessionIsHandedOverAndAttachmentMarkerIsRemoved() = runBlocking {
+        val f = Fixture(this, api, orchestration = true)
+        f.runner.send(f.session, api, "해줘<<ATT>>파일 본문<</ATT>>")
+        assertEquals(listOf("해줘"), f.env.orchestrated)
+        assertTrue(f.direct.requests.isEmpty())
+        assertFalse(f.state.sendingMap["s"] == true)
+    }
+}

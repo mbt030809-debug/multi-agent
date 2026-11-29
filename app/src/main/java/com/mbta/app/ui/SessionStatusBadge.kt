@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.mbta.app.chat.detectQuestionPrompt
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AiConnection
 import com.mbta.app.model.MessageRole

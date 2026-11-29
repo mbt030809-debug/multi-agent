@@ -33,3 +33,7 @@ test('agent·orch·chat·model 은 화면을 참조하지 않음', () => {
     assert.deepStrictEqual(violations(dir, /com\.mbta\.app\.ui\./), [], dir);
   }
 });
+
+test('chat 은 안드로이드 위젯·컨텍스트를 import 하지 않음 (화면·기기 기능은 ChatEnv 로 받음)', () => {
+  assert.deepStrictEqual(violations('chat', /^\s*import\s+android\./), []);
+});

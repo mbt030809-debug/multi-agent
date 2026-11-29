@@ -1,0 +1,44 @@
+package com.mbta.app.chat
+
+import com.mbta.app.agent.AgentReply
+import com.mbta.app.model.AgentSession
+import com.mbta.app.model.AiConnection
+import com.mbta.app.model.Project
+
+/**
+ * 일반 대화 실행이 화면·안드로이드 기능을 쓰는 통로.
+ * 값을 읽는 함수는 호출 시점의 최신 값을 돌려준다.
+ */
+interface ChatEnv {
+    /** 전체 연결 목록 (라벨 계산용) */
+    fun connectionList(): List<AiConnection>
+    /** 사용 설정된 연결 목록 */
+    fun enabledConnections(): List<AiConnection>
+    /** 세션이 속한 프로젝트 (찾지 못하면 선택된 프로젝트) */
+    fun projectFor(session: AgentSession): Project
+    /** 프로젝트 지침·작업 경로를 메시지에 붙일지 */
+    fun projectContextOn(): Boolean
+    /** 화면에서 지금 보고 있는 세션 id */
+    fun currentActiveSessionId(): String
+    /** 짧은 안내 (long=false 면 짧게) */
+    fun toast(message: String, long: Boolean)
+    /** 알림 (백그라운드·상단 카드 등) */
+    fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>)
+    /** 답 하나의 토큰 사용량과 한도 표시 반영 */
+    fun recordReplyUsage(conn: AiConnection, reply: AgentReply)
+    /** 웹 질문 카드를 건너뜀 (결과를 onResult 로 알림) */
+    fun skipWebQuestion(key: String, onResult: (Boolean) -> Unit)
+    /** 웹 쪽 진행 중 요청 취소 */
+    fun cancelWebRequest(key: String)
+    /** 브리지(CLI·원격) 쪽 세션 취소 */
+    suspend fun cancelBridgeSession(sessionId: String)
+    /** 일시 오류 자동 재시도 설정 */
+    fun autoResumeEnabled(): Boolean
+    /** 오케스트레이션(지휘 메인 + 서브) 실행. text 는 '@' 처리 전 정리된 글 */
+    fun startOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String)
+
+    /** 자동 재시도 전 대기 시간(ms) */
+    val autoRetryDelayMs: Long get() = 5000L
+    /** 웹 중지 뒤 대기열 전송 전 대기 시간(ms) */
+    val webCancelDelayMs: Long get() = 1200L
+}
