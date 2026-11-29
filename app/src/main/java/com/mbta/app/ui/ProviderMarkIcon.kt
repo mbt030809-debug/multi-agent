@@ -26,6 +26,17 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
+// 목록에서 상태 마크보다 튀지 않도록 채도·밝기를 낮춘 브랜드 색
+private val ClaudeTone = Color(0xFF9A6B5A)
+private val GeminiTone = Color(0xFF546C96)
+private val OpenAiTone = Color(0xFF3F7164)
+private val AntigravityTone = Color(0xFF60628F)
+private val TermuxTone = Color(0xFF263238)
+private val TermuxText = Color(0xFF74A586)
+private val OtherTone = Color(0xFF56656E)
+/** 마크 안의 무늬·글자 */
+private val MarkInk = Color(0xFFD6D7DE)
+
 private enum class ProviderBrand {
     CLAUDE,
     GEMINI,
@@ -74,7 +85,7 @@ fun ProviderMarkIcon(
             Box(
                 modifier = Modifier
                     .size(size)
-                    .background(if (monochrome) monoBg else Color(0xFFD97757), CircleShape),
+                    .background(if (monochrome) monoBg else ClaudeTone, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Canvas(modifier = Modifier.size(size)) {
@@ -83,10 +94,10 @@ fun ProviderMarkIcon(
                     val r = this.size.minDimension * 0.30f
                     val diag = r * 0.7071f
                     val stroke = (this.size.minDimension * 0.12f).coerceAtLeast(1.2f)
-                    drawLine(Color.White, Offset(cx - r, cy), Offset(cx + r, cy), strokeWidth = stroke, cap = StrokeCap.Round)
-                    drawLine(Color.White, Offset(cx, cy - r), Offset(cx, cy + r), strokeWidth = stroke, cap = StrokeCap.Round)
-                    drawLine(Color.White, Offset(cx - diag, cy - diag), Offset(cx + diag, cy + diag), strokeWidth = stroke, cap = StrokeCap.Round)
-                    drawLine(Color.White, Offset(cx - diag, cy + diag), Offset(cx + diag, cy - diag), strokeWidth = stroke, cap = StrokeCap.Round)
+                    drawLine(MarkInk, Offset(cx - r, cy), Offset(cx + r, cy), strokeWidth = stroke, cap = StrokeCap.Round)
+                    drawLine(MarkInk, Offset(cx, cy - r), Offset(cx, cy + r), strokeWidth = stroke, cap = StrokeCap.Round)
+                    drawLine(MarkInk, Offset(cx - diag, cy - diag), Offset(cx + diag, cy + diag), strokeWidth = stroke, cap = StrokeCap.Round)
+                    drawLine(MarkInk, Offset(cx - diag, cy + diag), Offset(cx + diag, cy - diag), strokeWidth = stroke, cap = StrokeCap.Round)
                 }
             }
         }
@@ -94,7 +105,7 @@ fun ProviderMarkIcon(
             Box(
                 modifier = Modifier
                     .size(size)
-                    .background(if (monochrome) monoBg else Color(0xFF4285F4), CircleShape),
+                    .background(if (monochrome) monoBg else GeminiTone, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Canvas(modifier = Modifier.size(size)) {
@@ -109,7 +120,7 @@ fun ProviderMarkIcon(
                         quadraticTo(cx, cy, cx, cy - r)
                         close()
                     }
-                    drawPath(path, color = Color.White)
+                    drawPath(path, color = MarkInk)
                 }
             }
         }
@@ -117,7 +128,7 @@ fun ProviderMarkIcon(
             Box(
                 modifier = Modifier
                     .size(size)
-                    .background(if (monochrome) monoBg else Color(0xFF10A37F), CircleShape),
+                    .background(if (monochrome) monoBg else OpenAiTone, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Canvas(modifier = Modifier.size(size)) {
@@ -131,7 +142,7 @@ fun ProviderMarkIcon(
                         val px = cx + (offsetR * cos(angle)).toFloat()
                         val py = cy + (offsetR * sin(angle)).toFloat()
                         drawCircle(
-                            color = Color.White,
+                            color = MarkInk,
                             radius = ringR,
                             center = Offset(px, py),
                             style = Stroke(width = stroke)
@@ -144,7 +155,7 @@ fun ProviderMarkIcon(
             Box(
                 modifier = Modifier
                     .size(size)
-                    .background(if (monochrome) monoBg else Color(0xFF6366F1), CircleShape),
+                    .background(if (monochrome) monoBg else AntigravityTone, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Canvas(modifier = Modifier.size(size)) {
@@ -157,7 +168,7 @@ fun ProviderMarkIcon(
                         lineTo(cx, cy - r * 0.85f)
                         lineTo(cx + r, cy + r * 0.65f)
                     }
-                    drawPath(path, color = Color.White, style = Stroke(width = stroke, cap = StrokeCap.Round))
+                    drawPath(path, color = MarkInk, style = Stroke(width = stroke, cap = StrokeCap.Round))
                 }
             }
         }
@@ -165,12 +176,12 @@ fun ProviderMarkIcon(
             Box(
                 modifier = Modifier
                     .size(size)
-                    .background(if (monochrome) monoBg else Color(0xFF263238), RoundedCornerShape(4.dp)),
+                    .background(if (monochrome) monoBg else TermuxTone, RoundedCornerShape(4.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = ">_",
-                    color = if (monochrome) Color.White else Color(0xFF4ADE80),
+                    color = if (monochrome) MarkInk else TermuxText,
                     fontSize = (size.value * 0.48f).sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace
@@ -182,12 +193,12 @@ fun ProviderMarkIcon(
             Box(
                 modifier = Modifier
                     .size(size)
-                    .background(if (monochrome) monoBg else Color(0xFF607D8B), CircleShape),
+                    .background(if (monochrome) monoBg else OtherTone, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = initial,
-                    color = Color.White,
+                    color = MarkInk,
                     fontSize = (size.value * 0.58f).sp,
                     fontWeight = FontWeight.Bold
                 )

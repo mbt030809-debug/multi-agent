@@ -27,61 +27,66 @@ import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AiConnection
 import com.mbta.app.model.MessageRole
 
-/** 모든 상태 아이콘의 지름 */
-private val BadgeSize = 18.dp
+/** 모든 상태 마크가 차지하는 칸 */
+private val BadgeSize = 12.dp
 
-/** 마크를 그리는 격자 크기. 아래 모든 좌표는 이 격자(배지 전체) 기준 */
+/** 마크를 그리는 격자 크기. 아래 모든 좌표는 이 격자 기준이며 마크는 칸을 거의 가득 채움 */
 private const val GRID = 24f
-private const val STROKE = 3.2f
+private const val STROKE = 4f
 
 /** 선으로 긋는 부분(strokes), 채우는 부분(fills), 점(dots: x, y, 반지름) */
 private class Mark(
     val strokes: List<String> = emptyList(),
     val fills: List<String> = emptyList(),
-    val dots: List<Triple<Float, Float, Float>> = emptyList()
+    val dots: List<Triple<Float, Float, Float>> = emptyList(),
+    val strokeWidth: Float = STROKE
 )
 
 private val ExclaimMark = Mark(
-    strokes = listOf("M12 5.8 L12 13.2"),
-    dots = listOf(Triple(12f, 18.2f, 2.1f))
+    strokes = listOf("M12 4.2 L12 12.8"),
+    dots = listOf(Triple(12f, 20.2f, 3.2f)),
+    // 폭이 좁은 모양이라 다른 마크와 비슷한 무게로 보이도록 더 굵게
+    strokeWidth = 5.8f
 )
 private val QuestionMark = Mark(
-    strokes = listOf("M7.9 8.7 C7.9 6.4 9.7 5.1 12 5.1 C14.4 5.1 16.1 6.5 16.1 8.7 C16.1 11.4 12 11.5 12 14.2"),
-    dots = listOf(Triple(12f, 18.7f, 2.1f))
+    strokes = listOf("M6 7.8 C6 4.4 8.6 2.6 12 2.6 C15.5 2.6 18.1 4.6 18.1 7.8 C18.1 11.8 12 11.7 12 15.4"),
+    dots = listOf(Triple(12f, 21f, 2.6f))
 )
 private val CheckMark = Mark(
-    strokes = listOf("M6.1 12.5 L10.3 16.7 L17.9 8.3")
+    strokes = listOf("M3.4 12.8 L9.2 18.6 L20.6 6")
 )
 private val SpinnerMark = Mark(
     strokes = listOf(
-        "M18.09 10.37 C16.83 5.68 10.97 4.12 7.55 7.55",
-        "M5.91 13.63 C7.17 18.32 13.03 19.88 16.45 16.45"
+        "M19.73 9.93 C18.18 4.16 11.09 2.06 6.65 6.05",
+        "M4.27 14.07 C5.82 19.84 12.91 21.94 17.35 17.95"
     ),
     fills = listOf(
-        "M5.32 9.77 L5.65 5.06 L10.03 9.44 Z",
-        "M18.68 14.23 L18.35 18.94 L13.97 14.56 Z"
+        "M3.76 8.66 L4.52 2.72 L9.74 8.52 Z",
+        "M20.24 15.34 L19.48 21.28 L14.26 15.48 Z"
     )
+)
+/** 확인을 마치고 쉬는 세션: 초승달 */
+private val MoonMark = Mark(
+    fills = listOf("M13.6 2.4 C7.6 3 3 7.8 3 13.4 C3 18.4 7.2 22 12.4 22 C16.6 22 20.2 19.6 21.6 15.8 C15.2 17.8 9.8 13.6 10.2 8.2 C10.4 5.8 11.6 3.8 13.6 2.4 Z")
 )
 
 @Composable
-private fun StatusIcon(description: String, background: Color, mark: Mark? = null, markColor: Color = Color.White, rotation: Float = 0f) {
-    val strokes = remember(mark) { mark?.strokes.orEmpty().map { PathParser().parsePathString(it).toPath() } }
-    val fills = remember(mark) { mark?.fills.orEmpty().map { PathParser().parsePathString(it).toPath() } }
+private fun StatusIcon(description: String, color: Color, mark: Mark, rotation: Float = 0f) {
+    val strokes = remember(mark) { mark.strokes.map { PathParser().parsePathString(it).toPath() } }
+    val fills = remember(mark) { mark.fills.map { PathParser().parsePathString(it).toPath() } }
     Canvas(Modifier.size(BadgeSize).semantics { contentDescription = description }) {
-        drawCircle(background)
-        if (mark == null) return@Canvas
         val unit = size.minDimension / GRID
         scale(unit, unit, pivot = Offset.Zero) {
             rotate(rotation, pivot = Offset(GRID / 2, GRID / 2)) {
-                strokes.forEach { drawPath(it, markColor, style = Stroke(STROKE, cap = StrokeCap.Round, join = StrokeJoin.Round)) }
-                fills.forEach { drawPath(it, markColor) }
-                mark.dots.forEach { (x, y, r) -> drawCircle(markColor, radius = r, center = Offset(x, y)) }
+                strokes.forEach { drawPath(it, color, style = Stroke(mark.strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)) }
+                fills.forEach { drawPath(it, color) }
+                mark.dots.forEach { (x, y, r) -> drawCircle(color, radius = r, center = Offset(x, y)) }
             }
         }
     }
 }
 
-/** 세션 상태 배지: 진행중(파랑 회전 화살표) / 오류(빨강 !) / 질문(노랑 ?) / 완료 미확인(초록 체크) / 확인함(검정 원) */
+/** 세션 상태 마크(배경 없이 색을 마크에 넣음): 진행중(파랑 회전 화살표) / 오류(빨강 !) / 질문(주황 ?) / 완료 미확인(초록 체크) / 확인함(회색 초승달) */
 @Composable
 internal fun SessionStatusBadge(
     sess: AgentSession,
@@ -109,8 +114,8 @@ internal fun SessionStatusBadge(
             StatusIcon("진행 중", Color(0xFF3B82F6), SpinnerMark, rotation = -rot)
         }
         last?.isError == true -> StatusIcon("오류", Color(0xFFEF4444), ExclaimMark)
-        hasQuestion -> StatusIcon("질문", Color(0xFFFACC15), QuestionMark, markColor = Color.Black)
+        hasQuestion -> StatusIcon("질문", Color(0xFFF59E0B), QuestionMark)
         unreadDone -> StatusIcon("완료", Color(0xFF22C55E), CheckMark)
-        else -> StatusIcon("대기", Color.Black)
+        else -> StatusIcon("대기", Color(0xFF8B90A5), MoonMark)
     }
 }
