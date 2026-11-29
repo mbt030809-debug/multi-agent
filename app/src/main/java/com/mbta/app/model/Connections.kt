@@ -37,7 +37,6 @@ data class AiConnection(
     val apiKey: String = "",
     val model: String = "",
     val endpointUrl: String = "",
-    val desktopMode: Boolean = false,
     val remoteMode: RemoteMode = RemoteMode.BRIDGE_API,
     val permissionMode: String = "acceptEdits",
     val enabled: Boolean = true,
@@ -56,11 +55,6 @@ fun webSessionKey(connId: String, sessionId: String): String = "$connId#$session
 fun AiConnection.usesHiddenWebBridge(): Boolean =
     kind.isHiddenWebBridge() ||
         (kind == ConnectionKind.REMOTE_CONTROL && remoteMode == RemoteMode.WEB_EMBED)
-
-fun ConnectionKind.isNativeChat(): Boolean =
-    this == ConnectionKind.CLAUDE_API ||
-        this == ConnectionKind.OPENAI_API ||
-        this == ConnectionKind.GEMINI_API
 
 fun ConnectionKind.displayLabel(): String = when (this) {
     ConnectionKind.CLAUDE_WEB -> "Claude (계정)"

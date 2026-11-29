@@ -88,7 +88,6 @@ data class AgentSession(
     val subConnectionId: String? = null,
     val subModel: String = "",
     val subEffort: String = "",
-    val maxParallelSubagents: Int = 3,
     val maxDelegationRounds: Int = 3,
     val subagentSensitivity: String = "medium", // low, medium, high
     val skipPermissions: Boolean = false,

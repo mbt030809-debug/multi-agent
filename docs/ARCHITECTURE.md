@@ -12,6 +12,7 @@
 | AI에게 보내고 답 받기 | `ui/MainScreen.kt` (일반·오케 메인·서브), `ui/FanOutDialog.kt` (비교) — **중복** | `agent/AgentGateway` 하나 | 2 |
 | API·CLI 브리지 통신 | `network/AiApiClient.kt`, `network/GitBridgeClient.kt` | 유지 (`agent` 만 호출) | 2 |
 | 질문 카드 확인, CLI 진행 표시 | `ui/MainScreen.kt` — 각 2벌 | `agent` | 2 |
+| 중단된 작업의 진행 표시 정리 | `chat/InterruptedMessages.kt` | 유지 | - |
 | 일반 대화의 대기열·중지·재시도·알림 | `ui/MainScreen.kt` | `chat/ChatRunner` | 3 |
 | 오케 지휘 규칙·반복 | `orch/Conductor.kt`, `orch/ConductorProtocol.kt` | 유지 | - |
 | 오케를 앱에 연결 (서브 대화·상태) | `ui/MainScreen.kt` | `orch/OrchRunner` | 3 |
@@ -20,7 +21,7 @@
 | 웹 전송·답변 읽기 스크립트 | `webview/HeadlessWebBridge.kt` (`buildAutomationJs`) | `web/automation` + `assets/*.js` | 4 |
 | 사이트별 화면 선택자 | 전송 스크립트와 `fetchWebSessionMessages` 에 각각 — **중복** | `web/sites` 한 곳 | 4 |
 | 웹 대화 불러오기·계정·사용량·질문 카드 | `webview/HeadlessWebBridge.kt` | `web/history`, `web/account`, `web/question` | 4 |
-| 웹 글자 정리 | `webview/WebTextCleaner.kt` | `web` | 4 |
+| 웹 글자 정리·추출 | `webview/WebTextCleaner.kt`, `HeadlessWebBridge.kt` 의 `ROW_TEXT_JS` (Claude·Claude Code 웹) | `web` | 4 |
 | 연결·모델·effort 규칙 | `model/Connections.kt` | 유지 | - |
 | 모델·effort 선택 화면 | `SessionPane`, `LandscapeSidebar`, `NewSessionDialog`, `SubAgentEditor` — **중복** | `ui/common/ModelPicker` | 5 |
 | 대화 화면 배치 | `MainScreen` 의 `SessionPane(...)` 호출 5곳 — **중복** | `ui/common/PaneHost` | 5 |

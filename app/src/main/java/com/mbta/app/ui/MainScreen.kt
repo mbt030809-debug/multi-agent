@@ -33,7 +33,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.ui.platform.LocalConfiguration
@@ -44,7 +43,6 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.CompareArrows
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -62,14 +60,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Composable
@@ -83,7 +79,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -104,14 +99,10 @@ import com.mbta.app.model.Project
 import com.mbta.app.model.SplitMode
 import com.mbta.app.model.SubAgentConfig
 import com.mbta.app.model.SubagentRun
-import com.mbta.app.model.TokenSource
 import com.mbta.app.model.availableEffortsFor
 import com.mbta.app.model.availableModelsFor
-import com.mbta.app.model.defaultContextLimitForKind
 import com.mbta.app.model.defaultModelFor
-import com.mbta.app.model.displayLabel
 import com.mbta.app.model.formatTokens
-import com.mbta.app.model.isHiddenWebBridge
 import com.mbta.app.model.kindBadge
 import com.mbta.app.model.labelIn
 import com.mbta.app.model.shortLabel
@@ -123,11 +114,9 @@ import com.mbta.app.util.UpdateInfo
 import com.mbta.app.webview.HeadlessWebBridge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
-import org.json.JSONArray
 import java.util.UUID
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1600,14 +1589,6 @@ fun MainScreen(
 
     val isLandscape = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
 
-    val activeWebSessions = listOfNotNull(primarySession, secondarySession).distinctBy { it.id }.mapNotNull { sess ->
-        val conn = enabledConnections.find { it.id == sess.connectionId }
-        if (conn != null && conn.usesHiddenWebBridge()) {
-            Triple(conn.id, conn.endpointUrl, sess)
-        } else null
-    }.distinctBy { it.first }
-
-    // 세션별 독립 WebView: 화면에 보이거나 응답 중인 웹 세션만 호스트에 붙임 (동시 실행 지원)
     // 지금 보고 있는 세션 (설정·웹 화면이 덮고 있으면 없음) — 답변 확인 간격을 정함
     val viewedWebKeys: Set<String> = if (showSettings || loginConnection != null) emptySet() else {
         listOfNotNull(primarySession, secondarySession.takeIf { splitMode != SplitMode.SINGLE }).mapNotNull { s ->

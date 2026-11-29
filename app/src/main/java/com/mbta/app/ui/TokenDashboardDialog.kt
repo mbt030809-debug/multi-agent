@@ -33,7 +33,6 @@ import com.mbta.app.model.AgentTokenUsage
 import com.mbta.app.model.AiConnection
 import com.mbta.app.model.labelIn
 import com.mbta.app.model.TokenSource
-import com.mbta.app.model.defaultContextLimitFor
 import com.mbta.app.model.displayLabel
 import com.mbta.app.model.formatResetSummary
 import com.mbta.app.model.formatTokens

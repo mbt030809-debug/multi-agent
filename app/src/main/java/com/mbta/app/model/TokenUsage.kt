@@ -53,13 +53,6 @@ fun formatResetSummary(resetMs: Long, nowMs: Long = System.currentTimeMillis()):
     return "${formatRemaining(resetMs - nowMs)} 후 · $clock"
 }
 
-fun defaultContextLimit(panelId: String): Long? = when (panelId) {
-    "claude" -> 200_000L
-    "chatgpt" -> 128_000L
-    "gemini" -> 1_000_000L
-    else -> null
-}
-
 fun formatTokens(count: Long): String = when {
     count < 1_000L -> count.toString()
     count < 1_000_000L -> String.format(Locale.US, "%.1fK", count / 1_000.0)
