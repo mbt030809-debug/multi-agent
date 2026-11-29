@@ -1,0 +1,34 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>글라스 스택 발전 시안 10종</title>
+<style>body{margin:0;padding:16px;background:#12131a;color:#eee;font:14px system-ui,sans-serif}h1{font-size:18px;margin:0 0 14px}
+.g{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:18px}.c{text-align:center}
+.c svg{width:130px;height:130px;filter:drop-shadow(0 6px 10px #0008)}.c b{display:block;margin-top:6px}.c span{color:#9aa;font-size:12px}</style></head>
+<body><h1>글라스 스택 발전 시안 10종 (번호로 골라줘)</h1><div class="g" id="g"></div>
+<script>
+const CY="#35E0FF",MG="#FF4FD8",AM="#FFC53D",VI="#8C6CFF",LM="#7CF29A",CO="#FF7A59";
+const mk=(n,name,desc,body,light=false)=>`<div class="c"><svg viewBox="0 0 108 108"><defs><clipPath id="r${n}"><rect width="108" height="108" rx="26"/></clipPath>
+<filter id="b${n}" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="3"/></filter>
+<filter id="w${n}" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="9"/></filter>
+<linearGradient id="gf${n}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="${light?.7:.34}"/><stop offset="1" stop-color="#fff" stop-opacity="${light?.3:.07}"/></linearGradient>
+<linearGradient id="gr${n}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".95"/><stop offset=".45" stop-color="#fff" stop-opacity=".15"/><stop offset="1" stop-color="#fff" stop-opacity=".6"/></linearGradient>
+<linearGradient id="gc${n}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${CY}"/><stop offset=".5" stop-color="#fff"/><stop offset="1" stop-color="${MG}"/></linearGradient>
+<filter id="n${n}"><feTurbulence baseFrequency=".9" numOctaves="2" stitchTiles="stitch"/><feColorMatrix values="0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 1 0 0 0 -.35"/></filter></defs>
+<g clip-path="url(#r${n})">${body(n)}</g></svg><b>${n}. ${name}</b><span>${desc}</span></div>`;
+const blobs=(n,cs,base="#0D0B22")=>`<rect width="108" height="108" fill="${base}"/><g filter="url(#w${n})"><circle cx="18" cy="22" r="30" fill="${cs[0]}"/><circle cx="94" cy="30" r="28" fill="${cs[1]}"/><circle cx="54" cy="98" r="32" fill="${cs[2]}"/></g>`;
+const bars=(x,y,w,c="#fff",o=.7)=>`<path d="M${x},${y} L${x+w},${y} M${x},${y+7} L${x+w*.65},${y+7}" stroke="${c}" stroke-width="2.6" stroke-linecap="round" opacity="${o}" fill="none"/>`;
+const shine=(x,y,w,r)=>`<path d="M${x+r*.55},${y+3.6} L${x+w-r},${y+3.6}" stroke="#fff" stroke-opacity=".85" stroke-width="2.2" stroke-linecap="round"/>`;
+const G=(n,x,y,w,h,r,tint,o={})=>`<g ${o.t?`transform="${o.t}"`:""}><rect x="${x+1}" y="${y+4}" width="${w}" height="${h}" rx="${r}" fill="#000" opacity="${o.sh??.35}" filter="url(#b${n})"/><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" fill="${tint}" opacity="${o.tn??.3}"/><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" fill="url(#gf${n})"/><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" fill="none" stroke="url(#${o.rim||"gr"}${n})" stroke-width="1.7"/>${o.noShine?"":shine(x,y,w,r)}${o.in||""}</g>`;
+const V=[
+["클래식 캐스케이드","3장 + 내용 줄 + 깊은 그림자",n=>blobs(n,[CO,VI,CY])+G(n,10,12,58,40,12,CO,{in:bars(20,26,34)})+G(n,40,34,58,40,12,VI,{in:bars(50,48,34)})+G(n,16,56,58,40,12,CY,{in:bars(26,70,34)})],
+["분할 유리","Split View 3패널 유리",n=>blobs(n,[CY,MG,AM],"#0A0C20")+G(n,10,12,42,84,12,CY,{in:bars(18,24,26)})+G(n,56,12,42,38,12,MG,{in:bars(63,24,26)})+G(n,56,58,42,38,12,AM,{in:bars(63,70,26)})],
+["유리 원반","겹친 3개의 프로스트 원",n=>{const c=(x,y,t)=>`<circle cx="${x+1}" cy="${y+4}" r="25" fill="#000" opacity=".3" filter="url(#b${n})"/><circle cx="${x}" cy="${y}" r="25" fill="${t}" opacity=".32"/><circle cx="${x}" cy="${y}" r="25" fill="url(#gf${n})"/><circle cx="${x}" cy="${y}" r="25" fill="none" stroke="url(#gr${n})" stroke-width="1.7"/>`;return blobs(n,[CO,CY,VI])+c(40,42,CO)+c(68,42,CY)+c(54,66,VI)}],
+["유리 말풍선","대화창 3개 + 꼬리",n=>blobs(n,[VI,CO,CY])+G(n,10,12,60,36,14,VI,{in:`<polygon points="22,48 18,60 34,50" fill="#fff" fill-opacity=".3"/>`+bars(20,24,34)})+G(n,40,40,58,34,14,CY,{in:`<polygon points="84,72 92,84 74,74" fill="#fff" fill-opacity=".3"/>`+bars(50,52,32)})+G(n,14,64,48,28,12,CO,{in:`<circle cx="28" cy="78" r="2.8" fill="#fff"/><circle cx="38" cy="78" r="2.8" fill="#fff"/><circle cx="48" cy="78" r="2.8" fill="#fff"/>`})],
+["원근 스택","비스듬히 쌓인 유리 레이어",n=>{let o=blobs(n,[VI,CY,MG]);[[CO,66],[VI,50],[CY,34]].forEach(([c,y])=>o+=G(n,0,0,62,44,10,c,{t:`translate(54 ${y}) scale(1 .6) skewX(-22) translate(-31 -22)`,sh:.45,noShine:true}));return o}],
+["부채꼴 카드","한 점에서 펼쳐진 카드",n=>{let o=blobs(n,[CO,VI,CY]);[[-18,CO],[0,VI],[18,CY]].forEach(([a,c])=>o+=G(n,28,12,52,72,12,c,{t:`rotate(${a} 54 92)`,in:bars(36,26,30)}));return o+`<path d="M54,34 Q55.5,40 62,42 Q55.5,44 54,50 Q52.5,44 46,42 Q52.5,40 54,34Z" fill="#fff"/>`}],
+["네트워크 유리판","하나의 판 안에 연결된 노드",n=>blobs(n,[CY,MG,AM],"#080A1E")+G(n,12,16,84,72,16,"#fff",{tn:.08,in:`<g stroke="#fff" stroke-width="2" stroke-opacity=".8" fill="none"><path d="M30,36 L54,54 L80,34 M54,54 L44,76"/></g><circle cx="30" cy="36" r="10" fill="${CY}" opacity=".6" filter="url(#b${n})"/><circle cx="80" cy="34" r="10" fill="${MG}" opacity=".6" filter="url(#b${n})"/><circle cx="44" cy="76" r="10" fill="${AM}" opacity=".6" filter="url(#b${n})"/><circle cx="30" cy="36" r="5.5" fill="${CY}" stroke="#fff" stroke-width="1.6"/><circle cx="80" cy="34" r="5.5" fill="${MG}" stroke="#fff" stroke-width="1.6"/><circle cx="44" cy="76" r="5.5" fill="${AM}" stroke="#fff" stroke-width="1.6"/><circle cx="54" cy="54" r="8" fill="#fff"/>`})],
+["다이크로익","색이 흐르는 유리 테두리",n=>`<rect width="108" height="108" fill="#05060F"/><g filter="url(#w${n})" opacity=".6"><circle cx="30" cy="30" r="24" fill="${CY}"/><circle cx="82" cy="78" r="26" fill="${MG}"/></g>`+G(n,12,16,58,58,16,CY,{rim:"gc",tn:.12,sh:.5})+G(n,38,36,58,58,16,MG,{rim:"gc",tn:.12,sh:.5})+`<path d="M14,100 L100,8" stroke="#fff" stroke-opacity=".12" stroke-width="14"/>`],
+["라이트 프로스트","밝은 파스텔 위 하얀 유리",n=>blobs(n,["#FFB4A2","#B9A8FF","#8FE9FF"],"#EEF2FF")+G(n,10,12,58,40,12,CO,{tn:.2,sh:.18,in:bars(20,26,34,"#6A5ACD",.8)})+G(n,40,34,58,40,12,VI,{tn:.2,sh:.18,in:bars(50,48,34,"#6A5ACD",.8)})+G(n,16,56,58,40,12,CY,{tn:.2,sh:.18,in:bars(26,70,34,"#6A5ACD",.8)}),true],
+["네스티드 렌즈","겹겹의 유리 정사각형 + 코어",n=>blobs(n,[MG,CY,AM],"#0A0820")+G(n,10,10,88,88,24,VI,{tn:.2})+G(n,24,24,60,60,18,CY,{tn:.22})+G(n,38,38,32,32,12,MG,{tn:.28,noShine:true})+`<path d="M54,43 Q55.2,51 63,54 Q55.2,57 54,65 Q52.8,57 45,54 Q52.8,51 54,43Z" fill="#fff"/>`+`<rect width="108" height="108" filter="url(#n${n})" opacity=".1"/>`]
+];
+document.getElementById("g").innerHTML=V.map((v,i)=>mk(i+1,...v)).join("");
+</script></body></html>
