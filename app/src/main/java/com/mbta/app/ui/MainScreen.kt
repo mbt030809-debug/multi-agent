@@ -2310,7 +2310,7 @@ fun MainScreen(
     if (showFanOutDialog) {
         FanOutDialog(
             enabledConnections = enabledConnections,
-            headlessWebBridge = headlessWebBridge,
+            gateway = gateway,
             onDismiss = { showFanOutDialog = false },
             onAdopt = { prompt, winner ->
                 showFanOutDialog = false

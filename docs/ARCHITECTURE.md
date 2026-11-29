@@ -9,9 +9,10 @@
 
 | 역할 | 지금 | 목표 | 단계 |
 |---|---|---|---|
-| AI에게 보내고 답 받기 | `ui/MainScreen.kt` (일반·오케 메인·서브), `ui/FanOutDialog.kt` (비교) — **중복** | `agent/AgentGateway` 하나 | 2 |
-| API·CLI 브리지 통신 | `network/AiApiClient.kt`, `network/GitBridgeClient.kt` | 유지 (`agent` 만 호출) | 2 |
-| 질문 카드 확인, CLI 진행 표시 | `ui/MainScreen.kt` — 각 2벌 | `agent` | 2 |
+| AI에게 보내고 답 받기 (일반·오케 메인·서브·비교) | `agent/AgentGateway.kt` — 모든 요청의 한 통로. 앱 연결은 `agent/AppAgentPorts.kt` | 유지 | 2 완료 |
+| API·CLI 브리지 통신 | `network/AiApiClient.kt`, `network/GitBridgeClient.kt` | 유지 (메시지 전송은 `agent` 만 호출. 사용량·대화 목록·Git 은 화면이 아직 직접 호출) | 3 |
+| 질문 카드 확인, CLI 진행 확인, 모델·effort 전환 | `agent/AgentGateway.kt` | 유지 | 2 완료 |
+| 질문 표시·진행 줄·대화 주소 판정 (순수 함수) | `agent/WebText.kt` | 유지 | 2 완료 |
 | 중단된 작업의 진행 표시 정리 | `chat/InterruptedMessages.kt` | 유지 | - |
 | 일반 대화의 대기열·중지·재시도·알림 | `ui/MainScreen.kt` | `chat/ChatRunner` | 3 |
 | 오케 지휘 규칙·반복 | `orch/Conductor.kt`, `orch/ConductorProtocol.kt` | 유지 | - |
@@ -32,7 +33,7 @@
 `ui → chat·orch → agent → web·network → model`
 
 - 아래 계층은 위 계층을 참조하지 않습니다.
-- 2단계가 끝나면 `ui` 는 전송 함수(`AiApiClient.send`, `sendPrompt`)를 직접 부르지 않습니다. 그때 CI 검사를 추가합니다.
+- `ui` 는 전송·전환·진행 확인 함수를 직접 부르지 않고 `AgentGateway` 를 씁니다. `tests/architecture/` 가 CI에서 검사합니다.
 
 ## 정리 규칙
 
@@ -45,5 +46,6 @@
 |---|---|---|
 | Kotlin 단위 테스트 | `app/src/test/` | CI `gradle testDebugUnitTest` |
 | 주입 스크립트 모의 시험 | `tests/injected-js/` | `node --test tests/injected-js/*.test.js` |
+| 계층 규칙 | `tests/architecture/` | `node --test tests/architecture/*.test.js` |
 
 모의 시험은 실제 AI 웹 페이지의 변경을 잡지 못합니다. 웹 연결을 바꾸면 실기기에서도 확인합니다.

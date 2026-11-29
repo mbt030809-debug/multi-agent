@@ -27,8 +27,8 @@ jobs:
         with:
           gradle-version: '8.10.2'
 
-      - name: Test injected web scripts
-        run: node --test tests/injected-js/*.test.js
+      - name: Test web scripts and architecture rules
+        run: node --test tests/injected-js/*.test.js tests/architecture/*.test.js
 
       - name: Unit tests
         run: gradle testDebugUnitTest --stacktrace
