@@ -95,6 +95,7 @@ import com.mbta.app.agent.isSavableConversationUrl
 import com.mbta.app.agent.stripAskMarker
 import com.mbta.app.agent.withAskMarker
 import com.mbta.app.chat.InterruptedMessages
+import com.mbta.app.data.SessionRepository
 import com.mbta.app.data.WorkspaceStore
 import com.mbta.app.service.AgentKeepAliveService
 import com.mbta.app.model.AgentSession
@@ -152,13 +153,9 @@ fun MainScreen(
     var customSkills by remember { mutableStateOf(store.loadCustomSkills()) }
     var projects by remember { mutableStateOf(store.loadProjects()) }
     var useProjectContext by remember { mutableStateOf(true) }
-    var sessions by remember {
-        // 화면을 새로 만든 시점에는 실행 중인 작업이 없으므로, 남아 있는 진행 표시는 중단된 것
-        val loaded = store.loadSessions()
-        val restored = loaded.map { InterruptedMessages.interrupt(it, InterruptedMessages.RESTARTED, "앱 재시작으로 중단됨") }
-        if (restored != loaded) store.saveSessions(restored)
-        mutableStateOf(restored)
-    }
+    // 세션 상태와 저장은 SessionRepository 가 맡음 (화면을 새로 만든 시점의 중단 표시 복구 포함)
+    val sessionRepo = remember { SessionRepository(store) }
+    val sessions by sessionRepo.state
     var activeProjectId by remember { mutableStateOf(store.loadActiveProjectId()) }
     var activeSessionId by remember { mutableStateOf(store.loadActiveSessionId()) }
     var secondarySessionId by remember { mutableStateOf(store.loadSecondarySessionId()) }
@@ -354,19 +351,21 @@ fun MainScreen(
     }
 
     fun updateSubagentRun(sessionId: String, runId: String, transform: (SubagentRun) -> SubagentRun) {
-        sessions = sessions.map { s ->
-            if (s.id == sessionId) {
-                s.copy(subagentRuns = s.subagentRuns.map { r -> if (r.id == runId) transform(r) else r })
-            } else s
+        sessionRepo.update { list ->
+            list.map { s ->
+                if (s.id == sessionId) {
+                    s.copy(subagentRuns = s.subagentRuns.map { r -> if (r.id == runId) transform(r) else r })
+                } else s
+            }
         }
-        store.saveSessions(sessions)
     }
 
     fun updateSubConfig(sessionId: String, uid: String, transform: (SubAgentConfig) -> SubAgentConfig) {
-        sessions = sessions.map { s ->
-            if (s.id == sessionId) s.copy(subAgents = s.subAgents.map { c -> if (c.uid == uid) transform(c) else c }) else s
+        sessionRepo.update { list ->
+            list.map { s ->
+                if (s.id == sessionId) s.copy(subAgents = s.subAgents.map { c -> if (c.uid == uid) transform(c) else c }) else s
+            }
         }
-        store.saveSessions(sessions)
     }
 
     fun subWebKey(sessionId: String, cfg: SubAgentConfig): String =
@@ -384,15 +383,16 @@ fun MainScreen(
     fun resetSubConversations(sessionId: String) {
         val sess = sessions.find { it.id == sessionId } ?: return
         releaseSubViews(sess)
-        sessions = sessions.map { s ->
-            if (s.id == sessionId) {
-                s.copy(
-                    subAgents = s.effectiveSubAgents().map { it.resetConversation(UUID.randomUUID().toString().take(8)) },
-                    subagentRuns = s.subagentRuns.filter { it.status == "running" }
-                )
-            } else s
+        sessionRepo.update { list ->
+            list.map { s ->
+                if (s.id == sessionId) {
+                    s.copy(
+                        subAgents = s.effectiveSubAgents().map { it.resetConversation(UUID.randomUUID().toString().take(8)) },
+                        subagentRuns = s.subagentRuns.filter { it.status == "running" }
+                    )
+                } else s
+            }
         }
-        store.saveSessions(sessions)
     }
 
     /** 서브의 이어지는 대화에 작업 하나를 보냄 */
@@ -524,23 +524,26 @@ fun MainScreen(
                 agentName = agentLabel
             )
             val baseHistory = session.messages
-            sessions = sessions.map {
-                if (it.id == session.id) {
-                    it.copy(
-                        messages = it.messages + userMsg + placeholder,
-                        subAgents = subConfigs,
-                        subagentRuns = it.subagentRuns.filter { r -> r.status == "running" }
-                    )
-                } else it
+            sessionRepo.update { list ->
+                list.map {
+                    if (it.id == session.id) {
+                        it.copy(
+                            messages = it.messages + userMsg + placeholder,
+                            subAgents = subConfigs,
+                            subagentRuns = it.subagentRuns.filter { r -> r.status == "running" }
+                        )
+                    } else it
+                }
             }
-            store.saveSessions(sessions)
             sendingMap[session.id] = true
 
             fun setPlaceholder(msg: String) {
-                sessions = sessions.map { s ->
-                    if (s.id == session.id) {
-                        s.copy(messages = s.messages.map { m -> if (m.id == placeholderId) m.copy(content = msg) else m })
-                    } else s
+                sessionRepo.updateUnsaved { list ->
+                    list.map { s ->
+                        if (s.id == session.id) {
+                            s.copy(messages = s.messages.map { m -> if (m.id == placeholderId) m.copy(content = msg) else m })
+                        } else s
+                    }
                 }
             }
 
@@ -605,12 +608,14 @@ fun MainScreen(
 
                                 override fun onQuestion(json: String?) {
                                     if (json == null) webQuestionMap.remove(session.id) else webQuestionMap[session.id] = json
-                                    sessions = sessions.map { sx ->
-                                        if (sx.id == session.id) {
-                                            sx.copy(messages = sx.messages.map { m ->
-                                                if (m.id == placeholderId) m.copy(content = withAskMarker(stripAskMarker(m.content), json)) else m
-                                            })
-                                        } else sx
+                                    sessionRepo.updateUnsaved { list ->
+                                        list.map { sx ->
+                                            if (sx.id == session.id) {
+                                                sx.copy(messages = sx.messages.map { m ->
+                                                    if (m.id == placeholderId) m.copy(content = withAskMarker(stripAskMarker(m.content), json)) else m
+                                                })
+                                            } else sx
+                                        }
                                     }
                                 }
 
@@ -628,8 +633,7 @@ fun MainScreen(
                         if (isWebMain) {
                             // 앱을 다시 켜도 메인 대화를 이어가도록 대화 주소 저장
                             reply.conversationUrl?.let { url ->
-                                sessions = sessions.map { sx -> if (sx.id == session.id) sx.copy(webConversationUrl = url) else sx }
-                                store.saveSessions(sessions)
+                                sessionRepo.update { list -> list.map { sx -> if (sx.id == session.id) sx.copy(webConversationUrl = url) else sx } }
                             }
                         } else {
                             if (com.mbta.app.orch.ConductorProtocol.modelMismatch(effectiveMainConn.model, reply.servedModel)) {
@@ -673,10 +677,11 @@ fun MainScreen(
                                 startedAt = System.currentTimeMillis(),
                                 subId = task.id
                             )
-                            sessions = sessions.map { s ->
-                                if (s.id == session.id) s.copy(subagentRuns = s.subagentRuns + run) else s
+                            sessionRepo.update { list ->
+                                list.map { s ->
+                                    if (s.id == session.id) s.copy(subagentRuns = s.subagentRuns + run) else s
+                                }
                             }
-                            store.saveSessions(sessions)
                             val finished = coroutineScope {
                                 // 상단 표시에서 이 서브만 중단할 수 있게 개별 작업으로 실행
                                 val d = async { runSingleSubagent(now, task.id, effectiveDir, run) }
@@ -708,12 +713,13 @@ fun MainScreen(
                         agentName = agentLabel,
                         isError = outcome.error != null
                     )
-                    sessions = sessions.map { s ->
-                        if (s.id == session.id) {
-                            s.copy(messages = s.messages.map { m -> if (m.id == placeholderId) finalMsg else m })
-                        } else s
+                    sessionRepo.update { list ->
+                        list.map { s ->
+                            if (s.id == session.id) {
+                                s.copy(messages = s.messages.map { m -> if (m.id == placeholderId) finalMsg else m })
+                            } else s
+                        }
                     }
-                    store.saveSessions(sessions)
                     sendingMap[session.id] = false
                     if (activeSessionId != session.id) unreadDoneSessions[session.id] = true
                     val outcomeError = outcome.error
@@ -788,17 +794,20 @@ fun MainScreen(
             content = if (isWeb) "응답 대기 중..." else "⏳ 작업 중...",
             agentName = displayAgentName
         )
-        sessions = sessions.map {
-            if (it.id == session.id) it.copy(messages = it.messages + listOfNotNull(userMsg, waiting)) else it
+        sessionRepo.update { list ->
+            list.map {
+                if (it.id == session.id) it.copy(messages = it.messages + listOfNotNull(userMsg, waiting)) else it
+            }
         }
-        store.saveSessions(sessions)
         sendingMap[session.id] = true
 
         fun updatePlaceholder(transform: (String) -> String) {
-            sessions = sessions.map { s ->
-                if (s.id == session.id) {
-                    s.copy(messages = s.messages.map { m -> if (m.id == placeholderId) m.copy(content = transform(m.content)) else m })
-                } else s
+            sessionRepo.updateUnsaved { list ->
+                list.map { s ->
+                    if (s.id == session.id) {
+                        s.copy(messages = s.messages.map { m -> if (m.id == placeholderId) m.copy(content = transform(m.content)) else m })
+                    } else s
+                }
             }
         }
 
@@ -875,19 +884,20 @@ fun MainScreen(
         fun finishWeb(reply: AgentReply) {
             val error = reply.error
             val content = reply.withWarnings(error ?: reply.text)
-            sessions = sessions.map { s ->
-                if (s.id == session.id) {
-                    s.copy(
-                        webConversationUrl = reply.conversationUrl ?: s.webConversationUrl,
-                        messages = s.messages.map { m ->
-                            if (m.id != placeholderId) m
-                            else if (error != null) m.copy(content = content, isError = true)
-                            else m.copy(content = content, inputTokens = reply.inputTokens, outputTokens = reply.outputTokens)
-                        }
-                    )
-                } else s
+            sessionRepo.update { list ->
+                list.map { s ->
+                    if (s.id == session.id) {
+                        s.copy(
+                            webConversationUrl = reply.conversationUrl ?: s.webConversationUrl,
+                            messages = s.messages.map { m ->
+                                if (m.id != placeholderId) m
+                                else if (error != null) m.copy(content = content, isError = true)
+                                else m.copy(content = content, inputTokens = reply.inputTokens, outputTokens = reply.outputTokens)
+                            }
+                        )
+                    } else s
+                }
             }
-            store.saveSessions(sessions)
             sendingMap[session.id] = false
             if (error != null) {
                 onNotifyEvent(session.id, "❌ ${targetConn.labelIn(connections)} 작업 오류", error.take(140), true, emptyList())
@@ -915,17 +925,18 @@ fun MainScreen(
                 agentName = displayAgentName,
                 isError = error != null
             )
-            sessions = sessions.map {
-                if (it.id == session.id) {
-                    val updated = if (placeholderId.isNotBlank()) {
-                        it.messages.map { m -> if (m.id == placeholderId) assistantMsg else m }
-                    } else {
-                        it.messages + assistantMsg
-                    }
-                    it.copy(messages = updated)
-                } else it
+            sessionRepo.update { list ->
+                list.map {
+                    if (it.id == session.id) {
+                        val updated = if (placeholderId.isNotBlank()) {
+                            it.messages.map { m -> if (m.id == placeholderId) assistantMsg else m }
+                        } else {
+                            it.messages + assistantMsg
+                        }
+                        it.copy(messages = updated)
+                    } else it
+                }
             }
-            store.saveSessions(sessions)
             recordUsage(targetConn, reply)
             sendingMap[session.id] = false
             if (activeSessionId != session.id) unreadDoneSessions[session.id] = true
@@ -984,18 +995,19 @@ fun MainScreen(
         } else if (conn.kind == ConnectionKind.REMOTE_CONTROL || conn.kind == ConnectionKind.TERMUX_CLI) {
             scope.launch { GitBridgeClient.cancelSession(session.id) }
         }
-        sessions = sessions.map { s ->
-            if (s.id == session.id) {
-                val closed = InterruptedMessages.interrupt(s, InterruptedMessages.CANCELLED, "메인 작업 취소로 중단됨")
-                if (closed.messages != s.messages) {
-                    closed
-                } else {
-                    // 진행 문구가 없으면(답이 일부 표시된 상태) 취소 안내를 따로 남김
-                    closed.copy(messages = closed.messages + ChatMessage(id = "msg_${UUID.randomUUID()}", role = MessageRole.SYSTEM, content = InterruptedMessages.CANCELLED))
-                }
-            } else s
+        sessionRepo.update { list ->
+            list.map { s ->
+                if (s.id == session.id) {
+                    val closed = InterruptedMessages.interrupt(s, InterruptedMessages.CANCELLED, "메인 작업 취소로 중단됨")
+                    if (closed.messages != s.messages) {
+                        closed
+                    } else {
+                        // 진행 문구가 없으면(답이 일부 표시된 상태) 취소 안내를 따로 남김
+                        closed.copy(messages = closed.messages + ChatMessage(id = "msg_${UUID.randomUUID()}", role = MessageRole.SYSTEM, content = InterruptedMessages.CANCELLED))
+                    }
+                } else s
+            }
         }
-        store.saveSessions(sessions)
         if (drainQueue) {
             // 취소된 작업이 실제로 끝난 뒤 대기열 다음 항목 전송 (웹은 중지 클릭 직후 입력이 섞이지 않도록 잠시 대기)
             scope.launch {
@@ -1105,8 +1117,7 @@ fun MainScreen(
                 cliSessionId = "",
                 messages = listOf(bannerMsg)
             )
-            sessions = sessions.map { if (it.id == fromSession.id) replaced else it }
-            store.saveSessions(sessions)
+            sessionRepo.update { list -> list.map { if (it.id == fromSession.id) replaced else it } }
 
             if (targetConn.usesHiddenWebBridge()) {
                 headlessWebBridge.getOrCreateWebView(com.mbta.app.model.webSessionKey(targetConn.id, fromSession.id), targetConn.endpointUrl)
@@ -1124,24 +1135,22 @@ fun MainScreen(
         forgetWebApplied(releasedKey)
         releaseSubViews(session)
         val remainingInProject = validProjectSessions.filterNot { it.id == session.id }
-        sessions = sessions.filterNot { it.id == session.id }
+        sessionRepo.updateUnsaved { list -> list.filterNot { it.id == session.id } }
         if (activeSessionId == session.id) {
             activeSessionId = remainingInProject.firstOrNull()?.id ?: ""
             store.saveActiveSessionId(activeSessionId)
         }
-        store.saveSessions(sessions)
+        sessionRepo.save()
     }
 
     fun clearSessionMessages(session: AgentSession) {
         forgetWebApplied(com.mbta.app.model.webSessionKey(session.connectionId.orEmpty(), session.id))
-        sessions = sessions.map { if (it.id == session.id) it.copy(webConversationUrl = "", messages = emptyList()) else it }
-        store.saveSessions(sessions)
+        sessionRepo.update { list -> list.map { if (it.id == session.id) it.copy(webConversationUrl = "", messages = emptyList()) else it } }
     }
 
     // 모델·effort 는 여기서 저장만 하고, 웹 화면에는 다음 명령을 보내기 직전에 적용 (AgentGateway)
     fun selectModelForSession(session: AgentSession, conn: AiConnection, model: String) {
-        sessions = sessions.map { if (it.id == session.id) it.copy(selectedModel = model) else it }
-        store.saveSessions(sessions)
+        sessionRepo.update { list -> list.map { if (it.id == session.id) it.copy(selectedModel = model) else it } }
     }
 
     fun selectEffortForSession(session: AgentSession, conn: AiConnection, effort: String) {
@@ -1152,24 +1161,25 @@ fun MainScreen(
         } else {
             session.selectedModel
         }
-        sessions = sessions.map {
-            if (it.id == session.id) it.copy(selectedModel = updatedModel, selectedEffort = effort) else it
+        sessionRepo.update { list ->
+            list.map {
+                if (it.id == session.id) it.copy(selectedModel = updatedModel, selectedEffort = effort) else it
+            }
         }
-        store.saveSessions(sessions)
     }
 
     fun renameSession(session: AgentSession, newTitle: String) {
         val trimmed = newTitle.trim()
         if (trimmed.isEmpty()) return
-        sessions = sessions.map { if (it.id == session.id) it.copy(title = trimmed) else it }
-        store.saveSessions(sessions)
+        sessionRepo.update { list -> list.map { if (it.id == session.id) it.copy(title = trimmed) else it } }
     }
 
     fun toggleSkipPermissions(session: AgentSession) {
-        sessions = sessions.map { s ->
-            if (s.id == session.id) s.copy(skipPermissions = !s.skipPermissions) else s
+        sessionRepo.update { list ->
+            list.map { s ->
+                if (s.id == session.id) s.copy(skipPermissions = !s.skipPermissions) else s
+            }
         }
-        store.saveSessions(sessions)
     }
 
     fun attachOrchestrationToSession(
@@ -1191,31 +1201,33 @@ fun MainScreen(
             headlessWebBridge.releaseWebView(key)
             forgetWebApplied(key)
         }
-        sessions = sessions.map { s ->
-            if (s.id == session.id) {
-                s.copy(
-                    isOrchestration = enabled,
-                    subAgents = if (enabled) merged else emptyList(),
-                    subConnectionId = if (enabled) merged.firstOrNull()?.connectionId else null,
-                    subModel = "",
-                    subEffort = "",
-                    maxDelegationRounds = maxRounds.coerceIn(1, 6),
-                    subagentSensitivity = sensitivity.ifBlank { "medium" }
-                )
-            } else s
+        sessionRepo.update { list ->
+            list.map { s ->
+                if (s.id == session.id) {
+                    s.copy(
+                        isOrchestration = enabled,
+                        subAgents = if (enabled) merged else emptyList(),
+                        subConnectionId = if (enabled) merged.firstOrNull()?.connectionId else null,
+                        subModel = "",
+                        subEffort = "",
+                        maxDelegationRounds = maxRounds.coerceIn(1, 6),
+                        subagentSensitivity = sensitivity.ifBlank { "medium" }
+                    )
+                } else s
+            }
         }
-        store.saveSessions(sessions)
     }
 
     fun togglePinMessage(sessionId: String, messageId: String) {
-        sessions = sessions.map { s ->
-            if (s.id == sessionId) {
-                s.copy(messages = s.messages.map { m ->
-                    if (m.id == messageId) m.copy(isPinned = !m.isPinned) else m
-                })
-            } else s
+        sessionRepo.update { list ->
+            list.map { s ->
+                if (s.id == sessionId) {
+                    s.copy(messages = s.messages.map { m ->
+                        if (m.id == messageId) m.copy(isPinned = !m.isPinned) else m
+                    })
+                } else s
+            }
         }
-        store.saveSessions(sessions)
     }
 
     LaunchedEffect(pendingNotifSessionId, pendingNotifReply) {
@@ -1265,8 +1277,7 @@ fun MainScreen(
                 // (기존에는 통째로 덮어써서, 긁기가 일부만 가져오면 앱의 최신 대답이 사라질 수 있었음)
                 if (latestSess != null && fetched.size > curNonSys.size) {
                     val toAppend = fetched.drop(curNonSys.size)
-                    sessions = sessions.map { if (it.id == sess.id) it.copy(messages = it.messages + toAppend) else it }
-                    store.saveSessions(sessions)
+                    sessionRepo.update { list -> list.map { if (it.id == sess.id) it.copy(messages = it.messages + toAppend) else it } }
                 }
             }
         }
@@ -1277,8 +1288,7 @@ fun MainScreen(
             }
             if (targetUrl.isNotBlank()) {
                 if (sess.webConversationUrl.isBlank()) {
-                    sessions = sessions.map { if (it.id == sess.id) it.copy(webConversationUrl = targetUrl) else it }
-                    store.saveSessions(sessions)
+                    sessionRepo.update { list -> list.map { if (it.id == sess.id) it.copy(webConversationUrl = targetUrl) else it } }
                 }
                 headlessWebBridge.fetchWebSessionMessages(
                     key = com.mbta.app.model.webSessionKey(conn.id, sess.id),
@@ -1303,8 +1313,7 @@ fun MainScreen(
         val lastPrompt = session.messages[lastUserIdx].content
         val trimmed = session.messages.take(lastUserIdx)
         val cleaned = session.copy(messages = trimmed)
-        sessions = sessions.map { if (it.id == session.id) cleaned else it }
-        store.saveSessions(sessions)
+        sessionRepo.update { list -> list.map { if (it.id == session.id) cleaned else it } }
         sendMessageInSession(cleaned, conn, lastPrompt)
     }
 
@@ -1396,9 +1405,9 @@ fun MainScreen(
                     },
                     onDeleteConnection = { connId ->
                         connections = connections.filterNot { it.id == connId }
-                        sessions = sessions.filterNot { it.connectionId == connId }
+                        sessionRepo.updateUnsaved { list -> list.filterNot { it.connectionId == connId } }
                         store.saveConnections(connections)
-                        store.saveSessions(sessions)
+                        sessionRepo.save()
                     },
                     onSaveSkill = { saved ->
                         val exists = customSkills.any { it.id == saved.id }
@@ -2193,9 +2202,9 @@ fun MainScreen(
             },
             onDelete = { proj ->
                 projects = projects.filterNot { it.id == proj.id }
-                sessions = sessions.filterNot { it.projectId == proj.id }
+                sessionRepo.updateUnsaved { list -> list.filterNot { it.projectId == proj.id } }
                 store.saveProjects(projects)
-                store.saveSessions(sessions)
+                sessionRepo.save()
                 activeProjectId = projects.first().id
                 store.saveActiveProjectId(activeProjectId)
                 editingProject = null
@@ -2314,8 +2323,7 @@ fun MainScreen(
                         )
                     )
                 )
-                sessions = sessions + newSess
-                store.saveSessions(sessions)
+                sessionRepo.update { list -> list + newSess }
                 activeSessionId = newSess.id
                 store.saveActiveSessionId(newSess.id)
                 if (winner.inTok > 0L || winner.outTok > 0L) {
@@ -2344,8 +2352,7 @@ fun MainScreen(
             cliSessionId = if (item.url.isBlank()) item.id else "",
             messages = listOf(loadingMsg)
         )
-        sessions = sessions + newSess
-        store.saveSessions(sessions)
+        sessionRepo.update { list -> list + newSess }
         activeSessionId = newSess.id
         store.saveActiveSessionId(newSess.id)
 
@@ -2361,8 +2368,7 @@ fun MainScreen(
                     )
                 )
             }
-            sessions = sessions.map { if (it.id == sessId) it.copy(messages = finalMsgs) else it }
-            store.saveSessions(sessions)
+            sessionRepo.update { list -> list.map { if (it.id == sessId) it.copy(messages = finalMsgs) else it } }
         }
 
         if (conn.usesHiddenWebBridge() && item.url.isNotBlank()) {
@@ -2409,8 +2415,7 @@ fun MainScreen(
                     if (conn.usesHiddenWebBridge()) {
                         headlessWebBridge.getOrCreateWebView(conn.id, conn.endpointUrl)
                     }
-                    sessions = sessions + newSess
-                    store.saveSessions(sessions)
+                    sessionRepo.update { list -> list + newSess }
                     activeSessionId = newSess.id
                     store.saveActiveSessionId(newSess.id)
                 }
@@ -2439,8 +2444,7 @@ fun MainScreen(
                     if (mainConn.usesHiddenWebBridge()) {
                         headlessWebBridge.getOrCreateWebView(mainConn.id, mainConn.endpointUrl)
                     }
-                    sessions = sessions + newSess
-                    store.saveSessions(sessions)
+                    sessionRepo.update { list -> list + newSess }
                     activeSessionId = newSess.id
                     store.saveActiveSessionId(newSess.id)
                 }

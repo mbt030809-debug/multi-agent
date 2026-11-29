@@ -11,7 +11,7 @@ import com.mbta.app.model.SplitMode
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-class WorkspaceStore(context: Context) {
+class WorkspaceStore(context: Context) : SessionStorage {
     private val prefs = context.getSharedPreferences("mbta_prefs", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -36,14 +36,14 @@ class WorkspaceStore(context: Context) {
         prefs.edit().putString(KEY_PROJECTS, json.encodeToString(projects)).apply()
     }
 
-    fun loadSessions(): List<AgentSession> {
+    override fun loadSessions(): List<AgentSession> {
         val raw = prefs.getString(KEY_SESSIONS, null) ?: return emptyList()
         return runCatching { json.decodeFromString<List<AgentSession>>(raw) }
             .getOrElse { emptyList() }
             .filter { it.connectionId != null }
     }
 
-    fun saveSessions(sessions: List<AgentSession>) {
+    override fun saveSessions(sessions: List<AgentSession>) {
         prefs.edit().putString(KEY_SESSIONS, json.encodeToString(sessions)).apply()
     }
 
