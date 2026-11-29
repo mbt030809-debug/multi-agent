@@ -15,11 +15,14 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
     // 웹 화면에 실제로 적용에 성공한 모델/effort (창 이름별) — 실패하면 다음 전송 때 다시 시도
     private val appliedModel = mutableMapOf<String, String>()
     private val appliedEffort = mutableMapOf<String, String>()
+    // 모델 버튼의 글자로 적용 여부를 확인할 수 있는 창 (글자에 모델 이름이 안 나오는 사이트는 확인하지 않음)
+    private val checkableModel = mutableSetOf<String>()
 
     /** 창을 닫았거나 대화를 옮겼을 때 호출 → 다음 전송에서 모델·effort 를 다시 맞춤 */
     fun forgetWebSettings(key: String) {
         appliedModel.remove(key)
         appliedEffort.remove(key)
+        checkableModel.remove(key)
     }
 
     /** 화면에서 모델·effort 를 고른 직후의 전환. 성공이면 null, 실패면 경고 문구 */
@@ -38,9 +41,15 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
         if (request.applyWebSettings) {
             val model = request.webModel.trim()
             val effort = request.webEffort.trim()
-            if (model.isNotBlank() && appliedModel[key] != model) {
-                applySetting(true, key, model, listener)?.let { warnings.add(it) }
+            if (model.isNotBlank() && (appliedModel[key] != model || modelReverted(key, model))) {
+                var failure = applySetting(true, key, model, listener)
                 delay(SETTLE_AFTER_SWITCH_MS)
+                // 바꾼 직후 웹이 이전 모델로 되돌리는 경우가 있어 보내기 전에 한 번 더 맞춤
+                if (failure == null && modelReverted(key, model)) {
+                    failure = applySetting(true, key, model, listener)
+                    delay(SETTLE_AFTER_SWITCH_MS)
+                }
+                failure?.let { warnings.add(it) }
             }
             if (effort.isNotBlank() && request.connection.kind == ConnectionKind.REMOTE_WEB && appliedEffort[key] != effort) {
                 applySetting(false, key, effort, listener)?.let { warnings.add(it) }
@@ -70,6 +79,11 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
             questionWatch?.cancel()
             if (shownCard != null) listener.onQuestion(null)
         }
+        val wanted = request.webModel.trim()
+        if (request.applyWebSettings && wanted.isNotBlank() && appliedModel[key] == wanted && modelReverted(key, wanted)) {
+            appliedModel.remove(key) // 다음 전송에서 다시 맞춤
+            warnings.add("⚠️ 답을 받은 뒤 웹의 모델 표시가 $wanted 이(가) 아닙니다 — 이 답은 다른 모델일 수 있습니다")
+        }
         reply.copy(
             text = removeCardLines(reply.text, seenCard),
             conversationUrl = web.currentUrl(key).takeIf { isSavableConversationUrl(it, baseUrl) },
@@ -86,6 +100,10 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
         }
     }
 
+    /** 확인할 수 있는 창에서 버튼 표시가 다른 모델로 바뀐 것이 분명할 때만 true */
+    private suspend fun modelReverted(key: String, model: String): Boolean =
+        key in checkableModel && web.showsModel(key, model) == false
+
     /** 성공이면 null, 실패면 답 앞에 붙일 경고 줄 */
     private suspend fun applySetting(isModel: Boolean, key: String, value: String, listener: AgentListener): String? {
         val json = withTimeoutOrNull(SWITCH_TIMEOUT_MS) { web.switchSetting(isModel, key, value) } ?: "{\"error\":\"timeout\"}"
@@ -94,6 +112,10 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
         listener.onNotice(message, long = true)
         if (ok) {
             (if (isModel) appliedModel else appliedEffort)[key] = value
+            if (isModel) {
+                val labelAtSwitch = runCatching { org.json.JSONObject(json).optBoolean("labelMatches") }.getOrDefault(false)
+                if (labelAtSwitch) checkableModel.add(key) else checkableModel.remove(key)
+            }
             return null
         }
         return "⚠️ $name 전환 실패: ${message.substringAfter("—", message).trim()} — 현재 웹 모델로 전송됨"

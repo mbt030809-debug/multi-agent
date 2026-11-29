@@ -68,6 +68,8 @@ interface WebPort {
     suspend fun skipQuestion(key: String): Boolean
     /** 모델(isModel) 또는 effort 전환. 결과 JSON 을 돌려줌 */
     suspend fun switchSetting(isModel: Boolean, key: String, value: String): String
+    /** 지금 웹 모델 버튼의 표시가 model 인지. 버튼을 못 찾거나 응답이 없으면 null. 메뉴는 열지 않음 */
+    suspend fun showsModel(key: String, model: String): Boolean?
     /** 보내고 끝날 때까지 기다림. 코루틴이 취소되면 웹 생성도 중지 */
     suspend fun send(request: AgentRequest, onChunk: (String) -> Unit): AgentReply
     fun currentUrl(key: String): String

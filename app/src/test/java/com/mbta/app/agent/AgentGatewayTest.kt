@@ -29,6 +29,9 @@ class AgentGatewayTest {
         override suspend fun readQuestion(key: String): String? = leftoverCard
         override suspend fun skipQuestion(key: String): Boolean { calls.add("skip"); leftoverCard = null; return true }
         override suspend fun switchSetting(isModel: Boolean, key: String, value: String): String { calls.add("switch $value"); return switchJson }
+        /** showsModel 이 차례로 돌려줄 값. 비면 true */
+        val shown = ArrayDeque<Boolean?>()
+        override suspend fun showsModel(key: String, model: String): Boolean? = if (shown.isEmpty()) true else shown.removeFirst()
         override suspend fun send(request: AgentRequest, onChunk: (String) -> Unit): AgentReply {
             calls.add("send ${request.prompt}")
             onChunk("부분")
@@ -92,6 +95,48 @@ class AgentGatewayTest {
         assertEquals(2, web.calls.count { it == "switch Neon" })
         gateway.ask(request.copy(applyWebSettings = false))
         assertEquals(2, web.calls.count { it == "switch Neon" })
+    }
+
+    private val checkable = "{\"clicked\":\"Neon\",\"after\":\"Neon\",\"picker\":\"Old\",\"labelMatches\":true}"
+
+    @Test
+    fun revertedModelIsSwitchedAgainBeforeNextSend() = runBlocking {
+        val web = FakeWeb().apply { switchJson = checkable }
+        val gateway = AgentGateway(web, FakeDirect())
+        val request = AgentRequest(gemini, "p", "g#1", webModel = "Neon")
+        gateway.ask(request)
+        web.shown.add(false) // 다음 전송 전에 보니 웹이 이전 모델
+        val reply = gateway.ask(request)
+        assertEquals(2, web.calls.count { it == "switch Neon" })
+        assertTrue(reply.warnings.isEmpty())
+    }
+
+    @Test
+    fun modelRevertedRightAfterSwitchIsAppliedOnceMore() = runBlocking {
+        val web = FakeWeb().apply { switchJson = checkable; shown.add(false) }
+        AgentGateway(web, FakeDirect()).ask(AgentRequest(gemini, "p", "g#1", webModel = "Neon"))
+        assertEquals(listOf("switch Neon", "switch Neon", "send p"), web.calls.drop(1))
+    }
+
+    @Test
+    fun modelRevertedDuringReplyAddsWarningAndRetries() = runBlocking {
+        val web = FakeWeb().apply { switchJson = checkable; shown.add(true); shown.add(false) }
+        val gateway = AgentGateway(web, FakeDirect())
+        val request = AgentRequest(gemini, "p", "g#1", webModel = "Neon")
+        assertTrue(gateway.ask(request).warnings.single().contains("답을 받은 뒤"))
+        gateway.ask(request)
+        assertEquals(2, web.calls.count { it == "switch Neon" })
+    }
+
+    @Test
+    fun uncheckableLabelOrMissingButtonDoesNotWarn() = runBlocking {
+        val plain = FakeWeb().apply { shown.add(false); shown.add(false) } // 버튼 글자로 확인할 수 없는 사이트
+        val first = AgentGateway(plain, FakeDirect()).ask(AgentRequest(gemini, "p", "g#1", webModel = "Neon"))
+        assertTrue(first.warnings.isEmpty())
+        assertEquals(1, plain.calls.count { it == "switch Neon" })
+        val gone = FakeWeb().apply { switchJson = checkable; shown.add(null); shown.add(null) }
+        assertTrue(AgentGateway(gone, FakeDirect()).ask(AgentRequest(gemini, "p", "g#1", webModel = "Neon")).warnings.isEmpty())
+        assertEquals(1, gone.calls.count { it == "switch Neon" })
     }
 
     @Test

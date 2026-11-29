@@ -22,6 +22,8 @@ class HiddenWebPort(private val bridge: HeadlessWebBridge) : WebPort {
         return result.await()
     }
 
+    override suspend fun showsModel(key: String, model: String): Boolean? = bridge.webModelShown(key, model)
+
     override suspend fun send(request: AgentRequest, onChunk: (String) -> Unit): AgentReply {
         val (reply, error) = bridge.sendPromptSuspend(
             key = request.webKey,

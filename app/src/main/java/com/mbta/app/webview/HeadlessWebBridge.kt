@@ -819,6 +819,7 @@ class HeadlessWebBridge(
                     setTimeout(function() {
                         var p2 = findPicker();
                         res.after = p2 ? pickerLabel(p2).replace(/\s+/g, ' ').slice(0, 40) : '';
+                        res.labelMatches = !!p2 && matchTier(pickerLabel(p2)) > 0;
                         send();
                     }, 600);
                 }, 2100);
@@ -836,6 +837,29 @@ class HeadlessWebBridge(
             onError = { _ -> }
         )
         wv.evaluateJavascript(js, null)
+    }
+
+    /** 모델 버튼의 글자만 읽어 modelName 인지 확인. 버튼을 못 찾거나 응답이 없으면 null */
+    suspend fun webModelShown(key: String, modelName: String): Boolean? = withContext(Dispatchers.Main) {
+        val wv = pool[key] ?: return@withContext null
+        val quoted = JSONObject.quote(modelName.lowercase())
+        val js = """
+            (function() {
+                $DEEP_QUERY_JS
+                $PICKER_FIND_JS
+                $MODEL_MATCH_JS
+                var picker = findPicker();
+                if (!picker) return null;
+                var shown = modelMatcher($quoted)(pickerLabel(picker)) > 0;
+                if (!shown) console.log('MbtAModel label=' + pickerLabel(picker).replace(/\s+/g, ' ').slice(0, 60));
+                return shown;
+            })();
+        """.trimIndent()
+        val result = CompletableDeferred<String>()
+        wv.evaluateJavascript(js) { result.complete(it ?: "null") }
+        val value = withTimeoutOrNull(1500L) { result.await() }
+        android.util.Log.i("MbtAModel", "shown target=$modelName -> $value")
+        when (value) { "true" -> true; "false" -> false; else -> null }
     }
 
     /** 웹 화면의 모델 메뉴를 열어 지금 고를 수 있는 모델 이름을 읽고 닫음. 이름은 저장하지 않으며, 읽지 못하면 빈 목록 */
