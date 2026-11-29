@@ -5,47 +5,60 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Deep obsidian-slate diagonal gradient base -->
+    <!-- 3-color base: coral -> violet -> teal (여러 AI가 하나로 섞인 느낌) -->
     <path android:pathData="M0,0h108v108h-108z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:startX="12"
-                android:startY="8"
-                android:endX="96"
-                android:endY="102"
+                android:startX="0"
+                android:startY="0"
+                android:endX="108"
+                android:endY="108"
                 android:type="linear">
-                <item android:color="#FF0E121D" android:offset="0.0" />
-                <item android:color="#FF090B12" android:offset="0.55" />
-                <item android:color="#FF111829" android:offset="1.0" />
+                <item android:color="#FFFF7A59" android:offset="0.0" />
+                <item android:color="#FF7B5CFF" android:offset="0.5" />
+                <item android:color="#FF18C8B4" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Soft ambient indigo-cyan top glow -->
-    <path android:pathData="M54,46m-42,0a42,42 0 1,0 84,0a42,42 0 1,0 -84,0">
+    <!-- Coral glow (top-left) -->
+    <path android:pathData="M0,0h108v108h-108z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:centerX="54"
-                android:centerY="44"
-                android:gradientRadius="42"
+                android:centerX="14"
+                android:centerY="14"
+                android:gradientRadius="64"
                 android:type="radial">
-                <item android:color="#404F46E5" android:offset="0.0" />
-                <item android:color="#1A06B6D4" android:offset="0.52" />
-                <item android:color="#00090B12" android:offset="1.0" />
+                <item android:color="#AAFFB36B" android:offset="0.0" />
+                <item android:color="#00FF7A59" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
 
-    <!-- Subtle bottom-right rim light -->
-    <path android:pathData="M78,84m-30,0a30,30 0 1,0 60,0a30,30 0 1,0 -60,0">
+    <!-- Teal glow (bottom-right) -->
+    <path android:pathData="M0,0h108v108h-108z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:centerX="78"
-                android:centerY="84"
-                android:gradientRadius="30"
+                android:centerX="96"
+                android:centerY="96"
+                android:gradientRadius="64"
                 android:type="radial">
-                <item android:color="#2822D3EE" android:offset="0.0" />
-                <item android:color="#00090B12" android:offset="1.0" />
+                <item android:color="#AA5CF2D6" android:offset="0.0" />
+                <item android:color="#0018C8B4" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Violet/blue glow (top-right) for the third color -->
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="98"
+                android:centerY="12"
+                android:gradientRadius="52"
+                android:type="radial">
+                <item android:color="#887FA8FF" android:offset="0.0" />
+                <item android:color="#007B5CFF" android:offset="1.0" />
             </gradient>
         </aapt:attr>
     </path>
