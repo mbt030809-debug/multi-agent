@@ -1,0 +1,64 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>투명 유리 스택 10종</title>
+<style>body{margin:0;padding:16px;background:#101118;color:#eee;font:14px system-ui,sans-serif}h1{font-size:18px;margin:0 0 4px}p{margin:0 0 16px;color:#9aa;font-size:12px}
+.g{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:22px}.c{text-align:center}
+.c svg{width:144px;height:144px;filter:drop-shadow(0 10px 18px #000a)}.c b{display:block;margin-top:8px}.c span{color:#9aa;font-size:12px}
+.sm{display:flex;gap:10px;justify-content:center;margin-top:6px}.sm svg{width:48px;height:48px;filter:none}</style></head>
+<body><h1>투명 유리 스택 10종</h1><p>유리 뒤 배경(점 격자·링)과 아래 유리판이 실제로 비쳐 보임. 1→10 갈수록 효과 강해짐</p><div class="g" id="g"></div>
+<script>
+const CO="#FF7A59",VI="#8C6CFF",CY="#35D6FF",MG="#FF5BD8",AM="#FFC53D";
+let D=[],uid=0;
+const rr=(x,y,w,h,r,a="")=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" ${a}/>`;
+const spark=(x,y,r)=>`<path d="M${x},${y-r} Q${x+r*.14},${y-r*.14} ${x+r},${y} Q${x+r*.14},${y+r*.14} ${x},${y+r} Q${x-r*.14},${y+r*.14} ${x-r},${y} Q${x-r*.14},${y-r*.14} ${x},${y-r}Z" fill="#fff"/>`;
+const TR=y=>`translate(54 ${y}) scale(1 .58) skewX(-24) translate(-31 -22)`;
+// slab drawn in local coords; "under" = id of everything beneath (bg + lower slabs), drawn in GLOBAL coords → need inverse transform
+function slab(n,tint,o,under,y){const id=`cp${n}_${uid++}`;D.push(`<clipPath id="${id}">${rr(0,0,62,44,10)}</clipPath>`);const eh=o.eh??2.4;
+const inv=`translate(31 22) skewX(24) scale(1 ${1/.58}) translate(-54 ${-y})`;
+return `<g transform="${TR(y)}">${rr(0,8,62,44,10,`fill="#000" opacity="${o.shd??.28}" filter="url(#s${n})"`)}
+${rr(0,eh,62,44,10,`fill="${tint}" opacity="${o.eo??.5}"`)}${rr(0,0,62,44,10,`fill="#000"`)}
+${o.neon?rr(0,0,62,44,10,`fill="none" stroke="${tint}" stroke-width="5" filter="url(#gl${n})"`):""}
+<g clip-path="url(#${id})"><g transform="${inv}"><use href="#${under}" ${o.f?`filter="url(#${o.f}${n})"`:""}/></g>${rr(0,0,62,44,0,`fill="#fff" opacity="${o.wo??.06}"`)}${rr(0,0,62,44,0,`fill="${tint}" opacity="${o.tn??.14}"`)}
+${o.holo?rr(0,0,62,44,0,`fill="url(#hol${n})" opacity="${o.holo}" style="mix-blend-mode:screen"`):""}
+${rr(0,0,62,44,10,`fill="none" stroke="#fff" stroke-width="5" opacity="${o.inner??.35}" filter="url(#gl${n})"`)}</g>
+${rr(0,0,62,44,10,`fill="url(#gf${n})"`)}
+${rr(0,0,62,44,10,`fill="none" stroke="url(#${o.rim||"gr"}${n})" stroke-width="${o.rw??1.5}"`)}
+${o.neon?rr(0,0,62,44,10,`fill="none" stroke="${tint}" stroke-width="1.3"`):""}
+<path d="M2.4,10 Q2.4,2.4 10,2.4 L44,2.4" fill="none" stroke="url(#sh${n})" stroke-width="2" stroke-linecap="round"/></g>`}
+function stack(n,o,cols=[CO,VI,CY]){let acc=`<use href="#bd${n}"/>`;[[cols[0],70],[cols[1],53],[cols[2],36]].forEach(([c,y],i)=>{const L=`L${n}_${i}`;D.push(`<g id="${L}">${acc}</g>`);acc+=slab(n,c,Array.isArray(o)?o[i]:o,L,y)});return acc+`<circle cx="56" cy="30" r="8" fill="#fff" opacity=".35" filter="url(#gl${n})"/>`+spark(56,30,6)}
+function mk(n,name,desc,body){D=[];const b=body(n);let dots="";for(let y=6;y<108;y+=9)for(let x=6;x<108;x+=9)dots+=`<circle cx="${x}" cy="${y}" r=".9"/>`;
+const s=`<svg viewBox="0 0 108 108"><defs>
+<clipPath id="r${n}"><rect width="108" height="108" rx="24"/></clipPath>
+<linearGradient id="base${n}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#15123A"/><stop offset="1" stop-color="#07081A"/></linearGradient>
+<radialGradient id="vg${n}" cx=".5" cy=".45" r=".75"><stop offset=".55" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".5"/></radialGradient>
+<filter id="w${n}" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="10"/></filter>
+<filter id="fa${n}" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation=".7"/></filter>
+<filter id="fl${n}" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="1.6"/></filter>
+<filter id="fm${n}" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="3.2"/></filter>
+<filter id="fd${n}" x="-20%" y="-20%" width="140%" height="140%"><feTurbulence type="fractalNoise" baseFrequency=".04" numOctaves="2" seed="4" result="t"/><feDisplacementMap in="SourceGraphic" in2="t" scale="9" xChannelSelector="R" yChannelSelector="G"/></filter>
+<filter id="s${n}" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="4"/></filter>
+<filter id="gl${n}" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="2.4"/></filter>
+<linearGradient id="gf${n}" x1="0" y1="0" x2=".6" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".26"/><stop offset=".45" stop-color="#fff" stop-opacity=".04"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+<linearGradient id="gr${n}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff"/><stop offset=".4" stop-color="#fff" stop-opacity=".25"/><stop offset=".75" stop-color="#fff" stop-opacity=".15"/><stop offset="1" stop-color="#fff" stop-opacity=".7"/></linearGradient>
+<linearGradient id="gc${n}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${CY}"/><stop offset=".33" stop-color="#fff"/><stop offset=".6" stop-color="${AM}"/><stop offset="1" stop-color="${MG}"/></linearGradient>
+<linearGradient id="hol${n}" x1="0" y1="0" x2="1" y2=".6"><stop offset="0" stop-color="#FF9BE8"/><stop offset=".3" stop-color="#9CF6FF"/><stop offset=".55" stop-color="#FFF59A"/><stop offset=".8" stop-color="#B7A2FF"/><stop offset="1" stop-color="#FF9BE8"/></linearGradient>
+<linearGradient id="sh${n}" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+<g id="bd${n}"><rect width="108" height="108" fill="url(#base${n})"/><g filter="url(#w${n})"><circle cx="16" cy="20" r="30" fill="${VI}"/><circle cx="96" cy="26" r="28" fill="${CY}"/><circle cx="58" cy="100" r="34" fill="${MG}"/></g>
+<g fill="#fff" opacity=".32">${dots}</g><circle cx="54" cy="56" r="30" fill="none" stroke="#fff" stroke-opacity=".5" stroke-width="1.6"/><circle cx="54" cy="56" r="20" fill="none" stroke="${AM}" stroke-opacity=".8" stroke-width="1.6"/><path d="M8,56 L100,56 M54,10 L54,102" stroke="#fff" stroke-opacity=".28" stroke-width="1"/></g>
+${D.join("")}</defs>
+<g clip-path="url(#r${n})"><use href="#bd${n}"/>${b}<rect width="108" height="108" fill="url(#vg${n})"/></g>
+<rect x=".6" y=".6" width="106.8" height="106.8" rx="23.4" fill="none" stroke="#fff" stroke-opacity=".14" stroke-width="1.2"/></svg>`;
+return `<div class="c">${s}<b>${n}. ${name}</b><span>${desc}</span><div class="sm">${s.replace(/id="([^"]+)"/g,'id="$1_s"').replace(/#([A-Za-z]+\d+[_\d]*)\)/g,"#$1_s)").replace(/href="#([^"]+)"/g,'href="#$1_s"')}</div></div>`}
+const V=[
+["완전 투명","유리창처럼 그대로 비침",n=>stack(n,{tn:.06,wo:.02,eo:.3,inner:.25})],
+["맑은 색유리","색만 살짝, 뒤 선명",n=>stack(n,{tn:.2,eo:.45})],
+["살짝 흐림","뒤가 보이되 부드럽게",n=>stack(n,{f:"fa",tn:.14})],
+["반 프로스트","형태만 보이는 젖빛",n=>stack(n,{f:"fl",tn:.16,wo:.08})],
+["프로스트","색과 빛만 비침",n=>stack(n,{f:"fm",tn:.18,wo:.1})],
+["굴절 유리","뒤가 일렁이며 비침",n=>stack(n,{f:"fd",tn:.12,inner:.5})],
+["두꺼운 아크릴","두께 + 맑은 투명",n=>stack(n,{f:"fa",tn:.14,eh:5,eo:.65,inner:.55,rw:1.8})],
+["홀로 투명","무지갯빛 코팅된 맑은 유리",n=>stack(n,{tn:.05,holo:.32})],
+["네온 투명","빛나는 테두리 + 맑은 유리",n=>stack(n,{tn:.06,neon:1,eo:.35},[MG,VI,CY])],
+["그라데이션","아래 젖빛 → 위 완전 투명",n=>stack(n,[{f:"fm",tn:.2,wo:.1},{f:"fa",tn:.14},{tn:.05,wo:.02,eo:.3,rim:"gc"}])]
+];
+document.getElementById("g").innerHTML=V.map((v,i)=>mk(i+1,...v)).join("");
+</script></body></html>
