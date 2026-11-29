@@ -1,0 +1,30 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MbtA 아이콘 완전 자유 시안 10종</title>
+<style>body{margin:0;padding:16px;background:#12131a;color:#eee;font:14px system-ui,sans-serif}h1{font-size:18px;margin:0 0 14px}
+.g{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:18px}.c{text-align:center}
+.c svg{width:130px;height:130px;filter:drop-shadow(0 6px 10px #0008)}.c b{display:block;margin-top:6px}.c span{color:#9aa;font-size:12px}</style></head>
+<body><h1>MbtA 완전 자유 시안 10종 (번호로 골라줘)</h1><div class="g" id="g"></div>
+<script>
+const CY="#35E0FF",MG="#FF4FD8",AM="#FFC53D",VI="#8C6CFF",LM="#7CF29A",CO="#FF7A59";
+const S=(d,w,c,x="")=>`<path d="${d}" fill="none" stroke="${c}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" ${x}/>`;
+const sp=(x,y,r,c,x2="")=>`<path d="M${x},${y-r} Q${x+r*.12},${y-r*.12} ${x+r},${y} Q${x+r*.12},${y+r*.12} ${x},${y+r} Q${x-r*.12},${y+r*.12} ${x-r},${y} Q${x-r*.12},${y-r*.12} ${x},${y-r}Z" fill="${c}" ${x2}/>`;
+const P=(pts,f,x="")=>`<polygon points="${pts.map(p=>p.join(",")).join(" ")}" fill="${f}" ${x}/>`;
+const mk=(n,name,desc,body)=>`<div class="c"><svg viewBox="0 0 108 108"><defs><clipPath id="r${n}"><rect width="108" height="108" rx="26"/></clipPath>
+<linearGradient id="g${n}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1B1F4A"/><stop offset="1" stop-color="#070914"/></linearGradient>
+<linearGradient id="t${n}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#12C8B8"/><stop offset="1" stop-color="#3B2BD6"/></linearGradient>
+<filter id="b${n}"><feGaussianBlur stdDeviation="2.6"/></filter></defs><g clip-path="url(#r${n})">${body(n)}</g></svg><b>${n}. ${name}</b><span>${desc}</span></div>`;
+const D=n=>`<rect width="108" height="108" fill="url(#g${n})"/>`;
+const V=[
+["허브","중앙 코어가 AI 4개를 연결",n=>{const s=[[22,24,CY],[86,24,MG],[22,84,AM],[86,84,LM]];let o=D(n);s.forEach(([x,y,c])=>o+=S(`M54,54 L${x},${y}`,3,c,'opacity=".8"'));s.forEach(([x,y,c])=>o+=`<circle cx="${x}" cy="${y}" r="9" fill="${c}"/>`);return o+`<circle cx="54" cy="54" r="18" fill="#fff" opacity=".25" filter="url(#b${n})"/><circle cx="54" cy="54" r="13" fill="#fff"/>`+sp(54,54,9,"#6A4CFF")}],
+["분할 터미널","화면 분할 + 프롬프트",n=>`<rect width="108" height="108" fill="#0B1020"/><rect x="12" y="16" width="84" height="76" rx="12" fill="#151B33" stroke="#2C3766" stroke-width="2"/><line x1="52" y1="16" x2="52" y2="92" stroke="#2C3766" stroke-width="2"/><line x1="52" y1="54" x2="96" y2="54" stroke="#2C3766" stroke-width="2"/>${S("M20,40 L29,48 L20,56",4,CY)}${S("M32,66 L42,66",4,CY)}${S("M60,32 L88,32 M60,40 L80,40",3.4,MG)}${S("M60,70 L88,70 M60,78 L76,78",3.4,AM)}`],
+["보석","면마다 다른 AI, 하나의 결정",n=>{const A=[30,40],B=[78,40],C=[94,54],Dd=[54,92],E=[14,54],T1=[42,54],T2=[66,54];return `<rect width="108" height="108" fill="#0F0A24"/>`+P([A,B,T2,T1],"#fff")+P([A,T1,E],CY)+P([B,C,T2],MG)+P([E,T1,Dd],VI)+P([C,T2,Dd],AM)+P([T1,T2,Dd],"#B9A8FF")+`<polygon points="30,40 78,40 94,54 54,92 14,54" fill="none" stroke="#fff" stroke-width="2" stroke-linejoin="round" opacity=".6"/>`}],
+["환승 로터리","교통 표지판 느낌, 3노선 교차",n=>`<rect width="108" height="108" fill="#101528"/><circle cx="54" cy="54" r="38" fill="#0B0F20" stroke="#fff" stroke-width="7"/>${S("M30,30 L78,78",7,CO)}${S("M78,30 L30,78",7,CY)}${S("M54,24 L54,84",7,AM)}<circle cx="54" cy="54" r="9" fill="#fff" stroke="#0B0F20" stroke-width="3"/>`],
+["핸드오프 순환","AI끼리 이어받는 3개의 화살표",n=>{const arc=(a0,a1,c)=>{const r=30,f=a=>[54+r*Math.cos(a*Math.PI/180),54+r*Math.sin(a*Math.PI/180)];const p0=f(a0),p1=f(a1);const e=a1*Math.PI/180;const ex=p1[0],ey=p1[1];const t=[-Math.sin(e),Math.cos(e)],nn=[Math.cos(e),Math.sin(e)];const hd=[[ex+t[0]*9,ey+t[1]*9],[ex+nn[0]*7,ey+nn[1]*7],[ex-nn[0]*7,ey-nn[1]*7]];return S(`M${p0[0]},${p0[1]} A${r},${r} 0 0 1 ${p1[0]},${p1[1]}`,7,c)+P(hd,c)};return D(n)+arc(-80,20,CY)+arc(40,140,MG)+arc(160,260,AM)+sp(54,54,12,"#fff")}],
+["스파크 트리오","생성 AI 별 3개가 겹침",n=>D(n)+`<g style="mix-blend-mode:screen">${sp(50,52,36,VI)}${sp(82,80,18,CY)}${sp(26,28,15,MG)}</g>`+sp(50,52,12,"#fff",'opacity=".9"')],
+["아톰 오빗","코어 + 3궤도, 에이전트가 도는 구조",n=>{let o=`<rect width="108" height="108" fill="#0A0D1F"/>`;[[0,CY],[60,MG],[120,AM]].forEach(([a,c])=>o+=`<ellipse cx="54" cy="54" rx="38" ry="14" transform="rotate(${a} 54 54)" fill="none" stroke="${c}" stroke-width="3.4"/>`);[[0,CY],[60,MG],[120,AM]].forEach(([a,c])=>{const r=a*Math.PI/180;o+=`<circle cx="${54+38*Math.cos(r)}" cy="${54+38*Math.sin(r)}" r="5.5" fill="${c}" stroke="#fff" stroke-width="1.8"/>`});return o+`<circle cx="54" cy="54" r="10" fill="#fff"/>`}],
+["종이비행기 편대","한 번에 3곳으로 보내는 팬아웃",n=>{const pl=(a,c,s)=>`<g transform="translate(26 80) rotate(${a}) scale(${s})"><path d="M0,-9 L30,0 L0,9 L7,0Z" fill="${c}"/></g>`;return `<rect width="108" height="108" fill="url(#t${n})"/>`+pl(-62,"#fff",1.3)+pl(-32,"#FFE27A",1.5)+pl(-5,"#FFB0F0",1.4)+`<circle cx="26" cy="80" r="6" fill="#fff"/>`}],
+["3면 큐브","세 AI가 한 면씩, 하나의 허브",n=>{const T=[54,18],TR=[85,36],BR=[85,72],B=[54,90],BL=[23,72],TL=[23,36],Cn=[54,54];return `<rect width="108" height="108" fill="#0C0F22"/>`+P([T,TR,Cn,TL],CO)+P([TL,Cn,B,BL],CY)+P([TR,BR,B,Cn],VI)+`<polygon points="54,18 85,36 85,72 54,90 23,72 23,36" fill="none" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/>`+S("M54,54 L54,90 M54,54 L23,36 M54,54 L85,36",2.2,"#fff")+sp(54,54,9,"#fff")}],
+["하트비트","연결 유지(Keep-alive) 신호",n=>`<rect width="108" height="108" fill="url(#t${n})"/>`+S("M10,58 L32,58 L41,38 L54,80 L65,30 L74,58 L98,58",11,"#fff",`opacity=".25" filter="url(#b${n})"`)+S("M10,58 L32,58 L41,38 L54,80 L65,30 L74,58 L98,58",5,"#fff")+`<circle cx="98" cy="58" r="5" fill="${AM}" stroke="#fff" stroke-width="2"/>`]
+];
+document.getElementById("g").innerHTML=V.map((v,i)=>mk(i+1,...v)).join("");
+</script></body></html>
