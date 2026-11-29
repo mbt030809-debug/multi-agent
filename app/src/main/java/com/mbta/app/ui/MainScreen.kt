@@ -349,16 +349,6 @@ fun MainScreen(
         }
     }
 
-    fun switchWebNow(isModel: Boolean, key: String, value: String) {
-        scope.launch {
-            gateway.switchNow(isModel, key, value, object : AgentListener {
-                override fun onNotice(message: String, long: Boolean) {
-                    android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
-                }
-            })
-        }
-    }
-
     fun showToast(message: String, long: Boolean) {
         android.widget.Toast.makeText(context, message, if (long) android.widget.Toast.LENGTH_LONG else android.widget.Toast.LENGTH_SHORT).show()
     }
@@ -1148,13 +1138,10 @@ fun MainScreen(
         store.saveSessions(sessions)
     }
 
+    // 모델·effort 는 여기서 저장만 하고, 웹 화면에는 다음 명령을 보내기 직전에 적용 (AgentGateway)
     fun selectModelForSession(session: AgentSession, conn: AiConnection, model: String) {
         sessions = sessions.map { if (it.id == session.id) it.copy(selectedModel = model) else it }
         store.saveSessions(sessions)
-        if (conn.usesHiddenWebBridge() && model.isNotBlank()) {
-            val wk = com.mbta.app.model.webSessionKey(conn.id, session.id)
-            switchWebNow(true, wk, model)
-        }
     }
 
     fun selectEffortForSession(session: AgentSession, conn: AiConnection, effort: String) {
@@ -1169,10 +1156,6 @@ fun MainScreen(
             if (it.id == session.id) it.copy(selectedModel = updatedModel, selectedEffort = effort) else it
         }
         store.saveSessions(sessions)
-        if (conn.usesHiddenWebBridge() && conn.kind == ConnectionKind.REMOTE_WEB) {
-            val wk = com.mbta.app.model.webSessionKey(conn.id, session.id)
-            switchWebNow(false, wk, effort)
-        }
     }
 
     fun renameSession(session: AgentSession, newTitle: String) {
