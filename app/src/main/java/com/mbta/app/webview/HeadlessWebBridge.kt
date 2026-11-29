@@ -830,8 +830,10 @@ class HeadlessWebBridge(
 
     /** 웹 화면의 모델 메뉴를 열어 지금 고를 수 있는 모델 이름을 읽고 닫음. 이름은 저장하지 않으며, 읽지 못하면 빈 목록 */
     suspend fun listWebModels(key: String, url: String): List<String> = withContext(Dispatchers.Main) {
-        // 전송 중에는 메뉴를 열면 입력이 섞일 수 있어 읽지 않음
-        if (pendingSendRunnables.containsKey(key)) return@withContext emptyList<String>()
+        // 전송·생성 중에는 메뉴를 열면 입력이 섞이거나 답변에 영향을 줄 수 있어 읽지 않음
+        if (pendingSendRunnables.containsKey(key) || activeReqByKey[key]?.let { pending.containsKey(it) } == true) {
+            return@withContext emptyList<String>()
+        }
         ensureLoaded(key, url)
         val wv = pool[key] ?: return@withContext emptyList<String>()
         val reqId = "__lwm_$key"
@@ -858,11 +860,7 @@ class HeadlessWebBridge(
                     if (!names.length) names = modelNames(opened('[role="menuitem"]').filter(function(i) { return /gpt|o[0-9]|opus|sonnet|haiku|gemini/i.test(i.text); }));
                     return names;
                 }
-                function close() {
-                    var esc = { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true };
-                    (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', esc));
-                    setTimeout(function() { if (opened('[role="menuitemradio"], [role="option"], [role="menuitem"]').length) fullClick(picker); }, 250);
-                }
+                function close() { closeModelMenu(picker, function() { return opened('[role="menuitemradio"], [role="option"], [role="menuitem"]').length > 0; }); }
                 function finish(names) { close(); send(names); }
                 fullClick(picker);
                 setTimeout(function() { var n = read(); if (n.length) finish(n); }, 700);
@@ -2764,6 +2762,15 @@ class HeadlessWebBridge(
 
         /** 모델 메뉴에서 읽은 항목 글자 → 모델 이름 목록. effort 항목과 업그레이드 안내 항목은 뺌 */
         private const val MODEL_LIST_JS = """
+            // 모델 버튼을 다시 눌러 닫음. Claude Code 에서는 Escape 가 진행 중인 답변을 멈출 수 있어 보내지 않음
+            function closeModelMenu(picker, stillOpen) {
+                fullClick(picker);
+                setTimeout(function() {
+                    if (!stillOpen() || location.pathname.indexOf('/code') === 0) return;
+                    var menu = document.querySelector('[role="menu"], [role="listbox"]') || document.body;
+                    menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
+                }, 250);
+            }
             function modelNames(items) {
                 var names = [];
                 for (var i = 0; i < items.length; i++) {

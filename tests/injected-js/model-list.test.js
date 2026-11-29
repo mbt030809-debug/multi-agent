@@ -25,3 +25,17 @@ test('Claude: 같은 메뉴의 effort 항목은 모델로 읽지 않음', () => 
 test('처음 보는 새 모델도 그대로 읽음', () => {
   assert.deepStrictEqual(names(items('Mythos 9\n새 모델', '심층 분석\n5 Argon', 'Mythos 9\n중복')), ['Mythos 9', '5 Argon']);
 });
+
+test('메뉴 닫기: Claude Code 화면에는 Escape 를 보내지 않음', () => {
+  for (const [path, stillOpen, expected] of [['/code/session_1', true, 0], ['/app', true, 1], ['/app', false, 0]]) {
+    let escapes = 0, clicks = 0;
+    const ctx = {
+      location: { pathname: path }, fullClick: () => clicks++, setTimeout: f => f(),
+      KeyboardEvent: function () {}, document: { body: null, querySelector: () => ({ dispatchEvent: () => escapes++ }) },
+    };
+    vm.createContext(ctx);
+    vm.runInContext(sharedScript('MODEL_LIST_JS'), ctx);
+    ctx.closeModelMenu({}, () => stillOpen);
+    assert.deepStrictEqual([clicks, escapes], [1, expected], path);
+  }
+});
