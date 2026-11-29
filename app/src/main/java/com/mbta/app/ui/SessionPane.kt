@@ -527,6 +527,15 @@ fun SessionPane(
             )
         }
     }
+    // 세션을 열면 웹 창을 미리 열어 모델 메뉴·첫 전송 대기를 줄임 (쓰지 않으면 잠시 뒤 다시 닫힘)
+    LaunchedEffect(session.id, connection?.id) {
+        if (connection != null && connection.kind.isHiddenWebBridge()) {
+            headlessWebBridge.prewake(
+                com.mbta.app.model.webSessionKey(connection.id, session.id),
+                session.webConversationUrl.ifBlank { connection.endpointUrl }
+            )
+        }
+    }
     var showHandoffDialog by remember { mutableStateOf(false) }
     var showAttachOrchDialog by remember { mutableStateOf(false) }
     var showModelMenu by remember { mutableStateOf(false) }

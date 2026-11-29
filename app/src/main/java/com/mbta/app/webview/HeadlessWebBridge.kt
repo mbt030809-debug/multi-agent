@@ -45,6 +45,7 @@ class HeadlessWebBridge(
 ) {
     private val pool = mutableMapOf<String, WebView>()
     private val loadedUrls = mutableMapOf<String, Boolean>()
+    private val loadedAtMs = mutableMapOf<String, Long>()
     /** 마지막으로 사용한 시각 — 유휴 WebView 휴면 판정용 */
     private val lastUsedAt = mutableMapOf<String, Long>()
     /** 휴면시킨 WebView 의 마지막 주소 — 다시 만들 때 같은 대화를 연다 */
@@ -270,7 +271,10 @@ class HeadlessWebBridge(
 
                 override fun onPageFinished(view: WebView?, loadedUrl: String?) {
                     super.onPageFinished(view, loadedUrl)
-                    if (key !in loadFailedKeys) loadedUrls[key] = true
+                    if (key !in loadFailedKeys) {
+                        if (loadedUrls[key] != true) loadedAtMs[key] = System.currentTimeMillis()
+                        loadedUrls[key] = true
+                    }
                     log("onPageFinished key=$key url=$loadedUrl failed=${key in loadFailedKeys}")
                     CookieManager.getInstance().flush()
                 }
@@ -437,16 +441,22 @@ class HeadlessWebBridge(
 
     /** 창을 만들고(또는 깨우고) 로딩이 끝날 때까지 기다림. 모델 전환처럼 페이지가 필요한 작업 전에 호출 */
     suspend fun ensureLoaded(key: String, url: String) {
-        val fresh = pool[key] == null
+        awaitPageLoad(key, url)
+        // 로딩 완료 후에도 웹 앱이 화면과 이전 대화를 그릴 시간이 필요. 로딩 뒤 이미 지난 시간은 빼고 기다림
+        val loadedAt = loadedAtMs[key]?.takeIf { loadedUrls[key] == true }
+        val settle = IdleWebViewPolicy.SETTLE_MS
+        val remain = if (loadedAt == null) settle else settle - (System.currentTimeMillis() - loadedAt)
+        if (remain > 0L) kotlinx.coroutines.delay(remain)
+        touch(key)
+    }
+
+    private suspend fun awaitPageLoad(key: String, url: String) {
         getOrCreateWebView(key, url)
-        if (!fresh && loadedUrls[key] == true) return
         var waited = 0L
         while (loadedUrls[key] != true && key !in loadFailedKeys && waited < 15000L) {
-            kotlinx.coroutines.delay(250L)
-            waited += 250L
+            kotlinx.coroutines.delay(100L)
+            waited += 100L
         }
-        // 로딩 완료 후에도 웹 앱이 화면과 이전 대화를 그릴 시간이 필요
-        kotlinx.coroutines.delay(IdleWebViewPolicy.SETTLE_MS)
         touch(key)
     }
 
@@ -656,6 +666,8 @@ class HeadlessWebBridge(
         onError: (String) -> Unit
     ) {
         val wv = getOrCreateWebView(key, conversationUrl.ifBlank { url })
+        // 모델 목록을 읽으려고 버튼을 기다리는 중이면, 전송 도중에 메뉴가 열리지 않게 중단
+        wv.evaluateJavascript("window.__mbtaListAbort = true;", null)
         val navigated = if (conversationUrl.isNotBlank()) navigateIfNeeded(key, conversationUrl) else false
         val reqId = UUID.randomUUID().toString()
         // 같은 WebView에서 진행 중이던 이전 요청은 새 요청이 타이머를 정리하므로 끝나지 않음 → 오류로 종료시켜 대기 상태로 남지 않게 함
@@ -757,16 +769,14 @@ class HeadlessWebBridge(
                 var target = $quoted;
                 var res = { picker: null, clicked: null, after: '', sample: [] };
                 function send() { try { window.MbtABridge.onChunk($quotedReq, JSON.stringify(res)); } catch(e) {} }
+                $WAIT_JS
                 // 앞서 확인하지 못하고 남은 확인창은 입력을 막으므로 먼저 닫음
+                window.__mbtaListAbort = true;
                 dismissModelConfirm();
-                var picker = findPicker();
-                if (!picker) { res.error = 'nopicker'; send(); return; }
-                res.picker = pickerLabel(picker).replace(/\s+/g, ' ').slice(0, 40);
-                var visBefore = snapshotVisible();
-                var done = false;
                 var matchTier = modelMatcher(target);
-                function pick() {
-                    if (done) return;
+                var picker = null;
+                var visBefore = null;
+                function findBest() {
                     var items = queryAllDeep('[role="menuitem"], [role="option"], [role="menuitemradio"], li, button, div');
                     var best = null;
                     for (var j = 0; j < items.length; j++) {
@@ -782,26 +792,19 @@ class HeadlessWebBridge(
                         var divPen = (el.tagName === 'DIV' && !(el.getAttribute && el.getAttribute('role'))) ? 1 : 0;
                         var key = [tier, divPen, txt.length];
                         if (!best || key[0] < best.key[0] || (key[0] === best.key[0] && (key[1] < best.key[1] || (key[1] === best.key[1] && key[2] < best.key[2])))) {
-                            best = { el: el, txt: txt, key: key };
+                            best = { el: el, txt: txt, key: key, sig: txt + '/' + tier + '/' + divPen };
                         }
                     }
-                    if (best) {
-                        done = true;
-                        res.clicked = best.txt.replace(/\s+/g, ' ').slice(0, 40);
-                        // 이미 선택된 모델은 누르지 않음 (눌러도 표시가 안 바뀌고 메뉴가 남을 수 있음)
-                        if (isChecked(best.el)) res.already = true;
-                        else fullClick(best.el);
-                    }
+                    return best;
                 }
-                fullClick(picker);
-                setTimeout(pick, 450);
-                setTimeout(pick, 1300);
+                function menuOpen() {
+                    return queryAllDeep('[role="menuitem"], [role="option"], [role="menuitemradio"]').some(function(e) { return !visBefore.has(e) && isShown(e); });
+                }
                 // 대화가 이어지는 세션은 모델을 누른 뒤 '모델을 변경하시겠습니까?' 확인창이 한 번 더 뜸
-                function confirmPicked() { if (done && !res.confirmed && confirmModelChange(target)) res.confirmed = true; }
-                setTimeout(confirmPicked, 900);
-                setTimeout(confirmPicked, 1700);
-                setTimeout(function() {
-                    if (!done) {
+                function confirmPicked() { if (!res.confirmed && confirmModelChange(target)) res.confirmed = true; }
+                function labelNowMatches() { var p = findPicker(); return !!p && matchTier(pickerLabel(p)) > 0; }
+                function finish() {
+                    if (!res.clicked) {
                         var items = queryAllDeep('[role="menuitem"], [role="option"], [role="menuitemradio"], li, button, div');
                         for (var q = 0; q < items.length && res.sample.length < 14; q++) {
                             var e2 = items[q];
@@ -811,18 +814,42 @@ class HeadlessWebBridge(
                             if (t2 && t2.length <= 40) res.sample.push(t2);
                         }
                     }
-                    confirmPicked();
                     // 메뉴가 남아 있으면 다음 전송의 입력이 막히므로 닫은 뒤 결과를 알림
-                    closeModelMenu(picker, function() {
-                        return queryAllDeep('[role="menuitem"], [role="option"], [role="menuitemradio"]').some(function(e) { return !visBefore.has(e) && isShown(e); });
-                    });
-                    setTimeout(function() {
+                    closeModelMenu(picker, menuOpen);
+                    waitFor(function(waited) { return waited >= 300 && !menuOpen() && labelNowMatches(); }, 700, 100, function() {
                         var p2 = findPicker();
                         res.after = p2 ? pickerLabel(p2).replace(/\s+/g, ' ').slice(0, 40) : '';
-                        res.labelMatches = !!p2 && matchTier(pickerLabel(p2)) > 0;
+                        res.labelMatches = labelNowMatches();
                         send();
-                    }, 600);
-                }, 2100);
+                    });
+                }
+                function choose(best) {
+                    if (!best) { finish(); return; }
+                    res.clicked = best.txt.replace(/\s+/g, ' ').slice(0, 40);
+                    // 이미 선택된 모델은 누르지 않음 (눌러도 표시가 안 바뀌고 메뉴가 남을 수 있음)
+                    if (isChecked(best.el)) { res.already = true; finish(); return; }
+                    fullClick(best.el);
+                    waitFor(function(waited) {
+                        confirmPicked();
+                        return waited >= 450 && !modelConfirmDialog() && labelNowMatches();
+                    }, 1700, 150, finish);
+                }
+                // 모델 버튼이 늦게 그려지면 나타날 때까지 확인. 처음에는 확실한 버튼만 고름
+                waitFor(function(waited) { return findPicker(waited < 1500); }, 3000, 150, function(found) {
+                    if (!found) { res.error = 'nopicker'; send(); return; }
+                    picker = found;
+                    res.picker = pickerLabel(picker).replace(/\s+/g, ' ').slice(0, 40);
+                    visBefore = snapshotVisible();
+                    fullClick(picker);
+                    var reclicked = false;
+                    waitFor(whenStable(function(waited) {
+                        var best = findBest();
+                        // 첫 클릭이 먹지 않아 메뉴가 안 열렸으면 한 번만 다시 누름
+                        if (!best && !reclicked && waited >= 1200 && !menuOpen()) { reclicked = true; fullClick(picker); }
+                        // 메뉴 항목보다 먼저 보이는 일반 div 는 잠시 더 기다림
+                        return best && (best.key[1] === 0 || waited >= 600) ? best : null;
+                    }), 2500, 150, function(best) { choose(best || findBest()); });
+                });
             })();
         """.trimIndent()
         pending[reqId] = PendingRequest(
@@ -868,7 +895,11 @@ class HeadlessWebBridge(
         if (pendingSendRunnables.containsKey(key) || activeReqByKey[key]?.let { pending.containsKey(it) } == true) {
             return@withContext emptyList<String>()
         }
-        ensureLoaded(key, url)
+        // 목록은 모델 버튼이 나타나는지 스크립트가 직접 확인하므로 고정 대기 없이 로딩만 기다림
+        awaitPageLoad(key, url)
+        if (pendingSendRunnables.containsKey(key) || activeReqByKey[key]?.let { pending.containsKey(it) } == true) {
+            return@withContext emptyList<String>()
+        }
         val wv = pool[key] ?: return@withContext emptyList<String>()
         val reqId = "__lwm_$key"
         val quotedReq = JSONObject.quote(reqId)
@@ -879,11 +910,11 @@ class HeadlessWebBridge(
                 $FULL_CLICK_JS
                 $PICKER_FIND_JS
                 $MODEL_LIST_JS
+                $WAIT_JS
                 var reported = false;
                 function send(names) { if (reported) return; reported = true; try { window.MbtABridge.onChunk($quotedReq, JSON.stringify(names)); } catch(e) {} }
-                var picker = findPicker();
-                if (!picker) { send([]); return; }
-                var visBefore = snapshotVisible();
+                var picker = null;
+                var visBefore = null;
                 function opened(selector) {
                     return queryAllDeep(selector).filter(function(e) { return !visBefore.has(e) && isShown(e); }).map(function(e) {
                         return { text: e.innerText || '', testId: (e.getAttribute('data-test-id') || '') + ' ' + (e.getAttribute('data-testid') || '') };
@@ -896,9 +927,22 @@ class HeadlessWebBridge(
                 }
                 function close() { closeModelMenu(picker, function() { return opened('[role="menuitemradio"], [role="option"], [role="menuitem"]').length > 0; }); }
                 function finish(names) { close(); send(names); }
-                fullClick(picker);
-                setTimeout(function() { var n = read(); if (n.length) finish(n); }, 700);
-                setTimeout(function() { if (!reported) finish(read()); }, 1700);
+                function menuOpen() { return opened('[role="menuitemradio"], [role="option"], [role="menuitem"]').length > 0; }
+                window.__mbtaListAbort = false;
+                waitFor(function(waited) { return findPicker(waited < 2500); }, 8000, 200, function(found) {
+                    // 기다리는 사이에 전송·전환이 시작됐으면 메뉴를 열지 않음
+                    if (!found || window.__mbtaListAbort) { send([]); return; }
+                    picker = found;
+                    visBefore = snapshotVisible();
+                    fullClick(picker);
+                    var reclicked = false;
+                    // 연속 두 번 같은 목록이 읽히면 다 그려진 것으로 봄
+                    waitFor(whenStable(function(waited) {
+                        var names = read();
+                        if (!names.length && !reclicked && waited >= 1500 && !menuOpen()) { reclicked = true; fullClick(picker); }
+                        return names.length ? { sig: names.join('|'), names: names } : null;
+                    }), 3000, 150, function(result) { finish(result ? result.names : read()); });
+                });
             })();
         """.trimIndent()
         pending[reqId] = PendingRequest(
@@ -908,7 +952,7 @@ class HeadlessWebBridge(
             onError = { _ -> }
         )
         wv.evaluateJavascript(js, null)
-        val payload = withTimeoutOrNull(5000L) { result.await() }
+        val payload = withTimeoutOrNull(14000L) { result.await() }
         pending.remove(reqId)
         log("listWebModels key=$key -> $payload")
         runCatching {
@@ -944,10 +988,11 @@ class HeadlessWebBridge(
                 var cands = [$arr];
                 $FULL_CLICK_JS
                 $PICKER_FIND_JS
+                $WAIT_JS
                 var res = { picker: null, clicked: null, after: '', sample: [] };
                 function send() { try { window.MbtABridge.onChunk($quotedReq, JSON.stringify(res)); } catch(e) {} }
-                var picker = findPicker();
-                var visBefore = snapshotVisible();
+                var picker = null;
+                var visBefore = null;
                 function clickEffort() {
                     var items = queryAllDeep('[role="menuitem"], [role="option"], [role="menuitemradio"], li, button, div');
                     for (var j = 0; j < items.length; j++) {
@@ -967,15 +1012,8 @@ class HeadlessWebBridge(
                     }
                     return false;
                 }
-                if (!picker) { res.error = 'nopicker'; send(); return; }
-                res.picker = pickerLabel(picker).replace(/\s+/g, ' ').slice(0, 40);
-                var effDone = false;
-                function tryEffort() { if (!effDone && clickEffort()) effDone = true; }
-                fullClick(picker);
-                setTimeout(tryEffort, 450);
-                setTimeout(tryEffort, 1300);
-                setTimeout(function() {
-                    if (!effDone) {
+                function finish() {
+                    if (!res.clicked) {
                         var items = queryAllDeep('[role="menuitem"], [role="option"], [role="menuitemradio"], li, button, div');
                         for (var q = 0; q < items.length && res.sample.length < 14; q++) {
                             var e2 = items[q];
@@ -988,7 +1026,16 @@ class HeadlessWebBridge(
                     var p2 = findPicker();
                     res.after = p2 ? pickerLabel(p2).replace(/\s+/g, ' ').slice(0, 40) : '';
                     send();
-                }, 2100);
+                }
+                window.__mbtaListAbort = true;
+                waitFor(function(waited) { return findPicker(waited < 1500); }, 3000, 150, function(found) {
+                    if (!found) { res.error = 'nopicker'; send(); return; }
+                    picker = found;
+                    res.picker = pickerLabel(picker).replace(/\s+/g, ' ').slice(0, 40);
+                    visBefore = snapshotVisible();
+                    fullClick(picker);
+                    waitFor(function(waited) { return waited >= 150 && clickEffort(); }, 2500, 150, function() { setTimeout(finish, 400); });
+                });
             })();
         """.trimIndent()
         pending[reqId] = PendingRequest(
@@ -1014,6 +1061,7 @@ class HeadlessWebBridge(
         lastUsedAt.remove(key)
         val wv = pool.remove(key) ?: return
         loadedUrls.remove(key)
+        loadedAtMs.remove(key)
         loadFailedKeys.remove(key)
         targetUrls.remove(key)
         (wv.parent as? ViewGroup)?.removeView(wv)
@@ -2876,10 +2924,36 @@ class HeadlessWebBridge(
             }
         """
 
+        private const val WAIT_JS = """
+            // stepMs 간격으로 확인. find(지난 ms) 가 값을 주면 바로 done(값), limitMs 가 지나면 done(null)
+            function waitFor(find, limitMs, stepMs, done) {
+                var waited = 0;
+                (function check() {
+                    var value = null;
+                    try { value = find(waited); } catch (e) {}
+                    if (value) { done(value); return; }
+                    if (waited >= limitMs) { done(null); return; }
+                    waited += stepMs;
+                    setTimeout(check, stepMs);
+                })();
+            }
+            // read 가 같은 sig 를 연속 두 번 줄 때만 값을 돌려줌 (그리는 중인 메뉴를 읽지 않게)
+            function whenStable(read) {
+                var last = null;
+                return function(waited) {
+                    var value = read(waited);
+                    var same = !!value && value.sig === last;
+                    last = value ? value.sig : null;
+                    return same ? value : null;
+                };
+            }
+        """
+
         private const val PICKER_FIND_JS = """
             function pickerLabel(b) { return ((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || '')).trim(); }
             var VNUM = /(opus|sonnet|haiku|fable|gemini|gpt|neon|hydrogen)[^a-z0-9]{0,3}\d/i;
-            function findPicker() {
+            // strictOnly: 모델 이름·모델 선택이 분명한 버튼만 (화면이 덜 그려진 때 다른 버튼을 고르지 않게)
+            function findPicker(strictOnly) {
                 var inputs = queryAllDeep('[contenteditable="true"], textarea, [role="textbox"]');
                 for (var i = 0; i < inputs.length; i++) {
                     var p = inputs[i];
@@ -2894,6 +2968,10 @@ class HeadlessWebBridge(
                 var last = null;
                 for (var k = 0; k < all.length; k++) { if (VNUM.test(pickerLabel(all[k]))) last = all[k]; }
                 if (last) return last;
+                for (var n = 0; n < all.length; n++) {
+                    if (/모드 선택|모델 선택|mode picker|model selector|select (a )?model/i.test(pickerLabel(all[n]))) return all[n];
+                }
+                if (strictOnly) return null;
                 for (var m = 0; m < all.length; m++) {
                     if (/gemini|claude|gpt|sonnet|opus|haiku|neon|hydrogen|model|모델|모드 선택/i.test(pickerLabel(all[m]))) return all[m];
                 }

@@ -141,7 +141,7 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
 
     companion object {
         const val SETTLE_AFTER_SWITCH_MS = 400L
-        const val SWITCH_TIMEOUT_MS = 4500L
+        const val SWITCH_TIMEOUT_MS = 10_000L
         const val QUESTION_FIRST_CHECK_MS = 4000L
         const val AFTER_SKIP_MS = 1200L
         const val PROGRESS_CHECK_MS = 1200L
