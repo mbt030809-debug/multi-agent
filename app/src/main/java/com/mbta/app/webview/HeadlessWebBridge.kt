@@ -2218,7 +2218,7 @@ class HeadlessWebBridge(
                                 var nodes = queryAllDeep(msgSelectors[i]);
                                 if (nodes && nodes.length > 0) {
                                     var lastNode = nodes[nodes.length - 1];
-                                    return { count: nodes.length, text: kind === 'CLAUDE_WEB' ? replyText(lastNode) : (lastNode.innerText || '').trim() };
+                                    return { count: nodes.length, text: kind === 'CLAUDE_WEB' ? replyText(lastNode) : plainReplyText(lastNode) };
                                 }
                             } catch(e) {}
                         }
@@ -2610,6 +2610,16 @@ class HeadlessWebBridge(
                 try { st = window.getComputedStyle(node); } catch (e) {}
                 if (st && (st.display === 'none' || st.visibility === 'hidden')) return;
                 if (tag === 'br') { out.push('\n'); return; }
+                // 번호 목록의 번호는 브라우저가 그려 넣는 표시라 글자로 읽히지 않으므로 직접 붙임
+                var num = tag === 'li' ? listNumber(node) : null;
+                if (num !== null) {
+                    var sub = [];
+                    var liKids = node.shadowRoot ? node.shadowRoot.childNodes : node.childNodes;
+                    for (var li = 0; li < liKids.length; li++) rowWalk(liKids[li], sub, inPre);
+                    var body = sub.join('').replace(/^[\s\u0001\u0002]+/, '').replace(/[\s\u0001\u0002]+$/, '');
+                    if (body) out.push('\u0001' + num + '.' + (body.indexOf('```') === 0 ? '\n' : ' ') + body + '\u0001');
+                    return;
+                }
                 var isPre = (tag === 'pre');
                 var block = st ? (st.display !== 'inline' && st.display !== 'inline-block' && st.display !== 'contents')
                                : /^(div|p|pre|li|ul|ol|h[1-6]|table|tr|blockquote)$/.test(tag);
@@ -2619,6 +2629,28 @@ class HeadlessWebBridge(
                 var kids = node.shadowRoot ? node.shadowRoot.childNodes : node.childNodes;
                 for (var i = 0; i < kids.length; i++) rowWalk(kids[i], out, inPre || isPre);
                 if (isPre) out.push('\n```\n'); else if (block) out.push(BRK);
+            }
+            // 번호 목록(ol) 항목의 번호. ol 의 start 와 항목의 value 를 따르고, 번호 목록이 아니면 null
+            function listNumber(li) {
+                var list = li.parentElement;
+                if (!list || (list.tagName || '').toLowerCase() !== 'ol') return null;
+                var start = parseInt(list.getAttribute('start'), 10);
+                var n = isNaN(start) ? 1 : start;
+                var items = list.childNodes;
+                for (var i = 0; i < items.length; i++) {
+                    var it = items[i];
+                    if (it.nodeType !== 1 || (it.tagName || '').toLowerCase() !== 'li') continue;
+                    var value = parseInt(it.getAttribute('value'), 10);
+                    if (!isNaN(value)) n = value;
+                    if (it === li) return n;
+                    n++;
+                }
+                return null;
+            }
+            // ChatGPT·Gemini 답변: 평소에는 innerText, 번호 목록이 있으면 번호가 빠지지 않게 rowText 로 읽음
+            function plainReplyText(node) {
+                if (node.querySelector && node.querySelector('ol')) return rowText(node);
+                return (node.innerText || '').trim();
             }
             function rowText(row) {
                 var out = [];
