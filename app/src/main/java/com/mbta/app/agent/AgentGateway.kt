@@ -22,6 +22,10 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
         appliedEffort.remove(key)
     }
 
+    /** 화면에서 모델·effort 를 고른 직후의 전환. 성공이면 null, 실패면 경고 문구 */
+    suspend fun switchNow(isModel: Boolean, key: String, value: String, listener: AgentListener): String? =
+        applySetting(isModel, key, value, listener)
+
     suspend fun ask(request: AgentRequest, listener: AgentListener = AgentListener.NONE): AgentReply =
         if (request.connection.usesHiddenWebBridge()) askWeb(request, listener) else askDirect(request, listener)
 

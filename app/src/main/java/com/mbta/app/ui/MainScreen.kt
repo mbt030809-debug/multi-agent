@@ -91,7 +91,7 @@ import com.mbta.app.agent.AgentReply
 import com.mbta.app.agent.AgentRequest
 import com.mbta.app.agent.AppDirectPort
 import com.mbta.app.agent.HiddenWebPort
-import com.mbta.app.agent.removeCardLines
+import com.mbta.app.agent.isSavableConversationUrl
 import com.mbta.app.agent.stripAskMarker
 import com.mbta.app.agent.withAskMarker
 import com.mbta.app.chat.InterruptedMessages
@@ -189,75 +189,9 @@ fun MainScreen(
     val sessionDrafts = remember { SessionDraftStore() }
     // 모든 AI 요청이 지나는 통로
     val gateway = remember { AgentGateway(HiddenWebPort(headlessWebBridge), AppDirectPort()) }
-    // 웹 화면에 실제로 적용에 성공한 모델/effort (세션 WebView 키별) — 실패하면 다음 전송 때 다시 시도
-    val webAppliedModel = remember { mutableMapOf<String, String>() }
-    val webAppliedEffort = remember { mutableMapOf<String, String>() }
     // WebView 해제·대화 이동/초기화 시 적용 캐시를 비워, 다음 전송 때 실제 화면 상태 기준으로 다시 맞추게 함
-    fun forgetWebApplied(key: String) {
-        webAppliedModel.remove(key)
-        webAppliedEffort.remove(key)
-        gateway.forgetWebSettings(key)
-    }
+    fun forgetWebApplied(key: String) = gateway.forgetWebSettings(key)
 
-    fun summarizeWebSwitch(label: String, json: String, target: String? = null): Pair<Boolean, String> {
-        return runCatching {
-            val o = org.json.JSONObject(json)
-            val clicked = o.optString("clicked")
-            val after = o.optString("after")
-            val picker = o.optString("picker")
-            val err = o.optString("error")
-            // 모델은 눌렀는데 버튼 표시가 안 바뀌고 목표 모델 이름도 없으면 실제로는 적용되지 않은 것으로 봄
-            val verified = target == null || after.isBlank() || after != picker ||
-                after.lowercase().contains(target.lowercase())
-            if (clicked.isNotBlank() && verified) {
-                true to "웹 $label 전환: $clicked → 현재 표시: ${after.ifBlank { "?" }}"
-            } else if (clicked.isNotBlank()) {
-                false to "웹 $label 전환 확인 실패 — 눌렀지만 표시가 그대로입니다 (현재: ${after.ifBlank { "?" }})"
-            } else {
-                val why = when (err) {
-                    "nopicker" -> "모델 버튼을 못 찾음"
-                    "nowebview" -> "웹 화면이 아직 준비되지 않음"
-                    "timeout" -> "응답 시간 초과"
-                    else -> "메뉴에서 항목을 못 찾음"
-                }
-                false to "웹 $label 전환 실패 — $why" + (if (picker.isNotBlank()) " (버튼: $picker)" else "")
-            }
-        }.getOrDefault(false to "웹 $label 전환 결과를 읽지 못함")
-    }
-
-    /** 이전에 답하지 않고 남은 웹 질문 카드가 있으면 건너뛰기로 닫음 (카드가 떠 있으면 새 입력이 막힘) */
-    suspend fun skipLeftoverWebCard(key: String) {
-        val leftover = kotlinx.coroutines.CompletableDeferred<String?>()
-        headlessWebBridge.readWebQuestion(key) { leftover.complete(it) }
-        if (kotlinx.coroutines.withTimeoutOrNull(2500L) { leftover.await() } == null) return
-        val skipped = kotlinx.coroutines.CompletableDeferred<Boolean>()
-        headlessWebBridge.skipWebQuestion(key) { skipped.complete(it) }
-        if (kotlinx.coroutines.withTimeoutOrNull(2500L) { skipped.await() } == true) {
-            android.widget.Toast.makeText(context, "⏭ 답하지 않은 AI 질문을 건너뛰고 전송합니다", android.widget.Toast.LENGTH_SHORT).show()
-            kotlinx.coroutines.delay(1200L)
-        }
-    }
-
-    /** 웹 모델/effort 전환. 성공이면 null, 실패면 사유 문자열을 돌려줌 */
-    suspend fun awaitWebSwitch(isModel: Boolean, key: String, value: String): String? {
-        val d = kotlinx.coroutines.CompletableDeferred<String>()
-        if (isModel) headlessWebBridge.switchWebModel(key, value) { d.complete(it) }
-        else headlessWebBridge.switchWebEffort(key, value) { d.complete(it) }
-        val json = kotlinx.coroutines.withTimeoutOrNull(4500L) { d.await() } ?: "{\"error\":\"timeout\"}"
-        val (ok, msg) = summarizeWebSwitch(if (isModel) "모델" else "effort", json, if (isModel) value else null)
-        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
-        if (ok) {
-            if (isModel) webAppliedModel[key] = value else webAppliedEffort[key] = value
-            return null
-        }
-        return msg.substringAfter("—", msg).trim()
-    }
-
-    /** 전환 실패 시 응답 메시지 앞에 붙일 경고 줄 */
-    fun switchWarnLine(isModel: Boolean, reason: String): String =
-        "⚠️ ${if (isModel) "모델" else "effort"} 전환 실패: $reason — 현재 웹 모델로 전송됨"
-    // 웹 질문 카드가 떠 있었을 때의 카드 정보 (응답 텍스트에서 카드 글자를 걸러내기 위함)
-    val webCardMemory = remember { mutableMapOf<String, String>() }
     val activeSendingCount = sendingMap.values.count { it }
     LaunchedEffect(activeSendingCount) {
         if (activeSendingCount > 0) {
@@ -326,21 +260,6 @@ fun MainScreen(
             ?: primarySession
 
     val totalTokensAll = tokenUsageMap.values.sumOf { it.totalTokens }
-
-    fun isSavableConversationUrl(curUrl: String, baseUrl: String): Boolean {
-        val c = curUrl.trim().trimEnd('/')
-        val b = baseUrl.trim().trimEnd('/')
-        if (c.isBlank() || c == b) return false
-        val lower = c.lowercase()
-        if (lower.contains("accounts.google.com") || lower.contains("/login") || lower.contains("/signin") || lower.contains("/oauth")) {
-            return false
-        }
-        return lower.contains("/c/") ||
-            lower.contains("/chat/") ||
-            lower.contains("/app/") ||
-            lower.contains("/r/") ||
-            Regex("/code/(?:session_)?[a-z0-9_-]{8,}").containsMatchIn(lower)
-    }
 
     fun applyQuotaUpdate(connId: String, pct: Int, lbl: String, reset5: Long = 0L, reset7: Long = 0L) {
         val cur = tokenUsageMap[connId] ?: AgentTokenUsage(panelId = connId)
@@ -430,6 +349,16 @@ fun MainScreen(
         }
     }
 
+    fun switchWebNow(isModel: Boolean, key: String, value: String) {
+        scope.launch {
+            gateway.switchNow(isModel, key, value, object : AgentListener {
+                override fun onNotice(message: String, long: Boolean) {
+                    android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
+                }
+            })
+        }
+    }
+
     fun showToast(message: String, long: Boolean) {
         android.widget.Toast.makeText(context, message, if (long) android.widget.Toast.LENGTH_LONG else android.widget.Toast.LENGTH_SHORT).show()
     }
@@ -496,48 +425,28 @@ fun MainScreen(
             // effort가 모델 이름 변형으로 표현되는 연결(Antigravity 등)은 effort를 모델에 반영
             val modelFinal = com.mbta.app.model.modelWithEffort(cfg.model, cfg.effort, availableModelsFor(subConn))
             val effectiveSubConn = if (modelFinal.isNotBlank()) subConn.copy(model = modelFinal) else subConn
-            var newUrl = cfg.conversationUrl
-            val (outText, errText) = if (effectiveSubConn.usesHiddenWebBridge()) {
-                val key = subWebKey(session.id, cfg)
-                val startUrl = cfg.conversationUrl.ifBlank { effectiveSubConn.endpointUrl }
-                // 지정된 모델/effort를 웹 화면에 맞춘 뒤 전송
-                headlessWebBridge.ensureLoaded(key, startUrl)
-                if (modelFinal.isNotBlank() && webAppliedModel[key] != modelFinal) {
-                    awaitWebSwitch(true, key, modelFinal)
-                    kotlinx.coroutines.delay(400L)
-                }
-                if (cfg.effort.isNotBlank() && effectiveSubConn.kind == ConnectionKind.REMOTE_WEB && webAppliedEffort[key] != cfg.effort) {
-                    awaitWebSwitch(false, key, cfg.effort)
-                    kotlinx.coroutines.delay(400L)
-                }
-                val (triple, err) = headlessWebBridge.sendPromptSuspend(
-                    key = key,
-                    kind = effectiveSubConn.kind,
-                    url = effectiveSubConn.endpointUrl,
-                    prompt = run.prompt,
-                    conversationUrl = cfg.conversationUrl
-                )
-                if (triple.second > 0L || triple.third > 0L) {
-                    onRecordTokens(effectiveSubConn.id, effectiveSubConn.kind, triple.second, triple.third)
-                }
-                val curUrl = headlessWebBridge.currentUrl(key).orEmpty()
-                if (isSavableConversationUrl(curUrl, effectiveSubConn.endpointUrl)) newUrl = curUrl
-                triple.first to err
-            } else {
-                val reply = AiApiClient.send(
+            val reply = gateway.ask(
+                AgentRequest(
                     connection = effectiveSubConn,
+                    prompt = run.prompt,
+                    webKey = subWebKey(session.id, cfg),
+                    conversationUrl = cfg.conversationUrl,
+                    webModel = modelFinal,
+                    webEffort = cfg.effort,
                     history = cfg.history,
-                    userMessage = run.prompt,
                     sessionId = "${session.id}_sub_${cfg.uid}",
                     cwd = effectiveDir,
                     effort = cfg.effort,
                     skipPermissions = session.skipPermissions
-                )
-                if (reply.inputTokens > 0L || reply.outputTokens > 0L) {
-                    onRecordTokens(effectiveSubConn.id, effectiveSubConn.kind, reply.inputTokens, reply.outputTokens)
+                ),
+                object : AgentListener {
+                    override fun onNotice(message: String, long: Boolean) = showToast(message, long)
                 }
-                reply.text to reply.error
-            }
+            )
+            recordUsage(effectiveSubConn, reply)
+            val errText = reply.error?.let { reply.withWarnings(it) }
+            val outText = reply.withWarnings(reply.text.ifBlank { "(응답 없음)" })
+            val newUrl = reply.conversationUrl ?: cfg.conversationUrl
             if (errText == null) {
                 val turn = listOf(
                     ChatMessage(id = "sh_u_${run.id}", role = MessageRole.USER, content = run.prompt),
@@ -550,7 +459,7 @@ fun MainScreen(
                         history = if (effectiveSubConn.usesHiddenWebBridge()) emptyList() else (c.history + turn).takeLast(12)
                     )
                 }
-                finish("done", outText.ifBlank { "(응답 없음)" })
+                finish("done", outText)
             } else {
                 finish("error", errText)
             }
@@ -676,148 +585,70 @@ fun MainScreen(
 
                     suspend fun askMainConn(currentPrompt: String, shownSoFar: String): Pair<String, String?> {
                         val turn = ++mainTurns
+                        val isWebMain = effectiveMainConn.usesHiddenWebBridge()
                         fun live(extra: String): String = listOf(shownSoFar, extra).filter { it.isNotBlank() }.joinToString("\n\n")
-                        if (effectiveMainConn.usesHiddenWebBridge()) {
-                            val orchWebKey = com.mbta.app.model.webSessionKey(effectiveMainConn.id, session.id)
-                            val mainUrl = sessions.find { it.id == session.id }?.webConversationUrl.orEmpty()
-                            headlessWebBridge.ensureLoaded(orchWebKey, mainUrl.ifBlank { effectiveMainConn.endpointUrl })
-                            skipLeftoverWebCard(orchWebKey)
-                            if (turn == 1) {
-                                val wantModel = session.selectedModel.trim()
-                                val wantEffort = session.selectedEffort.trim()
-                                if (wantModel.isNotBlank() && webAppliedModel[orchWebKey] != wantModel) {
-                                    awaitWebSwitch(true, orchWebKey, wantModel)?.let { orchSwitchWarns.add(switchWarnLine(true, it)) }
-                                    kotlinx.coroutines.delay(400L)
+                        val mainUrl = sessions.find { it.id == session.id }?.webConversationUrl.orEmpty()
+                        val reply = gateway.ask(
+                            AgentRequest(
+                                connection = effectiveMainConn,
+                                prompt = currentPrompt,
+                                webKey = com.mbta.app.model.webSessionKey(effectiveMainConn.id, session.id),
+                                conversationUrl = mainUrl,
+                                webModel = session.selectedModel,
+                                webEffort = session.selectedEffort,
+                                // 모델 전환은 한 명령의 첫 전송에서만
+                                applyWebSettings = turn == 1,
+                                history = mainHistory.toList(),
+                                sessionId = session.id,
+                                cwd = effectiveDir,
+                                cliSessionId = session.cliSessionId,
+                                effort = session.selectedEffort,
+                                skipPermissions = session.skipPermissions,
+                                systemPrompt = if (sysChannel) instructions else ""
+                            ),
+                            object : AgentListener {
+                                override fun onPartial(text: String) {
+                                    // 메인이 쓰는 중인 답변을 실시간으로 대답창에 표시 (지침 블록은 숨김)
+                                    val shown = live(com.mbta.app.orch.ConductorProtocol.hideBlock(text)).ifBlank { "⏳ 메인이 작업을 판단하는 중..." }
+                                    setPlaceholder(withAskMarker(shown, webQuestionMap[session.id]))
                                 }
-                                if (wantEffort.isNotBlank() && effectiveMainConn.kind == ConnectionKind.REMOTE_WEB && webAppliedEffort[orchWebKey] != wantEffort) {
-                                    awaitWebSwitch(false, orchWebKey, wantEffort)?.let { orchSwitchWarns.add(switchWarnLine(false, it)) }
-                                    kotlinx.coroutines.delay(400L)
-                                }
-                            }
-                            // 메인이 웹 질문 카드를 띄우고 답을 기다리는 동안 앱에도 같은 질문창을 보여줌
-                            val orchAskPoll = if (effectiveMainConn.kind == ConnectionKind.REMOTE_WEB) {
-                                scope.launch {
-                                    kotlinx.coroutines.delay(4000L)
-                                    while (sendingMap[session.id] == true) {
-                                        headlessWebBridge.readWebQuestion(orchWebKey) { json ->
-                                            if (json != null) webCardMemory[session.id] = json
-                                            if (json != webQuestionMap[session.id]) {
-                                                if (json == null) webQuestionMap.remove(session.id) else webQuestionMap[session.id] = json
-                                                val suffix = json?.let { "\n\n<<ASK>>$it<</ASK>>" } ?: ""
-                                                sessions = sessions.map { sx ->
-                                                    if (sx.id == session.id) {
-                                                        sx.copy(messages = sx.messages.map { m ->
-                                                            if (m.id == placeholderId) m.copy(content = stripAskMarker(m.content) + suffix) else m
-                                                        })
-                                                    } else sx
-                                                }
-                                            }
-                                        }
-                                        kotlinx.coroutines.delay(headlessWebBridge.checkIntervalFor(orchWebKey))
-                                    }
-                                }
-                            } else null
-                            val (triple, err) = try {
-                                headlessWebBridge.sendPromptSuspend(
-                                    key = orchWebKey,
-                                    kind = effectiveMainConn.kind,
-                                    url = effectiveMainConn.endpointUrl,
-                                    prompt = currentPrompt,
-                                    conversationUrl = mainUrl,
-                                    onChunk = { partial ->
-                                        // 메인이 쓰는 중인 답변을 실시간으로 대답창에 표시
-                                        val askSuffix = webQuestionMap[session.id]?.let { "\n\n<<ASK>>$it<</ASK>>" } ?: ""
-                                        val shown = live(com.mbta.app.orch.ConductorProtocol.hideBlock(removeCardLines(partial, webCardMemory[session.id]))).ifBlank { "⏳ 메인이 작업을 판단하는 중..." }
-                                        setPlaceholder(shown + askSuffix)
-                                    }
-                                )
-                            } finally {
-                                orchAskPoll?.cancel()
-                                if (webQuestionMap.remove(session.id) != null) {
+
+                                override fun onQuestion(json: String?) {
+                                    if (json == null) webQuestionMap.remove(session.id) else webQuestionMap[session.id] = json
                                     sessions = sessions.map { sx ->
                                         if (sx.id == session.id) {
                                             sx.copy(messages = sx.messages.map { m ->
-                                                if (m.id == placeholderId) m.copy(content = stripAskMarker(m.content)) else m
+                                                if (m.id == placeholderId) m.copy(content = withAskMarker(stripAskMarker(m.content), json)) else m
                                             })
                                         } else sx
                                     }
                                 }
+
+                                override fun onProgress(lines: List<String>) {
+                                    if (lines.isNotEmpty()) setPlaceholder(live("⏳ 작업 진행 로그:\n" + lines.joinToString("\n")))
+                                }
+
+                                override fun onNotice(message: String, long: Boolean) = showToast(message, long)
                             }
-                            totalInTok += triple.second
-                            totalOutTok += triple.third
-                            if (triple.second > 0L || triple.third > 0L) {
-                                onRecordTokens(effectiveMainConn.id, effectiveMainConn.kind, triple.second, triple.third)
-                            }
+                        )
+                        recordUsage(effectiveMainConn, reply)
+                        totalInTok += reply.inputTokens
+                        totalOutTok += reply.outputTokens
+                        orchSwitchWarns.addAll(reply.warnings)
+                        if (isWebMain) {
                             // 앱을 다시 켜도 메인 대화를 이어가도록 대화 주소 저장
-                            val curUrl = headlessWebBridge.currentUrl(orchWebKey).orEmpty()
-                            if (isSavableConversationUrl(curUrl, effectiveMainConn.endpointUrl)) {
-                                sessions = sessions.map { sx -> if (sx.id == session.id) sx.copy(webConversationUrl = curUrl) else sx }
+                            reply.conversationUrl?.let { url ->
+                                sessions = sessions.map { sx -> if (sx.id == session.id) sx.copy(webConversationUrl = url) else sx }
                                 store.saveSessions(sessions)
                             }
-                            return removeCardLines(triple.first, webCardMemory.remove(session.id)) to err
                         } else {
-                            val isMainBridge = effectiveMainConn.kind == ConnectionKind.REMOTE_CONTROL || effectiveMainConn.kind == ConnectionKind.TERMUX_CLI
-                            val mainPollJob = if (isMainBridge) {
-                                scope.launch {
-                                    while (sendingMap[session.id] == true) {
-                                        kotlinx.coroutines.delay(1200L)
-                                        val lines = GitBridgeClient.fetchProgress(session.id)
-                                        val hasTextOutput = lines.any { it.startsWith("💬 ") }
-                                        val filtered = lines.filter { line ->
-                                            val t = line.trim()
-                                            if (t.matches(Regex("^⚙️.*\\((done|completed|finished)\\)$", RegexOption.IGNORE_CASE))) {
-                                                false
-                                            } else if (hasTextOutput && t.startsWith("⚙️ ")) {
-                                                false
-                                            } else {
-                                                true
-                                            }
-                                        }.fold(mutableListOf<String>()) { acc, line ->
-                                            if (acc.lastOrNull() != line) acc.add(line)
-                                            acc
-                                        }
-                                        if (filtered.isNotEmpty()) {
-                                            setPlaceholder(live("⏳ 작업 진행 로그:\n" + filtered.joinToString("\n")))
-                                        }
-                                    }
-                                }
-                            } else null
-                            val reply = try {
-                                AiApiClient.send(
-                                    connection = effectiveMainConn,
-                                    history = mainHistory,
-                                    userMessage = currentPrompt,
-                                    sessionId = session.id,
-                                    cwd = effectiveDir,
-                                    cliSessionId = session.cliSessionId,
-                                    effort = session.selectedEffort,
-                                    skipPermissions = session.skipPermissions,
-                                    systemPrompt = if (sysChannel) instructions else ""
-                                )
-                            } finally {
-                                mainPollJob?.cancel()
-                            }
                             if (com.mbta.app.orch.ConductorProtocol.modelMismatch(effectiveMainConn.model, reply.servedModel)) {
                                 modelWarning = "\n\n⚠️ 모델 불일치: 선택 ${effectiveMainConn.model} → 실제 ${reply.servedModel}"
                             }
-                            totalInTok += reply.inputTokens
-                            totalOutTok += reply.outputTokens
-                            if (reply.inputTokens > 0L || reply.outputTokens > 0L) {
-                                onRecordTokens(effectiveMainConn.id, effectiveMainConn.kind, reply.inputTokens, reply.outputTokens)
-                            }
-                            if (reply.quotaPercent != null) {
-                                val cur = tokenUsageMap[effectiveMainConn.id] ?: AgentTokenUsage(panelId = effectiveMainConn.id)
-                                tokenUsageMap[effectiveMainConn.id] = cur.copy(
-                                    quotaPercent = reply.quotaPercent,
-                                    quotaLabel = reply.quotaLabel,
-                                    updatedAt = System.currentTimeMillis()
-                                )
-                                store.saveTokenUsage(tokenUsageMap)
-                            }
                             mainHistory.add(ChatMessage(id = "rh_u_$turn", role = MessageRole.USER, content = currentPrompt))
                             mainHistory.add(ChatMessage(id = "rh_a_$turn", role = MessageRole.ASSISTANT, content = reply.text))
-                            return reply.text to reply.error
                         }
+                        return reply.text to reply.error
                     }
 
                     val port = object : com.mbta.app.orch.ConductorPort {
@@ -1322,7 +1153,7 @@ fun MainScreen(
         store.saveSessions(sessions)
         if (conn.usesHiddenWebBridge()) {
             val wk = com.mbta.app.model.webSessionKey(conn.id, session.id)
-            scope.launch { awaitWebSwitch(true, wk, model) }
+            switchWebNow(true, wk, model)
         }
     }
 
@@ -1340,7 +1171,7 @@ fun MainScreen(
         store.saveSessions(sessions)
         if (conn.usesHiddenWebBridge() && conn.kind == ConnectionKind.REMOTE_WEB) {
             val wk = com.mbta.app.model.webSessionKey(conn.id, session.id)
-            scope.launch { awaitWebSwitch(false, wk, effort) }
+            switchWebNow(false, wk, effort)
         }
     }
 
