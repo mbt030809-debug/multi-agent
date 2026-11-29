@@ -748,6 +748,7 @@ class HeadlessWebBridge(
                 $FULL_CLICK_JS
                 $PICKER_FIND_JS
                 $MODEL_CONFIRM_JS
+                $MODEL_MATCH_JS
                 var target = $quoted;
                 var res = { picker: null, clicked: null, after: '', sample: [] };
                 function send() { try { window.MbtABridge.onChunk($quotedReq, JSON.stringify(res)); } catch(e) {} }
@@ -758,18 +759,7 @@ class HeadlessWebBridge(
                 res.picker = pickerLabel(picker).replace(/\s+/g, ' ').slice(0, 40);
                 var visBefore = snapshotVisible();
                 var done = false;
-                // 정규화: 소문자, 공백/하이픈/점 제거. 등급 1=완전 일치, 2=메뉴 텍스트가 target 포함, 3=target 토큰(claude 제외) 전부 포함
-                function normText(s) { return (s || '').toLowerCase().replace(/[\s\-.]+/g, ''); }
-                var targetN = normText(target);
-                var targetToks = target.toLowerCase().split(/[\s\-.]+/).filter(function(t) { return t && t !== 'claude'; });
-                function matchTier(txt) {
-                    var nt = normText(txt);
-                    if (!nt || !targetN) return 0;
-                    if (nt === targetN) return 1;
-                    if (nt.indexOf(targetN) !== -1) return 2;
-                    if (targetToks.length && targetToks.every(function(t) { return nt.indexOf(normText(t)) !== -1; })) return 3;
-                    return 0;
-                }
+                var matchTier = modelMatcher(target);
                 function pick() {
                     if (done) return;
                     var items = queryAllDeep('[role="menuitem"], [role="option"], [role="menuitemradio"], li, button, div');
@@ -2692,6 +2682,25 @@ class HeadlessWebBridge(
         """
 
         /** 모델/effort 선택 버튼 찾기: 입력창 근처의 '모델명+숫자' 버튼 우선 (사이드바의 'Claude' 같은 버튼을 잘못 고르지 않도록) */
+        /** 메뉴 항목 글자가 고른 모델인지 판정. 등급 1=완전 일치, 2=항목이 이름을 포함, 3=이름의 단어를 모두 포함, 0=아님 */
+        private const val MODEL_MATCH_JS = """
+            function modelMatcher(target) {
+                // 정규화: 소문자, 공백/하이픈/점 제거
+                function normText(s) { return (s || '').toLowerCase().replace(/[\s\-.]+/g, ''); }
+                var targetN = normText(target);
+                // 웹 메뉴에는 회사 이름이 없음 (Gemini 웹의 항목은 '4 Neon', '4 Hydrogen')
+                var toks = String(target).toLowerCase().split(/[\s\-.]+/).filter(function(t) { return t && t !== 'claude' && t !== 'gemini'; });
+                return function(txt) {
+                    var nt = normText(txt);
+                    if (!nt || !targetN) return 0;
+                    if (nt === targetN) return 1;
+                    if (nt.indexOf(targetN) !== -1) return 2;
+                    if (toks.length && toks.every(function(t) { return nt.indexOf(normText(t)) !== -1; })) return 3;
+                    return 0;
+                };
+            }
+        """
+
         /** claude.ai 의 모델 변경 확인창 처리. 고른 모델 이름이 적힌 확인창에서만 '모델 변경'을 누름 */
         private const val MODEL_CONFIRM_JS = """
             function modelConfirmDialog() {

@@ -97,8 +97,8 @@ fun defaultModelFor(kind: ConnectionKind): String = when (kind) {
     ConnectionKind.OPENAI_API -> "gpt-4o"
     ConnectionKind.GEMINI_API -> "gemini-2.5-flash"
     ConnectionKind.CLAUDE_WEB -> "Sonnet"
-    ConnectionKind.CHATGPT_WEB -> "GPT-4o"
-    ConnectionKind.GEMINI_WEB -> "Gemini 2.5 Pro"
+    ConnectionKind.CHATGPT_WEB -> ""
+    ConnectionKind.GEMINI_WEB -> "Gemini Neon"
     ConnectionKind.REMOTE_WEB, ConnectionKind.REMOTE_CONTROL -> "Gemini 4 Neon (Medium)"
     else -> ""
 }
@@ -117,8 +117,9 @@ fun availableModelsFor(kind: ConnectionKind): List<String> = when (kind) {
     ConnectionKind.OPENAI_API -> listOf("gpt-4o", "gpt-4.1", "o3-mini", "o4-mini")
     ConnectionKind.GEMINI_API -> listOf("gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.0-flash")
     ConnectionKind.CLAUDE_WEB -> listOf("Sonnet", "Opus", "Haiku")
-    ConnectionKind.CHATGPT_WEB -> listOf("GPT-4o", "o3", "o4-mini", "GPT-4.5")
-    ConnectionKind.GEMINI_WEB -> listOf("Gemini 2.5 Pro", "Gemini 2.5 Flash", "Gemini Hydrogen", "Gemini Neon")
+    // 확인한 계정의 웹 화면에는 모델 선택 버튼이 없었음 → 고정 목록을 두지 않음 (직접 입력은 가능)
+    ConnectionKind.CHATGPT_WEB -> emptyList()
+    ConnectionKind.GEMINI_WEB -> listOf("Gemini Hydrogen", "Gemini Neon")
     ConnectionKind.REMOTE_WEB, ConnectionKind.REMOTE_CONTROL -> listOf(
         "Gemini 4 Neon (Low)",
         "Gemini 4 Neon (Medium)",

@@ -808,7 +808,8 @@ fun SessionPane(
                     }
                 }
                 val models = dynamicModels.ifEmpty { availableModelsFor(connection) }
-                if (models.isNotEmpty() && showModelControls) {
+                // 목록이 없어도 저장된 모델이 있으면 '웹 기본'으로 되돌릴 수 있게 보여줌
+                if ((models.isNotEmpty() || session.selectedModel.isNotBlank()) && showModelControls) {
                     val activeModel = session.selectedModel.ifBlank {
                         connection.model.ifBlank { defaultModelFor(connection) }
                     }
@@ -840,6 +841,16 @@ fun SessionPane(
                             expanded = showModelMenu,
                             onDismissRequest = { showModelMenu = false }
                         ) {
+                            if (connection.usesHiddenWebBridge()) {
+                                // 앱이 모델을 바꾸지 않고 웹 화면의 설정을 그대로 쓰는 상태로 되돌림
+                                DropdownMenuItem(
+                                    text = { Text("웹 기본", fontSize = 13.sp) },
+                                    onClick = {
+                                        showModelMenu = false
+                                        onSelectModel("")
+                                    }
+                                )
+                            }
                             models.forEach { m ->
                                 DropdownMenuItem(
                                     text = {

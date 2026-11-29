@@ -1151,7 +1151,7 @@ fun MainScreen(
     fun selectModelForSession(session: AgentSession, conn: AiConnection, model: String) {
         sessions = sessions.map { if (it.id == session.id) it.copy(selectedModel = model) else it }
         store.saveSessions(sessions)
-        if (conn.usesHiddenWebBridge()) {
+        if (conn.usesHiddenWebBridge() && model.isNotBlank()) {
             val wk = com.mbta.app.model.webSessionKey(conn.id, session.id)
             switchWebNow(true, wk, model)
         }
