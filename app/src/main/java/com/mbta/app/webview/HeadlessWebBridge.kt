@@ -829,6 +829,7 @@ class HeadlessWebBridge(
             onChunk = { payload ->
                 pending.remove(reqId)
                 log("switchWebModel key=$key target=$modelName -> $payload")
+                android.util.Log.i("MbtAModel", "switch target=$modelName -> $payload")
                 onResult(payload)
             },
             onDone = { _, _, _ -> },
@@ -2752,10 +2753,14 @@ class HeadlessWebBridge(
         /** 모델/effort 선택 버튼 찾기: 입력창 근처의 '모델명+숫자' 버튼 우선 (사이드바의 'Claude' 같은 버튼을 잘못 고르지 않도록) */
         /** 메뉴 항목 글자가 고른 모델인지 판정. 등급 1=완전 일치, 2=항목이 이름을 포함, 3=이름의 단어를 모두 포함, 0=아님 */
         private const val MODEL_MATCH_JS = """
-            // 이미 선택된 항목인지 (항목 안쪽 글자를 골랐으면 감싸는 항목을 확인)
+            // 이미 선택된 항목인지. 가장 가까운 선택 항목 하나만 확인 (더 바깥의 상태를 보면 다른 모델도 선택된 것으로 오판)
             function isChecked(el) {
-                for (var p = el, i = 0; p && i < 4; i++, p = p.parentElement) {
-                    if (p.getAttribute && (p.getAttribute('aria-checked') === 'true' || p.getAttribute('aria-selected') === 'true')) return true;
+                for (var p = el, i = 0; p && p.getAttribute && i < 4; i++, p = p.parentElement) {
+                    var role = p.getAttribute('role');
+                    if (role === 'menuitemradio' || role === 'option') {
+                        return p.getAttribute('aria-checked') === 'true' || p.getAttribute('aria-selected') === 'true';
+                    }
+                    if (role === 'menu' || role === 'listbox' || role === 'group') return false;
                 }
                 return false;
             }

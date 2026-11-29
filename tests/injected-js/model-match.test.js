@@ -39,7 +39,12 @@ test('버전 번호: 5 는 5.5 항목을 고르지 않음', () => {
 });
 
 test('이미 선택된 항목은 감싸는 항목의 상태로 알아봄', () => {
-  const item = { getAttribute: n => (n === 'aria-checked' ? 'true' : null), parentElement: null };
+  const attrs = a => n => (n in a ? a[n] : null);
+  const item = { getAttribute: attrs({ role: 'menuitemradio', 'aria-checked': 'true' }), parentElement: null };
+  // 선택되지 않은 항목은 바깥에 선택 상태가 있어도 선택된 것이 아님
+  const outer = { getAttribute: attrs({ role: 'menuitemradio', 'aria-checked': 'true' }), parentElement: null };
+  const other = { getAttribute: attrs({ role: 'menuitemradio', 'aria-checked': 'false' }), parentElement: outer };
+  assert.strictEqual(context.isChecked(other), false);
   assert.strictEqual(context.isChecked({ getAttribute: () => null, parentElement: item }), true);
   assert.strictEqual(context.isChecked({ getAttribute: () => null, parentElement: null }), false);
 });
