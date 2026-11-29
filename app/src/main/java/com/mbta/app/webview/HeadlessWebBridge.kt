@@ -747,9 +747,12 @@ class HeadlessWebBridge(
                 $DEEP_QUERY_JS
                 $FULL_CLICK_JS
                 $PICKER_FIND_JS
+                $MODEL_CONFIRM_JS
                 var target = $quoted;
                 var res = { picker: null, clicked: null, after: '', sample: [] };
                 function send() { try { window.MbtABridge.onChunk($quotedReq, JSON.stringify(res)); } catch(e) {} }
+                // 앞서 확인하지 못하고 남은 확인창은 입력을 막으므로 먼저 닫음
+                dismissModelConfirm();
                 var picker = findPicker();
                 if (!picker) { res.error = 'nopicker'; send(); return; }
                 res.picker = pickerLabel(picker).replace(/\s+/g, ' ').slice(0, 40);
@@ -796,6 +799,10 @@ class HeadlessWebBridge(
                 fullClick(picker);
                 setTimeout(pick, 450);
                 setTimeout(pick, 1300);
+                // 대화가 이어지는 세션은 모델을 누른 뒤 '모델을 변경하시겠습니까?' 확인창이 한 번 더 뜸
+                function confirmPicked() { if (done && !res.confirmed && confirmModelChange(target)) res.confirmed = true; }
+                setTimeout(confirmPicked, 900);
+                setTimeout(confirmPicked, 1700);
                 setTimeout(function() {
                     if (!done) {
                         var items = queryAllDeep('[role="menuitem"], [role="option"], [role="menuitemradio"], li, button, div');
@@ -807,6 +814,7 @@ class HeadlessWebBridge(
                             if (t2 && t2.length <= 40) res.sample.push(t2);
                         }
                     }
+                    confirmPicked();
                     var p2 = findPicker();
                     res.after = p2 ? pickerLabel(p2).replace(/\s+/g, ' ').slice(0, 40) : '';
                     send();
@@ -2684,6 +2692,40 @@ class HeadlessWebBridge(
         """
 
         /** 모델/effort 선택 버튼 찾기: 입력창 근처의 '모델명+숫자' 버튼 우선 (사이드바의 'Claude' 같은 버튼을 잘못 고르지 않도록) */
+        /** claude.ai 의 모델 변경 확인창 처리. 고른 모델 이름이 적힌 확인창에서만 '모델 변경'을 누름 */
+        private const val MODEL_CONFIRM_JS = """
+            function modelConfirmDialog() {
+                var ds = queryAllDeep('[role="alertdialog"]');
+                for (var i = 0; i < ds.length; i++) {
+                    if (/모델을 변경|(change|switch) (the )?model/i.test(ds[i].innerText || '')) return ds[i];
+                }
+                return null;
+            }
+            function dialogButton(dialog, pattern) {
+                var bs = dialog.querySelectorAll('button');
+                for (var i = 0; i < bs.length; i++) {
+                    if (!bs[i].disabled && pattern.test((bs[i].innerText || '').trim())) return bs[i];
+                }
+                return null;
+            }
+            function confirmModelChange(target) {
+                var dialog = modelConfirmDialog();
+                if (!dialog) return false;
+                var body = (dialog.innerText || '').toLowerCase();
+                var words = String(target).toLowerCase().split(/[^a-z]+/).filter(function(w) { return w.length > 2 && w !== 'claude'; });
+                if (!words.length || !words.every(function(w) { return body.indexOf(w) !== -1; })) return false;
+                var ok = dialogButton(dialog, /^(모델 변경|change model|switch model)$/i);
+                if (!ok) return false;
+                ok.click();
+                return true;
+            }
+            function dismissModelConfirm() {
+                var dialog = modelConfirmDialog();
+                var cancel = dialog && dialogButton(dialog, /^(취소|cancel)$/i);
+                if (cancel) cancel.click();
+            }
+        """
+
         private const val PICKER_FIND_JS = """
             function pickerLabel(b) { return ((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || '')).trim(); }
             var VNUM = /(opus|sonnet|haiku|fable|gemini|gpt|neon|hydrogen)[^a-z0-9]{0,3}\d/i;
