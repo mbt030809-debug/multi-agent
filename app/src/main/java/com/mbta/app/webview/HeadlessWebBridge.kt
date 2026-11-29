@@ -2754,7 +2754,7 @@ class HeadlessWebBridge(
                 for (var k = 0; k < all.length; k++) { if (VNUM.test(pickerLabel(all[k]))) last = all[k]; }
                 if (last) return last;
                 for (var m = 0; m < all.length; m++) {
-                    if (/gemini|claude|gpt|sonnet|opus|haiku|neon|hydrogen|model|모델/i.test(pickerLabel(all[m]))) return all[m];
+                    if (/gemini|claude|gpt|sonnet|opus|haiku|neon|hydrogen|model|모델|모드 선택/i.test(pickerLabel(all[m]))) return all[m];
                 }
                 return null;
             }

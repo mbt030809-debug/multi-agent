@@ -119,7 +119,7 @@ fun availableModelsFor(kind: ConnectionKind): List<String> = when (kind) {
     ConnectionKind.CLAUDE_WEB -> listOf("Sonnet", "Opus", "Haiku")
     // 확인한 계정의 웹 화면에는 모델 선택 버튼이 없었음 → 고정 목록을 두지 않음 (직접 입력은 가능)
     ConnectionKind.CHATGPT_WEB -> emptyList()
-    ConnectionKind.GEMINI_WEB -> listOf("Gemini Hydrogen", "Gemini Neon")
+    ConnectionKind.GEMINI_WEB -> listOf("Gemini Neon", "Gemini Hydrogen", "자동")
     ConnectionKind.REMOTE_WEB, ConnectionKind.REMOTE_CONTROL -> listOf(
         "Gemini 4 Neon (Low)",
         "Gemini 4 Neon (Medium)",

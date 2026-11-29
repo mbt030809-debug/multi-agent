@@ -25,3 +25,7 @@ test('메뉴에 없는 모델은 아무것도 고르지 않음', () => {
 test('Claude 웹: 짧은 이름으로 해당 항목만 고름', () => {
   for (const [name, i] of [['opus', 0], ['sonnet', 1], ['haiku', 2]]) assert.deepStrictEqual(matches(name, claude), [claude[i]]);
 });
+
+test('Gemini 웹: 자동은 자동 모드 항목만 고름', () => {
+  assert.deepStrictEqual(matches('자동', gemini), [gemini[0]]);
+});
