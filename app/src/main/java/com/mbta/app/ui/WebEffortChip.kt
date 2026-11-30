@@ -22,7 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mbta.app.model.AiConnection
 
-/** Claude 웹의 effort 선택. 항목은 저장하지 않고 메뉴를 열 때마다 웹 모델 메뉴에서 읽음 */
+/** 웹의 effort 선택 (Claude 의 effort, Gemini 의 사고 수준). 메뉴를 열면 전에 읽은 목록을 먼저 보여주고 웹 모델 메뉴에서 다시 읽음 */
 @Composable
 internal fun WebEffortChip(
     connection: AiConnection,

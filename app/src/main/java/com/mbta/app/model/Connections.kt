@@ -58,7 +58,8 @@ fun AiConnection.usesHiddenWebBridge(): Boolean =
 
 /** effort 항목을 웹 모델 메뉴에서 읽어 쓰는 연결 (Claude 채팅·Claude Code 웹). 모델 이름으로 숨기지 않음 */
 fun AiConnection.readsWebEffort(): Boolean =
-    usesHiddenWebBridge() && (kind == ConnectionKind.CLAUDE_WEB || endpointUrl.lowercase().contains("claude.ai"))
+    usesHiddenWebBridge() && (kind == ConnectionKind.CLAUDE_WEB || kind == ConnectionKind.GEMINI_WEB ||
+        endpointUrl.lowercase().contains("claude.ai"))
 
 fun ConnectionKind.displayLabel(): String = when (this) {
     ConnectionKind.CLAUDE_WEB -> "Claude (계정)"

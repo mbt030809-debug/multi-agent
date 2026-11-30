@@ -439,7 +439,9 @@ class HeadlessWebBridge(
             log("listWhileOpen key=$key sessions=${found.size}")
         }
 
-        for (efforts in listOf(false, true)) {
+        val hasEffort = kind == ConnectionKind.CLAUDE_WEB || kind == ConnectionKind.GEMINI_WEB ||
+            url.lowercase().contains("claude.ai")
+        for (efforts in if (hasEffort) listOf(false, true) else listOf(false)) {
             val cacheKey = listCacheKey(key, efforts)
             val readAt = listReadAtMs[cacheKey]
             if (readAt != null && System.currentTimeMillis() - readAt < LIST_REREAD_MS) continue
@@ -1233,7 +1235,7 @@ class HeadlessWebBridge(
                 var openedSubmenu = false;
                 function read() {
                     if (wantEfforts) {
-                        var found = effortNames(opened('[role="menuitemradio"], [role="option"], [role="menuitem"]'));
+                        var found = effortNames(opened('[role="menuitemradio"], [role="option"], [role="menuitem"], button'));
                         // effort 가 하위 메뉴에 들어 있는 화면이면 한 번 열어 봄
                         if (!found.length && !openedSubmenu) openedSubmenu = openEffortSubmenu(visBefore);
                         return found;
@@ -1330,22 +1332,31 @@ class HeadlessWebBridge(
                 }
                 function clickEffort() {
                     var items = queryAllDeep('[role="menuitem"], [role="option"], [role="menuitemradio"], li, button, div');
+                    var best = null;
                     for (var j = 0; j < items.length; j++) {
                         var el = items[j];
                         if (visBefore.has(el) || !isShown(el)) continue;
                         if (el.children && el.children.length > 4) continue;
                         if (picker && (el === picker || picker.contains(el) || el.contains(picker))) continue;
-                        var txt = (el.innerText || '').trim().split('\n')[0].trim().toLowerCase();
+                        var txt = (menuLines(el.innerText)[0] || '').toLowerCase();
                         if (!txt) continue;
                         for (var k = 0; k < cands.length; k++) {
                             if (txt === cands[k] || (txt.indexOf(cands[k]) === 0 && txt.length - cands[k].length <= 6)) {
-                                res.clicked = txt.slice(0, 40);
-                                fullClick(el);
-                                return true;
+                                var found = { el: el, txt: txt, rank: effortRank(el), length: (el.innerText || '').length };
+                                // 여러 항목을 감싼 바깥 영역도 첫 줄이 같으므로, 실제 항목 → 버튼 → 글이 가장 짧은 것 순서
+                                if (!best || found.rank < best.rank || (found.rank === best.rank && found.length < best.length)) best = found;
+                                break;
                             }
                         }
                     }
-                    return false;
+                    if (!best) return false;
+                    res.clicked = best.txt.slice(0, 40);
+                    fullClick(best.el);
+                    return true;
+                }
+                function effortRank(el) {
+                    if (/^(menuitem|menuitemradio|option)$/.test(el.getAttribute('role') || '')) return 0;
+                    return el.tagName === 'BUTTON' ? 1 : 2;
                 }
                 function finish() {
                     if (!res.clicked) {
@@ -3446,30 +3457,45 @@ class HeadlessWebBridge(
                     menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
                 }, 250);
             }
+            // 선택 표시 아이콘의 글자(check 등)는 뺀 메뉴 항목의 줄
+            function menuLines(text) {
+                return String(text || '').split('\n').map(function(l) { return l.trim(); }).filter(function(l) {
+                    return l && !/^(check|check_circle|done|lock|expand_more|expand_less|keyboard_arrow_(up|down)|chevron_right)$/i.test(l);
+                });
+            }
             var EFFORT_LINE = /^(낮음|중간|보통|높음|매우 높음|엑스트라|최대|low|medium|high|extra high|extra|x-?high|max)( |$)/i;
             // 모델 메뉴 항목 중 effort 만 웹에 보이는 글자로
             function effortNames(items) {
                 var names = [];
                 for (var i = 0; i < items.length; i++) {
-                    var first = String(items[i].text || '').split('\n')[0].trim();
+                    var first = menuLines(items[i].text)[0] || '';
                     var m = EFFORT_LINE.exec(first);
                     if (m && names.indexOf(m[1]) < 0) names.push(m[1]);
                 }
                 return names;
             }
+            // Claude 는 'effort' 하위 메뉴, Gemini 는 모델 메뉴 아래의 '사고 수준' 펼침 줄
             function openEffortSubmenu(visBefore) {
-                var items = queryAllDeep('[role="menuitem"]');
+                var items = queryAllDeep('[role="menuitem"], [role="button"], button, [aria-expanded]');
+                var best = null;
+                var bestLength = 0;
                 for (var i = 0; i < items.length; i++) {
                     if (visBefore.has(items[i]) || !isShown(items[i])) continue;
-                    if (/^(노력|effort)/i.test((items[i].innerText || '').trim())) { fullClick(items[i]); return true; }
+                    var text = menuLines(items[i].innerText).join(' ');
+                    if (!/^(노력|effort|사고 수준|thinking level)/i.test(text)) continue;
+                    // 겹쳐 있으면 안쪽(글이 가장 짧고 뒤에 나오는 것)을 누름
+                    if (!best || text.length <= bestLength) { best = items[i]; bestLength = text.length; }
                 }
-                return false;
+                // 이미 펼쳐져 있으면 누르지 않음 (누르면 접힘)
+                if (!best || best.getAttribute('aria-expanded') === 'true') return false;
+                fullClick(best);
+                return true;
             }
             function modelNames(items) {
                 var names = [];
                 for (var i = 0; i < items.length; i++) {
                     if (/upsell/i.test(items[i].testId || '')) continue;
-                    var lines = String(items[i].text || '').split('\n').map(function(l) { return l.trim(); }).filter(function(l) { return l; });
+                    var lines = menuLines(items[i].text);
                     if (!lines.length) continue;
                     if (EFFORT_LINE.test(lines[0])) continue;
                     // 설명이 첫 줄인 메뉴(Gemini)는 버전 숫자가 있는 짧은 줄이 모델 이름
