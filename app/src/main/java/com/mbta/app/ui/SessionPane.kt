@@ -489,6 +489,7 @@ fun SessionPane(
     onFocus: () -> Unit,
     onToggleProjectContext: () -> Unit,
     onSendMessage: (String) -> Unit,
+    onSendNow: (String) -> Unit = onSendMessage,
     onRetryLast: () -> Unit,
     onClearSession: () -> Unit,
     onShareMarkdown: () -> Unit,
@@ -1692,6 +1693,60 @@ fun SessionPane(
                         .padding(horizontal = 12.dp, vertical = 2.dp)
                 )
             }
+            // 입력칸의 글과 첨부를 deliver 로 보냄
+            fun submitInput(deliver: (String) -> Unit) {
+                val text = inputText.trim()
+                val pendingAtts = attachments
+                inputText = ""
+                attachments = emptyList()
+                if (pendingAtts.isEmpty()) {
+                    if (text.isNotEmpty()) deliver(text)
+                } else {
+                    paneScope.launch {
+                        val extra = StringBuilder()
+                        val textExts = setOf("txt", "md", "kt", "java", "py", "js", "ts", "json", "xml", "yml", "yaml", "sh", "log", "csv", "html", "css", "c", "cpp", "h", "rs", "go")
+                        var webAttached = false
+                        for (att in pendingAtts) {
+                            val ext = att.name.substringAfterLast('.', "").lowercase()
+                            if ((att.mimeType.startsWith("text/") || ext in textExts) && att.bytes.size <= 65536) {
+                                extra.append("\n\n[📎 첨부: ${att.name}]\n```\n${att.bytes.toString(Charsets.UTF_8)}\n```")
+                            } else if (connection.usesHiddenWebBridge()) {
+                                val b64 = android.util.Base64.encodeToString(att.bytes, android.util.Base64.NO_WRAP)
+                                val attached = headlessWebBridge.attachFileToWebInputSuspend(
+                                    key = com.mbta.app.model.webSessionKey(connection.id, session.id),
+                                    url = connection.endpointUrl,
+                                    filename = att.name,
+                                    mimeType = att.mimeType,
+                                    base64Data = b64,
+                                    contentUri = att.uri
+                                )
+                                if (attached) {
+                                    webAttached = true
+                                    kotlinx.coroutines.delay(350L)
+                                } else {
+                                    extra.append("\n[📎 첨부 실패: ${att.name}]")
+                                }
+                            } else {
+                                val savedPath = GitBridgeClient.uploadFile(att.name, att.bytes)
+                                if (savedPath != null) {
+                                    extra.append("\n[📎 첨부: ${att.name}]\n경로: $savedPath")
+                                } else {
+                                    extra.append("\n[📎 첨부 실패: ${att.name}]")
+                                }
+                            }
+                        }
+                        if (webAttached) kotlinx.coroutines.delay(500L)
+                        val attMeta = pendingAtts.map { att ->
+                            val thumb = if (att.mimeType.startsWith("image/")) {
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { makeAttachmentThumb(context, att.bytes) }
+                            } else ""
+                            MsgAttachment(att.name, att.mimeType, att.bytes.size.toLong(), thumb)
+                        }
+                        val combined = (text + extra.toString()).trim().ifBlank { "첨부한 파일을 확인해줘." } + buildAttMarker(attMeta)
+                        deliver(combined)
+                    }
+                }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1738,7 +1793,10 @@ fun SessionPane(
                     }
                 }
                 IconButton(
-                    onClick = { onSendMessage("Keep going") },
+                    onClick = {
+                        // 대기열 없이 바로 보냄. 적어둔 글이나 첨부가 있으면 그것을, 없으면 Keep going
+                        if (inputText.isBlank() && attachments.isEmpty()) onSendNow("Keep going") else submitInput(onSendNow)
+                    },
                     modifier = Modifier.size(34.dp)
                 ) {
                     Icon(
@@ -1754,59 +1812,7 @@ fun SessionPane(
                 }
                 IconButton(
                     enabled = inputText.isNotBlank() || attachments.isNotEmpty(),
-                    onClick = {
-                        val text = inputText.trim()
-                        val pendingAtts = attachments
-                        inputText = ""
-                        attachments = emptyList()
-                        if (pendingAtts.isEmpty()) {
-                            if (text.isNotEmpty()) onSendMessage(text)
-                        } else {
-                            paneScope.launch {
-                                val extra = StringBuilder()
-                                val textExts = setOf("txt", "md", "kt", "java", "py", "js", "ts", "json", "xml", "yml", "yaml", "sh", "log", "csv", "html", "css", "c", "cpp", "h", "rs", "go")
-                                var webAttached = false
-                                for (att in pendingAtts) {
-                                    val ext = att.name.substringAfterLast('.', "").lowercase()
-                                    if ((att.mimeType.startsWith("text/") || ext in textExts) && att.bytes.size <= 65536) {
-                                        extra.append("\n\n[📎 첨부: ${att.name}]\n```\n${att.bytes.toString(Charsets.UTF_8)}\n```")
-                                    } else if (connection.usesHiddenWebBridge()) {
-                                        val b64 = android.util.Base64.encodeToString(att.bytes, android.util.Base64.NO_WRAP)
-                                        val attached = headlessWebBridge.attachFileToWebInputSuspend(
-                                            key = com.mbta.app.model.webSessionKey(connection.id, session.id),
-                                            url = connection.endpointUrl,
-                                            filename = att.name,
-                                            mimeType = att.mimeType,
-                                            base64Data = b64,
-                                            contentUri = att.uri
-                                        )
-                                        if (attached) {
-                                            webAttached = true
-                                            kotlinx.coroutines.delay(350L)
-                                        } else {
-                                            extra.append("\n[📎 첨부 실패: ${att.name}]")
-                                        }
-                                    } else {
-                                        val savedPath = GitBridgeClient.uploadFile(att.name, att.bytes)
-                                        if (savedPath != null) {
-                                            extra.append("\n[📎 첨부: ${att.name}]\n경로: $savedPath")
-                                        } else {
-                                            extra.append("\n[📎 첨부 실패: ${att.name}]")
-                                        }
-                                    }
-                                }
-                                if (webAttached) kotlinx.coroutines.delay(500L)
-                                val attMeta = pendingAtts.map { att ->
-                                    val thumb = if (att.mimeType.startsWith("image/")) {
-                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { makeAttachmentThumb(context, att.bytes) }
-                                    } else ""
-                                    MsgAttachment(att.name, att.mimeType, att.bytes.size.toLong(), thumb)
-                                }
-                                val combined = (text + extra.toString()).trim().ifBlank { "첨부한 파일을 확인해줘." } + buildAttMarker(attMeta)
-                                onSendMessage(combined)
-                            }
-                        }
-                    }
+                    onClick = { submitInput(onSendMessage) }
                 ) {
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "전송")
                 }

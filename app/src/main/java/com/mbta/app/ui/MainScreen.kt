@@ -755,6 +755,8 @@ fun MainScreen(
         override fun recordReplyUsage(conn: AiConnection, reply: AgentReply) = recordUsage(conn, reply)
         override fun skipWebQuestion(key: String, onResult: (Boolean) -> Unit) = headlessWebBridge.skipWebQuestion(key, onResult)
         override fun cancelWebRequest(key: String) = headlessWebBridge.cancelActiveRequest(key)
+        override suspend fun insertWhileAnswering(key: String, kind: ConnectionKind, text: String): Boolean =
+            headlessWebBridge.insertWhileAnswering(key, kind.name, text)
         override suspend fun cancelBridgeSession(sessionId: String) {
             GitBridgeClient.cancelSession(sessionId)
         }
@@ -1437,6 +1439,9 @@ fun MainScreen(
                         onSendMessage = { text ->
                             if (primaryConn != null) chatRunner.send(primarySession, primaryConn, text)
                         },
+                        onSendNow = { text ->
+                            if (primaryConn != null) chatRunner.sendNow(primarySession, primaryConn, text)
+                        },
                         onRetryLast = {
                             if (primaryConn != null) retryLastInSession(primarySession, primaryConn)
                         },
@@ -1495,6 +1500,9 @@ fun MainScreen(
                             onToggleProjectContext = { useProjectContext = !useProjectContext },
                             onSendMessage = { text ->
                                 if (primaryConn != null) chatRunner.send(primarySession, primaryConn, text)
+                            },
+                            onSendNow = { text ->
+                                if (primaryConn != null) chatRunner.sendNow(primarySession, primaryConn, text)
                             },
                             onRetryLast = {
                                 if (primaryConn != null) retryLastInSession(primarySession, primaryConn)
@@ -1555,6 +1563,10 @@ fun MainScreen(
                             onSendMessage = { text ->
                                 val targetSess = secondarySession ?: primarySession
                                 if (secondaryConn != null) chatRunner.send(targetSess, secondaryConn, text)
+                            },
+                            onSendNow = { text ->
+                                val targetSess = secondarySession ?: primarySession
+                                if (secondaryConn != null) chatRunner.sendNow(targetSess, secondaryConn, text)
                             },
                             onRetryLast = {
                                 val targetSess = secondarySession ?: primarySession
@@ -1621,6 +1633,9 @@ fun MainScreen(
                             onSendMessage = { text ->
                                 if (primaryConn != null) chatRunner.send(primarySession, primaryConn, text)
                             },
+                            onSendNow = { text ->
+                                if (primaryConn != null) chatRunner.sendNow(primarySession, primaryConn, text)
+                            },
                             onRetryLast = {
                                 if (primaryConn != null) retryLastInSession(primarySession, primaryConn)
                             },
@@ -1680,6 +1695,10 @@ fun MainScreen(
                             onSendMessage = { text ->
                                 val targetSess = secondarySession ?: primarySession
                                 if (secondaryConn != null) chatRunner.send(targetSess, secondaryConn, text)
+                            },
+                            onSendNow = { text ->
+                                val targetSess = secondarySession ?: primarySession
+                                if (secondaryConn != null) chatRunner.sendNow(targetSess, secondaryConn, text)
                             },
                             onRetryLast = {
                                 val targetSess = secondarySession ?: primarySession

@@ -24,8 +24,18 @@ function automationScript({ kind = 'GEMINI_WEB', prompt, checkMs }) {
   return js;
 }
 
+function insertScript({ kind, prompt }) {
+  const src = fs.readFileSync(SOURCE, 'utf8');
+  let js = rawString(src, 'buildInsertJs').split('$DEEP_QUERY_JS').join(rawString(src, 'DEEP_QUERY_JS'));
+  const values = { $quotedInsertId: JSON.stringify('i1'), $quotedInsertKind: JSON.stringify(kind), $quotedInsertText: JSON.stringify(prompt) };
+  for (const [k, v] of Object.entries(values)) js = js.split(k).join(v);
+  const left = js.match(/\$[A-Za-z{]\w*/g);
+  if (left) throw new Error(`채우지 못한 Kotlin 변수: ${[...new Set(left)].join(', ')}`);
+  return js;
+}
+
 function sharedScript(name) {
   return rawString(fs.readFileSync(SOURCE, 'utf8'), name);
 }
 
-module.exports = { automationScript, sharedScript };
+module.exports = { automationScript, insertScript, sharedScript };

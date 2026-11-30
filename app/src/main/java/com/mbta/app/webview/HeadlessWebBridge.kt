@@ -2652,6 +2652,137 @@ class HeadlessWebBridge(
         }
     }
 
+    private fun buildInsertJs(insertId: String, kindName: String, prompt: String): String {
+        val quotedInsertId = JSONObject.quote(insertId)
+        val quotedInsertKind = JSONObject.quote(kindName)
+        val quotedInsertText = JSONObject.quote(prompt)
+
+        return """
+            (function() {
+                var insertId = $quotedInsertId;
+                var kind = $quotedInsertKind;
+                var text = $quotedInsertText;
+                var state = window.__mbtaInsert = { id: insertId, result: '' };
+
+                $DEEP_QUERY_JS
+
+                function isVisible(el) {
+                    try {
+                        var st = window.getComputedStyle(el);
+                        if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+                        var r = el.getBoundingClientRect();
+                        return r.width > 0 && r.height > 0;
+                    } catch(e) { return true; }
+                }
+                function firstVisible(selectors) {
+                    for (var i = 0; i < selectors.length; i++) {
+                        var els = [];
+                        try { els = queryAllDeep(selectors[i]); } catch(e) {}
+                        for (var j = 0; j < els.length; j++) if (els[j] && isVisible(els[j])) return els[j];
+                    }
+                    return null;
+                }
+                var inputSelectors = ['[contenteditable]:not([contenteditable="false"])', 'textarea', '[role="textbox"]'];
+                if (kind === 'CHATGPT_WEB') inputSelectors.unshift('#prompt-textarea');
+                if (kind === 'CLAUDE_WEB' || kind === 'REMOTE_WEB') inputSelectors.unshift('div.ProseMirror');
+                if (kind === 'GEMINI_WEB') inputSelectors.unshift('rich-textarea [contenteditable]', 'div.ql-editor');
+
+                var startedAt = Date.now();
+                window.__mbtaHoldUntil = startedAt + 40000;
+                var box = null;
+                function typed() { return ((box.value !== undefined ? box.value : box.innerText) || '').trim(); }
+                function write(value) {
+                    box.focus();
+                    if (box.tagName === 'TEXTAREA' || box.tagName === 'INPUT') {
+                        var proto = box.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+                        Object.getOwnPropertyDescriptor(proto, 'value').set.call(box, value);
+                    } else {
+                        try {
+                            document.execCommand('selectAll', false, null);
+                            document.execCommand(value ? 'insertText' : 'delete', false, value);
+                        } catch(e) { box.textContent = value; }
+                    }
+                    try { box.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value })); }
+                    catch(e) { box.dispatchEvent(new Event('input', { bubbles: true })); }
+                }
+                // 전송 버튼만 고름. 응답 중에는 같은 자리가 중지 버튼으로 바뀌는 웹이 있어 중지 표시가 있으면 누르지 않음
+                function sendButton() {
+                    var selectors = ['button[aria-label="메시지 보내기"]', 'button[aria-label="Send message"]', 'button[data-testid="send-button"]',
+                        'button.send-button', 'button[aria-label*="send" i]', 'button[aria-label*="전송"]', 'button[aria-label*="보내기"]'];
+                    for (var i = 0; i < selectors.length; i++) {
+                        var els = [];
+                        try { els = queryAllDeep(selectors[i]); } catch(e) {}
+                        for (var j = 0; j < els.length; j++) {
+                            var b = els[j];
+                            if (!b || !isVisible(b) || b.disabled || b.getAttribute('aria-disabled') === 'true') continue;
+                            var label = [b.getAttribute('aria-label'), b.getAttribute('data-testid'), b.getAttribute('class'), b.innerText].join(' ');
+                            if (/stop|중지|중단|정지|cancel|취소|내보내기|공유|export|share|mic|voice|마이크|음성/i.test(label)) continue;
+                            return b;
+                        }
+                    }
+                    return null;
+                }
+                function finish(result) {
+                    // 받아들인 글은 웹이 이어받을 시간을 줌
+                    window.__mbtaHoldUntil = result === 'OK' ? Date.now() + 15000 : 0;
+                    state.result = result;
+                }
+                var pressedAt = 0, entered = false;
+                function step() {
+                    if (window.__mbtaInsert !== state) return;
+                    var now = Date.now();
+                    if (!pressedAt) {
+                        // 처음 보낸 글이 아직 입력창에 있으면 나갈 때까지 기다림
+                        if (!window.__mbtaReqId || window.__mbtaSentReqId !== window.__mbtaReqId) {
+                            if (now - startedAt > 20000) return finish('NOT_READY');
+                            return void setTimeout(step, 300);
+                        }
+                        box = firstVisible(inputSelectors);
+                        if (!box) return finish('NO_INPUT');
+                        write(text);
+                        pressedAt = now;
+                        return void setTimeout(step, text.length > 1000 ? 1200 : 400);
+                    }
+                    if (!typed()) return finish('OK');
+                    if (now - pressedAt > 6000) {
+                        write('');
+                        return finish('REFUSED');
+                    }
+                    var button = sendButton();
+                    if (button) {
+                        try { button.click(); } catch(e) {}
+                    } else if (!entered) {
+                        entered = true;
+                        var opts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+                        box.dispatchEvent(new KeyboardEvent('keydown', opts));
+                        box.dispatchEvent(new KeyboardEvent('keypress', opts));
+                        box.dispatchEvent(new KeyboardEvent('keyup', opts));
+                    }
+                    setTimeout(step, 1500);
+                }
+                step();
+            })();
+        """.trimIndent()
+    }
+
+    /** 응답을 멈추지 않고 글을 하나 더 보냄. 웹이 받지 않으면 false (입력창은 비워 둠) */
+    suspend fun insertWhileAnswering(key: String, kindName: String, prompt: String): Boolean {
+        val wv = pool[key] ?: return false
+        if (activeReqByKey[key] == null) return false
+        val insertId = UUID.randomUUID().toString()
+        evaluate(wv, buildInsertJs(insertId, kindName, prompt), 5000L)
+        val readJs = "(function(){var s=window.__mbtaInsert;return s&&s.id===${JSONObject.quote(insertId)}?s.result:'GONE';})()"
+        var result = ""
+        withTimeoutOrNull(35_000L) {
+            while (result.isEmpty()) {
+                delay(400L)
+                result = evaluate(wv, readJs, 5000L)?.toString().orEmpty().trim('"').takeIf { it != "null" }.orEmpty()
+            }
+        }
+        log("insertWhileAnswering key=$key result=${result.ifEmpty { "TIMEOUT" }}")
+        return result == "OK"
+    }
+
     private fun buildAutomationJs(reqId: String, kindName: String, prompt: String, checkMs: Long): String {
         val quotedPrompt = JSONObject.quote(prompt)
         val quotedReqId = JSONObject.quote(reqId)
@@ -2976,7 +3107,12 @@ class HeadlessWebBridge(
                             return info;
                         }
                         var firstSendAt = 0;
+                        // 첫 글이 입력창에서 빠져나간 것을 표시 (그 전에는 끼워넣기가 입력창을 건드리지 않음)
+                        function markSubmitted() {
+                            if (!inputRemaining()) window.__mbtaSentReqId = reqId;
+                        }
                         function trySend() {
+                            markSubmitted();
                             sendAttempts++;
                             if (!firstSendAt) firstSendAt = Date.now();
                             var sb = findSendBtn();
@@ -2995,6 +3131,7 @@ class HeadlessWebBridge(
                             }
                             var retryTimer = setTimeout(function() {
                                 if (window.__mbtaReqId !== reqId) return;
+                                markSubmitted();
                                 // 첫 시도 후 30초(500ms 간격 약 60회) 안에서만 재시도
                                 if (Date.now() - firstSendAt < 30000 && inputRemaining()) trySend();
                             }, 500);
@@ -3076,6 +3213,8 @@ class HeadlessWebBridge(
                                 if (activity || !working) lastActivityAt = now;
                                 streamingNow = working && (now - lastActivityAt) < 600000;
                             }
+                            // 끼워넣은 글을 웹이 이어받는 동안에는 지금 답이 멈춰 보여도 끝내지 않음
+                            if (now < (window.__mbtaHoldUntil || 0)) streamingNow = true;
                             if (activity || streamingNow) lastActiveAt = now;
                             if (!delivered) {
                                 delivered = deliveredNow();

@@ -3,6 +3,7 @@ package com.mbta.app.chat
 import com.mbta.app.agent.AgentReply
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AiConnection
+import com.mbta.app.model.ConnectionKind
 import com.mbta.app.model.Project
 
 /**
@@ -30,6 +31,8 @@ interface ChatEnv {
     fun skipWebQuestion(key: String, onResult: (Boolean) -> Unit)
     /** 웹 쪽 진행 중 요청 취소 */
     fun cancelWebRequest(key: String)
+    /** 응답 중인 웹에 작업을 멈추지 않고 글을 넣음. 웹이 받지 않으면 false */
+    suspend fun insertWhileAnswering(key: String, kind: ConnectionKind, text: String): Boolean = false
     /** 브리지(CLI·원격) 쪽 세션 취소 */
     suspend fun cancelBridgeSession(sessionId: String)
     /** 일시 오류 자동 재시도 설정 */

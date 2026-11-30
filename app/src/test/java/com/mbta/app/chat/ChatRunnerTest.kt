@@ -71,6 +71,12 @@ class ChatRunnerTest {
         override fun recordReplyUsage(conn: AiConnection, reply: AgentReply) { usage.add(reply) }
         override fun skipWebQuestion(key: String, onResult: (Boolean) -> Unit) {}
         override fun cancelWebRequest(key: String) {}
+        var acceptInsert = false
+        val inserted = mutableListOf<String>()
+        override suspend fun insertWhileAnswering(key: String, kind: ConnectionKind, text: String): Boolean {
+            if (acceptInsert) inserted.add(text)
+            return acceptInsert
+        }
         override suspend fun cancelBridgeSession(sessionId: String) {}
         override fun autoResumeEnabled() = autoResume
         override fun startOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String) { orchestrated.add(text) }
@@ -78,17 +84,77 @@ class ChatRunnerTest {
         override val webCancelDelayMs = 0L
     }
 
-    private class Fixture(scope: CoroutineScope, conn: AiConnection, orchestration: Boolean = false) {
+    /** 웹 답을 시험이 조금씩 흘려보냄 */
+    private class ManualWeb : WebPort {
+        val prompts = mutableListOf<String>()
+        var chunk: (String) -> Unit = {}
+        var reply = CompletableDeferred<AgentReply>()
+        override suspend fun ensureLoaded(key: String, url: String) {}
+        override suspend fun readQuestion(key: String): String? = null
+        override suspend fun skipQuestion(key: String) = false
+        override suspend fun switchSetting(isModel: Boolean, key: String, value: String) = ""
+        override suspend fun showsModel(key: String, model: String): Boolean? = null
+        override suspend fun send(request: AgentRequest, onChunk: (String) -> Unit): AgentReply {
+            prompts.add(request.prompt)
+            chunk = onChunk
+            reply = CompletableDeferred()
+            return reply.await()
+        }
+        override fun currentUrl(key: String) = ""
+        override fun checkIntervalMs(key: String) = 5L
+    }
+
+    private class Fixture(scope: CoroutineScope, conn: AiConnection, orchestration: Boolean = false, web: WebPort = NoWeb()) {
         val repo = SessionRepository(FakeStorage(listOf(AgentSession(id = "s", projectId = "p", title = "t", connectionId = conn.id, isOrchestration = orchestration))))
         val state = ChatRunState()
         val direct = ManualDirect()
         val env = FakeEnv(conn)
-        val runner = ChatRunner(repo, state, AgentGateway(NoWeb(), direct), scope, env)
+        val runner = ChatRunner(repo, state, AgentGateway(web, direct), scope, env)
         val session get() = repo.sessions.single()
         val texts get() = session.messages.map { it.content }
     }
 
     private suspend fun until(condition: () -> Boolean) = withTimeout(5000L) { while (!condition()) yield() }
+
+    @Test
+    fun sendNowStopsAndSendsAheadOfQueueWhenInsertIsNotPossible() = runBlocking {
+        val f = Fixture(this, api)
+        f.runner.send(f.session, api, "하나")
+        f.runner.send(f.session, api, "대기")
+        until { f.direct.replies.size == 1 }
+        f.runner.sendNow(f.session, api, "Keep going")
+        until { f.direct.replies.size == 2 }
+        assertEquals("Keep going", f.direct.requests[1].prompt)
+        assertEquals(listOf("대기"), f.state.queuedPromptsMap["s"])
+        f.direct.replies[1].complete(AgentReply("답2"))
+        until { f.direct.replies.size == 3 }
+        f.direct.replies[2].complete(AgentReply("답3"))
+        until { f.state.sendingMap["s"] == false }
+        assertEquals(listOf("하나", "Keep going", "대기"), f.direct.requests.map { it.prompt })
+    }
+
+    @Test
+    fun sendNowInsertsIntoRunningWebAnswerAndSplitsBubbles() = runBlocking {
+        val webConn = AiConnection(id = "w", name = "웹", kind = ConnectionKind.REMOTE_WEB, endpointUrl = "https://claude.ai/code")
+        val web = ManualWeb()
+        val f = Fixture(this, webConn, web = web)
+        f.env.acceptInsert = true
+        f.runner.send(f.session, webConn, "하나")
+        until { web.prompts.size == 1 }
+        web.chunk("앞부분")
+        until { f.texts.last() == "앞부분" }
+        f.runner.sendNow(f.session, webConn, "추가")
+        until { f.texts.size == 4 }
+        assertEquals(listOf("추가"), f.env.inserted)
+        // 웹이 새 글을 올리기 전에는 앞의 답이 그대로 읽힘
+        web.chunk("앞부분")
+        web.chunk("앞부분\n이어서")
+        until { f.texts.last() == "이어서" }
+        web.reply.complete(AgentReply("새 답"))
+        until { f.state.sendingMap["s"] == false }
+        assertEquals(listOf("하나", "앞부분", "추가", "새 답"), f.texts)
+        assertEquals(1, web.prompts.size)
+    }
 
     @Test
     fun replyIsAppendedAndStateCleared() = runBlocking {
