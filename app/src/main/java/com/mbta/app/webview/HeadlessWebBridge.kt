@@ -2852,7 +2852,31 @@ class HeadlessWebBridge(
                     }
                     return null;
                 }
+                function userMessages() { return queryAllDeep('[data-testid="user-message"]'); }
+                var isCodeWeb = typeof location !== 'undefined' && /^\/code(\/|$)/.test(location.pathname || '');
+                var anchor = null;
+                function key(s) { return String(s || '').toLowerCase().replace(/[^0-9a-z가-힣]+/g, ''); }
+                // Claude Code 웹은 받은 글을 대기시키고 하던 답을 계속 씀. 대화에 올라간 때에 말풍선을 나눠야 앞의 답이 안 잘림
+                function waitUntilShown() {
+                    if (window.__mbtaInsert !== state) return;
+                    var users = userMessages();
+                    var last = users[users.length - 1];
+                    var shown = !!last && last !== anchor && key(last.innerText).indexOf(key(text).slice(0, 40)) >= 0;
+                    if (!shown && window.__mbtaReqId) {
+                        state.result = 'QUEUED';
+                        window.__mbtaHoldUntil = Date.now() + 40000;
+                        return void setTimeout(waitUntilShown, 500);
+                    }
+                    // 앞의 답의 끝부분을 먼저 보낸 뒤 알림. 새 답은 앱이 말풍선을 나눌 시간을 둔 뒤부터 읽음
+                    if (window.__mbtaCheck) window.__mbtaCheck();
+                    finish('OK');
+                    setTimeout(function() {
+                        window.__mbtaAnchor = null;
+                        if (window.__mbtaCheck) window.__mbtaCheck();
+                    }, 2000);
+                }
                 function finish(result) {
+                    if (result !== 'OK') window.__mbtaAnchor = null;
                     // 받아들인 글은 웹이 이어받을 시간을 줌
                     window.__mbtaHoldUntil = result === 'OK' ? Date.now() + 15000 : 0;
                     state.result = result;
@@ -2869,11 +2893,16 @@ class HeadlessWebBridge(
                         }
                         box = firstVisible(inputSelectors);
                         if (!box) return finish('NO_INPUT');
+                        if (isCodeWeb) {
+                            var before = userMessages();
+                            anchor = before[before.length - 1] || null;
+                            window.__mbtaAnchor = anchor;
+                        }
                         write(text);
                         pressedAt = now;
                         return void setTimeout(step, text.length > 1000 ? 1200 : 400);
                     }
-                    if (!typed()) return finish('OK');
+                    if (!typed()) return anchor ? waitUntilShown() : finish('OK');
                     if (now - pressedAt > 6000) {
                         write('');
                         return finish('REFUSED');
@@ -2898,15 +2927,25 @@ class HeadlessWebBridge(
     /** 응답을 멈추지 않고 글을 하나 더 보냄. 웹이 받지 않으면 false (입력창은 비워 둠) */
     suspend fun insertWhileAnswering(key: String, kindName: String, prompt: String): Boolean {
         val wv = pool[key] ?: return false
-        if (activeReqByKey[key] == null) return false
+        val reqId = activeReqByKey[key] ?: return false
         val insertId = UUID.randomUUID().toString()
         evaluate(wv, buildInsertJs(insertId, kindName, prompt), 5000L)
         val readJs = "(function(){var s=window.__mbtaInsert;return s&&s.id===${JSONObject.quote(insertId)}?s.result:'GONE';})()"
         var result = ""
-        withTimeoutOrNull(35_000L) {
-            while (result.isEmpty()) {
-                delay(400L)
-                result = evaluate(wv, readJs, 5000L)?.toString().orEmpty().trim('"').takeIf { it != "null" }.orEmpty()
+        var waited = 0L
+        var queuedNotified = false
+        while (result.isEmpty() && waited < 35_000L) {
+            delay(400L)
+            result = evaluate(wv, readJs, 5000L)?.toString().orEmpty().trim('"').takeIf { it != "null" }.orEmpty()
+            if (result == "QUEUED") {
+                if (!queuedNotified) {
+                    queuedNotified = true
+                    android.widget.Toast.makeText(context, "웹에 전달했어요. 지금 답이 끝나면 이어서 표시됩니다", android.widget.Toast.LENGTH_LONG).show()
+                }
+                // 웹이 글을 대화에 올릴 때까지는 시간 제한 없이 기다림. 그 사이 요청이 끝나면 전달된 것으로 처리 (다시 보내지 않음)
+                result = if (pending.containsKey(reqId)) "" else "OK"
+            } else {
+                waited += 400L
             }
         }
         log("insertWhileAnswering key=$key result=${result.ifEmpty { "TIMEOUT" }}")
@@ -2992,11 +3031,19 @@ class HeadlessWebBridge(
                     if (!rows.length) return null;
                     var users = queryAllDeep('[data-testid="user-message"]');
                     var lastUser = users.length ? users[users.length - 1] : null;
+                    // 끼워넣는 동안에는 그 전의 내 글에 이어지는 답을 읽음 (새 글이 올라간 뒤에도 앱이 말풍선을 나눌 때까지)
+                    var anchor = window.__mbtaAnchor;
+                    if (anchor && users.indexOf(anchor) >= 0) lastUser = anchor;
                     var parts = [];
                     for (var ri = 0; ri < rows.length; ri++) {
                         var r = rows[ri];
                         if (lastUser && !(lastUser.compareDocumentPosition(r) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
-                        if (r.querySelector('[data-testid="user-message"]')) continue;
+                        if (r.querySelector('[data-testid="user-message"]')) { if (parts.length) break; continue; }
+                        // 웹이 아직 읽지 않고 대기시킨 내 글('지금 보내기' 버튼이 붙음)은 답이 아님
+                        var queued = Array.prototype.some.call(r.querySelectorAll('button'), function(b) {
+                            return /^(지금 보내기|send now)$/i.test((b.getAttribute('aria-label') || b.innerText || '').trim());
+                        });
+                        if (queued) continue;
                         var t = rowText(r);
                         if (t && parts.indexOf(t) < 0) parts.push(t);
                         var ls = r.querySelectorAll('a[href]');
@@ -3403,6 +3450,8 @@ class HeadlessWebBridge(
                             }
                         }
                         window.__mbtaSetInterval = setCheckInterval;
+                        window.__mbtaAnchor = null;
+                        window.__mbtaCheck = check;
                         setCheckInterval(checkMs);
                         // 생성이 끝나는 순간(중지 버튼이 사라짐)은 확인 간격을 기다리지 않고 바로 확인
                         var wasStreaming = false, lastProbeAt = 0;

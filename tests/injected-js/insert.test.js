@@ -85,3 +85,44 @@ test('claude.ai/code: 추가 전송 옵션이 아니라 보내기를 누름', ()
   assert.deepStrictEqual(r.clicked, ['보내기']);
   assert.strictEqual(r.result, 'OK');
 });
+
+test('claude.ai/code: 글이 대기 중이면 QUEUED, 대화에 올라간 뒤에 OK', () => {
+  let now = 0, seq = 0;
+  const timers = new Map(), results = [], anchors = [];
+  const node = extra => Object.assign({ nodeType: 1, innerText: '', children: [], shadowRoot: null, tagName: 'DIV',
+    getAttribute: () => null, getBoundingClientRect: () => ({ width: 100, height: 30 }), focus() {}, dispatchEvent() {} }, extra);
+  const editor = node({});
+  const first = node({ innerText: 'first question' });
+  const users = [first];
+  const send = node({ getAttribute: a => (a === 'aria-label' ? '보내기' : null), click() { editor.innerText = ''; } });
+  const match = s => s.includes('contenteditable') ? [editor] : s.includes('user-message') ? users.slice()
+    : s === 'button[aria-label="보내기"]' ? [send] : [];
+  const checks = [];
+  const window = { getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }), __mbtaReqId: 'r1', __mbtaSentReqId: 'r1' };
+  window.__mbtaCheck = () => checks.push({ at: now, anchor: window.__mbtaAnchor });
+  class FakeDate extends Date { static now() { return now; } }
+  const context = { window, Date: FakeDate, Event: class {}, InputEvent: class {}, KeyboardEvent: class {},
+    location: { pathname: '/code/session_x' },
+    document: { body: node({}), querySelector: s => match(s)[0] || null, querySelectorAll: s => (s === '*' ? [] : match(s)),
+      execCommand: (c, _, v) => { editor.innerText = c === 'insertText' ? v : ''; return true; } },
+    setTimeout: (f, ms) => { timers.set(++seq, { f, at: now + ms }); return seq; } };
+  vm.createContext(context);
+  vm.runInContext(insertScript({ kind: 'REMOTE_WEB', prompt: 'Keep going' }), context);
+  let okAt = null;
+  while (timers.size && now < 200000) {
+    const [id, t] = [...timers].reduce((a, b) => (b[1].at < a[1].at ? b : a));
+    now = t.at; timers.delete(id);
+    // 90초 뒤에야 웹이 내 글을 대화에 올림
+    if (now >= 90000 && users.length === 1) users.push(node({ innerText: 'Keep going' }));
+    t.f();
+    const r = window.__mbtaInsert.result;
+    if (results[results.length - 1] !== r) results.push(r);
+    if (r === 'OK' && okAt === null) { okAt = now; anchors.push(window.__mbtaAnchor); }
+  }
+  assert.deepStrictEqual(results.filter(Boolean), ['QUEUED', 'OK']);
+  assert.ok(okAt >= 90000);
+  // OK 를 알리는 순간까지는 앞의 답을 읽고, 그 뒤에 새 글로 넘어감
+  assert.strictEqual(anchors[0], first);
+  assert.strictEqual(checks[0].anchor, first);
+  assert.strictEqual(window.__mbtaAnchor, null);
+});
