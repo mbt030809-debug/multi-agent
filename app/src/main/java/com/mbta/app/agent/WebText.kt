@@ -78,6 +78,7 @@ fun summarizeWebSwitch(label: String, json: String, target: String? = null): Pai
                 "nopicker" -> "모델 버튼을 못 찾음"
                 "nowebview" -> "웹 화면이 아직 준비되지 않음"
                 "timeout" -> "응답 시간 초과"
+                "dialog" -> "웹에 확인 창이 떠서 취소함: ${o.optString("dialog")}"
                 else -> "메뉴에서 항목을 못 찾음"
             }
             false to "웹 $label 전환 실패 — $why" + (if (picker.isNotBlank()) " (버튼: $picker)" else "")

@@ -63,7 +63,7 @@ test('번호 목록: 브라우저가 그리는 번호를 글자로 붙임 (1번/
   const m = claudeMessage(el('div', { cls: ['standard-markdown'] },
     el('p', { text: '1번이나 2번으로 알려주세요.' }),
     el('ol', {}, item(el('strong', { text: '먼저 설치', inline: true })), item(el('p', { text: '바로 다음 작업' })))));
-  assert.strictEqual(load().replyText(m), '1번이나 2번으로 알려주세요.\n\n1. 먼저 설치\n2. 바로 다음 작업');
+  assert.strictEqual(load().replyText(m), '1번이나 2번으로 알려주세요.\n\n1. **먼저 설치**\n2. 바로 다음 작업');
 });
 
 test('번호 목록: 시작 번호와 항목의 value 를 따름', () => {
@@ -71,12 +71,12 @@ test('번호 목록: 시작 번호와 항목의 value 를 따름', () => {
   assert.strictEqual(load().rowText(el('div', {}, ol)), '3. 셋\n7. 일곱\n8. 여덟');
 });
 
-test('글머리 목록에는 번호를 붙이지 않음', () => {
+test('글머리 목록은 - 로 읽음', () => {
   const ul = el('ul', {}, el('li', { text: '가' }), el('li', { text: '나' }));
-  assert.strictEqual(load().rowText(el('div', {}, ul)), '가\n나');
+  assert.strictEqual(load().rowText(el('div', {}, ul)), '- 가\n- 나');
 });
 
-test('ChatGPT·Gemini: 번호 목록이 있으면 번호를 살리고, 없으면 innerText 그대로', () => {
+test('ChatGPT·Gemini: 목록이 있으면 구조를 살리고, 없으면 innerText 그대로', () => {
   const withList = el('div', {}, el('ol', {}, el('li', { text: '예' }), el('li', { text: '아니요' })));
   withList.querySelector = s => withList.querySelectorAll(s)[0] || null;
   withList.innerText = '예\n아니요';
@@ -85,4 +85,26 @@ test('ChatGPT·Gemini: 번호 목록이 있으면 번호를 살리고, 없으면
   plain.querySelector = () => null;
   plain.innerText = ' 그대로 ';
   assert.strictEqual(load().plainReplyText(plain), '그대로');
+});
+
+test('하위 목록은 들여쓰고 번호 목록과 섞어도 순서를 유지', () => {
+  const inner = el('ol', {}, el('li', { text: '안' }));
+  const ul = el('ul', {}, el('li', { text: '밖' }, inner), el('li', { text: '다음' }));
+  assert.strictEqual(load().rowText(el('div', {}, ul)), '- 밖\n  1. 안\n- 다음');
+});
+
+test('제목·굵은 글씨·인라인 코드·링크·인용·구분선을 마크다운으로 남김', () => {
+  const body = el('div', {},
+    el('h2', { text: '제목' }),
+    el('p', {}, el('span', { text: '앞 ', inline: true }), el('strong', { text: '굵게', inline: true }),
+      el('span', { text: ' ', inline: true }), el('code', { text: 'a.kt', inline: true }),
+      el('span', { text: ' ', inline: true }), el('a', { text: '문서', inline: true, attrs: { href: 'https://a.com/x' } })),
+    el('blockquote', {}, el('p', { text: '인용' })),
+    el('hr', {}));
+  assert.strictEqual(load().rowText(body), '## 제목\n\n앞 **굵게** `a.kt` [문서](https://a.com/x)\n\n> 인용\n\n---');
+});
+
+test('코드 블록 안에는 기호를 붙이지 않음', () => {
+  const pre = el('pre', {}, el('code', { inline: true }, el('b', { text: 'x = 1', inline: true })));
+  assert.strictEqual(load().rowText(el('div', {}, pre)), '```\nx = 1\n```');
 });

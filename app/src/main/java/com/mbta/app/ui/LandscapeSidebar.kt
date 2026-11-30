@@ -57,7 +57,6 @@ import com.mbta.app.model.SplitMode
 import com.mbta.app.model.availableEffortsFor
 import com.mbta.app.model.availableModelsFor
 import com.mbta.app.model.defaultModelFor
-import com.mbta.app.model.formatTokens
 import com.mbta.app.model.labelIn
 
 /** 가로모드 좌측 패널: 프로젝트 · 도구 · 세션 목록 · 모델/effort 선택 */
@@ -72,12 +71,10 @@ internal fun LandscapeSidebar(
     splitMode: SplitMode,
     sendingMap: Map<String, Boolean>,
     unreadDoneSessions: Map<String, Boolean>,
-    totalTokens: Long,
     onSelectProject: (Project) -> Unit,
     onNewProject: () -> Unit,
     onEditProject: () -> Unit,
     onSearch: () -> Unit,
-    onTokens: () -> Unit,
     onGit: () -> Unit,
     onFanOut: () -> Unit,
     onCycleSplit: () -> Unit,
@@ -165,21 +162,6 @@ internal fun LandscapeSidebar(
                 Icon(Icons.Default.Settings, contentDescription = "설정", modifier = Modifier.size(18.dp))
             }
         }
-        Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = MaterialTheme.colorScheme.primaryContainer,
-            modifier = Modifier
-                .padding(horizontal = 8.dp, vertical = 2.dp)
-                .clickable { onTokens() }
-        ) {
-            Text(
-                text = "Tokens ${formatTokens(totalTokens)}",
-                fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-            )
-        }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f), modifier = Modifier.padding(top = 4.dp))
 
         // 세션 목록
@@ -231,7 +213,7 @@ internal fun LandscapeSidebar(
                             Icons.Default.Close,
                             contentDescription = "세션 삭제",
                             modifier = Modifier.size(15.dp).clickable { onDeleteSession(sess) },
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
                         )
                     }
                 }

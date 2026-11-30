@@ -84,6 +84,24 @@ class AgentGatewayTest {
     }
 
     @Test
+    fun switchNoticeIsShownOncePerChosenValue() = runBlocking {
+        val web = FakeWeb()
+        val gateway = AgentGateway(web, FakeDirect())
+        val notices = mutableListOf<String>()
+        val listener = object : AgentListener {
+            override fun onNotice(message: String, long: Boolean) { notices.add(message) }
+        }
+        val request = AgentRequest(gemini, "p", "g#1", webModel = "Neon")
+        gateway.ask(request, listener)
+        gateway.forgetWebSettings("g#1")
+        gateway.ask(request, listener)
+        assertEquals(2, web.calls.count { it == "switch Neon" })
+        assertEquals(1, notices.size)
+        gateway.ask(request.copy(webModel = "Other"), listener)
+        assertEquals(2, notices.size)
+    }
+
+    @Test
     fun failedSwitchAddsWarningAndRetriesNextTime() = runBlocking {
         val web = FakeWeb().apply { switchJson = "{\"error\":\"nopicker\"}" }
         val gateway = AgentGateway(web, FakeDirect())

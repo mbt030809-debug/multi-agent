@@ -1089,6 +1089,8 @@ fun MainScreen(
                         store.saveCustomSkills(customSkills)
                     },
                     onLoginConnection = { conn -> loginConnection = conn },
+                    totalTokens = totalTokensAll,
+                    onOpenTokenDashboard = { showTokenDashboard = true },
                     onCopyDiagnostics = {
                         val baseLogs = headlessWebBridge.getLogsText()
                         val activeWebKey = primarySession?.takeIf { ps ->
@@ -1194,22 +1196,7 @@ fun MainScreen(
                     }
                     Spacer(modifier = Modifier.weight(1f))
                     IconButton(onClick = { showGlobalSearch = true }, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Search, contentDescription = "통합 검색 · 핀", modifier = Modifier.size(18.dp))
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier
-                            .padding(end = 4.dp)
-                            .clickable { showTokenDashboard = true }
-                    ) {
-                        Text(
-                            text = "Tokens ${formatTokens(totalTokensAll)}",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
+                        Icon(Icons.Default.Search, contentDescription = "통합 검색", modifier = Modifier.size(18.dp))
                     }
                     if (activeProject.workDir.isNotBlank()) {
                         IconButton(onClick = { showGitDialog = true }, modifier = Modifier.size(32.dp)) {
@@ -1306,7 +1293,7 @@ fun MainScreen(
                                     modifier = Modifier
                                         .size(15.dp)
                                         .clickable { sessionPendingDelete = sess },
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
                                 )
                             }
                         }
@@ -1341,7 +1328,6 @@ fun MainScreen(
                 splitMode = splitMode,
                 sendingMap = sendingMap,
                 unreadDoneSessions = unreadDoneSessions,
-                totalTokens = totalTokensAll,
                 onSelectProject = { proj ->
                     activeProjectId = proj.id
                     store.saveActiveProjectId(proj.id)
@@ -1354,7 +1340,6 @@ fun MainScreen(
                 onNewProject = { showNewProjectDialog = true },
                 onEditProject = { editingProject = activeProject },
                 onSearch = { showGlobalSearch = true },
-                onTokens = { showTokenDashboard = true },
                 onGit = { showGitDialog = true },
                 onFanOut = { showFanOutDialog = true },
                 onCycleSplit = { cycleSplitMode() },

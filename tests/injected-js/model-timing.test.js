@@ -23,7 +23,7 @@ function functionScript(name, target) {
 }
 
 /** pickerAt: 모델 버튼이 나타나는 시각, menuDelay: 누른 뒤 메뉴가 열리기까지 */
-function run(script, { pickerAt = 0, menuDelay = 100, pickerText = 'Sonnet 5.5', items = ['Sonnet 5.5', 'Haiku 5.5'], earlyButton = null }) {
+function run(script, { pickerAt = 0, menuDelay = 100, pickerText = 'Sonnet 5.5', items = ['Sonnet 5.5', 'Haiku 5.5'], earlyButton = null, dialogText = null }) {
   let now = 0, order = 0, open = false, result = null, doneAt = null;
   const timers = [];
   const setTimeout = (fn, ms) => timers.push({ at: now + (ms || 0), order: order++, fn });
@@ -35,7 +35,11 @@ function run(script, { pickerAt = 0, menuDelay = 100, pickerText = 'Sonnet 5.5',
   const picker = element('BUTTON', pickerText);
   const early = earlyButton && element('BUTTON', earlyButton);
   const options = items.map(text => element('DIV', text, { getAttribute: n => (n === 'role' ? 'menuitemradio' : null) }));
+  let dialogOpen = false;
+  const cancel = element('BUTTON', '취소', { click: () => { clicks.push('취소'); dialogOpen = false; } });
+  const dialog = element('DIV', dialogText, { querySelectorAll: () => [cancel] });
   const queryAllDeep = selector => {
+    if (selector.includes('[role="dialog"]')) return dialogOpen ? [dialog] : [];
     if (selector.includes('contenteditable') || selector.includes('alertdialog')) return [];
     if (selector.startsWith('button, [role="button"]')) return [early, now >= pickerAt ? picker : null].filter(Boolean);
     if (selector === '*') return [];
@@ -46,7 +50,10 @@ function run(script, { pickerAt = 0, menuDelay = 100, pickerText = 'Sonnet 5.5',
     fullClick: el => {
       clicks.push(el.innerText);
       if (el === picker) { if (open) open = false; else setTimeout(() => { open = true; }, menuDelay); }
-      else if (options.includes(el)) { picker.innerText = el.innerText; open = false; }
+      else if (options.includes(el)) {
+        open = false;
+        if (dialogText) dialogOpen = true; else picker.innerText = el.innerText;
+      }
     },
     location: { pathname: '/app' }, document: { body: null, querySelector: () => null }, KeyboardEvent: function () {},
     window: { MbtABridge: { onChunk: (id, json) => { result = JSON.parse(json); doneAt = now; } } },
@@ -59,7 +66,7 @@ function run(script, { pickerAt = 0, menuDelay = 100, pickerText = 'Sonnet 5.5',
     now = timer.at;
     timer.fn();
   }
-  return { result, doneAt, clicks, open };
+  return { result, doneAt, clicks, open, dialogOpen };
 }
 
 test('목록: 바로 보이면 1초 안에 읽고 메뉴를 닫음', () => {
@@ -117,4 +124,12 @@ test('effort 전환: 고른 항목을 누르고 메뉴를 닫음', () => {
   assert.strictEqual(r.result.clicked, '높음');
   assert.ok(r.clicks.includes('높음'));
   assert.strictEqual(r.open, false);
+});
+
+test('effort 전환: 확인 창이 뜨면 취소해서 닫고 창의 글을 알려줌', () => {
+  const r = run(functionScript('switchWebEffort', '높음'), { pickerText: 'Haiku 5.5', items: ['낮음', '높음'], dialogText: '설정을 바꿀까요?' });
+  assert.strictEqual(r.result.error, 'dialog');
+  assert.strictEqual(r.result.dialog, '설정을 바꿀까요?');
+  assert.ok(!r.result.clicked);
+  assert.strictEqual(r.dialogOpen, false);
 });

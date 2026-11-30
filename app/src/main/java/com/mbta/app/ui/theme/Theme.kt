@@ -12,15 +12,15 @@ private val DarkColorScheme = darkColorScheme(
     primary = Color(0xFF89B4FA),
     onPrimary = Color(0xFF11111B),
     primaryContainer = Color(0xFF313244),
-    onPrimaryContainer = Color(0xFFCDD6F4),
+    onPrimaryContainer = Color(0xFFF0F2FA),
     secondary = Color(0xFFCBA6F7),
     onSecondary = Color(0xFF11111B),
     background = Color(0xFF11111B),
-    onBackground = Color(0xFFCDD6F4),
+    onBackground = Color(0xFFF0F2FA),
     surface = Color(0xFF1E1E2E),
-    onSurface = Color(0xFFCDD6F4),
+    onSurface = Color(0xFFF0F2FA),
     surfaceVariant = Color(0xFF313244),
-    onSurfaceVariant = Color(0xFFA6ADC8),
+    onSurfaceVariant = Color(0xFFCDD3E8),
     outline = Color(0xFF45475A)
 )
 

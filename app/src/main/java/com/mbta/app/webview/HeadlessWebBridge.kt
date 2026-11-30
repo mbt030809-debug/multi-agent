@@ -1000,6 +1000,25 @@ class HeadlessWebBridge(
                 function send() { try { window.MbtABridge.onChunk($quotedReq, JSON.stringify(res)); } catch(e) {} }
                 var picker = null;
                 var visBefore = null;
+                var DIALOGS = '[role="alertdialog"], [role="dialog"]';
+                var dialogsBefore = [];
+                // 전환 뒤에 새로 뜬 확인 창(취소 버튼이 있는 것)은 입력을 막으므로 취소로 닫고 글을 남김
+                function dismissNewDialog() {
+                    var ds = queryAllDeep(DIALOGS);
+                    for (var i = 0; i < ds.length; i++) {
+                        var d = ds[i];
+                        if (dialogsBefore.indexOf(d) !== -1 || !isShown(d)) continue;
+                        var bs = d.querySelectorAll('button');
+                        for (var b = 0; b < bs.length; b++) {
+                            if (/^(취소|cancel)$/i.test((bs[b].innerText || '').trim())) {
+                                res.dialog = (d.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+                                bs[b].click();
+                                return true;
+                            }
+                        }
+                    }
+                    return false;
+                }
                 function clickEffort() {
                     var items = queryAllDeep('[role="menuitem"], [role="option"], [role="menuitemradio"], li, button, div');
                     for (var j = 0; j < items.length; j++) {
@@ -1033,8 +1052,9 @@ class HeadlessWebBridge(
                     function menuOpen() {
                         return queryAllDeep('[role="menuitem"], [role="option"], [role="menuitemradio"]').some(function(e) { return !visBefore.has(e) && isShown(e); });
                     }
+                    if (dismissNewDialog()) { res.clicked = null; res.error = 'dialog'; }
                     // 메뉴가 남아 있으면 다음 전송의 입력이 막히므로 닫은 뒤 결과를 알림
-                    if (picker) closeModelMenu(picker, menuOpen);
+                    else if (picker) closeModelMenu(picker, menuOpen);
                     setTimeout(function() {
                         var p2 = findPicker();
                         res.after = p2 ? pickerLabel(p2).replace(/\s+/g, ' ').slice(0, 40) : '';
@@ -1047,6 +1067,7 @@ class HeadlessWebBridge(
                     picker = found;
                     res.picker = pickerLabel(picker).replace(/\s+/g, ' ').slice(0, 40);
                     visBefore = snapshotVisible();
+                    dialogsBefore = queryAllDeep(DIALOGS).filter(isShown);
                     fullClick(picker);
                     var openedSubmenu = false;
                     waitFor(function(waited) {
@@ -2769,25 +2790,73 @@ class HeadlessWebBridge(
                 try { st = window.getComputedStyle(node); } catch (e) {}
                 if (st && (st.display === 'none' || st.visibility === 'hidden')) return;
                 if (tag === 'br') { out.push('\n'); return; }
-                // 번호 목록의 번호는 브라우저가 그려 넣는 표시라 글자로 읽히지 않으므로 직접 붙임
-                var num = tag === 'li' ? listNumber(node) : null;
-                if (num !== null) {
-                    var sub = [];
-                    var liKids = node.shadowRoot ? node.shadowRoot.childNodes : node.childNodes;
-                    for (var li = 0; li < liKids.length; li++) rowWalk(liKids[li], sub, inPre);
-                    var body = sub.join('').replace(/^[\s\u0001\u0002]+/, '').replace(/[\s\u0001\u0002]+$/, '');
-                    if (body) out.push('\u0001' + num + '.' + (body.indexOf('```') === 0 ? '\n' : ' ') + body + '\u0001');
+                // 웹이 모양으로만 보여주는 구조는 글자로 읽히지 않으므로 마크다운 기호로 남김
+                if (tag === 'hr') { out.push('\u0002---\u0002'); return; }
+                // 목록의 번호·글머리는 브라우저가 그려 넣는 표시라 직접 붙임
+                if (tag === 'li') {
+                    var num = listNumber(node);
+                    var body = trimBreaks(innerOf(node, inPre));
+                    if (body) {
+                        var indent = '';
+                        for (var d = listDepth(node); d > 0; d--) indent += '\u0003\u0003';
+                        var marker = num !== null ? num + '.' : '-';
+                        out.push('\u0001' + indent + marker + (body.indexOf('```') === 0 ? '\n' : ' ') + body + '\u0001');
+                    }
                     return;
+                }
+                if (!inPre) {
+                    var level = /^h[1-6]$/.test(tag) ? Number(tag.charAt(1)) : 0;
+                    if (level) {
+                        var title = trimBreaks(innerOf(node, false)).replace(/[\u0001\u0002\n]+/g, ' ').replace(/\*\*/g, '');
+                        if (title) out.push('\u0002' + '######'.slice(0, level) + ' ' + title + '\u0002');
+                        return;
+                    }
+                    if (tag === 'blockquote') {
+                        var quoted = finishText(innerOf(node, false));
+                        if (quoted) out.push('\u0002' + quoted.split('\n').map(function(l) { return '> ' + l; }).join('\n') + '\u0002');
+                        return;
+                    }
+                    var wrap = (tag === 'strong' || tag === 'b') ? '**' : (tag === 'code' ? '`' : '');
+                    var href = tag === 'a' ? String(node.getAttribute('href') || '') : '';
+                    if (wrap || /^https?:\/\/[^)\s]+$/.test(href)) {
+                        var raw = innerOf(node, false);
+                        var word = raw.trim();
+                        // 여러 줄이거나 안에 코드 블록이 있으면 기호를 붙이지 않음
+                        if (word && !/[\u0001\u0002\n]/.test(word) && !(wrap === '`' && word.indexOf('`') >= 0)) {
+                            if (wrap) out.push(raw.replace(word, function() { return wrap + word + wrap; }));
+                            else if (word !== href && word.indexOf(']') < 0) out.push(raw.replace(word, function() { return '[' + word + '](' + href + ')'; }));
+                            else out.push(raw);
+                            return;
+                        }
+                        if (wrap === '`' || href) { out.push(raw); return; }
+                    }
                 }
                 var isPre = (tag === 'pre');
                 var block = st ? (st.display !== 'inline' && st.display !== 'inline-block' && st.display !== 'contents')
                                : /^(div|p|pre|li|ul|ol|h[1-6]|table|tr|blockquote)$/.test(tag);
-                var hardBlock = /^(p|h[1-6]|ul|ol|blockquote|table)$/.test(tag);
+                var hardBlock = /^(p|ul|ol|table)$/.test(tag) && !(/^(ul|ol)$/.test(tag) && listDepth(node) > 0);
                 var BRK = hardBlock ? '\u0002' : '\u0001';
                 if (isPre) out.push('\n```\n'); else if (block) out.push(BRK);
                 var kids = node.shadowRoot ? node.shadowRoot.childNodes : node.childNodes;
                 for (var i = 0; i < kids.length; i++) rowWalk(kids[i], out, inPre || isPre);
                 if (isPre) out.push('\n```\n'); else if (block) out.push(BRK);
+            }
+            function innerOf(node, inPre) {
+                var sub = [];
+                var kids = node.shadowRoot ? node.shadowRoot.childNodes : node.childNodes;
+                for (var i = 0; i < kids.length; i++) rowWalk(kids[i], sub, inPre);
+                return sub.join('');
+            }
+            function trimBreaks(s) {
+                return s.replace(/^[\s\u0001\u0002]+/, '').replace(/[\s\u0001\u0002]+$/, '');
+            }
+            // 바깥에 있는 목록 항목 수 (하위 목록의 들여쓰기)
+            function listDepth(node) {
+                var depth = 0;
+                for (var p = node.parentElement; p; p = p.parentElement) {
+                    if ((p.tagName || '').toLowerCase() === 'li') depth++;
+                }
+                return depth;
             }
             // 번호 목록(ol) 항목의 번호. ol 의 start 와 항목의 value 를 따르고, 번호 목록이 아니면 null
             function listNumber(li) {
@@ -2806,16 +2875,14 @@ class HeadlessWebBridge(
                 }
                 return null;
             }
-            // ChatGPT·Gemini 답변: 평소에는 innerText, 번호 목록이 있으면 번호가 빠지지 않게 rowText 로 읽음
+            // ChatGPT·Gemini 답변: 평소에는 innerText, 목록·제목·표·굵은 글씨가 있으면 구조가 빠지지 않게 rowText 로 읽음
             function plainReplyText(node) {
-                if (node.querySelector && node.querySelector('ol')) return rowText(node);
+                if (node.querySelector && node.querySelector('ol, ul, h1, h2, h3, h4, table, blockquote, strong, b')) return rowText(node);
                 return (node.innerText || '').trim();
             }
-            function rowText(row) {
-                var out = [];
-                rowWalk(row, out, false);
+            function finishText(joined) {
                 // 블록 경계: 중첩 div가 빈 줄을 만들지 않도록 연속 경계는 하나로 합침 (문단/제목/목록만 빈 줄 유지)
-                var t = out.join('')
+                var t = joined
                     .replace(/([\u0001\u0002])[ \t]+/g, '$1').replace(/[ \t]+([\u0001\u0002])/g, '$1')
                     .replace(/[\u0001\u0002]*\u0002[\u0001\u0002]*/g, '\n\n')
                     .replace(/\u0001+/g, '\n')
@@ -2823,7 +2890,14 @@ class HeadlessWebBridge(
                     .replace(/\n[ \t]+/g, '\n')
                     .replace(/\n{3,}/g, '\n\n')
                     .replace(/\n(Text|text|plaintext|bash|shell|sh|json|kotlin|kt|python|py|js|javascript|ts|typescript|html|css|xml|yaml|yml|java|sql|diff|markdown|md)[ \t]*\n+```/g, '\n```')
-                    .trim();
+                    .trim()
+                    .replace(/\u0003/g, ' ');
+                return t;
+            }
+            function rowText(row) {
+                var out = [];
+                rowWalk(row, out, false);
+                var t = finishText(out.join(''));
                 return t.replace(/^Claude\s*(응답|said|responded)\s*[:：]\s*/i, '');
             }
             // Claude 웹 답변: 본문(markdown) 영역만 읽어 낭독용 제목·생각 요약·버튼 글자를 제외

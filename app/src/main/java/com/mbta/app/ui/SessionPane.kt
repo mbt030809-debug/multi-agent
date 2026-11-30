@@ -297,7 +297,7 @@ internal fun extractFileRefs(text: String): List<FileRef> {
         val label = m.groupValues[1].removePrefix("📎").trim()
         val last = url.substringBefore('?').substringAfterLast('/')
         val isFile = Regex("\\.(?:$FILE_EXTS)$", RegexOption.IGNORE_CASE).containsMatchIn(url.substringBefore('?')) ||
-            label.contains('.') || url.contains("/download", true) || url.contains("/files/", true)
+            Regex("\\.(?:$FILE_EXTS)$", RegexOption.IGNORE_CASE).containsMatchIn(label) || url.contains("/download", true) || url.contains("/files/", true)
         if (isFile) out.putIfAbsent(url, FileRef(label.ifBlank { last }, url, null))
     }
     plainFileUrlRegex.findAll(noCode).forEach { m ->
@@ -1421,7 +1421,7 @@ fun SessionPane(
                         Icon(
                             Icons.Default.Close,
                             contentDescription = "질문창 닫기",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f),
                             modifier = Modifier
                                 .size(17.dp)
                                 .clickable {
@@ -1704,7 +1704,7 @@ fun SessionPane(
                             Text(
                                 text = "메세지 입력",
                                 fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f),
                                 maxLines = 1
                             )
                         }
@@ -2201,8 +2201,8 @@ private fun ActionSquareBadge(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(4.dp),
-        color = badgeColor.copy(alpha = 0.08f),
-        border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.32f)),
+        color = badgeColor.copy(alpha = 0.1f),
+        border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.6f)),
         modifier = Modifier.size(22.dp)
     ) {
         Box(contentAlignment = Alignment.Center) {
@@ -2210,7 +2210,7 @@ private fun ActionSquareBadge(
                 text = letter,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
-                color = badgeColor.copy(alpha = 0.85f)
+                color = badgeColor
             )
         }
     }
@@ -2249,7 +2249,7 @@ private fun WavingDotsIndicator(statusText: String? = null) {
             Text(
                 text = statusText,
                 fontSize = 10.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -2409,7 +2409,7 @@ private fun ChatBubble(
                                 Text(
                                     text = "입력 ${formatTokens(message.inputTokens)} · 출력 ${formatTokens(message.outputTokens)}",
                                     fontSize = 9.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
                                 )
                             }
                         }
@@ -2447,13 +2447,16 @@ private fun FormattedMessageContent(text: String, isCli: Boolean, fontScale: Flo
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         segments.forEach { (isCode, lang, body) ->
-            if (!isCode) {
+            if (!isCode && isCli) {
+                // 터미널 출력은 기호를 해석하지 않고 그대로 보여줌
                 Text(
                     text = body,
                     fontSize = (11.5f * fontScale).sp,
-                    fontFamily = if (isCli) FontFamily.Monospace else FontFamily.Default,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
+            } else if (!isCode) {
+                MarkdownText(body, fontScale)
             } else {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
