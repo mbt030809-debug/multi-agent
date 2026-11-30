@@ -37,12 +37,6 @@ class ChatRunner(
     private val scope: CoroutineScope,
     private val env: ChatEnv
 ) {
-    /** 지금 웹 응답을 받고 있는 세션. split 은 끼워넣은 글을 기준으로 답 말풍선을 나눔 */
-    private class LiveWebRun(val webKey: String, val kind: ConnectionKind, val split: (String) -> Unit)
-    private val liveWebRuns = mutableMapOf<String, LiveWebRun>()
-    /** 바로 보내기를 누른 순서대로 처리 */
-    private val sendNowLocks = mutableMapOf<String, Mutex>()
-
     /**
      * 대기열을 거치지 않고 지금 보냄.
      * 응답 중인 웹에는 작업을 멈추지 않고 끼워넣고, 받지 않는 웹과 API·CLI 는 멈춘 뒤 보냄.
@@ -54,13 +48,13 @@ class ChatRunner(
             send(session, conn, textRaw)
             return
         }
-        val lock = sendNowLocks.getOrPut(session.id) { Mutex() }
+        val lock = state.sendNowLocks.getOrPut(session.id) { Mutex() }
         scope.launch { lock.withLock { interrupt(session.id, conn, textRaw, text) } }
     }
 
     private suspend fun interrupt(sessionId: String, conn: AiConnection, textRaw: String, text: String) {
         val session = repo.sessions.find { it.id == sessionId } ?: return
-        val run = liveWebRuns[sessionId]
+        val run = state.liveWebRuns[sessionId]
         if (state.sendingMap[sessionId] == true && run != null && !session.isOrchestration && !text.startsWith("@")) {
             if (state.webQuestionMap[sessionId] != null) {
                 val skipped = CompletableDeferred<Boolean>()
@@ -68,7 +62,7 @@ class ChatRunner(
                 skipped.await()
             }
             if (env.insertWhileAnswering(run.webKey, run.kind, text)) {
-                val current = liveWebRuns[sessionId]
+                val current = state.liveWebRuns[sessionId]
                 if (current === run) run.split(textRaw)
                 else env.toast("글은 웹에 전달됐지만 답을 이어받지 못했습니다. 웹 화면을 확인해 주세요.", true)
                 return
@@ -372,10 +366,10 @@ class ChatRunner(
         }
 
         val liveRun = if (isWeb) LiveWebRun(request.webKey, request.connection.kind, ::split) else null
-        if (liveRun != null) liveWebRuns[session.id] = liveRun else liveWebRuns.remove(session.id)
+        if (liveRun != null) state.liveWebRuns[session.id] = liveRun else state.liveWebRuns.remove(session.id)
         state.activeJobs[session.id] = scope.launch {
             val reply = gateway.ask(request, listener)
-            if (liveRun != null) liveWebRuns.remove(session.id, liveRun)
+            if (liveRun != null) state.liveWebRuns.remove(session.id, liveRun)
             state.activeJobs.remove(session.id)
             if (isWeb) finishWeb(reply) else finishDirect(reply)
         }
@@ -393,7 +387,7 @@ class ChatRunner(
 
     /** 실행 중인 전송·서브를 멈추고 중단 문구를 남김 (오케스트레이션 취소에도 씀) */
     fun cancelSessionTask(session: AgentSession, conn: AiConnection, drainQueue: Boolean = true): Job? {
-        liveWebRuns.remove(session.id)
+        state.liveWebRuns.remove(session.id)
         var bridgeCancel: Job? = null
         val cancelledJob = state.activeJobs.remove(session.id)
         cancelledJob?.cancel()

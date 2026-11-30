@@ -110,6 +110,8 @@ class ChatRunnerTest {
         val direct = ManualDirect()
         val env = FakeEnv(conn)
         val runner = ChatRunner(repo, state, AgentGateway(web, direct), scope, env)
+        /** 화면이 다시 그려질 때처럼 같은 상태로 새로 만든 실행기 */
+        val redrawn = { ChatRunner(repo, state, AgentGateway(web, direct), scope, env) }
         val session get() = repo.sessions.single()
         val texts get() = session.messages.map { it.content }
     }
@@ -143,7 +145,8 @@ class ChatRunnerTest {
         until { web.prompts.size == 1 }
         web.chunk("앞부분")
         until { f.texts.last() == "앞부분" }
-        f.runner.sendNow(f.session, webConn, "추가")
+        // 답을 받는 동안 화면이 다시 그려져도 끼워넣어야 함
+        f.redrawn().sendNow(f.session, webConn, "추가")
         until { f.texts.size == 4 }
         assertEquals(listOf("추가"), f.env.inserted)
         // 웹이 새 글을 올리기 전에는 앞의 답이 그대로 읽힘
