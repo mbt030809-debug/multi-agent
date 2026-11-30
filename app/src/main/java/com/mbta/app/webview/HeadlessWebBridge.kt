@@ -2406,6 +2406,26 @@ class HeadlessWebBridge(
                     }
 
                     var before = getLatestMsgText();
+                    // claude.ai/code: 보낸 글이 대화에 올라간 것을 확인하기 전에는 어떤 글도 답으로 받지 않음
+                    // (대화가 늦게 그려지면 이전 답이 새 답처럼 보임)
+                    function plainKey(s) { return String(s || '').toLowerCase().replace(/[^0-9a-z가-힣]+/g, ''); }
+                    function lastUserMessage() {
+                        var els = [];
+                        try { els = queryAllDeep('[data-testid="user-message"]'); } catch (e) {}
+                        var el = els.length ? els[els.length - 1] : null;
+                        return { el: el, text: el ? plainKey(el.innerText) : '' };
+                    }
+                    var beforeUser = isCodeWeb ? lastUserMessage() : null;
+                    var sentKey = plainKey(promptText);
+                    function deliveredNow() {
+                        var u = lastUserMessage();
+                        if (!u.el) return false;
+                        var head = sentKey.slice(0, 40);
+                        var matches = !!head && !!u.text && (u.text.indexOf(head) >= 0 || (u.text.length >= 20 && sentKey.indexOf(u.text) === 0));
+                        if (matches && (u.el !== beforeUser.el || u.text !== beforeUser.text)) return true;
+                        // 아주 긴 글은 웹이 접거나 첨부로 바꿔 글자가 다를 수 있어, 마지막 내 글이 바뀐 것으로 확인
+                        return promptText.length > 1500 && !!beforeUser.text && u.text !== beforeUser.text;
+                    }
                     var beforeBodyLen = (document.body && document.body.innerText) ? document.body.innerText.length : 0;
 
                     inputEl.focus();
@@ -2603,6 +2623,7 @@ class HeadlessWebBridge(
                         }
                         // 일반 채팅(ChatGPT/Claude/Gemini)은 셀렉터만 사용, 그 외(Claude Code 웹 등)는 화면 텍스트 증가분도 보조로 사용
                         var useBodyFallback = (!isCodeWeb && kind !== 'CHATGPT_WEB' && kind !== 'CLAUDE_WEB' && kind !== 'GEMINI_WEB');
+                        var delivered = !isCodeWeb;
                         function check() {
                             if (finished) return;
                             if (window.__mbtaReqId !== reqId) { stopWatch(); return; }
@@ -2622,6 +2643,18 @@ class HeadlessWebBridge(
                                 streamingNow = working && (now - lastActivityAt) < 600000;
                             }
                             if (activity || streamingNow) lastActiveAt = now;
+                            if (!delivered) {
+                                delivered = deliveredNow();
+                                if (!delivered) {
+                                    // 웹이 이전 작업 중이면 내 글은 그 뒤에 올라가므로 계속 기다림
+                                    if (!streamingNow && now - startAt > 45000) {
+                                        stopWatch();
+                                        window.MbtABridge.onError(reqId, 'NOT_DELIVERED', '보낸 글이 웹 대화에 올라간 것을 확인하지 못했습니다. 이전 답은 새 답으로 표시하지 않았습니다. 다시 보내기 전에 👁️ 웹 화면을 확인해 주세요. [전송 진단 ' + sendDiag() + ']');
+                                    }
+                                    return;
+                                }
+                                lastActiveAt = now;
+                            }
                             // 화면이 계속 변하거나 생성 중이면 오래 걸려도 계속 기다림. 3분간 변화가 없거나 90분이 넘으면 종료
                             if (now - startAt > 90 * 60 * 1000 || now - lastActiveAt > 180 * 1000) {
                                 stopWatch();
@@ -2694,9 +2727,19 @@ class HeadlessWebBridge(
                 }
 
                 var waitTries = 0;
+                var readyTries = 0, lastRowCount = -1, sameRowCount = 0;
+                // claude.ai/code 의 기존 대화: 대화 줄이 나타나고 수가 1.2초 동안 그대로일 때까지 기다림 (최대 20초)
+                function transcriptReady() {
+                    if (!isCodeWeb || !/\/code\/session_/.test(location.pathname || '')) return true;
+                    var count = queryAllDeep('[data-testid="transcript-row"], [data-testid="user-message"]').length;
+                    sameRowCount = (count > 0 && count === lastRowCount) ? sameRowCount + 1 : 0;
+                    lastRowCount = count;
+                    return sameRowCount >= 3 || ++readyTries >= 50;
+                }
                 var waitTimer = setInterval(function() {
                     if (window.__mbtaReqId !== reqId) { clearInterval(waitTimer); return; }
                     var found = findAnyEditable();
+                    if (found && !transcriptReady()) return;
                     if (found) {
                         clearInterval(waitTimer);
                         proceedWithInput(found);
