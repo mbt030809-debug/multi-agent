@@ -1536,6 +1536,7 @@ class HeadlessWebBridge(
                         } catch(e) { return true; }
                     }
                     var selectors = [
+                        '[data-testid="sidebar-compact-trigger"]',
                         'button[data-test-id="side-nav-menu-button"]',
                         'side-nav-menu-button button',
                         'button[data-testid="open-sidebar-button"]',
@@ -1610,25 +1611,43 @@ class HeadlessWebBridge(
             return list
         }
 
-        fun pollScrape(attempt: Int, sidebarClicked: Boolean) {
+        val startedAt = System.currentTimeMillis()
+        var loadedSeenAt: Long? = null
+        var sidebarDone = false
+        var sidebarTriedAt = 0L
+
+        // 페이지가 열리기 전에는 포기하지 않고, 열린 뒤에도 목록이 그려질 때까지 더 기다림
+        fun pollScrape() {
+            // 그사이 창이 닫혔거나 새로 만들어졌으면 이 창에서는 더 읽지 않음
+            if (pool[key] !== wv) {
+                log("fetchWebSessions key=$key 창이 바뀌어 중단")
+                onResult(emptyList())
+                return
+            }
+            touch(key) // 읽는 동안 휴면하지 않게
             wv.evaluateJavascript(scrapeJs) { raw ->
                 val list = parseResult(raw)
-                if (list.isNotEmpty() || attempt >= 8) {
-                    log("fetchWebSessions key=$key kind=${kind.name} attempt=$attempt found=${list.size}")
+                val now = System.currentTimeMillis()
+                if (loadedSeenAt == null && loadedUrls[key] == true) loadedSeenAt = now
+                val afterLoad = loadedSeenAt?.let { now - it }
+                if (list.isNotEmpty() || SessionListWait.giveUp(now - startedAt, afterLoad, key in loadFailedKeys)) {
+                    log("fetchWebSessions key=$key kind=${kind.name} waited=${now - startedAt}ms afterLoad=$afterLoad found=${list.size}")
                     onResult(list)
-                } else if (!sidebarClicked) {
-                    wv.evaluateJavascript(openSidebarJs) { openRes ->
-                        log("fetchWebSessions autoOpenSidebar key=$key res=$openRes")
-                        mainHandler.postDelayed({ pollScrape(attempt + 1, true) }, 550L)
-                    }
                 } else {
-                    mainHandler.postDelayed({ pollScrape(attempt + 1, true) }, 450L)
+                    if (afterLoad != null && !sidebarDone && now - sidebarTriedAt >= SessionListWait.SIDEBAR_RETRY_MS) {
+                        sidebarTriedAt = now
+                        wv.evaluateJavascript(openSidebarJs) { openRes ->
+                            log("fetchWebSessions autoOpenSidebar key=$key res=$openRes")
+                            // 한 번 눌렀거나 이미 열려 있으면 다시 누르지 않음 (다시 누르면 닫힘)
+                            if (openRes != null && (openRes.contains("clicked") || openRes.contains("already_open"))) sidebarDone = true
+                        }
+                    }
+                    mainHandler.postDelayed({ pollScrape() }, SessionListWait.STEP_MS)
                 }
             }
         }
 
-        val initialDelay = if (loadedUrls[key] == true) 50L else 2200L
-        mainHandler.postDelayed({ pollScrape(0, false) }, initialDelay)
+        mainHandler.postDelayed({ pollScrape() }, if (loadedUrls[key] == true) 50L else SessionListWait.STEP_MS)
     }
 
     /** claude.ai/code 등 웹 화면에 떠 있는 AI 질문 카드(번호 선택지 + 건너뛰기)를 읽어 JSON으로 반환. 없으면 null */

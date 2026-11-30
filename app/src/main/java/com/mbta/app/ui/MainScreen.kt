@@ -2226,27 +2226,18 @@ private fun ProjectEditorDialog(
     )
 }
 
+/** AI 하나의 기존 세션 목록. 상태는 AI·새로고침마다 새로 만들어 이전 AI 의 늦은 결과가 섞이지 않음 */
 @Composable
-private fun ExistingSessionPickerDialog(
-    enabledConnections: List<AiConnection>,
+private fun ExistingSessionList(
+    conn: AiConnection,
     headlessWebBridge: HeadlessWebBridge,
-    onDismiss: () -> Unit,
-    onPick: (AiConnection, com.mbta.app.webview.ExternalSessionItem) -> Unit,
-    asPanel: Boolean = false,
-    panelModifier: Modifier = Modifier.width(380.dp)
+    onPick: (AiConnection, com.mbta.app.webview.ExternalSessionItem) -> Unit
 ) {
-    val selectable = enabledConnections.filter {
-        it.usesHiddenWebBridge() || it.kind == ConnectionKind.REMOTE_CONTROL
-    }
-    var selectedConn by remember { mutableStateOf(selectable.firstOrNull()) }
-    var loading by remember { mutableStateOf(false) }
-    var items by remember { mutableStateOf<List<com.mbta.app.webview.ExternalSessionItem>>(emptyList()) }
-    var reloadNonce by remember { mutableIntStateOf(0) }
+    var reloadNonce by remember(conn.id) { mutableIntStateOf(0) }
+    var loading by remember(conn.id, reloadNonce) { mutableStateOf(true) }
+    var items by remember(conn.id, reloadNonce) { mutableStateOf<List<com.mbta.app.webview.ExternalSessionItem>>(emptyList()) }
 
-    LaunchedEffect(selectedConn?.id, reloadNonce) {
-        val conn = selectedConn ?: return@LaunchedEffect
-        loading = true
-        items = emptyList()
+    LaunchedEffect(conn.id, reloadNonce) {
         if (conn.usesHiddenWebBridge()) {
             headlessWebBridge.fetchWebSessions(conn.id, conn.kind, conn.endpointUrl) { list ->
                 items = list
@@ -2259,24 +2250,7 @@ private fun ExistingSessionPickerDialog(
         }
     }
 
-    val titleC: @Composable () -> Unit = { Text("기존 세션 불러오기") }
-    val textC: @Composable () -> Unit = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (selectable.isEmpty()) {
-                    Text("불러올 수 있는 웹/로컬 브릿지 연결이 없습니다.", fontSize = 13.sp)
-                } else {
-                    if (selectable.size > 1) Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        selectable.forEach { c ->
-                            FilterChip(
-                                selected = c.id == selectedConn?.id,
-                                onClick = { selectedConn = c },
-                                label = { Text(c.labelIn(enabledConnections), fontSize = 11.sp) }
-                            )
-                        }
-                    }
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (loading) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -2287,8 +2261,8 @@ private fun ExistingSessionPickerDialog(
                                 strokeWidth = 2.dp
                             )
                             Text(
-                                if (selectedConn?.usesHiddenWebBridge() == true) {
-                                    "사이드바를 자동으로 열어 세션 목록을 불러오는 중..."
+                                if (conn.usesHiddenWebBridge()) {
+                                    "페이지를 열고 세션 목록을 불러오는 중... (느리면 30초쯤)"
                                 } else {
                                     "세션 목록 불러오는 중..."
                                 },
@@ -2303,10 +2277,9 @@ private fun ExistingSessionPickerDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         val diagCtx = androidx.compose.ui.platform.LocalContext.current
-                        if (selectedConn?.usesHiddenWebBridge() == true) {
+                        if (conn.usesHiddenWebBridge()) {
                             TextButton(onClick = {
-                                val c = selectedConn ?: return@TextButton
-                                headlessWebBridge.dumpSidebarDiagnostics(c.id) { dump ->
+                                headlessWebBridge.dumpSidebarDiagnostics(conn.id) { dump ->
                                     val cm = diagCtx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                                     cm.setPrimaryClip(android.content.ClipData.newPlainText("MbtA Sidebar", dump))
                                     android.widget.Toast.makeText(diagCtx, "목록 진단 정보가 복사되었습니다. 채팅에 붙여 넣어 주세요.", android.widget.Toast.LENGTH_LONG).show()
@@ -2316,7 +2289,7 @@ private fun ExistingSessionPickerDialog(
                         TextButton(onClick = { reloadNonce++ }) { Text("다시 불러오기", fontSize = 12.sp) }
                     } else {
                         LazyColumn(
-                            modifier = Modifier.heightIn(max = 300.dp),
+                            modifier = Modifier.heightIn(max = 260.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             items(items, key = { it.id }) { item ->
@@ -2325,10 +2298,10 @@ private fun ExistingSessionPickerDialog(
                                 }
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { selectedConn?.let { onPick(it, item) } }
+                                        .clickable { onPick(conn, item) }
                                 ) {
                                     Column(
                                         modifier = Modifier.padding(10.dp),
@@ -2355,46 +2328,53 @@ private fun ExistingSessionPickerDialog(
                             }
                         }
                     }
-                }
-            }
-    }
-    val confirmC: @Composable () -> Unit = {
-            if (selectable.isNotEmpty() && !loading) {
-                TextButton(onClick = { reloadNonce++ }) { Text("새로고침") }
-            }
-    }
-    val dismissC: @Composable () -> Unit = {
-            TextButton(onClick = onDismiss) { Text("닫기") }
-    }
-    if (asPanel) {
-        androidx.compose.material3.Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = androidx.compose.material3.AlertDialogDefaults.containerColor,
-            tonalElevation = androidx.compose.material3.AlertDialogDefaults.TonalElevation,
-            modifier = panelModifier
-        ) {
-            Column(modifier = Modifier.padding(20.dp)) {
-                androidx.compose.runtime.CompositionLocalProvider(
-                    androidx.compose.material3.LocalTextStyle provides MaterialTheme.typography.headlineSmall
-                ) { titleC() }
-                Spacer(modifier = Modifier.height(16.dp))
-                textC()
-                Spacer(modifier = Modifier.height(16.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    dismissC()
-                    confirmC()
-                }
+        if (!loading && items.isNotEmpty()) {
+            TextButton(onClick = { reloadNonce++ }, modifier = Modifier.align(Alignment.End)) {
+                Text("새로고침", fontSize = 12.sp)
             }
         }
-    } else {
-        AlertDialog(
-            onDismissRequest = onDismiss,
-            title = titleC,
-            text = textC,
-            confirmButton = confirmC,
-            dismissButton = dismissC
-        )
     }
+}
+
+@Composable
+private fun ExistingSessionPickerDialog(
+    enabledConnections: List<AiConnection>,
+    headlessWebBridge: HeadlessWebBridge,
+    onDismiss: () -> Unit,
+    onPick: (AiConnection, com.mbta.app.webview.ExternalSessionItem) -> Unit
+) {
+    val selectable = enabledConnections.filter {
+        it.usesHiddenWebBridge() || it.kind == ConnectionKind.REMOTE_CONTROL
+    }
+    var selectedConn by remember { mutableStateOf(selectable.firstOrNull()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("기존 세션 불러오기") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (selectable.isEmpty()) {
+                    Text("불러올 수 있는 웹/로컬 브릿지 연결이 없습니다.", fontSize = 13.sp)
+                } else {
+                    if (selectable.size > 1) Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        selectable.forEach { c ->
+                            FilterChip(
+                                selected = c.id == selectedConn?.id,
+                                onClick = { selectedConn = c },
+                                label = { Text(c.labelIn(enabledConnections), fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                    selectedConn?.let { ExistingSessionList(it, headlessWebBridge, onPick) }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("닫기") } }
+    )
 }
 
 private fun formatExternalSessionTime(updatedAt: Long, updatedLabel: String): String {
@@ -2469,7 +2449,7 @@ private fun NewSessionDialog(
     val textC: @Composable () -> Unit = {
             Column(
                 modifier = Modifier
-                    .heightIn(max = 460.dp)
+                    .heightIn(max = 560.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -2528,12 +2508,16 @@ private fun NewSessionDialog(
                                     1.dp,
                                     if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
                                 ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { selectedConnId = conn.id }
+                                modifier = Modifier.fillMaxWidth()
                             ) {
+                              Column {
                                 Row(
-                                    modifier = Modifier.padding(10.dp),
+                                    modifier = Modifier
+                                        .clickable {
+                                            selectedConnId = conn.id
+                                            if (pickerConn?.id != conn.id) pickerConn = null
+                                        }
+                                        .padding(10.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -2557,7 +2541,12 @@ private fun NewSessionDialog(
                                     }
                                     if (conn.usesHiddenWebBridge() || conn.kind == ConnectionKind.REMOTE_CONTROL) {
                                         IconButton(
-                                            onClick = { if (headlessWebBridge != null) pickerConn = conn else onOpenExisting(conn) },
+                                            onClick = {
+                                                // 불러올 AI 가 곧 선택한 AI
+                                                selectedConnId = conn.id
+                                                if (headlessWebBridge == null) onOpenExisting(conn)
+                                                else pickerConn = if (pickerConn?.id == conn.id) null else conn
+                                            },
                                             modifier = Modifier.size(28.dp)
                                         ) {
                                             Icon(
@@ -2569,6 +2558,20 @@ private fun NewSessionDialog(
                                         }
                                     }
                                 }
+                                if (headlessWebBridge != null) {
+                                    androidx.compose.animation.AnimatedVisibility(
+                                        visible = pickerConn?.id == conn.id,
+                                        enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(260)) +
+                                            androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(260)),
+                                        exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(200)) +
+                                            androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(150))
+                                    ) {
+                                        Column(modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp)) {
+                                            ExistingSessionList(conn, headlessWebBridge, onPickExisting)
+                                        }
+                                    }
+                                }
+                              }
                             }
                         }
                     } else {
@@ -2702,40 +2705,22 @@ private fun NewSessionDialog(
         onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        val pickerOpen = pickerConn != null && headlessWebBridge != null
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.Top
+        androidx.compose.material3.Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = androidx.compose.material3.AlertDialogDefaults.containerColor,
+            tonalElevation = androidx.compose.material3.AlertDialogDefaults.TonalElevation,
+            modifier = Modifier.padding(12.dp).fillMaxWidth().widthIn(max = 420.dp)
         ) {
-            androidx.compose.material3.Surface(
-                shape = RoundedCornerShape(28.dp),
-                color = androidx.compose.material3.AlertDialogDefaults.containerColor,
-                tonalElevation = androidx.compose.material3.AlertDialogDefaults.TonalElevation,
-                modifier = if (pickerOpen) Modifier.weight(1f) else Modifier.widthIn(min = 280.dp, max = 420.dp)
-            ) {
-                Column(modifier = Modifier.padding(if (pickerOpen) 18.dp else 24.dp)) {
-                    titleC()
-                    Spacer(modifier = Modifier.height(16.dp))
-                    textC()
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        dismissC()
-                        Spacer(modifier = Modifier.size(8.dp))
-                        confirmC()
-                    }
+            Column(modifier = Modifier.padding(18.dp)) {
+                titleC()
+                Spacer(modifier = Modifier.height(12.dp))
+                textC()
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    dismissC()
+                    Spacer(modifier = Modifier.size(8.dp))
+                    confirmC()
                 }
-            }
-            val pc = pickerConn
-            if (pc != null && headlessWebBridge != null) {
-                ExistingSessionPickerDialog(
-                    enabledConnections = listOf(pc),
-                    headlessWebBridge = headlessWebBridge,
-                    onDismiss = { pickerConn = null },
-                    onPick = onPickExisting,
-                    asPanel = true,
-                    panelModifier = Modifier.weight(1f)
-                )
             }
         }
     }
