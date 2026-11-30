@@ -3327,7 +3327,8 @@ class HeadlessWebBridge(
                             if (cur.count > before.count || (cur.text && cur.text !== before.text)) {
                                 candidate = cur.text;
                             }
-                            if (!candidate && (cur.count === 0 || useBodyFallback) && document.body) {
+                            // Gemini 는 답변 칸이 생기기 전 화면에 늘어난 글이 내가 보낸 질문이라 본문 전체로 대신 읽지 않음
+                            if (!candidate && (useBodyFallback || (cur.count === 0 && kind !== 'GEMINI_WEB')) && document.body) {
                                 var bodyText = document.body.innerText || '';
                                 if (bodyText.length > beforeBodyLen + promptText.length + 5) {
                                     candidate = bodyText.slice(beforeBodyLen).trim();
