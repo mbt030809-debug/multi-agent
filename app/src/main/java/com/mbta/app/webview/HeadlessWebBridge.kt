@@ -24,6 +24,10 @@ import android.widget.FrameLayout
 import com.mbta.app.model.ConnectionKind
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -70,13 +74,14 @@ class HeadlessWebBridge(
     private val targetUrls = mutableMapOf<String, String>()
     /** 선택창을 열어 새로 불러오기 시작한 시각 — 속도 진단 로그용 */
     private val refreshStartedAt = mutableMapOf<String, Long>()
-    /**
-     * 마지막으로 읽은 목록. 선택창을 열면 바로 보여주고 웹에서 다시 읽어 바꿈.
-     * 앱이 켜져 있는 동안만 기억하며 저장하지 않음
-     */
-    private val lastModelLists = mutableMapOf<String, List<String>>()
-    private val lastSessionLists = mutableMapOf<String, List<ExternalSessionItem>>()
+    /** 마지막으로 읽은 목록. 선택창을 열면 바로 보여주고 웹에서 다시 읽어 바꿈 */
+    private val listStore = WebListStore(java.io.File(context.noBackupFilesDir, "web-lists.json"))
+    /** 창별 마지막 전송의 연결 종류·주소 — 답변 뒤 목록을 읽을 때 사용 */
+    private val sendTargets = mutableMapOf<String, Pair<ConnectionKind, String>>()
+    /** 목록별로 마지막에 읽은 시각 — 답변마다 메뉴를 열지 않게 함 */
+    private val listReadAtMs = mutableMapOf<String, Long>()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val logs = ArrayDeque<String>()
 
     init {
@@ -395,13 +400,68 @@ class HeadlessWebBridge(
 
     fun holdForSend(key: String) {
         sendHolds[key] = (sendHolds[key] ?: 0) + 1
+        // 목록을 읽으려고 버튼을 기다리는 중이면 메뉴를 열지 않고 끝냄 (이미 연 메뉴는 닫은 뒤 전송이 이어짐)
+        pool[key]?.evaluateJavascript("window.__mbtaListAbort = true;", null)
     }
 
     fun releaseSendHold(key: String) {
         val left = (sendHolds[key] ?: 0) - 1
         if (left > 0) sendHolds[key] = left else sendHolds.remove(key)
         touch(key)
+        if (left <= 0) scheduleListRead(key)
     }
+
+    private fun scheduleListRead(key: String) {
+        // 세션의 창만. 인수인계 요약용 임시 창과 서브 대화 창은 제외
+        if ('#' !in key || "#summary-" in key || '~' in key) return
+        mainHandler.postDelayed({
+            backgroundScope.launch { readListsWhileOpen(key) }
+        }, AFTER_REPLY_DELAY_MS)
+    }
+
+    /** 새로고침·전송·다른 버튼 동작을 하지 않고 지금 열려 있는 화면에서 읽을 수 있는지 */
+    private fun canReadOpenPage(key: String): Boolean =
+        pool[key] != null && loadedUrls[key] == true && !isAnswering(key) &&
+            key !in keepAliveKeys && lockFor(key).isLocked.not()
+
+    /** 답변이 끝난 뒤 아직 열려 있는 창에서 목록을 읽어 둠 */
+    private suspend fun readListsWhileOpen(key: String) {
+        if (!canReadOpenPage(key)) return
+        if (hasWebQuestion(key) || !canReadOpenPage(key)) return
+        val (kind, url) = sendTargets[key] ?: return
+        val connectionId = key.substringBefore('#')
+
+        // 세션 목록은 아무것도 누르지 않고, 화면에 있는 사이드바의 링크만 합침
+        fetchWebSessions(key, kind, url, passive = true) { found ->
+            if (found.isNotEmpty()) {
+                listStore.saveSessions(connectionId, SessionListMerge.merge(listStore.sessions(connectionId).orEmpty(), found))
+            }
+            log("listWhileOpen key=$key sessions=${found.size}")
+        }
+
+        for (efforts in listOf(false, true)) {
+            val cacheKey = listCacheKey(key, efforts)
+            val readAt = listReadAtMs[cacheKey]
+            if (readAt != null && System.currentTimeMillis() - readAt < LIST_REREAD_MS) continue
+            if (!canReadOpenPage(key)) return
+            lockFor(key).withLock {
+                activate(key)
+                try {
+                    val names = readModelMenu(key, efforts)
+                    listReadAtMs[cacheKey] = System.currentTimeMillis()
+                    if (names.isNotEmpty()) listStore.saveModels(cacheKey, names)
+                    // 메뉴가 닫히기 전에 다음 전송이 입력하지 않게 잠시 둠
+                    kotlinx.coroutines.delay(500L)
+                } finally {
+                    deactivate(key)
+                }
+            }
+        }
+    }
+
+    /** 모델 목록은 연결마다 같고, effort 는 세션의 모델에 따라 달라 창마다 기억 */
+    private fun listCacheKey(key: String, efforts: Boolean): String =
+        if (efforts) "efforts:$key" else "models:${key.substringBefore('#')}"
 
     /** 답변 중이라 새로고침·목록 읽기를 할 수 없는 창인지 */
     fun isAnswering(key: String): Boolean = isBusy(key) || (sendHolds[key] ?: 0) > 0
@@ -871,6 +931,7 @@ class HeadlessWebBridge(
         onDone: (String, Long, Long) -> Unit,
         onError: (String) -> Unit
     ) {
+        sendTargets[key] = kind to url
         val wv = getOrCreateWebView(key, conversationUrl.ifBlank { url })
         // 모델 목록을 읽으려고 버튼을 기다리는 중이면, 전송 도중에 메뉴가 열리지 않게 중단
         wv.evaluateJavascript("window.__mbtaListAbort = true;", null)
@@ -1102,9 +1163,8 @@ class HeadlessWebBridge(
         efforts: Boolean = false,
         onEarly: (List<String>) -> Unit = {}
     ): List<String> = withContext(Dispatchers.Main) {
-        // 모델 목록은 연결마다 같고, effort 는 세션의 모델에 따라 달라 창마다 기억
-        val cacheKey = if (efforts) "efforts:$key" else "models:${key.substringBefore('#')}"
-        val remembered = lastModelLists[cacheKey]
+        val cacheKey = listCacheKey(key, efforts)
+        val remembered = listStore.models(cacheKey)
         if (remembered != null) onEarly(remembered)
         // 전송·생성 중에는 메뉴를 열면 입력이 섞이거나 답변에 영향을 줄 수 있어 읽지 않음
         if (isAnswering(key)) return@withContext emptyList<String>()
@@ -1131,7 +1191,12 @@ class HeadlessWebBridge(
                 kotlinx.coroutines.delay(if (triedAfterLoad) IdleWebViewPolicy.SETTLE_MS else 1500L)
                 names = readModelMenu(key, efforts)
             }
-            if (names.isEmpty()) logRenderState(key, "$label-empty") else lastModelLists[cacheKey] = names
+            if (names.isEmpty()) {
+                logRenderState(key, "$label-empty")
+            } else {
+                listStore.saveModels(cacheKey, names)
+                listReadAtMs[cacheKey] = System.currentTimeMillis()
+            }
             names
         }
     }
@@ -1664,6 +1729,8 @@ class HeadlessWebBridge(
         kind: ConnectionKind = ConnectionKind.GEMINI_WEB,
         url: String = "",
         isWanted: () -> Boolean = { true },
+        passive: Boolean = false,
+        onPartial: (List<ExternalSessionItem>) -> Unit = {},
         onResult: (List<ExternalSessionItem>) -> Unit
     ) {
         val wv = pool[key] ?: if (url.isNotBlank()) getOrCreateWebView(key, url) else null
@@ -1740,7 +1807,16 @@ class HeadlessWebBridge(
                     }
 
                     var links = queryAllDeep('a[href]');
+                    // 아무것도 누르지 않고 읽을 때는 대화 본문의 링크가 섞이지 않게 사이드바 영역만 봄
+                    var navOnly = $passive;
+                    function inNav(el) {
+                        for (var cur = el; cur; cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host)) {
+                            if (cur.tagName === 'NAV' || cur.tagName === 'ASIDE' || (cur.getAttribute && cur.getAttribute('role') === 'navigation')) return true;
+                        }
+                        return false;
+                    }
                     for (var i = 0; i < links.length; i++) {
+                        if (navOnly && !inNav(links[i])) continue;
                         var href = links[i].href || '';
                         if (!/(\/c\/[^\/?#]+|\/chat\/[^\/?#]+|\/app\/[^\/?#]+|\/r\/[^\/?#]+|\/gem\/[^\/?#]+\/[^\/?#]+|\/code\/(?:sessions?\/)?(?:session_)?[A-Za-z0-9_-]{8,})/.test(href)) continue;
                         if (/\/(new|settings|pricing|login|signin|about|faq|updates|extensions|gems)(\/|$|\?)/i.test(href)) continue;
@@ -1850,6 +1926,11 @@ class HeadlessWebBridge(
             return list
         }
 
+        if (passive) {
+            wv.evaluateJavascript(scrapeJs) { raw -> onResult(parseResult(raw)) }
+            return
+        }
+
         val startedAt = System.currentTimeMillis()
         var loadedSeenAt: Long? = null
         var sidebarDone = false
@@ -1884,6 +1965,7 @@ class HeadlessWebBridge(
                     log("fetchWebSessions key=$key kind=${kind.name} waited=${now - startedAt}ms afterLoad=$afterLoad found=${list.size}")
                     onResult(list)
                 } else {
+                    if (list.isNotEmpty()) onPartial(list)
                     val mayOpenSidebar = afterLoad != null || now - startedAt >= SessionListWait.SIDEBAR_BEFORE_LOAD_MS
                     if (mayOpenSidebar && !sidebarDone && now - sidebarTriedAt >= SessionListWait.SIDEBAR_RETRY_MS) {
                         sidebarTriedAt = now
@@ -1911,25 +1993,42 @@ class HeadlessWebBridge(
         url: String,
         onEarly: (List<ExternalSessionItem>) -> Unit = {}
     ): List<ExternalSessionItem> = withContext(Dispatchers.Main) {
-        val remembered = lastSessionLists[key]
+        val remembered = listStore.sessions(key)
         if (remembered != null) onEarly(remembered)
+        var shown = remembered.orEmpty()
+        // 읽히는 대로 전의 목록 위에 끼워 넣어 보여줌
+        val showPartial: (List<ExternalSessionItem>) -> Unit = { partial ->
+            val merged = SessionListMerge.merge(shown, partial)
+            if (merged != shown) {
+                shown = merged
+                onEarly(merged)
+            }
+        }
         val readOpenPage: suspend () -> Unit = {
-            if (remembered == null && loadedUrls[key] == true) {
-                val early = withTimeoutOrNull(EARLY_SESSIONS_MS) { awaitSessions(key, kind, url) }.orEmpty()
-                if (early.isNotEmpty()) onEarly(early)
+            if (loadedUrls[key] == true) {
+                val early = withTimeoutOrNull(EARLY_SESSIONS_MS) { awaitSessions(key, kind, url, showPartial) }.orEmpty()
+                if (early.isNotEmpty()) showPartial(early)
             }
         }
         userAction(key, url, "sessions", readOpenPage) {
-            val list = awaitSessions(key, kind, url)
-            if (list.isNotEmpty()) lastSessionLists[key] = list
-            list
+            val read = awaitSessions(key, kind, url, showPartial)
+            if (read.isEmpty()) return@userAction read
+            // 로딩이 끝난 화면에서 읽었으면 전체 목록으로 바꿔 삭제·이름 변경까지 반영
+            val result = if (loadedUrls[key] == true) read else SessionListMerge.merge(shown, read)
+            listStore.saveSessions(key, result)
+            result
         }
     }
 
-    private suspend fun awaitSessions(key: String, kind: ConnectionKind, url: String): List<ExternalSessionItem> {
+    private suspend fun awaitSessions(
+        key: String,
+        kind: ConnectionKind,
+        url: String,
+        onPartial: (List<ExternalSessionItem>) -> Unit
+    ): List<ExternalSessionItem> {
         val result = CompletableDeferred<List<ExternalSessionItem>>()
         try {
-            fetchWebSessions(key, kind, url, isWanted = { !result.isCancelled }) { result.complete(it) }
+            fetchWebSessions(key, kind, url, isWanted = { !result.isCancelled }, onPartial = onPartial) { result.complete(it) }
             return result.await()
         } finally {
             // 목록을 닫으면 읽기도 멈춤
@@ -2508,8 +2607,9 @@ class HeadlessWebBridge(
         hiddenHost = null
         activeViews.clear()
         refreshStartedAt.clear()
-        lastModelLists.clear()
-        lastSessionLists.clear()
+        backgroundScope.coroutineContext.cancelChildren()
+        sendTargets.clear()
+        listReadAtMs.clear()
         sendHolds.clear()
         actionLocks.clear()
         sleptUrls.clear()
@@ -3093,6 +3193,10 @@ class HeadlessWebBridge(
             "(!window.__mbtaOldPage && /^https?:/.test(location.protocol) && !!document.body && document.body.getElementsByTagName('*').length > 0)"
 
         /** 새로고침 전에 열린 화면의 세션 목록을 읽어 보는 시간 */
+        /** 답변이 끝난 뒤 목록을 읽기까지의 여유 (대기 중인 다음 전송이 먼저 시작되게) */
+        private const val AFTER_REPLY_DELAY_MS = 1_500L
+        /** 답변 뒤에 같은 목록의 메뉴를 다시 여는 최소 간격 */
+        private const val LIST_REREAD_MS = 10 * 60_000L
         private const val EARLY_SESSIONS_MS = 2_000L
 
         private const val MOBILE_UA =
