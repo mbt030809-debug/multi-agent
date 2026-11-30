@@ -97,6 +97,10 @@ import com.mbta.app.agent.withAskMarker
 import com.mbta.app.chat.ChatEnv
 import com.mbta.app.chat.ChatRunState
 import com.mbta.app.chat.ChatRunner
+import com.mbta.app.chat.HandoffEnv
+import com.mbta.app.chat.HandoffRequest
+import com.mbta.app.chat.HandoffRunner
+import com.mbta.app.chat.HandoffText
 import com.mbta.app.data.SessionRepository
 import com.mbta.app.data.WorkspaceStore
 import com.mbta.app.service.AgentKeepAliveService
@@ -168,6 +172,8 @@ fun MainScreen(
     var loginConnection by remember { mutableStateOf<AiConnection?>(null) }
     var showTokenDashboard by remember { mutableStateOf(false) }
     var showGlobalSearch by remember { mutableStateOf(false) }
+    // 세션 전달의 요약이 실패하면 (요청, 실패한 AI, 이유) → 다른 AI 선택 창
+    var handoffFailure by remember { mutableStateOf<Triple<HandoffRequest, AiConnection?, String>?>(null) }
     // 일반 대화 실행 상태 (ChatRunner 와 화면이 같은 인스턴스를 씀)
     val chatState = remember { ChatRunState() }
     var showGitDialog by remember { mutableStateOf(false) }
@@ -759,6 +765,36 @@ fun MainScreen(
     }
     chatRunner = ChatRunner(sessionRepo, chatState, gateway, scope, chatEnv)
 
+    val handoffEnv = object : HandoffEnv {
+        override suspend fun gitSnapshot(dir: String): String {
+            val st = GitBridgeClient.fetchStatus(dir)
+            if (!st.isGit) return ""
+            return buildString {
+                append("[현재 Git 상태]\n")
+                if (st.branch.isNotBlank()) append("- 브랜치: ${st.branch}\n")
+                if (st.files.isNotEmpty()) append("- 변경 파일:\n").append(st.files.take(20).joinToString("\n")).append("\n")
+                if (st.diff.isNotBlank()) append("- 최근 Diff 요약:\n").append(st.diff.take(1500)).append("\n")
+            }
+        }
+        override fun releaseWeb(key: String) {
+            headlessWebBridge.releaseWebView(key)
+            forgetWebApplied(key)
+        }
+        override fun onReplaced(session: AgentSession, target: AiConnection) {
+            if (target.usesHiddenWebBridge()) {
+                val key = com.mbta.app.model.webSessionKey(target.id, session.id)
+                forgetWebApplied(key)
+                headlessWebBridge.getOrCreateWebView(key, target.endpointUrl)
+                headlessWebBridge.navigateIfNeeded(key, target.endpointUrl)
+            }
+        }
+        override fun onSummaryFailed(request: HandoffRequest, failed: AiConnection?, reason: String) {
+            handoffFailure = Triple(request, failed, reason)
+            chatEnv.notifyEvent(request.sessionId, "❌ 인수인계 요약 실패", reason.take(140), true, emptyList())
+        }
+    }
+    val handoffRunner = HandoffRunner(sessionRepo, chatState, gateway, scope, chatRunner, chatEnv, handoffEnv)
+
     fun handoffSession(
         fromSession: AgentSession,
         targetConn: AiConnection,
@@ -766,96 +802,7 @@ fun MainScreen(
         includeGit: Boolean = true,
         autoSend: Boolean = true
     ) {
-        val prevConn = enabledConnections.find { it.id == fromSession.connectionId }
-        if (sendingMap[fromSession.id] == true && prevConn != null) {
-            chatRunner.cancelSessionTask(fromSession, prevConn, drainQueue = false)
-        }
-        scope.launch {
-            val nonSys = fromSession.messages.filter { it.role != MessageRole.SYSTEM }
-            val pinned = nonSys.filter { it.isPinned }
-            val handoffProject = projects.find { it.id == fromSession.projectId } ?: activeProject
-            val effectiveDir = fromSession.worktreePath.ifBlank { handoffProject.workDir }
-            val gitSnapshot = if (includeGit && effectiveDir.isNotBlank()) {
-                val st = GitBridgeClient.fetchStatus(effectiveDir)
-                if (st.isGit) {
-                    buildString {
-                        append("[현재 Git 상태]\n")
-                        if (st.branch.isNotBlank()) append("- 브랜치: ${st.branch}\n")
-                        if (st.files.isNotEmpty()) append("- 변경 파일:\n").append(st.files.take(20).joinToString("\n")).append("\n")
-                        if (st.diff.isNotBlank()) append("- 최근 Diff 요약:\n").append(st.diff.take(1500)).append("\n")
-                    }
-                } else ""
-            } else ""
-
-            val contextBody = buildString {
-                append("[세션 인수인계 — 기존 세션 '${fromSession.title}' (${prevConn?.name ?: "이전 AI"} → ${targetConn.name})]\n")
-                append("[현재 프로젝트] ${handoffProject.name}")
-                if (effectiveDir.isNotBlank()) append(" · 작업 경로: $effectiveDir")
-                append("\n※ 이어서 작업할 대상은 위 프로젝트입니다. 아래 과거 대화에 등장하는 다른 프로젝트·앱(예: 키보드 앱)은 이미 끝났거나 별개 작업이므로, 사용자가 명시하지 않는 한 그쪽으로 작업하지 마세요. 최근 대화 원문과 핀 고정 내용을 최우선으로 따르세요.\n")
-                if (pinned.isNotEmpty()) {
-                    append("\n### 📌 핀 고정된 핵심 내용\n")
-                    pinned.forEach { m ->
-                        val who = if (m.role == MessageRole.USER) "User" else (m.agentName.ifBlank { "Assistant" })
-                        append("[$who]: ${m.content.take(1200)}\n\n")
-                    }
-                }
-                if (smartSummary && nonSys.size > 4) {
-                    val olderAll = nonSys.dropLast(4)
-                    val older = olderAll.takeLast(60)
-                    val recent = nonSys.takeLast(4)
-                    append("\n### 이전 대화 핵심 흐름 (최근 ${older.size}개 메시지 압축${if (olderAll.size > older.size) ", 더 오래된 ${olderAll.size - older.size}개 생략" else ""})\n")
-                    older.forEach { m ->
-                        val who = if (m.role == MessageRole.USER) "User" else (m.agentName.ifBlank { "Assistant" })
-                        val compact = m.content.replace(Regex("\\s+"), " ").trim().take(240)
-                        append("- [$who]: $compact\n")
-                    }
-                    append("\n### 최근 대화 원문\n")
-                    recent.forEach { m ->
-                        val who = if (m.role == MessageRole.USER) "User" else (m.agentName.ifBlank { "Assistant" })
-                        append("[$who]: ${m.content.take(2000)}\n\n")
-                    }
-                } else {
-                    append("\n### 이전 대화 원문\n")
-                    nonSys.forEach { m ->
-                        val who = if (m.role == MessageRole.USER) "User" else (m.agentName.ifBlank { "Assistant" })
-                        append("[$who]: ${m.content}\n\n")
-                    }
-                }
-                if (gitSnapshot.isNotBlank()) {
-                    append("\n").append(gitSnapshot)
-                }
-                append("\n위 인수인계 맥락을 정확히 숙지했다면 핵심만 2~3줄로 확인 응답해 주세요. 바로 이어서 작업하겠습니다.")
-            }
-
-            val isSameAi = targetConn.id == fromSession.connectionId
-            val modeLabel = if (smartSummary) "스마트 압축" else "전체 원문"
-            val bannerMsg = ChatMessage(
-                id = "msg_${UUID.randomUUID()}",
-                role = MessageRole.SYSTEM,
-                content = if (isSameAi) {
-                    "🔄 ${targetConn.labelIn(connections)} 새 세션으로 리프레시 이관 ($modeLabel)${if (!autoSend) "\n\n$contextBody" else ""}"
-                } else {
-                    "🔄 ${prevConn?.labelIn(connections) ?: "이전 AI"} → ${targetConn.labelIn(connections)} 세션 이관 ($modeLabel)${if (!autoSend) "\n\n$contextBody" else ""}"
-                }
-            )
-            val replaced = fromSession.copy(
-                connectionId = targetConn.id,
-                selectedModel = if (isSameAi) fromSession.selectedModel else "",
-                selectedEffort = if (isSameAi) fromSession.selectedEffort else "",
-                webConversationUrl = "",
-                cliSessionId = "",
-                messages = listOf(bannerMsg)
-            )
-            sessionRepo.update { list -> list.map { if (it.id == fromSession.id) replaced else it } }
-
-            if (targetConn.usesHiddenWebBridge()) {
-                headlessWebBridge.getOrCreateWebView(com.mbta.app.model.webSessionKey(targetConn.id, fromSession.id), targetConn.endpointUrl)
-                headlessWebBridge.navigateIfNeeded(com.mbta.app.model.webSessionKey(targetConn.id, fromSession.id), targetConn.endpointUrl)
-            }
-            if (autoSend) {
-                chatRunner.send(replaced, targetConn, contextBody)
-            }
-        }
+        handoffRunner.start(HandoffRequest(fromSession.id, targetConn, smartSummary, includeGit, autoSend))
     }
 
     fun deleteSession(session: AgentSession) {
@@ -947,18 +894,6 @@ fun MainScreen(
         }
     }
 
-    fun togglePinMessage(sessionId: String, messageId: String) {
-        sessionRepo.update { list ->
-            list.map { s ->
-                if (s.id == sessionId) {
-                    s.copy(messages = s.messages.map { m ->
-                        if (m.id == messageId) m.copy(isPinned = !m.isPinned) else m
-                    })
-                } else s
-            }
-        }
-    }
-
     LaunchedEffect(pendingNotifSessionId, pendingNotifReply) {
         val targetSid = pendingNotifSessionId ?: return@LaunchedEffect
         val targetSess = sessions.find { it.id == targetSid }
@@ -998,7 +933,9 @@ fun MainScreen(
         lastRefreshAtMap[sess.id] = now
 
         val conn = connections.find { it.id == sess.connectionId } ?: return
-        val mergeFetched: (List<ChatMessage>) -> Unit = { fetched ->
+        val mergeFetched: (List<ChatMessage>) -> Unit = { raw ->
+            // 중지·실패한 인수인계 요약의 요청과 답은 앱 대화에 가져오지 않음
+            val fetched = HandoffText.withoutSummaryExchange(raw)
             if (fetched.isNotEmpty() && sendingMap[sess.id] != true) {
                 val latestSess = sessions.find { it.id == sess.id }
                 val curNonSys = latestSess?.messages?.filter { it.role != MessageRole.SYSTEM }.orEmpty()
@@ -1543,7 +1480,6 @@ fun MainScreen(
                             if (primaryConn != null) chatRunner.sendQueuedNow(primarySession, primaryConn, idx)
                         },
                         onRenameSession = { newTitle -> renameSession(primarySession, newTitle) },
-                        onTogglePinMessage = { msgId -> togglePinMessage(primarySession.id, msgId) },
                         onStopSubagent = { runId -> stopSubagentRun(primarySession.id, runId) },
                         onResetSubagents = { resetSubConversations((primarySession).id) },
                         onRetrySubagent = { runId -> retrySubagentRun(primarySession.id, runId) },
@@ -1603,7 +1539,6 @@ fun MainScreen(
                                 if (primaryConn != null) chatRunner.sendQueuedNow(primarySession, primaryConn, idx)
                             },
                             onRenameSession = { newTitle -> renameSession(primarySession, newTitle) },
-                            onTogglePinMessage = { msgId -> togglePinMessage(primarySession.id, msgId) },
                             onStopSubagent = { runId -> stopSubagentRun(primarySession.id, runId) },
                             onResetSubagents = { resetSubConversations((primarySession).id) },
                             onRetrySubagent = { runId -> retrySubagentRun(primarySession.id, runId) },
@@ -1667,7 +1602,6 @@ fun MainScreen(
                                 if (primaryConn != null) chatRunner.sendQueuedNow(primarySession, primaryConn, idx)
                             },
                             onRenameSession = { newTitle -> renameSession(primarySession, newTitle) },
-                            onTogglePinMessage = { msgId -> togglePinMessage(primarySession.id, msgId) },
                             onStopSubagent = { runId -> stopSubagentRun((secondarySession ?: primarySession).id, runId) },
                             onResetSubagents = { resetSubConversations((secondarySession ?: primarySession).id) },
                             onRetrySubagent = { runId -> retrySubagentRun((secondarySession ?: primarySession).id, runId) },
@@ -1730,7 +1664,6 @@ fun MainScreen(
                                 if (primaryConn != null) chatRunner.sendQueuedNow(primarySession, primaryConn, idx)
                             },
                             onRenameSession = { newTitle -> renameSession(primarySession, newTitle) },
-                            onTogglePinMessage = { msgId -> togglePinMessage(primarySession.id, msgId) },
                             onStopSubagent = { runId -> stopSubagentRun(primarySession.id, runId) },
                             onResetSubagents = { resetSubConversations((primarySession).id) },
                             onRetrySubagent = { runId -> retrySubagentRun(primarySession.id, runId) },
@@ -1794,7 +1727,6 @@ fun MainScreen(
                                 if (primaryConn != null) chatRunner.sendQueuedNow(primarySession, primaryConn, idx)
                             },
                             onRenameSession = { newTitle -> renameSession(primarySession, newTitle) },
-                            onTogglePinMessage = { msgId -> togglePinMessage(primarySession.id, msgId) },
                             onStopSubagent = { runId -> stopSubagentRun((secondarySession ?: primarySession).id, runId) },
                             onResetSubagents = { resetSubConversations((secondarySession ?: primarySession).id) },
                             onRetrySubagent = { runId -> retrySubagentRun((secondarySession ?: primarySession).id, runId) },
@@ -1878,6 +1810,37 @@ fun MainScreen(
             onResetAll = onResetAllTokens,
             onRefreshQuotas = { refreshAllQuotas(force = true) },
             onDismiss = { showTokenDashboard = false }
+        )
+    }
+
+    handoffFailure?.let { (request, failed, reason) ->
+        AlertDialog(
+            onDismissRequest = { handoffFailure = null },
+            title = { Text("요약하지 못했습니다", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(reason.take(400), fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                    Text(
+                        "기존 대화는 그대로입니다. 다른 AI를 고르면 앱에 저장된 대화를 보내 요약합니다. 앱에 없는 작업 내용은 요약에 담기지 않습니다.",
+                        fontSize = 12.sp
+                    )
+                    enabledConnections
+                        .filter { it.id != failed?.id && it.kind != ConnectionKind.TERMUX_CLI }
+                        .forEach { conn ->
+                            TextButton(
+                                onClick = {
+                                    handoffFailure = null
+                                    handoffRunner.start(request.copy(summarizer = conn))
+                                }
+                            ) { Text("${conn.labelIn(enabledConnections)}(으)로 요약", fontSize = 13.sp) }
+                        }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { handoffFailure = null }) { Text("닫기") } }
         )
     }
 

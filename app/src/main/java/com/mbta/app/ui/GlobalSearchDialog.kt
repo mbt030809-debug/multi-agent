@@ -14,7 +14,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
@@ -55,7 +54,7 @@ fun GlobalSearchDialog(
     onDismiss: () -> Unit
 ) {
     var query by remember { mutableStateOf("") }
-    var filterMode by remember { mutableStateOf(0) } // 0 = 전체, 1 = 핀 고정, 2 = 현재 프로젝트
+    var filterMode by remember { mutableStateOf(0) } // 0 = 전체, 2 = 현재 프로젝트
 
     val projectById = remember(projects) { projects.associateBy { it.id } }
     val hits = remember(query, filterMode, sessions, activeProjectId) {
@@ -66,7 +65,6 @@ fun GlobalSearchDialog(
             val proj = projectById[sess.projectId]
             sess.messages.asReversed().forEach { msg ->
                 if (msg.role == MessageRole.SYSTEM) return@forEach
-                if (filterMode == 1 && !msg.isPinned) return@forEach
                 val matchesQuery = q.isEmpty() ||
                     msg.content.lowercase().contains(q) ||
                     sess.title.lowercase().contains(q) ||
@@ -76,12 +74,12 @@ fun GlobalSearchDialog(
                 }
             }
         }
-        if (filterMode == 1 || q.isNotEmpty()) out.take(60) else out.take(30)
+        if (q.isNotEmpty()) out.take(60) else out.take(30)
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("통합 검색 · 핀 고정", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+        title = { Text("통합 검색", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
@@ -99,11 +97,6 @@ fun GlobalSearchDialog(
                         label = { Text("전체", fontSize = 11.sp) }
                     )
                     FilterChip(
-                        selected = filterMode == 1,
-                        onClick = { filterMode = 1 },
-                        label = { Text("핀 고정", fontSize = 11.sp) }
-                    )
-                    FilterChip(
                         selected = filterMode == 2,
                         onClick = { filterMode = 2 },
                         label = { Text("현재 프로젝트", fontSize = 11.sp) }
@@ -111,8 +104,7 @@ fun GlobalSearchDialog(
                 }
                 if (hits.isEmpty()) {
                     Text(
-                        text = if (filterMode == 1) "핀 고정된 메시지가 없습니다. 말풍선 상단의 핀 아이콘을 눌러 고정해 보세요."
-                        else "검색 결과가 없습니다.",
+                        text = "검색 결과가 없습니다.",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(vertical = 12.dp)
@@ -141,14 +133,6 @@ fun GlobalSearchDialog(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
-                                        if (hit.message.isPinned) {
-                                            Icon(
-                                                Icons.Default.PushPin,
-                                                contentDescription = "핀",
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(12.dp)
-                                            )
-                                        }
                                         Text(
                                             text = "${hit.project?.name ?: "프로젝트"} · ${hit.session.title}",
                                             fontSize = 10.sp,

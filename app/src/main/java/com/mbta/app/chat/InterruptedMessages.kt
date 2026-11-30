@@ -25,9 +25,16 @@ object InterruptedMessages {
         var changed = false
         val messages = session.messages.mapIndexed { i, m ->
             val closed = if (i > lastUser && m.role == MessageRole.ASSISTANT) close(m.content, notice) else null
-            if (closed == null) m else {
-                changed = true
-                m.copy(content = closed, isError = true)
+            when {
+                closed != null -> {
+                    changed = true
+                    m.copy(content = closed, isError = true)
+                }
+                m.role == MessageRole.SYSTEM && m.content.startsWith(HandoffText.PROGRESS_PREFIX) -> {
+                    changed = true
+                    m.copy(content = "$notice (인수인계 요약 중단 — 기존 대화는 그대로입니다)")
+                }
+                else -> m
             }
         }
         val runs = session.subagentRuns.map { r ->

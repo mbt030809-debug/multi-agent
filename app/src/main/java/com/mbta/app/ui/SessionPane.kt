@@ -55,7 +55,6 @@ import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.GppMaybe
-import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
@@ -104,6 +103,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.mbta.app.agent.stripAskMarker
+import com.mbta.app.chat.HandoffText
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AgentTokenUsage
 import com.mbta.app.model.AiConnection
@@ -505,7 +505,6 @@ fun SessionPane(
     onRemoveQueued: (Int) -> Unit = {},
     onSendQueuedNow: (Int) -> Unit = {},
     onRenameSession: (String) -> Unit = {},
-    onTogglePinMessage: (String) -> Unit = {},
     drafts: SessionDraftStore? = null,
     onStopSubagent: (String) -> Unit = {},
     onRetrySubagent: (String) -> Unit = {},
@@ -538,6 +537,8 @@ fun SessionPane(
         }
     }
     var showHandoffDialog by remember { mutableStateOf(false) }
+    // 인수인계 요약 중인 세션
+    val isSummarizing = session.messages.any { it.role == MessageRole.SYSTEM && it.content.startsWith(HandoffText.PROGRESS_PREFIX) }
     var showAttachOrchDialog by remember { mutableStateOf(false) }
     var showModelMenu by remember { mutableStateOf(false) }
     var showEffortMenu by remember { mutableStateOf(false) }
@@ -1053,7 +1054,7 @@ fun SessionPane(
                             } while (event.changes.any { it.pressed })
                         }
                     },
-                contentPadding = PaddingValues(start = 25.dp, end = 25.dp, top = 3.dp, bottom = 6.dp),
+                contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 3.dp, bottom = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 itemsIndexed(session.messages, key = { _, m -> m.id }) { idx, msg ->
@@ -1065,11 +1066,10 @@ fun SessionPane(
                         onRetryLast = onRetryLast,
                         onQuoteToInput = { quoted ->
                             inputText = if (inputText.isBlank()) quoted else "$inputText\n$quoted"
-                        },
-                        onTogglePin = { onTogglePinMessage(msg.id) }
+                        }
                     )
                 }
-                if (isSending && session.messages.lastOrNull()?.role != MessageRole.ASSISTANT) {
+                if (isSending && !isSummarizing && session.messages.lastOrNull()?.role != MessageRole.ASSISTANT) {
                     item(key = "waiting_spinner") {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
                             Surface(
@@ -1225,7 +1225,7 @@ fun SessionPane(
                     stalledSec = headlessWebBridge.stalledSeconds(session.id)
                 }
             }
-            if (isSending && stalledSec > 0L && parseAskMarker(session.messages.lastOrNull()?.content.orEmpty()) == null) {
+            if (isSending && !isSummarizing && stalledSec > 0L && parseAskMarker(session.messages.lastOrNull()?.content.orEmpty()) == null) {
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
                     modifier = Modifier.fillMaxWidth()
@@ -1702,8 +1702,7 @@ fun SessionPane(
                     ) {
                         if (inputText.isEmpty()) {
                             Text(
-                                text = if (connection.kind == ConnectionKind.TERMUX_CLI) "Termux 명령어 입력..."
-                                else "${connection.labelIn(enabledConnections)}에게 메시지 입력...",
+                                text = "메세지 입력",
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                                 maxLines = 1
@@ -2052,6 +2051,12 @@ fun SessionPane(
                             )
                         }
                     }
+                    Text(
+                        text = if (smartSummary) "기존 AI가 핵심 내용과 파일 경로를 요약하고, 최근 대화 ${HandoffText.RECENT_COUNT}개는 원문으로 보냅니다. AI 사용량이 추가로 듭니다."
+                        else "앱에 저장된 대화 전체를 요약 없이 보냅니다.",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     if (project.workDir.isNotBlank()) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -2259,8 +2264,7 @@ private fun ChatBubble(
     fontScale: Float = 1f,
     isStreaming: Boolean = false,
     onRetryLast: () -> Unit,
-    onQuoteToInput: (String) -> Unit = {},
-    onTogglePin: () -> Unit = {}
+    onQuoteToInput: (String) -> Unit = {}
 ) {
     when (message.role) {
         MessageRole.SYSTEM -> {
@@ -2274,7 +2278,7 @@ private fun ChatBubble(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (message.content.contains("불러오는 중")) {
+                    if (message.content.contains("불러오는 중") || message.content.startsWith(HandoffText.PROGRESS_PREFIX)) {
                         CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                     }
                     Text(
@@ -2319,14 +2323,6 @@ private fun ChatBubble(
                         ) {
                             ActionSquareBadge("C") { clipboard.setText(AnnotatedString(stripAttMarker(message.content))) }
                             ActionSquareBadge("P") { onQuoteToInput(stripAttMarker(message.content)) }
-                            Icon(
-                                Icons.Default.PushPin,
-                                contentDescription = if (message.isPinned) "핀 해제" else "핀 고정",
-                                tint = if (message.isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.45f),
-                                modifier = Modifier
-                                    .size(15.dp)
-                                    .clickable { onTogglePin() }
-                            )
                         }
                     }
                 }
@@ -2343,41 +2339,9 @@ private fun ChatBubble(
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = bubbleColor,
-                    modifier = Modifier.fillMaxWidth().padding(end = 20.dp)
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (message.agentName.isNotBlank()) {
-                                Text(
-                                    text = message.agentName,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (message.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                                )
-                            } else {
-                                Spacer(modifier = Modifier.size(1.dp))
-                            }
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    Icons.Default.PushPin,
-                                    contentDescription = if (message.isPinned) "핀 해제" else "핀 고정",
-                                    tint = if (message.isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                                    modifier = Modifier
-                                        .size(15.dp)
-                                        .clickable { onTogglePin() }
-                                )
-                                ActionSquareBadge("C") { clipboard.setText(AnnotatedString(message.content)) }
-                                ActionSquareBadge("P") { onQuoteToInput(message.content) }
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(2.dp))
                         if (isStreaming && (stripAskMarker(message.content) == "응답 대기 중..." || stripAskMarker(message.content) == "⏳ 작업 중...")) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -2434,13 +2398,20 @@ private fun ChatBubble(
                                 Text("다시 시도", fontSize = 11.sp)
                             }
                         }
-                        if (message.inputTokens > 0L || message.outputTokens > 0L) {
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = "입력 ${formatTokens(message.inputTokens)} · 출력 ${formatTokens(message.outputTokens)}",
-                                fontSize = 9.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                            )
+                        Row(
+                            modifier = Modifier.padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ActionSquareBadge("C") { clipboard.setText(AnnotatedString(message.content)) }
+                            ActionSquareBadge("P") { onQuoteToInput(message.content) }
+                            if (message.inputTokens > 0L || message.outputTokens > 0L) {
+                                Text(
+                                    text = "입력 ${formatTokens(message.inputTokens)} · 출력 ${formatTokens(message.outputTokens)}",
+                                    fontSize = 9.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                )
+                            }
                         }
                     }
                 }

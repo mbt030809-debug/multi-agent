@@ -1,0 +1,218 @@
+package com.mbta.app.chat
+
+import com.mbta.app.agent.AgentGateway
+import com.mbta.app.agent.AgentReply
+import com.mbta.app.agent.AgentRequest
+import com.mbta.app.agent.DirectPort
+import com.mbta.app.agent.WebPort
+import com.mbta.app.data.SessionRepository
+import com.mbta.app.data.SessionStorage
+import com.mbta.app.model.AgentSession
+import com.mbta.app.model.AiConnection
+import com.mbta.app.model.ChatMessage
+import com.mbta.app.model.ConnectionKind
+import com.mbta.app.model.MessageRole
+import com.mbta.app.model.Project
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class HandoffRunnerTest {
+    private val old = AiConnection(id = "old", name = "OLD", kind = ConnectionKind.CLAUDE_API)
+    private val next = AiConnection(id = "new", name = "NEW", kind = ConnectionKind.OPENAI_API)
+    private val helper = AiConnection(id = "help", name = "HELP", kind = ConnectionKind.GEMINI_API)
+    private val cli = AiConnection(id = "cli", name = "CLI", kind = ConnectionKind.TERMUX_CLI)
+
+    private val summary = "목표: 앱 수정\n파일 경로: /home/a/Main.kt\n남은 일: 빌드"
+
+    private val talk = (1..6).map {
+        ChatMessage(id = "m$it", role = if (it % 2 == 1) MessageRole.USER else MessageRole.ASSISTANT, content = "글$it")
+    }
+
+    private class FakeStorage(var stored: List<AgentSession>) : SessionStorage {
+        override fun loadSessions(): List<AgentSession> = stored
+        override fun saveSessions(sessions: List<AgentSession>) { stored = sessions }
+    }
+
+    private class NoWeb : WebPort {
+        override suspend fun ensureLoaded(key: String, url: String) = error("web")
+        override suspend fun readQuestion(key: String): String? = error("web")
+        override suspend fun skipQuestion(key: String): Boolean = error("web")
+        override suspend fun switchSetting(isModel: Boolean, key: String, value: String): String = error("web")
+        override suspend fun showsModel(key: String, model: String): Boolean? = error("web")
+        override suspend fun send(request: AgentRequest, onChunk: (String) -> Unit): AgentReply = error("web")
+        override fun currentUrl(key: String) = ""
+        override fun checkIntervalMs(key: String) = 5L
+    }
+
+    private class ManualDirect : DirectPort {
+        val requests = mutableListOf<AgentRequest>()
+        val replies = mutableListOf<CompletableDeferred<AgentReply>>()
+        override suspend fun send(request: AgentRequest): AgentReply {
+            val reply = CompletableDeferred<AgentReply>()
+            requests.add(request)
+            replies.add(reply)
+            return reply.await()
+        }
+        override suspend fun progress(sessionId: String): List<String> = emptyList()
+    }
+
+    private class FakeEnv(private val all: List<AiConnection>) : ChatEnv, HandoffEnv {
+        var failure: Triple<HandoffRequest, AiConnection?, String>? = null
+        var replacedTo: AiConnection? = null
+        override fun connectionList() = all
+        override fun enabledConnections() = all
+        override fun projectFor(session: AgentSession) = Project(id = "p", name = "프로젝트")
+        override fun projectContextOn() = false
+        override fun currentActiveSessionId() = "s"
+        override fun toast(message: String, long: Boolean) {}
+        override fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) {}
+        override fun recordReplyUsage(conn: AiConnection, reply: AgentReply) {}
+        override fun skipWebQuestion(key: String, onResult: (Boolean) -> Unit) {}
+        override fun cancelWebRequest(key: String) {}
+        override suspend fun cancelBridgeSession(sessionId: String) {}
+        override fun autoResumeEnabled() = false
+        override fun startOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String) {}
+        override val webCancelDelayMs = 0L
+        override suspend fun gitSnapshot(dir: String) = ""
+        override fun releaseWeb(key: String) {}
+        override fun onReplaced(session: AgentSession, target: AiConnection) { replacedTo = target }
+        override fun onSummaryFailed(request: HandoffRequest, failed: AiConnection?, reason: String) {
+            failure = Triple(request, failed, reason)
+        }
+    }
+
+    private inner class Fixture(scope: CoroutineScope, from: AiConnection = old) {
+        val repo = SessionRepository(
+            FakeStorage(listOf(AgentSession(id = "s", projectId = "p", title = "t", connectionId = from.id, messages = talk)))
+        )
+        val state = ChatRunState()
+        val direct = ManualDirect()
+        val env = FakeEnv(listOf(old, next, helper, cli))
+        private val gateway = AgentGateway(NoWeb(), direct)
+        val chat = ChatRunner(repo, state, gateway, scope, env)
+        val runner = HandoffRunner(repo, state, gateway, scope, chat, env, env)
+        val session get() = repo.sessions.single()
+        fun request(smart: Boolean = true, summarizer: AiConnection? = null) =
+            HandoffRequest("s", next, smartSummary = smart, includeGit = false, autoSend = true, summarizer = summarizer)
+    }
+
+    private suspend fun until(condition: () -> Boolean) = withTimeout(5000L) { while (!condition()) yield() }
+
+    @Test
+    fun oldAiSummarizesThenNewAiGetsSummaryAndRecentOriginals() = runBlocking {
+        val f = Fixture(this)
+        f.runner.start(f.request())
+        until { f.direct.replies.size == 1 }
+        assertEquals("old", f.direct.requests[0].connection.id)
+        assertEquals(talk, f.direct.requests[0].history)
+        assertTrue(f.direct.requests[0].prompt.startsWith(HandoffText.REQUEST_TAG))
+        assertEquals("old", f.session.connectionId)
+        f.direct.replies[0].complete(AgentReply(summary))
+        until { f.direct.replies.size == 2 }
+        val body = f.direct.requests[1].prompt
+        assertEquals("new", f.direct.requests[1].connection.id)
+        assertTrue(body.contains("/home/a/Main.kt"))
+        assertTrue(body.contains("글3") && body.contains("글6"))
+        assertFalse(body.contains("글2"))
+        assertEquals("new", f.session.connectionId)
+        assertEquals("new", f.env.replacedTo?.id)
+        f.direct.replies[1].complete(AgentReply("확인"))
+        until { f.state.sendingMap["s"] == false }
+    }
+
+    @Test
+    fun failureKeepsConversationAndAnotherAiCanSummarizeFromSavedMessages() = runBlocking {
+        val f = Fixture(this)
+        f.runner.start(f.request())
+        until { f.direct.replies.size == 1 }
+        f.direct.replies[0].complete(AgentReply("", error = "limit"))
+        until { f.env.failure != null }
+        assertEquals("old", f.session.connectionId)
+        assertEquals(talk, f.session.messages)
+        assertEquals(false, f.state.sendingMap["s"])
+        assertEquals("old", f.env.failure?.second?.id)
+
+        f.runner.start(f.env.failure!!.first.copy(summarizer = helper))
+        until { f.direct.replies.size == 2 }
+        assertEquals("help", f.direct.requests[1].connection.id)
+        assertTrue(f.direct.requests[1].history.isEmpty())
+        assertTrue(f.direct.requests[1].prompt.contains("글1"))
+        f.direct.replies[1].complete(AgentReply(summary))
+        until { f.direct.replies.size == 3 }
+        assertEquals("new", f.session.connectionId)
+        f.direct.replies[2].complete(AgentReply("확인"))
+        until { f.state.sendingMap["s"] == false }
+    }
+
+    @Test
+    fun replyThatIsNotASummaryKeepsConversation() = runBlocking {
+        val f = Fixture(this)
+        f.runner.start(f.request())
+        until { f.direct.replies.size == 1 }
+        f.direct.replies[0].complete(AgentReply("사용 한도에 도달했습니다"))
+        until { f.env.failure != null }
+        assertEquals(talk, f.session.messages)
+        assertEquals(1, f.direct.requests.size)
+    }
+
+    @Test
+    fun cancelKeepsConversationAndDoesNotSwitch() = runBlocking {
+        val f = Fixture(this)
+        f.runner.start(f.request())
+        until { f.direct.replies.size == 1 }
+        val job = f.state.activeJobs.getValue("s")
+        f.chat.cancelSessionTask(f.session, old)
+        job.join()
+        assertEquals("old", f.session.connectionId)
+        assertEquals(talk, f.session.messages.filter { it.role != MessageRole.SYSTEM })
+        assertTrue(f.session.messages.none { it.content.startsWith(HandoffText.PROGRESS_PREFIX) })
+        assertEquals(null, f.env.failure)
+    }
+
+    @Test
+    fun termuxIsNeverAskedToSummarize() = runBlocking {
+        val f = Fixture(this, from = cli)
+        f.runner.start(f.request())
+        until { f.env.failure != null }
+        assertTrue(f.direct.requests.isEmpty())
+        assertEquals(talk, f.session.messages)
+    }
+
+    @Test
+    fun fullModeSendsEveryMessageWithoutSummaryRequest() = runBlocking {
+        val f = Fixture(this)
+        f.runner.start(f.request(smart = false))
+        until { f.direct.replies.size == 1 }
+        assertEquals("new", f.direct.requests[0].connection.id)
+        assertTrue(f.direct.requests[0].prompt.contains("글1") && f.direct.requests[0].prompt.contains("글6"))
+        f.direct.replies[0].complete(AgentReply("확인"))
+        until { f.state.sendingMap["s"] == false }
+    }
+
+    @Test
+    fun summaryExchangeIsDroppedFromRefetchedHistory() {
+        val fetched = talk + listOf(
+            ChatMessage(id = "q", role = MessageRole.USER, content = HandoffText.summaryPrompt("")),
+            ChatMessage(id = "a", role = MessageRole.ASSISTANT, content = summary)
+        )
+        assertEquals(talk, HandoffText.withoutSummaryExchange(fetched))
+    }
+
+    @Test
+    fun leftoverProgressNoticeIsClosedAfterRestart() {
+        val session = AgentSession(
+            id = "s", projectId = "p", title = "t", connectionId = "old",
+            messages = talk + ChatMessage(id = "w", role = MessageRole.SYSTEM, content = HandoffText.PROGRESS_PREFIX + " — OLD")
+        )
+        val closed = InterruptedMessages.interrupt(session, InterruptedMessages.RESTARTED, "중단")
+        assertFalse(closed.messages.last().content.startsWith(HandoffText.PROGRESS_PREFIX))
+        assertEquals(talk, closed.messages.dropLast(1))
+    }
+}
