@@ -501,6 +501,7 @@ fun SessionPane(
     onOpenTokenDashboard: () -> Unit,
     onOpenSettings: () -> Unit,
     onLoginConnection: (AiConnection) -> Unit,
+    onViewWeb: (AiConnection) -> Unit,
     headlessWebBridge: HeadlessWebBridge,
     queuedMessages: List<String> = emptyList(),
     onCancelSending: () -> Unit = {},
@@ -860,7 +861,7 @@ fun SessionPane(
             if (connection != null && connection.kind.isHiddenWebBridge()) {
                 // 로그인 상태 배지는 표시하지 않음 (로그인이 필요하면 팝업으로 경고)
                 IconButton(
-                    onClick = { onLoginConnection(connection) },
+                    onClick = { onViewWeb(connection) },
                     modifier = Modifier.size(24.dp)
                 ) {
                     Icon(
@@ -1141,11 +1142,28 @@ fun SessionPane(
                 }
             }
 
-            if (inputText.startsWith("/") && !inputText.contains("\n")) {
+            // Claude 웹은 그 세션 웹의 / 메뉴(명령·스킬)를 읽어 함께 보여줌
+            val slashOpen = inputText.startsWith("/") && !inputText.contains("\n")
+            var webCommands by remember(session.id, connection?.id) { mutableStateOf(emptyList<String>()) }
+            LaunchedEffect(session.id, connection?.id, slashOpen) {
+                if (slashOpen && connection != null && connection.readsWebEffort() &&
+                    connection.kind != ConnectionKind.GEMINI_WEB
+                ) {
+                    headlessWebBridge.listWebCommands(
+                        com.mbta.app.model.webSessionKey(connection.id, session.id),
+                        session.webConversationUrl.ifBlank { connection.endpointUrl }
+                    ) { webCommands = it }
+                }
+            }
+            if (slashOpen) {
                 val query = inputText.lowercase()
-                val allSkills = builtInSkills + customSkills.map {
+                val appSkills = builtInSkills + customSkills.map {
                     SlashSkill(it.command, it.title, it.description, it.promptTemplate)
                 }
+                // 이름이 겹치면 앱 항목을 씀
+                val appCommands = appSkills.map { it.command }.toSet()
+                val allSkills = appSkills + webCommands.map { "/$it" }.filter { it !in appCommands }
+                    .map { SlashSkill(it, "웹", "", "$it ") }
                 val matched = allSkills.filter {
                     it.command.lowercase().contains(query) || it.title.lowercase().contains(query.removePrefix("/"))
                 }

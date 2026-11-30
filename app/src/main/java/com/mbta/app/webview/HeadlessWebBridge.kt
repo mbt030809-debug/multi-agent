@@ -1281,6 +1281,87 @@ class HeadlessWebBridge(
         }.getOrDefault(emptyList())
     }
 
+    /**
+     * 웹 입력칸의 / 메뉴(명령·스킬) 이름을 읽음. 새로고침하지 않음.
+     * 기억한 목록을 먼저 onList 로 주고, 새로 읽으면 다시 줌. 작성 중인 글이 있으면 건드리지 않음.
+     */
+    suspend fun listWebCommands(key: String, url: String, onList: (List<String>) -> Unit) = withContext(Dispatchers.Main) {
+        val cacheKey = "commands:$key"
+        (listStore.models(cacheKey) ?: listStore.models("commands:${key.substringBefore('#')}"))?.let(onList)
+        val readAt = listReadAtMs[cacheKey]
+        if (readAt != null && System.currentTimeMillis() - readAt < LIST_REREAD_MS) return@withContext
+        if (isAnswering(key)) return@withContext
+        ensureLoaded(key, url)
+        if (loadedUrls[key] != true || isAnswering(key) || hasWebQuestion(key)) return@withContext
+        lockFor(key).withLock {
+            activate(key)
+            try {
+                val names = readCommandMenu(key)
+                if (names.isNotEmpty()) {
+                    listStore.saveModels(cacheKey, names)
+                    listStore.saveModels("commands:${key.substringBefore('#')}", names)
+                    listReadAtMs[cacheKey] = System.currentTimeMillis()
+                    onList(names)
+                }
+            } finally {
+                deactivate(key)
+            }
+        }
+    }
+
+    private suspend fun readCommandMenu(key: String): List<String> {
+        val wv = pool[key] ?: return emptyList()
+        val reqId = "__lwc_$key"
+        val quotedReq = JSONObject.quote(reqId)
+        val result = CompletableDeferred<String>()
+        val js = """
+            (function() {
+                $DEEP_QUERY_JS
+                $WAIT_JS
+                function send(names) { try { window.MbtABridge.onChunk($quotedReq, JSON.stringify(names)); } catch(e) {} }
+                function textOf(e) { return (e.value !== undefined ? e.value : e.innerText || '').trim(); }
+                var box = queryAllDeep('.ProseMirror[contenteditable="true"], [contenteditable="true"], textarea')
+                    .filter(function(e) { return e.getClientRects().length > 0; })[0];
+                if (!box || textOf(box)) { send([]); return; }
+                window.__mbtaListAbort = false;
+                function read() {
+                    return queryAllDeep('[role="menu"] [role="menuitem"], [role="listbox"] [role="option"]')
+                        .map(function(i) { return (i.innerText || '').trim().split('\n')[0].replace(/^\//, ''); })
+                        .filter(function(n) { return /^[A-Za-z0-9][A-Za-z0-9_:.-]*$/.test(n); });
+                }
+                box.focus();
+                document.execCommand('insertText', false, '/');
+                waitFor(whenStable(function() {
+                    if (window.__mbtaListAbort) return { sig: 'abort', names: [] };
+                    var names = read();
+                    return names.length ? { sig: names.join('|'), names: names } : null;
+                }), 4000, 200, function(found) {
+                    // 내가 넣은 / 만 지움 (그사이 다른 글이 들어왔으면 그대로 둠)
+                    if (textOf(box) === '/') {
+                        box.focus();
+                        document.execCommand('selectAll');
+                        document.execCommand('delete');
+                    }
+                    send(found ? found.names : []);
+                });
+            })();
+        """.trimIndent()
+        pending[reqId] = PendingRequest(
+            inputTokens = 0L,
+            onChunk = { payload -> result.complete(payload) },
+            onDone = { _, _, _ -> },
+            onError = { _ -> }
+        )
+        wv.evaluateJavascript(js, null)
+        val payload = withTimeoutOrNull(7000L) { result.await() }
+        pending.remove(reqId)
+        log("listWebCommands key=$key -> $payload")
+        return runCatching {
+            val arr = org.json.JSONArray(payload ?: "[]")
+            List(arr.length()) { arr.getString(it) }.distinct()
+        }.getOrDefault(emptyList())
+    }
+
     /** claude.ai/code 모델 메뉴 하단 '노력(effort)' 항목을 눌러 적용 (낮음/중간/높음/엑스트라/최대) */
     fun switchWebEffort(key: String, effort: String, onResult: (String) -> Unit = {}) {
         val wv = pool[key]

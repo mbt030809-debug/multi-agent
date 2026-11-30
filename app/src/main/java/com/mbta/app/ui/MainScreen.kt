@@ -170,6 +170,8 @@ fun MainScreen(
 
     var showSettings by remember { mutableStateOf(false) }
     var loginConnection by remember { mutableStateOf<AiConnection?>(null) }
+    // 눈알로 열면 그 세션의 웹 창을 보여줌. null 이면 로그인용 창
+    var viewWebSession by remember { mutableStateOf<AgentSession?>(null) }
     var showTokenDashboard by remember { mutableStateOf(false) }
     var showGlobalSearch by remember { mutableStateOf(false) }
     // 세션 전달의 요약이 실패하면 (요청, 실패한 AI, 이유) → 다른 AI 선택 창
@@ -1020,7 +1022,9 @@ fun MainScreen(
         }.toSet()
     }
     SideEffect {
-        headlessWebBridge.setViewState(viewedWebKeys, setOfNotNull(loginConnection?.id))
+        headlessWebBridge.setViewState(viewedWebKeys, setOfNotNull(loginConnection?.let { c ->
+            viewWebSession?.let { com.mbta.app.model.webSessionKey(c.id, it.id) } ?: c.id
+        }))
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -1458,6 +1462,7 @@ fun MainScreen(
                         onOpenTokenDashboard = { showTokenDashboard = true },
                         onOpenSettings = { showSettings = true },
                         onLoginConnection = { conn -> loginConnection = conn },
+                        onViewWeb = { conn -> viewWebSession = primarySession; loginConnection = conn },
                         headlessWebBridge = headlessWebBridge,
                         queuedMessages = queuedPromptsMap[primarySession.id].orEmpty(),
                         onCancelSending = { if (primaryConn != null) chatRunner.cancelSessionTask(primarySession, primaryConn) },
@@ -1520,6 +1525,7 @@ fun MainScreen(
                             onOpenTokenDashboard = { showTokenDashboard = true },
                             onOpenSettings = { showSettings = true },
                             onLoginConnection = { conn -> loginConnection = conn },
+                            onViewWeb = { conn -> viewWebSession = primarySession; loginConnection = conn },
                             headlessWebBridge = headlessWebBridge,
                             queuedMessages = queuedPromptsMap[primarySession.id].orEmpty(),
                             onCancelSending = { if (primaryConn != null) chatRunner.cancelSessionTask(primarySession, primaryConn) },
@@ -1587,6 +1593,7 @@ fun MainScreen(
                             onOpenTokenDashboard = { showTokenDashboard = true },
                             onOpenSettings = { showSettings = true },
                             onLoginConnection = { conn -> loginConnection = conn },
+                            onViewWeb = { conn -> viewWebSession = (secondarySession ?: primarySession); loginConnection = conn },
                             headlessWebBridge = headlessWebBridge,
                             queuedMessages = queuedPromptsMap[primarySession.id].orEmpty(),
                             onCancelSending = { if (primaryConn != null) chatRunner.cancelSessionTask(primarySession, primaryConn) },
@@ -1652,6 +1659,7 @@ fun MainScreen(
                             onOpenTokenDashboard = { showTokenDashboard = true },
                             onOpenSettings = { showSettings = true },
                             onLoginConnection = { conn -> loginConnection = conn },
+                            onViewWeb = { conn -> viewWebSession = primarySession; loginConnection = conn },
                             headlessWebBridge = headlessWebBridge,
                             queuedMessages = queuedPromptsMap[primarySession.id].orEmpty(),
                             onCancelSending = { if (primaryConn != null) chatRunner.cancelSessionTask(primarySession, primaryConn) },
@@ -1719,6 +1727,7 @@ fun MainScreen(
                             onOpenTokenDashboard = { showTokenDashboard = true },
                             onOpenSettings = { showSettings = true },
                             onLoginConnection = { conn -> loginConnection = conn },
+                            onViewWeb = { conn -> viewWebSession = (secondarySession ?: primarySession); loginConnection = conn },
                             headlessWebBridge = headlessWebBridge,
                             queuedMessages = queuedPromptsMap[primarySession.id].orEmpty(),
                             onCancelSending = { if (primaryConn != null) chatRunner.cancelSessionTask(primarySession, primaryConn) },
@@ -1756,12 +1765,17 @@ fun MainScreen(
         // Layer 2: Full-screen Login Overlay when user taps "로그인"
         val activeLoginConn = loginConnection
         if (activeLoginConn != null) {
-            val loginKey = activeLoginConn.id
+            val viewing = viewWebSession
+            val loginKey = viewing?.let { com.mbta.app.model.webSessionKey(activeLoginConn.id, it.id) }
+                ?: activeLoginConn.id
+            val loginUrl = viewing?.webConversationUrl?.ifBlank { null } ?: activeLoginConn.endpointUrl
             Scaffold(
                 modifier = Modifier.navigationBarsPadding().imePadding(),
                 topBar = {
                     TopAppBar(
-                        title = { Text("${activeLoginConn.labelIn(connections)} 로그인", fontWeight = FontWeight.Bold) },
+                        title = {
+                            Text(viewing?.title ?: "${activeLoginConn.labelIn(connections)} 로그인", fontWeight = FontWeight.Bold)
+                        },
                         actions = {
                             IconButton(onClick = { headlessWebBridge.goBack(loginKey) }) {
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "뒤로")
@@ -1780,6 +1794,7 @@ fun MainScreen(
                                     persistConfirmedLogins()
                                 }
                                 loginConnection = null
+                                viewWebSession = null
                                 refreshLoginStatuses()
                             }) {
                                 Text("완료", fontWeight = FontWeight.Bold)
@@ -1798,7 +1813,7 @@ fun MainScreen(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT
                             )
-                            headlessWebBridge.attachToHiddenHost(this, loginKey, activeLoginConn.endpointUrl)
+                            headlessWebBridge.attachToHiddenHost(this, loginKey, loginUrl)
                         }
                     }
                 )
