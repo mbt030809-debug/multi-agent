@@ -10,7 +10,7 @@ package com.mbta.app.webview
 internal object IdleWebViewPolicy {
     const val ACTIVE_CHECK_MS = 3_000L
     const val SLOW_CHECK_MS = 15_000L
-    /** 작업이 끝난 뒤 이 시간 동안 쓰지 않으면 닫음 (앱 화면에서 보고 있는 세션의 창은 닫지 않음) */
+    /** 작업이 끝난 뒤 이 시간 동안 쓰지 않으면 닫음 */
     const val IDLE_MS = 30_000L
     const val SWEEP_MS = 5_000L
     /** 새로 연 페이지가 화면을 그릴 때까지의 여유 */

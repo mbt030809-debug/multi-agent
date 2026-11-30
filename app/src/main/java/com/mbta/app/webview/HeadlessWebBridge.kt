@@ -579,7 +579,6 @@ class HeadlessWebBridge(
         (keepAliveKeys - keepAlive).forEach { touch(it) }
         keepAliveKeys = keepAlive
         if (viewed == viewedKeys) return
-        (viewedKeys - viewed).forEach { touch(it) }
         viewedKeys = viewed
         applyCheckIntervals()
     }
@@ -587,8 +586,6 @@ class HeadlessWebBridge(
     fun setAppForeground(foreground: Boolean) {
         if (foreground == appForeground) return
         appForeground = foreground
-        // 앱을 벗어나는 순간부터 보던 창의 유휴 시간을 잼
-        if (!foreground) viewedKeys.forEach { touch(it) }
         applyCheckIntervals()
     }
 
@@ -618,13 +615,13 @@ class HeadlessWebBridge(
         return if (stalledMs >= IdleWebViewPolicy.STALL_NOTICE_MS) stalledMs / 1000L else 0L
     }
 
-    /** 작업이 끝나고 보고 있지 않은 WebView 를 닫아 메모리·CPU 를 돌려줌 (대화 주소는 기억) */
+    /** 작업이 끝나고 쓰지 않는 WebView 를 닫아 메모리·CPU 를 돌려줌 (대화 주소는 기억) */
     private fun sleepIdleWebViews() {
         val now = System.currentTimeMillis()
         pool.keys.toList()
             .filter {
                 IdleWebViewPolicy.shouldSleep(
-                    it in keepAliveKeys || it in activeViews || (appForeground && it in viewedKeys),
+                    it in keepAliveKeys || it in activeViews,
                     isAnswering(it),
                     now - (lastUsedAt[it] ?: now)
                 )
