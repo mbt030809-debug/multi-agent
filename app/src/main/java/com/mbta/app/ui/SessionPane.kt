@@ -1732,7 +1732,8 @@ fun SessionPane(
                                 val b64 = android.util.Base64.encodeToString(att.bytes, android.util.Base64.NO_WRAP)
                                 val attached = headlessWebBridge.attachFileToWebInputSuspend(
                                     key = com.mbta.app.model.webSessionKey(connection.id, session.id),
-                                    url = session.webConversationUrl.ifBlank { connection.endpointUrl },
+                                    url = connection.endpointUrl,
+                                    conversationUrl = session.webConversationUrl,
                                     filename = att.name,
                                     mimeType = att.mimeType,
                                     base64Data = b64,

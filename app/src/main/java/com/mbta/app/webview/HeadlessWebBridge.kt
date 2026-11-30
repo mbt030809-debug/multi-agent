@@ -777,10 +777,12 @@ class HeadlessWebBridge(
     }
 
     /** 첨부는 대화 화면이 열리고 입력칸이 그려진 뒤에 해야 함. 전송과 같은 주소로 맞추고 입력칸이 보일 때까지 최대 10초 기다림 */
-    private suspend fun awaitComposer(key: String, url: String) {
-        getOrCreateWebView(key, url)
-        navigateIfNeeded(key, url)
-        ensureLoaded(key, url)
+    private suspend fun awaitComposer(key: String, url: String, conversationUrl: String) {
+        val target = conversationUrl.ifBlank { url }
+        getOrCreateWebView(key, target)
+        // 새 대화는 이동하지 않음 (웹이 시작 주소를 바꾸면 다시 열려 먼저 붙인 첨부가 사라짐)
+        if (conversationUrl.isNotBlank()) navigateIfNeeded(key, conversationUrl)
+        ensureLoaded(key, target)
         val js = "(function(){$DEEP_QUERY_JS return queryAllDeep('[contenteditable=\"true\"], textarea').some(function(e){var r=e.getBoundingClientRect();return r.width>40&&r.height>12;});})()"
         var waited = 0L
         while (waited < 10_000L) {
@@ -798,9 +800,10 @@ class HeadlessWebBridge(
         filename: String,
         mimeType: String,
         base64Data: String,
-        contentUri: Uri? = null
+        contentUri: Uri? = null,
+        conversationUrl: String = ""
     ): Boolean {
-        withContext(Dispatchers.Main) { awaitComposer(key, url) }
+        withContext(Dispatchers.Main) { awaitComposer(key, url, conversationUrl) }
         val wv = getOrCreateWebView(key, url)
         if (contentUri != null) {
             pendingAutoUploadUris[key] = contentUri
