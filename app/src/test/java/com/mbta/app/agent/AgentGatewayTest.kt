@@ -74,7 +74,7 @@ class AgentGatewayTest {
         assertEquals("https://gemini.google.com/app/abc123", reply.conversationUrl)
         assertEquals(listOf("부분"), partials)
         assertTrue(reply.warnings.isEmpty())
-        assertEquals(2, notices.size)
+        assertEquals(1, notices.size) // 질문 건너뛰기 안내만 (전환 성공은 알리지 않음)
     }
 
     @Test
