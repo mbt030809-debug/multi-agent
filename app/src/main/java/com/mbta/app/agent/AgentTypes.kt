@@ -63,6 +63,9 @@ data class AgentReply(
 
 /** 숨은 웹 창을 다루는 부분 (앱에서는 HeadlessWebBridge) */
 interface WebPort {
+    /** 전송을 준비해서 답을 받을 때까지 이 창을 새로고침하지 않게 함 */
+    fun beginUse(key: String) {}
+    fun endUse(key: String) {}
     suspend fun ensureLoaded(key: String, url: String)
     suspend fun readQuestion(key: String): String?
     suspend fun skipQuestion(key: String): Boolean

@@ -719,7 +719,12 @@ fun SessionPane(
                             }
                             if (connection.usesHiddenWebBridge() && models.isEmpty()) {
                                 DropdownMenuItem(
-                                    text = { Text(if (loadingModels) "웹에서 불러오는 중…" else "웹에서 모델 목록을 읽지 못함", fontSize = 12.sp) },
+                                    text = { Text(
+                                            com.mbta.app.network.AiApiClient.webListNotice(
+                                                com.mbta.app.model.webSessionKey(connection.id, session.id), loadingModels, "웹에서 모델 목록을 읽지 못함"
+                                            ),
+                                            fontSize = 12.sp
+                                        ) },
                                     enabled = false,
                                     onClick = {}
                                 )

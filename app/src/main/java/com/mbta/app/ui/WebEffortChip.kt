@@ -64,7 +64,7 @@ internal fun WebEffortChip(
             )
             if (efforts.isEmpty()) {
                 DropdownMenuItem(
-                    text = { Text(if (loading) "웹에서 불러오는 중…" else "웹에서 effort 를 읽지 못함", fontSize = 12.sp) },
+                    text = { Text(com.mbta.app.network.AiApiClient.webListNotice(webKey, loading, "웹에서 effort 를 읽지 못함"), fontSize = 12.sp) },
                     enabled = false,
                     onClick = {}
                 )

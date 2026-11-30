@@ -25,6 +25,10 @@ class AgentGatewayTest {
         var url = "https://gemini.google.com/app/abc123"
         var gate: CompletableDeferred<Unit>? = null
         var sendCancelled = false
+        /** 새로고침을 막고 있는 창 수 */
+        var holds = 0
+        override fun beginUse(key: String) { holds++ }
+        override fun endUse(key: String) { holds-- }
         override suspend fun ensureLoaded(key: String, url: String) { calls.add("load $url") }
         override suspend fun readQuestion(key: String): String? = leftoverCard
         override suspend fun skipQuestion(key: String): Boolean { calls.add("skip"); leftoverCard = null; return true }
@@ -68,6 +72,16 @@ class AgentGatewayTest {
         assertEquals(listOf("부분"), partials)
         assertTrue(reply.warnings.isEmpty())
         assertEquals(2, notices.size)
+    }
+
+    @Test
+    fun webWindowIsHeldWhileAskingAndReleasedAfterCancel() = runBlocking {
+        val web = FakeWeb().apply { gate = CompletableDeferred() }
+        val job = launch { AgentGateway(web, FakeDirect()).ask(AgentRequest(gemini, "p", "g#1")) }
+        while (web.calls.none { it.startsWith("send") }) delay(5)
+        assertEquals(1, web.holds)
+        job.cancelAndJoin()
+        assertEquals(0, web.holds)
     }
 
     @Test

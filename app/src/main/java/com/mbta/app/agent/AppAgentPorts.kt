@@ -8,6 +8,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /** AgentGateway 의 포트를 앱의 실제 웹 창·API 클라이언트에 연결 */
 class HiddenWebPort(private val bridge: HeadlessWebBridge) : WebPort {
+    override fun beginUse(key: String) = bridge.holdForSend(key)
+
+    override fun endUse(key: String) = bridge.releaseSendHold(key)
+
     override suspend fun ensureLoaded(key: String, url: String) = bridge.ensureLoaded(key, url)
 
     override suspend fun readQuestion(key: String): String? = await { done -> bridge.readWebQuestion(key) { done(it) } }
@@ -15,12 +19,13 @@ class HiddenWebPort(private val bridge: HeadlessWebBridge) : WebPort {
     override suspend fun skipQuestion(key: String): Boolean =
         await<Boolean> { done -> bridge.skipWebQuestion(key) { done(it) } } == true
 
-    override suspend fun switchSetting(isModel: Boolean, key: String, value: String): String {
-        val result = CompletableDeferred<String>()
-        if (isModel) bridge.switchWebModel(key, value) { result.complete(it) }
-        else bridge.switchWebEffort(key, value) { result.complete(it) }
-        return result.await()
-    }
+    override suspend fun switchSetting(isModel: Boolean, key: String, value: String): String =
+        bridge.whileActive(key) {
+            val result = CompletableDeferred<String>()
+            if (isModel) bridge.switchWebModel(key, value) { result.complete(it) }
+            else bridge.switchWebEffort(key, value) { result.complete(it) }
+            result.await()
+        }
 
     override suspend fun showsModel(key: String, model: String): Boolean? = bridge.webModelShown(key, model)
 

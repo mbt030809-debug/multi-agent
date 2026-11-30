@@ -41,8 +41,15 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
         if (notices.isNotEmpty()) listener.onNotice(notices.joinToString("\n"), long = true)
     }
 
-    suspend fun ask(request: AgentRequest, listener: AgentListener = AgentListener.NONE): AgentReply =
-        if (request.connection.usesHiddenWebBridge()) askWeb(request, listener) else askDirect(request, listener)
+    suspend fun ask(request: AgentRequest, listener: AgentListener = AgentListener.NONE): AgentReply {
+        if (!request.connection.usesHiddenWebBridge()) return askDirect(request, listener)
+        web.beginUse(request.webKey)
+        try {
+            return askWeb(request, listener)
+        } finally {
+            web.endUse(request.webKey)
+        }
+    }
 
     private suspend fun askWeb(request: AgentRequest, listener: AgentListener): AgentReply = coroutineScope {
         val key = request.webKey

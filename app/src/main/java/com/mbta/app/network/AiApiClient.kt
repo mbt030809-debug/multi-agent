@@ -142,6 +142,16 @@ object AiApiClient {
     /** Claude 웹의 effort 항목을 웹 화면에서 읽는 곳 (MainActivity 가 웹 창과 연결) */
     var webEffortSource: (suspend (AiConnection, String) -> List<String>)? = null
 
+    /** 그 웹 창이 답변 중이라 목록을 새로 읽을 수 없는지 (MainActivity 가 웹 창과 연결) */
+    var webAnswering: ((String) -> Boolean)? = null
+
+    /** 선택창에 목록 대신 보여줄 안내 */
+    fun webListNotice(webKey: String, loading: Boolean, failed: String): String = when {
+        loading -> "웹 새로고침 중… (느리면 30초쯤)"
+        webAnswering?.invoke(webKey) == true -> "답변 중에는 새로고침할 수 없음"
+        else -> "$failed (다시 열면 재시도)"
+    }
+
     suspend fun fetchWebEfforts(connection: AiConnection, webKey: String): List<String> = withContext(Dispatchers.IO) {
         webEffortSource?.invoke(connection, webKey).orEmpty()
     }

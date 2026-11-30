@@ -2239,10 +2239,8 @@ private fun ExistingSessionList(
 
     LaunchedEffect(conn.id, reloadNonce) {
         if (conn.usesHiddenWebBridge()) {
-            headlessWebBridge.fetchWebSessions(conn.id, conn.kind, conn.endpointUrl) { list ->
-                items = list
-                loading = false
-            }
+            items = headlessWebBridge.refreshAndFetchSessions(conn.id, conn.kind, conn.endpointUrl)
+            loading = false
         } else {
             val bridgeKind = if (conn.endpointUrl.lowercase().contains("/agy")) "agy" else "claude"
             items = GitBridgeClient.fetchBridgeSessions(bridgeKind)
@@ -2262,7 +2260,7 @@ private fun ExistingSessionList(
                             )
                             Text(
                                 if (conn.usesHiddenWebBridge()) {
-                                    "페이지를 열고 세션 목록을 불러오는 중... (느리면 30초쯤)"
+                                    "웹을 새로고침하고 세션 목록을 불러오는 중... (느리면 1분쯤)"
                                 } else {
                                     "세션 목록 불러오는 중..."
                                 },

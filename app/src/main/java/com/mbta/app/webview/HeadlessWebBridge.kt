@@ -1,9 +1,5 @@
 package com.mbta.app.webview
 
-import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.CompletableDeferred
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
@@ -11,6 +7,7 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -25,9 +22,15 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import com.mbta.app.model.ConnectionKind
-import kotlinx.coroutines.suspendCancellableCoroutine
-import org.json.JSONObject
 import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 import kotlin.coroutines.resume
 import kotlin.math.ceil
 
@@ -58,6 +61,12 @@ class HeadlessWebBridge(
     /** 요청별로 답변이 마지막으로 바뀐 시각 — 정지 안내용 */
     private val lastProgressAt = mutableMapOf<String, Long>()
     private var hiddenHost: FrameLayout? = null
+    /** 지금 화면을 그려야 하는 창 (사용자가 누른 버튼의 동작 중). 마지막 항목이 맨 앞 */
+    private val activeViews = mutableListOf<String>()
+    /** 전송을 준비하거나 답을 기다리는 창 — 새로고침하지 않음 */
+    private val sendHolds = mutableMapOf<String, Int>()
+    /** 창별 버튼 동작(새로고침·목록 읽기·전환)이 겹치지 않게 순서대로 실행 */
+    private val actionLocks = mutableMapOf<String, Mutex>()
     private val targetUrls = mutableMapOf<String, String>()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val logs = ArrayDeque<String>()
@@ -366,7 +375,144 @@ class HeadlessWebBridge(
 
         pool[key] = webView
         hiddenHost?.addView(webView)
+        // 동작 중인 창이 새 창에 가려지지 않게 다시 맨 앞으로
+        activeViews.lastOrNull()?.let { showFront(it) }
         return webView
+    }
+
+    private fun lockFor(key: String): Mutex = actionLocks.getOrPut(key) { Mutex() }
+
+    fun holdForSend(key: String) {
+        sendHolds[key] = (sendHolds[key] ?: 0) + 1
+    }
+
+    fun releaseSendHold(key: String) {
+        val left = (sendHolds[key] ?: 0) - 1
+        if (left > 0) sendHolds[key] = left else sendHolds.remove(key)
+        touch(key)
+    }
+
+    /** 답변 중이라 새로고침·목록 읽기를 할 수 없는 창인지 */
+    fun isAnswering(key: String): Boolean = isBusy(key) || (sendHolds[key] ?: 0) > 0
+
+    /** 숨은 영역(앱 화면 뒤)의 맨 앞으로 올리고 화면 처리를 켬. 사용자에게는 보이지 않음 */
+    private fun showFront(key: String) {
+        val wv = pool[key] ?: return
+        runCatching {
+            wv.visibility = View.VISIBLE
+            wv.onResume()
+            wv.resumeTimers()
+            wv.bringToFront()
+            wv.requestLayout()
+            wv.invalidate()
+        }
+    }
+
+    private fun activate(key: String) {
+        activeViews.add(key)
+        touch(key)
+        showFront(key)
+    }
+
+    private fun deactivate(key: String) {
+        val index = activeViews.lastIndexOf(key)
+        if (index >= 0) activeViews.removeAt(index)
+        touch(key)
+        activeViews.lastOrNull()?.let { showFront(it) }
+    }
+
+    /** 모델·effort 를 실제로 바꾸는 동안 창을 활성 상태로 둠 */
+    suspend fun <T> whileActive(key: String, block: suspend () -> T): T = withContext(Dispatchers.Main) {
+        lockFor(key).withLock {
+            activate(key)
+            try {
+                block()
+            } finally {
+                deactivate(key)
+            }
+        }
+    }
+
+    /**
+     * 사용자가 누른 버튼의 동작: 창을 활성화하고, 할 수 있으면 새로 불러온 뒤 block 을 실행.
+     * block 의 인자는 이번에 화면을 새로 불러왔는지 여부.
+     */
+    private suspend fun <T> userAction(key: String, url: String, label: String, block: suspend (Boolean) -> T): T =
+        withContext(Dispatchers.Main) {
+            lockFor(key).withLock {
+                activate(key)
+                try {
+                    val fresh = refreshPage(key, url, label)
+                    block(fresh)
+                } finally {
+                    deactivate(key)
+                }
+            }
+        }
+
+    /** 새로 불러왔으면 true */
+    private suspend fun refreshPage(key: String, url: String, label: String): Boolean {
+        val existing = pool[key]
+        val loadedAt = loadedAtMs[key]
+        val busy = isAnswering(key)
+        val hasQuestion = existing != null && !busy && hasWebQuestion(key)
+        val action = WebRefreshPolicy.decide(
+            exists = existing != null,
+            loaded = loadedUrls[key] == true,
+            failed = key in loadFailedKeys,
+            loadedAgoMs = if (loadedAt == null) Long.MAX_VALUE else System.currentTimeMillis() - loadedAt,
+            busy = busy,
+            hasQuestion = hasQuestion
+        )
+        log("refreshPage key=$key by=$label action=$action busy=$busy question=$hasQuestion")
+        when (action) {
+            WebRefreshPolicy.Action.KEEP -> return false
+            WebRefreshPolicy.Action.CREATE -> {
+                getOrCreateWebView(key, url)
+                showFront(key)
+            }
+            WebRefreshPolicy.Action.WAIT -> Unit
+            WebRefreshPolicy.Action.RELOAD -> {
+                // 불러오는 동안의 전송은 새 화면이 열릴 때까지 기다리게 함
+                loadedUrls[key] = false
+                loadFailedKeys.remove(key)
+                // 새로 불러온 화면에는 앱이 고른 모델·effort 를 다음 전송 때 다시 맞춤
+                onWebViewDropped?.invoke(key)
+                existing?.reload()
+            }
+        }
+        val startedAt = System.currentTimeMillis()
+        while (pool[key] != null && loadedUrls[key] != true && key !in loadFailedKeys &&
+            System.currentTimeMillis() - startedAt < WebRefreshPolicy.LOAD_TIMEOUT_MS
+        ) {
+            touch(key)
+            kotlinx.coroutines.delay(200L)
+        }
+        log("refreshPage key=$key waited=${System.currentTimeMillis() - startedAt}ms loaded=${loadedUrls[key]} failed=${key in loadFailedKeys}")
+        logRenderState(key, label)
+        return true
+    }
+
+    private suspend fun hasWebQuestion(key: String): Boolean {
+        val result = CompletableDeferred<Boolean>()
+        readWebQuestion(key) { result.complete(it != null) }
+        return withTimeoutOrNull(2500L) { result.await() } == true
+    }
+
+    /** 숨은 창이 실제로 화면을 그리는지 진단 로그에 남김 (raf=1 이면 새 화면 프레임이 만들어진 것) */
+    private fun logRenderState(key: String, label: String) {
+        val wv = pool[key] ?: return
+        wv.evaluateJavascript("window.__mbtaFrame = 0; requestAnimationFrame(function() { window.__mbtaFrame = 1; });", null)
+        mainHandler.postDelayed({
+            if (pool[key] === wv) {
+                val native = "attached=${wv.isAttachedToWindow} shown=${wv.isShown} size=${wv.width}x${wv.height} " +
+                    "inHost=${wv.parent === hiddenHost}"
+                wv.evaluateJavascript(
+                    "JSON.stringify({vis: document.visibilityState, w: innerWidth, h: innerHeight, ready: document.readyState, " +
+                        "raf: window.__mbtaFrame, nodes: document.getElementsByTagName('*').length})"
+                ) { page -> log("renderState key=$key by=$label $native page=$page") }
+            }
+        }, 500L)
     }
 
     private fun touch(key: String) {
@@ -421,7 +567,13 @@ class HeadlessWebBridge(
     private fun sleepIdleWebViews() {
         val now = System.currentTimeMillis()
         pool.keys.toList()
-            .filter { IdleWebViewPolicy.shouldSleep(it in keepAliveKeys, isBusy(it), now - (lastUsedAt[it] ?: now)) }
+            .filter {
+                IdleWebViewPolicy.shouldSleep(
+                    it in keepAliveKeys || it in activeViews,
+                    isAnswering(it),
+                    now - (lastUsedAt[it] ?: now)
+                )
+            }
             .forEach { key ->
                 val lastUrl = pool[key]?.url.orEmpty()
                 val loadOk = loadedUrls[key] == true
@@ -441,6 +593,8 @@ class HeadlessWebBridge(
 
     /** 창을 만들고(또는 깨우고) 로딩이 끝날 때까지 기다림. 모델 전환처럼 페이지가 필요한 작업 전에 호출 */
     suspend fun ensureLoaded(key: String, url: String) {
+        // 선택창을 열어 새로고침 중이면 끝난 뒤에 이어서 진행
+        withContext(Dispatchers.Main) { lockFor(key).withLock { } }
         awaitPageLoad(key, url)
         // 로딩 완료 후에도 웹 앱이 화면과 이전 대화를 그릴 시간이 필요. 로딩 뒤 이미 지난 시간은 빼고 기다림
         val loadedAt = loadedAtMs[key]?.takeIf { loadedUrls[key] == true }
@@ -892,15 +1046,23 @@ class HeadlessWebBridge(
     /** 웹 화면의 모델 메뉴를 열어 지금 고를 수 있는 모델 이름을 읽고 닫음. 이름은 저장하지 않으며, 읽지 못하면 빈 목록 */
     suspend fun listWebModels(key: String, url: String, efforts: Boolean = false): List<String> = withContext(Dispatchers.Main) {
         // 전송·생성 중에는 메뉴를 열면 입력이 섞이거나 답변에 영향을 줄 수 있어 읽지 않음
-        if (pendingSendRunnables.containsKey(key) || activeReqByKey[key]?.let { pending.containsKey(it) } == true) {
-            return@withContext emptyList<String>()
+        if (isAnswering(key)) return@withContext emptyList<String>()
+        val label = if (efforts) "efforts" else "models"
+        userAction(key, url, label) { fresh ->
+            var names = readModelMenu(key, efforts)
+            // 막 새로 불러온 화면은 버튼이 늦게 동작할 수 있어 잠시 뒤 한 번 더 읽음
+            if (names.isEmpty() && fresh && !isAnswering(key)) {
+                kotlinx.coroutines.delay(IdleWebViewPolicy.SETTLE_MS)
+                names = readModelMenu(key, efforts)
+            }
+            if (names.isEmpty()) logRenderState(key, "$label-empty")
+            names
         }
-        // 목록은 모델 버튼이 나타나는지 스크립트가 직접 확인하므로 고정 대기 없이 로딩만 기다림
-        awaitPageLoad(key, url)
-        if (pendingSendRunnables.containsKey(key) || activeReqByKey[key]?.let { pending.containsKey(it) } == true) {
-            return@withContext emptyList<String>()
-        }
-        val wv = pool[key] ?: return@withContext emptyList<String>()
+    }
+
+    private suspend fun readModelMenu(key: String, efforts: Boolean): List<String> {
+        if (isAnswering(key)) return emptyList()
+        val wv = pool[key] ?: return emptyList()
         val reqId = "__lwm_$key"
         val quotedReq = JSONObject.quote(reqId)
         val result = CompletableDeferred<String>()
@@ -963,7 +1125,7 @@ class HeadlessWebBridge(
         val payload = withTimeoutOrNull(14000L) { result.await() }
         pending.remove(reqId)
         log("listWebModels key=$key efforts=$efforts -> $payload")
-        runCatching {
+        return runCatching {
             val arr = org.json.JSONArray(payload ?: "[]")
             List(arr.length()) { arr.getString(it) }
         }.getOrDefault(emptyList())
@@ -1425,6 +1587,7 @@ class HeadlessWebBridge(
         key: String,
         kind: ConnectionKind = ConnectionKind.GEMINI_WEB,
         url: String = "",
+        isWanted: () -> Boolean = { true },
         onResult: (List<ExternalSessionItem>) -> Unit
     ) {
         val wv = pool[key] ?: if (url.isNotBlank()) getOrCreateWebView(key, url) else null
@@ -1618,6 +1781,7 @@ class HeadlessWebBridge(
 
         // 페이지가 열리기 전에는 포기하지 않고, 열린 뒤에도 목록이 그려질 때까지 더 기다림
         fun pollScrape() {
+            if (!isWanted()) return
             // 그사이 창이 닫혔거나 새로 만들어졌으면 이 창에서는 더 읽지 않음
             if (pool[key] !== wv) {
                 log("fetchWebSessions key=$key 창이 바뀌어 중단")
@@ -1649,6 +1813,19 @@ class HeadlessWebBridge(
 
         mainHandler.postDelayed({ pollScrape() }, if (loadedUrls[key] == true) 50L else SessionListWait.STEP_MS)
     }
+
+    /** 기존 세션 목록을 연 경우: 웹을 활성화·새로고침한 뒤 목록을 읽음 */
+    suspend fun refreshAndFetchSessions(key: String, kind: ConnectionKind, url: String): List<ExternalSessionItem> =
+        userAction(key, url, "sessions") {
+            val result = CompletableDeferred<List<ExternalSessionItem>>()
+            try {
+                fetchWebSessions(key, kind, url, isWanted = { !result.isCancelled }) { result.complete(it) }
+                result.await()
+            } finally {
+                // 목록을 닫으면 읽기도 멈춤
+                if (!result.isCompleted) result.cancel()
+            }
+        }
 
     /** claude.ai/code 등 웹 화면에 떠 있는 AI 질문 카드(번호 선택지 + 건너뛰기)를 읽어 JSON으로 반환. 없으면 null */
     fun readWebQuestion(key: String, onResult: (String?) -> Unit) {
@@ -2219,6 +2396,9 @@ class HeadlessWebBridge(
     fun destroyAll() {
         mainHandler.removeCallbacks(idleSweep)
         hiddenHost = null
+        activeViews.clear()
+        sendHolds.clear()
+        actionLocks.clear()
         sleptUrls.clear()
         lastUsedAt.clear()
         lastProgressAt.clear()
