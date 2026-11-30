@@ -4,7 +4,7 @@ const assert = require('node:assert');
 const vm = require('node:vm');
 const { insertScript } = require('./extract');
 
-function simulate({ button = null, enterSends = false, firstSent = true }) {
+function simulate({ button = null, extra = null, enterSends = false, firstSent = true }) {
   let now = 0, seq = 0;
   const timers = new Map(), clicked = [];
   const el = extra => Object.assign({
@@ -16,8 +16,19 @@ function simulate({ button = null, enterSends = false, firstSent = true }) {
     getAttribute: a => (a === 'aria-label' ? button.label : null),
     click() { clicked.push(button.label); if (button.sends) editor.innerText = ''; },
   });
+  const extraButton = extra && el({
+    getAttribute: a => (a === 'aria-label' ? extra : null),
+    click() { clicked.push(extra); },
+  });
+  // button[aria-label="x"] 는 이름이 같을 때, *="x" 는 이름에 들어 있을 때만
+  const byLabel = (s, b) => {
+    const m = /aria-label(\*?)="([^"]+)"/.exec(s);
+    const label = b && b.getAttribute('aria-label');
+    return !!(m && label && (m[1] ? label.toLowerCase().includes(m[2].toLowerCase()) : label === m[2]));
+  };
   const match = s => {
     if (s.includes('contenteditable')) return [editor];
+    if (extraButton) return [extraButton, sendButton].filter(b => byLabel(s, b));
     if (sendButton && s.includes('send')) return [sendButton];
     if (sendButton && (s.includes('보내기') || s.includes('전송'))) return [sendButton];
     return [];
@@ -67,4 +78,10 @@ test('처음 보낸 글이 아직 나가지 않았으면 입력창을 건드리�
   const r = simulate({ firstSent: false, button: { label: 'Send message', sends: true } });
   assert.strictEqual(r.result, 'NOT_READY');
   assert.deepStrictEqual(r.clicked, []);
+});
+
+test('claude.ai/code: 추가 전송 옵션이 아니라 보내기를 누름', () => {
+  const r = simulate({ button: { label: '보내기', sends: true }, extra: '추가 전송 옵션' });
+  assert.deepStrictEqual(r.clicked, ['보내기']);
+  assert.strictEqual(r.result, 'OK');
 });

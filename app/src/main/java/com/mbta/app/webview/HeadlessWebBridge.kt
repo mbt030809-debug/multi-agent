@@ -2834,7 +2834,9 @@ class HeadlessWebBridge(
                 }
                 // 전송 버튼만 고름. 응답 중에는 같은 자리가 중지 버튼으로 바뀌는 웹이 있어 중지 표시가 있으면 누르지 않음
                 function sendButton() {
-                    var selectors = ['button[aria-label="메시지 보내기"]', 'button[aria-label="Send message"]', 'button[data-testid="send-button"]',
+                    // 이름이 정확히 맞는 버튼을 먼저 찾음 (claude.ai/code 의 '추가 전송 옵션'은 보내는 버튼이 아님)
+                    var selectors = ['button[aria-label="보내기"]', 'button[aria-label="Send"]',
+                        'button[aria-label="메시지 보내기"]', 'button[aria-label="Send message"]', 'button[data-testid="send-button"]',
                         'button.send-button', 'button[aria-label*="send" i]', 'button[aria-label*="전송"]', 'button[aria-label*="보내기"]'];
                     for (var i = 0; i < selectors.length; i++) {
                         var els = [];
@@ -2843,7 +2845,8 @@ class HeadlessWebBridge(
                             var b = els[j];
                             if (!b || !isVisible(b) || b.disabled || b.getAttribute('aria-disabled') === 'true') continue;
                             var label = [b.getAttribute('aria-label'), b.getAttribute('data-testid'), b.getAttribute('class'), b.innerText].join(' ');
-                            if (/stop|중지|중단|정지|cancel|취소|내보내기|공유|export|share|mic|voice|마이크|음성/i.test(label)) continue;
+                            if (/stop|중지|중단|정지|cancel|취소|내보내기|공유|export|share|mic|voice|마이크|음성|옵션|option/i.test(b.getAttribute('aria-label') || '') ||
+                                /stop|중지|중단|정지|cancel|취소|내보내기|공유|export|share|mic|voice|마이크|음성/i.test(label)) continue;
                             return b;
                         }
                     }
