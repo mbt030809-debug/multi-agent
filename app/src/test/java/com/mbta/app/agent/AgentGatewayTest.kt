@@ -2,6 +2,7 @@ package com.mbta.app.agent
 
 import com.mbta.app.model.AiConnection
 import com.mbta.app.model.ConnectionKind
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -30,7 +31,7 @@ class AgentGatewayTest {
         override fun beginUse(key: String) { holds++ }
         override fun endUse(key: String) { holds-- }
         override suspend fun ensureLoaded(key: String, url: String) { calls.add("load $url") }
-        override suspend fun readQuestion(key: String): String? = leftoverCard
+        override suspend fun readQuestion(key: String): String? { questionReads++; return leftoverCard }
         override suspend fun skipQuestion(key: String): Boolean { calls.add("skip"); leftoverCard = null; return true }
         override suspend fun switchSetting(isModel: Boolean, key: String, value: String): String { calls.add("switch $value"); return switchJson }
         /** showsModel 이 차례로 돌려줄 값. 비면 true */
@@ -43,7 +44,9 @@ class AgentGatewayTest {
             return AgentReply("답", inputTokens = 3, outputTokens = 4)
         }
         override fun currentUrl(key: String) = url
-        override fun checkIntervalMs(key: String) = 5L
+        var interval = 5L
+        var questionReads = 0
+        override fun checkIntervalMs(key: String) = interval
     }
 
     private class FakeDirect : DirectPort {
@@ -82,6 +85,20 @@ class AgentGatewayTest {
         assertEquals(1, web.holds)
         job.cancelAndJoin()
         assertEquals(0, web.holds)
+    }
+
+    @Test
+    fun questionIsCheckedRightAwayWhenViewingStarts() = runBlocking {
+        val web = FakeWeb().apply { interval = 60_000L; gate = CompletableDeferred() }
+        val remote = AiConnection(id = "r", name = "Remote", kind = ConnectionKind.REMOTE_WEB, endpointUrl = "https://claude.ai/code")
+        val job = launch { AgentGateway(web, FakeDirect()).ask(AgentRequest(remote, "p", "r#1")) }
+        // 남은 질문 확인 1번 + 첫 감시 확인 1번 뒤에는 60초 대기
+        withTimeout(AgentGateway.QUESTION_FIRST_CHECK_MS + 3000L) { while (web.questionReads < 2) delay(20) }
+        delay(500)
+        assertEquals(2, web.questionReads)
+        web.interval = 3_000L
+        withTimeout(AgentGateway.WAKE_STEP_MS + 1500L) { while (web.questionReads < 3) delay(20) }
+        job.cancelAndJoin()
     }
 
     @Test

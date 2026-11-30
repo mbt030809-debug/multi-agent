@@ -92,7 +92,7 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
                         shownCard = card
                         listener.onQuestion(card)
                     }
-                    delay(web.checkIntervalMs(key))
+                    waitNextCheck(key)
                 }
             }
         } else null
@@ -112,6 +112,18 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
             conversationUrl = web.currentUrl(key).takeIf { isSavableConversationUrl(it, baseUrl) },
             warnings = warnings
         )
+    }
+
+    /** 다음 확인까지 기다림. 그사이 보기 시작해 간격이 짧아지면 바로 끝냄 */
+    private suspend fun waitNextCheck(key: String) {
+        val interval = web.checkIntervalMs(key)
+        var waited = 0L
+        while (waited < interval) {
+            val step = minOf(WAKE_STEP_MS, interval - waited)
+            delay(step)
+            waited += step
+            if (web.checkIntervalMs(key) < interval) return
+        }
     }
 
     private suspend fun skipLeftoverCard(key: String, listener: AgentListener) {
@@ -167,6 +179,7 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
         const val SETTLE_AFTER_SWITCH_MS = 400L
         const val SWITCH_TIMEOUT_MS = 10_000L
         const val QUESTION_FIRST_CHECK_MS = 4000L
+        const val WAKE_STEP_MS = 300L
         const val AFTER_SKIP_MS = 1200L
         const val PROGRESS_CHECK_MS = 1200L
     }

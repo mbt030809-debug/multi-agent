@@ -2814,11 +2814,16 @@ class HeadlessWebBridge(
                             if (observer) observer.disconnect();
                             if (window.__mbtaSetInterval === setCheckInterval) window.__mbtaSetInterval = null;
                         }
+                        var intervalMs = 0;
                         function setCheckInterval(ms) {
                             if (finished) return;
+                            // 안 보던 창을 보기 시작해 간격이 짧아지면 다음 차례를 기다리지 않고 바로 한 번 확인
+                            var nowWatching = intervalMs > 0 && ms < intervalMs;
+                            intervalMs = ms;
                             clearInterval(timer);
                             timer = setInterval(check, ms);
                             window.__mbtaTimers.push(timer);
+                            if (nowWatching) check();
                         }
                         // 일반 채팅(ChatGPT/Claude/Gemini)은 셀렉터만 사용, 그 외(Claude Code 웹 등)는 화면 텍스트 증가분도 보조로 사용
                         var useBodyFallback = (!isCodeWeb && kind !== 'CHATGPT_WEB' && kind !== 'CLAUDE_WEB' && kind !== 'GEMINI_WEB');

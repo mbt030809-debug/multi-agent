@@ -8,7 +8,7 @@ const { automationScript } = require('./extract');
  * delivers: 전송 버튼을 누르면 내 글이 대화에 올라감
  * renderAt: 이전 대화가 그려지는 시각 (늦게 그려지는 화면)
  */
-function simulate({ prompt = '내 요청 다시수행', delivers = true, renderAt = 0 }) {
+function simulate({ prompt = '내 요청 다시수행', delivers = true, renderAt = 0, checkMs = 1000, watchAt = null }) {
   let now = 0, seq = 0, sentAt = null, clickedAt = null;
   const timers = new Map(), events = [];
   const addTimer = (f, ms, repeat) => { const id = ++seq; timers.set(id, { f, at: now + ms, ms, repeat }); return id; };
@@ -66,7 +66,11 @@ function simulate({ prompt = '내 요청 다시수행', delivers = true, renderA
     clearTimeout: id => timers.delete(id), clearInterval: id => timers.delete(id),
   };
   vm.createContext(context);
-  vm.runInContext(automationScript({ kind: 'REMOTE_WEB', prompt, checkMs: 1000 }), context);
+  vm.runInContext(automationScript({ kind: 'REMOTE_WEB', prompt, checkMs }), context);
+  if (watchAt !== null) {
+    // 안 보던 상태(긴 간격)에서 watchAt 에 보기 시작
+    addTimer(() => window.__mbtaSetInterval(3000), watchAt, false);
+  }
   while (now < 240000 && timers.size && !events.some(e => e.type !== 'chunk')) {
     const [id, t] = [...timers].reduce((a, b) => (b[1].at < a[1].at ? b : a));
     now = t.at;
@@ -97,4 +101,10 @@ test('Claude Code: 글이 전달되지 않으면 이전 답 대신 전달 실패
     assert.ok(r.last.message.includes('전송 진단'));
     assert.ok(!r.events.some(e => e.type === 'chunk' || e.type === 'done'));
   }
+});
+
+test('안 보다가 보기 시작하면 다음 차례를 기다리지 않고 바로 확인', () => {
+  const r = simulate({ checkMs: 15000, watchAt: 8000 });
+  assert.strictEqual(r.events[0].type, 'chunk');
+  assert.strictEqual(r.events[0].at, 8000);
 });
