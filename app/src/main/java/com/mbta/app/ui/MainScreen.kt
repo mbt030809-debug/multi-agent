@@ -1595,17 +1595,17 @@ fun MainScreen(
                             onLoginConnection = { conn -> loginConnection = conn },
                             onViewWeb = { conn -> viewWebSession = (secondarySession ?: primarySession); loginConnection = conn },
                             headlessWebBridge = headlessWebBridge,
-                            queuedMessages = queuedPromptsMap[primarySession.id].orEmpty(),
-                            onCancelSending = { if (primaryConn != null) chatRunner.cancelSessionTask(primarySession, primaryConn) },
-                            onRetryStalled = { if (primaryConn != null) retryStalledSession(primarySession, primaryConn) },
+                            queuedMessages = queuedPromptsMap[(secondarySession ?: primarySession).id].orEmpty(),
+                            onCancelSending = { if (secondaryConn != null) chatRunner.cancelSessionTask((secondarySession ?: primarySession), secondaryConn) },
+                            onRetryStalled = { if (secondaryConn != null) retryStalledSession((secondarySession ?: primarySession), secondaryConn) },
                             onRemoveQueued = { idx ->
-                                val cur = queuedPromptsMap[primarySession.id].orEmpty()
-                                queuedPromptsMap[primarySession.id] = cur.filterIndexed { i, _ -> i != idx }
+                                val cur = queuedPromptsMap[(secondarySession ?: primarySession).id].orEmpty()
+                                queuedPromptsMap[(secondarySession ?: primarySession).id] = cur.filterIndexed { i, _ -> i != idx }
                             },
                             onSendQueuedNow = { idx ->
-                                if (primaryConn != null) chatRunner.sendQueuedNow(primarySession, primaryConn, idx)
+                                if (secondaryConn != null) chatRunner.sendQueuedNow((secondarySession ?: primarySession), secondaryConn, idx)
                             },
-                            onRenameSession = { newTitle -> renameSession(primarySession, newTitle) },
+                            onRenameSession = { newTitle -> renameSession((secondarySession ?: primarySession), newTitle) },
                             onStopSubagent = { runId -> stopSubagentRun((secondarySession ?: primarySession).id, runId) },
                             onResetSubagents = { resetSubConversations((secondarySession ?: primarySession).id) },
                             onRetrySubagent = { runId -> retrySubagentRun((secondarySession ?: primarySession).id, runId) },
@@ -1729,17 +1729,17 @@ fun MainScreen(
                             onLoginConnection = { conn -> loginConnection = conn },
                             onViewWeb = { conn -> viewWebSession = (secondarySession ?: primarySession); loginConnection = conn },
                             headlessWebBridge = headlessWebBridge,
-                            queuedMessages = queuedPromptsMap[primarySession.id].orEmpty(),
-                            onCancelSending = { if (primaryConn != null) chatRunner.cancelSessionTask(primarySession, primaryConn) },
-                            onRetryStalled = { if (primaryConn != null) retryStalledSession(primarySession, primaryConn) },
+                            queuedMessages = queuedPromptsMap[(secondarySession ?: primarySession).id].orEmpty(),
+                            onCancelSending = { if (secondaryConn != null) chatRunner.cancelSessionTask((secondarySession ?: primarySession), secondaryConn) },
+                            onRetryStalled = { if (secondaryConn != null) retryStalledSession((secondarySession ?: primarySession), secondaryConn) },
                             onRemoveQueued = { idx ->
-                                val cur = queuedPromptsMap[primarySession.id].orEmpty()
-                                queuedPromptsMap[primarySession.id] = cur.filterIndexed { i, _ -> i != idx }
+                                val cur = queuedPromptsMap[(secondarySession ?: primarySession).id].orEmpty()
+                                queuedPromptsMap[(secondarySession ?: primarySession).id] = cur.filterIndexed { i, _ -> i != idx }
                             },
                             onSendQueuedNow = { idx ->
-                                if (primaryConn != null) chatRunner.sendQueuedNow(primarySession, primaryConn, idx)
+                                if (secondaryConn != null) chatRunner.sendQueuedNow((secondarySession ?: primarySession), secondaryConn, idx)
                             },
-                            onRenameSession = { newTitle -> renameSession(primarySession, newTitle) },
+                            onRenameSession = { newTitle -> renameSession((secondarySession ?: primarySession), newTitle) },
                             onStopSubagent = { runId -> stopSubagentRun((secondarySession ?: primarySession).id, runId) },
                             onResetSubagents = { resetSubConversations((secondarySession ?: primarySession).id) },
                             onRetrySubagent = { runId -> retrySubagentRun((secondarySession ?: primarySession).id, runId) },
