@@ -695,7 +695,8 @@ class HeadlessWebBridge(
         pool.keys.toList()
             .filter {
                 IdleWebViewPolicy.shouldSleep(
-                    it in keepAliveKeys || it in activeViews,
+                    // 보고 있는 세션의 웹은 닫지 않음 (눈알·전송 때 처음부터 다시 불러오지 않게)
+                    it in keepAliveKeys || it in activeViews || (appForeground && it in viewedKeys),
                     isAnswering(it),
                     now - (lastUsedAt[it] ?: now)
                 )
@@ -1230,6 +1231,21 @@ class HeadlessWebBridge(
         }
     }
 
+    private suspend fun saveModelAliases(key: String, wv: WebView) {
+        val raw = evaluate(wv, "window.__mbtaModelAlias || null", 1000L) ?: return
+        val found = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        val cacheKey = "alias:${key.substringBefore('#')}"
+        val merged = listStore.models(cacheKey).orEmpty()
+            .associate { it.substringBefore('\t') to it.substringAfter('\t') }.toMutableMap()
+        found.keys().forEach { merged[it] = found.getString(it) }
+        if (merged.isNotEmpty()) listStore.saveModels(cacheKey, merged.map { "${it.key}\t${it.value}" })
+    }
+
+    /** 저장된 선택이 용도 이름(Gemini)이면 웹 메뉴에서 읽은 모델 이름으로 보여줌 */
+    fun modelDisplayName(key: String, name: String): String =
+        listStore.models("alias:${key.substringBefore('#')}")
+            ?.firstOrNull { it.substringBefore('\t') == name }?.substringAfter('\t') ?: name
+
     private suspend fun readModelMenu(key: String, efforts: Boolean): List<String> {
         if (isAnswering(key)) return emptyList()
         val wv = pool[key] ?: return emptyList()
@@ -1295,6 +1311,7 @@ class HeadlessWebBridge(
         val payload = withTimeoutOrNull(14000L) { result.await() }
         pending.remove(reqId)
         log("listWebModels key=$key efforts=$efforts -> $payload")
+        if (!efforts) saveModelAliases(key, wv)
         return runCatching {
             val arr = org.json.JSONArray(payload ?: "[]")
             List(arr.length()) { arr.getString(it) }
@@ -1302,27 +1319,17 @@ class HeadlessWebBridge(
     }
 
     /**
-     * 웹 입력칸의 / 메뉴(명령·스킬) 이름을 읽음. 새로고침하지 않음.
-     * 기억한 목록을 먼저 onList 로 주고, 새로 읽으면 다시 줌. 작성 중인 글이 있으면 건드리지 않음.
+     * 웹 입력칸의 / 메뉴(명령·스킬) 이름을 지금 화면에서 읽음. 저장해 두지 않고 부를 때마다 새로 읽음.
+     * 새로고침하지 않으며 작성 중인 글이 있으면 건드리지 않음. 읽지 못하면 빈 목록.
      */
-    suspend fun listWebCommands(key: String, url: String, onList: (List<String>) -> Unit) = withContext(Dispatchers.Main) {
-        val cacheKey = "commands:$key"
-        (listStore.models(cacheKey) ?: listStore.models("commands:${key.substringBefore('#')}"))?.let(onList)
-        val readAt = listReadAtMs[cacheKey]
-        if (readAt != null && System.currentTimeMillis() - readAt < LIST_REREAD_MS) return@withContext
-        if (isAnswering(key)) return@withContext
+    suspend fun listWebCommands(key: String, url: String): List<String> = withContext(Dispatchers.Main) {
+        if (isAnswering(key)) return@withContext emptyList<String>()
         ensureLoaded(key, url)
-        if (loadedUrls[key] != true || isAnswering(key) || hasWebQuestion(key)) return@withContext
+        if (loadedUrls[key] != true || isAnswering(key) || hasWebQuestion(key)) return@withContext emptyList<String>()
         lockFor(key).withLock {
             activate(key)
             try {
-                val names = readCommandMenu(key)
-                if (names.isNotEmpty()) {
-                    listStore.saveModels(cacheKey, names)
-                    listStore.saveModels("commands:${key.substringBefore('#')}", names)
-                    listReadAtMs[cacheKey] = System.currentTimeMillis()
-                    onList(names)
-                }
+                readCommandMenu(key)
             } finally {
                 deactivate(key)
             }
@@ -1344,6 +1351,7 @@ class HeadlessWebBridge(
                     .filter(function(e) { return e.getClientRects().length > 0; })[0];
                 if (!box || textOf(box)) { send([]); return; }
                 window.__mbtaListAbort = false;
+                var lastSig = '', sameSince = 0, latest = [];
                 function read() {
                     return queryAllDeep('[role="menu"] [role="menuitem"], [role="listbox"] [role="option"]')
                         .map(function(i) { return (i.innerText || '').trim().split('\n')[0].replace(/^\//, ''); })
@@ -1351,18 +1359,21 @@ class HeadlessWebBridge(
                 }
                 box.focus();
                 document.execCommand('insertText', false, '/');
-                waitFor(whenStable(function() {
-                    if (window.__mbtaListAbort) return { sig: 'abort', names: [] };
-                    var names = read();
-                    return names.length ? { sig: names.join('|'), names: names } : null;
-                }), 4000, 200, function(found) {
+                // 스킬은 기본 명령보다 늦게 붙을 수 있어 목록이 1초 동안 그대로일 때까지 기다림
+                waitFor(function(waited) {
+                    if (window.__mbtaListAbort) { latest = []; return true; }
+                    latest = read();
+                    var sig = latest.join('|');
+                    if (sig !== lastSig) { lastSig = sig; sameSince = waited; }
+                    return latest.length && waited - sameSince >= 1000;
+                }, 6000, 200, function() {
                     // 내가 넣은 / 만 지움 (그사이 다른 글이 들어왔으면 그대로 둠)
                     if (textOf(box) === '/') {
                         box.focus();
                         document.execCommand('selectAll');
                         document.execCommand('delete');
                     }
-                    send(found ? found.names : []);
+                    send(latest);
                 });
             })();
         """.trimIndent()
@@ -1373,7 +1384,7 @@ class HeadlessWebBridge(
             onError = { _ -> }
         )
         wv.evaluateJavascript(js, null)
-        val payload = withTimeoutOrNull(7000L) { result.await() }
+        val payload = withTimeoutOrNull(9000L) { result.await() }
         pending.remove(reqId)
         log("listWebCommands key=$key -> $payload")
         return runCatching {
@@ -3742,6 +3753,10 @@ class HeadlessWebBridge(
                     if (EFFORT_LINE.test(lines[0])) continue;
                     // 설명이 첫 줄인 메뉴(Gemini)는 버전 숫자가 있는 짧은 줄이 모델 이름
                     var name = lines.filter(function(l) { return /[0-9]/.test(l) && l.length <= 24; })[0] || lines[0];
+                    // 용도 이름으로 저장된 선택도 모델 이름으로 보여줄 수 있게 짝을 남김
+                    if (name !== lines[0] && typeof window !== 'undefined') {
+                        (window.__mbtaModelAlias = window.__mbtaModelAlias || {})[lines[0]] = name;
+                    }
                     if (name.length <= 40 && names.indexOf(name) < 0) names.push(name);
                 }
                 return names;

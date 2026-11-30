@@ -692,7 +692,9 @@ fun SessionPane(
                         // 세션에 지정한 모델이 없으면 웹 화면 현재 설정을 그대로 쓰므로, 실제와 다른 기본 모델명을 보이지 않음
                         session.selectedModel.isBlank() && connection.usesHiddenWebBridge() -> "웹 기본"
                         parenEffort.isNotBlank() && efforts.isNotEmpty() -> stripParenEffort(activeModel)
-                        else -> activeModel
+                        else -> headlessWebBridge.modelDisplayName(
+                            com.mbta.app.model.webSessionKey(connection.id, session.id), activeModel
+                        )
                     }
                     Spacer(modifier = Modifier.size(6.dp))
                     Box {
@@ -745,7 +747,7 @@ fun SessionPane(
                                     text = {
                                         Text(
                                             m,
-                                            fontWeight = if (m == activeModel) FontWeight.Bold else FontWeight.Normal,
+                                            fontWeight = if (m == activeModel || m == modelBadgeLabel) FontWeight.Bold else FontWeight.Normal,
                                             fontSize = 13.sp
                                         )
                                     },
@@ -1142,17 +1144,18 @@ fun SessionPane(
                 }
             }
 
-            // Claude 웹은 그 세션 웹의 / 메뉴(명령·스킬)를 읽어 함께 보여줌
+            // Claude 웹은 / 를 열 때마다 그 세션 웹의 메뉴(명령·스킬)를 실시간으로 읽음. null 은 읽는 중
             val slashOpen = inputText.startsWith("/") && !inputText.contains("\n")
-            var webCommands by remember(session.id, connection?.id) { mutableStateOf(emptyList<String>()) }
+            val readsCommands = connection != null && connection.readsWebEffort() &&
+                connection.kind != ConnectionKind.GEMINI_WEB
+            var webCommands by remember(session.id, connection?.id) { mutableStateOf<List<String>?>(null) }
             LaunchedEffect(session.id, connection?.id, slashOpen) {
-                if (slashOpen && connection != null && connection.readsWebEffort() &&
-                    connection.kind != ConnectionKind.GEMINI_WEB
-                ) {
-                    headlessWebBridge.listWebCommands(
+                webCommands = null
+                if (slashOpen && connection != null && readsCommands) {
+                    webCommands = headlessWebBridge.listWebCommands(
                         com.mbta.app.model.webSessionKey(connection.id, session.id),
                         session.webConversationUrl.ifBlank { connection.endpointUrl }
-                    ) { webCommands = it }
+                    )
                 }
             }
             if (slashOpen) {
@@ -1160,14 +1163,20 @@ fun SessionPane(
                 val appSkills = builtInSkills + customSkills.map {
                     SlashSkill(it.command, it.title, it.description, it.promptTemplate)
                 }
-                // 이름이 겹치면 앱 항목을 씀
+                // 웹 항목을 위에 둠. 이름이 겹치면 앱 항목만 씀
                 val appCommands = appSkills.map { it.command }.toSet()
-                val allSkills = appSkills + webCommands.map { "/$it" }.filter { it !in appCommands }
-                    .map { SlashSkill(it, "웹", "", "$it ") }
+                val allSkills = webCommands.orEmpty().map { "/$it" }.filter { it !in appCommands }
+                    .map { SlashSkill(it, "웹", "", "$it ") } + appSkills
+                val webNotice = when {
+                    !readsCommands -> null
+                    webCommands == null -> "웹에서 명령·스킬을 읽는 중…"
+                    webCommands.orEmpty().isEmpty() -> "웹 목록을 읽지 못함 (답변 중이거나 웹 입력칸에 글이 있으면 읽지 않음)"
+                    else -> null
+                }
                 val matched = allSkills.filter {
                     it.command.lowercase().contains(query) || it.title.lowercase().contains(query.removePrefix("/"))
                 }
-                if (matched.isNotEmpty()) {
+                if (matched.isNotEmpty() || webNotice != null) {
                     Surface(
                         shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -1175,9 +1184,19 @@ fun SessionPane(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 10.dp)
-                            .heightIn(max = 190.dp)
+                            .heightIn(max = 260.dp)
                     ) {
                         LazyColumn(contentPadding = PaddingValues(6.dp)) {
+                            if (webNotice != null) {
+                                item(key = "web-notice") {
+                                    Text(
+                                        webNotice,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
                             items(matched, key = { it.command }) { skill ->
                                 Row(
                                     modifier = Modifier
