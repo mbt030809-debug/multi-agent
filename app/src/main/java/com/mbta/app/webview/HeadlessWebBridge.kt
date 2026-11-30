@@ -449,7 +449,7 @@ class HeadlessWebBridge(
                 try {
                     val names = readModelMenu(key, efforts)
                     listReadAtMs[cacheKey] = System.currentTimeMillis()
-                    if (names.isNotEmpty()) listStore.saveModels(cacheKey, names)
+                    if (names.isNotEmpty()) saveList(key, efforts, names)
                     // 메뉴가 닫히기 전에 다음 전송이 입력하지 않게 잠시 둠
                     kotlinx.coroutines.delay(500L)
                 } finally {
@@ -462,6 +462,17 @@ class HeadlessWebBridge(
     /** 모델 목록은 연결마다 같고, effort 는 세션의 모델에 따라 달라 창마다 기억 */
     private fun listCacheKey(key: String, efforts: Boolean): String =
         if (efforts) "efforts:$key" else "models:${key.substringBefore('#')}"
+
+    /** 이 창에서 읽은 effort 가 없으면 같은 연결에서 마지막으로 읽은 목록을 먼저 보여줌 */
+    private fun rememberedList(key: String, efforts: Boolean): List<String>? =
+        listStore.models(listCacheKey(key, efforts))
+            ?: if (efforts) listStore.models("efforts:${key.substringBefore('#')}") else null
+
+    private fun saveList(key: String, efforts: Boolean, names: List<String>) {
+        listStore.saveModels(listCacheKey(key, efforts), names)
+        if (efforts) listStore.saveModels("efforts:${key.substringBefore('#')}", names)
+        listReadAtMs[listCacheKey(key, efforts)] = System.currentTimeMillis()
+    }
 
     /** 답변 중이라 새로고침·목록 읽기를 할 수 없는 창인지 */
     fun isAnswering(key: String): Boolean = isBusy(key) || (sendHolds[key] ?: 0) > 0
@@ -1163,8 +1174,8 @@ class HeadlessWebBridge(
         efforts: Boolean = false,
         onEarly: (List<String>) -> Unit = {}
     ): List<String> = withContext(Dispatchers.Main) {
-        val cacheKey = listCacheKey(key, efforts)
-        val remembered = listStore.models(cacheKey)
+        val hasOwnList = listStore.models(listCacheKey(key, efforts)) != null
+        val remembered = rememberedList(key, efforts)
         if (remembered != null) onEarly(remembered)
         // 전송·생성 중에는 메뉴를 열면 입력이 섞이거나 답변에 영향을 줄 수 있어 읽지 않음
         if (isAnswering(key)) return@withContext emptyList<String>()
@@ -1172,7 +1183,7 @@ class HeadlessWebBridge(
         val openedAt = System.currentTimeMillis()
         // 기억해 둔 목록이 없고 화면이 열려 있으면, 새로고침 전에 지금 화면에서 먼저 읽어 보여줌
         val readOpenPage: suspend () -> Unit = {
-            if (remembered == null && loadedUrls[key] == true && !isAnswering(key)) {
+            if (!hasOwnList && loadedUrls[key] == true && !isAnswering(key)) {
                 val early = readModelMenu(key, efforts)
                 log("refreshTiming key=$key by=$label 먼저 보여줌=${System.currentTimeMillis() - openedAt}ms count=${early.size}")
                 if (early.isNotEmpty()) onEarly(early)
@@ -1191,12 +1202,7 @@ class HeadlessWebBridge(
                 kotlinx.coroutines.delay(if (triedAfterLoad) IdleWebViewPolicy.SETTLE_MS else 1500L)
                 names = readModelMenu(key, efforts)
             }
-            if (names.isEmpty()) {
-                logRenderState(key, "$label-empty")
-            } else {
-                listStore.saveModels(cacheKey, names)
-                listReadAtMs[cacheKey] = System.currentTimeMillis()
-            }
+            if (names.isEmpty()) logRenderState(key, "$label-empty") else saveList(key, efforts, names)
             names
         }
     }

@@ -115,35 +115,28 @@ class AgentGatewayTest {
     }
 
     @Test
-    fun modelAndEffortSwitchShowOneCombinedNotice() = runBlocking {
+    fun failedModelAndEffortSwitchShowOneCombinedNotice() = runBlocking {
         val claude = AiConnection(id = "c", name = "Claude", kind = ConnectionKind.CLAUDE_WEB, endpointUrl = "https://claude.ai/new")
-        val web = FakeWeb()
+        val web = FakeWeb().apply { switchJson = "{\"error\":\"nopicker\"}" }
         val notices = mutableListOf<String>()
         val listener = object : AgentListener {
             override fun onNotice(message: String, long: Boolean) { notices.add(message) }
         }
         AgentGateway(web, FakeDirect()).ask(AgentRequest(claude, "p", "c#1", webModel = "Neon", webEffort = "높음"), listener)
-        assertEquals(2, web.calls.count { it.startsWith("switch") })
         assertEquals(1, notices.size)
         assertTrue(notices.single().contains("모델") && notices.single().contains("effort"))
     }
 
     @Test
-    fun switchNoticeIsShownOncePerChosenValue() = runBlocking {
+    fun successfulSwitchShowsNoNotice() = runBlocking {
         val web = FakeWeb()
-        val gateway = AgentGateway(web, FakeDirect())
         val notices = mutableListOf<String>()
         val listener = object : AgentListener {
             override fun onNotice(message: String, long: Boolean) { notices.add(message) }
         }
-        val request = AgentRequest(gemini, "p", "g#1", webModel = "Neon")
-        gateway.ask(request, listener)
-        gateway.forgetWebSettings("g#1")
-        gateway.ask(request, listener)
-        assertEquals(2, web.calls.count { it == "switch Neon" })
-        assertEquals(1, notices.size)
-        gateway.ask(request.copy(webModel = "Other"), listener)
-        assertEquals(2, notices.size)
+        AgentGateway(web, FakeDirect()).ask(AgentRequest(gemini, "p", "g#1", webModel = "Neon"), listener)
+        assertEquals(1, web.calls.count { it == "switch Neon" })
+        assertTrue(notices.isEmpty())
     }
 
     @Test

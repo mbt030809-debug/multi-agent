@@ -18,8 +18,6 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
     private val appliedEffort = mutableMapOf<String, String>()
     // 모델 버튼의 글자로 적용 여부를 확인할 수 있는 창 (글자에 모델 이름이 안 나오는 사이트는 확인하지 않음)
     private val checkableModel = mutableSetOf<String>()
-    // 성공 안내를 이미 보여준 값. 창을 다시 만들거나 다시 맞춰도 같은 값이면 또 알리지 않음
-    private val announced = mutableMapOf<Pair<String, Boolean>, String>()
 
     /** 창을 닫았거나 대화를 옮겼을 때 호출 → 다음 전송에서 모델·effort 를 다시 맞춤 */
     fun forgetWebSettings(key: String) {
@@ -144,8 +142,8 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
         val json = withTimeoutOrNull(SWITCH_TIMEOUT_MS) { web.switchSetting(isModel, key, value) } ?: "{\"error\":\"timeout\"}"
         val name = if (isModel) "모델" else "effort"
         val (ok, message) = summarizeWebSwitch(name, json, if (isModel) value else null)
-        if (!ok || announced[key to isModel] != value) notices.add(message)
-        if (ok) announced[key to isModel] = value else announced.remove(key to isModel)
+        // 전환은 안 됐을 때만 알림
+        if (!ok) notices.add(message)
         if (ok) {
             (if (isModel) appliedModel else appliedEffort)[key] = value
             if (isModel) {
