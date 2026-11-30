@@ -139,6 +139,13 @@ object AiApiClient {
     /** 웹 연결의 모델 목록을 웹 화면에서 읽는 곳 (MainActivity 가 웹 창과 연결) */
     var webModelSource: (suspend (AiConnection, String) -> List<String>)? = null
 
+    /** Claude 웹의 effort 항목을 웹 화면에서 읽는 곳 (MainActivity 가 웹 창과 연결) */
+    var webEffortSource: (suspend (AiConnection, String) -> List<String>)? = null
+
+    suspend fun fetchWebEfforts(connection: AiConnection, webKey: String): List<String> = withContext(Dispatchers.IO) {
+        webEffortSource?.invoke(connection, webKey).orEmpty()
+    }
+
     /** webKey: 읽을 웹 창. 세션이 없으면(설정 창) 연결의 창을 씀 */
     suspend fun fetchAvailableModels(connection: AiConnection, webKey: String = connection.id): List<String> = withContext(Dispatchers.IO) {
         if (connection.usesHiddenWebBridge()) {

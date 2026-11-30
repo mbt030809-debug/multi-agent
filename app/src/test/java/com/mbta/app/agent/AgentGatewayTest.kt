@@ -189,4 +189,25 @@ class AgentGatewayTest {
         assertEquals("본문", removeCardLines("본문\n색을 고르세요\n1\n빨강\n건너뛰기", card))
         assertEquals("글", stripAskMarker(withAskMarker("글", card)))
     }
+
+    @Test
+    fun claudeWebEffortIsAppliedAfterModelEvenForHaikuAndAgainAfterModelChange() = runBlocking {
+        val web = FakeWeb().apply { switchJson = "{\"clicked\":\"x\",\"after\":\"y\",\"picker\":\"Old\",\"already\":true}"; url = "https://claude.ai/chat/abc123" }
+        val claude = AiConnection(id = "w", name = "Claude", kind = ConnectionKind.CLAUDE_WEB, endpointUrl = "https://claude.ai")
+        val gateway = AgentGateway(web, FakeDirect())
+        gateway.ask(AgentRequest(claude, "하나", "w#1", webModel = "Haiku 5.5", webEffort = "높음"))
+        gateway.ask(AgentRequest(claude, "둘", "w#1", webModel = "Haiku 5.5", webEffort = "높음"))
+        gateway.ask(AgentRequest(claude, "셋", "w#1", webModel = "Sonnet 5.5", webEffort = "높음"))
+        assertEquals(
+            listOf("switch Haiku 5.5", "switch 높음", "send 하나", "send 둘", "switch Sonnet 5.5", "switch 높음", "send 셋"),
+            web.calls.filterNot { it.startsWith("load") }
+        )
+    }
+
+    @Test
+    fun geminiWebDoesNotApplyEffort() = runBlocking {
+        val web = FakeWeb()
+        AgentGateway(web, FakeDirect()).ask(AgentRequest(gemini, "p", "g#1", webEffort = "높음"))
+        assertTrue(web.calls.none { it.startsWith("switch") })
+    }
 }

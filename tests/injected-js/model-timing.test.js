@@ -15,9 +15,11 @@ function functionScript(name, target) {
   for (const shared of ['PICKER_FIND_JS', 'MODEL_CONFIRM_JS', 'MODEL_MATCH_JS', 'MODEL_LIST_JS', 'WAIT_JS']) {
     js = js.split('$' + shared).join(sharedScript(shared));
   }
+  js = js.split('$efforts').join(String(target === true));
+  if (name === 'switchWebEffort') js = js.split('$arr').join(JSON.stringify([target]));
   // 화면 접근 함수는 가짜로 바꿈
   js = js.split('$DEEP_QUERY_JS').join('').split('$FULL_CLICK_JS').join('');
-  return js.split('$quotedReq').join('"r"').split('$quoted').join(JSON.stringify(target || ''));
+  return js.split('$quotedReq').join('"r"').split('$quoted').join(JSON.stringify(typeof target === 'string' ? target : ''));
 }
 
 /** pickerAt: 모델 버튼이 나타나는 시각, menuDelay: 누른 뒤 메뉴가 열리기까지 */
@@ -102,4 +104,17 @@ test('전환: 모델 버튼이 없으면 nopicker', () => {
   const r = run(functionScript('switchWebModel', 'haiku 5.5'), { pickerAt: 1e9 });
   assert.strictEqual(r.result.error, 'nopicker');
   assert.ok(r.doneAt <= 3200, `${r.doneAt}ms`);
+});
+
+test('effort 목록: Haiku 화면에서도 메뉴의 effort 를 읽고 메뉴를 닫음', () => {
+  const r = run(functionScript('listWebModels', true), { pickerText: 'Haiku 5.5', items: ['Haiku 5.5', '낮음', '중간\n추천', '높음'] });
+  assert.deepStrictEqual(Array.from(r.result), ['낮음', '중간', '높음']);
+  assert.strictEqual(r.open, false);
+});
+
+test('effort 전환: 고른 항목을 누르고 메뉴를 닫음', () => {
+  const r = run(functionScript('switchWebEffort', '높음'), { pickerText: 'Haiku 5.5', items: ['낮음', '높음'] });
+  assert.strictEqual(r.result.clicked, '높음');
+  assert.ok(r.clicks.includes('높음'));
+  assert.strictEqual(r.open, false);
 });

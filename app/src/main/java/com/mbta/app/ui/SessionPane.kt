@@ -121,6 +121,7 @@ import com.mbta.app.model.extractParenEffort
 import com.mbta.app.model.formatResetSummary
 import com.mbta.app.model.formatTokens
 import com.mbta.app.model.isHiddenWebBridge
+import com.mbta.app.model.readsWebEffort
 import com.mbta.app.model.stripParenEffort
 import com.mbta.app.model.usesHiddenWebBridge
 import com.mbta.app.network.GitBridgeClient
@@ -745,7 +746,10 @@ fun SessionPane(
                             )
                         }
                     }
-                    if (efforts.isNotEmpty()) {
+                    if (connection.readsWebEffort()) {
+                        Spacer(modifier = Modifier.size(4.dp))
+                        WebEffortChip(connection, com.mbta.app.model.webSessionKey(connection.id, session.id), session.selectedEffort, 9.5.sp, onSelectEffort)
+                    } else if (efforts.isNotEmpty()) {
                         val activeEffort = when {
                             parenEffort.isNotBlank() -> parenEffort
                             session.selectedEffort.isNotBlank() && efforts.any { it.equals(session.selectedEffort, ignoreCase = true) } -> session.selectedEffort

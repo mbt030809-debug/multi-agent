@@ -1,5 +1,6 @@
 package com.mbta.app.agent
 
+import com.mbta.app.model.readsWebEffort
 import com.mbta.app.model.ConnectionKind
 import com.mbta.app.model.usesHiddenWebBridge
 import kotlinx.coroutines.coroutineScope
@@ -42,6 +43,8 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
             val model = request.webModel.trim()
             val effort = request.webEffort.trim()
             if (model.isNotBlank() && (appliedModel[key] != model || modelReverted(key, model))) {
+                // 모델을 바꾸면 웹의 effort 가 달라질 수 있어 effort 도 다시 맞춤
+                appliedEffort.remove(key)
                 var failure = applySetting(true, key, model, listener)
                 delay(SETTLE_AFTER_SWITCH_MS)
                 // 바꾼 직후 웹이 이전 모델로 되돌리는 경우가 있어 보내기 전에 한 번 더 맞춤
@@ -51,7 +54,7 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
                 }
                 failure?.let { warnings.add(it) }
             }
-            if (effort.isNotBlank() && request.connection.kind == ConnectionKind.REMOTE_WEB && appliedEffort[key] != effort) {
+            if (effort.isNotBlank() && request.connection.readsWebEffort() && appliedEffort[key] != effort) {
                 applySetting(false, key, effort, listener)?.let { warnings.add(it) }
                 delay(SETTLE_AFTER_SWITCH_MS)
             }

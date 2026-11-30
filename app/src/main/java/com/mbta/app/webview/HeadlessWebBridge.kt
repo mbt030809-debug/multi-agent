@@ -890,7 +890,7 @@ class HeadlessWebBridge(
     }
 
     /** 웹 화면의 모델 메뉴를 열어 지금 고를 수 있는 모델 이름을 읽고 닫음. 이름은 저장하지 않으며, 읽지 못하면 빈 목록 */
-    suspend fun listWebModels(key: String, url: String): List<String> = withContext(Dispatchers.Main) {
+    suspend fun listWebModels(key: String, url: String, efforts: Boolean = false): List<String> = withContext(Dispatchers.Main) {
         // 전송·생성 중에는 메뉴를 열면 입력이 섞이거나 답변에 영향을 줄 수 있어 읽지 않음
         if (pendingSendRunnables.containsKey(key) || activeReqByKey[key]?.let { pending.containsKey(it) } == true) {
             return@withContext emptyList<String>()
@@ -920,7 +920,15 @@ class HeadlessWebBridge(
                         return { text: e.innerText || '', testId: (e.getAttribute('data-test-id') || '') + ' ' + (e.getAttribute('data-testid') || '') };
                     });
                 }
+                var wantEfforts = $efforts;
+                var openedSubmenu = false;
                 function read() {
+                    if (wantEfforts) {
+                        var found = effortNames(opened('[role="menuitemradio"], [role="option"], [role="menuitem"]'));
+                        // effort 가 하위 메뉴에 들어 있는 화면이면 한 번 열어 봄
+                        if (!found.length && !openedSubmenu) openedSubmenu = openEffortSubmenu(visBefore);
+                        return found;
+                    }
                     var names = modelNames(opened('[role="menuitemradio"], [role="option"]'));
                     if (!names.length) names = modelNames(opened('[role="menuitem"]').filter(function(i) { return /gpt|o[0-9]|opus|sonnet|haiku|gemini/i.test(i.text); }));
                     return names;
@@ -954,7 +962,7 @@ class HeadlessWebBridge(
         wv.evaluateJavascript(js, null)
         val payload = withTimeoutOrNull(14000L) { result.await() }
         pending.remove(reqId)
-        log("listWebModels key=$key -> $payload")
+        log("listWebModels key=$key efforts=$efforts -> $payload")
         runCatching {
             val arr = org.json.JSONArray(payload ?: "[]")
             List(arr.length()) { arr.getString(it) }
@@ -968,17 +976,15 @@ class HeadlessWebBridge(
             onResult("{\"error\":\"nowebview\"}")
             return
         }
-        val cands = when (effort.lowercase()) {
-            "low" -> listOf("낮음", "low")
-            "medium" -> listOf("중간", "medium")
-            "high" -> listOf("높음", "high")
-            "extra", "xhigh" -> listOf("엑스트라", "extra", "xhigh")
-            "max" -> listOf("최대", "max")
-            else -> {
-                onResult("{\"error\":\"unknown_effort\"}")
-                return
-            }
-        }
+        // 웹에서 읽은 글자를 그대로 찾되, 예전에 저장한 영어 값과 화면 언어가 달라도 맞도록 같은 뜻을 함께 찾음
+        val wanted = effort.trim().lowercase()
+        val cands = listOf(
+            listOf("낮음", "low"),
+            listOf("중간", "보통", "medium"),
+            listOf("높음", "high"),
+            listOf("엑스트라", "extra", "xhigh", "extra high"),
+            listOf("최대", "max")
+        ).firstOrNull { wanted in it } ?: listOf(wanted)
         val arr = cands.joinToString(",") { JSONObject.quote(it) }
         val reqId = "__swe_$key"
         val quotedReq = JSONObject.quote(reqId)
@@ -988,6 +994,7 @@ class HeadlessWebBridge(
                 var cands = [$arr];
                 $FULL_CLICK_JS
                 $PICKER_FIND_JS
+                $MODEL_LIST_JS
                 $WAIT_JS
                 var res = { picker: null, clicked: null, after: '', sample: [] };
                 function send() { try { window.MbtABridge.onChunk($quotedReq, JSON.stringify(res)); } catch(e) {} }
@@ -1023,9 +1030,16 @@ class HeadlessWebBridge(
                             if (t2 && t2.length <= 40) res.sample.push(t2);
                         }
                     }
-                    var p2 = findPicker();
-                    res.after = p2 ? pickerLabel(p2).replace(/\s+/g, ' ').slice(0, 40) : '';
-                    send();
+                    function menuOpen() {
+                        return queryAllDeep('[role="menuitem"], [role="option"], [role="menuitemradio"]').some(function(e) { return !visBefore.has(e) && isShown(e); });
+                    }
+                    // 메뉴가 남아 있으면 다음 전송의 입력이 막히므로 닫은 뒤 결과를 알림
+                    if (picker) closeModelMenu(picker, menuOpen);
+                    setTimeout(function() {
+                        var p2 = findPicker();
+                        res.after = p2 ? pickerLabel(p2).replace(/\s+/g, ' ').slice(0, 40) : '';
+                        send();
+                    }, 400);
                 }
                 window.__mbtaListAbort = true;
                 waitFor(function(waited) { return findPicker(waited < 1500); }, 3000, 150, function(found) {
@@ -1034,7 +1048,13 @@ class HeadlessWebBridge(
                     res.picker = pickerLabel(picker).replace(/\s+/g, ' ').slice(0, 40);
                     visBefore = snapshotVisible();
                     fullClick(picker);
-                    waitFor(function(waited) { return waited >= 150 && clickEffort(); }, 2500, 150, function() { setTimeout(finish, 400); });
+                    var openedSubmenu = false;
+                    waitFor(function(waited) {
+                        if (waited < 150) return false;
+                        if (clickEffort()) return true;
+                        if (!openedSubmenu && waited >= 450) openedSubmenu = openEffortSubmenu(visBefore);
+                        return false;
+                    }, 2500, 150, function() { setTimeout(finish, 300); });
                 });
             })();
         """.trimIndent()
@@ -2875,13 +2895,32 @@ class HeadlessWebBridge(
                     menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
                 }, 250);
             }
+            var EFFORT_LINE = /^(낮음|중간|보통|높음|매우 높음|엑스트라|최대|low|medium|high|extra high|extra|x-?high|max)( |$)/i;
+            // 모델 메뉴 항목 중 effort 만 웹에 보이는 글자로
+            function effortNames(items) {
+                var names = [];
+                for (var i = 0; i < items.length; i++) {
+                    var first = String(items[i].text || '').split('\n')[0].trim();
+                    var m = EFFORT_LINE.exec(first);
+                    if (m && names.indexOf(m[1]) < 0) names.push(m[1]);
+                }
+                return names;
+            }
+            function openEffortSubmenu(visBefore) {
+                var items = queryAllDeep('[role="menuitem"]');
+                for (var i = 0; i < items.length; i++) {
+                    if (visBefore.has(items[i]) || !isShown(items[i])) continue;
+                    if (/^(노력|effort)/i.test((items[i].innerText || '').trim())) { fullClick(items[i]); return true; }
+                }
+                return false;
+            }
             function modelNames(items) {
                 var names = [];
                 for (var i = 0; i < items.length; i++) {
                     if (/upsell/i.test(items[i].testId || '')) continue;
                     var lines = String(items[i].text || '').split('\n').map(function(l) { return l.trim(); }).filter(function(l) { return l; });
                     if (!lines.length) continue;
-                    if (/^(낮음|중간|보통|높음|매우 높음|엑스트라|최대|low|medium|high|extra( high)?|x-?high|max)( |$)/i.test(lines[0])) continue;
+                    if (EFFORT_LINE.test(lines[0])) continue;
                     // 설명이 첫 줄인 메뉴(Gemini)는 버전 숫자가 있는 짧은 줄이 모델 이름
                     var name = lines.filter(function(l) { return /[0-9]/.test(l) && l.length <= 24; })[0] || lines[0];
                     if (name.length <= 40 && names.indexOf(name) < 0) names.push(name);

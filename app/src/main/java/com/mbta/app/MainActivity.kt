@@ -99,6 +99,7 @@ class MainActivity : ComponentActivity() {
         )
 
         com.mbta.app.network.AiApiClient.webModelSource = { conn, key -> headlessWebBridge.listWebModels(key, conn.endpointUrl) }
+        com.mbta.app.network.AiApiClient.webEffortSource = { conn, key -> headlessWebBridge.listWebModels(key, conn.endpointUrl, efforts = true) }
 
         setContent {
             MbtATheme(themeMode = themeMode) {

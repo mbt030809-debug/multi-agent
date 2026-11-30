@@ -1,6 +1,7 @@
 package com.mbta.app.ui
 
 import com.mbta.app.model.usesHiddenWebBridge
+import com.mbta.app.model.readsWebEffort
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -338,7 +339,11 @@ private fun SidebarModelPicker(
                 }
             }
         }
-        if (efforts.isNotEmpty()) {
+        if (connection.readsWebEffort()) {
+            WebEffortChip(connection, com.mbta.app.model.webSessionKey(connection.id, session.id), session.selectedEffort, 11.sp) {
+                onSelectEffort(session, connection, it)
+            }
+        } else if (efforts.isNotEmpty()) {
             Box {
                 Surface(
                     shape = RoundedCornerShape(6.dp),

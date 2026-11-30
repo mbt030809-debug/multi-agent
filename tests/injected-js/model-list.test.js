@@ -39,3 +39,9 @@ test('메뉴 닫기: Claude Code 화면에는 Escape 를 보내지 않음', () =
     assert.deepStrictEqual([clicks, escapes], [expectedClicks, expected], path);
   }
 });
+
+test('effort: 모델 메뉴에 함께 있는 항목을 웹에 보이는 글자로 읽음', () => {
+  const menu = items('Haiku 5.5\n가장 빠른 답변', '낮음', '중간\n추천', '중간 추천', '높음', '엑스트라', '최대\n5× 이상 사용량', '추가 모델');
+  assert.deepStrictEqual(Array.from(context.effortNames(menu)), ['낮음', '중간', '높음', '엑스트라', '최대']);
+  assert.deepStrictEqual(Array.from(context.effortNames(items('Low', 'Extra high', 'Max'))), ['Low', 'Extra high', 'Max']);
+});
