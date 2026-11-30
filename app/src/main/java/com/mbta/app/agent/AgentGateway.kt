@@ -29,8 +29,17 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
     }
 
     /** 화면에서 모델·effort 를 고른 직후의 전환. 성공이면 null, 실패면 경고 문구 */
-    suspend fun switchNow(isModel: Boolean, key: String, value: String, listener: AgentListener): String? =
-        applySetting(isModel, key, value, listener)
+    suspend fun switchNow(isModel: Boolean, key: String, value: String, listener: AgentListener): String? {
+        val notices = mutableListOf<String>()
+        val failure = applySetting(isModel, key, value, notices)
+        showNotices(notices, listener)
+        return failure
+    }
+
+    /** 모델과 effort 안내가 따로 두 번 뜨지 않도록 하나로 합쳐 알림 */
+    private fun showNotices(notices: List<String>, listener: AgentListener) {
+        if (notices.isNotEmpty()) listener.onNotice(notices.joinToString("\n"), long = true)
+    }
 
     suspend fun ask(request: AgentRequest, listener: AgentListener = AgentListener.NONE): AgentReply =
         if (request.connection.usesHiddenWebBridge()) askWeb(request, listener) else askDirect(request, listener)
@@ -41,25 +50,27 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
         web.ensureLoaded(key, request.conversationUrl.ifBlank { baseUrl })
         skipLeftoverCard(key, listener)
         val warnings = mutableListOf<String>()
+        val notices = mutableListOf<String>()
         if (request.applyWebSettings) {
             val model = request.webModel.trim()
             val effort = request.webEffort.trim()
             if (model.isNotBlank() && (appliedModel[key] != model || modelReverted(key, model))) {
                 // 모델을 바꾸면 웹의 effort 가 달라질 수 있어 effort 도 다시 맞춤
                 appliedEffort.remove(key)
-                var failure = applySetting(true, key, model, listener)
+                var failure = applySetting(true, key, model, notices)
                 delay(SETTLE_AFTER_SWITCH_MS)
                 // 바꾼 직후 웹이 이전 모델로 되돌리는 경우가 있어 보내기 전에 한 번 더 맞춤
                 if (failure == null && modelReverted(key, model)) {
-                    failure = applySetting(true, key, model, listener)
+                    failure = applySetting(true, key, model, notices)
                     delay(SETTLE_AFTER_SWITCH_MS)
                 }
                 failure?.let { warnings.add(it) }
             }
             if (effort.isNotBlank() && request.connection.readsWebEffort() && appliedEffort[key] != effort) {
-                applySetting(false, key, effort, listener)?.let { warnings.add(it) }
+                applySetting(false, key, effort, notices)?.let { warnings.add(it) }
                 delay(SETTLE_AFTER_SWITCH_MS)
             }
+            showNotices(notices, listener)
         }
         // 질문 카드의 글자는 답변 본문에서 걸러야 해서 마지막으로 본 카드를 기억
         var seenCard: String? = null
@@ -110,11 +121,11 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
         key in checkableModel && web.showsModel(key, model) == false
 
     /** 성공이면 null, 실패면 답 앞에 붙일 경고 줄 */
-    private suspend fun applySetting(isModel: Boolean, key: String, value: String, listener: AgentListener): String? {
+    private suspend fun applySetting(isModel: Boolean, key: String, value: String, notices: MutableList<String>): String? {
         val json = withTimeoutOrNull(SWITCH_TIMEOUT_MS) { web.switchSetting(isModel, key, value) } ?: "{\"error\":\"timeout\"}"
         val name = if (isModel) "모델" else "effort"
         val (ok, message) = summarizeWebSwitch(name, json, if (isModel) value else null)
-        if (!ok || announced[key to isModel] != value) listener.onNotice(message, long = true)
+        if (!ok || announced[key to isModel] != value) notices.add(message)
         if (ok) announced[key to isModel] = value else announced.remove(key to isModel)
         if (ok) {
             (if (isModel) appliedModel else appliedEffort)[key] = value

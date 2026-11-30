@@ -18,6 +18,8 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
@@ -624,7 +626,7 @@ fun SessionPane(
                 color = borderColor
             )
             .background(MaterialTheme.colorScheme.background)
-            .clickable { onFocus() }
+            .softTapEffect(MaterialTheme.colorScheme.onSurface, onFocus)
     ) {
         Row(
             modifier = Modifier
@@ -2556,4 +2558,34 @@ private fun FormattedMessageContent(text: String, isCli: Boolean, fontScale: Flo
             }
         }
     }
+}
+
+/** 대화창 빈 곳을 눌렀을 때의 빛. 기본 효과(창 전체, 진하기 0.1)의 절반 범위·절반 진하기로 누른 자리에 그림 */
+@Composable
+private fun Modifier.softTapEffect(color: androidx.compose.ui.graphics.Color, onTap: () -> Unit): Modifier {
+    val currentOnTap by androidx.compose.runtime.rememberUpdatedState(onTap)
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val progress = remember { androidx.compose.animation.core.Animatable(1f) }
+    var center by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    return this
+        .pointerInput(Unit) {
+            detectTapGestures { position ->
+                currentOnTap()
+                center = position
+                scope.launch {
+                    progress.snapTo(0f)
+                    progress.animateTo(1f, androidx.compose.animation.core.tween(300))
+                }
+            }
+        }
+        .drawWithContent {
+            drawContent()
+            val p = progress.value
+            if (p < 1f) {
+                val full = kotlin.math.hypot(size.width, size.height) / 2f
+                clipRect {
+                    drawCircle(color.copy(alpha = 0.05f * (1f - p)), radius = full * 0.5f * (0.4f + 0.6f * p), center = center)
+                }
+            }
+        }
 }

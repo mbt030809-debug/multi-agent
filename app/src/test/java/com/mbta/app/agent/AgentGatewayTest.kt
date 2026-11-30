@@ -84,6 +84,20 @@ class AgentGatewayTest {
     }
 
     @Test
+    fun modelAndEffortSwitchShowOneCombinedNotice() = runBlocking {
+        val claude = AiConnection(id = "c", name = "Claude", kind = ConnectionKind.CLAUDE_WEB, endpointUrl = "https://claude.ai/new")
+        val web = FakeWeb()
+        val notices = mutableListOf<String>()
+        val listener = object : AgentListener {
+            override fun onNotice(message: String, long: Boolean) { notices.add(message) }
+        }
+        AgentGateway(web, FakeDirect()).ask(AgentRequest(claude, "p", "c#1", webModel = "Neon", webEffort = "높음"), listener)
+        assertEquals(2, web.calls.count { it.startsWith("switch") })
+        assertEquals(1, notices.size)
+        assertTrue(notices.single().contains("모델") && notices.single().contains("effort"))
+    }
+
+    @Test
     fun switchNoticeIsShownOncePerChosenValue() = runBlocking {
         val web = FakeWeb()
         val gateway = AgentGateway(web, FakeDirect())
