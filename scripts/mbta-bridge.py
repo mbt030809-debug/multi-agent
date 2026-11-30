@@ -1114,13 +1114,16 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                 if cli_sid:
                     cmd.extend(["--resume", cli_sid])
             proc = run_cli(cmd, cwd=cwd, progress_key=mbta_session_id, stream_mode=True)
+            model_warning = ""
             if proc.returncode != 0 and "invalid model selection" in ((proc.stderr or "") + (proc.stdout or "")).lower():
                 fallback_cmd = ["agy", "-p", prompt, "--output-format", "json"]
                 if key and cli_sid:
                     fallback_cmd.extend(["--resume", cli_sid])
                 proc = run_cli(fallback_cmd, cwd=cwd)
+                # 조용히 바꾸면 모델 전환이 된 것처럼 보이므로 답에 알림
+                model_warning = f"⚠️ 모델 전환 실패: agy 가 '{model}' 모델을 받지 않아 기본 모델로 답했습니다.\n\n"
             if proc.returncode != 0:
-                self._send_json(500, {"error": proc.stderr or proc.stdout or "agy failed"})
+                self._send_json(500, {"error": model_warning + (proc.stderr or proc.stdout or "agy failed")})
                 return
             parsed = extract_json_payload(proc.stdout)
             if parsed:
@@ -1133,13 +1136,13 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                         save_sessions(sessions)
                 usage = parsed.get("usage", {})
                 self._send_json(200, {
-                    "response": text,
+                    "response": model_warning + str(text),
                     "input_tokens": usage.get("input_tokens", 0),
                     "output_tokens": usage.get("output_tokens", 0)
                 })
             else:
                 lines = [l for l in proc.stdout.splitlines() if not l.startswith("ERROR: logging before google.Init")]
-                self._send_json(200, {"response": "\n".join(lines).strip() or proc.stdout.strip()})
+                self._send_json(200, {"response": model_warning + ("\n".join(lines).strip() or proc.stdout.strip())})
             return
 
         self._send_json(404, {"error": f"Unknown endpoint: {self.path}"})

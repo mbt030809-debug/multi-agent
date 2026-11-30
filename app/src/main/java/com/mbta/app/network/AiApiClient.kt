@@ -1,5 +1,6 @@
 package com.mbta.app.network
 
+import com.mbta.app.model.usesHiddenWebBridge
 import com.mbta.app.model.AiConnection
 import com.mbta.app.model.ChatMessage
 import com.mbta.app.model.ConnectionKind
@@ -135,7 +136,47 @@ object AiApiClient {
         Unit
     }
 
-    suspend fun fetchAvailableModels(connection: AiConnection): List<String> = withContext(Dispatchers.IO) {
+    /** 웹 연결의 모델 목록을 웹 화면에서 읽는 곳 (MainActivity 가 웹 창과 연결) */
+    var webModelSource: (suspend (AiConnection, String, (List<String>) -> Unit) -> List<String>)? = null
+
+    /** Claude 웹의 effort 항목을 웹 화면에서 읽는 곳 (MainActivity 가 웹 창과 연결) */
+    var webEffortSource: (suspend (AiConnection, String, (List<String>) -> Unit) -> List<String>)? = null
+
+    /** 그 웹 창이 답변 중이라 목록을 새로 읽을 수 없는지 (MainActivity 가 웹 창과 연결) */
+    var webAnswering: ((String) -> Boolean)? = null
+
+    /** 먼저 보여준 목록 아래에 붙이는 갱신 상태. 알릴 것이 없으면 null */
+    fun webListStatus(loading: Boolean, stale: Boolean): String? = when {
+        loading -> "웹에서 갱신 중…"
+        stale -> "갱신 못 함 — 전에 읽은 목록"
+        else -> null
+    }
+
+    /** 선택창에 목록 대신 보여줄 안내 */
+    fun webListNotice(webKey: String, loading: Boolean, failed: String): String = when {
+        loading -> "웹 새로고침 중… (느리면 30초쯤)"
+        webAnswering?.invoke(webKey) == true -> "답변 중에는 새로고침할 수 없음"
+        else -> "$failed (다시 열면 재시도)"
+    }
+
+    /** onEarly: 새로고침이 끝나기 전에 먼저 보여줄 목록 (메인 스레드에서 호출) */
+    suspend fun fetchWebEfforts(
+        connection: AiConnection,
+        webKey: String,
+        onEarly: (List<String>) -> Unit = {}
+    ): List<String> = withContext(Dispatchers.IO) {
+        webEffortSource?.invoke(connection, webKey, onEarly).orEmpty()
+    }
+
+    /** webKey: 읽을 웹 창. 세션이 없으면(설정 창) 연결의 창을 씀 */
+    suspend fun fetchAvailableModels(
+        connection: AiConnection,
+        webKey: String = connection.id,
+        onEarly: (List<String>) -> Unit = {}
+    ): List<String> = withContext(Dispatchers.IO) {
+        if (connection.usesHiddenWebBridge()) {
+            return@withContext webModelSource?.invoke(connection, webKey, onEarly).orEmpty()
+        }
         val fallback = com.mbta.app.model.availableModelsFor(connection)
         try {
             when (connection.kind) {

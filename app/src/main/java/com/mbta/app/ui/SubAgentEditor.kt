@@ -1,5 +1,11 @@
 package com.mbta.app.ui
 
+import com.mbta.app.model.usesHiddenWebBridge
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -106,7 +112,7 @@ internal fun SubAgentEditor(
                             }
                         }
                     }
-                    val models = conn?.let { availableModelsFor(it) }.orEmpty()
+                    val models = conn?.let { rememberModels(it) }.orEmpty()
                     if (conn != null && models.isNotEmpty()) {
                         ChipRow {
                             PickChip(unsetModelLabel(conn), sub.model.isBlank()) { update(sub.copy(model = "", effort = "")) }
@@ -173,3 +179,14 @@ internal fun OrchLimits(maxRounds: Int, onMaxRounds: (Int) -> Unit, sensitivity:
         )
     }
 }
+
+/** 연결의 모델 목록. 웹 연결은 저장된 목록 없이 웹 메뉴에서 읽어 옴 */
+@Composable
+internal fun rememberModels(connection: AiConnection): List<String> {
+    var models by remember(connection.id) { mutableStateOf(availableModelsFor(connection)) }
+    LaunchedEffect(connection.id) {
+        if (connection.usesHiddenWebBridge()) models = com.mbta.app.network.AiApiClient.fetchAvailableModels(connection)
+    }
+    return models
+}
+

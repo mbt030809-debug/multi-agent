@@ -1,5 +1,7 @@
 package com.mbta.app.ui
 
+import com.mbta.app.model.usesHiddenWebBridge
+import com.mbta.app.model.readsWebEffort
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -55,7 +57,6 @@ import com.mbta.app.model.SplitMode
 import com.mbta.app.model.availableEffortsFor
 import com.mbta.app.model.availableModelsFor
 import com.mbta.app.model.defaultModelFor
-import com.mbta.app.model.formatTokens
 import com.mbta.app.model.labelIn
 
 /** 가로모드 좌측 패널: 프로젝트 · 도구 · 세션 목록 · 모델/effort 선택 */
@@ -70,12 +71,10 @@ internal fun LandscapeSidebar(
     splitMode: SplitMode,
     sendingMap: Map<String, Boolean>,
     unreadDoneSessions: Map<String, Boolean>,
-    totalTokens: Long,
     onSelectProject: (Project) -> Unit,
     onNewProject: () -> Unit,
     onEditProject: () -> Unit,
     onSearch: () -> Unit,
-    onTokens: () -> Unit,
     onGit: () -> Unit,
     onFanOut: () -> Unit,
     onCycleSplit: () -> Unit,
@@ -163,21 +162,6 @@ internal fun LandscapeSidebar(
                 Icon(Icons.Default.Settings, contentDescription = "설정", modifier = Modifier.size(18.dp))
             }
         }
-        Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = MaterialTheme.colorScheme.primaryContainer,
-            modifier = Modifier
-                .padding(horizontal = 8.dp, vertical = 2.dp)
-                .clickable { onTokens() }
-        ) {
-            Text(
-                text = "Tokens ${formatTokens(totalTokens)}",
-                fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-            )
-        }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f), modifier = Modifier.padding(top = 4.dp))
 
         // 세션 목록
@@ -229,7 +213,7 @@ internal fun LandscapeSidebar(
                             Icons.Default.Close,
                             contentDescription = "세션 삭제",
                             modifier = Modifier.size(15.dp).clickable { onDeleteSession(sess) },
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
                         )
                     }
                 }
@@ -272,11 +256,26 @@ private fun SidebarModelPicker(
     onSelectEffort: (AgentSession, AiConnection, String) -> Unit
 ) {
     var dynamicModels by remember(connection.id) { mutableStateOf<List<String>>(emptyList()) }
-    LaunchedEffect(connection.id) {
-        dynamicModels = com.mbta.app.network.AiApiClient.fetchAvailableModels(connection)
+    var showModel by remember { mutableStateOf(false) }
+    var loadingModels by remember(connection.id) { mutableStateOf(false) }
+    var staleModels by remember(connection.id) { mutableStateOf(false) }
+    val isWeb = connection.usesHiddenWebBridge()
+    // 웹은 메뉴를 열 때마다 읽음 (그리기만 해도 웹 메뉴가 열리지 않게)
+    LaunchedEffect(connection.id, showModel) {
+        if (!isWeb || showModel) {
+            if (isWeb) dynamicModels = emptyList()
+            loadingModels = true
+            staleModels = false
+            val read = com.mbta.app.network.AiApiClient.fetchAvailableModels(
+                connection, com.mbta.app.model.webSessionKey(connection.id, session.id)
+            ) { dynamicModels = it }
+            staleModels = read.isEmpty() && dynamicModels.isNotEmpty() && isWeb
+            if (!staleModels) dynamicModels = read
+            loadingModels = false
+        }
     }
     val models = dynamicModels.ifEmpty { availableModelsFor(connection) }
-    if (models.isEmpty()) return
+    if (models.isEmpty() && !isWeb) return
     val activeModel = session.selectedModel.ifBlank { connection.model.ifBlank { defaultModelFor(connection) } }
     val efforts = availableEffortsFor(connection, activeModel, models)
     val activeEffort = when {
@@ -284,7 +283,6 @@ private fun SidebarModelPicker(
         efforts.any { it.equals("medium", ignoreCase = true) } -> "medium"
         else -> efforts.firstOrNull().orEmpty()
     }
-    var showModel by remember { mutableStateOf(false) }
     var showEffort by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
@@ -298,7 +296,7 @@ private fun SidebarModelPicker(
                 modifier = Modifier.clickable { showModel = true }
             ) {
                 Text(
-                    text = "$activeModel ▾",
+                    text = "${if (isWeb && session.selectedModel.isBlank()) "웹 기본" else activeModel} ▾",
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.primary,
                     maxLines = 1,
@@ -307,6 +305,24 @@ private fun SidebarModelPicker(
                 )
             }
             DropdownMenu(expanded = showModel, onDismissRequest = { showModel = false }) {
+                if (isWeb) {
+                    DropdownMenuItem(
+                        text = { Text("웹 기본", fontSize = 13.sp) },
+                        onClick = { showModel = false; onSelectModel(session, connection, "") }
+                    )
+                    if (models.isEmpty()) {
+                        DropdownMenuItem(text = { Text(
+                            com.mbta.app.network.AiApiClient.webListNotice(
+                                com.mbta.app.model.webSessionKey(connection.id, session.id), loadingModels, "웹에서 모델 목록을 읽지 못함"
+                            ),
+                            fontSize = 12.sp
+                        ) }, enabled = false, onClick = {})
+                    }
+                }
+                val listStatus = com.mbta.app.network.AiApiClient.webListStatus(loadingModels, staleModels)
+                if (isWeb && models.isNotEmpty() && listStatus != null) {
+                    DropdownMenuItem(text = { Text(listStatus, fontSize = 11.sp) }, enabled = false, onClick = {})
+                }
                 models.forEach { m ->
                     DropdownMenuItem(
                         text = {
@@ -321,7 +337,11 @@ private fun SidebarModelPicker(
                 }
             }
         }
-        if (efforts.isNotEmpty()) {
+        if (connection.readsWebEffort()) {
+            WebEffortChip(connection, com.mbta.app.model.webSessionKey(connection.id, session.id), session.selectedEffort, 11.sp) {
+                onSelectEffort(session, connection, it)
+            }
+        } else if (efforts.isNotEmpty()) {
             Box {
                 Surface(
                     shape = RoundedCornerShape(6.dp),

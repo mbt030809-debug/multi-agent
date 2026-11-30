@@ -67,7 +67,7 @@ fun summarizeWebSwitch(label: String, json: String, target: String? = null): Pai
         val picker = o.optString("picker")
         val err = o.optString("error")
         // 모델은 눌렀는데 버튼 표시가 안 바뀌고 목표 모델 이름도 없으면 실제로는 적용되지 않은 것으로 봄
-        val verified = target == null || after.isBlank() || after != picker ||
+        val verified = target == null || o.optBoolean("already") || after.isBlank() || after != picker ||
             after.lowercase().contains(target.lowercase())
         if (clicked.isNotBlank() && verified) {
             true to "웹 $label 전환: $clicked → 현재 표시: ${after.ifBlank { "?" }}"
@@ -78,6 +78,7 @@ fun summarizeWebSwitch(label: String, json: String, target: String? = null): Pai
                 "nopicker" -> "모델 버튼을 못 찾음"
                 "nowebview" -> "웹 화면이 아직 준비되지 않음"
                 "timeout" -> "응답 시간 초과"
+                "dialog" -> "웹에 확인 창이 떠서 취소함: ${o.optString("dialog")}"
                 else -> "메뉴에서 항목을 못 찾음"
             }
             false to "웹 $label 전환 실패 — $why" + (if (picker.isNotBlank()) " (버튼: $picker)" else "")

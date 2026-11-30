@@ -2,6 +2,7 @@ package com.mbta.app.agent
 
 import com.mbta.app.model.AiConnection
 import com.mbta.app.model.ConnectionKind
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -25,10 +26,17 @@ class AgentGatewayTest {
         var url = "https://gemini.google.com/app/abc123"
         var gate: CompletableDeferred<Unit>? = null
         var sendCancelled = false
+        /** 새로고침을 막고 있는 창 수 */
+        var holds = 0
+        override fun beginUse(key: String) { holds++ }
+        override fun endUse(key: String) { holds-- }
         override suspend fun ensureLoaded(key: String, url: String) { calls.add("load $url") }
-        override suspend fun readQuestion(key: String): String? = leftoverCard
+        override suspend fun readQuestion(key: String): String? { questionReads++; return leftoverCard }
         override suspend fun skipQuestion(key: String): Boolean { calls.add("skip"); leftoverCard = null; return true }
         override suspend fun switchSetting(isModel: Boolean, key: String, value: String): String { calls.add("switch $value"); return switchJson }
+        /** showsModel 이 차례로 돌려줄 값. 비면 true */
+        val shown = ArrayDeque<Boolean?>()
+        override suspend fun showsModel(key: String, model: String): Boolean? = if (shown.isEmpty()) true else shown.removeFirst()
         override suspend fun send(request: AgentRequest, onChunk: (String) -> Unit): AgentReply {
             calls.add("send ${request.prompt}")
             onChunk("부분")
@@ -36,7 +44,9 @@ class AgentGatewayTest {
             return AgentReply("답", inputTokens = 3, outputTokens = 4)
         }
         override fun currentUrl(key: String) = url
-        override fun checkIntervalMs(key: String) = 5L
+        var interval = 5L
+        var questionReads = 0
+        override fun checkIntervalMs(key: String) = interval
     }
 
     private class FakeDirect : DirectPort {
@@ -64,7 +74,31 @@ class AgentGatewayTest {
         assertEquals("https://gemini.google.com/app/abc123", reply.conversationUrl)
         assertEquals(listOf("부분"), partials)
         assertTrue(reply.warnings.isEmpty())
-        assertEquals(2, notices.size)
+        assertEquals(1, notices.size) // 질문 건너뛰기 안내만 (전환 성공은 알리지 않음)
+    }
+
+    @Test
+    fun webWindowIsHeldWhileAskingAndReleasedAfterCancel() = runBlocking {
+        val web = FakeWeb().apply { gate = CompletableDeferred() }
+        val job = launch { AgentGateway(web, FakeDirect()).ask(AgentRequest(gemini, "p", "g#1")) }
+        while (web.calls.none { it.startsWith("send") }) delay(5)
+        assertEquals(1, web.holds)
+        job.cancelAndJoin()
+        assertEquals(0, web.holds)
+    }
+
+    @Test
+    fun questionIsCheckedRightAwayWhenViewingStarts() = runBlocking {
+        val web = FakeWeb().apply { interval = 60_000L; gate = CompletableDeferred() }
+        val remote = AiConnection(id = "r", name = "Remote", kind = ConnectionKind.REMOTE_WEB, endpointUrl = "https://claude.ai/code")
+        val job = launch { AgentGateway(web, FakeDirect()).ask(AgentRequest(remote, "p", "r#1")) }
+        // 남은 질문 확인 1번 + 첫 감시 확인 1번 뒤에는 60초 대기
+        withTimeout(AgentGateway.QUESTION_FIRST_CHECK_MS + 3000L) { while (web.questionReads < 2) delay(20) }
+        delay(500)
+        assertEquals(2, web.questionReads)
+        web.interval = 3_000L
+        withTimeout(AgentGateway.WAKE_STEP_MS + 1500L) { while (web.questionReads < 3) delay(20) }
+        job.cancelAndJoin()
     }
 
     @Test
@@ -81,6 +115,31 @@ class AgentGatewayTest {
     }
 
     @Test
+    fun failedModelAndEffortSwitchShowOneCombinedNotice() = runBlocking {
+        val claude = AiConnection(id = "c", name = "Claude", kind = ConnectionKind.CLAUDE_WEB, endpointUrl = "https://claude.ai/new")
+        val web = FakeWeb().apply { switchJson = "{\"error\":\"nopicker\"}" }
+        val notices = mutableListOf<String>()
+        val listener = object : AgentListener {
+            override fun onNotice(message: String, long: Boolean) { notices.add(message) }
+        }
+        AgentGateway(web, FakeDirect()).ask(AgentRequest(claude, "p", "c#1", webModel = "Neon", webEffort = "높음"), listener)
+        assertEquals(1, notices.size)
+        assertTrue(notices.single().contains("모델") && notices.single().contains("effort"))
+    }
+
+    @Test
+    fun successfulSwitchShowsNoNotice() = runBlocking {
+        val web = FakeWeb()
+        val notices = mutableListOf<String>()
+        val listener = object : AgentListener {
+            override fun onNotice(message: String, long: Boolean) { notices.add(message) }
+        }
+        AgentGateway(web, FakeDirect()).ask(AgentRequest(gemini, "p", "g#1", webModel = "Neon"), listener)
+        assertEquals(1, web.calls.count { it == "switch Neon" })
+        assertTrue(notices.isEmpty())
+    }
+
+    @Test
     fun failedSwitchAddsWarningAndRetriesNextTime() = runBlocking {
         val web = FakeWeb().apply { switchJson = "{\"error\":\"nopicker\"}" }
         val gateway = AgentGateway(web, FakeDirect())
@@ -92,6 +151,48 @@ class AgentGatewayTest {
         assertEquals(2, web.calls.count { it == "switch Neon" })
         gateway.ask(request.copy(applyWebSettings = false))
         assertEquals(2, web.calls.count { it == "switch Neon" })
+    }
+
+    private val checkable = "{\"clicked\":\"Neon\",\"after\":\"Neon\",\"picker\":\"Old\",\"labelMatches\":true}"
+
+    @Test
+    fun revertedModelIsSwitchedAgainBeforeNextSend() = runBlocking {
+        val web = FakeWeb().apply { switchJson = checkable }
+        val gateway = AgentGateway(web, FakeDirect())
+        val request = AgentRequest(gemini, "p", "g#1", webModel = "Neon")
+        gateway.ask(request)
+        web.shown.add(false) // 다음 전송 전에 보니 웹이 이전 모델
+        val reply = gateway.ask(request)
+        assertEquals(2, web.calls.count { it == "switch Neon" })
+        assertTrue(reply.warnings.isEmpty())
+    }
+
+    @Test
+    fun modelRevertedRightAfterSwitchIsAppliedOnceMore() = runBlocking {
+        val web = FakeWeb().apply { switchJson = checkable; shown.add(false) }
+        AgentGateway(web, FakeDirect()).ask(AgentRequest(gemini, "p", "g#1", webModel = "Neon"))
+        assertEquals(listOf("switch Neon", "switch Neon", "send p"), web.calls.drop(1))
+    }
+
+    @Test
+    fun modelRevertedDuringReplyAddsWarningAndRetries() = runBlocking {
+        val web = FakeWeb().apply { switchJson = checkable; shown.add(true); shown.add(false) }
+        val gateway = AgentGateway(web, FakeDirect())
+        val request = AgentRequest(gemini, "p", "g#1", webModel = "Neon")
+        assertTrue(gateway.ask(request).warnings.single().contains("답을 받은 뒤"))
+        gateway.ask(request)
+        assertEquals(2, web.calls.count { it == "switch Neon" })
+    }
+
+    @Test
+    fun uncheckableLabelOrMissingButtonDoesNotWarn() = runBlocking {
+        val plain = FakeWeb().apply { shown.add(false); shown.add(false) } // 버튼 글자로 확인할 수 없는 사이트
+        val first = AgentGateway(plain, FakeDirect()).ask(AgentRequest(gemini, "p", "g#1", webModel = "Neon"))
+        assertTrue(first.warnings.isEmpty())
+        assertEquals(1, plain.calls.count { it == "switch Neon" })
+        val gone = FakeWeb().apply { switchJson = checkable; shown.add(null); shown.add(null) }
+        assertTrue(AgentGateway(gone, FakeDirect()).ask(AgentRequest(gemini, "p", "g#1", webModel = "Neon")).warnings.isEmpty())
+        assertEquals(1, gone.calls.count { it == "switch Neon" })
     }
 
     @Test
@@ -143,5 +244,34 @@ class AgentGatewayTest {
         val card = "{\"question\":\"색을 고르세요\",\"options\":[{\"label\":\"빨강\"}]}"
         assertEquals("본문", removeCardLines("본문\n색을 고르세요\n1\n빨강\n건너뛰기", card))
         assertEquals("글", stripAskMarker(withAskMarker("글", card)))
+    }
+
+    @Test
+    fun claudeWebEffortIsAppliedAfterModelEvenForHaikuAndAgainAfterModelChange() = runBlocking {
+        val web = FakeWeb().apply { switchJson = "{\"clicked\":\"x\",\"after\":\"y\",\"picker\":\"Old\",\"already\":true}"; url = "https://claude.ai/chat/abc123" }
+        val claude = AiConnection(id = "w", name = "Claude", kind = ConnectionKind.CLAUDE_WEB, endpointUrl = "https://claude.ai")
+        val gateway = AgentGateway(web, FakeDirect())
+        gateway.ask(AgentRequest(claude, "하나", "w#1", webModel = "Haiku 5.5", webEffort = "높음"))
+        gateway.ask(AgentRequest(claude, "둘", "w#1", webModel = "Haiku 5.5", webEffort = "높음"))
+        gateway.ask(AgentRequest(claude, "셋", "w#1", webModel = "Sonnet 5.5", webEffort = "높음"))
+        assertEquals(
+            listOf("switch Haiku 5.5", "switch 높음", "send 하나", "send 둘", "switch Sonnet 5.5", "switch 높음", "send 셋"),
+            web.calls.filterNot { it.startsWith("load") }
+        )
+    }
+
+    @Test
+    fun geminiWebAppliesEffortAsThinkingLevel() = runBlocking {
+        val web = FakeWeb()
+        AgentGateway(web, FakeDirect()).ask(AgentRequest(gemini, "p", "g#1", webEffort = "높음"))
+        assertEquals(1, web.calls.count { it == "switch 높음" })
+    }
+
+    @Test
+    fun chatGptWebDoesNotApplyEffort() = runBlocking {
+        val chatGpt = AiConnection(id = "o", name = "ChatGPT", kind = ConnectionKind.CHATGPT_WEB, endpointUrl = "https://chatgpt.com")
+        val web = FakeWeb()
+        AgentGateway(web, FakeDirect()).ask(AgentRequest(chatGpt, "p", "o#1", webEffort = "높음"))
+        assertTrue(web.calls.none { it.startsWith("switch") })
     }
 }

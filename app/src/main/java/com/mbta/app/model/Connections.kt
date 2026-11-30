@@ -56,6 +56,11 @@ fun AiConnection.usesHiddenWebBridge(): Boolean =
     kind.isHiddenWebBridge() ||
         (kind == ConnectionKind.REMOTE_CONTROL && remoteMode == RemoteMode.WEB_EMBED)
 
+/** effort 항목을 웹 모델 메뉴에서 읽어 쓰는 연결 (Claude 채팅·Claude Code 웹). 모델 이름으로 숨기지 않음 */
+fun AiConnection.readsWebEffort(): Boolean =
+    usesHiddenWebBridge() && (kind == ConnectionKind.CLAUDE_WEB || kind == ConnectionKind.GEMINI_WEB ||
+        endpointUrl.lowercase().contains("claude.ai"))
+
 fun ConnectionKind.displayLabel(): String = when (this) {
     ConnectionKind.CLAUDE_WEB -> "Claude (계정)"
     ConnectionKind.CHATGPT_WEB -> "ChatGPT (계정)"
@@ -96,10 +101,7 @@ fun defaultModelFor(kind: ConnectionKind): String = when (kind) {
     ConnectionKind.CLAUDE_API -> "claude-sonnet-5-5"
     ConnectionKind.OPENAI_API -> "gpt-4o"
     ConnectionKind.GEMINI_API -> "gemini-2.5-flash"
-    ConnectionKind.CLAUDE_WEB -> "Sonnet"
-    ConnectionKind.CHATGPT_WEB -> "GPT-4o"
-    ConnectionKind.GEMINI_WEB -> "Gemini 2.5 Pro"
-    ConnectionKind.REMOTE_WEB, ConnectionKind.REMOTE_CONTROL -> "Gemini 4 Neon (Medium)"
+    ConnectionKind.REMOTE_CONTROL -> "Gemini 4 Neon (Medium)"
     else -> ""
 }
 
@@ -116,10 +118,9 @@ fun availableModelsFor(kind: ConnectionKind): List<String> = when (kind) {
     )
     ConnectionKind.OPENAI_API -> listOf("gpt-4o", "gpt-4.1", "o3-mini", "o4-mini")
     ConnectionKind.GEMINI_API -> listOf("gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.0-flash")
-    ConnectionKind.CLAUDE_WEB -> listOf("Sonnet", "Opus", "Haiku")
-    ConnectionKind.CHATGPT_WEB -> listOf("GPT-4o", "o3", "o4-mini", "GPT-4.5")
-    ConnectionKind.GEMINI_WEB -> listOf("Gemini 2.5 Pro", "Gemini 2.5 Flash", "Gemini Hydrogen", "Gemini Neon")
-    ConnectionKind.REMOTE_WEB, ConnectionKind.REMOTE_CONTROL -> listOf(
+    // 웹 연결의 모델은 저장하지 않고 웹 메뉴에서 읽음 (새 모델이 생겨도 바로 보이도록)
+    ConnectionKind.CLAUDE_WEB, ConnectionKind.CHATGPT_WEB, ConnectionKind.GEMINI_WEB, ConnectionKind.REMOTE_WEB -> emptyList()
+    ConnectionKind.REMOTE_CONTROL -> listOf(
         "Gemini 4 Neon (Low)",
         "Gemini 4 Neon (Medium)",
         "Gemini 4 Neon (High)",
@@ -132,7 +133,7 @@ fun availableModelsFor(kind: ConnectionKind): List<String> = when (kind) {
 
 fun defaultModelFor(connection: AiConnection): String {
     val lower = connection.endpointUrl.lowercase()
-    if ((connection.kind == ConnectionKind.REMOTE_CONTROL || connection.kind == ConnectionKind.REMOTE_WEB) &&
+    if (connection.kind == ConnectionKind.REMOTE_CONTROL &&
         (lower.contains("/claude") || lower.contains("claude.ai"))
     ) {
         return "sonnet"
@@ -142,7 +143,7 @@ fun defaultModelFor(connection: AiConnection): String {
 
 fun availableModelsFor(connection: AiConnection): List<String> {
     val lower = connection.endpointUrl.lowercase()
-    if ((connection.kind == ConnectionKind.REMOTE_CONTROL || connection.kind == ConnectionKind.REMOTE_WEB) &&
+    if (connection.kind == ConnectionKind.REMOTE_CONTROL &&
         (lower.contains("/claude") || lower.contains("claude.ai"))
     ) {
         return listOf("sonnet", "opus", "haiku", "claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5")

@@ -1,0 +1,46 @@
+package com.mbta.app.chat
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class MarkdownTest {
+    @Test
+    fun headingsListsAndParagraphsKeepStructure() {
+        assertEquals(
+            listOf(
+                MdBlock.Heading(2, "제목"),
+                MdBlock.Paragraph("첫 줄\n둘째 줄"),
+                MdBlock.ListItem(0, "•", "가\n이어지는 줄"),
+                MdBlock.ListItem(1, "◦", "나"),
+                MdBlock.ListItem(0, "3.", "다"),
+                MdBlock.Rule,
+                MdBlock.Quote("인용\n둘")
+            ),
+            Markdown.blocks("## 제목\n첫 줄\n둘째 줄\n\n- 가\n  이어지는 줄\n  - 나\n3. 다\n---\n> 인용\n> 둘")
+        )
+    }
+
+    @Test
+    fun tableNeedsDividerLine() {
+        assertEquals(
+            listOf(MdBlock.Table(listOf(listOf("A", "B"), listOf("1", "2")))),
+            Markdown.blocks("| A | B |\n| --- | --- |\n| 1 | 2 |")
+        )
+        assertEquals(listOf(MdBlock.Paragraph("| 그냥 | 글 |")), Markdown.blocks("| 그냥 | 글 |"))
+    }
+
+    @Test
+    fun inlineStyles() {
+        assertEquals(
+            listOf(
+                MdSpan("앞 "),
+                MdSpan("굵게 ", bold = true),
+                MdSpan("a_b", bold = true, code = true),
+                MdSpan(" "),
+                MdSpan("링크", link = "https://a.com/x")
+            ),
+            Markdown.spans("앞 **굵게 `a_b`** [링크](https://a.com/x)")
+        )
+        assertEquals(listOf(MdSpan("2 ** 3 ** 4")), Markdown.spans("2 ** 3 ** 4"))
+    }
+}

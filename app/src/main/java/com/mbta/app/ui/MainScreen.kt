@@ -94,7 +94,14 @@ import com.mbta.app.agent.HiddenWebPort
 import com.mbta.app.agent.isSavableConversationUrl
 import com.mbta.app.agent.stripAskMarker
 import com.mbta.app.agent.withAskMarker
-import com.mbta.app.chat.InterruptedMessages
+import com.mbta.app.chat.ChatEnv
+import com.mbta.app.chat.ChatRunState
+import com.mbta.app.chat.ChatRunner
+import com.mbta.app.chat.HandoffEnv
+import com.mbta.app.chat.HandoffRequest
+import com.mbta.app.chat.HandoffRunner
+import com.mbta.app.chat.HandoffText
+import com.mbta.app.data.SessionRepository
 import com.mbta.app.data.WorkspaceStore
 import com.mbta.app.service.AgentKeepAliveService
 import com.mbta.app.model.AgentSession
@@ -152,13 +159,9 @@ fun MainScreen(
     var customSkills by remember { mutableStateOf(store.loadCustomSkills()) }
     var projects by remember { mutableStateOf(store.loadProjects()) }
     var useProjectContext by remember { mutableStateOf(true) }
-    var sessions by remember {
-        // 화면을 새로 만든 시점에는 실행 중인 작업이 없으므로, 남아 있는 진행 표시는 중단된 것
-        val loaded = store.loadSessions()
-        val restored = loaded.map { InterruptedMessages.interrupt(it, InterruptedMessages.RESTARTED, "앱 재시작으로 중단됨") }
-        if (restored != loaded) store.saveSessions(restored)
-        mutableStateOf(restored)
-    }
+    // 세션 상태와 저장은 SessionRepository 가 맡음 (화면을 새로 만든 시점의 중단 표시 복구 포함)
+    val sessionRepo = remember { SessionRepository(store) }
+    val sessions by sessionRepo.state
     var activeProjectId by remember { mutableStateOf(store.loadActiveProjectId()) }
     var activeSessionId by remember { mutableStateOf(store.loadActiveSessionId()) }
     var secondarySessionId by remember { mutableStateOf(store.loadSecondarySessionId()) }
@@ -167,9 +170,14 @@ fun MainScreen(
 
     var showSettings by remember { mutableStateOf(false) }
     var loginConnection by remember { mutableStateOf<AiConnection?>(null) }
+    // 눈알로 열면 그 세션의 웹 창을 보여줌. null 이면 로그인용 창
+    var viewWebSession by remember { mutableStateOf<AgentSession?>(null) }
     var showTokenDashboard by remember { mutableStateOf(false) }
     var showGlobalSearch by remember { mutableStateOf(false) }
-    val autoRetryCountMap = remember { mutableStateMapOf<String, Int>() }
+    // 세션 전달의 요약이 실패하면 (요청, 실패한 AI, 이유) → 다른 AI 선택 창
+    var handoffFailure by remember { mutableStateOf<Triple<HandoffRequest, AiConnection?, String>?>(null) }
+    // 일반 대화 실행 상태 (ChatRunner 와 화면이 같은 인스턴스를 씀)
+    val chatState = remember { ChatRunState() }
     var showGitDialog by remember { mutableStateOf(false) }
     var showFanOutDialog by remember { mutableStateOf(false) }
     var showProjectMenu by remember { mutableStateOf(false) }
@@ -184,8 +192,8 @@ fun MainScreen(
     var existingPickerConnId by remember { mutableStateOf<String?>(null) }
     var sessionPendingDelete by remember { mutableStateOf<AgentSession?>(null) }
 
-    val sendingMap = remember { mutableStateMapOf<String, Boolean>() }
-    val webQuestionMap = remember { mutableStateMapOf<String, String>() }
+    val sendingMap = chatState.sendingMap
+    val webQuestionMap = chatState.webQuestionMap
     val sessionDrafts = remember { SessionDraftStore() }
     // 모든 AI 요청이 지나는 통로
     val gateway = remember { AgentGateway(HiddenWebPort(headlessWebBridge), AppDirectPort()) }
@@ -200,10 +208,10 @@ fun MainScreen(
             AgentKeepAliveService.stop(context)
         }
     }
-    val activeJobs = remember { mutableStateMapOf<String, kotlinx.coroutines.Job>() }
-    val subagentJobsMap = remember { mutableStateMapOf<String, kotlinx.coroutines.Job>() }
-    val queuedPromptsMap = remember { mutableStateMapOf<String, List<String>>() }
-    val unreadDoneSessions = remember { mutableStateMapOf<String, Boolean>() }
+    val activeJobs = chatState.activeJobs
+    val subagentJobsMap = chatState.subagentJobsMap
+    val queuedPromptsMap = chatState.queuedPromptsMap
+    val unreadDoneSessions = chatState.unreadDoneSessions
     val loginStatusMap = remember {
         mutableStateMapOf<String, Boolean>().apply {
             store.loadConfirmedLogins().forEach { id -> put(id, true) }
@@ -349,34 +357,26 @@ fun MainScreen(
         }
     }
 
-    fun switchWebNow(isModel: Boolean, key: String, value: String) {
-        scope.launch {
-            gateway.switchNow(isModel, key, value, object : AgentListener {
-                override fun onNotice(message: String, long: Boolean) {
-                    android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
-                }
-            })
-        }
-    }
-
     fun showToast(message: String, long: Boolean) {
         android.widget.Toast.makeText(context, message, if (long) android.widget.Toast.LENGTH_LONG else android.widget.Toast.LENGTH_SHORT).show()
     }
 
     fun updateSubagentRun(sessionId: String, runId: String, transform: (SubagentRun) -> SubagentRun) {
-        sessions = sessions.map { s ->
-            if (s.id == sessionId) {
-                s.copy(subagentRuns = s.subagentRuns.map { r -> if (r.id == runId) transform(r) else r })
-            } else s
+        sessionRepo.update { list ->
+            list.map { s ->
+                if (s.id == sessionId) {
+                    s.copy(subagentRuns = s.subagentRuns.map { r -> if (r.id == runId) transform(r) else r })
+                } else s
+            }
         }
-        store.saveSessions(sessions)
     }
 
     fun updateSubConfig(sessionId: String, uid: String, transform: (SubAgentConfig) -> SubAgentConfig) {
-        sessions = sessions.map { s ->
-            if (s.id == sessionId) s.copy(subAgents = s.subAgents.map { c -> if (c.uid == uid) transform(c) else c }) else s
+        sessionRepo.update { list ->
+            list.map { s ->
+                if (s.id == sessionId) s.copy(subAgents = s.subAgents.map { c -> if (c.uid == uid) transform(c) else c }) else s
+            }
         }
-        store.saveSessions(sessions)
     }
 
     fun subWebKey(sessionId: String, cfg: SubAgentConfig): String =
@@ -394,15 +394,16 @@ fun MainScreen(
     fun resetSubConversations(sessionId: String) {
         val sess = sessions.find { it.id == sessionId } ?: return
         releaseSubViews(sess)
-        sessions = sessions.map { s ->
-            if (s.id == sessionId) {
-                s.copy(
-                    subAgents = s.effectiveSubAgents().map { it.resetConversation(UUID.randomUUID().toString().take(8)) },
-                    subagentRuns = s.subagentRuns.filter { it.status == "running" }
-                )
-            } else s
+        sessionRepo.update { list ->
+            list.map { s ->
+                if (s.id == sessionId) {
+                    s.copy(
+                        subAgents = s.effectiveSubAgents().map { it.resetConversation(UUID.randomUUID().toString().take(8)) },
+                        subagentRuns = s.subagentRuns.filter { it.status == "running" }
+                    )
+                } else s
+            }
         }
-        store.saveSessions(sessions)
     }
 
     /** 서브의 이어지는 대화에 작업 하나를 보냄 */
@@ -494,47 +495,38 @@ fun MainScreen(
         subagentJobsMap[runId] = job
     }
 
-    fun sendMessageInSession(session: AgentSession, conn: AiConnection, textRaw: String) {
-        // 첨부 표시용 마커(<<ATT>>…)는 말풍선에만 남기고 AI로 보내는 프롬프트에서는 제외
-        val text = stripAttMarker(textRaw)
-        if (text.isBlank()) return
-        if (sendingMap[session.id] == true) {
-            queuedPromptsMap[session.id] = (queuedPromptsMap[session.id] ?: emptyList()) + textRaw.trim()
-            // 웹 AI가 질문 카드의 답을 기다리는 중에 새 메시지를 보내면 카드를 건너뛰어 풀어 줌
-            // → 응답이 끝나면 대기 큐의 이 메시지가 자동으로 전송됨
-            if (conn.usesHiddenWebBridge() && webQuestionMap[session.id] != null) {
-                headlessWebBridge.skipWebQuestion(com.mbta.app.model.webSessionKey(conn.id, session.id)) { ok ->
-                    android.widget.Toast.makeText(
-                        context,
-                        if (ok) "⏭ 답하지 않은 AI 질문을 건너뛰고 메시지를 이어서 보냅니다" else "AI 질문 카드를 닫지 못했습니다. 웹 화면에서 건너뛰어 주세요.",
-                        android.widget.Toast.LENGTH_SHORT
-                    ).show()
-                }
-            }
-            return
-        }
-        if (session.isOrchestration && !text.startsWith("@")) {
-            val mainModelFinal = com.mbta.app.model.modelWithEffort(session.selectedModel, session.selectedEffort, availableModelsFor(conn))
-            val effectiveMainConn = if (mainModelFinal.isNotBlank()) conn.copy(model = mainModelFinal) else conn
-            val effectiveDir = session.worktreePath.ifBlank { activeProject.workDir }
-            val maxRounds = session.maxDelegationRounds.coerceIn(1, 6)
-            val subConfigs = session.effectiveSubAgents()
+    /** 세션이 속한 프로젝트 (없으면 선택된 프로젝트). 대기열·재시도 전송도 원래 프로젝트 기준 */
+    fun projectOf(session: AgentSession): Project =
+        projects.find { it.id == session.projectId } ?: projects.find { it.id == activeProjectId } ?: projects.first()
 
-            val userMsg = ChatMessage(
-                id = "msg_${UUID.randomUUID()}",
-                role = MessageRole.USER,
-                content = textRaw
-            )
-            val placeholderId = "msg_${UUID.randomUUID()}"
-            val agentLabel = "${conn.labelIn(connections)} (지휘)"
-            val placeholder = ChatMessage(
-                id = placeholderId,
-                role = MessageRole.ASSISTANT,
-                content = "⏳ 메인이 작업을 판단하는 중...",
-                agentName = agentLabel
-            )
-            val baseHistory = session.messages
-            sessions = sessions.map {
+    // 오케스트레이션과 일반 대화 러너는 서로를 부르므로, 러너는 아래 chatEnv 뒤에 대입
+    lateinit var chatRunner: ChatRunner
+
+    /** 오케스트레이션(지휘 메인 + 서브) 실행. 일반 대화는 chatRunner 가 맡음 */
+    fun runOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String) {
+        val sessionProject = projectOf(session)
+        val mainModelFinal = com.mbta.app.model.modelWithEffort(session.selectedModel, session.selectedEffort, availableModelsFor(conn))
+        val effectiveMainConn = if (mainModelFinal.isNotBlank()) conn.copy(model = mainModelFinal) else conn
+        val effectiveDir = session.worktreePath.ifBlank { sessionProject.workDir }
+        val maxRounds = session.maxDelegationRounds.coerceIn(1, 6)
+        val subConfigs = session.effectiveSubAgents()
+
+        val userMsg = ChatMessage(
+            id = "msg_${UUID.randomUUID()}",
+            role = MessageRole.USER,
+            content = textRaw
+        )
+        val placeholderId = "msg_${UUID.randomUUID()}"
+        val agentLabel = "${conn.labelIn(connections)} (지휘)"
+        val placeholder = ChatMessage(
+            id = placeholderId,
+            role = MessageRole.ASSISTANT,
+            content = "⏳ 메인이 작업을 판단하는 중...",
+            agentName = agentLabel
+        )
+        val baseHistory = session.messages
+        sessionRepo.update { list ->
+            list.map {
                 if (it.id == session.id) {
                     it.copy(
                         messages = it.messages + userMsg + placeholder,
@@ -543,79 +535,82 @@ fun MainScreen(
                     )
                 } else it
             }
-            store.saveSessions(sessions)
-            sendingMap[session.id] = true
+        }
+        sendingMap[session.id] = true
 
-            fun setPlaceholder(msg: String) {
-                sessions = sessions.map { s ->
+        fun setPlaceholder(msg: String) {
+            sessionRepo.updateUnsaved { list ->
+                list.map { s ->
                     if (s.id == session.id) {
                         s.copy(messages = s.messages.map { m -> if (m.id == placeholderId) m.copy(content = msg) else m })
                     } else s
                 }
             }
+        }
 
-            val orchJob = scope.launch {
-                var modelWarning = ""
-                var totalInTok = 0L
-                var totalOutTok = 0L
-                // 웹 메인의 모델/effort 전환 실패 경고 (첫 전송에서만 전환하므로 최종 응답 앞에 한 번 붙음)
-                val orchSwitchWarns = mutableListOf<String>()
-                try {
-                    val subDefs = subConfigs.map { c ->
-                        val sc = enabledConnections.find { it.id == c.connectionId }
-                        val ai = sc?.labelIn(connections) ?: "연결 없음"
-                        com.mbta.app.orch.SubDef(c.id, if (c.model.isBlank()) ai else "$ai (${c.model})", c.role)
+        val orchJob = scope.launch {
+            var modelWarning = ""
+            var totalInTok = 0L
+            var totalOutTok = 0L
+            // 웹 메인의 모델/effort 전환 실패 경고 (첫 전송에서만 전환하므로 최종 응답 앞에 한 번 붙음)
+            val orchSwitchWarns = mutableListOf<String>()
+            try {
+                val subDefs = subConfigs.map { c ->
+                    val sc = enabledConnections.find { it.id == c.connectionId }
+                    val ai = sc?.labelIn(connections) ?: "연결 없음"
+                    com.mbta.app.orch.SubDef(c.id, if (c.model.isBlank()) ai else "$ai (${c.model})", c.role)
+                }
+                val instructions = com.mbta.app.orch.ConductorProtocol.conductorInstructions(subDefs, session.subagentSensitivity)
+                val projectContext = if (useProjectContext && (effectiveDir.isNotBlank() || sessionProject.memoryText.isNotBlank())) {
+                    buildString {
+                        append("[프로젝트 컨텍스트]\n")
+                        if (effectiveDir.isNotBlank()) append("- 작업 경로: $effectiveDir\n")
+                        if (sessionProject.memoryText.isNotBlank()) append("- 공용 지침: ${sessionProject.memoryText}\n")
                     }
-                    val instructions = com.mbta.app.orch.ConductorProtocol.conductorInstructions(subDefs, session.subagentSensitivity)
-                    val projectContext = if (useProjectContext && (effectiveDir.isNotBlank() || activeProject.memoryText.isNotBlank())) {
-                        buildString {
-                            append("[프로젝트 컨텍스트]\n")
-                            if (effectiveDir.isNotBlank()) append("- 작업 경로: $effectiveDir\n")
-                            if (activeProject.memoryText.isNotBlank()) append("- 공용 지침: ${activeProject.memoryText}\n")
-                        }
-                    } else ""
-                    // Claude 브리지는 지휘 지시문을 시스템 프롬프트로 분리 전달, 그 외는 사용자 명령 앞에 붙임
-                    val sysChannel = effectiveMainConn.kind == ConnectionKind.REMOTE_CONTROL &&
-                        effectiveMainConn.endpointUrl.lowercase().contains("/claude")
-                    val firstPrompt = com.mbta.app.orch.ConductorProtocol.userPrompt(
-                        if (sysChannel) "" else instructions, projectContext, text
-                    )
-                    val mainHistory = baseHistory.toMutableList()
-                    var mainTurns = 0
+                } else ""
+                // Claude 브리지는 지휘 지시문을 시스템 프롬프트로 분리 전달, 그 외는 사용자 명령 앞에 붙임
+                val sysChannel = effectiveMainConn.kind == ConnectionKind.REMOTE_CONTROL &&
+                    effectiveMainConn.endpointUrl.lowercase().contains("/claude")
+                val firstPrompt = com.mbta.app.orch.ConductorProtocol.userPrompt(
+                    if (sysChannel) "" else instructions, projectContext, text
+                )
+                val mainHistory = baseHistory.toMutableList()
+                var mainTurns = 0
 
-                    suspend fun askMainConn(currentPrompt: String, shownSoFar: String): Pair<String, String?> {
-                        val turn = ++mainTurns
-                        val isWebMain = effectiveMainConn.usesHiddenWebBridge()
-                        fun live(extra: String): String = listOf(shownSoFar, extra).filter { it.isNotBlank() }.joinToString("\n\n")
-                        val mainUrl = sessions.find { it.id == session.id }?.webConversationUrl.orEmpty()
-                        val reply = gateway.ask(
-                            AgentRequest(
-                                connection = effectiveMainConn,
-                                prompt = currentPrompt,
-                                webKey = com.mbta.app.model.webSessionKey(effectiveMainConn.id, session.id),
-                                conversationUrl = mainUrl,
-                                webModel = session.selectedModel,
-                                webEffort = session.selectedEffort,
-                                // 모델 전환은 한 명령의 첫 전송에서만
-                                applyWebSettings = turn == 1,
-                                history = mainHistory.toList(),
-                                sessionId = session.id,
-                                cwd = effectiveDir,
-                                cliSessionId = session.cliSessionId,
-                                effort = session.selectedEffort,
-                                skipPermissions = session.skipPermissions,
-                                systemPrompt = if (sysChannel) instructions else ""
-                            ),
-                            object : AgentListener {
-                                override fun onPartial(text: String) {
-                                    // 메인이 쓰는 중인 답변을 실시간으로 대답창에 표시 (지침 블록은 숨김)
-                                    val shown = live(com.mbta.app.orch.ConductorProtocol.hideBlock(text)).ifBlank { "⏳ 메인이 작업을 판단하는 중..." }
-                                    setPlaceholder(withAskMarker(shown, webQuestionMap[session.id]))
-                                }
+                suspend fun askMainConn(currentPrompt: String, shownSoFar: String): Pair<String, String?> {
+                    val turn = ++mainTurns
+                    val isWebMain = effectiveMainConn.usesHiddenWebBridge()
+                    fun live(extra: String): String = listOf(shownSoFar, extra).filter { it.isNotBlank() }.joinToString("\n\n")
+                    val mainUrl = sessions.find { it.id == session.id }?.webConversationUrl.orEmpty()
+                    val reply = gateway.ask(
+                        AgentRequest(
+                            connection = effectiveMainConn,
+                            prompt = currentPrompt,
+                            webKey = com.mbta.app.model.webSessionKey(effectiveMainConn.id, session.id),
+                            conversationUrl = mainUrl,
+                            webModel = session.selectedModel,
+                            webEffort = session.selectedEffort,
+                            // 모델 전환은 한 명령의 첫 전송에서만
+                            applyWebSettings = turn == 1,
+                            history = mainHistory.toList(),
+                            sessionId = session.id,
+                            cwd = effectiveDir,
+                            cliSessionId = session.cliSessionId,
+                            effort = session.selectedEffort,
+                            skipPermissions = session.skipPermissions,
+                            systemPrompt = if (sysChannel) instructions else ""
+                        ),
+                        object : AgentListener {
+                            override fun onPartial(text: String) {
+                                // 메인이 쓰는 중인 답변을 실시간으로 대답창에 표시 (지침 블록은 숨김)
+                                val shown = live(com.mbta.app.orch.ConductorProtocol.hideBlock(text)).ifBlank { "⏳ 메인이 작업을 판단하는 중..." }
+                                setPlaceholder(withAskMarker(shown, webQuestionMap[session.id]))
+                            }
 
-                                override fun onQuestion(json: String?) {
-                                    if (json == null) webQuestionMap.remove(session.id) else webQuestionMap[session.id] = json
-                                    sessions = sessions.map { sx ->
+                            override fun onQuestion(json: String?) {
+                                if (json == null) webQuestionMap.remove(session.id) else webQuestionMap[session.id] = json
+                                sessionRepo.updateUnsaved { list ->
+                                    list.map { sx ->
                                         if (sx.id == session.id) {
                                             sx.copy(messages = sx.messages.map { m ->
                                                 if (m.id == placeholderId) m.copy(content = withAskMarker(stripAskMarker(m.content), json)) else m
@@ -623,410 +618,186 @@ fun MainScreen(
                                         } else sx
                                     }
                                 }
+                            }
 
-                                override fun onProgress(lines: List<String>) {
-                                    if (lines.isNotEmpty()) setPlaceholder(live("⏳ 작업 진행 로그:\n" + lines.joinToString("\n")))
-                                }
+                            override fun onProgress(lines: List<String>) {
+                                if (lines.isNotEmpty()) setPlaceholder(live("⏳ 작업 진행 로그:\n" + lines.joinToString("\n")))
+                            }
 
-                                override fun onNotice(message: String, long: Boolean) = showToast(message, long)
-                            }
-                        )
-                        recordUsage(effectiveMainConn, reply)
-                        totalInTok += reply.inputTokens
-                        totalOutTok += reply.outputTokens
-                        orchSwitchWarns.addAll(reply.warnings)
-                        if (isWebMain) {
-                            // 앱을 다시 켜도 메인 대화를 이어가도록 대화 주소 저장
-                            reply.conversationUrl?.let { url ->
-                                sessions = sessions.map { sx -> if (sx.id == session.id) sx.copy(webConversationUrl = url) else sx }
-                                store.saveSessions(sessions)
-                            }
-                        } else {
-                            if (com.mbta.app.orch.ConductorProtocol.modelMismatch(effectiveMainConn.model, reply.servedModel)) {
-                                modelWarning = "\n\n⚠️ 모델 불일치: 선택 ${effectiveMainConn.model} → 실제 ${reply.servedModel}"
-                            }
-                            mainHistory.add(ChatMessage(id = "rh_u_$turn", role = MessageRole.USER, content = currentPrompt))
-                            mainHistory.add(ChatMessage(id = "rh_a_$turn", role = MessageRole.ASSISTANT, content = reply.text))
+                            override fun onNotice(message: String, long: Boolean) = showToast(message, long)
                         }
-                        return reply.text to reply.error
+                    )
+                    recordUsage(effectiveMainConn, reply)
+                    totalInTok += reply.inputTokens
+                    totalOutTok += reply.outputTokens
+                    orchSwitchWarns.addAll(reply.warnings)
+                    if (isWebMain) {
+                        // 앱을 다시 켜도 메인 대화를 이어가도록 대화 주소 저장
+                        reply.conversationUrl?.let { url ->
+                            sessionRepo.update { list -> list.map { sx -> if (sx.id == session.id) sx.copy(webConversationUrl = url) else sx } }
+                        }
+                    } else {
+                        if (com.mbta.app.orch.ConductorProtocol.modelMismatch(effectiveMainConn.model, reply.servedModel)) {
+                            modelWarning = "\n\n⚠️ 모델 불일치: 선택 ${effectiveMainConn.model} → 실제 ${reply.servedModel}"
+                        }
+                        mainHistory.add(ChatMessage(id = "rh_u_$turn", role = MessageRole.USER, content = currentPrompt))
+                        mainHistory.add(ChatMessage(id = "rh_a_$turn", role = MessageRole.ASSISTANT, content = reply.text))
+                    }
+                    return reply.text to reply.error
+                }
+
+                val port = object : com.mbta.app.orch.ConductorPort {
+                    override suspend fun askMain(prompt: String, shownSoFar: String) = askMainConn(prompt, shownSoFar)
+
+                    override fun canRunConcurrently(subId: String): Boolean {
+                        val cfg = subConfigs.find { it.id == subId } ?: return false
+                        // 웹 서브는 안정성 확인 전까지 하나씩 실행
+                        return enabledConnections.find { it.id == cfg.connectionId }?.usesHiddenWebBridge() == false
                     }
 
-                    val port = object : com.mbta.app.orch.ConductorPort {
-                        override suspend fun askMain(prompt: String, shownSoFar: String) = askMainConn(prompt, shownSoFar)
+                    override fun showProgress(text: String) = setPlaceholder(text)
 
-                        override fun canRunConcurrently(subId: String): Boolean {
-                            val cfg = subConfigs.find { it.id == subId } ?: return false
-                            // 웹 서브는 안정성 확인 전까지 하나씩 실행
-                            return enabledConnections.find { it.id == cfg.connectionId }?.usesHiddenWebBridge() == false
-                        }
-
-                        override fun showProgress(text: String) = setPlaceholder(text)
-
-                        override suspend fun runSub(
-                            task: com.mbta.app.orch.SubTask,
-                            dependencies: List<com.mbta.app.orch.SubResult>,
-                            round: Int
-                        ): com.mbta.app.orch.SubResult {
-                            val now = sessions.find { it.id == session.id } ?: session
-                            val cfg = now.subAgents.find { it.id == task.id }
-                                ?: return com.mbta.app.orch.SubResult(task.id, false, "서브 설정이 없습니다.")
-                            val def = subDefs.first { it.id == task.id }
-                            val subConn = enabledConnections.find { it.id == cfg.connectionId }
-                            val prompt = com.mbta.app.orch.ConductorProtocol.subPrompt(def, task, dependencies, !cfg.started, projectContext)
-                            val aiName = subConn?.labelIn(connections) ?: "연결 없음"
-                            val run = SubagentRun(
-                                id = "sub_${UUID.randomUUID().toString().take(8)}",
-                                label = "${task.id} ${cfg.role.ifBlank { aiName }} #$round",
-                                prompt = prompt,
-                                model = cfg.model.ifBlank { aiName },
-                                status = "running",
-                                startedAt = System.currentTimeMillis(),
-                                subId = task.id
-                            )
-                            sessions = sessions.map { s ->
+                    override suspend fun runSub(
+                        task: com.mbta.app.orch.SubTask,
+                        dependencies: List<com.mbta.app.orch.SubResult>,
+                        round: Int
+                    ): com.mbta.app.orch.SubResult {
+                        val now = sessions.find { it.id == session.id } ?: session
+                        val cfg = now.subAgents.find { it.id == task.id }
+                            ?: return com.mbta.app.orch.SubResult(task.id, false, "서브 설정이 없습니다.")
+                        val def = subDefs.first { it.id == task.id }
+                        val subConn = enabledConnections.find { it.id == cfg.connectionId }
+                        val prompt = com.mbta.app.orch.ConductorProtocol.subPrompt(def, task, dependencies, !cfg.started, projectContext)
+                        val aiName = subConn?.labelIn(connections) ?: "연결 없음"
+                        val run = SubagentRun(
+                            id = "sub_${UUID.randomUUID().toString().take(8)}",
+                            label = "${task.id} ${cfg.role.ifBlank { aiName }} #$round",
+                            prompt = prompt,
+                            model = cfg.model.ifBlank { aiName },
+                            status = "running",
+                            startedAt = System.currentTimeMillis(),
+                            subId = task.id
+                        )
+                        sessionRepo.update { list ->
+                            list.map { s ->
                                 if (s.id == session.id) s.copy(subagentRuns = s.subagentRuns + run) else s
                             }
-                            store.saveSessions(sessions)
-                            val finished = coroutineScope {
-                                // 상단 표시에서 이 서브만 중단할 수 있게 개별 작업으로 실행
-                                val d = async { runSingleSubagent(now, task.id, effectiveDir, run) }
-                                subagentJobsMap[run.id] = d
-                                try {
-                                    d.await()
-                                } catch (ce: CancellationException) {
-                                    kotlin.coroutines.coroutineContext.ensureActive()
-                                    run.copy(status = "cancelled", output = "사용자가 중단했습니다.")
-                                }
-                            }
-                            return com.mbta.app.orch.SubResult(task.id, finished.status == "done", finished.output)
                         }
+                        val finished = coroutineScope {
+                            // 상단 표시에서 이 서브만 중단할 수 있게 개별 작업으로 실행
+                            val d = async { runSingleSubagent(now, task.id, effectiveDir, run) }
+                            subagentJobsMap[run.id] = d
+                            try {
+                                d.await()
+                            } catch (ce: CancellationException) {
+                                kotlin.coroutines.coroutineContext.ensureActive()
+                                run.copy(status = "cancelled", output = "사용자가 중단했습니다.")
+                            }
+                        }
+                        return com.mbta.app.orch.SubResult(task.id, finished.status == "done", finished.output)
                     }
+                }
 
-                    val outcome = com.mbta.app.orch.Conductor(subConfigs.map { it.id }.toSet(), maxRounds, port).run(firstPrompt)
+                val outcome = com.mbta.app.orch.Conductor(subConfigs.map { it.id }.toSet(), maxRounds, port).run(firstPrompt)
 
-                    activeJobs.remove(session.id)
-                    val footer = if (outcome.subRunCount == 0) "— 메인 직접 처리 (앱 서브 실행 0개)" else "— 앱 서브 실행 ${outcome.subRunCount}개"
-                    val body = if (outcome.error != null) {
-                        listOf(outcome.transcript, "❌ ${outcome.error}").filter { it.isNotBlank() }.joinToString("\n\n")
-                    } else outcome.transcript + modelWarning + "\n\n" + footer
-                    val finalMsg = ChatMessage(
-                        id = placeholderId,
-                        role = MessageRole.ASSISTANT,
-                        content = (if (orchSwitchWarns.isEmpty()) "" else orchSwitchWarns.joinToString("\n") + "\n\n") + body,
-                        inputTokens = totalInTok,
-                        outputTokens = totalOutTok,
-                        agentName = agentLabel,
-                        isError = outcome.error != null
-                    )
-                    sessions = sessions.map { s ->
+                activeJobs.remove(session.id)
+                val footer = if (outcome.subRunCount == 0) "— 메인 직접 처리 (앱 서브 실행 0개)" else "— 앱 서브 실행 ${outcome.subRunCount}개"
+                val body = if (outcome.error != null) {
+                    listOf(outcome.transcript, "❌ ${outcome.error}").filter { it.isNotBlank() }.joinToString("\n\n")
+                } else outcome.transcript + modelWarning + "\n\n" + footer
+                val finalMsg = ChatMessage(
+                    id = placeholderId,
+                    role = MessageRole.ASSISTANT,
+                    content = (if (orchSwitchWarns.isEmpty()) "" else orchSwitchWarns.joinToString("\n") + "\n\n") + body,
+                    inputTokens = totalInTok,
+                    outputTokens = totalOutTok,
+                    agentName = agentLabel,
+                    isError = outcome.error != null
+                )
+                sessionRepo.update { list ->
+                    list.map { s ->
                         if (s.id == session.id) {
                             s.copy(messages = s.messages.map { m -> if (m.id == placeholderId) finalMsg else m })
                         } else s
                     }
-                    store.saveSessions(sessions)
-                    sendingMap[session.id] = false
-                    if (activeSessionId != session.id) unreadDoneSessions[session.id] = true
-                    val outcomeError = outcome.error
-                    if (outcomeError == null) {
-                        onNotifyEvent(session.id, "✅ ${conn.labelIn(connections)} 오케스트레이션 완료", finalMsg.content.take(140), false, emptyList())
-                    } else {
-                        onNotifyEvent(session.id, "❌ ${conn.labelIn(connections)} 오케스트레이션 오류", outcomeError.take(140), true, listOf("Keep going"))
-                    }
-                    val q = queuedPromptsMap[session.id].orEmpty()
-                    if (q.isNotEmpty()) {
-                        val nextPrompt = q.first()
-                        queuedPromptsMap[session.id] = q.drop(1)
-                        val latest = sessions.find { it.id == session.id }
-                        if (latest != null) sendMessageInSession(latest, conn, nextPrompt)
-                    }
-                } catch (_: CancellationException) {
-                    activeJobs.remove(session.id)
-                    sendingMap[session.id] = false
                 }
-            }
-            activeJobs[session.id] = orchJob
-            return
-        }
-        val mentionedConn = if (text.startsWith("@")) {
-            enabledConnections.firstOrNull { c ->
-                text.startsWith("@${c.name} ", ignoreCase = true)
-            }
-        } else null
-
-        val targetConn = mentionedConn ?: conn
-        val effectiveConn = if (mentionedConn == null && session.selectedModel.isNotBlank()) {
-            // effort가 모델 이름 변형("(High)")으로 표현되는 연결은 고른 effort를 모델에 반영
-            targetConn.copy(model = com.mbta.app.model.modelWithEffort(session.selectedModel, session.selectedEffort, availableModelsFor(targetConn)))
-        } else {
-            targetConn
-        }
-        val cleanPrompt = if (mentionedConn != null) {
-            text.substring(mentionedConn.name.length + 2).trim()
-        } else {
-            text
-        }
-        val effectiveDir = session.worktreePath.ifBlank { activeProject.workDir }
-        val effectivePrompt = if (useProjectContext && (effectiveDir.isNotBlank() || activeProject.memoryText.isNotBlank())) {
-            if (targetConn.kind == ConnectionKind.TERMUX_CLI && effectiveDir.isNotBlank()) {
-                "cd $effectiveDir && $cleanPrompt"
-            } else {
-                buildString {
-                    append("[프로젝트 컨텍스트]\n")
-                    if (effectiveDir.isNotBlank()) append("- 작업 경로: $effectiveDir\n")
-                    if (activeProject.memoryText.isNotBlank()) append("- 공용 지침: ${activeProject.memoryText}\n")
-                    append("\n").append(cleanPrompt)
-                }
-            }
-        } else {
-            cleanPrompt
-        }
-        val displayAgentName = if (mentionedConn != null) "@${mentionedConn.labelIn(connections)}" else targetConn.labelIn(connections)
-
-        val userMsg = ChatMessage(
-            id = "msg_${UUID.randomUUID()}",
-            role = MessageRole.USER,
-            content = textRaw
-        )
-        val historyBefore = session.messages
-        val isWeb = targetConn.usesHiddenWebBridge()
-        val isBridgeKind = !isWeb && (effectiveConn.kind == ConnectionKind.REMOTE_CONTROL || effectiveConn.kind == ConnectionKind.TERMUX_CLI)
-        // 웹·CLI 는 기다리는 동안 보여줄 자리를 먼저 만들고, API 는 답이 온 뒤에 추가
-        val placeholderId = if (isWeb || isBridgeKind) "msg_${UUID.randomUUID()}" else ""
-        val waiting = if (placeholderId.isBlank()) null else ChatMessage(
-            id = placeholderId,
-            role = MessageRole.ASSISTANT,
-            content = if (isWeb) "응답 대기 중..." else "⏳ 작업 중...",
-            agentName = displayAgentName
-        )
-        sessions = sessions.map {
-            if (it.id == session.id) it.copy(messages = it.messages + listOfNotNull(userMsg, waiting)) else it
-        }
-        store.saveSessions(sessions)
-        sendingMap[session.id] = true
-
-        fun updatePlaceholder(transform: (String) -> String) {
-            sessions = sessions.map { s ->
-                if (s.id == session.id) {
-                    s.copy(messages = s.messages.map { m -> if (m.id == placeholderId) m.copy(content = transform(m.content)) else m })
-                } else s
-            }
-        }
-
-        val request = AgentRequest(
-            connection = if (isWeb) targetConn else effectiveConn,
-            prompt = effectivePrompt,
-            webKey = com.mbta.app.model.webSessionKey(targetConn.id, session.id),
-            conversationUrl = session.webConversationUrl,
-            webModel = session.selectedModel,
-            webEffort = session.selectedEffort,
-            history = historyBefore,
-            sessionId = session.id,
-            cwd = effectiveDir,
-            cliSessionId = session.cliSessionId,
-            effort = session.selectedEffort,
-            skipPermissions = session.skipPermissions
-        )
-
-        val listener = object : AgentListener {
-            var lastProgress = ""
-            var lastProgressAt = System.currentTimeMillis()
-            var stuckNotified = false
-
-            override fun onPartial(text: String) = updatePlaceholder { withAskMarker(text, webQuestionMap[session.id]) }
-
-            override fun onQuestion(json: String?) {
-                if (json == null) webQuestionMap.remove(session.id) else webQuestionMap[session.id] = json
-                updatePlaceholder { withAskMarker(stripAskMarker(it), json) }
-            }
-
-            override fun onNotice(message: String, long: Boolean) = showToast(message, long)
-
-            override fun onProgress(lines: List<String>) {
-                val signature = lines.filterNot { it.contains("프로세스 활성") }.joinToString("\n")
-                if (signature != lastProgress) {
-                    lastProgress = signature
-                    lastProgressAt = System.currentTimeMillis()
-                    stuckNotified = false
-                } else if (!stuckNotified && System.currentTimeMillis() - lastProgressAt >= 120_000L) {
-                    stuckNotified = true
-                    onNotifyEvent(
-                        session.id,
-                        "⏱️ ${targetConn.labelIn(connections)} 응답 지연",
-                        "2분 동안 새 진행 업데이트가 없습니다.",
-                        true,
-                        listOf("Keep going")
-                    )
-                }
-                if (lines.isNotEmpty()) updatePlaceholder { "⏳ 작업 진행 로그:\n" + lines.joinToString("\n") }
-            }
-        }
-
-        fun quickRepliesOf(content: String) =
-            detectQuickReplies(content, targetConn.endpointUrl.lowercase().let { it.contains("/claude") || it.contains("claude.ai") })
-
-        fun notifyAnswered(content: String, replies: List<String>) {
-            val name = targetConn.labelIn(connections)
-            when {
-                replies.firstOrNull() == "허용" -> onNotifyEvent(session.id, "⚠️ $name 권한 승인 필요", content.take(140), true, listOf("허용", "거부"))
-                replies.isNotEmpty() -> onNotifyEvent(session.id, "❓ $name 확인 대기 중", content.take(140), true, replies.take(2))
-                else -> onNotifyEvent(session.id, "✅ $name 응답 완료", content.take(140), false, emptyList())
-            }
-        }
-
-        fun sendNextQueued() {
-            val queued = queuedPromptsMap[session.id].orEmpty()
-            if (queued.isEmpty()) return
-            val nextPrompt = queued.first()
-            queuedPromptsMap[session.id] = queued.drop(1)
-            val latestSess = sessions.find { it.id == session.id }
-            if (latestSess != null) sendMessageInSession(latestSess, conn, nextPrompt)
-        }
-
-        fun finishWeb(reply: AgentReply) {
-            val error = reply.error
-            val content = reply.withWarnings(error ?: reply.text)
-            sessions = sessions.map { s ->
-                if (s.id == session.id) {
-                    s.copy(
-                        webConversationUrl = reply.conversationUrl ?: s.webConversationUrl,
-                        messages = s.messages.map { m ->
-                            if (m.id != placeholderId) m
-                            else if (error != null) m.copy(content = content, isError = true)
-                            else m.copy(content = content, inputTokens = reply.inputTokens, outputTokens = reply.outputTokens)
-                        }
-                    )
-                } else s
-            }
-            store.saveSessions(sessions)
-            sendingMap[session.id] = false
-            if (error != null) {
-                onNotifyEvent(session.id, "❌ ${targetConn.labelIn(connections)} 작업 오류", error.take(140), true, emptyList())
-                return
-            }
-            recordUsage(targetConn, reply)
-            if (activeSessionId != session.id) unreadDoneSessions[session.id] = true
-            val replies = quickRepliesOf(reply.text)
-            notifyAnswered(reply.text, replies)
-            // 응답이 끝나면 대기 큐의 다음 메시지를 자동 전송 (질문/권한 대기 중이면 보류)
-            if (replies.isEmpty()) sendNextQueued()
-        }
-
-        fun finishDirect(reply: AgentReply) {
-            val error = reply.error
-            val mismatch = if (com.mbta.app.orch.ConductorProtocol.modelMismatch(effectiveConn.model, reply.servedModel)) {
-                "\n\n⚠️ 모델 불일치: 선택 ${effectiveConn.model} → 실제 ${reply.servedModel}"
-            } else ""
-            val assistantMsg = ChatMessage(
-                id = placeholderId.ifBlank { "msg_${UUID.randomUUID()}" },
-                role = MessageRole.ASSISTANT,
-                content = error ?: (reply.text.ifBlank { "(응답 없음)" } + mismatch),
-                inputTokens = reply.inputTokens,
-                outputTokens = reply.outputTokens,
-                agentName = displayAgentName,
-                isError = error != null
-            )
-            sessions = sessions.map {
-                if (it.id == session.id) {
-                    val updated = if (placeholderId.isNotBlank()) {
-                        it.messages.map { m -> if (m.id == placeholderId) assistantMsg else m }
-                    } else {
-                        it.messages + assistantMsg
-                    }
-                    it.copy(messages = updated)
-                } else it
-            }
-            store.saveSessions(sessions)
-            recordUsage(targetConn, reply)
-            sendingMap[session.id] = false
-            if (activeSessionId != session.id) unreadDoneSessions[session.id] = true
-            if (error == null) {
-                autoRetryCountMap[session.id] = 0
-                notifyAnswered(assistantMsg.content, quickRepliesOf(assistantMsg.content))
-            } else {
-                onNotifyEvent(session.id, "❌ ${targetConn.labelIn(connections)} 작업 오류", error.take(140), true, listOf("Keep going"))
-                val autoResumeOn = context.getSharedPreferences("mbta_ui_prefs", android.content.Context.MODE_PRIVATE)
-                    .getBoolean("auto_resume_enabled", true)
-                val isTransient = Regex("(timeout|timed out|rate.?limit|429|502|503|overloaded|connection|reset|broken pipe|eof)", RegexOption.IGNORE_CASE)
-                    .containsMatchIn(error)
-                val retries = autoRetryCountMap[session.id] ?: 0
-                if (autoResumeOn && isTransient && retries < 2) {
-                    autoRetryCountMap[session.id] = retries + 1
-                    scope.launch {
-                        kotlinx.coroutines.delay(5000L)
-                        val latestSess = sessions.find { it.id == session.id }
-                        if (latestSess != null && sendingMap[session.id] != true) {
-                            sendMessageInSession(latestSess, conn, "Keep going")
-                        }
-                    }
-                }
-            }
-            sendNextQueued()
-        }
-
-        activeJobs[session.id] = scope.launch {
-            val reply = gateway.ask(request, listener)
-            activeJobs.remove(session.id)
-            if (isWeb) finishWeb(reply) else finishDirect(reply)
-        }
-    }
-
-    /** 취소 뒤 대기열의 다음 항목을 이어서 보냄 (이미 다른 전송이 시작됐으면 그 전송이 끝날 때 처리) */
-    fun drainQueueAfterCancel(sessionId: String, conn: AiConnection) {
-        if (sendingMap[sessionId] == true) return
-        val q = queuedPromptsMap[sessionId].orEmpty()
-        val next = q.firstOrNull() ?: return
-        queuedPromptsMap[sessionId] = q.drop(1)
-        val latest = sessions.find { it.id == sessionId } ?: return
-        sendMessageInSession(latest, conn, next)
-    }
-
-    fun cancelSessionTask(session: AgentSession, conn: AiConnection, drainQueue: Boolean = true) {
-        val cancelledJob = activeJobs.remove(session.id)
-        cancelledJob?.cancel()
-        session.subagentRuns.filter { it.status == "running" }.forEach { run ->
-            subagentJobsMap.remove(run.id)?.cancel()
-        }
-        sendingMap[session.id] = false
-        if (conn.usesHiddenWebBridge()) {
-            val cancelKey = com.mbta.app.model.webSessionKey(conn.id, session.id)
-            if (webQuestionMap.remove(session.id) != null) headlessWebBridge.skipWebQuestion(cancelKey) {}
-            headlessWebBridge.cancelActiveRequest(cancelKey)
-        } else if (conn.kind == ConnectionKind.REMOTE_CONTROL || conn.kind == ConnectionKind.TERMUX_CLI) {
-            scope.launch { GitBridgeClient.cancelSession(session.id) }
-        }
-        sessions = sessions.map { s ->
-            if (s.id == session.id) {
-                val closed = InterruptedMessages.interrupt(s, InterruptedMessages.CANCELLED, "메인 작업 취소로 중단됨")
-                if (closed.messages != s.messages) {
-                    closed
+                sendingMap[session.id] = false
+                if (activeSessionId != session.id) unreadDoneSessions[session.id] = true
+                val outcomeError = outcome.error
+                if (outcomeError == null) {
+                    onNotifyEvent(session.id, "✅ ${conn.labelIn(connections)} 오케스트레이션 완료", finalMsg.content.take(140), false, emptyList())
                 } else {
-                    // 진행 문구가 없으면(답이 일부 표시된 상태) 취소 안내를 따로 남김
-                    closed.copy(messages = closed.messages + ChatMessage(id = "msg_${UUID.randomUUID()}", role = MessageRole.SYSTEM, content = InterruptedMessages.CANCELLED))
+                    onNotifyEvent(session.id, "❌ ${conn.labelIn(connections)} 오케스트레이션 오류", outcomeError.take(140), true, listOf("Keep going"))
                 }
-            } else s
-        }
-        store.saveSessions(sessions)
-        if (drainQueue) {
-            // 취소된 작업이 실제로 끝난 뒤 대기열 다음 항목 전송 (웹은 중지 클릭 직후 입력이 섞이지 않도록 잠시 대기)
-            scope.launch {
-                cancelledJob?.join()
-                if (conn.usesHiddenWebBridge()) kotlinx.coroutines.delay(1200L)
-                drainQueueAfterCancel(session.id, conn)
+                val q = queuedPromptsMap[session.id].orEmpty()
+                if (q.isNotEmpty()) {
+                    val nextPrompt = q.first()
+                    queuedPromptsMap[session.id] = q.drop(1)
+                    val latest = sessions.find { it.id == session.id }
+                    if (latest != null) chatRunner.send(latest, conn, nextPrompt)
+                }
+            } catch (_: CancellationException) {
+                activeJobs.remove(session.id)
+                sendingMap[session.id] = false
             }
         }
+        activeJobs[session.id] = orchJob
     }
 
-    fun sendQueuedNow(session: AgentSession, conn: AiConnection, idx: Int) {
-        val cur = queuedPromptsMap[session.id].orEmpty()
-        val msg = cur.getOrNull(idx) ?: return
-        queuedPromptsMap[session.id] = cur.filterIndexed { i, _ -> i != idx }
-        if (sendingMap[session.id] == true) {
-            // 바로 보낼 항목을 이어서 보내므로 대기열 자동 처리는 하지 않음
-            cancelSessionTask(session, conn, drainQueue = false)
+    // 일반 대화 러너가 화면 값·안드로이드 기능을 읽는 통로 (값은 호출 시점의 최신 값)
+    val chatEnv = object : ChatEnv {
+        override fun connectionList(): List<AiConnection> = connections
+        override fun enabledConnections(): List<AiConnection> = connections.filter { it.enabled }
+        override fun projectFor(session: AgentSession): Project = projectOf(session)
+        override fun projectContextOn(): Boolean = useProjectContext
+        override fun currentActiveSessionId(): String = activeSessionId
+        override fun toast(message: String, long: Boolean) = showToast(message, long)
+        override fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) =
+            onNotifyEvent(sessionId, title, body, isUrgent, actions)
+        override fun recordReplyUsage(conn: AiConnection, reply: AgentReply) = recordUsage(conn, reply)
+        override fun skipWebQuestion(key: String, onResult: (Boolean) -> Unit) = headlessWebBridge.skipWebQuestion(key, onResult)
+        override fun cancelWebRequest(key: String) = headlessWebBridge.cancelActiveRequest(key)
+        override suspend fun insertWhileAnswering(key: String, kind: ConnectionKind, text: String): Boolean =
+            headlessWebBridge.insertWhileAnswering(key, kind.name, text)
+        override suspend fun cancelBridgeSession(sessionId: String) {
+            GitBridgeClient.cancelSession(sessionId)
         }
-        val latest = sessions.find { it.id == session.id } ?: session
-        sendMessageInSession(latest, conn, msg)
+        override fun autoResumeEnabled(): Boolean =
+            context.getSharedPreferences("mbta_ui_prefs", android.content.Context.MODE_PRIVATE).getBoolean("auto_resume_enabled", true)
+        override fun startOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String) =
+            runOrchestration(session, conn, textRaw, text)
     }
+    chatRunner = ChatRunner(sessionRepo, chatState, gateway, scope, chatEnv)
+
+    val handoffEnv = object : HandoffEnv {
+        override suspend fun gitSnapshot(dir: String): String {
+            val st = GitBridgeClient.fetchStatus(dir)
+            if (!st.isGit) return ""
+            return buildString {
+                append("[현재 Git 상태]\n")
+                if (st.branch.isNotBlank()) append("- 브랜치: ${st.branch}\n")
+                if (st.files.isNotEmpty()) append("- 변경 파일:\n").append(st.files.take(20).joinToString("\n")).append("\n")
+                if (st.diff.isNotBlank()) append("- 최근 Diff 요약:\n").append(st.diff.take(1500)).append("\n")
+            }
+        }
+        override fun releaseWeb(key: String) {
+            headlessWebBridge.releaseWebView(key)
+            forgetWebApplied(key)
+        }
+        override fun onReplaced(session: AgentSession, target: AiConnection) {
+            if (target.usesHiddenWebBridge()) {
+                val key = com.mbta.app.model.webSessionKey(target.id, session.id)
+                forgetWebApplied(key)
+                headlessWebBridge.getOrCreateWebView(key, target.endpointUrl)
+                headlessWebBridge.navigateIfNeeded(key, target.endpointUrl)
+            }
+        }
+        override fun onSummaryFailed(request: HandoffRequest, failed: AiConnection?, reason: String) {
+            handoffFailure = Triple(request, failed, reason)
+            chatEnv.notifyEvent(request.sessionId, "❌ 인수인계 요약 실패", reason.take(140), true, emptyList())
+        }
+    }
+    val handoffRunner = HandoffRunner(sessionRepo, chatState, gateway, scope, chatRunner, chatEnv, handoffEnv)
 
     fun handoffSession(
         fromSession: AgentSession,
@@ -1035,97 +806,7 @@ fun MainScreen(
         includeGit: Boolean = true,
         autoSend: Boolean = true
     ) {
-        val prevConn = enabledConnections.find { it.id == fromSession.connectionId }
-        if (sendingMap[fromSession.id] == true && prevConn != null) {
-            cancelSessionTask(fromSession, prevConn, drainQueue = false)
-        }
-        scope.launch {
-            val nonSys = fromSession.messages.filter { it.role != MessageRole.SYSTEM }
-            val pinned = nonSys.filter { it.isPinned }
-            val handoffProject = projects.find { it.id == fromSession.projectId } ?: activeProject
-            val effectiveDir = fromSession.worktreePath.ifBlank { handoffProject.workDir }
-            val gitSnapshot = if (includeGit && effectiveDir.isNotBlank()) {
-                val st = GitBridgeClient.fetchStatus(effectiveDir)
-                if (st.isGit) {
-                    buildString {
-                        append("[현재 Git 상태]\n")
-                        if (st.branch.isNotBlank()) append("- 브랜치: ${st.branch}\n")
-                        if (st.files.isNotEmpty()) append("- 변경 파일:\n").append(st.files.take(20).joinToString("\n")).append("\n")
-                        if (st.diff.isNotBlank()) append("- 최근 Diff 요약:\n").append(st.diff.take(1500)).append("\n")
-                    }
-                } else ""
-            } else ""
-
-            val contextBody = buildString {
-                append("[세션 인수인계 — 기존 세션 '${fromSession.title}' (${prevConn?.name ?: "이전 AI"} → ${targetConn.name})]\n")
-                append("[현재 프로젝트] ${handoffProject.name}")
-                if (effectiveDir.isNotBlank()) append(" · 작업 경로: $effectiveDir")
-                append("\n※ 이어서 작업할 대상은 위 프로젝트입니다. 아래 과거 대화에 등장하는 다른 프로젝트·앱(예: 키보드 앱)은 이미 끝났거나 별개 작업이므로, 사용자가 명시하지 않는 한 그쪽으로 작업하지 마세요. 최근 대화 원문과 핀 고정 내용을 최우선으로 따르세요.\n")
-                if (pinned.isNotEmpty()) {
-                    append("\n### 📌 핀 고정된 핵심 내용\n")
-                    pinned.forEach { m ->
-                        val who = if (m.role == MessageRole.USER) "User" else (m.agentName.ifBlank { "Assistant" })
-                        append("[$who]: ${m.content.take(1200)}\n\n")
-                    }
-                }
-                if (smartSummary && nonSys.size > 4) {
-                    val olderAll = nonSys.dropLast(4)
-                    val older = olderAll.takeLast(60)
-                    val recent = nonSys.takeLast(4)
-                    append("\n### 이전 대화 핵심 흐름 (최근 ${older.size}개 메시지 압축${if (olderAll.size > older.size) ", 더 오래된 ${olderAll.size - older.size}개 생략" else ""})\n")
-                    older.forEach { m ->
-                        val who = if (m.role == MessageRole.USER) "User" else (m.agentName.ifBlank { "Assistant" })
-                        val compact = m.content.replace(Regex("\\s+"), " ").trim().take(240)
-                        append("- [$who]: $compact\n")
-                    }
-                    append("\n### 최근 대화 원문\n")
-                    recent.forEach { m ->
-                        val who = if (m.role == MessageRole.USER) "User" else (m.agentName.ifBlank { "Assistant" })
-                        append("[$who]: ${m.content.take(2000)}\n\n")
-                    }
-                } else {
-                    append("\n### 이전 대화 원문\n")
-                    nonSys.forEach { m ->
-                        val who = if (m.role == MessageRole.USER) "User" else (m.agentName.ifBlank { "Assistant" })
-                        append("[$who]: ${m.content}\n\n")
-                    }
-                }
-                if (gitSnapshot.isNotBlank()) {
-                    append("\n").append(gitSnapshot)
-                }
-                append("\n위 인수인계 맥락을 정확히 숙지했다면 핵심만 2~3줄로 확인 응답해 주세요. 바로 이어서 작업하겠습니다.")
-            }
-
-            val isSameAi = targetConn.id == fromSession.connectionId
-            val modeLabel = if (smartSummary) "스마트 압축" else "전체 원문"
-            val bannerMsg = ChatMessage(
-                id = "msg_${UUID.randomUUID()}",
-                role = MessageRole.SYSTEM,
-                content = if (isSameAi) {
-                    "🔄 ${targetConn.labelIn(connections)} 새 세션으로 리프레시 이관 ($modeLabel)${if (!autoSend) "\n\n$contextBody" else ""}"
-                } else {
-                    "🔄 ${prevConn?.labelIn(connections) ?: "이전 AI"} → ${targetConn.labelIn(connections)} 세션 이관 ($modeLabel)${if (!autoSend) "\n\n$contextBody" else ""}"
-                }
-            )
-            val replaced = fromSession.copy(
-                connectionId = targetConn.id,
-                selectedModel = if (isSameAi) fromSession.selectedModel else "",
-                selectedEffort = if (isSameAi) fromSession.selectedEffort else "",
-                webConversationUrl = "",
-                cliSessionId = "",
-                messages = listOf(bannerMsg)
-            )
-            sessions = sessions.map { if (it.id == fromSession.id) replaced else it }
-            store.saveSessions(sessions)
-
-            if (targetConn.usesHiddenWebBridge()) {
-                headlessWebBridge.getOrCreateWebView(com.mbta.app.model.webSessionKey(targetConn.id, fromSession.id), targetConn.endpointUrl)
-                headlessWebBridge.navigateIfNeeded(com.mbta.app.model.webSessionKey(targetConn.id, fromSession.id), targetConn.endpointUrl)
-            }
-            if (autoSend) {
-                sendMessageInSession(replaced, targetConn, contextBody)
-            }
-        }
+        handoffRunner.start(HandoffRequest(fromSession.id, targetConn, smartSummary, includeGit, autoSend))
     }
 
     fun deleteSession(session: AgentSession) {
@@ -1134,27 +815,22 @@ fun MainScreen(
         forgetWebApplied(releasedKey)
         releaseSubViews(session)
         val remainingInProject = validProjectSessions.filterNot { it.id == session.id }
-        sessions = sessions.filterNot { it.id == session.id }
+        sessionRepo.updateUnsaved { list -> list.filterNot { it.id == session.id } }
         if (activeSessionId == session.id) {
             activeSessionId = remainingInProject.firstOrNull()?.id ?: ""
             store.saveActiveSessionId(activeSessionId)
         }
-        store.saveSessions(sessions)
+        sessionRepo.save()
     }
 
     fun clearSessionMessages(session: AgentSession) {
         forgetWebApplied(com.mbta.app.model.webSessionKey(session.connectionId.orEmpty(), session.id))
-        sessions = sessions.map { if (it.id == session.id) it.copy(webConversationUrl = "", messages = emptyList()) else it }
-        store.saveSessions(sessions)
+        sessionRepo.update { list -> list.map { if (it.id == session.id) it.copy(webConversationUrl = "", messages = emptyList()) else it } }
     }
 
+    // 모델·effort 는 여기서 저장만 하고, 웹 화면에는 다음 명령을 보내기 직전에 적용 (AgentGateway)
     fun selectModelForSession(session: AgentSession, conn: AiConnection, model: String) {
-        sessions = sessions.map { if (it.id == session.id) it.copy(selectedModel = model) else it }
-        store.saveSessions(sessions)
-        if (conn.usesHiddenWebBridge()) {
-            val wk = com.mbta.app.model.webSessionKey(conn.id, session.id)
-            switchWebNow(true, wk, model)
-        }
+        sessionRepo.update { list -> list.map { if (it.id == session.id) it.copy(selectedModel = model) else it } }
     }
 
     fun selectEffortForSession(session: AgentSession, conn: AiConnection, effort: String) {
@@ -1165,28 +841,25 @@ fun MainScreen(
         } else {
             session.selectedModel
         }
-        sessions = sessions.map {
-            if (it.id == session.id) it.copy(selectedModel = updatedModel, selectedEffort = effort) else it
-        }
-        store.saveSessions(sessions)
-        if (conn.usesHiddenWebBridge() && conn.kind == ConnectionKind.REMOTE_WEB) {
-            val wk = com.mbta.app.model.webSessionKey(conn.id, session.id)
-            switchWebNow(false, wk, effort)
+        sessionRepo.update { list ->
+            list.map {
+                if (it.id == session.id) it.copy(selectedModel = updatedModel, selectedEffort = effort) else it
+            }
         }
     }
 
     fun renameSession(session: AgentSession, newTitle: String) {
         val trimmed = newTitle.trim()
         if (trimmed.isEmpty()) return
-        sessions = sessions.map { if (it.id == session.id) it.copy(title = trimmed) else it }
-        store.saveSessions(sessions)
+        sessionRepo.update { list -> list.map { if (it.id == session.id) it.copy(title = trimmed) else it } }
     }
 
     fun toggleSkipPermissions(session: AgentSession) {
-        sessions = sessions.map { s ->
-            if (s.id == session.id) s.copy(skipPermissions = !s.skipPermissions) else s
+        sessionRepo.update { list ->
+            list.map { s ->
+                if (s.id == session.id) s.copy(skipPermissions = !s.skipPermissions) else s
+            }
         }
-        store.saveSessions(sessions)
     }
 
     fun attachOrchestrationToSession(
@@ -1208,31 +881,21 @@ fun MainScreen(
             headlessWebBridge.releaseWebView(key)
             forgetWebApplied(key)
         }
-        sessions = sessions.map { s ->
-            if (s.id == session.id) {
-                s.copy(
-                    isOrchestration = enabled,
-                    subAgents = if (enabled) merged else emptyList(),
-                    subConnectionId = if (enabled) merged.firstOrNull()?.connectionId else null,
-                    subModel = "",
-                    subEffort = "",
-                    maxDelegationRounds = maxRounds.coerceIn(1, 6),
-                    subagentSensitivity = sensitivity.ifBlank { "medium" }
-                )
-            } else s
+        sessionRepo.update { list ->
+            list.map { s ->
+                if (s.id == session.id) {
+                    s.copy(
+                        isOrchestration = enabled,
+                        subAgents = if (enabled) merged else emptyList(),
+                        subConnectionId = if (enabled) merged.firstOrNull()?.connectionId else null,
+                        subModel = "",
+                        subEffort = "",
+                        maxDelegationRounds = maxRounds.coerceIn(1, 6),
+                        subagentSensitivity = sensitivity.ifBlank { "medium" }
+                    )
+                } else s
+            }
         }
-        store.saveSessions(sessions)
-    }
-
-    fun togglePinMessage(sessionId: String, messageId: String) {
-        sessions = sessions.map { s ->
-            if (s.id == sessionId) {
-                s.copy(messages = s.messages.map { m ->
-                    if (m.id == messageId) m.copy(isPinned = !m.isPinned) else m
-                })
-            } else s
-        }
-        store.saveSessions(sessions)
     }
 
     LaunchedEffect(pendingNotifSessionId, pendingNotifReply) {
@@ -1254,10 +917,10 @@ fun MainScreen(
                     val isPermChoice = replyText in setOf("허용", "허용 안 함", "항상 허용", "거부")
                     if (isPermChoice && targetConn.usesHiddenWebBridge()) {
                         headlessWebBridge.clickWebActionButton(com.mbta.app.model.webSessionKey(targetConn.id, targetSess.id), replyText) { clicked ->
-                            if (!clicked) sendMessageInSession(targetSess, targetConn, replyText)
+                            if (!clicked) chatRunner.send(targetSess, targetConn, replyText)
                         }
                     } else {
-                        sendMessageInSession(targetSess, targetConn, replyText)
+                        chatRunner.send(targetSess, targetConn, replyText)
                     }
                 }
             }
@@ -1274,7 +937,9 @@ fun MainScreen(
         lastRefreshAtMap[sess.id] = now
 
         val conn = connections.find { it.id == sess.connectionId } ?: return
-        val mergeFetched: (List<ChatMessage>) -> Unit = { fetched ->
+        val mergeFetched: (List<ChatMessage>) -> Unit = { raw ->
+            // 중지·실패한 인수인계 요약의 요청과 답은 앱 대화에 가져오지 않음
+            val fetched = HandoffText.withoutSummaryExchange(raw)
             if (fetched.isNotEmpty() && sendingMap[sess.id] != true) {
                 val latestSess = sessions.find { it.id == sess.id }
                 val curNonSys = latestSess?.messages?.filter { it.role != MessageRole.SYSTEM }.orEmpty()
@@ -1282,8 +947,7 @@ fun MainScreen(
                 // (기존에는 통째로 덮어써서, 긁기가 일부만 가져오면 앱의 최신 대답이 사라질 수 있었음)
                 if (latestSess != null && fetched.size > curNonSys.size) {
                     val toAppend = fetched.drop(curNonSys.size)
-                    sessions = sessions.map { if (it.id == sess.id) it.copy(messages = it.messages + toAppend) else it }
-                    store.saveSessions(sessions)
+                    sessionRepo.update { list -> list.map { if (it.id == sess.id) it.copy(messages = it.messages + toAppend) else it } }
                 }
             }
         }
@@ -1294,8 +958,7 @@ fun MainScreen(
             }
             if (targetUrl.isNotBlank()) {
                 if (sess.webConversationUrl.isBlank()) {
-                    sessions = sessions.map { if (it.id == sess.id) it.copy(webConversationUrl = targetUrl) else it }
-                    store.saveSessions(sessions)
+                    sessionRepo.update { list -> list.map { if (it.id == sess.id) it.copy(webConversationUrl = targetUrl) else it } }
                 }
                 headlessWebBridge.fetchWebSessionMessages(
                     key = com.mbta.app.model.webSessionKey(conn.id, sess.id),
@@ -1320,15 +983,14 @@ fun MainScreen(
         val lastPrompt = session.messages[lastUserIdx].content
         val trimmed = session.messages.take(lastUserIdx)
         val cleaned = session.copy(messages = trimmed)
-        sessions = sessions.map { if (it.id == session.id) cleaned else it }
-        store.saveSessions(sessions)
-        sendMessageInSession(cleaned, conn, lastPrompt)
+        sessionRepo.update { list -> list.map { if (it.id == session.id) cleaned else it } }
+        chatRunner.send(cleaned, conn, lastPrompt)
     }
 
     /** 멈춘 요청을 중지한 뒤 마지막 사용자 메시지를 다시 보냄 */
     fun retryStalledSession(session: AgentSession, conn: AiConnection) {
         val job = activeJobs[session.id]
-        cancelSessionTask(session, conn, drainQueue = false)
+        chatRunner.cancelSessionTask(session, conn, drainQueue = false)
         scope.launch {
             job?.join()
             // 웹의 중지 처리가 끝나기 전에 입력이 섞이지 않도록 잠시 대기
@@ -1360,7 +1022,9 @@ fun MainScreen(
         }.toSet()
     }
     SideEffect {
-        headlessWebBridge.setViewState(viewedWebKeys, setOfNotNull(loginConnection?.id))
+        headlessWebBridge.setViewState(viewedWebKeys, setOfNotNull(loginConnection?.let { c ->
+            viewWebSession?.let { com.mbta.app.model.webSessionKey(c.id, it.id) } ?: c.id
+        }))
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -1413,9 +1077,9 @@ fun MainScreen(
                     },
                     onDeleteConnection = { connId ->
                         connections = connections.filterNot { it.id == connId }
-                        sessions = sessions.filterNot { it.connectionId == connId }
+                        sessionRepo.updateUnsaved { list -> list.filterNot { it.connectionId == connId } }
                         store.saveConnections(connections)
-                        store.saveSessions(sessions)
+                        sessionRepo.save()
                     },
                     onSaveSkill = { saved ->
                         val exists = customSkills.any { it.id == saved.id }
@@ -1431,6 +1095,8 @@ fun MainScreen(
                         store.saveCustomSkills(customSkills)
                     },
                     onLoginConnection = { conn -> loginConnection = conn },
+                    totalTokens = totalTokensAll,
+                    onOpenTokenDashboard = { showTokenDashboard = true },
                     onCopyDiagnostics = {
                         val baseLogs = headlessWebBridge.getLogsText()
                         val activeWebKey = primarySession?.takeIf { ps ->
@@ -1536,22 +1202,7 @@ fun MainScreen(
                     }
                     Spacer(modifier = Modifier.weight(1f))
                     IconButton(onClick = { showGlobalSearch = true }, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Search, contentDescription = "통합 검색 · 핀", modifier = Modifier.size(18.dp))
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier
-                            .padding(end = 4.dp)
-                            .clickable { showTokenDashboard = true }
-                    ) {
-                        Text(
-                            text = "Tokens ${formatTokens(totalTokensAll)}",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
+                        Icon(Icons.Default.Search, contentDescription = "통합 검색", modifier = Modifier.size(18.dp))
                     }
                     if (activeProject.workDir.isNotBlank()) {
                         IconButton(onClick = { showGitDialog = true }, modifier = Modifier.size(32.dp)) {
@@ -1648,7 +1299,7 @@ fun MainScreen(
                                     modifier = Modifier
                                         .size(15.dp)
                                         .clickable { sessionPendingDelete = sess },
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
                                 )
                             }
                         }
@@ -1683,7 +1334,6 @@ fun MainScreen(
                 splitMode = splitMode,
                 sendingMap = sendingMap,
                 unreadDoneSessions = unreadDoneSessions,
-                totalTokens = totalTokensAll,
                 onSelectProject = { proj ->
                     activeProjectId = proj.id
                     store.saveActiveProjectId(proj.id)
@@ -1696,7 +1346,6 @@ fun MainScreen(
                 onNewProject = { showNewProjectDialog = true },
                 onEditProject = { editingProject = activeProject },
                 onSearch = { showGlobalSearch = true },
-                onTokens = { showTokenDashboard = true },
                 onGit = { showGitDialog = true },
                 onFanOut = { showFanOutDialog = true },
                 onCycleSplit = { cycleSplitMode() },
@@ -1792,7 +1441,10 @@ fun MainScreen(
                         onFocus = { focusedPane = 0 },
                         onToggleProjectContext = { useProjectContext = !useProjectContext },
                         onSendMessage = { text ->
-                            if (primaryConn != null) sendMessageInSession(primarySession, primaryConn, text)
+                            if (primaryConn != null) chatRunner.send(primarySession, primaryConn, text)
+                        },
+                        onSendNow = { text ->
+                            if (primaryConn != null) chatRunner.sendNow(primarySession, primaryConn, text)
                         },
                         onRetryLast = {
                             if (primaryConn != null) retryLastInSession(primarySession, primaryConn)
@@ -1810,19 +1462,19 @@ fun MainScreen(
                         onOpenTokenDashboard = { showTokenDashboard = true },
                         onOpenSettings = { showSettings = true },
                         onLoginConnection = { conn -> loginConnection = conn },
+                        onViewWeb = { conn -> viewWebSession = primarySession; loginConnection = conn },
                         headlessWebBridge = headlessWebBridge,
                         queuedMessages = queuedPromptsMap[primarySession.id].orEmpty(),
-                        onCancelSending = { if (primaryConn != null) cancelSessionTask(primarySession, primaryConn) },
+                        onCancelSending = { if (primaryConn != null) chatRunner.cancelSessionTask(primarySession, primaryConn) },
                         onRetryStalled = { if (primaryConn != null) retryStalledSession(primarySession, primaryConn) },
                         onRemoveQueued = { idx ->
                             val cur = queuedPromptsMap[primarySession.id].orEmpty()
                             queuedPromptsMap[primarySession.id] = cur.filterIndexed { i, _ -> i != idx }
                         },
                         onSendQueuedNow = { idx ->
-                            if (primaryConn != null) sendQueuedNow(primarySession, primaryConn, idx)
+                            if (primaryConn != null) chatRunner.sendQueuedNow(primarySession, primaryConn, idx)
                         },
                         onRenameSession = { newTitle -> renameSession(primarySession, newTitle) },
-                        onTogglePinMessage = { msgId -> togglePinMessage(primarySession.id, msgId) },
                         onStopSubagent = { runId -> stopSubagentRun(primarySession.id, runId) },
                         onResetSubagents = { resetSubConversations((primarySession).id) },
                         onRetrySubagent = { runId -> retrySubagentRun(primarySession.id, runId) },
@@ -1852,7 +1504,10 @@ fun MainScreen(
                             onFocus = { focusedPane = 0 },
                             onToggleProjectContext = { useProjectContext = !useProjectContext },
                             onSendMessage = { text ->
-                                if (primaryConn != null) sendMessageInSession(primarySession, primaryConn, text)
+                                if (primaryConn != null) chatRunner.send(primarySession, primaryConn, text)
+                            },
+                            onSendNow = { text ->
+                                if (primaryConn != null) chatRunner.sendNow(primarySession, primaryConn, text)
                             },
                             onRetryLast = {
                                 if (primaryConn != null) retryLastInSession(primarySession, primaryConn)
@@ -1870,19 +1525,19 @@ fun MainScreen(
                             onOpenTokenDashboard = { showTokenDashboard = true },
                             onOpenSettings = { showSettings = true },
                             onLoginConnection = { conn -> loginConnection = conn },
+                            onViewWeb = { conn -> viewWebSession = primarySession; loginConnection = conn },
                             headlessWebBridge = headlessWebBridge,
                             queuedMessages = queuedPromptsMap[primarySession.id].orEmpty(),
-                            onCancelSending = { if (primaryConn != null) cancelSessionTask(primarySession, primaryConn) },
+                            onCancelSending = { if (primaryConn != null) chatRunner.cancelSessionTask(primarySession, primaryConn) },
                             onRetryStalled = { if (primaryConn != null) retryStalledSession(primarySession, primaryConn) },
                             onRemoveQueued = { idx ->
                                 val cur = queuedPromptsMap[primarySession.id].orEmpty()
                                 queuedPromptsMap[primarySession.id] = cur.filterIndexed { i, _ -> i != idx }
                             },
                             onSendQueuedNow = { idx ->
-                                if (primaryConn != null) sendQueuedNow(primarySession, primaryConn, idx)
+                                if (primaryConn != null) chatRunner.sendQueuedNow(primarySession, primaryConn, idx)
                             },
                             onRenameSession = { newTitle -> renameSession(primarySession, newTitle) },
-                            onTogglePinMessage = { msgId -> togglePinMessage(primarySession.id, msgId) },
                             onStopSubagent = { runId -> stopSubagentRun(primarySession.id, runId) },
                             onResetSubagents = { resetSubConversations((primarySession).id) },
                             onRetrySubagent = { runId -> retrySubagentRun(primarySession.id, runId) },
@@ -1913,7 +1568,11 @@ fun MainScreen(
                             onToggleProjectContext = { useProjectContext = !useProjectContext },
                             onSendMessage = { text ->
                                 val targetSess = secondarySession ?: primarySession
-                                if (secondaryConn != null) sendMessageInSession(targetSess, secondaryConn, text)
+                                if (secondaryConn != null) chatRunner.send(targetSess, secondaryConn, text)
+                            },
+                            onSendNow = { text ->
+                                val targetSess = secondarySession ?: primarySession
+                                if (secondaryConn != null) chatRunner.sendNow(targetSess, secondaryConn, text)
                             },
                             onRetryLast = {
                                 val targetSess = secondarySession ?: primarySession
@@ -1934,19 +1593,19 @@ fun MainScreen(
                             onOpenTokenDashboard = { showTokenDashboard = true },
                             onOpenSettings = { showSettings = true },
                             onLoginConnection = { conn -> loginConnection = conn },
+                            onViewWeb = { conn -> viewWebSession = (secondarySession ?: primarySession); loginConnection = conn },
                             headlessWebBridge = headlessWebBridge,
-                            queuedMessages = queuedPromptsMap[primarySession.id].orEmpty(),
-                            onCancelSending = { if (primaryConn != null) cancelSessionTask(primarySession, primaryConn) },
-                            onRetryStalled = { if (primaryConn != null) retryStalledSession(primarySession, primaryConn) },
+                            queuedMessages = queuedPromptsMap[(secondarySession ?: primarySession).id].orEmpty(),
+                            onCancelSending = { if (secondaryConn != null) chatRunner.cancelSessionTask((secondarySession ?: primarySession), secondaryConn) },
+                            onRetryStalled = { if (secondaryConn != null) retryStalledSession((secondarySession ?: primarySession), secondaryConn) },
                             onRemoveQueued = { idx ->
-                                val cur = queuedPromptsMap[primarySession.id].orEmpty()
-                                queuedPromptsMap[primarySession.id] = cur.filterIndexed { i, _ -> i != idx }
+                                val cur = queuedPromptsMap[(secondarySession ?: primarySession).id].orEmpty()
+                                queuedPromptsMap[(secondarySession ?: primarySession).id] = cur.filterIndexed { i, _ -> i != idx }
                             },
                             onSendQueuedNow = { idx ->
-                                if (primaryConn != null) sendQueuedNow(primarySession, primaryConn, idx)
+                                if (secondaryConn != null) chatRunner.sendQueuedNow((secondarySession ?: primarySession), secondaryConn, idx)
                             },
-                            onRenameSession = { newTitle -> renameSession(primarySession, newTitle) },
-                            onTogglePinMessage = { msgId -> togglePinMessage(primarySession.id, msgId) },
+                            onRenameSession = { newTitle -> renameSession((secondarySession ?: primarySession), newTitle) },
                             onStopSubagent = { runId -> stopSubagentRun((secondarySession ?: primarySession).id, runId) },
                             onResetSubagents = { resetSubConversations((secondarySession ?: primarySession).id) },
                             onRetrySubagent = { runId -> retrySubagentRun((secondarySession ?: primarySession).id, runId) },
@@ -1979,7 +1638,10 @@ fun MainScreen(
                             onFocus = { focusedPane = 0 },
                             onToggleProjectContext = { useProjectContext = !useProjectContext },
                             onSendMessage = { text ->
-                                if (primaryConn != null) sendMessageInSession(primarySession, primaryConn, text)
+                                if (primaryConn != null) chatRunner.send(primarySession, primaryConn, text)
+                            },
+                            onSendNow = { text ->
+                                if (primaryConn != null) chatRunner.sendNow(primarySession, primaryConn, text)
                             },
                             onRetryLast = {
                                 if (primaryConn != null) retryLastInSession(primarySession, primaryConn)
@@ -1997,19 +1659,19 @@ fun MainScreen(
                             onOpenTokenDashboard = { showTokenDashboard = true },
                             onOpenSettings = { showSettings = true },
                             onLoginConnection = { conn -> loginConnection = conn },
+                            onViewWeb = { conn -> viewWebSession = primarySession; loginConnection = conn },
                             headlessWebBridge = headlessWebBridge,
                             queuedMessages = queuedPromptsMap[primarySession.id].orEmpty(),
-                            onCancelSending = { if (primaryConn != null) cancelSessionTask(primarySession, primaryConn) },
+                            onCancelSending = { if (primaryConn != null) chatRunner.cancelSessionTask(primarySession, primaryConn) },
                             onRetryStalled = { if (primaryConn != null) retryStalledSession(primarySession, primaryConn) },
                             onRemoveQueued = { idx ->
                                 val cur = queuedPromptsMap[primarySession.id].orEmpty()
                                 queuedPromptsMap[primarySession.id] = cur.filterIndexed { i, _ -> i != idx }
                             },
                             onSendQueuedNow = { idx ->
-                                if (primaryConn != null) sendQueuedNow(primarySession, primaryConn, idx)
+                                if (primaryConn != null) chatRunner.sendQueuedNow(primarySession, primaryConn, idx)
                             },
                             onRenameSession = { newTitle -> renameSession(primarySession, newTitle) },
-                            onTogglePinMessage = { msgId -> togglePinMessage(primarySession.id, msgId) },
                             onStopSubagent = { runId -> stopSubagentRun(primarySession.id, runId) },
                             onResetSubagents = { resetSubConversations((primarySession).id) },
                             onRetrySubagent = { runId -> retrySubagentRun(primarySession.id, runId) },
@@ -2040,7 +1702,11 @@ fun MainScreen(
                             onToggleProjectContext = { useProjectContext = !useProjectContext },
                             onSendMessage = { text ->
                                 val targetSess = secondarySession ?: primarySession
-                                if (secondaryConn != null) sendMessageInSession(targetSess, secondaryConn, text)
+                                if (secondaryConn != null) chatRunner.send(targetSess, secondaryConn, text)
+                            },
+                            onSendNow = { text ->
+                                val targetSess = secondarySession ?: primarySession
+                                if (secondaryConn != null) chatRunner.sendNow(targetSess, secondaryConn, text)
                             },
                             onRetryLast = {
                                 val targetSess = secondarySession ?: primarySession
@@ -2061,19 +1727,19 @@ fun MainScreen(
                             onOpenTokenDashboard = { showTokenDashboard = true },
                             onOpenSettings = { showSettings = true },
                             onLoginConnection = { conn -> loginConnection = conn },
+                            onViewWeb = { conn -> viewWebSession = (secondarySession ?: primarySession); loginConnection = conn },
                             headlessWebBridge = headlessWebBridge,
-                            queuedMessages = queuedPromptsMap[primarySession.id].orEmpty(),
-                            onCancelSending = { if (primaryConn != null) cancelSessionTask(primarySession, primaryConn) },
-                            onRetryStalled = { if (primaryConn != null) retryStalledSession(primarySession, primaryConn) },
+                            queuedMessages = queuedPromptsMap[(secondarySession ?: primarySession).id].orEmpty(),
+                            onCancelSending = { if (secondaryConn != null) chatRunner.cancelSessionTask((secondarySession ?: primarySession), secondaryConn) },
+                            onRetryStalled = { if (secondaryConn != null) retryStalledSession((secondarySession ?: primarySession), secondaryConn) },
                             onRemoveQueued = { idx ->
-                                val cur = queuedPromptsMap[primarySession.id].orEmpty()
-                                queuedPromptsMap[primarySession.id] = cur.filterIndexed { i, _ -> i != idx }
+                                val cur = queuedPromptsMap[(secondarySession ?: primarySession).id].orEmpty()
+                                queuedPromptsMap[(secondarySession ?: primarySession).id] = cur.filterIndexed { i, _ -> i != idx }
                             },
                             onSendQueuedNow = { idx ->
-                                if (primaryConn != null) sendQueuedNow(primarySession, primaryConn, idx)
+                                if (secondaryConn != null) chatRunner.sendQueuedNow((secondarySession ?: primarySession), secondaryConn, idx)
                             },
-                            onRenameSession = { newTitle -> renameSession(primarySession, newTitle) },
-                            onTogglePinMessage = { msgId -> togglePinMessage(primarySession.id, msgId) },
+                            onRenameSession = { newTitle -> renameSession((secondarySession ?: primarySession), newTitle) },
                             onStopSubagent = { runId -> stopSubagentRun((secondarySession ?: primarySession).id, runId) },
                             onResetSubagents = { resetSubConversations((secondarySession ?: primarySession).id) },
                             onRetrySubagent = { runId -> retrySubagentRun((secondarySession ?: primarySession).id, runId) },
@@ -2099,12 +1765,17 @@ fun MainScreen(
         // Layer 2: Full-screen Login Overlay when user taps "로그인"
         val activeLoginConn = loginConnection
         if (activeLoginConn != null) {
-            val loginKey = activeLoginConn.id
+            val viewing = viewWebSession
+            val loginKey = viewing?.let { com.mbta.app.model.webSessionKey(activeLoginConn.id, it.id) }
+                ?: activeLoginConn.id
+            val loginUrl = viewing?.webConversationUrl?.ifBlank { null } ?: activeLoginConn.endpointUrl
             Scaffold(
                 modifier = Modifier.navigationBarsPadding().imePadding(),
                 topBar = {
                     TopAppBar(
-                        title = { Text("${activeLoginConn.labelIn(connections)} 로그인", fontWeight = FontWeight.Bold) },
+                        title = {
+                            Text(viewing?.title ?: "${activeLoginConn.labelIn(connections)} 로그인", fontWeight = FontWeight.Bold)
+                        },
                         actions = {
                             IconButton(onClick = { headlessWebBridge.goBack(loginKey) }) {
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "뒤로")
@@ -2123,6 +1794,7 @@ fun MainScreen(
                                     persistConfirmedLogins()
                                 }
                                 loginConnection = null
+                                viewWebSession = null
                                 refreshLoginStatuses()
                             }) {
                                 Text("완료", fontWeight = FontWeight.Bold)
@@ -2141,7 +1813,7 @@ fun MainScreen(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT
                             )
-                            headlessWebBridge.attachToHiddenHost(this, loginKey, activeLoginConn.endpointUrl)
+                            headlessWebBridge.attachToHiddenHost(this, loginKey, loginUrl)
                         }
                     }
                 )
@@ -2157,6 +1829,37 @@ fun MainScreen(
             onResetAll = onResetAllTokens,
             onRefreshQuotas = { refreshAllQuotas(force = true) },
             onDismiss = { showTokenDashboard = false }
+        )
+    }
+
+    handoffFailure?.let { (request, failed, reason) ->
+        AlertDialog(
+            onDismissRequest = { handoffFailure = null },
+            title = { Text("요약하지 못했습니다", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(reason.take(400), fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                    Text(
+                        "기존 대화는 그대로입니다. 다른 AI를 고르면 앱에 저장된 대화를 보내 요약합니다. 앱에 없는 작업 내용은 요약에 담기지 않습니다.",
+                        fontSize = 12.sp
+                    )
+                    enabledConnections
+                        .filter { it.id != failed?.id && it.kind != ConnectionKind.TERMUX_CLI }
+                        .forEach { conn ->
+                            TextButton(
+                                onClick = {
+                                    handoffFailure = null
+                                    handoffRunner.start(request.copy(summarizer = conn))
+                                }
+                            ) { Text("${conn.labelIn(enabledConnections)}(으)로 요약", fontSize = 13.sp) }
+                        }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { handoffFailure = null }) { Text("닫기") } }
         )
     }
 
@@ -2210,9 +1913,9 @@ fun MainScreen(
             },
             onDelete = { proj ->
                 projects = projects.filterNot { it.id == proj.id }
-                sessions = sessions.filterNot { it.projectId == proj.id }
+                sessionRepo.updateUnsaved { list -> list.filterNot { it.projectId == proj.id } }
                 store.saveProjects(projects)
-                store.saveSessions(sessions)
+                sessionRepo.save()
                 activeProjectId = projects.first().id
                 store.saveActiveProjectId(activeProjectId)
                 editingProject = null
@@ -2301,7 +2004,7 @@ fun MainScreen(
                 val sess = primarySession
                 val conn = sess?.let { s -> enabledConnections.find { it.id == s.connectionId } }
                 if (sess != null && conn != null) {
-                    sendMessageInSession(sess, conn, diffPrompt)
+                    chatRunner.send(sess, conn, diffPrompt)
                 }
             }
         )
@@ -2331,8 +2034,7 @@ fun MainScreen(
                         )
                     )
                 )
-                sessions = sessions + newSess
-                store.saveSessions(sessions)
+                sessionRepo.update { list -> list + newSess }
                 activeSessionId = newSess.id
                 store.saveActiveSessionId(newSess.id)
                 if (winner.inTok > 0L || winner.outTok > 0L) {
@@ -2361,8 +2063,7 @@ fun MainScreen(
             cliSessionId = if (item.url.isBlank()) item.id else "",
             messages = listOf(loadingMsg)
         )
-        sessions = sessions + newSess
-        store.saveSessions(sessions)
+        sessionRepo.update { list -> list + newSess }
         activeSessionId = newSess.id
         store.saveActiveSessionId(newSess.id)
 
@@ -2378,8 +2079,7 @@ fun MainScreen(
                     )
                 )
             }
-            sessions = sessions.map { if (it.id == sessId) it.copy(messages = finalMsgs) else it }
-            store.saveSessions(sessions)
+            sessionRepo.update { list -> list.map { if (it.id == sessId) it.copy(messages = finalMsgs) else it } }
         }
 
         if (conn.usesHiddenWebBridge() && item.url.isNotBlank()) {
@@ -2426,8 +2126,7 @@ fun MainScreen(
                     if (conn.usesHiddenWebBridge()) {
                         headlessWebBridge.getOrCreateWebView(conn.id, conn.endpointUrl)
                     }
-                    sessions = sessions + newSess
-                    store.saveSessions(sessions)
+                    sessionRepo.update { list -> list + newSess }
                     activeSessionId = newSess.id
                     store.saveActiveSessionId(newSess.id)
                 }
@@ -2456,8 +2155,7 @@ fun MainScreen(
                     if (mainConn.usesHiddenWebBridge()) {
                         headlessWebBridge.getOrCreateWebView(mainConn.id, mainConn.endpointUrl)
                     }
-                    sessions = sessions + newSess
-                    store.saveSessions(sessions)
+                    sessionRepo.update { list -> list + newSess }
                     activeSessionId = newSess.id
                     store.saveActiveSessionId(newSess.id)
                 }
@@ -2562,32 +2260,25 @@ private fun ProjectEditorDialog(
     )
 }
 
+/** AI 하나의 기존 세션 목록. 상태는 AI·새로고침마다 새로 만들어 이전 AI 의 늦은 결과가 섞이지 않음 */
 @Composable
-private fun ExistingSessionPickerDialog(
-    enabledConnections: List<AiConnection>,
+private fun ExistingSessionList(
+    conn: AiConnection,
     headlessWebBridge: HeadlessWebBridge,
-    onDismiss: () -> Unit,
-    onPick: (AiConnection, com.mbta.app.webview.ExternalSessionItem) -> Unit,
-    asPanel: Boolean = false,
-    panelModifier: Modifier = Modifier.width(380.dp)
+    onPick: (AiConnection, com.mbta.app.webview.ExternalSessionItem) -> Unit
 ) {
-    val selectable = enabledConnections.filter {
-        it.usesHiddenWebBridge() || it.kind == ConnectionKind.REMOTE_CONTROL
-    }
-    var selectedConn by remember { mutableStateOf(selectable.firstOrNull()) }
-    var loading by remember { mutableStateOf(false) }
-    var items by remember { mutableStateOf<List<com.mbta.app.webview.ExternalSessionItem>>(emptyList()) }
-    var reloadNonce by remember { mutableIntStateOf(0) }
+    var reloadNonce by remember(conn.id) { mutableIntStateOf(0) }
+    var loading by remember(conn.id, reloadNonce) { mutableStateOf(true) }
+    var items by remember(conn.id, reloadNonce) { mutableStateOf<List<com.mbta.app.webview.ExternalSessionItem>>(emptyList()) }
 
-    LaunchedEffect(selectedConn?.id, reloadNonce) {
-        val conn = selectedConn ?: return@LaunchedEffect
-        loading = true
-        items = emptyList()
+    var stale by remember(conn.id, reloadNonce) { mutableStateOf(false) }
+
+    LaunchedEffect(conn.id, reloadNonce) {
         if (conn.usesHiddenWebBridge()) {
-            headlessWebBridge.fetchWebSessions(conn.id, conn.kind, conn.endpointUrl) { list ->
-                items = list
-                loading = false
-            }
+            val read = headlessWebBridge.refreshAndFetchSessions(conn.id, conn.kind, conn.endpointUrl) { items = it }
+            stale = read.isEmpty() && items.isNotEmpty()
+            if (!stale) items = read
+            loading = false
         } else {
             val bridgeKind = if (conn.endpointUrl.lowercase().contains("/agy")) "agy" else "claude"
             items = GitBridgeClient.fetchBridgeSessions(bridgeKind)
@@ -2595,25 +2286,9 @@ private fun ExistingSessionPickerDialog(
         }
     }
 
-    val titleC: @Composable () -> Unit = { Text("기존 세션 불러오기") }
-    val textC: @Composable () -> Unit = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (selectable.isEmpty()) {
-                    Text("불러올 수 있는 웹/로컬 브릿지 연결이 없습니다.", fontSize = 13.sp)
-                } else {
-                    if (selectable.size > 1) Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        selectable.forEach { c ->
-                            FilterChip(
-                                selected = c.id == selectedConn?.id,
-                                onClick = { selectedConn = c },
-                                label = { Text(c.labelIn(enabledConnections), fontSize = 11.sp) }
-                            )
-                        }
-                    }
-                    if (loading) {
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // 먼저 보여줄 목록이 있으면 갱신 중에도 목록을 보여줌
+                    if (loading && items.isEmpty()) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -2623,8 +2298,8 @@ private fun ExistingSessionPickerDialog(
                                 strokeWidth = 2.dp
                             )
                             Text(
-                                if (selectedConn?.usesHiddenWebBridge() == true) {
-                                    "사이드바를 자동으로 열어 세션 목록을 불러오는 중..."
+                                if (conn.usesHiddenWebBridge()) {
+                                    "웹을 새로고침하고 세션 목록을 불러오는 중... (느리면 1분쯤)"
                                 } else {
                                     "세션 목록 불러오는 중..."
                                 },
@@ -2639,10 +2314,9 @@ private fun ExistingSessionPickerDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         val diagCtx = androidx.compose.ui.platform.LocalContext.current
-                        if (selectedConn?.usesHiddenWebBridge() == true) {
+                        if (conn.usesHiddenWebBridge()) {
                             TextButton(onClick = {
-                                val c = selectedConn ?: return@TextButton
-                                headlessWebBridge.dumpSidebarDiagnostics(c.id) { dump ->
+                                headlessWebBridge.dumpSidebarDiagnostics(conn.id) { dump ->
                                     val cm = diagCtx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                                     cm.setPrimaryClip(android.content.ClipData.newPlainText("MbtA Sidebar", dump))
                                     android.widget.Toast.makeText(diagCtx, "목록 진단 정보가 복사되었습니다. 채팅에 붙여 넣어 주세요.", android.widget.Toast.LENGTH_LONG).show()
@@ -2651,8 +2325,11 @@ private fun ExistingSessionPickerDialog(
                         }
                         TextButton(onClick = { reloadNonce++ }) { Text("다시 불러오기", fontSize = 12.sp) }
                     } else {
+                        com.mbta.app.network.AiApiClient.webListStatus(loading, stale)?.let {
+                            Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         LazyColumn(
-                            modifier = Modifier.heightIn(max = 300.dp),
+                            modifier = Modifier.heightIn(max = 260.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             items(items, key = { it.id }) { item ->
@@ -2661,10 +2338,10 @@ private fun ExistingSessionPickerDialog(
                                 }
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { selectedConn?.let { onPick(it, item) } }
+                                        .clickable { onPick(conn, item) }
                                 ) {
                                     Column(
                                         modifier = Modifier.padding(10.dp),
@@ -2691,46 +2368,53 @@ private fun ExistingSessionPickerDialog(
                             }
                         }
                     }
-                }
-            }
-    }
-    val confirmC: @Composable () -> Unit = {
-            if (selectable.isNotEmpty() && !loading) {
-                TextButton(onClick = { reloadNonce++ }) { Text("새로고침") }
-            }
-    }
-    val dismissC: @Composable () -> Unit = {
-            TextButton(onClick = onDismiss) { Text("닫기") }
-    }
-    if (asPanel) {
-        androidx.compose.material3.Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = androidx.compose.material3.AlertDialogDefaults.containerColor,
-            tonalElevation = androidx.compose.material3.AlertDialogDefaults.TonalElevation,
-            modifier = panelModifier
-        ) {
-            Column(modifier = Modifier.padding(20.dp)) {
-                androidx.compose.runtime.CompositionLocalProvider(
-                    androidx.compose.material3.LocalTextStyle provides MaterialTheme.typography.headlineSmall
-                ) { titleC() }
-                Spacer(modifier = Modifier.height(16.dp))
-                textC()
-                Spacer(modifier = Modifier.height(16.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    dismissC()
-                    confirmC()
-                }
+        if (!loading && items.isNotEmpty()) {
+            TextButton(onClick = { reloadNonce++ }, modifier = Modifier.align(Alignment.End)) {
+                Text("새로고침", fontSize = 12.sp)
             }
         }
-    } else {
-        AlertDialog(
-            onDismissRequest = onDismiss,
-            title = titleC,
-            text = textC,
-            confirmButton = confirmC,
-            dismissButton = dismissC
-        )
     }
+}
+
+@Composable
+private fun ExistingSessionPickerDialog(
+    enabledConnections: List<AiConnection>,
+    headlessWebBridge: HeadlessWebBridge,
+    onDismiss: () -> Unit,
+    onPick: (AiConnection, com.mbta.app.webview.ExternalSessionItem) -> Unit
+) {
+    val selectable = enabledConnections.filter {
+        it.usesHiddenWebBridge() || it.kind == ConnectionKind.REMOTE_CONTROL
+    }
+    var selectedConn by remember { mutableStateOf(selectable.firstOrNull()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("기존 세션 불러오기") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (selectable.isEmpty()) {
+                    Text("불러올 수 있는 웹/로컬 브릿지 연결이 없습니다.", fontSize = 13.sp)
+                } else {
+                    if (selectable.size > 1) Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        selectable.forEach { c ->
+                            FilterChip(
+                                selected = c.id == selectedConn?.id,
+                                onClick = { selectedConn = c },
+                                label = { Text(c.labelIn(enabledConnections), fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                    selectedConn?.let { ExistingSessionList(it, headlessWebBridge, onPick) }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("닫기") } }
+    )
 }
 
 private fun formatExternalSessionTime(updatedAt: Long, updatedLabel: String): String {
@@ -2786,7 +2470,7 @@ private fun NewSessionDialog(
     }
 
     val mainConn = enabledConnections.find { it.id == selectedConnId }
-    val mainModels = remember(mainConn?.id) { mainConn?.let { availableModelsFor(it) } ?: emptyList() }
+    val mainModels = mainConn?.let { rememberModels(it) }.orEmpty()
 
     var mainModel by remember(mainConn?.id) {
         mutableStateOf(mainConn?.let { com.mbta.app.model.initialModelFor(it) } ?: "")
@@ -2805,7 +2489,7 @@ private fun NewSessionDialog(
     val textC: @Composable () -> Unit = {
             Column(
                 modifier = Modifier
-                    .heightIn(max = 460.dp)
+                    .heightIn(max = 560.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -2864,12 +2548,16 @@ private fun NewSessionDialog(
                                     1.dp,
                                     if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
                                 ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { selectedConnId = conn.id }
+                                modifier = Modifier.fillMaxWidth()
                             ) {
+                              Column {
                                 Row(
-                                    modifier = Modifier.padding(10.dp),
+                                    modifier = Modifier
+                                        .clickable {
+                                            selectedConnId = conn.id
+                                            if (pickerConn?.id != conn.id) pickerConn = null
+                                        }
+                                        .padding(10.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -2893,7 +2581,12 @@ private fun NewSessionDialog(
                                     }
                                     if (conn.usesHiddenWebBridge() || conn.kind == ConnectionKind.REMOTE_CONTROL) {
                                         IconButton(
-                                            onClick = { if (headlessWebBridge != null) pickerConn = conn else onOpenExisting(conn) },
+                                            onClick = {
+                                                // 불러올 AI 가 곧 선택한 AI
+                                                selectedConnId = conn.id
+                                                if (headlessWebBridge == null) onOpenExisting(conn)
+                                                else pickerConn = if (pickerConn?.id == conn.id) null else conn
+                                            },
                                             modifier = Modifier.size(28.dp)
                                         ) {
                                             Icon(
@@ -2905,6 +2598,20 @@ private fun NewSessionDialog(
                                         }
                                     }
                                 }
+                                if (headlessWebBridge != null) {
+                                    androidx.compose.animation.AnimatedVisibility(
+                                        visible = pickerConn?.id == conn.id,
+                                        enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(260)) +
+                                            androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(260)),
+                                        exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(200)) +
+                                            androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(150))
+                                    ) {
+                                        Column(modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp)) {
+                                            ExistingSessionList(conn, headlessWebBridge, onPickExisting)
+                                        }
+                                    }
+                                }
+                              }
                             }
                         }
                     } else {
@@ -3038,40 +2745,22 @@ private fun NewSessionDialog(
         onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        val pickerOpen = pickerConn != null && headlessWebBridge != null
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.Top
+        androidx.compose.material3.Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = androidx.compose.material3.AlertDialogDefaults.containerColor,
+            tonalElevation = androidx.compose.material3.AlertDialogDefaults.TonalElevation,
+            modifier = Modifier.padding(12.dp).fillMaxWidth().widthIn(max = 420.dp)
         ) {
-            androidx.compose.material3.Surface(
-                shape = RoundedCornerShape(28.dp),
-                color = androidx.compose.material3.AlertDialogDefaults.containerColor,
-                tonalElevation = androidx.compose.material3.AlertDialogDefaults.TonalElevation,
-                modifier = if (pickerOpen) Modifier.weight(1f) else Modifier.widthIn(min = 280.dp, max = 420.dp)
-            ) {
-                Column(modifier = Modifier.padding(if (pickerOpen) 18.dp else 24.dp)) {
-                    titleC()
-                    Spacer(modifier = Modifier.height(16.dp))
-                    textC()
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        dismissC()
-                        Spacer(modifier = Modifier.size(8.dp))
-                        confirmC()
-                    }
+            Column(modifier = Modifier.padding(18.dp)) {
+                titleC()
+                Spacer(modifier = Modifier.height(12.dp))
+                textC()
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    dismissC()
+                    Spacer(modifier = Modifier.size(8.dp))
+                    confirmC()
                 }
-            }
-            val pc = pickerConn
-            if (pc != null && headlessWebBridge != null) {
-                ExistingSessionPickerDialog(
-                    enabledConnections = listOf(pc),
-                    headlessWebBridge = headlessWebBridge,
-                    onDismiss = { pickerConn = null },
-                    onPick = onPickExisting,
-                    asPanel = true,
-                    panelModifier = Modifier.weight(1f)
-                )
             }
         }
     }

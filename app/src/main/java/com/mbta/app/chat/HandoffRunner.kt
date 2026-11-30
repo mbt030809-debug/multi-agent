@@ -1,0 +1,227 @@
+package com.mbta.app.chat
+
+import com.mbta.app.agent.AgentGateway
+import com.mbta.app.agent.AgentReply
+import com.mbta.app.agent.AgentRequest
+import com.mbta.app.data.SessionRepository
+import com.mbta.app.model.AgentSession
+import com.mbta.app.model.AiConnection
+import com.mbta.app.model.ChatMessage
+import com.mbta.app.model.ConnectionKind
+import com.mbta.app.model.MessageRole
+import com.mbta.app.model.availableModelsFor
+import com.mbta.app.model.labelIn
+import com.mbta.app.model.modelWithEffort
+import com.mbta.app.model.usesHiddenWebBridge
+import com.mbta.app.model.webSessionKey
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+data class HandoffRequest(
+    val sessionId: String,
+    val target: AiConnection,
+    /** true 면 AI 요약 + 최근 원문, false 면 전체 원문 */
+    val smartSummary: Boolean,
+    val includeGit: Boolean,
+    val autoSend: Boolean,
+    /** 요약을 맡길 AI. null 이거나 세션의 AI면 기존 대화에서 요약 */
+    val summarizer: AiConnection? = null
+)
+
+/** 세션 전달이 화면·안드로이드 기능을 쓰는 통로 */
+interface HandoffEnv {
+    /** Git 상태 글. 저장소가 아니면 빈 글 */
+    suspend fun gitSnapshot(dir: String): String
+    /** 요약용으로 만든 임시 웹 창을 닫음 */
+    fun releaseWeb(key: String)
+    /** 세션을 새 AI로 바꾼 직후 (웹 창 준비) */
+    fun onReplaced(session: AgentSession, target: AiConnection)
+    /** 요약 실패. 대화는 바뀌지 않았음 */
+    fun onSummaryFailed(request: HandoffRequest, failed: AiConnection?, reason: String)
+}
+
+/**
+ * 현재 세션의 AI를 바꿔 이어서 작업. 요약에 성공한 뒤에만 기존 대화를 교체한다.
+ * 진행 중에는 일반 전송과 같은 실행 상태를 써서 중지 버튼과 대기열이 그대로 동작한다.
+ */
+class HandoffRunner(
+    private val repo: SessionRepository,
+    private val state: ChatRunState,
+    private val gateway: AgentGateway,
+    private val scope: CoroutineScope,
+    private val chat: ChatRunner,
+    private val chatEnv: ChatEnv,
+    private val env: HandoffEnv
+) {
+    private sealed class Summary {
+        data class Ok(val text: String, val author: String) : Summary()
+        data class Failed(val connection: AiConnection?, val reason: String) : Summary()
+    }
+
+    fun start(request: HandoffRequest) {
+        val session = find(request.sessionId) ?: return
+        val previous = chatEnv.enabledConnections().find { it.id == session.connectionId }
+        var stopped: Job? = null
+        if (state.sendingMap[session.id] == true && previous != null) {
+            stopped = state.activeJobs[session.id]
+            chat.cancelSessionTask(session, previous, drainQueue = false)
+        }
+        state.sendingMap[session.id] = true
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            if (stopped != null) {
+                stopped.join()
+                // 웹은 중지를 누른 직후의 입력이 섞이지 않도록 잠시 대기
+                if (previous?.usesHiddenWebBridge() == true) delay(chatEnv.webCancelDelayMs)
+            }
+            run(request, previous)
+        }
+        state.activeJobs[session.id] = job
+        job.start()
+    }
+
+    private suspend fun run(request: HandoffRequest, previous: AiConnection?) {
+        val source = find(request.sessionId) ?: return finish(request.sessionId)
+        val messages = source.messages.filter { it.role != MessageRole.SYSTEM }
+
+        var summary: Summary.Ok? = null
+        if (request.smartSummary && messages.isNotEmpty()) {
+            when (val result = summarize(request, source, messages, previous)) {
+                is Summary.Ok -> summary = result
+                is Summary.Failed -> {
+                    finish(source.id)
+                    env.onSummaryFailed(request, result.connection, result.reason)
+                    return
+                }
+            }
+        }
+
+        val project = chatEnv.projectFor(source)
+        val dir = source.worktreePath.ifBlank { project.workDir }
+        val git = if (request.includeGit && dir.isNotBlank()) env.gitSnapshot(dir) else ""
+
+        // 요약하는 동안 바뀐 이름 등을 잃지 않도록 지금 저장된 세션을 바꿈
+        val current = find(request.sessionId) ?: return finish(request.sessionId)
+        val target = request.target
+        val connections = chatEnv.connectionList()
+        val isSameAi = target.id == current.connectionId
+        val body = HandoffText.context(
+            sessionTitle = current.title,
+            fromName = previous?.name ?: "이전 AI",
+            toName = target.name,
+            projectName = project.name,
+            workDir = dir,
+            messages = messages,
+            summary = summary?.text,
+            summaryAuthor = summary?.author.orEmpty(),
+            gitSnapshot = git
+        )
+        val modeLabel = if (request.smartSummary) "스마트 압축" else "전체 원문"
+        val title = if (isSameAi) {
+            "🔄 ${target.labelIn(connections)} 새 세션으로 리프레시 이관 ($modeLabel)"
+        } else {
+            "🔄 ${previous?.labelIn(connections) ?: "이전 AI"} → ${target.labelIn(connections)} 세션 이관 ($modeLabel)"
+        }
+        val banner = ChatMessage(
+            id = "msg_${UUID.randomUUID()}",
+            role = MessageRole.SYSTEM,
+            content = if (request.autoSend) title else "$title\n\n$body"
+        )
+        val replaced = current.copy(
+            connectionId = target.id,
+            selectedModel = if (isSameAi) current.selectedModel else "",
+            selectedEffort = if (isSameAi) current.selectedEffort else "",
+            webConversationUrl = "",
+            cliSessionId = "",
+            messages = listOf(banner)
+        )
+        repo.update { list -> list.map { if (it.id == replaced.id) replaced else it } }
+        finish(replaced.id)
+        env.onReplaced(replaced, target)
+        if (request.autoSend) chat.send(replaced, target, body)
+    }
+
+    private suspend fun summarize(
+        request: HandoffRequest,
+        session: AgentSession,
+        messages: List<ChatMessage>,
+        previous: AiConnection?
+    ): Summary {
+        val chosen = request.summarizer?.takeIf { it.id != session.connectionId }
+        val conn = chosen ?: previous
+            ?: return Summary.Failed(null, "기존 AI 연결이 없거나 꺼져 있습니다.")
+        // Termux 연결은 보낸 글을 셸 명령으로 실행하므로 요약을 맡기지 않음
+        if (conn.kind == ConnectionKind.TERMUX_CLI) {
+            return Summary.Failed(conn, "Termux CLI 연결은 요약할 수 없습니다.")
+        }
+        val isWeb = conn.usesHiddenWebBridge()
+        val useOldConversation = chosen == null
+        // 다른 AI에게는 앱에 저장된 대화를 보냄. 기존 웹 대화는 이어갈 주소가 없으면 내용을 모를 수 있어 함께 보냄.
+        // API·원격 CLI 는 history 로 전달됨.
+        val needsTranscript = !useOldConversation || (isWeb && session.webConversationUrl.isBlank())
+        val project = chatEnv.projectFor(session)
+        val tempId = "summary-${session.id}"
+        val webKey = webSessionKey(conn.id, if (useOldConversation) session.id else tempId)
+        val effective = if (useOldConversation && !isWeb && session.selectedModel.isNotBlank()) {
+            conn.copy(model = modelWithEffort(session.selectedModel, session.selectedEffort, availableModelsFor(conn)))
+        } else conn
+        val agentRequest = AgentRequest(
+            connection = effective,
+            prompt = HandoffText.summaryPrompt(if (needsTranscript) HandoffText.transcript(messages) else ""),
+            webKey = webKey,
+            conversationUrl = if (useOldConversation) session.webConversationUrl else "",
+            webModel = if (useOldConversation) session.selectedModel else "",
+            webEffort = if (useOldConversation) session.selectedEffort else "",
+            history = if (useOldConversation) session.messages else emptyList(),
+            sessionId = if (useOldConversation) session.id else tempId,
+            cwd = session.worktreePath.ifBlank { project.workDir },
+            cliSessionId = if (useOldConversation) session.cliSessionId else "",
+            effort = if (useOldConversation) session.selectedEffort else "",
+            skipPermissions = false
+        )
+        val author = conn.labelIn(chatEnv.connectionList())
+        val progress = ChatMessage(
+            id = "msg_${UUID.randomUUID()}",
+            role = MessageRole.SYSTEM,
+            content = "${HandoffText.PROGRESS_PREFIX} — ${author}에게 요청했습니다. 중지하면 기존 대화가 그대로 남습니다."
+        )
+        repo.update { list ->
+            list.map { if (it.id == session.id) it.copy(messages = it.messages + progress) else it }
+        }
+        return try {
+            val reply: AgentReply = gateway.ask(agentRequest)
+            chatEnv.recordReplyUsage(conn, reply)
+            val error = reply.error
+            when {
+                error != null -> Summary.Failed(conn, error)
+                !HandoffText.isUsableSummary(reply.text) -> Summary.Failed(
+                    conn,
+                    "받은 답이 요약 형식이 아닙니다: " + reply.text.trim().take(200).ifBlank { "(빈 답)" }
+                )
+                else -> Summary.Ok(reply.text, author)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Summary.Failed(conn, e.message ?: "알 수 없는 오류")
+        } finally {
+            repo.update { list ->
+                list.map { s ->
+                    if (s.id == session.id) s.copy(messages = s.messages.filterNot { it.id == progress.id }) else s
+                }
+            }
+            if (!useOldConversation && isWeb) env.releaseWeb(webKey)
+        }
+    }
+
+    private fun find(id: String) = repo.sessions.find { it.id == id }
+
+    private fun finish(sessionId: String) {
+        state.activeJobs.remove(sessionId)
+        state.sendingMap[sessionId] = false
+    }
+}

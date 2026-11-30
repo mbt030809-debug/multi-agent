@@ -1,0 +1,441 @@
+package com.mbta.app.chat
+
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.CompletableDeferred
+import com.mbta.app.agent.AgentGateway
+import com.mbta.app.agent.AgentListener
+import com.mbta.app.agent.AgentReply
+import com.mbta.app.agent.AgentRequest
+import com.mbta.app.agent.stripAskMarker
+import com.mbta.app.agent.withAskMarker
+import com.mbta.app.data.SessionRepository
+import com.mbta.app.model.AgentSession
+import com.mbta.app.model.AiConnection
+import com.mbta.app.model.ChatMessage
+import com.mbta.app.model.ConnectionKind
+import com.mbta.app.model.MessageRole
+import com.mbta.app.model.availableModelsFor
+import com.mbta.app.model.labelIn
+import com.mbta.app.model.modelWithEffort
+import com.mbta.app.model.usesHiddenWebBridge
+import com.mbta.app.model.webSessionKey
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+/**
+ * 일반 대화 실행: 전송·대기열·중지·자동 재시도·알림.
+ * 화면 값과 안드로이드 기능은 [ChatEnv] 로만 받는다. 오케스트레이션 분기는 [ChatEnv.startOrchestration] 로 넘긴다.
+ */
+class ChatRunner(
+    private val repo: SessionRepository,
+    private val state: ChatRunState,
+    private val gateway: AgentGateway,
+    private val scope: CoroutineScope,
+    private val env: ChatEnv
+) {
+    /**
+     * 대기열을 거치지 않고 지금 보냄.
+     * 응답 중인 웹에는 작업을 멈추지 않고 끼워넣고, 받지 않는 웹과 API·CLI 는 멈춘 뒤 보냄.
+     */
+    fun sendNow(session: AgentSession, conn: AiConnection, textRaw: String) {
+        val text = stripAttMarker(textRaw)
+        if (text.isBlank()) return
+        if (state.sendingMap[session.id] != true) {
+            send(session, conn, textRaw)
+            return
+        }
+        val lock = state.sendNowLocks.getOrPut(session.id) { Mutex() }
+        scope.launch { lock.withLock { interrupt(session.id, conn, textRaw, text) } }
+    }
+
+    private suspend fun interrupt(sessionId: String, conn: AiConnection, textRaw: String, text: String) {
+        val session = repo.sessions.find { it.id == sessionId } ?: return
+        val run = state.liveWebRuns[sessionId]
+        if (state.sendingMap[sessionId] == true && run != null && !session.isOrchestration && !text.startsWith("@")) {
+            if (state.webQuestionMap[sessionId] != null) {
+                val skipped = CompletableDeferred<Boolean>()
+                env.skipWebQuestion(run.webKey) { skipped.complete(it) }
+                skipped.await()
+            }
+            if (env.insertWhileAnswering(run.webKey, run.kind, text)) {
+                val current = state.liveWebRuns[sessionId]
+                if (current === run) run.split(textRaw)
+                else env.toast("글은 웹에 전달됐지만 답을 이어받지 못했습니다. 웹 화면을 확인해 주세요.", true)
+                return
+            }
+            if (state.sendingMap[sessionId] == true) env.toast("작업 중에는 받지 않아, 멈추고 보냅니다", false)
+        }
+        if (state.sendingMap[sessionId] == true) {
+            val job = state.activeJobs[sessionId]
+            val bridgeCancel = cancelSessionTask(session, conn, drainQueue = false)
+            // 중지가 끝나기 전에는 다른 전송이 끼어들지 않게 함 (늦게 도착한 중지가 새 글까지 끊지 않도록)
+            state.sendingMap[sessionId] = true
+            job?.join()
+            bridgeCancel?.join()
+            if (conn.usesHiddenWebBridge()) delay(env.webCancelDelayMs)
+            if (state.sendingMap[sessionId] != true) {
+                // 기다리는 사이에 사용자가 중지를 누르면 보내지 않고 대기열 맨 앞에 남김
+                state.queuedPromptsMap[sessionId] = listOf(textRaw.trim()) + state.queuedPromptsMap[sessionId].orEmpty()
+                return
+            }
+            state.sendingMap[sessionId] = false
+        }
+        val latest = repo.sessions.find { it.id == sessionId } ?: return
+        send(latest, conn, textRaw)
+    }
+
+    /** 세션에 메시지 한 개를 보냄. 전송 중이면 대기열에 넣음 */
+    fun send(session: AgentSession, conn: AiConnection, textRaw: String) {
+        // 첨부 표시용 마커(<<ATT>>…)는 말풍선에만 남기고 AI로 보내는 프롬프트에서는 제외
+        val text = stripAttMarker(textRaw)
+        if (text.isBlank()) return
+        if (state.sendingMap[session.id] == true) {
+            state.queuedPromptsMap[session.id] = (state.queuedPromptsMap[session.id] ?: emptyList()) + textRaw.trim()
+            // 웹 AI가 질문 카드의 답을 기다리는 중에 새 메시지를 보내면 카드를 건너뛰어 풀어 줌
+            // → 응답이 끝나면 대기 큐의 이 메시지가 자동으로 전송됨
+            if (conn.usesHiddenWebBridge() && state.webQuestionMap[session.id] != null) {
+                env.skipWebQuestion(webSessionKey(conn.id, session.id)) { ok ->
+                    env.toast(
+                        if (ok) "⏭ 답하지 않은 AI 질문을 건너뛰고 메시지를 이어서 보냅니다" else "AI 질문 카드를 닫지 못했습니다. 웹 화면에서 건너뛰어 주세요.",
+                        false
+                    )
+                }
+            }
+            return
+        }
+        if (session.isOrchestration && !text.startsWith("@")) {
+            env.startOrchestration(session, conn, textRaw, text)
+            return
+        }
+        sendGeneral(session, conn, textRaw, text)
+    }
+
+    private fun sendGeneral(session: AgentSession, conn: AiConnection, textRaw: String, text: String) {
+        val project = env.projectFor(session)
+        val mentionedConn = if (text.startsWith("@")) {
+            env.enabledConnections().firstOrNull { c ->
+                text.startsWith("@${c.name} ", ignoreCase = true)
+            }
+        } else null
+
+        val targetConn = mentionedConn ?: conn
+        val effectiveConn = if (mentionedConn == null && session.selectedModel.isNotBlank()) {
+            // effort가 모델 이름 변형("(High)")으로 표현되는 연결은 고른 effort를 모델에 반영
+            targetConn.copy(model = modelWithEffort(session.selectedModel, session.selectedEffort, availableModelsFor(targetConn)))
+        } else {
+            targetConn
+        }
+        val cleanPrompt = if (mentionedConn != null) {
+            text.substring(mentionedConn.name.length + 2).trim()
+        } else {
+            text
+        }
+        val effectiveDir = session.worktreePath.ifBlank { project.workDir }
+        val effectivePrompt = if (env.projectContextOn() && (effectiveDir.isNotBlank() || project.memoryText.isNotBlank())) {
+            if (targetConn.kind == ConnectionKind.TERMUX_CLI && effectiveDir.isNotBlank()) {
+                "cd $effectiveDir && $cleanPrompt"
+            } else {
+                buildString {
+                    append("[프로젝트 컨텍스트]\n")
+                    if (effectiveDir.isNotBlank()) append("- 작업 경로: $effectiveDir\n")
+                    if (project.memoryText.isNotBlank()) append("- 공용 지침: ${project.memoryText}\n")
+                    append("\n").append(cleanPrompt)
+                }
+            }
+        } else {
+            cleanPrompt
+        }
+        val displayAgentName = if (mentionedConn != null) "@${mentionedConn.labelIn(env.connectionList())}" else targetConn.labelIn(env.connectionList())
+
+        val userMsg = ChatMessage(
+            id = "msg_${UUID.randomUUID()}",
+            role = MessageRole.USER,
+            content = textRaw
+        )
+        val historyBefore = session.messages
+        val isWeb = targetConn.usesHiddenWebBridge()
+        val isBridgeKind = !isWeb && (effectiveConn.kind == ConnectionKind.REMOTE_CONTROL || effectiveConn.kind == ConnectionKind.TERMUX_CLI)
+        // 웹·CLI 는 기다리는 동안 보여줄 자리를 먼저 만들고, API 는 답이 온 뒤에 추가
+        var placeholderId = if (isWeb || isBridgeKind) "msg_${UUID.randomUUID()}" else ""
+        val waiting = if (placeholderId.isBlank()) null else ChatMessage(
+            id = placeholderId,
+            role = MessageRole.ASSISTANT,
+            content = if (isWeb) "응답 대기 중..." else "⏳ 작업 중...",
+            agentName = displayAgentName
+        )
+        repo.update { list ->
+            list.map {
+                if (it.id == session.id) it.copy(messages = it.messages + listOfNotNull(userMsg, waiting)) else it
+            }
+        }
+        state.sendingMap[session.id] = true
+
+        fun updatePlaceholder(transform: (String) -> String) {
+            repo.updateUnsaved { list ->
+                list.map { s ->
+                    if (s.id == session.id) {
+                        s.copy(messages = s.messages.map { m -> if (m.id == placeholderId) m.copy(content = transform(m.content)) else m })
+                    } else s
+                }
+            }
+        }
+
+        // 끼워넣기 전까지 받은 답. 웹이 새 글을 대화에 올리기 전에는 같은 글이 앞에 붙어 오므로 떼어 냄
+        var lastPartial = ""
+        var splitText = ""
+        fun afterSplit(text: String) =
+            if (splitText.isNotEmpty() && text.startsWith(splitText)) text.removePrefix(splitText).trimStart() else text
+
+        fun split(textRaw: String) {
+            val oldId = placeholderId
+            val nextId = "msg_${UUID.randomUUID()}"
+            val answered = lastPartial.isNotBlank()
+            splitText = lastPartial
+            repo.update { list ->
+                list.map { s ->
+                    if (s.id != session.id) s else s.copy(
+                        messages = s.messages.mapNotNull { m ->
+                            if (m.id != oldId) m else if (answered) m.copy(content = stripAskMarker(m.content)) else null
+                        } + ChatMessage(id = "msg_${UUID.randomUUID()}", role = MessageRole.USER, content = textRaw) +
+                            ChatMessage(id = nextId, role = MessageRole.ASSISTANT, content = "응답 대기 중...", agentName = displayAgentName)
+                    )
+                }
+            }
+            placeholderId = nextId
+        }
+
+        val request = AgentRequest(
+            connection = if (isWeb) targetConn else effectiveConn,
+            prompt = effectivePrompt,
+            webKey = webSessionKey(targetConn.id, session.id),
+            conversationUrl = session.webConversationUrl,
+            webModel = session.selectedModel,
+            webEffort = session.selectedEffort,
+            history = historyBefore,
+            sessionId = session.id,
+            cwd = effectiveDir,
+            cliSessionId = session.cliSessionId,
+            effort = session.selectedEffort,
+            skipPermissions = session.skipPermissions
+        )
+
+        val listener = object : AgentListener {
+            var lastProgress = ""
+            var lastProgressAt = System.currentTimeMillis()
+            var stuckNotified = false
+
+            override fun onPartial(text: String) {
+                val shown = afterSplit(text)
+                lastPartial = text
+                if (shown.isNotEmpty()) updatePlaceholder { withAskMarker(shown, state.webQuestionMap[session.id]) }
+            }
+
+            override fun onQuestion(json: String?) {
+                if (json == null) state.webQuestionMap.remove(session.id) else state.webQuestionMap[session.id] = json
+                updatePlaceholder { withAskMarker(stripAskMarker(it), json) }
+            }
+
+            override fun onNotice(message: String, long: Boolean) = env.toast(message, long)
+
+            override fun onProgress(lines: List<String>) {
+                val signature = lines.filterNot { it.contains("프로세스 활성") }.joinToString("\n")
+                if (signature != lastProgress) {
+                    lastProgress = signature
+                    lastProgressAt = System.currentTimeMillis()
+                    stuckNotified = false
+                } else if (!stuckNotified && System.currentTimeMillis() - lastProgressAt >= 120_000L) {
+                    stuckNotified = true
+                    env.notifyEvent(
+                        session.id,
+                        "⏱️ ${targetConn.labelIn(env.connectionList())} 응답 지연",
+                        "2분 동안 새 진행 업데이트가 없습니다.",
+                        true,
+                        listOf("Keep going")
+                    )
+                }
+                if (lines.isNotEmpty()) updatePlaceholder { "⏳ 작업 진행 로그:\n" + lines.joinToString("\n") }
+            }
+        }
+
+        fun quickRepliesOf(content: String) =
+            detectQuickReplies(content, targetConn.endpointUrl.lowercase().let { it.contains("/claude") || it.contains("claude.ai") })
+
+        fun notifyAnswered(content: String, replies: List<String>) {
+            val name = targetConn.labelIn(env.connectionList())
+            when {
+                replies.firstOrNull() == "허용" -> env.notifyEvent(session.id, "⚠️ $name 권한 승인 필요", content.take(140), true, listOf("허용", "거부"))
+                replies.isNotEmpty() -> env.notifyEvent(session.id, "❓ $name 확인 대기 중", content.take(140), true, replies.take(2))
+                else -> env.notifyEvent(session.id, "✅ $name 응답 완료", content.take(140), false, emptyList())
+            }
+        }
+
+        fun sendNextQueued() {
+            val queued = state.queuedPromptsMap[session.id].orEmpty()
+            if (queued.isEmpty()) return
+            val nextPrompt = queued.first()
+            state.queuedPromptsMap[session.id] = queued.drop(1)
+            val latestSess = repo.sessions.find { it.id == session.id }
+            if (latestSess != null) send(latestSess, conn, nextPrompt)
+        }
+
+        fun finishWeb(reply: AgentReply) {
+            val error = reply.error
+            val answer = afterSplit(reply.text)
+            val content = reply.withWarnings(error ?: answer.ifBlank { "(응답 없음)" })
+            repo.update { list ->
+                list.map { s ->
+                    if (s.id == session.id) {
+                        s.copy(
+                            webConversationUrl = reply.conversationUrl ?: s.webConversationUrl,
+                            messages = s.messages.map { m ->
+                                if (m.id != placeholderId) m
+                                else if (error != null) m.copy(content = content, isError = true)
+                                else m.copy(content = content, inputTokens = reply.inputTokens, outputTokens = reply.outputTokens)
+                            }
+                        )
+                    } else s
+                }
+            }
+            state.sendingMap[session.id] = false
+            if (error != null) {
+                env.notifyEvent(session.id, "❌ ${targetConn.labelIn(env.connectionList())} 작업 오류", error.take(140), true, emptyList())
+                return
+            }
+            env.recordReplyUsage(targetConn, reply)
+            if (env.currentActiveSessionId() != session.id) state.unreadDoneSessions[session.id] = true
+            val replies = quickRepliesOf(answer)
+            notifyAnswered(answer, replies)
+            // 응답이 끝나면 대기 큐의 다음 메시지를 자동 전송 (질문/권한 대기 중이면 보류)
+            if (replies.isEmpty()) sendNextQueued()
+        }
+
+        fun finishDirect(reply: AgentReply) {
+            val error = reply.error
+            val mismatch = if (com.mbta.app.orch.ConductorProtocol.modelMismatch(effectiveConn.model, reply.servedModel)) {
+                "\n\n⚠️ 모델 불일치: 선택 ${effectiveConn.model} → 실제 ${reply.servedModel}"
+            } else ""
+            val assistantMsg = ChatMessage(
+                id = placeholderId.ifBlank { "msg_${UUID.randomUUID()}" },
+                role = MessageRole.ASSISTANT,
+                content = error ?: (reply.text.ifBlank { "(응답 없음)" } + mismatch),
+                inputTokens = reply.inputTokens,
+                outputTokens = reply.outputTokens,
+                agentName = displayAgentName,
+                isError = error != null
+            )
+            repo.update { list ->
+                list.map {
+                    if (it.id == session.id) {
+                        val updated = if (placeholderId.isNotBlank()) {
+                            it.messages.map { m -> if (m.id == placeholderId) assistantMsg else m }
+                        } else {
+                            it.messages + assistantMsg
+                        }
+                        it.copy(messages = updated)
+                    } else it
+                }
+            }
+            env.recordReplyUsage(targetConn, reply)
+            state.sendingMap[session.id] = false
+            if (env.currentActiveSessionId() != session.id) state.unreadDoneSessions[session.id] = true
+            if (error == null) {
+                state.autoRetryCountMap[session.id] = 0
+                notifyAnswered(assistantMsg.content, quickRepliesOf(assistantMsg.content))
+            } else {
+                env.notifyEvent(session.id, "❌ ${targetConn.labelIn(env.connectionList())} 작업 오류", error.take(140), true, listOf("Keep going"))
+                val autoResumeOn = env.autoResumeEnabled()
+                val isTransient = Regex("(timeout|timed out|rate.?limit|429|502|503|overloaded|connection|reset|broken pipe|eof)", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(error)
+                val retries = state.autoRetryCountMap[session.id] ?: 0
+                if (autoResumeOn && isTransient && retries < 2) {
+                    state.autoRetryCountMap[session.id] = retries + 1
+                    scope.launch {
+                        delay(env.autoRetryDelayMs)
+                        val latestSess = repo.sessions.find { it.id == session.id }
+                        if (latestSess != null && state.sendingMap[session.id] != true) {
+                            send(latestSess, conn, "Keep going")
+                        }
+                    }
+                }
+            }
+            sendNextQueued()
+        }
+
+        val liveRun = if (isWeb) LiveWebRun(request.webKey, request.connection.kind, ::split) else null
+        if (liveRun != null) state.liveWebRuns[session.id] = liveRun else state.liveWebRuns.remove(session.id)
+        state.activeJobs[session.id] = scope.launch {
+            val reply = gateway.ask(request, listener)
+            if (liveRun != null) state.liveWebRuns.remove(session.id, liveRun)
+            state.activeJobs.remove(session.id)
+            if (isWeb) finishWeb(reply) else finishDirect(reply)
+        }
+    }
+
+    /** 취소 뒤 대기열의 다음 항목을 이어서 보냄 (이미 다른 전송이 시작됐으면 그 전송이 끝날 때 처리) */
+    private fun drainQueueAfterCancel(sessionId: String, conn: AiConnection) {
+        if (state.sendingMap[sessionId] == true) return
+        val q = state.queuedPromptsMap[sessionId].orEmpty()
+        val next = q.firstOrNull() ?: return
+        state.queuedPromptsMap[sessionId] = q.drop(1)
+        val latest = repo.sessions.find { it.id == sessionId } ?: return
+        send(latest, conn, next)
+    }
+
+    /** 실행 중인 전송·서브를 멈추고 중단 문구를 남김 (오케스트레이션 취소에도 씀) */
+    fun cancelSessionTask(session: AgentSession, conn: AiConnection, drainQueue: Boolean = true): Job? {
+        state.liveWebRuns.remove(session.id)
+        var bridgeCancel: Job? = null
+        val cancelledJob = state.activeJobs.remove(session.id)
+        cancelledJob?.cancel()
+        session.subagentRuns.filter { it.status == "running" }.forEach { run ->
+            state.subagentJobsMap.remove(run.id)?.cancel()
+        }
+        state.sendingMap[session.id] = false
+        if (conn.usesHiddenWebBridge()) {
+            val cancelKey = webSessionKey(conn.id, session.id)
+            if (state.webQuestionMap.remove(session.id) != null) env.skipWebQuestion(cancelKey) {}
+            env.cancelWebRequest(cancelKey)
+        } else if (conn.kind == ConnectionKind.REMOTE_CONTROL || conn.kind == ConnectionKind.TERMUX_CLI) {
+            bridgeCancel = scope.launch { env.cancelBridgeSession(session.id) }
+        }
+        repo.update { list ->
+            list.map { s ->
+                if (s.id == session.id) {
+                    val closed = InterruptedMessages.interrupt(s, InterruptedMessages.CANCELLED, "메인 작업 취소로 중단됨")
+                    if (closed.messages != s.messages) {
+                        closed
+                    } else {
+                        // 진행 문구가 없으면(답이 일부 표시된 상태) 취소 안내를 따로 남김
+                        closed.copy(messages = closed.messages + ChatMessage(id = "msg_${UUID.randomUUID()}", role = MessageRole.SYSTEM, content = InterruptedMessages.CANCELLED))
+                    }
+                } else s
+            }
+        }
+        if (drainQueue) {
+            // 취소된 작업이 실제로 끝난 뒤 대기열 다음 항목 전송 (웹은 중지 클릭 직후 입력이 섞이지 않도록 잠시 대기)
+            scope.launch {
+                cancelledJob?.join()
+                if (conn.usesHiddenWebBridge()) delay(env.webCancelDelayMs)
+                drainQueueAfterCancel(session.id, conn)
+            }
+        }
+        return bridgeCancel
+    }
+
+    /** 대기열의 idx 번째 항목을 지금 바로 보냄 (전송 중이면 먼저 중지) */
+    fun sendQueuedNow(session: AgentSession, conn: AiConnection, idx: Int) {
+        val cur = state.queuedPromptsMap[session.id].orEmpty()
+        val msg = cur.getOrNull(idx) ?: return
+        state.queuedPromptsMap[session.id] = cur.filterIndexed { i, _ -> i != idx }
+        if (state.sendingMap[session.id] == true) {
+            // 바로 보낼 항목을 이어서 보내므로 대기열 자동 처리는 하지 않음
+            cancelSessionTask(session, conn, drainQueue = false)
+        }
+        val latest = repo.sessions.find { it.id == session.id } ?: session
+        send(latest, conn, msg)
+    }
+}

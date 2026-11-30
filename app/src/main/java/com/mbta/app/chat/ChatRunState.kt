@@ -1,0 +1,33 @@
+package com.mbta.app.chat
+
+import androidx.compose.runtime.mutableStateMapOf
+import com.mbta.app.model.ConnectionKind
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.sync.Mutex
+
+/** 지금 웹 응답을 받고 있는 전송. split 은 끼워넣은 글을 기준으로 답 말풍선을 나눔 */
+internal class LiveWebRun(val webKey: String, val kind: ConnectionKind, val split: (String) -> Unit)
+
+/**
+ * 일반 대화 실행 상태 (화면이 살아 있는 동안 유지). 화면은 같은 인스턴스를 지역 이름으로 참조한다.
+ */
+class ChatRunState {
+    // ChatRunner 는 화면을 다시 그릴 때마다 새로 만들어지므로 전송 사이에 이어져야 하는 값은 여기에 둠
+    internal val liveWebRuns = mutableMapOf<String, LiveWebRun>()
+    /** 바로 보내기를 누른 순서대로 처리 */
+    internal val sendNowLocks = mutableMapOf<String, Mutex>()
+    /** 세션별 전송 중 여부 */
+    val sendingMap = mutableStateMapOf<String, Boolean>()
+    /** 세션별 대기열 (전송 중에 들어온 메시지) */
+    val queuedPromptsMap = mutableStateMapOf<String, List<String>>()
+    /** 세션별 진행 중인 전송 작업 */
+    val activeJobs = mutableStateMapOf<String, Job>()
+    /** 서브 실행 작업 (실행 id 별) */
+    val subagentJobsMap = mutableStateMapOf<String, Job>()
+    /** 웹 AI 의 질문 카드 (세션별 카드 JSON) */
+    val webQuestionMap = mutableStateMapOf<String, String>()
+    /** 답이 끝났지만 화면에서 보지 않은 세션 */
+    val unreadDoneSessions = mutableStateMapOf<String, Boolean>()
+    /** 일시 오류로 자동 재시도한 횟수 (세션별, 성공하면 0) */
+    val autoRetryCountMap = mutableStateMapOf<String, Int>()
+}

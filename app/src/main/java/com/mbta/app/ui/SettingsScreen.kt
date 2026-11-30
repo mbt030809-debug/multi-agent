@@ -102,6 +102,8 @@ fun SettingsScreen(
     onLoginConnection: (AiConnection) -> Unit,
     onCheckUpdate: () -> Unit,
     onCopyDiagnostics: () -> Unit = {},
+    totalTokens: Long = 0L,
+    onOpenTokenDashboard: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -163,6 +165,19 @@ fun SettingsScreen(
                             onClick = { onThemeModeChanged(mode) },
                             label = { Text(label) }
                         )
+                    }
+                }
+            }
+
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("토큰 사용량", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    OutlinedButton(onClick = onOpenTokenDashboard) {
+                        Text("전체 ${com.mbta.app.model.formatTokens(totalTokens)} · 보기", fontSize = 11.sp)
                     }
                 }
             }

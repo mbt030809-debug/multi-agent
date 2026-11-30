@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -21,9 +22,21 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import com.mbta.app.model.ConnectionKind
-import kotlinx.coroutines.suspendCancellableCoroutine
-import org.json.JSONObject
 import java.util.UUID
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 import kotlin.coroutines.resume
 import kotlin.math.ceil
 
@@ -41,6 +54,7 @@ class HeadlessWebBridge(
 ) {
     private val pool = mutableMapOf<String, WebView>()
     private val loadedUrls = mutableMapOf<String, Boolean>()
+    private val loadedAtMs = mutableMapOf<String, Long>()
     /** 마지막으로 사용한 시각 — 유휴 WebView 휴면 판정용 */
     private val lastUsedAt = mutableMapOf<String, Long>()
     /** 휴면시킨 WebView 의 마지막 주소 — 다시 만들 때 같은 대화를 연다 */
@@ -53,8 +67,23 @@ class HeadlessWebBridge(
     /** 요청별로 답변이 마지막으로 바뀐 시각 — 정지 안내용 */
     private val lastProgressAt = mutableMapOf<String, Long>()
     private var hiddenHost: FrameLayout? = null
+    /** 지금 화면을 그려야 하는 창 (사용자가 누른 버튼의 동작 중). 마지막 항목이 맨 앞 */
+    private val activeViews = mutableListOf<String>()
+    /** 전송을 준비하거나 답을 기다리는 창 — 새로고침하지 않음 */
+    private val sendHolds = mutableMapOf<String, Int>()
+    /** 창별 버튼 동작(새로고침·목록 읽기·전환)이 겹치지 않게 순서대로 실행 */
+    private val actionLocks = mutableMapOf<String, Mutex>()
     private val targetUrls = mutableMapOf<String, String>()
+    /** 선택창을 열어 새로 불러오기 시작한 시각 — 속도 진단 로그용 */
+    private val refreshStartedAt = mutableMapOf<String, Long>()
+    /** 마지막으로 읽은 목록. 선택창을 열면 바로 보여주고 웹에서 다시 읽어 바꿈 */
+    private val listStore = WebListStore(java.io.File(context.noBackupFilesDir, "web-lists.json"))
+    /** 창별 마지막 전송의 연결 종류·주소 — 답변 뒤 목록을 읽을 때 사용 */
+    private val sendTargets = mutableMapOf<String, Pair<ConnectionKind, String>>()
+    /** 목록별로 마지막에 읽은 시각 — 답변마다 메뉴를 열지 않게 함 */
+    private val listReadAtMs = mutableMapOf<String, Long>()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val logs = ArrayDeque<String>()
 
     init {
@@ -266,8 +295,14 @@ class HeadlessWebBridge(
 
                 override fun onPageFinished(view: WebView?, loadedUrl: String?) {
                     super.onPageFinished(view, loadedUrl)
-                    if (key !in loadFailedKeys) loadedUrls[key] = true
+                    if (key !in loadFailedKeys) {
+                        if (loadedUrls[key] != true) loadedAtMs[key] = System.currentTimeMillis()
+                        loadedUrls[key] = true
+                    }
                     log("onPageFinished key=$key url=$loadedUrl failed=${key in loadFailedKeys}")
+                    refreshStartedAt.remove(key)?.let {
+                        log("refreshTiming key=$key 로딩 끝=${System.currentTimeMillis() - it}ms")
+                    }
                     CookieManager.getInstance().flush()
                 }
 
@@ -358,7 +393,253 @@ class HeadlessWebBridge(
 
         pool[key] = webView
         hiddenHost?.addView(webView)
+        // 동작 중인 창이 새 창에 가려지지 않게 다시 맨 앞으로
+        activeViews.lastOrNull()?.let { showFront(it) }
         return webView
+    }
+
+    private fun lockFor(key: String): Mutex = actionLocks.getOrPut(key) { Mutex() }
+
+    fun holdForSend(key: String) {
+        sendHolds[key] = (sendHolds[key] ?: 0) + 1
+        // 목록을 읽으려고 버튼을 기다리는 중이면 메뉴를 열지 않고 끝냄 (이미 연 메뉴는 닫은 뒤 전송이 이어짐)
+        pool[key]?.evaluateJavascript("window.__mbtaListAbort = true;", null)
+    }
+
+    fun releaseSendHold(key: String) {
+        val left = (sendHolds[key] ?: 0) - 1
+        if (left > 0) sendHolds[key] = left else sendHolds.remove(key)
+        touch(key)
+        if (left <= 0) scheduleListRead(key)
+    }
+
+    private fun scheduleListRead(key: String) {
+        // 세션의 창만. 인수인계 요약용 임시 창과 서브 대화 창은 제외
+        if ('#' !in key || "#summary-" in key || '~' in key) return
+        mainHandler.postDelayed({
+            backgroundScope.launch { readListsWhileOpen(key) }
+        }, AFTER_REPLY_DELAY_MS)
+    }
+
+    /** 새로고침·전송·다른 버튼 동작을 하지 않고 지금 열려 있는 화면에서 읽을 수 있는지 */
+    private fun canReadOpenPage(key: String): Boolean =
+        pool[key] != null && loadedUrls[key] == true && !isAnswering(key) &&
+            key !in keepAliveKeys && lockFor(key).isLocked.not()
+
+    /** 답변이 끝난 뒤 아직 열려 있는 창에서 목록을 읽어 둠 */
+    private suspend fun readListsWhileOpen(key: String) {
+        if (!canReadOpenPage(key)) return
+        if (hasWebQuestion(key) || !canReadOpenPage(key)) return
+        val (kind, url) = sendTargets[key] ?: return
+        val connectionId = key.substringBefore('#')
+
+        // 세션 목록은 아무것도 누르지 않고, 화면에 있는 사이드바의 링크만 합침
+        fetchWebSessions(key, kind, url, passive = true) { found ->
+            if (found.isNotEmpty()) {
+                listStore.saveSessions(connectionId, SessionListMerge.merge(listStore.sessions(connectionId).orEmpty(), found))
+            }
+            log("listWhileOpen key=$key sessions=${found.size}")
+        }
+
+        val hasEffort = kind == ConnectionKind.CLAUDE_WEB || kind == ConnectionKind.GEMINI_WEB ||
+            url.lowercase().contains("claude.ai")
+        for (efforts in if (hasEffort) listOf(false, true) else listOf(false)) {
+            val cacheKey = listCacheKey(key, efforts)
+            val readAt = listReadAtMs[cacheKey]
+            if (readAt != null && System.currentTimeMillis() - readAt < LIST_REREAD_MS) continue
+            if (!canReadOpenPage(key)) return
+            lockFor(key).withLock {
+                activate(key)
+                try {
+                    val names = readModelMenu(key, efforts)
+                    listReadAtMs[cacheKey] = System.currentTimeMillis()
+                    if (names.isNotEmpty()) saveList(key, efforts, names)
+                    // 메뉴가 닫히기 전에 다음 전송이 입력하지 않게 잠시 둠
+                    kotlinx.coroutines.delay(500L)
+                } finally {
+                    deactivate(key)
+                }
+            }
+        }
+    }
+
+    /** 모델 목록은 연결마다 같고, effort 는 세션의 모델에 따라 달라 창마다 기억 */
+    private fun listCacheKey(key: String, efforts: Boolean): String =
+        if (efforts) "efforts:$key" else "models:${key.substringBefore('#')}"
+
+    /** 이 창에서 읽은 effort 가 없으면 같은 연결에서 마지막으로 읽은 목록을 먼저 보여줌 */
+    private fun rememberedList(key: String, efforts: Boolean): List<String>? =
+        listStore.models(listCacheKey(key, efforts))
+            ?: if (efforts) listStore.models("efforts:${key.substringBefore('#')}") else null
+
+    private fun saveList(key: String, efforts: Boolean, names: List<String>) {
+        listStore.saveModels(listCacheKey(key, efforts), names)
+        if (efforts) listStore.saveModels("efforts:${key.substringBefore('#')}", names)
+        listReadAtMs[listCacheKey(key, efforts)] = System.currentTimeMillis()
+    }
+
+    /** 답변 중이라 새로고침·목록 읽기를 할 수 없는 창인지 */
+    fun isAnswering(key: String): Boolean = isBusy(key) || (sendHolds[key] ?: 0) > 0
+
+    /** 숨은 영역(앱 화면 뒤)의 맨 앞으로 올리고 화면 처리를 켬. 사용자에게는 보이지 않음 */
+    private fun showFront(key: String) {
+        val wv = pool[key] ?: return
+        runCatching {
+            wv.visibility = View.VISIBLE
+            wv.onResume()
+            wv.resumeTimers()
+            wv.bringToFront()
+            wv.requestLayout()
+            wv.invalidate()
+        }
+    }
+
+    private fun activate(key: String) {
+        activeViews.add(key)
+        touch(key)
+        showFront(key)
+    }
+
+    private fun deactivate(key: String) {
+        val index = activeViews.lastIndexOf(key)
+        if (index >= 0) activeViews.removeAt(index)
+        touch(key)
+        activeViews.lastOrNull()?.let { showFront(it) }
+    }
+
+    /** 모델·effort 를 실제로 바꾸는 동안 창을 활성 상태로 둠 */
+    suspend fun <T> whileActive(key: String, block: suspend () -> T): T = withContext(Dispatchers.Main) {
+        lockFor(key).withLock {
+            activate(key)
+            try {
+                block()
+            } finally {
+                deactivate(key)
+            }
+        }
+    }
+
+    /**
+     * 사용자가 누른 버튼의 동작: 창을 활성화하고, 할 수 있으면 새로 불러온 뒤 block 을 실행.
+     * block 의 인자는 이번에 화면을 새로 불러왔는지 여부.
+     */
+    private suspend fun <T> userAction(
+        key: String,
+        url: String,
+        label: String,
+        beforeRefresh: suspend () -> Unit = {},
+        block: suspend (Boolean) -> T
+    ): T =
+        withContext(Dispatchers.Main) {
+            lockFor(key).withLock {
+                activate(key)
+                try {
+                    val startedAt = System.currentTimeMillis()
+                    beforeRefresh()
+                    val fresh = refreshPage(key, url, label)
+                    val result = block(fresh)
+                    log("refreshTiming key=$key by=$label 읽기 끝=${System.currentTimeMillis() - startedAt}ms loaded=${loadedUrls[key]}")
+                    result
+                } finally {
+                    deactivate(key)
+                }
+            }
+        }
+
+    /** 새 화면이 나타났으면 true (읽기를 시작할 수 있음). 나머지 로딩은 기다리지 않음 */
+    private suspend fun refreshPage(key: String, url: String, label: String): Boolean {
+        val existing = pool[key]
+        val loadedAt = loadedAtMs[key]
+        val busy = isAnswering(key)
+        val hasQuestion = existing != null && !busy && hasWebQuestion(key)
+        val action = WebRefreshPolicy.decide(
+            exists = existing != null,
+            loaded = loadedUrls[key] == true,
+            failed = key in loadFailedKeys,
+            loadedAgoMs = if (loadedAt == null) Long.MAX_VALUE else System.currentTimeMillis() - loadedAt,
+            busy = busy,
+            hasQuestion = hasQuestion
+        )
+        log("refreshPage key=$key by=$label action=$action busy=$busy question=$hasQuestion")
+        // 새로고침 전의 이전 화면에는 표시를 남겨, 그 화면을 읽지 않게 함
+        var oldPageMarked = true
+        val startedAt = System.currentTimeMillis()
+        when (action) {
+            WebRefreshPolicy.Action.KEEP -> return false
+            WebRefreshPolicy.Action.CREATE -> {
+                refreshStartedAt[key] = startedAt
+                getOrCreateWebView(key, url)
+                showFront(key)
+            }
+            WebRefreshPolicy.Action.WAIT -> Unit
+            WebRefreshPolicy.Action.RELOAD -> {
+                oldPageMarked = existing == null ||
+                    evaluate(existing, "(window.__mbtaOldPage = true)", 1000L) == "true"
+                refreshStartedAt[key] = System.currentTimeMillis()
+                // 불러오는 동안의 전송은 새 화면이 열릴 때까지 기다리게 함
+                loadedUrls[key] = false
+                loadFailedKeys.remove(key)
+                // 새로 불러온 화면에는 앱이 고른 모델·effort 를 다음 전송 때 다시 맞춤
+                onWebViewDropped?.invoke(key)
+                existing?.reload()
+            }
+        }
+        while (loadedUrls[key] != true && key !in loadFailedKeys &&
+            System.currentTimeMillis() - startedAt < WebRefreshPolicy.LOAD_TIMEOUT_MS
+        ) {
+            val wv = pool[key] ?: break
+            // 표시를 남기지 못했으면 이전 화면과 구분할 수 없어 로딩이 끝날 때까지 기다림
+            if (oldPageMarked && evaluate(wv, NEW_PAGE_UP_JS, 700L) == "true") break
+            touch(key)
+            kotlinx.coroutines.delay(200L)
+        }
+        log("refreshTiming key=$key by=$label 새 화면=${System.currentTimeMillis() - startedAt}ms loaded=${loadedUrls[key]} failed=${key in loadFailedKeys}")
+        logRenderState(key, label)
+        return true
+    }
+
+    /** 응답이 timeoutMs 안에 없으면 null */
+    private suspend fun evaluate(wv: WebView, js: String, timeoutMs: Long): String? {
+        val result = CompletableDeferred<String>()
+        wv.evaluateJavascript(js) { result.complete(it ?: "null") }
+        return withTimeoutOrNull(timeoutMs) { result.await() }
+    }
+
+    /** 로딩 중인 화면에 모델 버튼이 나타날 때까지 기다림. 로딩이 끝나면 바로 넘김 (읽기 스크립트가 이어서 찾음) */
+    private suspend fun awaitModelButton(key: String) {
+        val startedAt = System.currentTimeMillis()
+        val js = "(function() { $DEEP_QUERY_JS $PICKER_FIND_JS return !!findPicker(true); })();"
+        while (loadedUrls[key] != true && key !in loadFailedKeys && !isAnswering(key) &&
+            System.currentTimeMillis() - startedAt < WebRefreshPolicy.LOAD_TIMEOUT_MS
+        ) {
+            val wv = pool[key] ?: return
+            if (evaluate(wv, js, 1000L) == "true") break
+            touch(key)
+            kotlinx.coroutines.delay(300L)
+        }
+        log("refreshTiming key=$key 모델 버튼 대기=${System.currentTimeMillis() - startedAt}ms loaded=${loadedUrls[key]}")
+    }
+
+    private suspend fun hasWebQuestion(key: String): Boolean {
+        val result = CompletableDeferred<Boolean>()
+        readWebQuestion(key) { result.complete(it != null) }
+        return withTimeoutOrNull(2500L) { result.await() } == true
+    }
+
+    /** 숨은 창이 실제로 화면을 그리는지 진단 로그에 남김 (raf=1 이면 새 화면 프레임이 만들어진 것) */
+    private fun logRenderState(key: String, label: String) {
+        val wv = pool[key] ?: return
+        wv.evaluateJavascript("window.__mbtaFrame = 0; requestAnimationFrame(function() { window.__mbtaFrame = 1; });", null)
+        mainHandler.postDelayed({
+            if (pool[key] === wv) {
+                val native = "attached=${wv.isAttachedToWindow} shown=${wv.isShown} size=${wv.width}x${wv.height} " +
+                    "inHost=${wv.parent === hiddenHost}"
+                wv.evaluateJavascript(
+                    "JSON.stringify({vis: document.visibilityState, w: innerWidth, h: innerHeight, ready: document.readyState, " +
+                        "raf: window.__mbtaFrame, nodes: document.getElementsByTagName('*').length})"
+                ) { page -> log("renderState key=$key by=$label $native page=$page") }
+            }
+        }, 500L)
     }
 
     private fun touch(key: String) {
@@ -409,11 +690,18 @@ class HeadlessWebBridge(
         return if (stalledMs >= IdleWebViewPolicy.STALL_NOTICE_MS) stalledMs / 1000L else 0L
     }
 
-    /** 작업이 끝나고 보고 있지 않은 WebView 를 닫아 메모리·CPU 를 돌려줌 (대화 주소는 기억) */
+    /** 작업이 끝나고 쓰지 않는 WebView 를 닫아 메모리·CPU 를 돌려줌 (대화 주소는 기억) */
     private fun sleepIdleWebViews() {
         val now = System.currentTimeMillis()
         pool.keys.toList()
-            .filter { IdleWebViewPolicy.shouldSleep(it in keepAliveKeys, isBusy(it), now - (lastUsedAt[it] ?: now)) }
+            .filter {
+                IdleWebViewPolicy.shouldSleep(
+                    // 보고 있는 세션의 웹은 닫지 않음 (눈알·전송 때 처음부터 다시 불러오지 않게)
+                    it in keepAliveKeys || it in activeViews || (appForeground && it in viewedKeys),
+                    isAnswering(it),
+                    now - (lastUsedAt[it] ?: now)
+                )
+            }
             .forEach { key ->
                 val lastUrl = pool[key]?.url.orEmpty()
                 val loadOk = loadedUrls[key] == true
@@ -433,16 +721,24 @@ class HeadlessWebBridge(
 
     /** 창을 만들고(또는 깨우고) 로딩이 끝날 때까지 기다림. 모델 전환처럼 페이지가 필요한 작업 전에 호출 */
     suspend fun ensureLoaded(key: String, url: String) {
-        val fresh = pool[key] == null
+        // 선택창을 열어 새로고침 중이면 끝난 뒤에 이어서 진행
+        withContext(Dispatchers.Main) { lockFor(key).withLock { } }
+        awaitPageLoad(key, url)
+        // 로딩 완료 후에도 웹 앱이 화면과 이전 대화를 그릴 시간이 필요. 로딩 뒤 이미 지난 시간은 빼고 기다림
+        val loadedAt = loadedAtMs[key]?.takeIf { loadedUrls[key] == true }
+        val settle = IdleWebViewPolicy.SETTLE_MS
+        val remain = if (loadedAt == null) settle else settle - (System.currentTimeMillis() - loadedAt)
+        if (remain > 0L) kotlinx.coroutines.delay(remain)
+        touch(key)
+    }
+
+    private suspend fun awaitPageLoad(key: String, url: String) {
         getOrCreateWebView(key, url)
-        if (!fresh && loadedUrls[key] == true) return
         var waited = 0L
         while (loadedUrls[key] != true && key !in loadFailedKeys && waited < 15000L) {
-            kotlinx.coroutines.delay(250L)
-            waited += 250L
+            kotlinx.coroutines.delay(100L)
+            waited += 100L
         }
-        // 로딩 완료 후에도 웹 앱이 화면과 이전 대화를 그릴 시간이 필요
-        kotlinx.coroutines.delay(IdleWebViewPolicy.SETTLE_MS)
         touch(key)
     }
 
@@ -482,14 +778,34 @@ class HeadlessWebBridge(
         return true
     }
 
+    /** 첨부는 대화 화면이 열리고 입력칸이 그려진 뒤에 해야 함. 전송과 같은 주소로 맞추고 입력칸이 보일 때까지 최대 10초 기다림 */
+    private suspend fun awaitComposer(key: String, url: String, conversationUrl: String) {
+        val target = conversationUrl.ifBlank { url }
+        getOrCreateWebView(key, target)
+        // 새 대화는 이동하지 않음 (웹이 시작 주소를 바꾸면 다시 열려 먼저 붙인 첨부가 사라짐)
+        if (conversationUrl.isNotBlank()) navigateIfNeeded(key, conversationUrl)
+        ensureLoaded(key, target)
+        val js = "(function(){$DEEP_QUERY_JS return queryAllDeep('[contenteditable=\"true\"], textarea').some(function(e){var r=e.getBoundingClientRect();return r.width>40&&r.height>12;});})()"
+        var waited = 0L
+        while (waited < 10_000L) {
+            val wv = pool[key] ?: return
+            if (evaluate(wv, js, 1500L) == "true") break
+            kotlinx.coroutines.delay(250L)
+            waited += 250L
+        }
+        log("attachFile composer key=$key waited=${waited}ms")
+    }
+
     suspend fun attachFileToWebInputSuspend(
         key: String,
         url: String,
         filename: String,
         mimeType: String,
         base64Data: String,
-        contentUri: Uri? = null
+        contentUri: Uri? = null,
+        conversationUrl: String = ""
     ): Boolean {
+        withContext(Dispatchers.Main) { awaitComposer(key, url, conversationUrl) }
         val wv = getOrCreateWebView(key, url)
         if (contentUri != null) {
             pendingAutoUploadUris[key] = contentUri
@@ -651,7 +967,10 @@ class HeadlessWebBridge(
         onDone: (String, Long, Long) -> Unit,
         onError: (String) -> Unit
     ) {
+        sendTargets[key] = kind to url
         val wv = getOrCreateWebView(key, conversationUrl.ifBlank { url })
+        // 모델 목록을 읽으려고 버튼을 기다리는 중이면, 전송 도중에 메뉴가 열리지 않게 중단
+        wv.evaluateJavascript("window.__mbtaListAbort = true;", null)
         val navigated = if (conversationUrl.isNotBlank()) navigateIfNeeded(key, conversationUrl) else false
         val reqId = UUID.randomUUID().toString()
         // 같은 WebView에서 진행 중이던 이전 요청은 새 요청이 타이머를 정리하므로 끝나지 않음 → 오류로 종료시켜 대기 상태로 남지 않게 함
@@ -747,28 +1066,20 @@ class HeadlessWebBridge(
                 $DEEP_QUERY_JS
                 $FULL_CLICK_JS
                 $PICKER_FIND_JS
+                $MODEL_CONFIRM_JS
+                $MODEL_MATCH_JS
+                $MODEL_LIST_JS
                 var target = $quoted;
                 var res = { picker: null, clicked: null, after: '', sample: [] };
                 function send() { try { window.MbtABridge.onChunk($quotedReq, JSON.stringify(res)); } catch(e) {} }
-                var picker = findPicker();
-                if (!picker) { res.error = 'nopicker'; send(); return; }
-                res.picker = pickerLabel(picker).replace(/\s+/g, ' ').slice(0, 40);
-                var visBefore = snapshotVisible();
-                var done = false;
-                // 정규화: 소문자, 공백/하이픈/점 제거. 등급 1=완전 일치, 2=메뉴 텍스트가 target 포함, 3=target 토큰(claude 제외) 전부 포함
-                function normText(s) { return (s || '').toLowerCase().replace(/[\s\-.]+/g, ''); }
-                var targetN = normText(target);
-                var targetToks = target.toLowerCase().split(/[\s\-.]+/).filter(function(t) { return t && t !== 'claude'; });
-                function matchTier(txt) {
-                    var nt = normText(txt);
-                    if (!nt || !targetN) return 0;
-                    if (nt === targetN) return 1;
-                    if (nt.indexOf(targetN) !== -1) return 2;
-                    if (targetToks.length && targetToks.every(function(t) { return nt.indexOf(normText(t)) !== -1; })) return 3;
-                    return 0;
-                }
-                function pick() {
-                    if (done) return;
+                $WAIT_JS
+                // 앞서 확인하지 못하고 남은 확인창은 입력을 막으므로 먼저 닫음
+                window.__mbtaListAbort = true;
+                dismissModelConfirm();
+                var matchTier = modelMatcher(target);
+                var picker = null;
+                var visBefore = null;
+                function findBest() {
                     var items = queryAllDeep('[role="menuitem"], [role="option"], [role="menuitemradio"], li, button, div');
                     var best = null;
                     for (var j = 0; j < items.length; j++) {
@@ -784,20 +1095,19 @@ class HeadlessWebBridge(
                         var divPen = (el.tagName === 'DIV' && !(el.getAttribute && el.getAttribute('role'))) ? 1 : 0;
                         var key = [tier, divPen, txt.length];
                         if (!best || key[0] < best.key[0] || (key[0] === best.key[0] && (key[1] < best.key[1] || (key[1] === best.key[1] && key[2] < best.key[2])))) {
-                            best = { el: el, txt: txt, key: key };
+                            best = { el: el, txt: txt, key: key, sig: txt + '/' + tier + '/' + divPen };
                         }
                     }
-                    if (best) {
-                        done = true;
-                        res.clicked = best.txt.replace(/\s+/g, ' ').slice(0, 40);
-                        fullClick(best.el);
-                    }
+                    return best;
                 }
-                fullClick(picker);
-                setTimeout(pick, 450);
-                setTimeout(pick, 1300);
-                setTimeout(function() {
-                    if (!done) {
+                function menuOpen() {
+                    return queryAllDeep('[role="menuitem"], [role="option"], [role="menuitemradio"]').some(function(e) { return !visBefore.has(e) && isShown(e); });
+                }
+                // 대화가 이어지는 세션은 모델을 누른 뒤 '모델을 변경하시겠습니까?' 확인창이 한 번 더 뜸
+                function confirmPicked() { if (!res.confirmed && confirmModelChange(target)) res.confirmed = true; }
+                function labelNowMatches() { var p = findPicker(); return !!p && matchTier(pickerLabel(p)) > 0; }
+                function finish() {
+                    if (!res.clicked) {
                         var items = queryAllDeep('[role="menuitem"], [role="option"], [role="menuitemradio"], li, button, div');
                         for (var q = 0; q < items.length && res.sample.length < 14; q++) {
                             var e2 = items[q];
@@ -807,10 +1117,42 @@ class HeadlessWebBridge(
                             if (t2 && t2.length <= 40) res.sample.push(t2);
                         }
                     }
-                    var p2 = findPicker();
-                    res.after = p2 ? pickerLabel(p2).replace(/\s+/g, ' ').slice(0, 40) : '';
-                    send();
-                }, 2100);
+                    // 메뉴가 남아 있으면 다음 전송의 입력이 막히므로 닫은 뒤 결과를 알림
+                    closeModelMenu(picker, menuOpen);
+                    waitFor(function(waited) { return waited >= 300 && !menuOpen() && labelNowMatches(); }, 700, 100, function() {
+                        var p2 = findPicker();
+                        res.after = p2 ? pickerLabel(p2).replace(/\s+/g, ' ').slice(0, 40) : '';
+                        res.labelMatches = labelNowMatches();
+                        send();
+                    });
+                }
+                function choose(best) {
+                    if (!best) { finish(); return; }
+                    res.clicked = best.txt.replace(/\s+/g, ' ').slice(0, 40);
+                    // 이미 선택된 모델은 누르지 않음 (눌러도 표시가 안 바뀌고 메뉴가 남을 수 있음)
+                    if (isChecked(best.el)) { res.already = true; finish(); return; }
+                    fullClick(best.el);
+                    waitFor(function(waited) {
+                        confirmPicked();
+                        return waited >= 450 && !modelConfirmDialog() && labelNowMatches();
+                    }, 1700, 150, finish);
+                }
+                // 모델 버튼이 늦게 그려지면 나타날 때까지 확인. 처음에는 확실한 버튼만 고름
+                waitFor(function(waited) { return findPicker(waited < 1500); }, 3000, 150, function(found) {
+                    if (!found) { res.error = 'nopicker'; send(); return; }
+                    picker = found;
+                    res.picker = pickerLabel(picker).replace(/\s+/g, ' ').slice(0, 40);
+                    visBefore = snapshotVisible();
+                    fullClick(picker);
+                    var reclicked = false;
+                    waitFor(whenStable(function(waited) {
+                        var best = findBest();
+                        // 첫 클릭이 먹지 않아 메뉴가 안 열렸으면 한 번만 다시 누름
+                        if (!best && !reclicked && waited >= 1200 && !menuOpen()) { reclicked = true; fullClick(picker); }
+                        // 메뉴 항목보다 먼저 보이는 일반 div 는 잠시 더 기다림
+                        return best && (best.key[1] === 0 || waited >= 600) ? best : null;
+                    }), 2500, 150, function(best) { choose(best || findBest()); });
+                });
             })();
         """.trimIndent()
         pending[reqId] = PendingRequest(
@@ -818,12 +1160,251 @@ class HeadlessWebBridge(
             onChunk = { payload ->
                 pending.remove(reqId)
                 log("switchWebModel key=$key target=$modelName -> $payload")
+                android.util.Log.i("MbtAModel", "switch target=$modelName -> $payload")
                 onResult(payload)
             },
             onDone = { _, _, _ -> },
             onError = { _ -> }
         )
         wv.evaluateJavascript(js, null)
+    }
+
+    /** 모델 버튼의 글자만 읽어 modelName 인지 확인. 버튼을 못 찾거나 응답이 없으면 null */
+    suspend fun webModelShown(key: String, modelName: String): Boolean? = withContext(Dispatchers.Main) {
+        val wv = pool[key] ?: return@withContext null
+        val quoted = JSONObject.quote(modelName.lowercase())
+        val js = """
+            (function() {
+                $DEEP_QUERY_JS
+                $PICKER_FIND_JS
+                $MODEL_MATCH_JS
+                var picker = findPicker();
+                if (!picker) return null;
+                var shown = modelMatcher($quoted)(pickerLabel(picker)) > 0;
+                if (!shown) console.log('MbtAModel label=' + pickerLabel(picker).replace(/\s+/g, ' ').slice(0, 60));
+                return shown;
+            })();
+        """.trimIndent()
+        val result = CompletableDeferred<String>()
+        wv.evaluateJavascript(js) { result.complete(it ?: "null") }
+        val value = withTimeoutOrNull(1500L) { result.await() }
+        android.util.Log.i("MbtAModel", "shown target=$modelName -> $value")
+        when (value) { "true" -> true; "false" -> false; else -> null }
+    }
+
+    /** 웹 화면의 모델 메뉴를 열어 지금 고를 수 있는 모델 이름을 읽고 닫음. 이름은 저장하지 않으며, 읽지 못하면 빈 목록 */
+    suspend fun listWebModels(
+        key: String,
+        url: String,
+        efforts: Boolean = false,
+        onEarly: (List<String>) -> Unit = {}
+    ): List<String> = withContext(Dispatchers.Main) {
+        val hasOwnList = listStore.models(listCacheKey(key, efforts)) != null
+        val remembered = rememberedList(key, efforts)
+        if (remembered != null) onEarly(remembered)
+        // 전송·생성 중에는 메뉴를 열면 입력이 섞이거나 답변에 영향을 줄 수 있어 읽지 않음
+        if (isAnswering(key)) return@withContext emptyList<String>()
+        val label = if (efforts) "efforts" else "models"
+        val openedAt = System.currentTimeMillis()
+        // 기억해 둔 목록이 없고 화면이 열려 있으면, 새로고침 전에 지금 화면에서 먼저 읽어 보여줌
+        val readOpenPage: suspend () -> Unit = {
+            if (!hasOwnList && loadedUrls[key] == true && !isAnswering(key)) {
+                val early = readModelMenu(key, efforts)
+                log("refreshTiming key=$key by=$label 먼저 보여줌=${System.currentTimeMillis() - openedAt}ms count=${early.size}")
+                if (early.isNotEmpty()) onEarly(early)
+            }
+        }
+        userAction(key, url, label, readOpenPage) { fresh ->
+            if (fresh) awaitModelButton(key)
+            var names = readModelMenu(key, efforts)
+            // 막 나타난 버튼은 아직 동작하지 않을 수 있어 다시 읽음. 로딩이 끝난 뒤 한 번 더 읽고도 없으면 포기
+            val retryUntil = System.currentTimeMillis() + WebRefreshPolicy.LOAD_TIMEOUT_MS
+            var triedAfterLoad = false
+            while (names.isEmpty() && fresh && !triedAfterLoad && !isAnswering(key) &&
+                System.currentTimeMillis() < retryUntil
+            ) {
+                triedAfterLoad = loadedUrls[key] == true
+                kotlinx.coroutines.delay(if (triedAfterLoad) IdleWebViewPolicy.SETTLE_MS else 1500L)
+                names = readModelMenu(key, efforts)
+            }
+            if (names.isEmpty()) logRenderState(key, "$label-empty") else saveList(key, efforts, names)
+            names
+        }
+    }
+
+    private suspend fun saveModelAliases(key: String, wv: WebView) {
+        val raw = evaluate(wv, "window.__mbtaModelAlias || null", 1000L) ?: return
+        val found = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        val cacheKey = "alias:${key.substringBefore('#')}"
+        val merged = listStore.models(cacheKey).orEmpty()
+            .associate { it.substringBefore('\t') to it.substringAfter('\t') }.toMutableMap()
+        found.keys().forEach { merged[it] = found.getString(it) }
+        if (merged.isNotEmpty()) listStore.saveModels(cacheKey, merged.map { "${it.key}\t${it.value}" })
+    }
+
+    /** 저장된 선택이 용도 이름(Gemini)이면 웹 메뉴에서 읽은 모델 이름으로 보여줌 */
+    fun modelDisplayName(key: String, name: String): String =
+        listStore.models("alias:${key.substringBefore('#')}")
+            ?.firstOrNull { it.substringBefore('\t') == name }?.substringAfter('\t') ?: name
+
+    private suspend fun readModelMenu(key: String, efforts: Boolean): List<String> {
+        if (isAnswering(key)) return emptyList()
+        val wv = pool[key] ?: return emptyList()
+        val reqId = "__lwm_$key"
+        val quotedReq = JSONObject.quote(reqId)
+        val result = CompletableDeferred<String>()
+        val js = """
+            (function() {
+                $DEEP_QUERY_JS
+                $FULL_CLICK_JS
+                $PICKER_FIND_JS
+                $MODEL_LIST_JS
+                $WAIT_JS
+                var reported = false;
+                function send(names) { if (reported) return; reported = true; try { window.MbtABridge.onChunk($quotedReq, JSON.stringify(names)); } catch(e) {} }
+                var picker = null;
+                var visBefore = null;
+                function opened(selector) {
+                    return queryAllDeep(selector).filter(function(e) { return !visBefore.has(e) && isShown(e); }).map(function(e) {
+                        return { text: e.innerText || '', testId: (e.getAttribute('data-test-id') || '') + ' ' + (e.getAttribute('data-testid') || '') };
+                    });
+                }
+                var wantEfforts = $efforts;
+                var openedSubmenu = false;
+                function read() {
+                    if (wantEfforts) {
+                        var found = effortNames(opened('[role="menuitemradio"], [role="option"], [role="menuitem"], button'));
+                        // effort 가 하위 메뉴에 들어 있는 화면이면 한 번 열어 봄
+                        if (!found.length && !openedSubmenu) openedSubmenu = openEffortSubmenu(visBefore);
+                        return found;
+                    }
+                    var names = modelNames(opened('[role="menuitemradio"], [role="option"]'));
+                    if (!names.length) names = modelNames(opened('[role="menuitem"]').filter(function(i) { return /gpt|o[0-9]|opus|sonnet|haiku|gemini/i.test(i.text); }));
+                    return names;
+                }
+                function close() { closeModelMenu(picker, function() { return opened('[role="menuitemradio"], [role="option"], [role="menuitem"]').length > 0; }); }
+                function finish(names) { close(); send(names); }
+                function menuOpen() { return opened('[role="menuitemradio"], [role="option"], [role="menuitem"]').length > 0; }
+                window.__mbtaListAbort = false;
+                waitFor(function(waited) { return findPicker(waited < 2500); }, 8000, 200, function(found) {
+                    // 기다리는 사이에 전송·전환이 시작됐으면 메뉴를 열지 않음
+                    if (!found || window.__mbtaListAbort) { send([]); return; }
+                    picker = found;
+                    visBefore = snapshotVisible();
+                    fullClick(picker);
+                    var reclicked = false;
+                    // 연속 두 번 같은 목록이 읽히면 다 그려진 것으로 봄
+                    waitFor(whenStable(function(waited) {
+                        var names = read();
+                        if (!names.length && !reclicked && waited >= 1500 && !menuOpen()) { reclicked = true; fullClick(picker); }
+                        return names.length ? { sig: names.join('|'), names: names } : null;
+                    }), 3000, 150, function(result) { finish(result ? result.names : read()); });
+                });
+            })();
+        """.trimIndent()
+        pending[reqId] = PendingRequest(
+            inputTokens = 0L,
+            onChunk = { payload -> result.complete(payload) },
+            onDone = { _, _, _ -> },
+            onError = { _ -> }
+        )
+        wv.evaluateJavascript(js, null)
+        val payload = withTimeoutOrNull(14000L) { result.await() }
+        pending.remove(reqId)
+        log("listWebModels key=$key efforts=$efforts -> $payload")
+        if (!efforts) saveModelAliases(key, wv)
+        return runCatching {
+            val arr = org.json.JSONArray(payload ?: "[]")
+            List(arr.length()) { arr.getString(it) }
+        }.getOrDefault(emptyList())
+    }
+
+    /**
+     * 웹 입력칸에 /query 를 넣어 / 메뉴(명령·스킬) 이름을 지금 화면에서 읽음. 저장해 두지 않고 부를 때마다 새로 읽음.
+     * 폰에 연결된 세션의 웹은 / 만으로는 기본 명령만 보여주고 스킬은 이름을 넣어야 나옴.
+     * 새로고침하지 않으며 작성 중인 글이 있으면 건드리지 않음. 읽지 못하면 빈 목록.
+     */
+    suspend fun listWebCommands(key: String, url: String, query: String): List<String> = withContext(Dispatchers.Main) {
+        if (isAnswering(key)) return@withContext emptyList<String>()
+        ensureLoaded(key, url)
+        if (loadedUrls[key] != true || isAnswering(key) || hasWebQuestion(key)) return@withContext emptyList<String>()
+        lockFor(key).withLock {
+            activate(key)
+            try {
+                // 읽기 시작하면 입력이 바뀌어도 끝까지 마침 (넣은 글을 지운 뒤에 다음 검색이 시작되게)
+                withContext(NonCancellable) { readCommandMenu(key, query) }
+            } finally {
+                deactivate(key)
+            }
+        }
+    }
+
+    private suspend fun readCommandMenu(key: String, query: String): List<String> {
+        val wv = pool[key] ?: return emptyList()
+        val reqId = "__lwc_$key"
+        val quotedReq = JSONObject.quote(reqId)
+        val quotedQuery = JSONObject.quote(query)
+        val result = CompletableDeferred<String>()
+        val js = """
+            (function() {
+                $DEEP_QUERY_JS
+                $WAIT_JS
+                function send(names) { try { window.MbtABridge.onChunk($quotedReq, JSON.stringify(names)); } catch(e) {} }
+                function textOf(e) { return (e.value !== undefined ? e.value : e.innerText || '').trim(); }
+                var box = queryAllDeep('.ProseMirror[contenteditable="true"], [contenteditable="true"], textarea')
+                    .filter(function(e) { return e.getClientRects().length > 0; })[0];
+                if (!box || textOf(box)) { send([]); return; }
+                window.__mbtaListAbort = false;
+                var lastSig = '', sameSince = 0, latest = [];
+                function read() {
+                    return queryAllDeep('[role="menu"] [role="menuitem"], [role="listbox"] [role="option"]')
+                        .map(function(i) { return (i.innerText || '').trim().split('\n')[0].replace(/^\//, ''); })
+                        .filter(function(n) { return /^[A-Za-z0-9][A-Za-z0-9_:.-]*$/.test(n); });
+                }
+                var query = $quotedQuery;
+                var typed = '/';
+                box.focus();
+                document.execCommand('insertText', false, '/');
+                // / 로 메뉴가 열린 뒤 검색어를 이어 넣음
+                if (query) setTimeout(function() {
+                    if (window.__mbtaListAbort || textOf(box) !== typed) return;
+                    typed += query;
+                    box.focus();
+                    document.execCommand('insertText', false, query);
+                }, 300);
+                // 스킬은 기본 명령보다 늦게 붙을 수 있어 목록이 1초 동안 그대로일 때까지 기다림
+                waitFor(function(waited) {
+                    if (window.__mbtaListAbort) { latest = []; return true; }
+                    // 검색어를 넣기 전의 목록은 읽지 않음
+                    latest = typed === '/' + query ? read() : [];
+                    var sig = latest.join('|');
+                    if (sig !== lastSig) { lastSig = sig; sameSince = waited; }
+                    return latest.length && waited - sameSince >= 1000;
+                }, 6000, 200, function() {
+                    // 내가 넣은 글만 지움 (그사이 다른 글이 들어왔으면 그대로 둠)
+                    if (textOf(box) === typed) {
+                        box.focus();
+                        document.execCommand('selectAll');
+                        document.execCommand('delete');
+                    }
+                    send(latest);
+                });
+            })();
+        """.trimIndent()
+        pending[reqId] = PendingRequest(
+            inputTokens = 0L,
+            onChunk = { payload -> result.complete(payload) },
+            onDone = { _, _, _ -> },
+            onError = { _ -> }
+        )
+        wv.evaluateJavascript(js, null)
+        val payload = withTimeoutOrNull(9000L) { result.await() }
+        pending.remove(reqId)
+        log("listWebCommands key=$key -> $payload")
+        return runCatching {
+            val arr = org.json.JSONArray(payload ?: "[]")
+            List(arr.length()) { arr.getString(it) }.distinct()
+        }.getOrDefault(emptyList())
     }
 
     /** claude.ai/code 모델 메뉴 하단 '노력(effort)' 항목을 눌러 적용 (낮음/중간/높음/엑스트라/최대) */
@@ -833,17 +1414,15 @@ class HeadlessWebBridge(
             onResult("{\"error\":\"nowebview\"}")
             return
         }
-        val cands = when (effort.lowercase()) {
-            "low" -> listOf("낮음", "low")
-            "medium" -> listOf("중간", "medium")
-            "high" -> listOf("높음", "high")
-            "extra", "xhigh" -> listOf("엑스트라", "extra", "xhigh")
-            "max" -> listOf("최대", "max")
-            else -> {
-                onResult("{\"error\":\"unknown_effort\"}")
-                return
-            }
-        }
+        // 웹에서 읽은 글자를 그대로 찾되, 예전에 저장한 영어 값과 화면 언어가 달라도 맞도록 같은 뜻을 함께 찾음
+        val wanted = effort.trim().lowercase()
+        val cands = listOf(
+            listOf("낮음", "low"),
+            listOf("중간", "보통", "medium"),
+            listOf("높음", "high"),
+            listOf("엑스트라", "extra", "xhigh", "extra high"),
+            listOf("최대", "max")
+        ).firstOrNull { wanted in it } ?: listOf(wanted)
         val arr = cands.joinToString(",") { JSONObject.quote(it) }
         val reqId = "__swe_$key"
         val quotedReq = JSONObject.quote(reqId)
@@ -853,38 +1432,61 @@ class HeadlessWebBridge(
                 var cands = [$arr];
                 $FULL_CLICK_JS
                 $PICKER_FIND_JS
+                $MODEL_LIST_JS
+                $WAIT_JS
                 var res = { picker: null, clicked: null, after: '', sample: [] };
                 function send() { try { window.MbtABridge.onChunk($quotedReq, JSON.stringify(res)); } catch(e) {} }
-                var picker = findPicker();
-                var visBefore = snapshotVisible();
-                function clickEffort() {
-                    var items = queryAllDeep('[role="menuitem"], [role="option"], [role="menuitemradio"], li, button, div');
-                    for (var j = 0; j < items.length; j++) {
-                        var el = items[j];
-                        if (visBefore.has(el) || !isShown(el)) continue;
-                        if (el.children && el.children.length > 4) continue;
-                        if (picker && (el === picker || picker.contains(el) || el.contains(picker))) continue;
-                        var txt = (el.innerText || '').trim().split('\n')[0].trim().toLowerCase();
-                        if (!txt) continue;
-                        for (var k = 0; k < cands.length; k++) {
-                            if (txt === cands[k] || (txt.indexOf(cands[k]) === 0 && txt.length - cands[k].length <= 6)) {
-                                res.clicked = txt.slice(0, 40);
-                                fullClick(el);
+                var picker = null;
+                var visBefore = null;
+                var DIALOGS = '[role="alertdialog"], [role="dialog"]';
+                var dialogsBefore = [];
+                // 전환 뒤에 새로 뜬 확인 창(취소 버튼이 있는 것)은 입력을 막으므로 취소로 닫고 글을 남김
+                function dismissNewDialog() {
+                    var ds = queryAllDeep(DIALOGS);
+                    for (var i = 0; i < ds.length; i++) {
+                        var d = ds[i];
+                        if (dialogsBefore.indexOf(d) !== -1 || !isShown(d)) continue;
+                        var bs = d.querySelectorAll('button');
+                        for (var b = 0; b < bs.length; b++) {
+                            if (/^(취소|cancel)$/i.test((bs[b].innerText || '').trim())) {
+                                res.dialog = (d.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+                                bs[b].click();
                                 return true;
                             }
                         }
                     }
                     return false;
                 }
-                if (!picker) { res.error = 'nopicker'; send(); return; }
-                res.picker = pickerLabel(picker).replace(/\s+/g, ' ').slice(0, 40);
-                var effDone = false;
-                function tryEffort() { if (!effDone && clickEffort()) effDone = true; }
-                fullClick(picker);
-                setTimeout(tryEffort, 450);
-                setTimeout(tryEffort, 1300);
-                setTimeout(function() {
-                    if (!effDone) {
+                function clickEffort() {
+                    var items = queryAllDeep('[role="menuitem"], [role="option"], [role="menuitemradio"], li, button, div');
+                    var best = null;
+                    for (var j = 0; j < items.length; j++) {
+                        var el = items[j];
+                        if (visBefore.has(el) || !isShown(el)) continue;
+                        if (el.children && el.children.length > 4) continue;
+                        if (picker && (el === picker || picker.contains(el) || el.contains(picker))) continue;
+                        var txt = (menuLines(el.innerText)[0] || '').toLowerCase();
+                        if (!txt) continue;
+                        for (var k = 0; k < cands.length; k++) {
+                            if (txt === cands[k] || (txt.indexOf(cands[k]) === 0 && txt.length - cands[k].length <= 6)) {
+                                var found = { el: el, txt: txt, rank: effortRank(el), length: (el.innerText || '').length };
+                                // 여러 항목을 감싼 바깥 영역도 첫 줄이 같으므로, 실제 항목 → 버튼 → 글이 가장 짧은 것 순서
+                                if (!best || found.rank < best.rank || (found.rank === best.rank && found.length < best.length)) best = found;
+                                break;
+                            }
+                        }
+                    }
+                    if (!best) return false;
+                    res.clicked = best.txt.slice(0, 40);
+                    fullClick(best.el);
+                    return true;
+                }
+                function effortRank(el) {
+                    if (/^(menuitem|menuitemradio|option)$/.test(el.getAttribute('role') || '')) return 0;
+                    return el.tagName === 'BUTTON' ? 1 : 2;
+                }
+                function finish() {
+                    if (!res.clicked) {
                         var items = queryAllDeep('[role="menuitem"], [role="option"], [role="menuitemradio"], li, button, div');
                         for (var q = 0; q < items.length && res.sample.length < 14; q++) {
                             var e2 = items[q];
@@ -894,10 +1496,34 @@ class HeadlessWebBridge(
                             if (t2 && t2.length <= 40) res.sample.push(t2);
                         }
                     }
-                    var p2 = findPicker();
-                    res.after = p2 ? pickerLabel(p2).replace(/\s+/g, ' ').slice(0, 40) : '';
-                    send();
-                }, 2100);
+                    function menuOpen() {
+                        return queryAllDeep('[role="menuitem"], [role="option"], [role="menuitemradio"]').some(function(e) { return !visBefore.has(e) && isShown(e); });
+                    }
+                    if (dismissNewDialog()) { res.clicked = null; res.error = 'dialog'; }
+                    // 메뉴가 남아 있으면 다음 전송의 입력이 막히므로 닫은 뒤 결과를 알림
+                    else if (picker) closeModelMenu(picker, menuOpen);
+                    setTimeout(function() {
+                        var p2 = findPicker();
+                        res.after = p2 ? pickerLabel(p2).replace(/\s+/g, ' ').slice(0, 40) : '';
+                        send();
+                    }, 400);
+                }
+                window.__mbtaListAbort = true;
+                waitFor(function(waited) { return findPicker(waited < 1500); }, 3000, 150, function(found) {
+                    if (!found) { res.error = 'nopicker'; send(); return; }
+                    picker = found;
+                    res.picker = pickerLabel(picker).replace(/\s+/g, ' ').slice(0, 40);
+                    visBefore = snapshotVisible();
+                    dialogsBefore = queryAllDeep(DIALOGS).filter(isShown);
+                    fullClick(picker);
+                    var openedSubmenu = false;
+                    waitFor(function(waited) {
+                        if (waited < 150) return false;
+                        if (clickEffort()) return true;
+                        if (!openedSubmenu && waited >= 450) openedSubmenu = openEffortSubmenu(visBefore);
+                        return false;
+                    }, 2500, 150, function() { setTimeout(finish, 300); });
+                });
             })();
         """.trimIndent()
         pending[reqId] = PendingRequest(
@@ -923,6 +1549,7 @@ class HeadlessWebBridge(
         lastUsedAt.remove(key)
         val wv = pool.remove(key) ?: return
         loadedUrls.remove(key)
+        loadedAtMs.remove(key)
         loadFailedKeys.remove(key)
         targetUrls.remove(key)
         (wv.parent as? ViewGroup)?.removeView(wv)
@@ -1245,6 +1872,9 @@ class HeadlessWebBridge(
         key: String,
         kind: ConnectionKind = ConnectionKind.GEMINI_WEB,
         url: String = "",
+        isWanted: () -> Boolean = { true },
+        passive: Boolean = false,
+        onPartial: (List<ExternalSessionItem>) -> Unit = {},
         onResult: (List<ExternalSessionItem>) -> Unit
     ) {
         val wv = pool[key] ?: if (url.isNotBlank()) getOrCreateWebView(key, url) else null
@@ -1321,7 +1951,16 @@ class HeadlessWebBridge(
                     }
 
                     var links = queryAllDeep('a[href]');
+                    // 아무것도 누르지 않고 읽을 때는 대화 본문의 링크가 섞이지 않게 사이드바 영역만 봄
+                    var navOnly = $passive;
+                    function inNav(el) {
+                        for (var cur = el; cur; cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host)) {
+                            if (cur.tagName === 'NAV' || cur.tagName === 'ASIDE' || (cur.getAttribute && cur.getAttribute('role') === 'navigation')) return true;
+                        }
+                        return false;
+                    }
                     for (var i = 0; i < links.length; i++) {
+                        if (navOnly && !inNav(links[i])) continue;
                         var href = links[i].href || '';
                         if (!/(\/c\/[^\/?#]+|\/chat\/[^\/?#]+|\/app\/[^\/?#]+|\/r\/[^\/?#]+|\/gem\/[^\/?#]+\/[^\/?#]+|\/code\/(?:sessions?\/)?(?:session_)?[A-Za-z0-9_-]{8,})/.test(href)) continue;
                         if (/\/(new|settings|pricing|login|signin|about|faq|updates|extensions|gems)(\/|$|\?)/i.test(href)) continue;
@@ -1356,6 +1995,7 @@ class HeadlessWebBridge(
                         } catch(e) { return true; }
                     }
                     var selectors = [
+                        '[data-testid="sidebar-compact-trigger"]',
                         'button[data-test-id="side-nav-menu-button"]',
                         'side-nav-menu-button button',
                         'button[data-testid="open-sidebar-button"]',
@@ -1430,25 +2070,114 @@ class HeadlessWebBridge(
             return list
         }
 
-        fun pollScrape(attempt: Int, sidebarClicked: Boolean) {
+        if (passive) {
+            wv.evaluateJavascript(scrapeJs) { raw -> onResult(parseResult(raw)) }
+            return
+        }
+
+        val startedAt = System.currentTimeMillis()
+        var loadedSeenAt: Long? = null
+        var sidebarDone = false
+        var sidebarTriedAt = 0L
+        var clickedBeforeLoad = false
+        var lastCount = -1
+
+        // 페이지가 열리기 전에는 포기하지 않고, 열린 뒤에도 목록이 그려질 때까지 더 기다림
+        fun pollScrape() {
+            if (!isWanted()) return
+            // 그사이 창이 닫혔거나 새로 만들어졌으면 이 창에서는 더 읽지 않음
+            if (pool[key] !== wv) {
+                log("fetchWebSessions key=$key 창이 바뀌어 중단")
+                onResult(emptyList())
+                return
+            }
+            touch(key) // 읽는 동안 휴면하지 않게
             wv.evaluateJavascript(scrapeJs) { raw ->
                 val list = parseResult(raw)
-                if (list.isNotEmpty() || attempt >= 8) {
-                    log("fetchWebSessions key=$key kind=${kind.name} attempt=$attempt found=${list.size}")
+                val now = System.currentTimeMillis()
+                if (loadedSeenAt == null && loadedUrls[key] == true) loadedSeenAt = now
+                val afterLoad = loadedSeenAt?.let { now - it }
+                // 로딩 중인 화면은 목록이 그려지는 중일 수 있어 개수가 두 번 같을 때 받음
+                val ready = SessionListWait.isReady(list.size, lastCount, loadedUrls[key] == true)
+                lastCount = list.size
+                // 로딩 중에 누른 목록 버튼이 동작하지 않았을 수 있어, 로딩 뒤에도 비어 있으면 한 번만 다시 누름
+                if (clickedBeforeLoad && list.isEmpty() && afterLoad != null && afterLoad >= SessionListWait.REOPEN_AFTER_LOAD_MS) {
+                    clickedBeforeLoad = false
+                    sidebarDone = false
+                }
+                if (ready || SessionListWait.giveUp(now - startedAt, afterLoad, key in loadFailedKeys)) {
+                    log("fetchWebSessions key=$key kind=${kind.name} waited=${now - startedAt}ms afterLoad=$afterLoad found=${list.size}")
                     onResult(list)
-                } else if (!sidebarClicked) {
-                    wv.evaluateJavascript(openSidebarJs) { openRes ->
-                        log("fetchWebSessions autoOpenSidebar key=$key res=$openRes")
-                        mainHandler.postDelayed({ pollScrape(attempt + 1, true) }, 550L)
-                    }
                 } else {
-                    mainHandler.postDelayed({ pollScrape(attempt + 1, true) }, 450L)
+                    if (list.isNotEmpty()) onPartial(list)
+                    val mayOpenSidebar = afterLoad != null || now - startedAt >= SessionListWait.SIDEBAR_BEFORE_LOAD_MS
+                    if (mayOpenSidebar && !sidebarDone && now - sidebarTriedAt >= SessionListWait.SIDEBAR_RETRY_MS) {
+                        sidebarTriedAt = now
+                        wv.evaluateJavascript(openSidebarJs) { openRes ->
+                            log("fetchWebSessions autoOpenSidebar key=$key res=$openRes")
+                            // 한 번 눌렀거나 이미 열려 있으면 다시 누르지 않음 (다시 누르면 닫힘)
+                            if (openRes != null && (openRes.contains("clicked") || openRes.contains("already_open"))) {
+                                sidebarDone = true
+                                if (loadedSeenAt == null && openRes.contains("clicked")) clickedBeforeLoad = true
+                            }
+                        }
+                    }
+                    mainHandler.postDelayed({ pollScrape() }, SessionListWait.STEP_MS)
                 }
             }
         }
 
-        val initialDelay = if (loadedUrls[key] == true) 50L else 2200L
-        mainHandler.postDelayed({ pollScrape(0, false) }, initialDelay)
+        mainHandler.postDelayed({ pollScrape() }, if (loadedUrls[key] == true) 50L else SessionListWait.STEP_MS)
+    }
+
+    /** 기존 세션 목록을 연 경우: 웹을 활성화·새로고침한 뒤 목록을 읽음 */
+    suspend fun refreshAndFetchSessions(
+        key: String,
+        kind: ConnectionKind,
+        url: String,
+        onEarly: (List<ExternalSessionItem>) -> Unit = {}
+    ): List<ExternalSessionItem> = withContext(Dispatchers.Main) {
+        val remembered = listStore.sessions(key)
+        if (remembered != null) onEarly(remembered)
+        var shown = remembered.orEmpty()
+        // 읽히는 대로 전의 목록 위에 끼워 넣어 보여줌
+        val showPartial: (List<ExternalSessionItem>) -> Unit = { partial ->
+            val merged = SessionListMerge.merge(shown, partial)
+            if (merged != shown) {
+                shown = merged
+                onEarly(merged)
+            }
+        }
+        val readOpenPage: suspend () -> Unit = {
+            if (loadedUrls[key] == true) {
+                val early = withTimeoutOrNull(EARLY_SESSIONS_MS) { awaitSessions(key, kind, url, showPartial) }.orEmpty()
+                if (early.isNotEmpty()) showPartial(early)
+            }
+        }
+        userAction(key, url, "sessions", readOpenPage) {
+            val read = awaitSessions(key, kind, url, showPartial)
+            if (read.isEmpty()) return@userAction read
+            // 로딩이 끝난 화면에서 읽었으면 전체 목록으로 바꿔 삭제·이름 변경까지 반영
+            val result = if (loadedUrls[key] == true) read else SessionListMerge.merge(shown, read)
+            listStore.saveSessions(key, result)
+            result
+        }
+    }
+
+    private suspend fun awaitSessions(
+        key: String,
+        kind: ConnectionKind,
+        url: String,
+        onPartial: (List<ExternalSessionItem>) -> Unit
+    ): List<ExternalSessionItem> {
+        val result = CompletableDeferred<List<ExternalSessionItem>>()
+        try {
+            fetchWebSessions(key, kind, url, isWanted = { !result.isCancelled }, onPartial = onPartial) { result.complete(it) }
+            return result.await()
+        } finally {
+            // 목록을 닫으면 읽기도 멈춤
+            if (!result.isCompleted) result.cancel()
+        }
     }
 
     /** claude.ai/code 등 웹 화면에 떠 있는 AI 질문 카드(번호 선택지 + 건너뛰기)를 읽어 JSON으로 반환. 없으면 null */
@@ -2020,6 +2749,13 @@ class HeadlessWebBridge(
     fun destroyAll() {
         mainHandler.removeCallbacks(idleSweep)
         hiddenHost = null
+        activeViews.clear()
+        refreshStartedAt.clear()
+        backgroundScope.coroutineContext.cancelChildren()
+        sendTargets.clear()
+        listReadAtMs.clear()
+        sendHolds.clear()
+        actionLocks.clear()
         sleptUrls.clear()
         lastUsedAt.clear()
         lastProgressAt.clear()
@@ -2041,6 +2777,179 @@ class HeadlessWebBridge(
                 wv.resumeTimers()
             }
         }
+    }
+
+    private fun buildInsertJs(insertId: String, kindName: String, prompt: String): String {
+        val quotedInsertId = JSONObject.quote(insertId)
+        val quotedInsertKind = JSONObject.quote(kindName)
+        val quotedInsertText = JSONObject.quote(prompt)
+
+        return """
+            (function() {
+                var insertId = $quotedInsertId;
+                var kind = $quotedInsertKind;
+                var text = $quotedInsertText;
+                var state = window.__mbtaInsert = { id: insertId, result: '' };
+
+                $DEEP_QUERY_JS
+
+                function isVisible(el) {
+                    try {
+                        var st = window.getComputedStyle(el);
+                        if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
+                        var r = el.getBoundingClientRect();
+                        return r.width > 0 && r.height > 0;
+                    } catch(e) { return true; }
+                }
+                function firstVisible(selectors) {
+                    for (var i = 0; i < selectors.length; i++) {
+                        var els = [];
+                        try { els = queryAllDeep(selectors[i]); } catch(e) {}
+                        for (var j = 0; j < els.length; j++) if (els[j] && isVisible(els[j])) return els[j];
+                    }
+                    return null;
+                }
+                var inputSelectors = ['[contenteditable]:not([contenteditable="false"])', 'textarea', '[role="textbox"]'];
+                if (kind === 'CHATGPT_WEB') inputSelectors.unshift('#prompt-textarea');
+                if (kind === 'CLAUDE_WEB' || kind === 'REMOTE_WEB') inputSelectors.unshift('div.ProseMirror');
+                if (kind === 'GEMINI_WEB') inputSelectors.unshift('rich-textarea [contenteditable]', 'div.ql-editor');
+
+                var startedAt = Date.now();
+                window.__mbtaHoldUntil = startedAt + 40000;
+                var box = null;
+                function typed() { return ((box.value !== undefined ? box.value : box.innerText) || '').trim(); }
+                function write(value) {
+                    box.focus();
+                    if (box.tagName === 'TEXTAREA' || box.tagName === 'INPUT') {
+                        var proto = box.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+                        Object.getOwnPropertyDescriptor(proto, 'value').set.call(box, value);
+                    } else {
+                        try {
+                            document.execCommand('selectAll', false, null);
+                            document.execCommand(value ? 'insertText' : 'delete', false, value);
+                        } catch(e) { box.textContent = value; }
+                    }
+                    try { box.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value })); }
+                    catch(e) { box.dispatchEvent(new Event('input', { bubbles: true })); }
+                }
+                // 전송 버튼만 고름. 응답 중에는 같은 자리가 중지 버튼으로 바뀌는 웹이 있어 중지 표시가 있으면 누르지 않음
+                function sendButton() {
+                    // 이름이 정확히 맞는 버튼을 먼저 찾음 (claude.ai/code 의 '추가 전송 옵션'은 보내는 버튼이 아님)
+                    var selectors = ['button[aria-label="보내기"]', 'button[aria-label="Send"]',
+                        'button[aria-label="메시지 보내기"]', 'button[aria-label="Send message"]', 'button[data-testid="send-button"]',
+                        'button.send-button', 'button[aria-label*="send" i]', 'button[aria-label*="전송"]', 'button[aria-label*="보내기"]'];
+                    for (var i = 0; i < selectors.length; i++) {
+                        var els = [];
+                        try { els = queryAllDeep(selectors[i]); } catch(e) {}
+                        for (var j = 0; j < els.length; j++) {
+                            var b = els[j];
+                            if (!b || !isVisible(b) || b.disabled || b.getAttribute('aria-disabled') === 'true') continue;
+                            var label = [b.getAttribute('aria-label'), b.getAttribute('data-testid'), b.getAttribute('class'), b.innerText].join(' ');
+                            if (/stop|중지|중단|정지|cancel|취소|내보내기|공유|export|share|mic|voice|마이크|음성|옵션|option/i.test(b.getAttribute('aria-label') || '') ||
+                                /stop|중지|중단|정지|cancel|취소|내보내기|공유|export|share|mic|voice|마이크|음성/i.test(label)) continue;
+                            return b;
+                        }
+                    }
+                    return null;
+                }
+                function userMessages() { return queryAllDeep('[data-testid="user-message"]'); }
+                var isCodeWeb = typeof location !== 'undefined' && /^\/code(\/|$)/.test(location.pathname || '');
+                var anchor = null;
+                function key(s) { return String(s || '').toLowerCase().replace(/[^0-9a-z가-힣]+/g, ''); }
+                // Claude Code 웹은 받은 글을 대기시키고 하던 답을 계속 씀. 대화에 올라간 때에 말풍선을 나눠야 앞의 답이 안 잘림
+                function waitUntilShown() {
+                    if (window.__mbtaInsert !== state) return;
+                    var users = userMessages();
+                    var last = users[users.length - 1];
+                    var shown = !!last && last !== anchor && key(last.innerText).indexOf(key(text).slice(0, 40)) >= 0;
+                    if (!shown && window.__mbtaReqId) {
+                        state.result = 'QUEUED';
+                        window.__mbtaHoldUntil = Date.now() + 40000;
+                        return void setTimeout(waitUntilShown, 500);
+                    }
+                    // 앞의 답의 끝부분을 먼저 보낸 뒤 알림. 새 답은 앱이 말풍선을 나눌 시간을 둔 뒤부터 읽음
+                    if (window.__mbtaCheck) window.__mbtaCheck();
+                    finish('OK');
+                    setTimeout(function() {
+                        window.__mbtaAnchor = null;
+                        if (window.__mbtaCheck) window.__mbtaCheck();
+                    }, 2000);
+                }
+                function finish(result) {
+                    if (result !== 'OK') window.__mbtaAnchor = null;
+                    // 받아들인 글은 웹이 이어받을 시간을 줌
+                    window.__mbtaHoldUntil = result === 'OK' ? Date.now() + 15000 : 0;
+                    state.result = result;
+                }
+                var pressedAt = 0, entered = false;
+                function step() {
+                    if (window.__mbtaInsert !== state) return;
+                    var now = Date.now();
+                    if (!pressedAt) {
+                        // 처음 보낸 글이 아직 입력창에 있으면 나갈 때까지 기다림
+                        if (!window.__mbtaReqId || window.__mbtaSentReqId !== window.__mbtaReqId) {
+                            if (now - startedAt > 20000) return finish('NOT_READY');
+                            return void setTimeout(step, 300);
+                        }
+                        box = firstVisible(inputSelectors);
+                        if (!box) return finish('NO_INPUT');
+                        if (isCodeWeb) {
+                            var before = userMessages();
+                            anchor = before[before.length - 1] || null;
+                            window.__mbtaAnchor = anchor;
+                        }
+                        write(text);
+                        pressedAt = now;
+                        return void setTimeout(step, text.length > 1000 ? 1200 : 400);
+                    }
+                    if (!typed()) return anchor ? waitUntilShown() : finish('OK');
+                    if (now - pressedAt > 6000) {
+                        write('');
+                        return finish('REFUSED');
+                    }
+                    var button = sendButton();
+                    if (button) {
+                        try { button.click(); } catch(e) {}
+                    } else if (!entered) {
+                        entered = true;
+                        var opts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+                        box.dispatchEvent(new KeyboardEvent('keydown', opts));
+                        box.dispatchEvent(new KeyboardEvent('keypress', opts));
+                        box.dispatchEvent(new KeyboardEvent('keyup', opts));
+                    }
+                    setTimeout(step, 1500);
+                }
+                step();
+            })();
+        """.trimIndent()
+    }
+
+    /** 응답을 멈추지 않고 글을 하나 더 보냄. 웹이 받지 않으면 false (입력창은 비워 둠) */
+    suspend fun insertWhileAnswering(key: String, kindName: String, prompt: String): Boolean {
+        val wv = pool[key] ?: return false
+        val reqId = activeReqByKey[key] ?: return false
+        val insertId = UUID.randomUUID().toString()
+        evaluate(wv, buildInsertJs(insertId, kindName, prompt), 5000L)
+        val readJs = "(function(){var s=window.__mbtaInsert;return s&&s.id===${JSONObject.quote(insertId)}?s.result:'GONE';})()"
+        var result = ""
+        var waited = 0L
+        var queuedNotified = false
+        while (result.isEmpty() && waited < 35_000L) {
+            delay(400L)
+            result = evaluate(wv, readJs, 5000L)?.toString().orEmpty().trim('"').takeIf { it != "null" }.orEmpty()
+            if (result == "QUEUED") {
+                if (!queuedNotified) {
+                    queuedNotified = true
+                    android.widget.Toast.makeText(context, "웹에 전달했어요. 지금 답이 끝나면 이어서 표시됩니다", android.widget.Toast.LENGTH_LONG).show()
+                }
+                // 웹이 글을 대화에 올릴 때까지는 시간 제한 없이 기다림. 그 사이 요청이 끝나면 전달된 것으로 처리 (다시 보내지 않음)
+                result = if (pending.containsKey(reqId)) "" else "OK"
+            } else {
+                waited += 400L
+            }
+        }
+        log("insertWhileAnswering key=$key result=${result.ifEmpty { "TIMEOUT" }}")
+        return result == "OK"
     }
 
     private fun buildAutomationJs(reqId: String, kindName: String, prompt: String, checkMs: Long): String {
@@ -2122,11 +3031,19 @@ class HeadlessWebBridge(
                     if (!rows.length) return null;
                     var users = queryAllDeep('[data-testid="user-message"]');
                     var lastUser = users.length ? users[users.length - 1] : null;
+                    // 끼워넣는 동안에는 그 전의 내 글에 이어지는 답을 읽음 (새 글이 올라간 뒤에도 앱이 말풍선을 나눌 때까지)
+                    var anchor = window.__mbtaAnchor;
+                    if (anchor && users.indexOf(anchor) >= 0) lastUser = anchor;
                     var parts = [];
                     for (var ri = 0; ri < rows.length; ri++) {
                         var r = rows[ri];
                         if (lastUser && !(lastUser.compareDocumentPosition(r) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
-                        if (r.querySelector('[data-testid="user-message"]')) continue;
+                        if (r.querySelector('[data-testid="user-message"]')) { if (parts.length) break; continue; }
+                        // 웹이 아직 읽지 않고 대기시킨 내 글('지금 보내기' 버튼이 붙음)은 답이 아님
+                        var queued = Array.prototype.some.call(r.querySelectorAll('button'), function(b) {
+                            return /^(지금 보내기|send now)$/i.test((b.getAttribute('aria-label') || b.innerText || '').trim());
+                        });
+                        if (queued) continue;
                         var t = rowText(r);
                         if (t && parts.indexOf(t) < 0) parts.push(t);
                         var ls = r.querySelectorAll('a[href]');
@@ -2218,7 +3135,7 @@ class HeadlessWebBridge(
                                 var nodes = queryAllDeep(msgSelectors[i]);
                                 if (nodes && nodes.length > 0) {
                                     var lastNode = nodes[nodes.length - 1];
-                                    return { count: nodes.length, text: kind === 'CLAUDE_WEB' ? replyText(lastNode) : (lastNode.innerText || '').trim() };
+                                    return { count: nodes.length, text: kind === 'CLAUDE_WEB' ? replyText(lastNode) : plainReplyText(lastNode) };
                                 }
                             } catch(e) {}
                         }
@@ -2226,6 +3143,26 @@ class HeadlessWebBridge(
                     }
 
                     var before = getLatestMsgText();
+                    // claude.ai/code: 보낸 글이 대화에 올라간 것을 확인하기 전에는 어떤 글도 답으로 받지 않음
+                    // (대화가 늦게 그려지면 이전 답이 새 답처럼 보임)
+                    function plainKey(s) { return String(s || '').toLowerCase().replace(/[^0-9a-z가-힣]+/g, ''); }
+                    function lastUserMessage() {
+                        var els = [];
+                        try { els = queryAllDeep('[data-testid="user-message"]'); } catch (e) {}
+                        var el = els.length ? els[els.length - 1] : null;
+                        return { el: el, text: el ? plainKey(el.innerText) : '' };
+                    }
+                    var beforeUser = isCodeWeb ? lastUserMessage() : null;
+                    var sentKey = plainKey(promptText);
+                    function deliveredNow() {
+                        var u = lastUserMessage();
+                        if (!u.el) return false;
+                        var head = sentKey.slice(0, 40);
+                        var matches = !!head && !!u.text && (u.text.indexOf(head) >= 0 || (u.text.length >= 20 && sentKey.indexOf(u.text) === 0));
+                        if (matches && (u.el !== beforeUser.el || u.text !== beforeUser.text)) return true;
+                        // 아주 긴 글은 웹이 접거나 첨부로 바꿔 글자가 다를 수 있어, 마지막 내 글이 바뀐 것으로 확인
+                        return promptText.length > 1500 && !!beforeUser.text && u.text !== beforeUser.text;
+                    }
                     var beforeBodyLen = (document.body && document.body.innerText) ? document.body.innerText.length : 0;
 
                     inputEl.focus();
@@ -2347,7 +3284,12 @@ class HeadlessWebBridge(
                             return info;
                         }
                         var firstSendAt = 0;
+                        // 첫 글이 입력창에서 빠져나간 것을 표시 (그 전에는 끼워넣기가 입력창을 건드리지 않음)
+                        function markSubmitted() {
+                            if (!inputRemaining()) window.__mbtaSentReqId = reqId;
+                        }
                         function trySend() {
+                            markSubmitted();
                             sendAttempts++;
                             if (!firstSendAt) firstSendAt = Date.now();
                             var sb = findSendBtn();
@@ -2366,6 +3308,7 @@ class HeadlessWebBridge(
                             }
                             var retryTimer = setTimeout(function() {
                                 if (window.__mbtaReqId !== reqId) return;
+                                markSubmitted();
                                 // 첫 시도 후 30초(500ms 간격 약 60회) 안에서만 재시도
                                 if (Date.now() - firstSendAt < 30000 && inputRemaining()) trySend();
                             }, 500);
@@ -2415,14 +3358,20 @@ class HeadlessWebBridge(
                             if (observer) observer.disconnect();
                             if (window.__mbtaSetInterval === setCheckInterval) window.__mbtaSetInterval = null;
                         }
+                        var intervalMs = 0;
                         function setCheckInterval(ms) {
                             if (finished) return;
+                            // 안 보던 창을 보기 시작해 간격이 짧아지면 다음 차례를 기다리지 않고 바로 한 번 확인
+                            var nowWatching = intervalMs > 0 && ms < intervalMs;
+                            intervalMs = ms;
                             clearInterval(timer);
                             timer = setInterval(check, ms);
                             window.__mbtaTimers.push(timer);
+                            if (nowWatching) check();
                         }
                         // 일반 채팅(ChatGPT/Claude/Gemini)은 셀렉터만 사용, 그 외(Claude Code 웹 등)는 화면 텍스트 증가분도 보조로 사용
                         var useBodyFallback = (!isCodeWeb && kind !== 'CHATGPT_WEB' && kind !== 'CLAUDE_WEB' && kind !== 'GEMINI_WEB');
+                        var delivered = !isCodeWeb;
                         function check() {
                             if (finished) return;
                             if (window.__mbtaReqId !== reqId) { stopWatch(); return; }
@@ -2441,7 +3390,21 @@ class HeadlessWebBridge(
                                 if (activity || !working) lastActivityAt = now;
                                 streamingNow = working && (now - lastActivityAt) < 600000;
                             }
+                            // 끼워넣은 글을 웹이 이어받는 동안에는 지금 답이 멈춰 보여도 끝내지 않음
+                            if (now < (window.__mbtaHoldUntil || 0)) streamingNow = true;
                             if (activity || streamingNow) lastActiveAt = now;
+                            if (!delivered) {
+                                delivered = deliveredNow();
+                                if (!delivered) {
+                                    // 웹이 이전 작업 중이면 내 글은 그 뒤에 올라가므로 계속 기다림
+                                    if (!streamingNow && now - startAt > 45000) {
+                                        stopWatch();
+                                        window.MbtABridge.onError(reqId, 'NOT_DELIVERED', '보낸 글이 웹 대화에 올라간 것을 확인하지 못했습니다. 이전 답은 새 답으로 표시하지 않았습니다. 다시 보내기 전에 👁️ 웹 화면을 확인해 주세요. [전송 진단 ' + sendDiag() + ']');
+                                    }
+                                    return;
+                                }
+                                lastActiveAt = now;
+                            }
                             // 화면이 계속 변하거나 생성 중이면 오래 걸려도 계속 기다림. 3분간 변화가 없거나 90분이 넘으면 종료
                             if (now - startAt > 90 * 60 * 1000 || now - lastActiveAt > 180 * 1000) {
                                 stopWatch();
@@ -2459,7 +3422,8 @@ class HeadlessWebBridge(
                             if (cur.count > before.count || (cur.text && cur.text !== before.text)) {
                                 candidate = cur.text;
                             }
-                            if (!candidate && (cur.count === 0 || useBodyFallback) && document.body) {
+                            // Gemini 는 답변 칸이 생기기 전 화면에 늘어난 글이 내가 보낸 질문이라 본문 전체로 대신 읽지 않음
+                            if (!candidate && (useBodyFallback || (cur.count === 0 && kind !== 'GEMINI_WEB')) && document.body) {
                                 var bodyText = document.body.innerText || '';
                                 if (bodyText.length > beforeBodyLen + promptText.length + 5) {
                                     candidate = bodyText.slice(beforeBodyLen).trim();
@@ -2486,6 +3450,8 @@ class HeadlessWebBridge(
                             }
                         }
                         window.__mbtaSetInterval = setCheckInterval;
+                        window.__mbtaAnchor = null;
+                        window.__mbtaCheck = check;
                         setCheckInterval(checkMs);
                         // 생성이 끝나는 순간(중지 버튼이 사라짐)은 확인 간격을 기다리지 않고 바로 확인
                         var wasStreaming = false, lastProbeAt = 0;
@@ -2514,9 +3480,19 @@ class HeadlessWebBridge(
                 }
 
                 var waitTries = 0;
+                var readyTries = 0, lastRowCount = -1, sameRowCount = 0;
+                // claude.ai/code 의 기존 대화: 대화 줄이 나타나고 수가 1.2초 동안 그대로일 때까지 기다림 (최대 20초)
+                function transcriptReady() {
+                    if (!isCodeWeb || !/\/code\/session_/.test(location.pathname || '')) return true;
+                    var count = queryAllDeep('[data-testid="transcript-row"], [data-testid="user-message"]').length;
+                    sameRowCount = (count > 0 && count === lastRowCount) ? sameRowCount + 1 : 0;
+                    lastRowCount = count;
+                    return sameRowCount >= 3 || ++readyTries >= 50;
+                }
                 var waitTimer = setInterval(function() {
                     if (window.__mbtaReqId !== reqId) { clearInterval(waitTimer); return; }
                     var found = findAnyEditable();
+                    if (found && !transcriptReady()) return;
                     if (found) {
                         clearInterval(waitTimer);
                         proceedWithInput(found);
@@ -2548,6 +3524,17 @@ class HeadlessWebBridge(
     }
 
     companion object {
+        /** 새로고침 전 화면이 아니고 내용이 생긴 웹 화면인지 */
+        private const val NEW_PAGE_UP_JS =
+            "(!window.__mbtaOldPage && /^https?:/.test(location.protocol) && !!document.body && document.body.getElementsByTagName('*').length > 0)"
+
+        /** 새로고침 전에 열린 화면의 세션 목록을 읽어 보는 시간 */
+        /** 답변이 끝난 뒤 목록을 읽기까지의 여유 (대기 중인 다음 전송이 먼저 시작되게) */
+        private const val AFTER_REPLY_DELAY_MS = 1_500L
+        /** 답변 뒤에 같은 목록의 메뉴를 다시 여는 최소 간격 */
+        private const val LIST_REREAD_MS = 10 * 60_000L
+        private const val EARLY_SESSIONS_MS = 2_000L
+
         private const val MOBILE_UA =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
         /** React/Radix 메뉴는 click만으로는 안 열리는 경우가 있어 포인터/마우스 이벤트 전체를 발생시킴 */
@@ -2610,21 +3597,99 @@ class HeadlessWebBridge(
                 try { st = window.getComputedStyle(node); } catch (e) {}
                 if (st && (st.display === 'none' || st.visibility === 'hidden')) return;
                 if (tag === 'br') { out.push('\n'); return; }
+                // 웹이 모양으로만 보여주는 구조는 글자로 읽히지 않으므로 마크다운 기호로 남김
+                if (tag === 'hr') { out.push('\u0002---\u0002'); return; }
+                // 목록의 번호·글머리는 브라우저가 그려 넣는 표시라 직접 붙임
+                if (tag === 'li') {
+                    var num = listNumber(node);
+                    var body = trimBreaks(innerOf(node, inPre));
+                    if (body) {
+                        var indent = '';
+                        for (var d = listDepth(node); d > 0; d--) indent += '\u0003\u0003';
+                        var marker = num !== null ? num + '.' : '-';
+                        out.push('\u0001' + indent + marker + (body.indexOf('```') === 0 ? '\n' : ' ') + body + '\u0001');
+                    }
+                    return;
+                }
+                if (!inPre) {
+                    var level = /^h[1-6]$/.test(tag) ? Number(tag.charAt(1)) : 0;
+                    if (level) {
+                        var title = trimBreaks(innerOf(node, false)).replace(/[\u0001\u0002\n]+/g, ' ').replace(/\*\*/g, '');
+                        if (title) out.push('\u0002' + '######'.slice(0, level) + ' ' + title + '\u0002');
+                        return;
+                    }
+                    if (tag === 'blockquote') {
+                        var quoted = finishText(innerOf(node, false));
+                        if (quoted) out.push('\u0002' + quoted.split('\n').map(function(l) { return '> ' + l; }).join('\n') + '\u0002');
+                        return;
+                    }
+                    var wrap = (tag === 'strong' || tag === 'b') ? '**' : (tag === 'code' ? '`' : '');
+                    var href = tag === 'a' ? String(node.getAttribute('href') || '') : '';
+                    if (wrap || /^https?:\/\/[^)\s]+$/.test(href)) {
+                        var raw = innerOf(node, false);
+                        var word = raw.trim();
+                        // 여러 줄이거나 안에 코드 블록이 있으면 기호를 붙이지 않음
+                        if (word && !/[\u0001\u0002\n]/.test(word) && !(wrap === '`' && word.indexOf('`') >= 0)) {
+                            if (wrap) out.push(raw.replace(word, function() { return wrap + word + wrap; }));
+                            else if (word !== href && word.indexOf(']') < 0) out.push(raw.replace(word, function() { return '[' + word + '](' + href + ')'; }));
+                            else out.push(raw);
+                            return;
+                        }
+                        if (wrap === '`' || href) { out.push(raw); return; }
+                    }
+                }
                 var isPre = (tag === 'pre');
                 var block = st ? (st.display !== 'inline' && st.display !== 'inline-block' && st.display !== 'contents')
                                : /^(div|p|pre|li|ul|ol|h[1-6]|table|tr|blockquote)$/.test(tag);
-                var hardBlock = /^(p|h[1-6]|ul|ol|blockquote|table)$/.test(tag);
+                var hardBlock = /^(p|ul|ol|table)$/.test(tag) && !(/^(ul|ol)$/.test(tag) && listDepth(node) > 0);
                 var BRK = hardBlock ? '\u0002' : '\u0001';
                 if (isPre) out.push('\n```\n'); else if (block) out.push(BRK);
                 var kids = node.shadowRoot ? node.shadowRoot.childNodes : node.childNodes;
                 for (var i = 0; i < kids.length; i++) rowWalk(kids[i], out, inPre || isPre);
                 if (isPre) out.push('\n```\n'); else if (block) out.push(BRK);
             }
-            function rowText(row) {
-                var out = [];
-                rowWalk(row, out, false);
+            function innerOf(node, inPre) {
+                var sub = [];
+                var kids = node.shadowRoot ? node.shadowRoot.childNodes : node.childNodes;
+                for (var i = 0; i < kids.length; i++) rowWalk(kids[i], sub, inPre);
+                return sub.join('');
+            }
+            function trimBreaks(s) {
+                return s.replace(/^[\s\u0001\u0002]+/, '').replace(/[\s\u0001\u0002]+$/, '');
+            }
+            // 바깥에 있는 목록 항목 수 (하위 목록의 들여쓰기)
+            function listDepth(node) {
+                var depth = 0;
+                for (var p = node.parentElement; p; p = p.parentElement) {
+                    if ((p.tagName || '').toLowerCase() === 'li') depth++;
+                }
+                return depth;
+            }
+            // 번호 목록(ol) 항목의 번호. ol 의 start 와 항목의 value 를 따르고, 번호 목록이 아니면 null
+            function listNumber(li) {
+                var list = li.parentElement;
+                if (!list || (list.tagName || '').toLowerCase() !== 'ol') return null;
+                var start = parseInt(list.getAttribute('start'), 10);
+                var n = isNaN(start) ? 1 : start;
+                var items = list.childNodes;
+                for (var i = 0; i < items.length; i++) {
+                    var it = items[i];
+                    if (it.nodeType !== 1 || (it.tagName || '').toLowerCase() !== 'li') continue;
+                    var value = parseInt(it.getAttribute('value'), 10);
+                    if (!isNaN(value)) n = value;
+                    if (it === li) return n;
+                    n++;
+                }
+                return null;
+            }
+            // ChatGPT·Gemini 답변: 평소에는 innerText, 목록·제목·표·굵은 글씨가 있으면 구조가 빠지지 않게 rowText 로 읽음
+            function plainReplyText(node) {
+                if (node.querySelector && node.querySelector('ol, ul, h1, h2, h3, h4, table, blockquote, strong, b')) return rowText(node);
+                return (node.innerText || '').trim();
+            }
+            function finishText(joined) {
                 // 블록 경계: 중첩 div가 빈 줄을 만들지 않도록 연속 경계는 하나로 합침 (문단/제목/목록만 빈 줄 유지)
-                var t = out.join('')
+                var t = joined
                     .replace(/([\u0001\u0002])[ \t]+/g, '$1').replace(/[ \t]+([\u0001\u0002])/g, '$1')
                     .replace(/[\u0001\u0002]*\u0002[\u0001\u0002]*/g, '\n\n')
                     .replace(/\u0001+/g, '\n')
@@ -2632,7 +3697,14 @@ class HeadlessWebBridge(
                     .replace(/\n[ \t]+/g, '\n')
                     .replace(/\n{3,}/g, '\n\n')
                     .replace(/\n(Text|text|plaintext|bash|shell|sh|json|kotlin|kt|python|py|js|javascript|ts|typescript|html|css|xml|yaml|yml|java|sql|diff|markdown|md)[ \t]*\n+```/g, '\n```')
-                    .trim();
+                    .trim()
+                    .replace(/\u0003/g, ' ');
+                return t;
+            }
+            function rowText(row) {
+                var out = [];
+                rowWalk(row, out, false);
+                var t = finishText(out.join(''));
                 return t.replace(/^Claude\s*(응답|said|responded)\s*[:：]\s*/i, '');
             }
             // Claude 웹 답변: 본문(markdown) 영역만 읽어 낭독용 제목·생각 요약·버튼 글자를 제외
@@ -2652,10 +3724,175 @@ class HeadlessWebBridge(
         """
 
         /** 모델/effort 선택 버튼 찾기: 입력창 근처의 '모델명+숫자' 버튼 우선 (사이드바의 'Claude' 같은 버튼을 잘못 고르지 않도록) */
+        /** 메뉴 항목 글자가 고른 모델인지 판정. 등급 1=완전 일치, 2=항목이 이름을 포함, 3=이름의 단어를 모두 포함, 0=아님 */
+        private const val MODEL_MATCH_JS = """
+            // 이미 선택된 항목인지. 가장 가까운 선택 항목 하나만 확인 (더 바깥의 상태를 보면 다른 모델도 선택된 것으로 오판)
+            function isChecked(el) {
+                for (var p = el, i = 0; p && p.getAttribute && i < 4; i++, p = p.parentElement) {
+                    var role = p.getAttribute('role');
+                    if (role === 'menuitemradio' || role === 'option') {
+                        return p.getAttribute('aria-checked') === 'true' || p.getAttribute('aria-selected') === 'true';
+                    }
+                    if (role === 'menu' || role === 'listbox' || role === 'group') return false;
+                }
+                return false;
+            }
+            function modelMatcher(target) {
+                // 정규화: 소문자, 공백/하이픈 제거. 점은 버전 숫자 사이만 남김 (5 와 5.5 를 구분)
+                function normText(s) { return (s || '').toLowerCase().replace(/[\s\-]+/g, ' ').replace(/\.(?![0-9])/g, '').replace(/(^|[^0-9])\./g, '$1').replace(/ /g, ''); }
+                // 숫자로 시작하거나 끝나는 이름은 그 앞뒤에 숫자나 '.'으로 이어진 숫자가 있으면 다른 버전
+                function has(text, name) {
+                    for (var i = text.indexOf(name); i !== -1; i = text.indexOf(name, i + 1)) {
+                        var headOk = !/^[0-9]/.test(name) || !/[0-9]\.?$/.test(text.slice(0, i));
+                        var tailOk = !/[0-9]$/.test(name) || !/^\.?[0-9]/.test(text.slice(i + name.length));
+                        if (headOk && tailOk) return true;
+                    }
+                    return false;
+                }
+                var targetN = normText(target);
+                // 웹 메뉴에는 회사 이름이 없음 (Gemini 웹의 항목은 '4 Neon', '4 Hydrogen')
+                var toks = String(target).toLowerCase().split(/[\s\-]+/).filter(function(t) { return t && t !== 'claude' && t !== 'gemini'; });
+                return function(txt) {
+                    var nt = normText(txt);
+                    if (!nt || !targetN) return 0;
+                    if (nt === targetN) return 1;
+                    if (has(nt, targetN)) return 2;
+                    if (toks.length && toks.every(function(t) { return has(nt, normText(t)); })) return 3;
+                    return 0;
+                };
+            }
+        """
+
+        /** 모델 메뉴에서 읽은 항목 글자 → 모델 이름 목록. effort 항목과 업그레이드 안내 항목은 뺌 */
+        private const val MODEL_LIST_JS = """
+            // 모델 버튼을 다시 눌러 닫음. Claude Code 에서는 Escape 가 진행 중인 답변을 멈출 수 있어 보내지 않음
+            function closeModelMenu(picker, stillOpen) {
+                // 닫혀 있는데 누르면 오히려 열림
+                if (!stillOpen()) return;
+                fullClick(picker);
+                setTimeout(function() {
+                    if (!stillOpen() || location.pathname.indexOf('/code') === 0) return;
+                    var menu = document.querySelector('[role="menu"], [role="listbox"]') || document.body;
+                    menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
+                }, 250);
+            }
+            // 선택 표시 아이콘의 글자(check 등)는 뺀 메뉴 항목의 줄
+            function menuLines(text) {
+                return String(text || '').split('\n').map(function(l) { return l.trim(); }).filter(function(l) {
+                    return l && !/^(check|check_circle|done|lock|expand_more|expand_less|keyboard_arrow_(up|down)|chevron_right)$/i.test(l);
+                });
+            }
+            var EFFORT_LINE = /^(낮음|중간|보통|높음|매우 높음|엑스트라|최대|low|medium|high|extra high|extra|x-?high|max)( |$)/i;
+            // 모델 메뉴 항목 중 effort 만 웹에 보이는 글자로
+            function effortNames(items) {
+                var names = [];
+                for (var i = 0; i < items.length; i++) {
+                    var first = menuLines(items[i].text)[0] || '';
+                    var m = EFFORT_LINE.exec(first);
+                    if (m && names.indexOf(m[1]) < 0) names.push(m[1]);
+                }
+                return names;
+            }
+            // Claude 는 'effort' 하위 메뉴, Gemini 는 모델 메뉴 아래의 '사고 수준' 펼침 줄
+            function openEffortSubmenu(visBefore) {
+                var items = queryAllDeep('[role="menuitem"], [role="button"], button, [aria-expanded]');
+                var best = null;
+                var bestLength = 0;
+                for (var i = 0; i < items.length; i++) {
+                    if (visBefore.has(items[i]) || !isShown(items[i])) continue;
+                    var text = menuLines(items[i].innerText).join(' ');
+                    if (!/^(노력|effort|사고 수준|thinking level)/i.test(text)) continue;
+                    // 겹쳐 있으면 안쪽(글이 가장 짧고 뒤에 나오는 것)을 누름
+                    if (!best || text.length <= bestLength) { best = items[i]; bestLength = text.length; }
+                }
+                // 이미 펼쳐져 있으면 누르지 않음 (누르면 접힘)
+                if (!best || best.getAttribute('aria-expanded') === 'true') return false;
+                fullClick(best);
+                return true;
+            }
+            function modelNames(items) {
+                var names = [];
+                for (var i = 0; i < items.length; i++) {
+                    if (/upsell/i.test(items[i].testId || '')) continue;
+                    var lines = menuLines(items[i].text);
+                    if (!lines.length) continue;
+                    if (EFFORT_LINE.test(lines[0])) continue;
+                    // 설명이 첫 줄인 메뉴(Gemini)는 버전 숫자가 있는 짧은 줄이 모델 이름
+                    var name = lines.filter(function(l) { return /[0-9]/.test(l) && l.length <= 24; })[0] || lines[0];
+                    // 용도 이름으로 저장된 선택도 모델 이름으로 보여줄 수 있게 짝을 남김
+                    if (name !== lines[0] && typeof window !== 'undefined') {
+                        (window.__mbtaModelAlias = window.__mbtaModelAlias || {})[lines[0]] = name;
+                    }
+                    if (name.length <= 40 && names.indexOf(name) < 0) names.push(name);
+                }
+                return names;
+            }
+        """
+
+        /** claude.ai 의 모델 변경 확인창 처리. 고른 모델 이름이 적힌 확인창에서만 '모델 변경'을 누름 */
+        private const val MODEL_CONFIRM_JS = """
+            function modelConfirmDialog() {
+                var ds = queryAllDeep('[role="alertdialog"]');
+                for (var i = 0; i < ds.length; i++) {
+                    if (/모델을 변경|(change|switch) (the )?model/i.test(ds[i].innerText || '')) return ds[i];
+                }
+                return null;
+            }
+            function dialogButton(dialog, pattern) {
+                var bs = dialog.querySelectorAll('button');
+                for (var i = 0; i < bs.length; i++) {
+                    if (!bs[i].disabled && pattern.test((bs[i].innerText || '').trim())) return bs[i];
+                }
+                return null;
+            }
+            function confirmModelChange(target) {
+                var dialog = modelConfirmDialog();
+                if (!dialog) return false;
+                var body = (dialog.innerText || '').toLowerCase();
+                var words = String(target).toLowerCase().split(/[^a-z]+/).filter(function(w) { return w.length > 2 && w !== 'claude'; });
+                if (!words.length || !words.every(function(w) { return body.indexOf(w) !== -1; })) return false;
+                var ok = dialogButton(dialog, /^(모델 변경|change model|switch model)$/i);
+                if (!ok) return false;
+                ok.click();
+                return true;
+            }
+            function dismissModelConfirm() {
+                var dialog = modelConfirmDialog();
+                var cancel = dialog && dialogButton(dialog, /^(취소|cancel)$/i);
+                if (cancel) cancel.click();
+            }
+        """
+
+        private const val WAIT_JS = """
+            // stepMs 간격으로 확인. find(지난 ms) 가 값을 주면 바로 done(값), limitMs 가 지나면 done(null)
+            function waitFor(find, limitMs, stepMs, done) {
+                var waited = 0;
+                (function check() {
+                    var value = null;
+                    try { value = find(waited); } catch (e) {}
+                    if (value) { done(value); return; }
+                    if (waited >= limitMs) { done(null); return; }
+                    waited += stepMs;
+                    setTimeout(check, stepMs);
+                })();
+            }
+            // read 가 같은 sig 를 연속 두 번 줄 때만 값을 돌려줌 (그리는 중인 메뉴를 읽지 않게)
+            function whenStable(read) {
+                var last = null;
+                return function(waited) {
+                    var value = read(waited);
+                    var same = !!value && value.sig === last;
+                    last = value ? value.sig : null;
+                    return same ? value : null;
+                };
+            }
+        """
+
         private const val PICKER_FIND_JS = """
             function pickerLabel(b) { return ((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || '')).trim(); }
             var VNUM = /(opus|sonnet|haiku|fable|gemini|gpt|neon|hydrogen)[^a-z0-9]{0,3}\d/i;
-            function findPicker() {
+            // strictOnly: 모델 이름·모델 선택이 분명한 버튼만 (화면이 덜 그려진 때 다른 버튼을 고르지 않게)
+            function findPicker(strictOnly) {
                 var inputs = queryAllDeep('[contenteditable="true"], textarea, [role="textbox"]');
                 for (var i = 0; i < inputs.length; i++) {
                     var p = inputs[i];
@@ -2670,8 +3907,12 @@ class HeadlessWebBridge(
                 var last = null;
                 for (var k = 0; k < all.length; k++) { if (VNUM.test(pickerLabel(all[k]))) last = all[k]; }
                 if (last) return last;
+                for (var n = 0; n < all.length; n++) {
+                    if (/모드 선택|모델 선택|mode picker|model selector|select (a )?model/i.test(pickerLabel(all[n]))) return all[n];
+                }
+                if (strictOnly) return null;
                 for (var m = 0; m < all.length; m++) {
-                    if (/gemini|claude|gpt|sonnet|opus|haiku|neon|hydrogen|model|모델/i.test(pickerLabel(all[m]))) return all[m];
+                    if (/gemini|claude|gpt|sonnet|opus|haiku|neon|hydrogen|model|모델|모드 선택/i.test(pickerLabel(all[m]))) return all[m];
                 }
                 return null;
             }
