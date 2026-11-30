@@ -2237,9 +2237,13 @@ private fun ExistingSessionList(
     var loading by remember(conn.id, reloadNonce) { mutableStateOf(true) }
     var items by remember(conn.id, reloadNonce) { mutableStateOf<List<com.mbta.app.webview.ExternalSessionItem>>(emptyList()) }
 
+    var stale by remember(conn.id, reloadNonce) { mutableStateOf(false) }
+
     LaunchedEffect(conn.id, reloadNonce) {
         if (conn.usesHiddenWebBridge()) {
-            items = headlessWebBridge.refreshAndFetchSessions(conn.id, conn.kind, conn.endpointUrl)
+            val read = headlessWebBridge.refreshAndFetchSessions(conn.id, conn.kind, conn.endpointUrl) { items = it }
+            stale = read.isEmpty() && items.isNotEmpty()
+            if (!stale) items = read
             loading = false
         } else {
             val bridgeKind = if (conn.endpointUrl.lowercase().contains("/agy")) "agy" else "claude"
@@ -2249,7 +2253,8 @@ private fun ExistingSessionList(
     }
 
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (loading) {
+                    // 먼저 보여줄 목록이 있으면 갱신 중에도 목록을 보여줌
+                    if (loading && items.isEmpty()) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -2286,6 +2291,9 @@ private fun ExistingSessionList(
                         }
                         TextButton(onClick = { reloadNonce++ }) { Text("다시 불러오기", fontSize = 12.sp) }
                     } else {
+                        com.mbta.app.network.AiApiClient.webListStatus(loading, stale)?.let {
+                            Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         LazyColumn(
                             modifier = Modifier.heightIn(max = 260.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)

@@ -662,14 +662,19 @@ fun SessionPane(
             if (connection != null) {
                 var dynamicModels by remember(connection.id, connection.endpointUrl) { mutableStateOf<List<String>>(emptyList()) }
                 var loadingModels by remember(connection.id) { mutableStateOf(false) }
+                var staleModels by remember(connection.id) { mutableStateOf(false) }
                 LaunchedEffect(showModelMenu, connection.id) {
                     if (showModelMenu) {
                         loadingModels = true
                         // 웹은 이 세션의 창에서 읽음. 이전에 읽은 목록은 남기지 않고 새로 받음
                         if (connection.usesHiddenWebBridge()) dynamicModels = emptyList()
-                        dynamicModels = com.mbta.app.network.AiApiClient.fetchAvailableModels(
+                        staleModels = false
+                        val read = com.mbta.app.network.AiApiClient.fetchAvailableModels(
                             connection, com.mbta.app.model.webSessionKey(connection.id, session.id)
-                        )
+                        ) { dynamicModels = it }
+                        // 갱신에 실패하면 먼저 보여준 목록을 남기고 알림
+                        staleModels = read.isEmpty() && dynamicModels.isNotEmpty() && connection.usesHiddenWebBridge()
+                        if (!staleModels) dynamicModels = read
                         loadingModels = false
                     }
                 }
@@ -728,6 +733,10 @@ fun SessionPane(
                                     enabled = false,
                                     onClick = {}
                                 )
+                            }
+                            val listStatus = com.mbta.app.network.AiApiClient.webListStatus(loadingModels, staleModels)
+                            if (connection.usesHiddenWebBridge() && models.isNotEmpty() && listStatus != null) {
+                                DropdownMenuItem(text = { Text(listStatus, fontSize = 11.sp) }, enabled = false, onClick = {})
                             }
                             models.forEach { m ->
                                 DropdownMenuItem(

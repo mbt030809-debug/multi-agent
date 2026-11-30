@@ -34,11 +34,15 @@ internal fun WebEffortChip(
     var open by remember(webKey) { mutableStateOf(false) }
     var loading by remember(webKey) { mutableStateOf(false) }
     var efforts by remember(webKey) { mutableStateOf<List<String>>(emptyList()) }
+    var stale by remember(webKey) { mutableStateOf(false) }
     LaunchedEffect(open, webKey) {
         if (open) {
             loading = true
             efforts = emptyList()
-            efforts = com.mbta.app.network.AiApiClient.fetchWebEfforts(connection, webKey)
+            stale = false
+            val read = com.mbta.app.network.AiApiClient.fetchWebEfforts(connection, webKey) { efforts = it }
+            stale = read.isEmpty() && efforts.isNotEmpty()
+            if (!stale) efforts = read
             loading = false
         }
     }
@@ -68,6 +72,10 @@ internal fun WebEffortChip(
                     enabled = false,
                     onClick = {}
                 )
+            }
+            val listStatus = com.mbta.app.network.AiApiClient.webListStatus(loading, stale)
+            if (efforts.isNotEmpty() && listStatus != null) {
+                DropdownMenuItem(text = { Text(listStatus, fontSize = 11.sp) }, enabled = false, onClick = {})
             }
             efforts.forEach { effort ->
                 DropdownMenuItem(

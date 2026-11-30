@@ -70,6 +70,12 @@ class HeadlessWebBridge(
     private val targetUrls = mutableMapOf<String, String>()
     /** 선택창을 열어 새로 불러오기 시작한 시각 — 속도 진단 로그용 */
     private val refreshStartedAt = mutableMapOf<String, Long>()
+    /**
+     * 마지막으로 읽은 목록. 선택창을 열면 바로 보여주고 웹에서 다시 읽어 바꿈.
+     * 앱이 켜져 있는 동안만 기억하며 저장하지 않음
+     */
+    private val lastModelLists = mutableMapOf<String, List<String>>()
+    private val lastSessionLists = mutableMapOf<String, List<ExternalSessionItem>>()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val logs = ArrayDeque<String>()
 
@@ -442,12 +448,19 @@ class HeadlessWebBridge(
      * 사용자가 누른 버튼의 동작: 창을 활성화하고, 할 수 있으면 새로 불러온 뒤 block 을 실행.
      * block 의 인자는 이번에 화면을 새로 불러왔는지 여부.
      */
-    private suspend fun <T> userAction(key: String, url: String, label: String, block: suspend (Boolean) -> T): T =
+    private suspend fun <T> userAction(
+        key: String,
+        url: String,
+        label: String,
+        beforeRefresh: suspend () -> Unit = {},
+        block: suspend (Boolean) -> T
+    ): T =
         withContext(Dispatchers.Main) {
             lockFor(key).withLock {
                 activate(key)
                 try {
                     val startedAt = System.currentTimeMillis()
+                    beforeRefresh()
                     val fresh = refreshPage(key, url, label)
                     val result = block(fresh)
                     log("refreshTiming key=$key by=$label 읽기 끝=${System.currentTimeMillis() - startedAt}ms loaded=${loadedUrls[key]}")
@@ -1086,11 +1099,29 @@ class HeadlessWebBridge(
     }
 
     /** 웹 화면의 모델 메뉴를 열어 지금 고를 수 있는 모델 이름을 읽고 닫음. 이름은 저장하지 않으며, 읽지 못하면 빈 목록 */
-    suspend fun listWebModels(key: String, url: String, efforts: Boolean = false): List<String> = withContext(Dispatchers.Main) {
+    suspend fun listWebModels(
+        key: String,
+        url: String,
+        efforts: Boolean = false,
+        onEarly: (List<String>) -> Unit = {}
+    ): List<String> = withContext(Dispatchers.Main) {
+        // 모델 목록은 연결마다 같고, effort 는 세션의 모델에 따라 달라 창마다 기억
+        val cacheKey = if (efforts) "efforts:$key" else "models:${key.substringBefore('#')}"
+        val remembered = lastModelLists[cacheKey]
+        if (remembered != null) onEarly(remembered)
         // 전송·생성 중에는 메뉴를 열면 입력이 섞이거나 답변에 영향을 줄 수 있어 읽지 않음
         if (isAnswering(key)) return@withContext emptyList<String>()
         val label = if (efforts) "efforts" else "models"
-        userAction(key, url, label) { fresh ->
+        val openedAt = System.currentTimeMillis()
+        // 기억해 둔 목록이 없고 화면이 열려 있으면, 새로고침 전에 지금 화면에서 먼저 읽어 보여줌
+        val readOpenPage: suspend () -> Unit = {
+            if (remembered == null && loadedUrls[key] == true && !isAnswering(key)) {
+                val early = readModelMenu(key, efforts)
+                log("refreshTiming key=$key by=$label 먼저 보여줌=${System.currentTimeMillis() - openedAt}ms count=${early.size}")
+                if (early.isNotEmpty()) onEarly(early)
+            }
+        }
+        userAction(key, url, label, readOpenPage) { fresh ->
             if (fresh) awaitModelButton(key)
             var names = readModelMenu(key, efforts)
             // 막 나타난 버튼은 아직 동작하지 않을 수 있어 다시 읽음. 로딩이 끝난 뒤 한 번 더 읽고도 없으면 포기
@@ -1103,7 +1134,7 @@ class HeadlessWebBridge(
                 kotlinx.coroutines.delay(if (triedAfterLoad) IdleWebViewPolicy.SETTLE_MS else 1500L)
                 names = readModelMenu(key, efforts)
             }
-            if (names.isEmpty()) logRenderState(key, "$label-empty")
+            if (names.isEmpty()) logRenderState(key, "$label-empty") else lastModelLists[cacheKey] = names
             names
         }
     }
@@ -1877,17 +1908,37 @@ class HeadlessWebBridge(
     }
 
     /** 기존 세션 목록을 연 경우: 웹을 활성화·새로고침한 뒤 목록을 읽음 */
-    suspend fun refreshAndFetchSessions(key: String, kind: ConnectionKind, url: String): List<ExternalSessionItem> =
-        userAction(key, url, "sessions") {
-            val result = CompletableDeferred<List<ExternalSessionItem>>()
-            try {
-                fetchWebSessions(key, kind, url, isWanted = { !result.isCancelled }) { result.complete(it) }
-                result.await()
-            } finally {
-                // 목록을 닫으면 읽기도 멈춤
-                if (!result.isCompleted) result.cancel()
+    suspend fun refreshAndFetchSessions(
+        key: String,
+        kind: ConnectionKind,
+        url: String,
+        onEarly: (List<ExternalSessionItem>) -> Unit = {}
+    ): List<ExternalSessionItem> = withContext(Dispatchers.Main) {
+        val remembered = lastSessionLists[key]
+        if (remembered != null) onEarly(remembered)
+        val readOpenPage: suspend () -> Unit = {
+            if (remembered == null && loadedUrls[key] == true) {
+                val early = withTimeoutOrNull(EARLY_SESSIONS_MS) { awaitSessions(key, kind, url) }.orEmpty()
+                if (early.isNotEmpty()) onEarly(early)
             }
         }
+        userAction(key, url, "sessions", readOpenPage) {
+            val list = awaitSessions(key, kind, url)
+            if (list.isNotEmpty()) lastSessionLists[key] = list
+            list
+        }
+    }
+
+    private suspend fun awaitSessions(key: String, kind: ConnectionKind, url: String): List<ExternalSessionItem> {
+        val result = CompletableDeferred<List<ExternalSessionItem>>()
+        try {
+            fetchWebSessions(key, kind, url, isWanted = { !result.isCancelled }) { result.complete(it) }
+            return result.await()
+        } finally {
+            // 목록을 닫으면 읽기도 멈춤
+            if (!result.isCompleted) result.cancel()
+        }
+    }
 
     /** claude.ai/code 등 웹 화면에 떠 있는 AI 질문 카드(번호 선택지 + 건너뛰기)를 읽어 JSON으로 반환. 없으면 null */
     fun readWebQuestion(key: String, onResult: (String?) -> Unit) {
@@ -2460,6 +2511,8 @@ class HeadlessWebBridge(
         hiddenHost = null
         activeViews.clear()
         refreshStartedAt.clear()
+        lastModelLists.clear()
+        lastSessionLists.clear()
         sendHolds.clear()
         actionLocks.clear()
         sleptUrls.clear()
@@ -3041,6 +3094,9 @@ class HeadlessWebBridge(
         /** 새로고침 전 화면이 아니고 내용이 생긴 웹 화면인지 */
         private const val NEW_PAGE_UP_JS =
             "(!window.__mbtaOldPage && /^https?:/.test(location.protocol) && !!document.body && document.body.getElementsByTagName('*').length > 0)"
+
+        /** 새로고침 전에 열린 화면의 세션 목록을 읽어 보는 시간 */
+        private const val EARLY_SESSIONS_MS = 2_000L
 
         private const val MOBILE_UA =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"

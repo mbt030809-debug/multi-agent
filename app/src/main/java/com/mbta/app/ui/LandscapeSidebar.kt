@@ -258,15 +258,19 @@ private fun SidebarModelPicker(
     var dynamicModels by remember(connection.id) { mutableStateOf<List<String>>(emptyList()) }
     var showModel by remember { mutableStateOf(false) }
     var loadingModels by remember(connection.id) { mutableStateOf(false) }
+    var staleModels by remember(connection.id) { mutableStateOf(false) }
     val isWeb = connection.usesHiddenWebBridge()
     // 웹은 메뉴를 열 때마다 읽음 (그리기만 해도 웹 메뉴가 열리지 않게)
     LaunchedEffect(connection.id, showModel) {
         if (!isWeb || showModel) {
             if (isWeb) dynamicModels = emptyList()
             loadingModels = true
-            dynamicModels = com.mbta.app.network.AiApiClient.fetchAvailableModels(
+            staleModels = false
+            val read = com.mbta.app.network.AiApiClient.fetchAvailableModels(
                 connection, com.mbta.app.model.webSessionKey(connection.id, session.id)
-            )
+            ) { dynamicModels = it }
+            staleModels = read.isEmpty() && dynamicModels.isNotEmpty() && isWeb
+            if (!staleModels) dynamicModels = read
             loadingModels = false
         }
     }
@@ -314,6 +318,10 @@ private fun SidebarModelPicker(
                             fontSize = 12.sp
                         ) }, enabled = false, onClick = {})
                     }
+                }
+                val listStatus = com.mbta.app.network.AiApiClient.webListStatus(loadingModels, staleModels)
+                if (isWeb && models.isNotEmpty() && listStatus != null) {
+                    DropdownMenuItem(text = { Text(listStatus, fontSize = 11.sp) }, enabled = false, onClick = {})
                 }
                 models.forEach { m ->
                     DropdownMenuItem(
