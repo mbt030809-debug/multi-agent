@@ -261,9 +261,17 @@ class AgentGatewayTest {
     }
 
     @Test
-    fun geminiWebDoesNotApplyEffort() = runBlocking {
+    fun geminiWebAppliesEffortAsThinkingLevel() = runBlocking {
         val web = FakeWeb()
         AgentGateway(web, FakeDirect()).ask(AgentRequest(gemini, "p", "g#1", webEffort = "높음"))
+        assertEquals(1, web.calls.count { it == "switch 높음" })
+    }
+
+    @Test
+    fun chatGptWebDoesNotApplyEffort() = runBlocking {
+        val chatGpt = AiConnection(id = "o", name = "ChatGPT", kind = ConnectionKind.CHATGPT_WEB, endpointUrl = "https://chatgpt.com")
+        val web = FakeWeb()
+        AgentGateway(web, FakeDirect()).ask(AgentRequest(chatGpt, "p", "o#1", webEffort = "높음"))
         assertTrue(web.calls.none { it.startsWith("switch") })
     }
 }
