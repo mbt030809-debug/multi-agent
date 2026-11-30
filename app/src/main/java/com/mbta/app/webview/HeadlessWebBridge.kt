@@ -776,6 +776,22 @@ class HeadlessWebBridge(
         return true
     }
 
+    /** 첨부는 대화 화면이 열리고 입력칸이 그려진 뒤에 해야 함. 전송과 같은 주소로 맞추고 입력칸이 보일 때까지 최대 10초 기다림 */
+    private suspend fun awaitComposer(key: String, url: String) {
+        getOrCreateWebView(key, url)
+        navigateIfNeeded(key, url)
+        ensureLoaded(key, url)
+        val js = "(function(){$DEEP_QUERY_JS return queryAllDeep('[contenteditable=\"true\"], textarea').some(function(e){var r=e.getBoundingClientRect();return r.width>40&&r.height>12;});})()"
+        var waited = 0L
+        while (waited < 10_000L) {
+            val wv = pool[key] ?: return
+            if (evaluate(wv, js, 1500L) == "true") break
+            kotlinx.coroutines.delay(250L)
+            waited += 250L
+        }
+        log("attachFile composer key=$key waited=${waited}ms")
+    }
+
     suspend fun attachFileToWebInputSuspend(
         key: String,
         url: String,
@@ -784,6 +800,7 @@ class HeadlessWebBridge(
         base64Data: String,
         contentUri: Uri? = null
     ): Boolean {
+        withContext(Dispatchers.Main) { awaitComposer(key, url) }
         val wv = getOrCreateWebView(key, url)
         if (contentUri != null) {
             pendingAutoUploadUris[key] = contentUri
