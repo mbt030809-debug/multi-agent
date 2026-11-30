@@ -1144,17 +1144,24 @@ fun SessionPane(
                 }
             }
 
-            // Claude 웹은 / 를 열 때마다 그 세션 웹의 메뉴(명령·스킬)를 실시간으로 읽음. null 은 읽는 중
+            // Claude 웹은 입력한 글자를 그 세션 웹의 / 메뉴에 넣어 명령·스킬을 실시간으로 검색. null 은 읽는 중
             val slashOpen = inputText.startsWith("/") && !inputText.contains("\n")
-            val readsCommands = connection != null && connection.readsWebEffort() &&
+            // 웹에 넣어 검색할 수 있는 글자일 때만 (띄어쓰기 뒤는 명령의 인자)
+            val webQuery = if (slashOpen) inputText.drop(1).takeIf { q ->
+                q.all { it.code < 128 && (it.isLetterOrDigit() || it in "_:.-") }
+            } else null
+            val readsCommands = webQuery != null && connection != null && connection.readsWebEffort() &&
                 connection.kind != ConnectionKind.GEMINI_WEB
-            var webCommands by remember(session.id, connection?.id) { mutableStateOf<List<String>?>(null) }
-            LaunchedEffect(session.id, connection?.id, slashOpen) {
-                webCommands = null
-                if (slashOpen && connection != null && readsCommands) {
+            var webCommands by remember(session.id, connection?.id, webQuery) { mutableStateOf<List<String>?>(null) }
+            LaunchedEffect(session.id, connection?.id, webQuery) {
+                val query = webQuery
+                if (query != null && connection != null && readsCommands) {
+                    // 글자를 치는 동안에는 읽지 않고 잠시 멈추면 읽음
+                    kotlinx.coroutines.delay(400L)
                     webCommands = headlessWebBridge.listWebCommands(
                         com.mbta.app.model.webSessionKey(connection.id, session.id),
-                        session.webConversationUrl.ifBlank { connection.endpointUrl }
+                        session.webConversationUrl.ifBlank { connection.endpointUrl },
+                        query
                     )
                 }
             }
@@ -1163,18 +1170,19 @@ fun SessionPane(
                 val appSkills = builtInSkills + customSkills.map {
                     SlashSkill(it.command, it.title, it.description, it.promptTemplate)
                 }
-                // 웹 항목을 위에 둠. 이름이 겹치면 앱 항목만 씀
+                // 웹 항목은 웹이 검색한 결과 그대로 위에 둠. 이름이 겹치면 앱 항목만 씀
                 val appCommands = appSkills.map { it.command }.toSet()
-                val allSkills = webCommands.orEmpty().map { "/$it" }.filter { it !in appCommands }
-                    .map { SlashSkill(it, "웹", "", "$it ") } + appSkills
+                val webSkills = webCommands.orEmpty().map { "/$it" }.filter { it !in appCommands }
+                    .map { SlashSkill(it, "웹", "", "$it ") }
+                val matched = webSkills + appSkills.filter {
+                    it.command.lowercase().contains(query) || it.title.lowercase().contains(query.removePrefix("/"))
+                }
                 val webNotice = when {
                     !readsCommands -> null
-                    webCommands == null -> "웹에서 명령·스킬을 읽는 중…"
-                    webCommands.orEmpty().isEmpty() -> "웹 목록을 읽지 못함 (답변 중이거나 웹 입력칸에 글이 있으면 읽지 않음)"
+                    webCommands == null -> "웹에서 명령·스킬을 찾는 중…"
+                    webCommands.orEmpty().isEmpty() -> "웹에서 찾지 못함 (답변 중이거나 웹 입력칸에 글이 있으면 읽지 않음)"
+                    webQuery.isNullOrEmpty() -> "스킬은 이름을 이어서 입력하면 웹에서 검색"
                     else -> null
-                }
-                val matched = allSkills.filter {
-                    it.command.lowercase().contains(query) || it.title.lowercase().contains(query.removePrefix("/"))
                 }
                 if (matched.isNotEmpty() || webNotice != null) {
                     Surface(

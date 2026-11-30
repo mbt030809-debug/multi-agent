@@ -23,6 +23,7 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import com.mbta.app.model.ConnectionKind
 import java.util.UUID
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -1319,27 +1320,30 @@ class HeadlessWebBridge(
     }
 
     /**
-     * 웹 입력칸의 / 메뉴(명령·스킬) 이름을 지금 화면에서 읽음. 저장해 두지 않고 부를 때마다 새로 읽음.
+     * 웹 입력칸에 /query 를 넣어 / 메뉴(명령·스킬) 이름을 지금 화면에서 읽음. 저장해 두지 않고 부를 때마다 새로 읽음.
+     * 폰에 연결된 세션의 웹은 / 만으로는 기본 명령만 보여주고 스킬은 이름을 넣어야 나옴.
      * 새로고침하지 않으며 작성 중인 글이 있으면 건드리지 않음. 읽지 못하면 빈 목록.
      */
-    suspend fun listWebCommands(key: String, url: String): List<String> = withContext(Dispatchers.Main) {
+    suspend fun listWebCommands(key: String, url: String, query: String): List<String> = withContext(Dispatchers.Main) {
         if (isAnswering(key)) return@withContext emptyList<String>()
         ensureLoaded(key, url)
         if (loadedUrls[key] != true || isAnswering(key) || hasWebQuestion(key)) return@withContext emptyList<String>()
         lockFor(key).withLock {
             activate(key)
             try {
-                readCommandMenu(key)
+                // 읽기 시작하면 입력이 바뀌어도 끝까지 마침 (넣은 글을 지운 뒤에 다음 검색이 시작되게)
+                withContext(NonCancellable) { readCommandMenu(key, query) }
             } finally {
                 deactivate(key)
             }
         }
     }
 
-    private suspend fun readCommandMenu(key: String): List<String> {
+    private suspend fun readCommandMenu(key: String, query: String): List<String> {
         val wv = pool[key] ?: return emptyList()
         val reqId = "__lwc_$key"
         val quotedReq = JSONObject.quote(reqId)
+        val quotedQuery = JSONObject.quote(query)
         val result = CompletableDeferred<String>()
         val js = """
             (function() {
@@ -1357,18 +1361,28 @@ class HeadlessWebBridge(
                         .map(function(i) { return (i.innerText || '').trim().split('\n')[0].replace(/^\//, ''); })
                         .filter(function(n) { return /^[A-Za-z0-9][A-Za-z0-9_:.-]*$/.test(n); });
                 }
+                var query = $quotedQuery;
+                var typed = '/';
                 box.focus();
                 document.execCommand('insertText', false, '/');
+                // / 로 메뉴가 열린 뒤 검색어를 이어 넣음
+                if (query) setTimeout(function() {
+                    if (window.__mbtaListAbort || textOf(box) !== typed) return;
+                    typed += query;
+                    box.focus();
+                    document.execCommand('insertText', false, query);
+                }, 300);
                 // 스킬은 기본 명령보다 늦게 붙을 수 있어 목록이 1초 동안 그대로일 때까지 기다림
                 waitFor(function(waited) {
                     if (window.__mbtaListAbort) { latest = []; return true; }
-                    latest = read();
+                    // 검색어를 넣기 전의 목록은 읽지 않음
+                    latest = typed === '/' + query ? read() : [];
                     var sig = latest.join('|');
                     if (sig !== lastSig) { lastSig = sig; sameSince = waited; }
                     return latest.length && waited - sameSince >= 1000;
                 }, 6000, 200, function() {
-                    // 내가 넣은 / 만 지움 (그사이 다른 글이 들어왔으면 그대로 둠)
-                    if (textOf(box) === '/') {
+                    // 내가 넣은 글만 지움 (그사이 다른 글이 들어왔으면 그대로 둠)
+                    if (textOf(box) === typed) {
                         box.focus();
                         document.execCommand('selectAll');
                         document.execCommand('delete');
