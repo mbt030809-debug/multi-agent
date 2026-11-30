@@ -11,6 +11,13 @@ internal object SessionListWait {
     const val SIDEBAR_RETRY_MS = 2_000L
 
     /** afterLoadMs 가 null 이면 아직 페이지가 열리지 않음 */
+    /** 로딩이 끝나기 전에도 이 시간이 지나면 목록 버튼을 찾아 누름 */
+    const val SIDEBAR_BEFORE_LOAD_MS = 4_000L
+    const val REOPEN_AFTER_LOAD_MS = 4_000L
+
+    /** 목록을 받아도 되는지. 로딩 중이면 직전에 읽은 개수와 같아야 함 */
+    fun isReady(count: Int, lastCount: Int, loaded: Boolean): Boolean = count > 0 && (loaded || count == lastCount)
+
     fun giveUp(totalMs: Long, afterLoadMs: Long?, loadFailed: Boolean): Boolean =
         loadFailed || totalMs >= MAX_TOTAL_MS || (afterLoadMs != null && afterLoadMs >= AFTER_LOAD_MS)
 }

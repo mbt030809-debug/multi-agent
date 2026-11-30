@@ -18,4 +18,13 @@ class SessionListWaitTest {
         assertTrue(SessionListWait.giveUp(1_000L, null, true))
         assertTrue(SessionListWait.giveUp(SessionListWait.MAX_TOTAL_MS, null, false))
     }
+
+    @Test
+    fun acceptsListBeforeLoadFinishesOnceItStopsGrowing() {
+        assertFalse(SessionListWait.isReady(count = 3, lastCount = -1, loaded = false))
+        assertFalse(SessionListWait.isReady(count = 8, lastCount = 3, loaded = false))
+        assertTrue(SessionListWait.isReady(count = 8, lastCount = 8, loaded = false))
+        assertTrue(SessionListWait.isReady(count = 8, lastCount = -1, loaded = true))
+        assertFalse(SessionListWait.isReady(count = 0, lastCount = 0, loaded = false))
+    }
 }

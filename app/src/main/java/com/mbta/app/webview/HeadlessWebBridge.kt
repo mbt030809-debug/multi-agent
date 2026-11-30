@@ -68,6 +68,8 @@ class HeadlessWebBridge(
     /** 창별 버튼 동작(새로고침·목록 읽기·전환)이 겹치지 않게 순서대로 실행 */
     private val actionLocks = mutableMapOf<String, Mutex>()
     private val targetUrls = mutableMapOf<String, String>()
+    /** 선택창을 열어 새로 불러오기 시작한 시각 — 속도 진단 로그용 */
+    private val refreshStartedAt = mutableMapOf<String, Long>()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val logs = ArrayDeque<String>()
 
@@ -285,6 +287,9 @@ class HeadlessWebBridge(
                         loadedUrls[key] = true
                     }
                     log("onPageFinished key=$key url=$loadedUrl failed=${key in loadFailedKeys}")
+                    refreshStartedAt.remove(key)?.let {
+                        log("refreshTiming key=$key 로딩 끝=${System.currentTimeMillis() - it}ms")
+                    }
                     CookieManager.getInstance().flush()
                 }
 
@@ -442,15 +447,18 @@ class HeadlessWebBridge(
             lockFor(key).withLock {
                 activate(key)
                 try {
+                    val startedAt = System.currentTimeMillis()
                     val fresh = refreshPage(key, url, label)
-                    block(fresh)
+                    val result = block(fresh)
+                    log("refreshTiming key=$key by=$label 읽기 끝=${System.currentTimeMillis() - startedAt}ms loaded=${loadedUrls[key]}")
+                    result
                 } finally {
                     deactivate(key)
                 }
             }
         }
 
-    /** 새로 불러왔으면 true */
+    /** 새 화면이 나타났으면 true (읽기를 시작할 수 있음). 나머지 로딩은 기다리지 않음 */
     private suspend fun refreshPage(key: String, url: String, label: String): Boolean {
         val existing = pool[key]
         val loadedAt = loadedAtMs[key]
@@ -465,14 +473,21 @@ class HeadlessWebBridge(
             hasQuestion = hasQuestion
         )
         log("refreshPage key=$key by=$label action=$action busy=$busy question=$hasQuestion")
+        // 새로고침 전의 이전 화면에는 표시를 남겨, 그 화면을 읽지 않게 함
+        var oldPageMarked = true
+        val startedAt = System.currentTimeMillis()
         when (action) {
             WebRefreshPolicy.Action.KEEP -> return false
             WebRefreshPolicy.Action.CREATE -> {
+                refreshStartedAt[key] = startedAt
                 getOrCreateWebView(key, url)
                 showFront(key)
             }
             WebRefreshPolicy.Action.WAIT -> Unit
             WebRefreshPolicy.Action.RELOAD -> {
+                oldPageMarked = existing == null ||
+                    evaluate(existing, "(window.__mbtaOldPage = true)", 1000L) == "true"
+                refreshStartedAt[key] = System.currentTimeMillis()
                 // 불러오는 동안의 전송은 새 화면이 열릴 때까지 기다리게 함
                 loadedUrls[key] = false
                 loadFailedKeys.remove(key)
@@ -481,16 +496,40 @@ class HeadlessWebBridge(
                 existing?.reload()
             }
         }
-        val startedAt = System.currentTimeMillis()
-        while (pool[key] != null && loadedUrls[key] != true && key !in loadFailedKeys &&
+        while (loadedUrls[key] != true && key !in loadFailedKeys &&
             System.currentTimeMillis() - startedAt < WebRefreshPolicy.LOAD_TIMEOUT_MS
         ) {
+            val wv = pool[key] ?: break
+            // 표시를 남기지 못했으면 이전 화면과 구분할 수 없어 로딩이 끝날 때까지 기다림
+            if (oldPageMarked && evaluate(wv, NEW_PAGE_UP_JS, 700L) == "true") break
             touch(key)
             kotlinx.coroutines.delay(200L)
         }
-        log("refreshPage key=$key waited=${System.currentTimeMillis() - startedAt}ms loaded=${loadedUrls[key]} failed=${key in loadFailedKeys}")
+        log("refreshTiming key=$key by=$label 새 화면=${System.currentTimeMillis() - startedAt}ms loaded=${loadedUrls[key]} failed=${key in loadFailedKeys}")
         logRenderState(key, label)
         return true
+    }
+
+    /** 응답이 timeoutMs 안에 없으면 null */
+    private suspend fun evaluate(wv: WebView, js: String, timeoutMs: Long): String? {
+        val result = CompletableDeferred<String>()
+        wv.evaluateJavascript(js) { result.complete(it ?: "null") }
+        return withTimeoutOrNull(timeoutMs) { result.await() }
+    }
+
+    /** 로딩 중인 화면에 모델 버튼이 나타날 때까지 기다림. 로딩이 끝나면 바로 넘김 (읽기 스크립트가 이어서 찾음) */
+    private suspend fun awaitModelButton(key: String) {
+        val startedAt = System.currentTimeMillis()
+        val js = "(function() { $DEEP_QUERY_JS $PICKER_FIND_JS return !!findPicker(true); })();"
+        while (loadedUrls[key] != true && key !in loadFailedKeys && !isAnswering(key) &&
+            System.currentTimeMillis() - startedAt < WebRefreshPolicy.LOAD_TIMEOUT_MS
+        ) {
+            val wv = pool[key] ?: return
+            if (evaluate(wv, js, 1000L) == "true") break
+            touch(key)
+            kotlinx.coroutines.delay(300L)
+        }
+        log("refreshTiming key=$key 모델 버튼 대기=${System.currentTimeMillis() - startedAt}ms loaded=${loadedUrls[key]}")
     }
 
     private suspend fun hasWebQuestion(key: String): Boolean {
@@ -527,6 +566,7 @@ class HeadlessWebBridge(
         (keepAliveKeys - keepAlive).forEach { touch(it) }
         keepAliveKeys = keepAlive
         if (viewed == viewedKeys) return
+        (viewedKeys - viewed).forEach { touch(it) }
         viewedKeys = viewed
         applyCheckIntervals()
     }
@@ -534,6 +574,8 @@ class HeadlessWebBridge(
     fun setAppForeground(foreground: Boolean) {
         if (foreground == appForeground) return
         appForeground = foreground
+        // 앱을 벗어나는 순간부터 보던 창의 유휴 시간을 잼
+        if (!foreground) viewedKeys.forEach { touch(it) }
         applyCheckIntervals()
     }
 
@@ -569,7 +611,7 @@ class HeadlessWebBridge(
         pool.keys.toList()
             .filter {
                 IdleWebViewPolicy.shouldSleep(
-                    it in keepAliveKeys || it in activeViews,
+                    it in keepAliveKeys || it in activeViews || (appForeground && it in viewedKeys),
                     isAnswering(it),
                     now - (lastUsedAt[it] ?: now)
                 )
@@ -1049,10 +1091,16 @@ class HeadlessWebBridge(
         if (isAnswering(key)) return@withContext emptyList<String>()
         val label = if (efforts) "efforts" else "models"
         userAction(key, url, label) { fresh ->
+            if (fresh) awaitModelButton(key)
             var names = readModelMenu(key, efforts)
-            // 막 새로 불러온 화면은 버튼이 늦게 동작할 수 있어 잠시 뒤 한 번 더 읽음
-            if (names.isEmpty() && fresh && !isAnswering(key)) {
-                kotlinx.coroutines.delay(IdleWebViewPolicy.SETTLE_MS)
+            // 막 나타난 버튼은 아직 동작하지 않을 수 있어 다시 읽음. 로딩이 끝난 뒤 한 번 더 읽고도 없으면 포기
+            val retryUntil = System.currentTimeMillis() + WebRefreshPolicy.LOAD_TIMEOUT_MS
+            var triedAfterLoad = false
+            while (names.isEmpty() && fresh && !triedAfterLoad && !isAnswering(key) &&
+                System.currentTimeMillis() < retryUntil
+            ) {
+                triedAfterLoad = loadedUrls[key] == true
+                kotlinx.coroutines.delay(if (triedAfterLoad) IdleWebViewPolicy.SETTLE_MS else 1500L)
                 names = readModelMenu(key, efforts)
             }
             if (names.isEmpty()) logRenderState(key, "$label-empty")
@@ -1778,6 +1826,8 @@ class HeadlessWebBridge(
         var loadedSeenAt: Long? = null
         var sidebarDone = false
         var sidebarTriedAt = 0L
+        var clickedBeforeLoad = false
+        var lastCount = -1
 
         // 페이지가 열리기 전에는 포기하지 않고, 열린 뒤에도 목록이 그려질 때까지 더 기다림
         fun pollScrape() {
@@ -1794,16 +1844,28 @@ class HeadlessWebBridge(
                 val now = System.currentTimeMillis()
                 if (loadedSeenAt == null && loadedUrls[key] == true) loadedSeenAt = now
                 val afterLoad = loadedSeenAt?.let { now - it }
-                if (list.isNotEmpty() || SessionListWait.giveUp(now - startedAt, afterLoad, key in loadFailedKeys)) {
+                // 로딩 중인 화면은 목록이 그려지는 중일 수 있어 개수가 두 번 같을 때 받음
+                val ready = SessionListWait.isReady(list.size, lastCount, loadedUrls[key] == true)
+                lastCount = list.size
+                // 로딩 중에 누른 목록 버튼이 동작하지 않았을 수 있어, 로딩 뒤에도 비어 있으면 한 번만 다시 누름
+                if (clickedBeforeLoad && list.isEmpty() && afterLoad != null && afterLoad >= SessionListWait.REOPEN_AFTER_LOAD_MS) {
+                    clickedBeforeLoad = false
+                    sidebarDone = false
+                }
+                if (ready || SessionListWait.giveUp(now - startedAt, afterLoad, key in loadFailedKeys)) {
                     log("fetchWebSessions key=$key kind=${kind.name} waited=${now - startedAt}ms afterLoad=$afterLoad found=${list.size}")
                     onResult(list)
                 } else {
-                    if (afterLoad != null && !sidebarDone && now - sidebarTriedAt >= SessionListWait.SIDEBAR_RETRY_MS) {
+                    val mayOpenSidebar = afterLoad != null || now - startedAt >= SessionListWait.SIDEBAR_BEFORE_LOAD_MS
+                    if (mayOpenSidebar && !sidebarDone && now - sidebarTriedAt >= SessionListWait.SIDEBAR_RETRY_MS) {
                         sidebarTriedAt = now
                         wv.evaluateJavascript(openSidebarJs) { openRes ->
                             log("fetchWebSessions autoOpenSidebar key=$key res=$openRes")
                             // 한 번 눌렀거나 이미 열려 있으면 다시 누르지 않음 (다시 누르면 닫힘)
-                            if (openRes != null && (openRes.contains("clicked") || openRes.contains("already_open"))) sidebarDone = true
+                            if (openRes != null && (openRes.contains("clicked") || openRes.contains("already_open"))) {
+                                sidebarDone = true
+                                if (loadedSeenAt == null && openRes.contains("clicked")) clickedBeforeLoad = true
+                            }
                         }
                     }
                     mainHandler.postDelayed({ pollScrape() }, SessionListWait.STEP_MS)
@@ -2397,6 +2459,7 @@ class HeadlessWebBridge(
         mainHandler.removeCallbacks(idleSweep)
         hiddenHost = null
         activeViews.clear()
+        refreshStartedAt.clear()
         sendHolds.clear()
         actionLocks.clear()
         sleptUrls.clear()
@@ -2975,6 +3038,10 @@ class HeadlessWebBridge(
     }
 
     companion object {
+        /** 새로고침 전 화면이 아니고 내용이 생긴 웹 화면인지 */
+        private const val NEW_PAGE_UP_JS =
+            "(!window.__mbtaOldPage && /^https?:/.test(location.protocol) && !!document.body && document.body.getElementsByTagName('*').length > 0)"
+
         private const val MOBILE_UA =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
         /** React/Radix 메뉴는 click만으로는 안 열리는 경우가 있어 포인터/마우스 이벤트 전체를 발생시킴 */
