@@ -17,6 +17,7 @@
 | 일반 대화의 대기열·중지·재시도·알림 | `chat/ChatRunner.kt` (화면 연결은 `ui/MainScreen.kt` 의 `ChatEnv`) | 유지 | 3-2 완료 |
 | 오케 지휘 규칙·반복 | `orch/Conductor.kt`, `orch/ConductorProtocol.kt` | 유지 | - |
 | 오케를 앱에 연결 (서브 대화·상태) | `ui/MainScreen.kt` | `orch/OrchRunner` | 3 |
+| 세션 전달 (요약 → 다른 세션에 전달, 원래 대화 유지) | `chat/HandoffRunner.kt`, `chat/HandoffText.kt`, 창은 새 세션 창 + `ui/TransferHeader.kt` | 유지 | - |
 | 세션 변경·저장 | `data/SessionRepository.kt` (화면은 이 저장소만 호출, 대입·저장 지점 이동 완료) | 유지 | 3-1 완료 |
 | 웹 창 생성·휴면·확인 간격 | `webview/HeadlessWebBridge.kt`, `webview/IdleWebViewPolicy.kt` | `web/pool` | 4 |
 | 웹 전송·답변 읽기 스크립트 | `webview/HeadlessWebBridge.kt` (`buildAutomationJs`) | `web/automation` + `assets/*.js` | 4 |

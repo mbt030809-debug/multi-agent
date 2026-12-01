@@ -35,6 +35,8 @@ class HandoffRunnerTest {
         ChatMessage(id = "m$it", role = if (it % 2 == 1) MessageRole.USER else MessageRole.ASSISTANT, content = "글$it")
     }
 
+    private val earlier = listOf(ChatMessage(id = "e1", role = MessageRole.USER, content = "받는 쪽의 이전 글"))
+
     private class FakeStorage(var stored: List<AgentSession>) : SessionStorage {
         override fun loadSessions(): List<AgentSession> = stored
         override fun saveSessions(sessions: List<AgentSession>) { stored = sessions }
@@ -64,7 +66,7 @@ class HandoffRunnerTest {
 
     private class FakeEnv(private val all: List<AiConnection>) : ChatEnv, HandoffEnv {
         var failure: Triple<HandoffRequest, AiConnection?, String>? = null
-        var replacedTo: AiConnection? = null
+        var deliveredTo: String? = null
         override fun connectionList() = all
         override fun enabledConnections() = all
         override fun projectFor(session: AgentSession) = Project(id = "p", name = "프로젝트")
@@ -81,7 +83,7 @@ class HandoffRunnerTest {
         override val webCancelDelayMs = 0L
         override suspend fun gitSnapshot(dir: String) = ""
         override fun releaseWeb(key: String) {}
-        override fun onReplaced(session: AgentSession, target: AiConnection) { replacedTo = target }
+        override fun onDelivering(sourceId: String, targetId: String) { deliveredTo = targetId }
         override fun onSummaryFailed(request: HandoffRequest, failed: AiConnection?, reason: String) {
             failure = Triple(request, failed, reason)
         }
@@ -89,7 +91,12 @@ class HandoffRunnerTest {
 
     private inner class Fixture(scope: CoroutineScope, from: AiConnection = old) {
         val repo = SessionRepository(
-            FakeStorage(listOf(AgentSession(id = "s", projectId = "p", title = "t", connectionId = from.id, messages = talk)))
+            FakeStorage(
+                listOf(
+                    AgentSession(id = "s", projectId = "p", title = "t", connectionId = from.id, messages = talk),
+                    AgentSession(id = "r", projectId = "p", title = "받는 세션", connectionId = next.id, messages = earlier)
+                )
+            )
         )
         val state = ChatRunState()
         val direct = ManualDirect()
@@ -97,9 +104,10 @@ class HandoffRunnerTest {
         private val gateway = AgentGateway(NoWeb(), direct)
         val chat = ChatRunner(repo, state, gateway, scope, env)
         val runner = HandoffRunner(repo, state, gateway, scope, chat, env, env)
-        val session get() = repo.sessions.single()
-        fun request(smart: Boolean = true, summarizer: AiConnection? = null) =
-            HandoffRequest("s", next, smartSummary = smart, includeGit = false, autoSend = true, summarizer = summarizer)
+        val session get() = repo.sessions.single { it.id == "s" }
+        val receiver get() = repo.sessions.single { it.id == "r" }
+        fun request(smart: Boolean = true, summarizer: AiConnection? = null, autoSend: Boolean = true) =
+            HandoffRequest("s", "r", smartSummary = smart, includeGit = false, autoSend = autoSend, summarizer = summarizer)
     }
 
     private suspend fun until(condition: () -> Boolean) = withTimeout(5000L) { while (!condition()) yield() }
@@ -120,10 +128,49 @@ class HandoffRunnerTest {
         assertTrue(body.contains("/home/a/Main.kt"))
         assertTrue(body.contains("글3") && body.contains("글6"))
         assertFalse(body.contains("글2"))
-        assertEquals("new", f.session.connectionId)
-        assertEquals("new", f.env.replacedTo?.id)
+        assertEquals("r", f.env.deliveredTo)
+        assertEquals(false, f.state.sendingMap["s"])
         f.direct.replies[1].complete(AgentReply("확인"))
+        until { f.state.sendingMap["r"] == false }
+        // 원래 세션은 그대로, 받는 세션은 이전 대화 뒤에 붙음
+        assertEquals("old", f.session.connectionId)
+        assertEquals(talk, f.session.messages)
+        assertEquals(earlier, f.receiver.messages.take(1))
+        assertTrue(f.receiver.messages.any { it.role == MessageRole.ASSISTANT && it.content.contains("확인") })
+    }
+
+    @Test
+    fun withoutAutoSendHandoffIsOnlyShownInReceivingSession() = runBlocking {
+        val f = Fixture(this)
+        f.runner.start(f.request(smart = false, autoSend = false))
+        until { f.env.deliveredTo != null && f.receiver.messages.size == 2 }
+        assertTrue(f.receiver.messages.last().content.contains("글6"))
+        assertTrue(f.direct.requests.isEmpty())
+        assertEquals(talk, f.session.messages)
+    }
+
+    @Test
+    fun closedReceivingSessionGetsNothing() = runBlocking {
+        val f = Fixture(this)
+        f.runner.start(f.request())
+        until { f.direct.replies.size == 1 }
+        f.repo.update { list -> list.filterNot { it.id == "r" } }
+        f.direct.replies[0].complete(AgentReply(summary))
         until { f.state.sendingMap["s"] == false }
+        yield()
+        assertEquals(1, f.direct.requests.size)
+        assertEquals(null, f.env.deliveredTo)
+        assertEquals(talk, f.session.messages)
+    }
+
+    @Test
+    fun busyReceivingSessionQueuesHandoff() = runBlocking {
+        val f = Fixture(this)
+        f.state.sendingMap["r"] = true
+        f.runner.start(f.request(smart = false))
+        until { f.state.queuedPromptsMap["r"].orEmpty().isNotEmpty() }
+        assertTrue(f.state.queuedPromptsMap.getValue("r").single().contains("글6"))
+        assertTrue(f.direct.requests.isEmpty())
     }
 
     @Test
@@ -145,9 +192,10 @@ class HandoffRunnerTest {
         assertTrue(f.direct.requests[1].prompt.contains("글1"))
         f.direct.replies[1].complete(AgentReply(summary))
         until { f.direct.replies.size == 3 }
-        assertEquals("new", f.session.connectionId)
+        assertEquals("new", f.direct.requests[2].connection.id)
+        assertEquals("old", f.session.connectionId)
         f.direct.replies[2].complete(AgentReply("확인"))
-        until { f.state.sendingMap["s"] == false }
+        until { f.state.sendingMap["r"] == false }
     }
 
     @Test
@@ -192,7 +240,7 @@ class HandoffRunnerTest {
         assertEquals("new", f.direct.requests[0].connection.id)
         assertTrue(f.direct.requests[0].prompt.contains("글1") && f.direct.requests[0].prompt.contains("글6"))
         f.direct.replies[0].complete(AgentReply("확인"))
-        until { f.state.sendingMap["s"] == false }
+        until { f.state.sendingMap["r"] == false }
     }
 
     @Test

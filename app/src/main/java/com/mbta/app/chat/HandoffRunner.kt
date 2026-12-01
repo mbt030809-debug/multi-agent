@@ -23,8 +23,10 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 
 data class HandoffRequest(
+    /** 인수인계를 만드는 원래 세션 */
     val sessionId: String,
-    val target: AiConnection,
+    /** 인수인계를 받는 세션. 새로 만든 것, 불러온 것, 이미 열려 있던 것 */
+    val targetSessionId: String,
     /** true 면 AI 요약 + 최근 원문, false 면 전체 원문 */
     val smartSummary: Boolean,
     val includeGit: Boolean,
@@ -39,14 +41,14 @@ interface HandoffEnv {
     suspend fun gitSnapshot(dir: String): String
     /** 요약용으로 만든 임시 웹 창을 닫음 */
     fun releaseWeb(key: String)
-    /** 세션을 새 AI로 바꾼 직후 (웹 창 준비) */
-    fun onReplaced(session: AgentSession, target: AiConnection)
-    /** 요약 실패. 대화는 바뀌지 않았음 */
+    /** 받는 세션에 인수인계를 넣기 직전 (화면을 그 세션으로 옮김) */
+    fun onDelivering(sourceId: String, targetId: String)
+    /** 요약 실패. 아무것도 전달하지 않았음 */
     fun onSummaryFailed(request: HandoffRequest, failed: AiConnection?, reason: String)
 }
 
 /**
- * 현재 세션의 AI를 바꿔 이어서 작업. 요약에 성공한 뒤에만 기존 대화를 교체한다.
+ * 원래 세션의 맥락을 다른 세션에 전달. 원래 대화는 바꾸지 않고, 요약에 성공한 뒤에만 전달한다.
  * 진행 중에는 일반 전송과 같은 실행 상태를 써서 중지 버튼과 대기열이 그대로 동작한다.
  */
 class HandoffRunner(
@@ -64,6 +66,7 @@ class HandoffRunner(
     }
 
     fun start(request: HandoffRequest) {
+        if (request.sessionId == request.targetSessionId) return
         val session = find(request.sessionId) ?: return
         val previous = chatEnv.enabledConnections().find { it.id == session.connectionId }
         var stopped: Job? = null
@@ -104,11 +107,16 @@ class HandoffRunner(
         val dir = source.worktreePath.ifBlank { project.workDir }
         val git = if (request.includeGit && dir.isNotBlank()) env.gitSnapshot(dir) else ""
 
-        // 요약하는 동안 바뀐 이름 등을 잃지 않도록 지금 저장된 세션을 바꿈
+        // 요약하는 동안 받는 세션이 닫혔거나 AI가 꺼졌을 수 있어 지금 저장된 값을 씀
         val current = find(request.sessionId) ?: return finish(request.sessionId)
-        val target = request.target
+        val receiving = find(request.targetSessionId)
+        val target = chatEnv.enabledConnections().find { it.id == receiving?.connectionId }
+        finish(current.id)
+        if (receiving == null || target == null) {
+            chatEnv.toast("받을 세션이 닫혔거나 AI 연결이 없어 인수인계를 보내지 않았습니다", true)
+            return
+        }
         val connections = chatEnv.connectionList()
-        val isSameAi = target.id == current.connectionId
         val body = HandoffText.context(
             sessionTitle = current.title,
             fromName = previous?.name ?: "이전 AI",
@@ -121,28 +129,19 @@ class HandoffRunner(
             gitSnapshot = git
         )
         val modeLabel = if (request.smartSummary) "스마트 압축" else "전체 원문"
-        val title = if (isSameAi) {
-            "🔄 ${target.labelIn(connections)} 새 세션으로 리프레시 이관 ($modeLabel)"
-        } else {
-            "🔄 ${previous?.labelIn(connections) ?: "이전 AI"} → ${target.labelIn(connections)} 세션 이관 ($modeLabel)"
-        }
+        val title = "🔄 '${current.title}' (${previous?.labelIn(connections) ?: "이전 AI"}) → " +
+            "${target.labelIn(connections)} 세션 전달 ($modeLabel)"
         val banner = ChatMessage(
             id = "msg_${UUID.randomUUID()}",
             role = MessageRole.SYSTEM,
             content = if (request.autoSend) title else "$title\n\n$body"
         )
-        val replaced = current.copy(
-            connectionId = target.id,
-            selectedModel = if (isSameAi) current.selectedModel else "",
-            selectedEffort = if (isSameAi) current.selectedEffort else "",
-            webConversationUrl = "",
-            cliSessionId = "",
-            messages = listOf(banner)
-        )
-        repo.update { list -> list.map { if (it.id == replaced.id) replaced else it } }
-        finish(replaced.id)
-        env.onReplaced(replaced, target)
-        if (request.autoSend) chat.send(replaced, target, body)
+        env.onDelivering(current.id, receiving.id)
+        repo.update { list -> list.map { if (it.id == receiving.id) it.copy(messages = it.messages + banner) else it } }
+        // 받는 세션이 응답 중이면 대기열에 들어감
+        if (request.autoSend) find(receiving.id)?.let { chat.send(it, target, body) }
+        // 요약하는 동안 원래 세션에 쌓인 대기열은 이어서 보냄
+        if (previous != null) chat.sendNextInQueue(current.id, previous)
     }
 
     private suspend fun summarize(

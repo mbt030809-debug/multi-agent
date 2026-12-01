@@ -498,7 +498,8 @@ fun SessionPane(
     onSelectModel: (String) -> Unit,
     onSelectEffort: (String) -> Unit = {},
     showModelControls: Boolean = true,
-    onHandoffTo: (target: AiConnection, smartSummary: Boolean, includeGit: Boolean, autoSend: Boolean) -> Unit,
+    /** 이 세션을 다른 세션에 전달하는 창을 엶 */
+    onHandoff: () -> Unit,
     onDeleteSession: () -> Unit,
     onOpenTokenDashboard: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -542,7 +543,6 @@ fun SessionPane(
             )
         }
     }
-    var showHandoffDialog by remember { mutableStateOf(false) }
     // 인수인계 요약 중인 세션
     val isSummarizing = session.messages.any { it.role == MessageRole.SYSTEM && it.content.startsWith(HandoffText.PROGRESS_PREFIX) }
     var showAttachOrchDialog by remember { mutableStateOf(false) }
@@ -883,7 +883,7 @@ fun SessionPane(
             ) {
                 if (session.messages.isNotEmpty() && enabledConnections.isNotEmpty()) {
                     Surface(
-                        onClick = { showHandoffDialog = true },
+                        onClick = onHandoff,
                         shape = RoundedCornerShape(6.dp),
                         color = androidx.compose.ui.graphics.Color.Transparent,
                         modifier = Modifier.size(26.dp)
@@ -2100,118 +2100,6 @@ fun SessionPane(
             },
             dismissButton = {
                 TextButton(onClick = { showCustomModelDialog = false }) { Text("취소") }
-            }
-        )
-    }
-
-    if (showHandoffDialog) {
-        var smartSummary by remember { mutableStateOf(true) }
-        var includeGit by remember { mutableStateOf(project.workDir.isNotBlank()) }
-        var autoSend by remember { mutableStateOf(true) }
-        AlertDialog(
-            onDismissRequest = { showHandoffDialog = false },
-            title = { Text("세션 통째로 이관", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "새 탭을 만들지 않고 현재 세션에서 AI/세션을 바로 교체해 이어서 작업합니다.",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Surface(
-                            onClick = { smartSummary = true },
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (smartSummary) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, if (smartSummary) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(
-                                text = "⚡ 스마트 압축",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (smartSummary) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                            )
-                        }
-                        Surface(
-                            onClick = { smartSummary = false },
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (!smartSummary) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, if (!smartSummary) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(
-                                text = "📄 전체 원문",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (!smartSummary) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                            )
-                        }
-                    }
-                    Text(
-                        text = if (smartSummary) "기존 AI가 핵심 내용과 파일 경로를 요약하고, 최근 대화 ${HandoffText.RECENT_COUNT}개는 원문으로 보냅니다. AI 사용량이 추가로 듭니다."
-                        else "앱에 저장된 대화 전체를 요약 없이 보냅니다.",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    if (project.workDir.isNotBlank()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("Git 현재 상태(수정 파일·diff) 포함", fontSize = 12.sp)
-                            androidx.compose.material3.Switch(checked = includeGit, onCheckedChange = { includeGit = it })
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("교체 후 새 AI에 즉시 인수인계 전송", fontSize = 12.sp)
-                        androidx.compose.material3.Switch(checked = autoSend, onCheckedChange = { autoSend = it })
-                    }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-                    Text("이관할 AI 선택", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    enabledConnections.forEach { target ->
-                        val isSameAi = target.id == connection?.id
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (isSameAi) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    showHandoffDialog = false
-                                    onHandoffTo(target, smartSummary, includeGit, autoSend)
-                                }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(target.name, fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                                Text(
-                                    text = if (isSameAi) "새 세션 리프레시" else target.kind.displayLabel(),
-                                    fontSize = 10.5.sp,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showHandoffDialog = false }) {
-                    Text("닫기")
-                }
             }
         )
     }

@@ -789,12 +789,11 @@ fun MainScreen(
             headlessWebBridge.releaseWebView(key)
             forgetWebApplied(key)
         }
-        override fun onReplaced(session: AgentSession, target: AiConnection) {
-            if (target.usesHiddenWebBridge()) {
-                val key = com.mbta.app.model.webSessionKey(target.id, session.id)
-                forgetWebApplied(key)
-                headlessWebBridge.getOrCreateWebView(key, target.endpointUrl)
-                headlessWebBridge.navigateIfNeeded(key, target.endpointUrl)
+        override fun onDelivering(sourceId: String, targetId: String) {
+            // 기다리는 동안 다른 세션으로 옮겼으면 화면은 그대로 둠
+            if (activeSessionId == sourceId) {
+                activeSessionId = targetId
+                store.saveActiveSessionId(targetId)
             }
         }
         override fun onSummaryFailed(request: HandoffRequest, failed: AiConnection?, reason: String) {
@@ -804,14 +803,26 @@ fun MainScreen(
     }
     val handoffRunner = HandoffRunner(sessionRepo, chatState, gateway, scope, chatRunner, chatEnv, handoffEnv)
 
-    fun handoffSession(
-        fromSession: AgentSession,
-        targetConn: AiConnection,
-        smartSummary: Boolean = true,
-        includeGit: Boolean = true,
-        autoSend: Boolean = true
-    ) {
-        handoffRunner.start(HandoffRequest(fromSession.id, targetConn, smartSummary, includeGit, autoSend))
+    /** 세션 전달 중이면 새 세션 창이 받을 세션을 고르는 창이 됨 */
+    var pendingTransfer by remember { mutableStateOf<PendingTransfer?>(null) }
+
+    fun openTransfer(source: AgentSession) {
+        pendingTransfer = PendingTransfer(source.id, includeGit = projectOf(source).workDir.isNotBlank())
+        showNewSessionDialog = true
+    }
+
+    fun deliverHandoff(transfer: PendingTransfer, targetId: String) {
+        handoffRunner.start(
+            HandoffRequest(transfer.sourceId, targetId, transfer.smartSummary, transfer.includeGit, transfer.autoSend)
+        )
+    }
+
+    /** 새로 만든 세션을 보여줌. 세션 전달이면 원래 화면에서 요약을 진행하고 전달할 때 옮겨 감 */
+    fun openCreated(session: AgentSession, transfer: PendingTransfer?) {
+        if (transfer == null) {
+            activeSessionId = session.id
+            store.saveActiveSessionId(session.id)
+        } else deliverHandoff(transfer, session.id)
     }
 
     fun deleteSession(session: AgentSession) {
@@ -1474,7 +1485,7 @@ fun MainScreen(
                         onSelectEffort = { ef ->
                             if (primaryConn != null) selectEffortForSession(primarySession, primaryConn, ef)
                         },
-                        onHandoffTo = { target, smart, git, auto -> handoffSession(primarySession, target, smart, git, auto) },
+                        onHandoff = { openTransfer(primarySession) },
                         onDeleteSession = { deleteSession(primarySession) },
                         onOpenTokenDashboard = { showTokenDashboard = true },
                         onOpenSettings = { showSettings = true },
@@ -1537,7 +1548,7 @@ fun MainScreen(
                             onSelectEffort = { ef ->
                                 if (primaryConn != null) selectEffortForSession(primarySession, primaryConn, ef)
                             },
-                            onHandoffTo = { target, smart, git, auto -> handoffSession(primarySession, target, smart, git, auto) },
+                            onHandoff = { openTransfer(primarySession) },
                             onDeleteSession = { deleteSession(primarySession) },
                             onOpenTokenDashboard = { showTokenDashboard = true },
                             onOpenSettings = { showSettings = true },
@@ -1605,7 +1616,7 @@ fun MainScreen(
                                 val targetSess = secondarySession ?: primarySession
                                 if (secondaryConn != null) selectEffortForSession(targetSess, secondaryConn, ef)
                             },
-                            onHandoffTo = { target, smart, git, auto -> handoffSession(secondarySession ?: primarySession, target, smart, git, auto) },
+                            onHandoff = { openTransfer(secondarySession ?: primarySession) },
                             onDeleteSession = { deleteSession(secondarySession ?: primarySession) },
                             onOpenTokenDashboard = { showTokenDashboard = true },
                             onOpenSettings = { showSettings = true },
@@ -1671,7 +1682,7 @@ fun MainScreen(
                             onSelectEffort = { ef ->
                                 if (primaryConn != null) selectEffortForSession(primarySession, primaryConn, ef)
                             },
-                            onHandoffTo = { target, smart, git, auto -> handoffSession(primarySession, target, smart, git, auto) },
+                            onHandoff = { openTransfer(primarySession) },
                             onDeleteSession = { deleteSession(primarySession) },
                             onOpenTokenDashboard = { showTokenDashboard = true },
                             onOpenSettings = { showSettings = true },
@@ -1739,7 +1750,7 @@ fun MainScreen(
                                 val targetSess = secondarySession ?: primarySession
                                 if (secondaryConn != null) selectEffortForSession(targetSess, secondaryConn, ef)
                             },
-                            onHandoffTo = { target, smart, git, auto -> handoffSession(secondarySession ?: primarySession, target, smart, git, auto) },
+                            onHandoff = { openTransfer(secondarySession ?: primarySession) },
                             onDeleteSession = { deleteSession(secondarySession ?: primarySession) },
                             onOpenTokenDashboard = { showTokenDashboard = true },
                             onOpenSettings = { showSettings = true },
@@ -2062,6 +2073,8 @@ fun MainScreen(
     }
 
     val handlePickExisting: (AiConnection, com.mbta.app.webview.ExternalSessionItem) -> Unit = { conn, item ->
+        val transfer = pendingTransfer
+        pendingTransfer = null
         showNewSessionDialog = false
         showExistingSessionDialog = false
         existingPickerConnId = null
@@ -2081,8 +2094,10 @@ fun MainScreen(
             messages = listOf(loadingMsg)
         )
         sessionRepo.update { list -> list + newSess }
-        activeSessionId = newSess.id
-        store.saveActiveSessionId(newSess.id)
+        if (transfer == null) {
+            activeSessionId = newSess.id
+            store.saveActiveSessionId(newSess.id)
+        } else showToast("기존 세션의 대화를 불러온 뒤 전달합니다", false)
 
         val applyMessages: (List<ChatMessage>) -> Unit = { fetched ->
             val finalMsgs = if (fetched.isNotEmpty()) {
@@ -2097,6 +2112,8 @@ fun MainScreen(
                 )
             }
             sessionRepo.update { list -> list.map { if (it.id == sessId) it.copy(messages = finalMsgs) else it } }
+            // 불러온 대화가 덮어쓰지 않도록 다 읽은 뒤에 전달
+            if (transfer != null) deliverHandoff(transfer, sessId)
         }
 
         if (conn.usesHiddenWebBridge() && item.url.isNotBlank()) {
@@ -2131,6 +2148,7 @@ fun MainScreen(
             phoneServerJob = null
             phoneServerStatus = null
             pendingPhoneStart = null
+            pendingTransfer = null
         }
     }
 
@@ -2141,6 +2159,26 @@ fun MainScreen(
             enabledConnections = enabledConnections,
             hasWorkDir = activeProject.workDir.isNotBlank(),
             defaultIndex = validProjectSessions.size + 1,
+            confirmLabel = if (pendingTransfer == null) "생성" else "만들고 전달",
+            dialogTitle = if (pendingTransfer == null) null else "세션 전달",
+            header = pendingTransfer?.let { transfer ->
+                {
+                    TransferHeader(
+                        transfer = transfer,
+                        hasWorkDir = activeProject.workDir.isNotBlank(),
+                        openTargets = validProjectSessions.mapNotNull { s ->
+                            val conn = enabledConnections.find { it.id == s.connectionId }
+                            if (s.id == transfer.sourceId || conn == null) null
+                            else OpenTarget(s.id, s.title, conn.labelIn(enabledConnections))
+                        },
+                        onChange = { pendingTransfer = it },
+                        onPickOpen = { targetId ->
+                            showNewSessionDialog = false
+                            deliverHandoff(transfer, targetId)
+                        }
+                    )
+                }
+            },
             onDismiss = { showNewSessionDialog = false },
             onOpenSettings = {
                 showNewSessionDialog = false
@@ -2155,6 +2193,7 @@ fun MainScreen(
             phoneStatus = phoneServerStatus,
             onCreate = { title, connId, useWorktree, phone ->
                 val conn = enabledConnections.find { it.id == connId } ?: return@NewSessionDialog
+                val transfer = pendingTransfer
                 if (phone != null) {
                     // 서버가 켜진 것을 확인한 뒤에만 세션을 만듦. 폰의 서버에 연결된 새 대화 화면에서 시작
                     val start: () -> Unit = {
@@ -2170,8 +2209,8 @@ fun MainScreen(
                                         webConversationUrl = url
                                     )
                                     sessionRepo.update { list -> list + newSess }
-                                    activeSessionId = newSess.id
-                                    store.saveActiveSessionId(newSess.id)
+                                    // 서버를 기다리는 동안 바꾼 전달 방식을 따름
+                                    openCreated(newSess, pendingTransfer)
                                     phoneServerJob = null
                                     showNewSessionDialog = false
                                 },
@@ -2205,12 +2244,12 @@ fun MainScreen(
                         headlessWebBridge.getOrCreateWebView(conn.id, conn.endpointUrl)
                     }
                     sessionRepo.update { list -> list + newSess }
-                    activeSessionId = newSess.id
-                    store.saveActiveSessionId(newSess.id)
+                    openCreated(newSess, transfer)
                 }
             },
             onCreateOrchestration = { title, mainConnId, mainModel, mainEffort, subs, maxRounds, sensitivity, useWorktree ->
                 val mainConn = enabledConnections.find { it.id == mainConnId } ?: return@NewSessionDialog
+                val transfer = pendingTransfer
                 showNewSessionDialog = false
                 scope.launch {
                     val wtPath = if (useWorktree && activeProject.workDir.isNotBlank()) {
@@ -2234,8 +2273,7 @@ fun MainScreen(
                         headlessWebBridge.getOrCreateWebView(mainConn.id, mainConn.endpointUrl)
                     }
                     sessionRepo.update { list -> list + newSess }
-                    activeSessionId = newSess.id
-                    store.saveActiveSessionId(newSess.id)
+                    openCreated(newSess, transfer)
                 }
             }
         )
@@ -2528,6 +2566,10 @@ private fun NewSessionDialog(
     onOpenExisting: (AiConnection) -> Unit = {},
     headlessWebBridge: HeadlessWebBridge? = null,
     onPickExisting: (AiConnection, com.mbta.app.webview.ExternalSessionItem) -> Unit = { _, _ -> },
+    /** 세션 전달로 열었을 때의 제목, 위에 붙는 부분, 확인 버튼 글 */
+    dialogTitle: String? = null,
+    header: (@Composable () -> Unit)? = null,
+    confirmLabel: String = "생성",
     onCreate: (title: String, connectionId: String, useWorktree: Boolean, phone: PhoneRemote?) -> Unit,
     /** 폰에서 서버를 켜는 중이면 true, status 는 진행·실패 안내 */
     phoneBusy: Boolean = false,
@@ -2569,7 +2611,7 @@ private fun NewSessionDialog(
     var phone by remember { mutableStateOf(PhoneRemote.load(dialogContext)) }
     val offersPhone = !isOrchMode && mainConn?.kind == ConnectionKind.REMOTE_WEB
 
-    val titleC: @Composable () -> Unit = { Text(if (isOrchMode) "새 Orch 세션" else "새 하위 세션", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
+    val titleC: @Composable () -> Unit = { Text(dialogTitle ?: if (isOrchMode) "새 Orch 세션" else "새 하위 세션", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
     val textC: @Composable () -> Unit = {
             Column(
                 modifier = Modifier
@@ -2584,6 +2626,7 @@ private fun NewSessionDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 } else {
+                    header?.invoke()
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -2821,7 +2864,7 @@ private fun NewSessionDialog(
                         }
                     }
                 ) {
-                    Text(if (isOrchMode) "오케스트레이션 시작" else if (phoneBusy) "서버 켜는 중…" else "생성")
+                    Text(if (phoneBusy) "서버 켜는 중…" else if (header != null) confirmLabel else if (isOrchMode) "오케스트레이션 시작" else confirmLabel)
                 }
             }
     }

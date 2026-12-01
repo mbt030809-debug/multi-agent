@@ -375,8 +375,8 @@ class ChatRunner(
         }
     }
 
-    /** 취소 뒤 대기열의 다음 항목을 이어서 보냄 (이미 다른 전송이 시작됐으면 그 전송이 끝날 때 처리) */
-    private fun drainQueueAfterCancel(sessionId: String, conn: AiConnection) {
+    /** 취소·세션 전달 뒤 대기열의 다음 항목을 이어서 보냄 (이미 다른 전송이 시작됐으면 그 전송이 끝날 때 처리) */
+    fun sendNextInQueue(sessionId: String, conn: AiConnection) {
         if (state.sendingMap[sessionId] == true) return
         val q = state.queuedPromptsMap[sessionId].orEmpty()
         val next = q.firstOrNull() ?: return
@@ -420,7 +420,7 @@ class ChatRunner(
             scope.launch {
                 cancelledJob?.join()
                 if (conn.usesHiddenWebBridge()) delay(env.webCancelDelayMs)
-                drainQueueAfterCancel(session.id, conn)
+                sendNextInQueue(session.id, conn)
             }
         }
         return bridgeCancel
