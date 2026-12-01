@@ -2940,8 +2940,9 @@ class HeadlessWebBridge(
                                 'button[aria-label*="보내기"]',
                                 'button[type="submit"]'
                             ];
-                            var excludeRe = /내보내기|공유|export|share|stop|중지|취소|cancel|opus|sonnet|haiku|fable|flash|\bpro\b|모델/i;
-                            var exactSendSelectors = ['button[aria-label="메시지 보내기"]', 'button[aria-label="Send message"]'];
+                            // Claude Code 웹의 '백그라운드에서 실행: <명령 설명>' 버튼은 설명에 send·run 이 들어가도 보내기 버튼이 아님
+                            var excludeRe = /내보내기|공유|export|share|stop|중지|취소|cancel|opus|sonnet|haiku|fable|flash|\bpro\b|모델|백그라운드|background/i;
+                            var exactSendSelectors = ['button[aria-label="메시지 보내기"]', 'button[aria-label="Send message"]', 'button[aria-label="보내기"]', 'button[aria-label="Send"]'];
                             var sb = null;
                             // 1) 정확 일치 셀렉터: 요소가 있으면 가시성·화면 위치와 무관하게 첫 요소 선택 (disabled 여부는 trySend 에서 판단)
                             for (var ei = 0; ei < exactSendSelectors.length && !sb; ei++) {
@@ -3019,6 +3020,16 @@ class HeadlessWebBridge(
                                     for (var bi = 0; bi < bl.length && bi < 10; bi++) parts.push(describeBtn(bl[bi]));
                                     info += ', buttons=' + parts.join('');
                                 }
+                            } catch(e) {}
+                            // 웹이 전송을 막은 이유(연결 끊김·세션 종료 등)가 안내 문구로 떠 있을 수 있음
+                            try {
+                                var notes = [];
+                                var al = document.querySelectorAll('[role="alert"], [role="status"], [role="alertdialog"]');
+                                for (var ai = 0; ai < al.length && notes.length < 4; ai++) {
+                                    var nt = (al[ai].innerText || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+                                    if (nt && notes.indexOf(nt) < 0) notes.push(nt);
+                                }
+                                if (notes.length) info += ', notes=' + notes.join(' / ');
                             } catch(e) {}
                             return info;
                         }
