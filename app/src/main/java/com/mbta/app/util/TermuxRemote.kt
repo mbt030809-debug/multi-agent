@@ -20,7 +20,24 @@ import java.util.UUID
  */
 object TermuxRemote {
     const val PERMISSION = "com.termux.permission.RUN_COMMAND"
-    const val SETUP_HINT = "Termux 에서 ~/.termux/termux.properties 의 allow-external-apps=true 를 켜고 termux-reload-settings 를 실행했는지 확인해 주세요."
+    const val SETUP_HINT = "Termux 의 allow-external-apps 설정이 켜져 있는지 확인해 주세요. 아래 버튼으로 설정 명령을 복사할 수 있습니다."
+    const val PERMISSION_DENIED = "Termux 실행 권한이 없습니다. 앱 설정의 권한에서 허용한 뒤 '생성'을 다시 눌러 주세요."
+
+    /**
+     * 사용자가 Termux 에 붙여넣는 설정 명령. 앱은 Termux 의 파일을 고칠 수 없어 한 번은 직접 실행해야 함.
+     * 여러 번 실행해도 줄이 늘지 않음.
+     */
+    const val SETUP_COMMAND = """mkdir -p ~/.termux && { grep -qE '^[[:space:]]*allow-external-apps[[:space:]]*=[[:space:]]*true' ~/.termux/termux.properties 2>/dev/null || printf '\nallow-external-apps = true\n' >> ~/.termux/termux.properties; } && termux-reload-settings && echo 'MbtA 설정 완료'"""
+
+    /** Termux 설정이 원인일 수 있는 실패인지 */
+    fun needsSetup(message: String): Boolean = "allow-external-apps" in message
+
+    /** Termux 화면을 엶. 설치돼 있지 않으면 false */
+    fun openTermux(context: Context): Boolean {
+        val launch = context.packageManager.getLaunchIntentForPackage(TERMUX) ?: return false
+        context.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        return true
+    }
 
     private const val TERMUX = "com.termux"
     private const val BASH = "/data/data/com.termux/files/usr/bin/bash"

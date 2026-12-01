@@ -122,3 +122,20 @@ test('설정 파일이 깨져 있으면 덮어쓰지 않고, 만든 폴더를 �
     assert.strictEqual(fs.existsSync(path.join(s.home, 'fresh')), false);
   } finally { s.stop(); }
 });
+
+test('앱이 복사해 주는 설정 명령은 여러 번 실행해도 설정 줄이 하나', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../../app/src/main/java/com/mbta/app/util/TermuxRemote.kt'), 'utf8');
+  const command = source.match(/const val SETUP_COMMAND = """(.*)"""/)[1];
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mbta-setup-'));
+  try {
+    fs.mkdirSync(path.join(home, '.termux'));
+    const file = path.join(home, '.termux/termux.properties');
+    fs.writeFileSync(file, '# allow-external-apps = true');
+    for (let i = 0; i < 2; i++) {
+      const result = spawnSync(BASH, ['-c', `termux-reload-settings() { :; }\n${command}`], { env: { ...process.env, HOME: home }, encoding: 'utf8' });
+      assert.strictEqual(result.status, 0, result.stderr);
+      assert.match(result.stdout, /MbtA 설정 완료/);
+    }
+    assert.strictEqual(fs.readFileSync(file, 'utf8'), '# allow-external-apps = true\nallow-external-apps = true\n');
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});

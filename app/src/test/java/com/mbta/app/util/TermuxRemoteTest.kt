@@ -23,6 +23,7 @@ class TermuxRemoteTest {
     fun termuxRefusalIncludesSetupHint() {
         val failure = TermuxRemote.parseResult("", "", null, 2, "allow-external-apps is not set").exceptionOrNull()
         assertTrue(failure?.message.orEmpty().contains(TermuxRemote.SETUP_HINT))
+        assertTrue(TermuxRemote.needsSetup(failure?.message.orEmpty()))
     }
 
     @Test

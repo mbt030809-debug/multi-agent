@@ -2111,11 +2111,18 @@ fun MainScreen(
 
     var phoneServerJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var phoneServerStatus by remember { mutableStateOf<String?>(null) }
+    /** 권한을 허용받으면 이어서 할 세션 생성 */
+    var pendingPhoneStart by remember { mutableStateOf<(() -> Unit)?>(null) }
     val askTermuxPermission = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
     ) { granted ->
-        phoneServerStatus = if (granted) "권한을 허용했습니다. '생성'을 다시 눌러 주세요."
-        else "Termux 실행 권한이 없습니다. 안드로이드 설정 → 앱 → MbtA → 권한에서 허용해 주세요."
+        val pending = pendingPhoneStart
+        pendingPhoneStart = null
+        when {
+            !granted -> phoneServerStatus = TermuxRemote.PERMISSION_DENIED
+            pending != null -> pending()
+            else -> phoneServerStatus = "권한을 허용했습니다. '생성'을 다시 눌러 주세요."
+        }
     }
     // 대화상자를 닫으면 서버 응답을 기다리던 일을 멈춤
     LaunchedEffect(showNewSessionDialog) {
@@ -2123,6 +2130,7 @@ fun MainScreen(
             phoneServerJob?.cancel()
             phoneServerJob = null
             phoneServerStatus = null
+            pendingPhoneStart = null
         }
     }
 
@@ -2149,9 +2157,7 @@ fun MainScreen(
                 val conn = enabledConnections.find { it.id == connId } ?: return@NewSessionDialog
                 if (phone != null) {
                     // 서버가 켜진 것을 확인한 뒤에만 세션을 만듦. 폰의 서버에 연결된 새 대화 화면에서 시작
-                    if (!TermuxRemote.hasPermission(context)) {
-                        askTermuxPermission.launch(TermuxRemote.PERMISSION)
-                    } else {
+                    val start: () -> Unit = {
                         phoneServerStatus = "Termux 에서 서버를 켜는 중입니다…"
                         phoneServerJob = scope.launch {
                             TermuxRemote.ensureServer(context, phone.dir.trim(), phone.mode).fold(
@@ -2175,6 +2181,11 @@ fun MainScreen(
                                 }
                             )
                         }
+                    }
+                    if (TermuxRemote.hasPermission(context)) start()
+                    else {
+                        pendingPhoneStart = start
+                        askTermuxPermission.launch(TermuxRemote.PERMISSION)
                     }
                     return@NewSessionDialog
                 }
