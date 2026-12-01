@@ -33,6 +33,13 @@ internal data class DetectedQuestion(
     val webCard: Boolean = false
 )
 
+/**
+ * 질문창을 숨기거나 열 때 쓰는 구분값. 웹 질문 카드는 질문이 여러 개면 같은 메시지에서 다음 질문으로 바뀌므로
+ * 질문 내용까지 구분함. 그 밖의 질문은 글이 늘면 제목이 달라질 수 있어 메시지로만 구분.
+ */
+internal fun DetectedQuestion.dismissKey(messageId: String): String =
+    if (webCard) "$messageId\n$title\n${options.joinToString("\n")}" else messageId
+
 private val askMarkerRegex = Regex("<<ASK>>([\\s\\S]*?)<</ASK>>")
 
 

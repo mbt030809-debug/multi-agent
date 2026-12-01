@@ -93,6 +93,7 @@ import androidx.compose.ui.res.painterResource
 import com.mbta.app.chat.attMarkerRegex
 import com.mbta.app.chat.codeFenceRegex
 import com.mbta.app.chat.detectQuestionPrompt
+import com.mbta.app.chat.dismissKey
 import com.mbta.app.chat.parseAskMarker
 import com.mbta.app.chat.stripAttMarker
 import com.mbta.app.R
@@ -1420,18 +1421,19 @@ fun SessionPane(
 
             val lastMsg = session.messages.lastOrNull()
             val detectedQuestion = remember(lastMsg?.id, lastMsg?.content, isSending, dismissedQuestionMsgId) {
-                if (lastMsg == null || lastMsg.role != MessageRole.ASSISTANT || lastMsg.isError || lastMsg.id == dismissedQuestionMsgId) {
+                if (lastMsg == null || lastMsg.role != MessageRole.ASSISTANT || lastMsg.isError) {
                     null
                 } else {
                     val q = detectQuestionPrompt(lastMsg.content, structuredOnly = connection?.endpointUrl?.lowercase()?.let { it.contains("/claude") || it.contains("claude.ai") } == true)
-                    if (q != null && (!isSending || q.isPermission || q.webCard)) q else null
+                    if (q != null && (!isSending || q.isPermission || q.webCard) && q.dismissKey(lastMsg.id) != dismissedQuestionMsgId) q else null
                 }
             }
-            LaunchedEffect(lastMsg?.id, detectedQuestion?.isPermission, session.skipPermissions) {
+            val questionKey = lastMsg?.let { detectedQuestion?.dismissKey(it.id) }.orEmpty()
+            LaunchedEffect(lastMsg?.id, questionKey, detectedQuestion?.isPermission, session.skipPermissions) {
                 if (detectedQuestion != null && lastMsg != null) {
                     if (detectedQuestion.isPermission && session.skipPermissions && autoApprovedMsgId != lastMsg.id) {
                         autoApprovedMsgId = lastMsg.id
-                        dismissedQuestionMsgId = lastMsg.id
+                        dismissedQuestionMsgId = questionKey
                         expandedQuestionMsgId = null
                         android.widget.Toast.makeText(context, "⚡ 권한 자동 승인됨", android.widget.Toast.LENGTH_SHORT).show()
                         if (connection != null && connection.usesHiddenWebBridge() && headlessWebBridge != null) {
@@ -1441,9 +1443,9 @@ fun SessionPane(
                         } else {
                             onSendMessage("허용")
                         }
-                    } else if (autoOpenedQuestionMsgId != lastMsg.id) {
-                        autoOpenedQuestionMsgId = lastMsg.id
-                        expandedQuestionMsgId = lastMsg.id
+                    } else if (autoOpenedQuestionMsgId != questionKey) {
+                        autoOpenedQuestionMsgId = questionKey
+                        expandedQuestionMsgId = questionKey
                     }
                 }
             }
@@ -1456,7 +1458,7 @@ fun SessionPane(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { expandedQuestionMsgId = lastMsg.id }
+                        .clickable { expandedQuestionMsgId = questionKey }
                 ) {
                     Row(
                         modifier = Modifier
@@ -1487,7 +1489,7 @@ fun SessionPane(
                             modifier = Modifier
                                 .size(17.dp)
                                 .clickable {
-                                    dismissedQuestionMsgId = lastMsg.id
+                                    dismissedQuestionMsgId = questionKey
                                     expandedQuestionMsgId = null
                                     if (skipWebCardIfNeeded(context, headlessWebBridge, connection, session.id, detectedQuestion.webCard)) {
                                         skippedQuestionMsgId = lastMsg.id
@@ -1498,9 +1500,9 @@ fun SessionPane(
                 }
             }
 
-            if (detectedQuestion != null && lastMsg != null && expandedQuestionMsgId == lastMsg.id) {
-                var selectedOpts by remember(lastMsg.id) { mutableStateOf<Set<Int>>(emptySet()) }
-                var customAnswer by remember(lastMsg.id) { mutableStateOf("") }
+            if (detectedQuestion != null && lastMsg != null && expandedQuestionMsgId == questionKey) {
+                var selectedOpts by remember(questionKey) { mutableStateOf<Set<Int>>(emptySet()) }
+                var customAnswer by remember(questionKey) { mutableStateOf("") }
                 Dialog(
                     onDismissRequest = { expandedQuestionMsgId = null },
                     properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -1566,7 +1568,7 @@ fun SessionPane(
                                         val isDeny = choice == "허용 안 함" || choice == "거부"
                                         Surface(
                                             onClick = {
-                                                dismissedQuestionMsgId = lastMsg.id
+                                                dismissedQuestionMsgId = questionKey
                                                 expandedQuestionMsgId = null
                                                 if ((isApprove || isDeny) && connection != null && connection.usesHiddenWebBridge() && headlessWebBridge != null) {
                                                     headlessWebBridge.clickWebActionButton(com.mbta.app.model.webSessionKey(connection.id, session.id), choice) { clicked ->
@@ -1673,7 +1675,7 @@ fun SessionPane(
                                 ) {
                                     TextButton(
                                         onClick = {
-                                            dismissedQuestionMsgId = lastMsg.id
+                                            dismissedQuestionMsgId = questionKey
                                             expandedQuestionMsgId = null
                                             if (skipWebCardIfNeeded(context, headlessWebBridge, connection, session.id, detectedQuestion.webCard)) {
                                                 skippedQuestionMsgId = lastMsg.id
@@ -1699,7 +1701,7 @@ fun SessionPane(
                                                     append(customAnswer.trim())
                                                 }
                                             }.trim()
-                                            dismissedQuestionMsgId = lastMsg.id
+                                            dismissedQuestionMsgId = questionKey
                                             expandedQuestionMsgId = null
                                             if (detectedQuestion.webCard && connection != null && headlessWebBridge != null) {
                                                 // 웹 화면의 질문 카드에서 직접 선택/입력 (원본이 답을 기다리며 멈춰 있음)
@@ -1709,7 +1711,7 @@ fun SessionPane(
                                                     if (!ok) {
                                                         // 실패하면 질문창을 다시 살려 재시도/수동 선택이 가능하게 함
                                                         dismissedQuestionMsgId = ""
-                                                        expandedQuestionMsgId = lastMsg.id
+                                                        expandedQuestionMsgId = questionKey
                                                         android.widget.Toast.makeText(context, "웹 질문 카드에 답하지 못했습니다. 다시 시도하거나 웹 화면에서 직접 선택해 주세요.", android.widget.Toast.LENGTH_LONG).show()
                                                     } else {
                                                         android.widget.Toast.makeText(context, "웹 질문 카드에 답을 전달했습니다.", android.widget.Toast.LENGTH_SHORT).show()
