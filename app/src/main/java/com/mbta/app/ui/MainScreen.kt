@@ -1,5 +1,9 @@
 package com.mbta.app.ui
 
+import com.mbta.app.chat.RemoteMerge
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.Lifecycle
+import androidx.compose.runtime.DisposableEffect
 import android.content.Context
 import android.content.Intent
 import android.view.ViewGroup
@@ -956,14 +960,11 @@ fun MainScreen(
         val mergeFetched: (List<ChatMessage>) -> Unit = { raw ->
             // 중지·실패한 인수인계 요약의 요청과 답은 앱 대화에 가져오지 않음
             val fetched = HandoffText.withoutSummaryExchange(raw)
-            if (fetched.isNotEmpty() && sendingMap[sess.id] != true) {
-                val latestSess = sessions.find { it.id == sess.id }
-                val curNonSys = latestSess?.messages?.filter { it.role != MessageRole.SYSTEM }.orEmpty()
-                // 웹에서 긁어온 목록이 앱에 저장된 대화보다 "더 많을 때만" 뒤쪽 새 메시지를 덧붙임.
-                // (기존에는 통째로 덮어써서, 긁기가 일부만 가져오면 앱의 최신 대답이 사라질 수 있었음)
-                if (latestSess != null && fetched.size > curNonSys.size) {
-                    val toAppend = fetched.drop(curNonSys.size)
-                    sessionRepo.update { list -> list.map { if (it.id == sess.id) it.copy(messages = it.messages + toAppend) else it } }
+            if (sendingMap[sess.id] != true) {
+                val latest = sessions.find { it.id == sess.id }
+                val merged = latest?.let { RemoteMerge.merge(it.messages, fetched) }
+                if (merged != null) {
+                    sessionRepo.update { list -> list.map { if (it.id == sess.id) it.copy(messages = merged) else it } }
                 }
             }
         }
@@ -991,6 +992,33 @@ fun MainScreen(
                 mergeFetched(GitBridgeClient.fetchSessionMessages(bridgeKind, sess.cliSessionId, conn.name))
             }
         }
+    }
+
+    // 앱을 켜거나 30초 넘게 나갔다 돌아오면 보고 있는 세션의 대화를 다시 읽음.
+    // (파일 고르기처럼 잠깐 나갔다 온 때는 웹을 새로고침하지 않음)
+    var returnCount by remember { mutableIntStateOf(0) }
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        var stoppedAt = 0L
+        var first = true
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) stoppedAt = System.currentTimeMillis()
+            if (event == Lifecycle.Event.ON_RESUME) {
+                if (first || (stoppedAt > 0L && System.currentTimeMillis() - stoppedAt >= 30_000L)) returnCount++
+                first = false
+                stoppedAt = 0L
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(returnCount) {
+        if (returnCount == 0) return@LaunchedEffect
+        // 화면과 숨은 웹 창을 붙인 뒤에 읽음
+        kotlinx.coroutines.delay(800L)
+        listOfNotNull(primarySession, secondarySession.takeIf { splitMode != SplitMode.SINGLE })
+            .distinctBy { it.id }
+            .forEach { refreshSessionFromRemote(it) }
     }
 
     fun retryLastInSession(session: AgentSession, conn: AiConnection) {

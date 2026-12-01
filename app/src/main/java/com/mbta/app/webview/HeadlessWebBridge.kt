@@ -1803,6 +1803,8 @@ class HeadlessWebBridge(
                         } else {
                             txt = txt.replace(/^(?:Gemini의\s*대답|Gemini\s*said)\s*[:：]?\s*\n+/i, '').trim();
                         }
+                        // Claude 답은 받을 때와 같은 방식으로 읽음 (링크·수식·목록 유지)
+                        if (!isUser && (cls.indexOf('font-claude-response') !== -1 || cls.indexOf('font-claude-message') !== -1)) txt = replyText(el) || txt;
                         // ChatGPT·Gemini 답의 본문에 링크·수식·목록 등이 있으면 본문을 구조대로 읽음 (생각 과정이 앞에 있어 마지막 본문을 씀)
                         if (!isUser && (tag === 'model-response' || roleAttr === 'assistant')) {
                             var bodies = el.querySelectorAll(tag === 'model-response' ? 'message-content' : '.markdown');
@@ -1865,7 +1867,8 @@ class HeadlessWebBridge(
                     }
                 } catch (_: Exception) {}
                 val tailSig = list.lastOrNull()?.content.orEmpty()
-                if (list.isNotEmpty() && reloaded) {
+                // 새로 열었거나 새로고침한 화면은 내용이 다 뜨기 전일 수 있어 두 번 같게 읽힐 때까지 기다림
+                if (list.isNotEmpty() && (reloaded || navigated)) {
                     if (list.size == lastCount && tailSig == lastTail) {
                         stableReads++
                     } else {
