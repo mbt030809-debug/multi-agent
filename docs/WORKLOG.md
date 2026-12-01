@@ -9,7 +9,7 @@
 ## 현재 상태 (2026-12-01)
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
-- 폰: 0.8.71-test25 설치됨 (2026-12-01)
+- 폰: 0.8.71-test28 설치됨 (2026-12-02)
 - 최신 시험판 0.8.71-test28 (`versionCode` 155): `restructure-3-2` 에서 빌드, 수식 그리기는 폰 확인 전. Gemini 수식(한 줄 글자)·링크는 test13 에서 2026-12-01 사용자 확인("된다", 항목별 확인은 아님). 질문 카드는 test6 에서 2026-12-01 사용자 확인
 - 로컬 작업 브랜치: `restructure-3-2` (v0.8.70은 [PR #24](https://github.com/mbt030809-debug/multi-agent/pull/24)로 `main`에 병합됨)
 
