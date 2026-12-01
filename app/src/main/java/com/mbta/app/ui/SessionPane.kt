@@ -2310,7 +2310,7 @@ private fun ChatBubble(
                             if (isStreaming) {
                                 WavingDotsIndicator(statusText = processStatus)
                             } else if (InterruptedMessages.isChecking(message)) {
-                                WavingDotsIndicator(statusText = "이전 답 확인 중")
+                                WavingDotsIndicator(statusText = "답 이어받는 중")
                             }
                         }
                         if (message.isError) {

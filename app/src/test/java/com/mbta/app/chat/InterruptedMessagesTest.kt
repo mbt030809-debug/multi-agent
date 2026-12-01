@@ -11,7 +11,7 @@ import org.junit.Test
 
 class InterruptedMessagesTest {
     @Test
-    fun rereadableConversationIsCheckedBeforeItIsCalledFailed() {
+    fun conversationThatContinuesElsewhereIsNotCalledInterrupted() {
         val session = com.mbta.app.model.AgentSession(
             id = "s", projectId = "p", title = "t", connectionId = "c", webConversationUrl = "https://claude.ai/code/session_1",
             messages = listOf(
@@ -23,11 +23,8 @@ class InterruptedMessagesTest {
         val waiting = InterruptedMessages.interrupt(session, InterruptedMessages.RESTARTED, "note")
         assertEquals(InterruptedMessages.CHECKING, waiting.messages.last().content)
         assertEquals(false, waiting.messages.last().isError)
-
-        val failed = InterruptedMessages.confirm(waiting)
-        assertEquals(InterruptedMessages.RESTARTED, failed.messages.last().content)
-        assertEquals(true, failed.messages.last().isError)
-        assertSame(failed, InterruptedMessages.confirm(failed))
+        // 다시 켜기를 반복해도 중단으로 바뀌지 않음
+        assertSame(waiting, InterruptedMessages.interrupt(waiting, InterruptedMessages.RESTARTED, "note"))
     }
 
     private fun session(vararg contents: Pair<MessageRole, String>, runs: List<SubagentRun> = emptyList()) = AgentSession(
