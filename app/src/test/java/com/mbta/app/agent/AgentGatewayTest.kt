@@ -79,8 +79,15 @@ class AgentGatewayTest {
     @Test
     fun unansweredQuestionCardIsNotClosedAndNothingIsSent() = runBlocking {
         val web = FakeWeb().apply { leftoverCard = "{\"question\":\"q\"}" }
-        val reply = AgentGateway(web, FakeDirect()).ask(AgentRequest(gemini, "안녕", "g#1", webModel = "Neon"))
-        assertEquals(AgentGateway.LEFTOVER_CARD_MESSAGE, reply.error)
+        val cards = mutableListOf<String?>()
+        val reply = AgentGateway(web, FakeDirect()).ask(
+            AgentRequest(gemini, "안녕", "g#1", webModel = "Neon"),
+            object : AgentListener {
+                override fun onQuestion(json: String?) { cards.add(json) }
+            }
+        )
+        assertTrue(reply.heldForQuestion)
+        assertEquals(listOf<String?>(web.leftoverCard), cards)
         assertEquals(listOf("load https://gemini.google.com/app"), web.calls)
         assertEquals(0, web.holds)
     }

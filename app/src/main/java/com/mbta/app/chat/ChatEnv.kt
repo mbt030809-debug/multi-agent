@@ -28,7 +28,6 @@ interface ChatEnv {
     /** 답 하나의 토큰 사용량과 한도 표시 반영 */
     fun recordReplyUsage(conn: AiConnection, reply: AgentReply)
     /** 웹 질문 카드를 건너뜀 (결과를 onResult 로 알림) */
-    fun skipWebQuestion(key: String, onResult: (Boolean) -> Unit)
     /** 웹 쪽 진행 중 요청 취소 */
     fun cancelWebRequest(key: String)
     /** 응답 중인 웹에 작업을 멈추지 않고 글을 넣음. 웹이 받지 않으면 false */

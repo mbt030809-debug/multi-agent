@@ -75,7 +75,6 @@ class HandoffRunnerTest {
         override fun toast(message: String, long: Boolean) {}
         override fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) {}
         override fun recordReplyUsage(conn: AiConnection, reply: AgentReply) {}
-        override fun skipWebQuestion(key: String, onResult: (Boolean) -> Unit) {}
         override fun cancelWebRequest(key: String) {}
         override suspend fun cancelBridgeSession(sessionId: String) {}
         override fun autoResumeEnabled() = false

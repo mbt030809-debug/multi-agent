@@ -101,8 +101,6 @@ import com.mbta.app.agent.AgentRequest
 import com.mbta.app.agent.AppDirectPort
 import com.mbta.app.agent.HiddenWebPort
 import com.mbta.app.agent.isSavableConversationUrl
-import com.mbta.app.agent.stripAskMarker
-import com.mbta.app.agent.withAskMarker
 import com.mbta.app.chat.ChatEnv
 import com.mbta.app.chat.ChatRunState
 import com.mbta.app.chat.ChatRunner
@@ -615,20 +613,11 @@ fun MainScreen(
                             override fun onPartial(text: String) {
                                 // 메인이 쓰는 중인 답변을 실시간으로 대답창에 표시 (지침 블록은 숨김)
                                 val shown = live(com.mbta.app.orch.ConductorProtocol.hideBlock(text)).ifBlank { "⏳ 메인이 작업을 판단하는 중..." }
-                                setPlaceholder(withAskMarker(shown, webQuestionMap[session.id]))
+                                setPlaceholder(shown)
                             }
 
                             override fun onQuestion(json: String?) {
                                 if (json == null) webQuestionMap.remove(session.id) else webQuestionMap[session.id] = json
-                                sessionRepo.updateUnsaved { list ->
-                                    list.map { sx ->
-                                        if (sx.id == session.id) {
-                                            sx.copy(messages = sx.messages.map { m ->
-                                                if (m.id == placeholderId) m.copy(content = withAskMarker(stripAskMarker(m.content), json)) else m
-                                            })
-                                        } else sx
-                                    }
-                                }
                             }
 
                             override fun onProgress(lines: List<String>) {
@@ -766,7 +755,6 @@ fun MainScreen(
         override fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) =
             onNotifyEvent(sessionId, title, body, isUrgent, actions)
         override fun recordReplyUsage(conn: AiConnection, reply: AgentReply) = recordUsage(conn, reply)
-        override fun skipWebQuestion(key: String, onResult: (Boolean) -> Unit) = headlessWebBridge.skipWebQuestion(key, onResult)
         override fun cancelWebRequest(key: String) = headlessWebBridge.cancelActiveRequest(key)
         override suspend fun insertWhileAnswering(key: String, kind: ConnectionKind, text: String): Boolean =
             headlessWebBridge.insertWhileAnswering(key, kind.name, text)
@@ -1025,9 +1013,18 @@ fun MainScreen(
 
     /** 보고 있는 세션의 대화를 새로고침 없이 한 번 확인 */
     suspend fun pollSession(sess: AgentSession) {
-        // 오케스트레이션은 웹의 글(서브에 보낸 지시 등)이 앱 대화와 달라 가져오지 않음
-        if (sendingMap[sess.id] == true || sess.isOrchestration || sess.subagentRuns.isNotEmpty()) return
+        if (sendingMap[sess.id] == true) return // 보내는 동안의 질문·답은 전송 쪽이 읽음
         val conn = connections.find { it.id == sess.connectionId }?.takeIf { it.enabled } ?: return
+        // 질문 카드는 앱을 다시 켰거나 다른 곳에서 시작한 답에서도 떠 있을 수 있어 보는 동안 계속 읽음
+        if (conn.kind == ConnectionKind.REMOTE_WEB) {
+            val webKey = com.mbta.app.model.webSessionKey(conn.id, sess.id)
+            if (headlessWebBridge.currentUrl(webKey) != null) {
+                val card = gateway.pendingQuestion(webKey)
+                if (sendingMap[sess.id] != true) chatRunner.onWebQuestion(sess.id, card)
+            }
+        }
+        // 오케스트레이션은 웹의 글(서브에 보낸 지시 등)이 앱 대화와 달라 가져오지 않음
+        if (sess.isOrchestration || sess.subagentRuns.isNotEmpty()) return
         if (conn.usesHiddenWebBridge()) {
             if (sess.webConversationUrl.isBlank()) return
             val key = com.mbta.app.model.webSessionKey(conn.id, sess.id)
@@ -1376,7 +1373,7 @@ fun MainScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
-                                SessionStatusBadge(sess, conn, sendingMap[sess.id] == true, unreadDoneSessions[sess.id] == true)
+                                SessionStatusBadge(sess, conn, sendingMap[sess.id] == true, unreadDoneSessions[sess.id] == true, sess.id in webQuestionMap)
                                 ProviderMarkIcon(connection = conn, size = 19.dp)
                                 val trimmedTitle = sess.title.trim()
                                 val isDefaultTitle = trimmedTitle.isBlank() ||
@@ -1441,6 +1438,7 @@ fun MainScreen(
                 splitMode = splitMode,
                 sendingMap = sendingMap,
                 unreadDoneSessions = unreadDoneSessions,
+                webQuestionMap = webQuestionMap,
                 onSelectProject = { proj ->
                     activeProjectId = proj.id
                     store.saveActiveProjectId(proj.id)
@@ -1572,6 +1570,8 @@ fun MainScreen(
                         onViewWeb = { conn -> viewWebSession = primarySession; loginConnection = conn },
                         headlessWebBridge = headlessWebBridge,
                         queuedMessages = queuedPromptsMap[primarySession.id].orEmpty(),
+                        webQuestion = webQuestionMap[primarySession.id],
+                        onWebQuestionClosed = { chatRunner.onWebQuestion(primarySession.id, null) },
                         onCancelSending = { if (primaryConn != null) chatRunner.cancelSessionTask(primarySession, primaryConn) },
                         onRetryStalled = { if (primaryConn != null) retryStalledSession(primarySession, primaryConn) },
                         onRemoveQueued = { idx ->
@@ -1635,6 +1635,8 @@ fun MainScreen(
                             onViewWeb = { conn -> viewWebSession = primarySession; loginConnection = conn },
                             headlessWebBridge = headlessWebBridge,
                             queuedMessages = queuedPromptsMap[primarySession.id].orEmpty(),
+                            webQuestion = webQuestionMap[primarySession.id],
+                            onWebQuestionClosed = { chatRunner.onWebQuestion(primarySession.id, null) },
                             onCancelSending = { if (primaryConn != null) chatRunner.cancelSessionTask(primarySession, primaryConn) },
                             onRetryStalled = { if (primaryConn != null) retryStalledSession(primarySession, primaryConn) },
                             onRemoveQueued = { idx ->
@@ -1703,6 +1705,8 @@ fun MainScreen(
                             onViewWeb = { conn -> viewWebSession = (secondarySession ?: primarySession); loginConnection = conn },
                             headlessWebBridge = headlessWebBridge,
                             queuedMessages = queuedPromptsMap[(secondarySession ?: primarySession).id].orEmpty(),
+                            webQuestion = webQuestionMap[(secondarySession ?: primarySession).id],
+                            onWebQuestionClosed = { chatRunner.onWebQuestion((secondarySession ?: primarySession).id, null) },
                             onCancelSending = { if (secondaryConn != null) chatRunner.cancelSessionTask((secondarySession ?: primarySession), secondaryConn) },
                             onRetryStalled = { if (secondaryConn != null) retryStalledSession((secondarySession ?: primarySession), secondaryConn) },
                             onRemoveQueued = { idx ->
@@ -1769,6 +1773,8 @@ fun MainScreen(
                             onViewWeb = { conn -> viewWebSession = primarySession; loginConnection = conn },
                             headlessWebBridge = headlessWebBridge,
                             queuedMessages = queuedPromptsMap[primarySession.id].orEmpty(),
+                            webQuestion = webQuestionMap[primarySession.id],
+                            onWebQuestionClosed = { chatRunner.onWebQuestion(primarySession.id, null) },
                             onCancelSending = { if (primaryConn != null) chatRunner.cancelSessionTask(primarySession, primaryConn) },
                             onRetryStalled = { if (primaryConn != null) retryStalledSession(primarySession, primaryConn) },
                             onRemoveQueued = { idx ->
@@ -1837,6 +1843,8 @@ fun MainScreen(
                             onViewWeb = { conn -> viewWebSession = (secondarySession ?: primarySession); loginConnection = conn },
                             headlessWebBridge = headlessWebBridge,
                             queuedMessages = queuedPromptsMap[(secondarySession ?: primarySession).id].orEmpty(),
+                            webQuestion = webQuestionMap[(secondarySession ?: primarySession).id],
+                            onWebQuestionClosed = { chatRunner.onWebQuestion((secondarySession ?: primarySession).id, null) },
                             onCancelSending = { if (secondaryConn != null) chatRunner.cancelSessionTask((secondarySession ?: primarySession), secondaryConn) },
                             onRetryStalled = { if (secondaryConn != null) retryStalledSession((secondarySession ?: primarySession), secondaryConn) },
                             onRemoveQueued = { idx ->

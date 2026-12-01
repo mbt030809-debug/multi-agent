@@ -55,7 +55,9 @@ data class AgentReply(
     val quotaPercent: Int? = null,
     val quotaLabel: String = "",
     /** 웹 모델·effort 전환 실패 등 답 앞에 붙일 경고 */
-    val warnings: List<String> = emptyList()
+    val warnings: List<String> = emptyList(),
+    /** 질문 카드가 떠 있어 보내지 않았음 */
+    val heldForQuestion: Boolean = false
 ) {
     fun withWarnings(body: String): String =
         if (warnings.isEmpty()) body else warnings.joinToString("\n") + "\n\n" + body

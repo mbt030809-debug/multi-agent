@@ -76,6 +76,7 @@ internal fun LandscapeSidebar(
     splitMode: SplitMode,
     sendingMap: Map<String, Boolean>,
     unreadDoneSessions: Map<String, Boolean>,
+    webQuestionMap: Map<String, String>,
     onSelectProject: (Project) -> Unit,
     onNewProject: () -> Unit,
     onEditProject: () -> Unit,
@@ -207,7 +208,7 @@ internal fun LandscapeSidebar(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        SessionStatusBadge(sess, conn, sendingMap[sess.id] == true, unreadDoneSessions[sess.id] == true)
+                        SessionStatusBadge(sess, conn, sendingMap[sess.id] == true, unreadDoneSessions[sess.id] == true, sess.id in webQuestionMap)
                         ProviderMarkIcon(connection = conn, size = 19.dp)
                         val t = sess.title.trim()
                         val isDefault = t.isBlank() || t.matches(Regex("^세션\\s*\\d+$")) || t == "기본 세션" ||

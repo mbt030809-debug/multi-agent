@@ -53,8 +53,11 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
         val key = request.webKey
         val baseUrl = request.connection.endpointUrl
         web.ensureLoaded(key, request.conversationUrl.ifBlank { baseUrl })
-        // 답하지 않은 질문 카드는 확인 없이 닫지 않음. 새 글이 들어가지 않으므로 보내지 않고 알림
-        if (web.readQuestion(key) != null) return@coroutineScope AgentReply(text = "", error = LEFTOVER_CARD_MESSAGE)
+        // 질문 카드가 떠 있는 동안에는 웹이 새 글을 받지 않음. 보내지 않고 카드를 알려 호출한 쪽이 글을 보관하게 함
+        web.readQuestion(key)?.let { card ->
+            listener.onQuestion(card)
+            return@coroutineScope AgentReply(text = "", error = QUESTION_WAITING, heldForQuestion = true)
+        }
         val warnings = mutableListOf<String>()
         val notices = mutableListOf<String>()
         if (request.applyWebSettings) {
@@ -96,7 +99,6 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
             web.send(request) { partial -> listener.onPartial(partial) }
         } finally {
             questionWatch?.cancel()
-            if (shownCard != null) listener.onQuestion(null)
         }
         val wanted = request.webModel.trim()
         if (request.applyWebSettings && wanted.isNotBlank() && appliedModel[key] == wanted && modelReverted(key, wanted)) {
@@ -108,6 +110,9 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
             warnings = warnings
         )
     }
+
+    /** 웹에 지금 떠 있는 질문 카드. 질문 카드는 보낸 요청이 아니라 웹 대화의 상태라 언제든 읽을 수 있음. 없으면 null */
+    suspend fun pendingQuestion(key: String): String? = web.readQuestion(key)
 
     /** 다음 확인까지 기다림. 그사이 보기 시작해 간격이 짧아지면 바로 끝냄 */
     private suspend fun waitNextCheck(key: String) {
@@ -164,7 +169,7 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
     companion object {
         const val SETTLE_AFTER_SWITCH_MS = 400L
         const val SWITCH_TIMEOUT_MS = 10_000L
-        const val LEFTOVER_CARD_MESSAGE = "웹에 답하지 않은 AI 질문이 있어 보내지 않았습니다. 👁️ 웹 화면에서 답하거나 건너뛴 뒤 다시 보내 주세요."
+        const val QUESTION_WAITING = "AI 질문에 먼저 답해 주세요"
         const val QUESTION_FIRST_CHECK_MS = 4000L
         const val WAKE_STEP_MS = 300L
         const val PROGRESS_CHECK_MS = 1200L

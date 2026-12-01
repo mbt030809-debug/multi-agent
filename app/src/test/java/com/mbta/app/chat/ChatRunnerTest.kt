@@ -68,7 +68,6 @@ class ChatRunnerTest {
         override fun toast(message: String, long: Boolean) {}
         override fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) { notices.add(title) }
         override fun recordReplyUsage(conn: AiConnection, reply: AgentReply) { usage.add(reply) }
-        override fun skipWebQuestion(key: String, onResult: (Boolean) -> Unit) {}
         override fun cancelWebRequest(key: String) {}
         var acceptInsert = false
         val inserted = mutableListOf<String>()
@@ -155,6 +154,23 @@ class ChatRunnerTest {
         until { f.state.sendingMap["s"] == false }
         assertEquals(listOf("하나", "앞부분", "추가", "새 답"), f.texts)
         assertEquals(1, web.prompts.size)
+    }
+
+    @Test
+    fun messagesWaitWhileQuestionIsOpenAndFollowItInOrder() = runBlocking {
+        val f = Fixture(this, api)
+        f.runner.onWebQuestion("s", "{\"question\":\"q\"}")
+        f.runner.send(f.session, api, "첫째")
+        f.runner.send(f.session, api, "둘째")
+        assertEquals(listOf("첫째", "둘째"), f.state.queuedPromptsMap["s"])
+        assertTrue(f.direct.requests.isEmpty())
+        f.runner.onWebQuestion("s", null)
+        until { f.direct.replies.size == 1 }
+        f.direct.replies[0].complete(AgentReply("답1"))
+        until { f.direct.replies.size == 2 }
+        f.direct.replies[1].complete(AgentReply("답2"))
+        until { f.state.sendingMap["s"] == false }
+        assertEquals(listOf("첫째", "둘째"), f.direct.requests.map { it.prompt })
     }
 
     @Test

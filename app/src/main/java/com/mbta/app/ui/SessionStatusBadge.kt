@@ -93,7 +93,8 @@ internal fun SessionStatusBadge(
     sess: AgentSession,
     conn: AiConnection?,
     sending: Boolean,
-    unreadDone: Boolean
+    unreadDone: Boolean,
+    webQuestion: Boolean = false
 ) {
     val last = sess.messages.lastOrNull()
     val hasQuestion = remember(last?.id, last?.content, sending) {
@@ -101,7 +102,7 @@ internal fun SessionStatusBadge(
             detectQuestionPrompt(
                 last.content,
                 structuredOnly = conn?.endpointUrl?.lowercase()?.let { it.contains("/claude") || it.contains("claude.ai") } == true
-            ) != null
+            )?.webCard == false
     }
     when {
         sending -> {
@@ -115,7 +116,7 @@ internal fun SessionStatusBadge(
             StatusIcon("진행 중", Color(0xFF3B82F6), SpinnerMark, rotation = -rot)
         }
         last?.isError == true -> StatusIcon("오류", Color(0xFFEF4444), ExclaimMark)
-        hasQuestion -> StatusIcon("질문", Color(0xFFF59E0B), QuestionMark)
+        webQuestion || hasQuestion -> StatusIcon("질문", Color(0xFFF59E0B), QuestionMark)
         unreadDone -> StatusIcon("완료", Color(0xFF22C55E), CheckMark)
         else -> StatusIcon("대기", Color(0xFF8B90A5), MoonMark)
     }

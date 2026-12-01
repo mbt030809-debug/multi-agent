@@ -107,6 +107,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.mbta.app.agent.stripAskMarker
+import com.mbta.app.agent.withAskMarker
 import com.mbta.app.chat.HandoffText
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AgentTokenUsage
@@ -420,22 +421,18 @@ private fun FileRefCards(refs: List<FileRef>, fromWeb: Boolean) {
 }
 
 /** 앱에서 질문을 '무시/닫기' 하면 웹 화면의 질문 카드도 '건너뛰기'로 닫음 */
-private fun skipWebCardIfNeeded(
+private fun skipWebCard(
     context: android.content.Context,
     bridge: HeadlessWebBridge?,
     connection: AiConnection?,
     sessionId: String,
-    webCard: Boolean
-): Boolean {
-    if (!webCard || bridge == null || connection == null || !connection.usesHiddenWebBridge()) return false
+    onClosed: () -> Unit
+) {
+    if (bridge == null || connection == null || !connection.usesHiddenWebBridge()) return
     bridge.skipWebQuestion(com.mbta.app.model.webSessionKey(connection.id, sessionId)) { ok ->
-        android.widget.Toast.makeText(
-            context,
-            if (ok) "⏭ 질문을 건너뛰었습니다 (웹에서도 닫음)" else "질문을 닫지 못함 · 웹 화면에서 건너뛰기",
-            android.widget.Toast.LENGTH_SHORT
-        ).show()
+        if (ok) onClosed()
+        else android.widget.Toast.makeText(context, "건너뛰지 못함 · 다시 시도", android.widget.Toast.LENGTH_SHORT).show()
     }
-    return true
 }
 
 /** 로그인 경고를 이미 닫은 연결 (앱이 켜진 동안만 기억) */
@@ -507,6 +504,9 @@ fun SessionPane(
     onViewWeb: (AiConnection) -> Unit,
     headlessWebBridge: HeadlessWebBridge,
     queuedMessages: List<String> = emptyList(),
+    /** 웹에 지금 떠 있는 AI 질문 카드(JSON). 없으면 null */
+    webQuestion: String? = null,
+    onWebQuestionClosed: () -> Unit = {},
     onCancelSending: () -> Unit = {},
     onRetryStalled: () -> Unit = {},
     onRemoveQueued: (Int) -> Unit = {},
@@ -552,7 +552,6 @@ fun SessionPane(
     var showRenameDialog by remember { mutableStateOf(false) }
     var inspectingSubagentId by remember(session.id) { mutableStateOf<String?>(null) }
     var dismissedQuestionMsgId by remember(session.id) { mutableStateOf("") }
-    var skippedQuestionMsgId by remember(session.id) { mutableStateOf("") }
     var showQuotaDetail by remember { mutableStateOf(false) }
     // 로그인이 필요한 웹 연결이면 팝업으로 경고 (시작 직후 로그인 확인 중 깜빡임을 피하려고 잠깐 기다린 뒤 표시)
     var showLoginWarning by remember { mutableStateOf(false) }
@@ -1293,7 +1292,7 @@ fun SessionPane(
                     stalledSec = headlessWebBridge.stalledSeconds(session.id)
                 }
             }
-            if (isSending && !isSummarizing && stalledSec > 0L && parseAskMarker(session.messages.lastOrNull()?.content.orEmpty()) == null) {
+            if (isSending && !isSummarizing && stalledSec > 0L && webQuestion == null) {
                 NoticeBar("${stalledSec}초째 멈춤 · 재시도 시 중복 가능") {
                     NoticeAction("재시도", onClick = onRetryStalled)
                     NoticeAction("중지", onClick = onCancelSending)
@@ -1411,19 +1410,22 @@ fun SessionPane(
             }
 
             val lastMsg = session.messages.lastOrNull()
-            val detectedQuestion = remember(lastMsg?.id, lastMsg?.content, isSending, dismissedQuestionMsgId) {
-                if (lastMsg == null || lastMsg.role != MessageRole.ASSISTANT || lastMsg.isError) {
+            val detectedQuestion = remember(webQuestion, lastMsg?.id, lastMsg?.content, isSending, dismissedQuestionMsgId) {
+                if (webQuestion != null) {
+                    parseAskMarker(withAskMarker("", webQuestion))
+                } else if (lastMsg == null || lastMsg.role != MessageRole.ASSISTANT || lastMsg.isError) {
                     null
                 } else {
                     val q = detectQuestionPrompt(lastMsg.content, structuredOnly = connection?.endpointUrl?.lowercase()?.let { it.contains("/claude") || it.contains("claude.ai") } == true)
-                    if (q != null && (!isSending || q.isPermission || q.webCard) && q.dismissKey(lastMsg.id) != dismissedQuestionMsgId) q else null
+                    // 웹 카드는 webQuestion 으로만 보여줌 (예전에 대화에 저장된 카드는 무시)
+                    if (q != null && !q.webCard && (!isSending || q.isPermission) && q.dismissKey(lastMsg.id) != dismissedQuestionMsgId) q else null
                 }
             }
-            val questionKey = lastMsg?.let { detectedQuestion?.dismissKey(it.id) }.orEmpty()
+            val questionKey = detectedQuestion?.dismissKey(if (detectedQuestion.webCard) "web" else lastMsg?.id.orEmpty()).orEmpty()
             LaunchedEffect(lastMsg?.id, questionKey, detectedQuestion?.isPermission, session.skipPermissions) {
-                if (detectedQuestion != null && lastMsg != null) {
-                    if (detectedQuestion.isPermission && session.skipPermissions && autoApprovedMsgId != lastMsg.id) {
-                        autoApprovedMsgId = lastMsg.id
+                if (detectedQuestion != null) {
+                    if (detectedQuestion.isPermission && session.skipPermissions && autoApprovedMsgId != questionKey) {
+                        autoApprovedMsgId = questionKey
                         dismissedQuestionMsgId = questionKey
                         expandedQuestionMsgId = null
                         android.widget.Toast.makeText(context, "⚡ 권한 자동 승인됨", android.widget.Toast.LENGTH_SHORT).show()
@@ -1440,31 +1442,31 @@ fun SessionPane(
                     }
                 }
             }
-            if (detectedQuestion != null && lastMsg != null) {
+            if (detectedQuestion != null) {
                 NoticeBar(
                     text = if (detectedQuestion.isPermission) "권한 확인" else "AI 질문 · 선택지 ${detectedQuestion.options.size}",
                     alert = detectedQuestion.isPermission,
                     onClick = { expandedQuestionMsgId = questionKey }
                 ) {
                     NoticeAction("열기") { expandedQuestionMsgId = questionKey }
-                    Icon(
-                        Icons.Default.Close,
-                        contentDescription = "질문창 닫기",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f),
-                        modifier = Modifier
-                            .size(17.dp)
-                            .clickable {
-                                dismissedQuestionMsgId = questionKey
-                                expandedQuestionMsgId = null
-                                if (skipWebCardIfNeeded(context, headlessWebBridge, connection, session.id, detectedQuestion.webCard)) {
-                                    skippedQuestionMsgId = lastMsg.id
+                    // 웹 질문은 웹의 상태라 줄을 닫을 수 없음. 글에서 찾은 질문만 닫음
+                    if (!detectedQuestion.webCard) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "질문창 닫기",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f),
+                            modifier = Modifier
+                                .size(17.dp)
+                                .clickable {
+                                    dismissedQuestionMsgId = questionKey
+                                    expandedQuestionMsgId = null
                                 }
-                            }
-                    )
+                        )
+                    }
                 }
             }
 
-            if (detectedQuestion != null && lastMsg != null && expandedQuestionMsgId == questionKey) {
+            if (detectedQuestion != null && expandedQuestionMsgId == questionKey) {
                 var selectedOpts by remember(questionKey) { mutableStateOf<Set<Int>>(emptySet()) }
                 var customAnswer by remember(questionKey) { mutableStateOf("") }
                 Dialog(
@@ -1647,13 +1649,11 @@ fun SessionPane(
                                 ) {
                                     TextButton(
                                         onClick = {
-                                            dismissedQuestionMsgId = questionKey
                                             expandedQuestionMsgId = null
-                                            if (skipWebCardIfNeeded(context, headlessWebBridge, connection, session.id, detectedQuestion.webCard)) {
-                                                skippedQuestionMsgId = lastMsg.id
-                                            }
+                                            if (!detectedQuestion.webCard) dismissedQuestionMsgId = questionKey
+                                            else skipWebCard(context, headlessWebBridge, connection, session.id, onWebQuestionClosed)
                                         }
-                                    ) { Text("무시") }
+                                    ) { Text(if (detectedQuestion.webCard) "건너뛰기" else "닫기") }
                                     Spacer(modifier = Modifier.size(6.dp))
                                     Button(
                                         enabled = selectedOpts.isNotEmpty() || customAnswer.isNotBlank(),
@@ -1673,7 +1673,7 @@ fun SessionPane(
                                                     append(customAnswer.trim())
                                                 }
                                             }.trim()
-                                            dismissedQuestionMsgId = questionKey
+                                            if (!detectedQuestion.webCard) dismissedQuestionMsgId = questionKey
                                             expandedQuestionMsgId = null
                                             if (detectedQuestion.webCard && connection != null && headlessWebBridge != null) {
                                                 // 웹 화면의 질문 카드에서 직접 선택/입력 (원본이 답을 기다리며 멈춰 있음)
@@ -1682,11 +1682,10 @@ fun SessionPane(
                                                 headlessWebBridge.answerWebQuestion(webKey, detectedQuestion.title, idxs, customAnswer.trim()) { ok ->
                                                     if (!ok) {
                                                         // 실패하면 질문창을 다시 살려 재시도/수동 선택이 가능하게 함
-                                                        dismissedQuestionMsgId = ""
                                                         expandedQuestionMsgId = questionKey
                                                         android.widget.Toast.makeText(context, "답하지 못함 · 다시 시도", android.widget.Toast.LENGTH_LONG).show()
                                                     } else {
-                                                        android.widget.Toast.makeText(context, "웹 질문 카드에 답을 전달했습니다.", android.widget.Toast.LENGTH_SHORT).show()
+                                                        onWebQuestionClosed()
                                                     }
                                                 }
                                             } else if (replyBody.isNotEmpty()) onSendMessage(replyBody)
@@ -1701,38 +1700,6 @@ fun SessionPane(
                 }
             }
 
-            if (skippedQuestionMsgId.isNotBlank() && lastMsg?.id == skippedQuestionMsgId) {
-                Text(
-                    text = "⏭ AI 질문을 건너뛰었습니다",
-                    fontSize = 10.5.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface)
-                        .padding(horizontal = 12.dp, vertical = 2.dp)
-                )
-            }
-            // 웹 AI 가 질문의 답을 기다리는 중에 새 글을 보내면 질문이 닫히므로 먼저 확인
-            val waitingWebQuestion = isSending && connection.usesHiddenWebBridge() &&
-                parseAskMarker(lastMsg?.content.orEmpty())?.webCard == true
-            var sendAfterConfirm by remember(session.id) { mutableStateOf<(() -> Unit)?>(null) }
-            fun confirmSkipThen(send: () -> Unit) {
-                if (waitingWebQuestion) sendAfterConfirm = send else send()
-            }
-            sendAfterConfirm?.let { send ->
-                AlertDialog(
-                    onDismissRequest = { sendAfterConfirm = null },
-                    title = { Text("AI 질문을 건너뛸까요?", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
-                    text = { Text("보내면 답하지 않은 질문은 닫힙니다.", fontSize = 13.sp) },
-                    confirmButton = {
-                        Button(onClick = {
-                            sendAfterConfirm = null
-                            send()
-                        }) { Text("건너뛰고 보내기") }
-                    },
-                    dismissButton = { TextButton(onClick = { sendAfterConfirm = null }) { Text("취소") } }
-                )
-            }
             // 입력칸의 글과 첨부를 deliver 로 보냄
             fun submitInput(deliver: (String) -> Unit) {
                 val text = inputText.trim()
@@ -1836,9 +1803,7 @@ fun SessionPane(
                 IconButton(
                     onClick = {
                         // 대기열 없이 바로 보냄. 적어둔 글이나 첨부가 있으면 그것을, 없으면 Keep going
-                        confirmSkipThen {
-                            if (inputText.isBlank() && attachments.isEmpty()) onSendNow("Keep going") else submitInput(onSendNow)
-                        }
+                        if (inputText.isBlank() && attachments.isEmpty()) onSendNow("Keep going") else submitInput(onSendNow)
                     },
                     modifier = Modifier.size(34.dp)
                 ) {
@@ -1855,7 +1820,7 @@ fun SessionPane(
                 }
                 IconButton(
                     enabled = inputText.isNotBlank() || attachments.isNotEmpty(),
-                    onClick = { confirmSkipThen { submitInput(onSendMessage) } }
+                    onClick = { submitInput(onSendMessage) }
                 ) {
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "전송")
                 }

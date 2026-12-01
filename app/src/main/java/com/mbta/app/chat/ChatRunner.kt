@@ -3,13 +3,10 @@ package com.mbta.app.chat
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.CompletableDeferred
 import com.mbta.app.agent.AgentGateway
 import com.mbta.app.agent.AgentListener
 import com.mbta.app.agent.AgentReply
 import com.mbta.app.agent.AgentRequest
-import com.mbta.app.agent.stripAskMarker
-import com.mbta.app.agent.withAskMarker
 import com.mbta.app.data.SessionRepository
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AiConnection
@@ -56,10 +53,10 @@ class ChatRunner(
         val session = repo.sessions.find { it.id == sessionId } ?: return
         val run = state.liveWebRuns[sessionId]
         if (state.sendingMap[sessionId] == true && run != null && !session.isOrchestration && !text.startsWith("@")) {
+            // 질문 중에는 끼워넣지 않고 보관. 답은 질문창에서만
             if (state.webQuestionMap[sessionId] != null) {
-                val skipped = CompletableDeferred<Boolean>()
-                env.skipWebQuestion(run.webKey) { skipped.complete(it) }
-                skipped.await()
+                hold(sessionId, textRaw)
+                return
             }
             if (env.insertWhileAnswering(run.webKey, run.kind, text)) {
                 val current = state.liveWebRuns[sessionId]
@@ -93,18 +90,9 @@ class ChatRunner(
         // 첨부 표시용 마커(<<ATT>>…)는 말풍선에만 남기고 AI로 보내는 프롬프트에서는 제외
         val text = stripAttMarker(textRaw)
         if (text.isBlank()) return
-        if (state.sendingMap[session.id] == true) {
-            state.queuedPromptsMap[session.id] = (state.queuedPromptsMap[session.id] ?: emptyList()) + textRaw.trim()
-            // 웹 AI가 질문 카드의 답을 기다리는 중에 새 메시지를 보내면 카드를 건너뛰어 풀어 줌
-            // → 응답이 끝나면 대기 큐의 이 메시지가 자동으로 전송됨
-            if (conn.usesHiddenWebBridge() && state.webQuestionMap[session.id] != null) {
-                env.skipWebQuestion(webSessionKey(conn.id, session.id)) { ok ->
-                    env.toast(
-                        if (ok) "⏭ 답하지 않은 AI 질문을 건너뛰고 메시지를 이어서 보냅니다" else "AI 질문 카드를 닫지 못했습니다. 웹 화면에서 건너뛰어 주세요.",
-                        false
-                    )
-                }
-            }
+        // 응답 중이거나 질문 카드가 떠 있으면 대기열에 보관 (질문은 사용자가 질문창에서 답하거나 건너뜀)
+        if (state.sendingMap[session.id] == true || state.webQuestionMap[session.id] != null) {
+            hold(session.id, textRaw)
             return
         }
         if (session.isOrchestration && !text.startsWith("@")) {
@@ -112,6 +100,27 @@ class ChatRunner(
             return
         }
         sendGeneral(session, conn, textRaw, text)
+    }
+
+    private fun hold(sessionId: String, textRaw: String) {
+        state.queuedPromptsMap[sessionId] = state.queuedPromptsMap[sessionId].orEmpty() + textRaw.trim()
+    }
+
+    /** 보내는 중이 아닐 때 읽은 질문 카드를 반영. 질문이 끝나면 보관한 글을 보냄 */
+    fun onWebQuestion(sessionId: String, card: String?) {
+        val before = state.webQuestionMap[sessionId]
+        if (card == before) return
+        if (card != null) {
+            state.webQuestionMap[sessionId] = card
+            return
+        }
+        state.webQuestionMap.remove(sessionId)
+        val queued = state.queuedPromptsMap[sessionId].orEmpty()
+        val session = repo.sessions.find { it.id == sessionId } ?: return
+        val conn = env.enabledConnections().find { it.id == session.connectionId } ?: return
+        if (queued.isEmpty() || state.sendingMap[sessionId] == true) return
+        state.queuedPromptsMap[sessionId] = queued.drop(1)
+        send(session, conn, queued.first())
     }
 
     private fun sendGeneral(session: AgentSession, conn: AiConnection, textRaw: String, text: String) {
@@ -199,7 +208,7 @@ class ChatRunner(
                 list.map { s ->
                     if (s.id != session.id) s else s.copy(
                         messages = s.messages.mapNotNull { m ->
-                            if (m.id != oldId) m else if (answered) m.copy(content = stripAskMarker(m.content)) else null
+                            if (m.id != oldId) m else if (answered) m else null
                         } + ChatMessage(id = "msg_${UUID.randomUUID()}", role = MessageRole.USER, content = textRaw) +
                             ChatMessage(id = nextId, role = MessageRole.ASSISTANT, content = "응답 대기 중...", agentName = displayAgentName)
                     )
@@ -231,12 +240,11 @@ class ChatRunner(
             override fun onPartial(text: String) {
                 val shown = afterSplit(text)
                 lastPartial = text
-                if (shown.isNotEmpty()) updatePlaceholder { withAskMarker(shown, state.webQuestionMap[session.id]) }
+                if (shown.isNotEmpty()) updatePlaceholder { shown }
             }
 
             override fun onQuestion(json: String?) {
                 if (json == null) state.webQuestionMap.remove(session.id) else state.webQuestionMap[session.id] = json
-                updatePlaceholder { withAskMarker(stripAskMarker(it), json) }
             }
 
             override fun onNotice(message: String, long: Boolean) = env.toast(message, long)
@@ -275,7 +283,8 @@ class ChatRunner(
 
         fun sendNextQueued() {
             val queued = state.queuedPromptsMap[session.id].orEmpty()
-            if (queued.isEmpty()) return
+            // 질문이 떠 있으면 보관한 순서 그대로 두고 질문이 끝난 뒤에 보냄
+            if (queued.isEmpty() || state.webQuestionMap[session.id] != null) return
             val nextPrompt = queued.first()
             state.queuedPromptsMap[session.id] = queued.drop(1)
             val latestSess = repo.sessions.find { it.id == session.id }
@@ -370,6 +379,14 @@ class ChatRunner(
         state.activeJobs[session.id] = scope.launch {
             val reply = gateway.ask(request, listener)
             if (liveRun != null) state.liveWebRuns.remove(session.id, liveRun)
+            if (reply.heldForQuestion) {
+                // 보내지 않았으므로 방금 넣은 말풍선을 빼고 글은 대기열 맨 앞에 둠
+                val added = setOf(userMsg.id, placeholderId)
+                repo.update { list -> list.map { s -> if (s.id != session.id) s else s.copy(messages = s.messages.filterNot { it.id in added }) } }
+                state.queuedPromptsMap[session.id] = listOf(textRaw.trim()) + state.queuedPromptsMap[session.id].orEmpty()
+                state.sendingMap[session.id] = false
+                return@launch
+            }
             state.activeJobs.remove(session.id)
             if (isWeb) finishWeb(reply) else finishDirect(reply)
         }
@@ -397,7 +414,6 @@ class ChatRunner(
         state.sendingMap[session.id] = false
         if (conn.usesHiddenWebBridge()) {
             val cancelKey = webSessionKey(conn.id, session.id)
-            if (state.webQuestionMap.remove(session.id) != null) env.skipWebQuestion(cancelKey) {}
             env.cancelWebRequest(cancelKey)
         } else if (conn.kind == ConnectionKind.REMOTE_CONTROL || conn.kind == ConnectionKind.TERMUX_CLI) {
             bridgeCancel = scope.launch { env.cancelBridgeSession(session.id) }
