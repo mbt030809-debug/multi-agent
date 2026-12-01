@@ -3456,6 +3456,12 @@ class HeadlessWebBridge(
                 // 질문 카드는 답변 글이 아님
                 if (node.getAttribute && node.getAttribute('data-question-card-slot') !== null) return;
                 if (node.getAttribute && node.getAttribute('role') === 'button') return;
+                // Claude Code 웹: 진행 중인 단계 표시(TurnStatus, 이름·반짝이 복제본·경과 시간)는 답이 아님. 끝난 단계는 이름을 남김
+                if (node.getAttribute && node.getAttribute('data-cds') === 'TurnStatus' && node.getAttribute('data-state') !== 'done') return;
+                // 반짝이 효과용 복제 글과 단계 표시의 낭독용 알림은 같은 글이 두 번 읽힘
+                if (node.getAttribute && node.getAttribute('data-cds-shimmer-clone') !== null) return;
+                if (node.getAttribute && node.getAttribute('role') === 'status' && node.parentElement && node.parentElement.getAttribute
+                    && node.parentElement.getAttribute('data-cds') === 'TurnStatus') return;
                 var st = null;
                 try { st = window.getComputedStyle(node); } catch (e) {}
                 if (st && (st.display === 'none' || st.visibility === 'hidden')) return;
@@ -3573,15 +3579,10 @@ class HeadlessWebBridge(
                     .replace(/\u0003/g, ' ');
                 return t;
             }
-            // Claude Code 웹의 진행 표시("생각 중 / 생각 중 / 11초")는 답이 아님. 겹쳐 놓은 같은 글 두 줄과 경과 시간이 이어질 때만 지움
-            function withoutWorkingStatus(text) {
-                var status = /(^|\n)([^\n]{1,40})\n+\2\n+(?:\d+\s*(?:시간|h)\s*)?(?:\d+\s*(?:분|m)\s*)?\d+\s*(?:초|s)(?=\n|$)/g;
-                return text.replace(status, '$1').replace(/\n{3,}/g, '\n\n').trim();
-            }
             function rowText(row) {
                 var out = [];
                 rowWalk(row, out, false);
-                var t = withoutWorkingStatus(finishText(out.join('')));
+                var t = finishText(out.join(''));
                 return t.replace(/^Claude\s*(응답|said|responded)\s*[:：]\s*/i, '');
             }
             // Claude 웹 답변: 본문(markdown) 영역만 읽어 낭독용 제목·생각 요약·버튼 글자를 제외

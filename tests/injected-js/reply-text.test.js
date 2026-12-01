@@ -170,11 +170,16 @@ test('따로 한 줄인 수식이 목록 첫 줄·인용·제목에 있으면 �
   assert.strictEqual(read(el('h3', {}, block())), '### \\(a = b\\)');
 });
 
-test('Claude Code 웹의 진행 표시(같은 글 두 줄과 경과 시간)는 답에서 뺌', () => {
-  const read = (...lines) => load().rowText(el('div', {}, ...lines.map(text => el('p', { text }))));
-  assert.strictEqual(read('확인하겠습니다.', '생각 중', '생각 중', '11초'), '확인하겠습니다.');
-  assert.strictEqual(read('Thinking', 'Thinking', '1m 5s'), '');
-  assert.strictEqual(read('생각 중', '생각 중', '1분 5초', '다음 글'), '다음 글');
-  assert.strictEqual(read('네', '네', '11초 걸림'), '네\n\n네\n\n11초 걸림');
-  assert.strictEqual(read('대기', '11초'), '대기\n\n11초');
+test('Claude Code 웹: 진행 중인 단계 표시는 빼고, 끝난 단계는 이름을 한 번만 읽음 (실기기 구조)', () => {
+  // 진행 중: 이름 + 반짝이 복제본 + 경과 시간 + 낭독 알림
+  const step = (state, name, ...extra) => el('div', { attrs: { 'data-cds': 'TurnStatus', 'data-state': state } },
+    el('div', { attrs: { role: 'group' } },
+      el('span', {}, el('span', { text: name, inline: true }, el('span', { text: name, inline: true, attrs: { 'data-cds-shimmer-clone': '', 'aria-hidden': 'true' } }))),
+      ...extra),
+    el('span', { text: name, attrs: { role: 'status', 'aria-live': 'polite' } }));
+  const row = (...c) => load().rowText(el('div', {}, el('p', { text: '확인하겠습니다.' }), ...c));
+  assert.strictEqual(row(step('busy', '생각 중', el('span', { text: '11초' }))), '확인하겠습니다.');
+  assert.strictEqual(row(step('done', '실행됨 명령 2개')), '확인하겠습니다.\n\n실행됨 명령 2개');
+  // 같은 글 두 줄과 시간처럼 보이는 실제 답은 그대로
+  assert.strictEqual(load().rowText(el('div', {}, ...['네', '네', '11초'].map(text => el('p', { text })))), '네\n\n네\n\n11초');
 });

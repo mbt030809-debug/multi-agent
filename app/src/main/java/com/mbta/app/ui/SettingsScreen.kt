@@ -189,6 +189,17 @@ fun SettingsScreen(
                 var isIgnoringBatteryOpt by remember {
                     mutableStateOf(pm?.isIgnoringBatteryOptimizations(context.packageName) == true)
                 }
+                // 허용 창·시스템 설정에서 바꾼 값은 앱 화면으로 돌아올 때 다시 읽음
+                val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+                androidx.compose.runtime.DisposableEffect(lifecycleOwner, pm) {
+                    val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                        if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                            isIgnoringBatteryOpt = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                }
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
@@ -247,7 +258,6 @@ fun SettingsScreen(
                                         }
                                     }
                                 }
-                                isIgnoringBatteryOpt = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
                             }
                         ) {
                             Text(if (isIgnoringBatteryOpt) "설정 열기" else "배터리 최적화 해제", fontSize = 11.sp)
