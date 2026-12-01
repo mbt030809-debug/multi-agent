@@ -2378,6 +2378,8 @@ class HeadlessWebBridge(
         }
         val quotedText = JSONObject.quote(freeText)
         val idxArr = optionIndices.joinToString(",")
+        val reqId = "__ans_$key"
+        val quotedReq = JSONObject.quote(reqId)
         val js = """
             (function() {
                 try {
@@ -2519,76 +2521,87 @@ class HeadlessWebBridge(
                     return null;
                 }
 
-                    var c = findCard();
-                    if (!c) return 'nocard';
-                    var idxs = [$idxArr];
-                    var text = $quotedText;
-                    function clickOpt(i) {
-                        if (i < 0 || i >= c.opts.length) return;
-                        var target = c.opts[i].el;
-                        var clickEl = target.matches(CLICKABLE) ? target : (target.querySelector(CLICKABLE) || target);
-                        fullClick(clickEl);
+                    function labelOf(e) { return lns(e)[0] || ''; }
+                    function findInput(card) {
+                        return card.querySelector('textarea, input[type="text"], input:not([type]), [contenteditable="true"]');
                     }
-                    // 선택지를 눌러도 '제출' 버튼을 따로 눌러야 하는 카드가 있어, 선택 후 제출 버튼이 있으면 눌러줌
-                    function findSubmit() {
-                        var cardNow = findCard();
-                        var scope = cardNow ? cardNow.card : document;
-                        var bs = Array.prototype.slice.call(scope.querySelectorAll('button, [role="button"]'));
-                        for (var q = 0; q < bs.length; q++) {
-                            var tt = (bs[q].innerText || '').trim();
-                            if (/^(제출|submit|보내기|전송|확인|답변 제출|완료|다음|next)$/i.test(tt) && !bs[q].disabled && bs[q].getAttribute('aria-disabled') !== 'true') return bs[q];
-                        }
-                        return null;
+                    function openOther(card) {
+                        var others = Array.prototype.slice.call(card.querySelectorAll('button, [role="button"], [role="radio"], [role="checkbox"], label, div'));
+                        var hit = others.filter(function(o) { return /^(기타|other)$/i.test(labelOf(o)); }).pop();
+                        if (hit) fullClick(hit);
+                        return !!hit;
                     }
-                    function submitSoon(delay) { setTimeout(function() { var sb = findSubmit(); if (sb) fullClick(sb); }, delay); }
-                    if (idxs.length && !text) {
-                        idxs.forEach(function(i, n) { setTimeout(function() { clickOpt(i); }, n * 300); });
-                        submitSoon(idxs.length * 300 + 450);
-                        return 'clicked';
+                    function clickOption(card, i) {
+                        var target = card.opts[i].el;
+                        fullClick(target.matches(CLICKABLE) ? target : (target.querySelector(CLICKABLE) || target));
                     }
-                    if (text) {
-                        var combined = text;
-                        if (idxs.length) {
-                            var labels = idxs.map(function(i) { return c.opts[i] ? c.opts[i].label : ''; }).filter(function(x) { return x; });
-                            combined = '선택: ' + labels.join(', ') + '\n' + text;
-                        }
-                        function findInput() {
-                            return c.card.querySelector('textarea, input[type="text"], input:not([type]), [contenteditable="true"]');
-                        }
-                        var inp = findInput();
-                        if (!inp) {
-                            var others = Array.prototype.slice.call(c.card.querySelectorAll('button, [role="button"], div'));
-                            for (var i = 0; i < others.length; i++) {
-                                var t = (others[i].innerText || '').trim().split('\n')[0].trim();
-                                if (/^(기타|other)$/i.test(t)) { fullClick(others[i]); break; }
-                            }
-                            return 'opened_other';
-                        }
+                    function setInput(inp, value) {
                         inp.focus();
-                        if (inp.isContentEditable) { inp.textContent = combined; }
-                        else {
+                        if (inp.isContentEditable) {
+                            document.execCommand('selectAll');
+                            document.execCommand('insertText', false, value);
+                        } else {
                             var proto = inp.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-                            Object.getOwnPropertyDescriptor(proto, 'value').set.call(inp, combined);
+                            Object.getOwnPropertyDescriptor(proto, 'value').set.call(inp, value);
+                            inp.dispatchEvent(new Event('input', { bubbles: true }));
                         }
-                        inp.dispatchEvent(new Event('input', { bubbles: true }));
+                    }
+                    function pressEnter(inp) {
                         var kd = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true };
                         inp.dispatchEvent(new KeyboardEvent('keydown', kd));
                         inp.dispatchEvent(new KeyboardEvent('keyup', kd));
-                        submitSoon(500);
-                        return 'typed';
                     }
-                    return 'noop';
+                    // 선택지를 눌러도 '제출' 버튼을 따로 눌러야 하는 카드가 있음
+                    function findSubmit(card) {
+                        var bs = Array.prototype.slice.call(card.querySelectorAll('button, [role="button"]'));
+                        for (var q = 0; q < bs.length; q++) {
+                            if (/^(제출|submit|보내기|전송|확인|답변 제출|완료|다음|next)$/i.test(labelOf(bs[q])) && !bs[q].disabled && bs[q].getAttribute('aria-disabled') !== 'true') return bs[q];
+                        }
+                        return null;
+                    }
+                    // 진단용: 카드 안팎의 누를 수 있는 요소와 입력칸
+                    function outline() {
+                        var card = findCard();
+                        if (!card) return [];
+                        var scope = card.card.parentElement || card.card;
+                        return Array.prototype.slice.call(scope.querySelectorAll(CLICKABLE + ', textarea, [contenteditable="true"]')).slice(0, 30).map(function(e) {
+                            var states = ['role', 'type', 'aria-label', 'aria-checked', 'aria-selected', 'aria-disabled', 'data-state'].map(function(n) {
+                                var v = e.getAttribute(n);
+                                return v === null ? '' : ' ' + n + '=' + v.slice(0, 20);
+                            }).join('');
+                            return e.tagName.toLowerCase() + states + (e.disabled ? ' disabled' : '') + (card.card.contains(e) ? '' : ' 카드밖') + ' "' + labelOf(e).slice(0, 24) + '"';
+                        });
+                    }
+                    function report(result) {
+                        try { window.MbtABridge.onChunk($quotedReq, JSON.stringify(result)); } catch(e) {}
+                    }
+                    $ANSWER_FLOW_JS
+                    runAnswer([$idxArr], $quotedText);
+                    return 'started';
                 } catch(e) { return 'err:' + e; }
             })();
         """.trimIndent()
-        wv.evaluateJavascript(js) { raw ->
-            val r = raw?.trim()?.trim('"').orEmpty()
-            if (r == "opened_other" && freeText.isNotBlank()) {
-                // '기타' 입력란이 열리면 잠시 후 한 번 더 시도
-                mainHandler.postDelayed({ answerWebQuestion(key, optionIndices, freeText, onResult) }, 500L)
-            } else {
-                onResult(r == "clicked" || r == "typed")
+        val result = CompletableDeferred<String>()
+        pending[reqId] = PendingRequest(
+            inputTokens = 0L,
+            onChunk = { payload -> result.complete(payload) },
+            onDone = { _, _, _ -> },
+            onError = { _ -> }
+        )
+        backgroundScope.launch {
+            wv.evaluateJavascript(js) { raw ->
+                if (raw?.trim('"') != "started") result.complete(JSONObject().put("status", raw.orEmpty()).toString())
             }
+            val payload = withTimeoutOrNull(15_000L) { result.await() }
+            pending.remove(reqId)
+            val json = runCatching { JSONObject(payload.orEmpty()) }.getOrNull()
+            val status = json?.optString("status") ?: "timeout"
+            log("answerWebQuestion key=$key 선택=[$idxArr] 직접입력=${freeText.length}자 결과=$status 단계=${json?.optJSONArray("steps")}")
+            if (status != "ok") {
+                log("answerWebQuestion 처음 카드=${json?.optJSONArray("before")}")
+                log("answerWebQuestion 남은 카드=${json?.optJSONArray("after")}")
+            }
+            onResult(status == "ok")
         }
     }
 
@@ -3826,6 +3839,62 @@ class HeadlessWebBridge(
                     if (name.length <= 40 && names.indexOf(name) < 0) names.push(name);
                 }
                 return names;
+            }
+        """
+
+        /**
+         * 질문 카드에 답하는 순서. 누를 때마다 카드를 다시 읽고(누르면 화면이 다시 그려짐),
+         * 질문 카드가 사라지거나 다음 질문으로 바뀐 것을 확인해야 성공(ok)으로 알림.
+         */
+        private const val ANSWER_FLOW_JS = """
+            function runAnswer(idxs, text) {
+                var steps = [];
+                var first = findCard();
+                var before = outline();
+                function sig(card) { return card ? card.question + '|' + card.opts.map(function(o) { return o.label; }).join('|') : ''; }
+                var firstSig = sig(first);
+                function finish(status) { report({ status: status, steps: steps, before: before, after: status === 'ok' ? [] : outline() }); }
+                function moved() { return sig(findCard()) !== firstSig; }
+                function verify(tries) {
+                    if (moved()) return finish('ok');
+                    if (tries >= 10) return finish('stuck');
+                    setTimeout(function() { verify(tries + 1); }, 300);
+                }
+                function submit(tries, input) {
+                    // 선택만으로 넘어갔으면 다음 질문의 버튼은 누르지 않음
+                    if (moved()) return finish('ok');
+                    var button = findSubmit(findCard().card);
+                    if (button) { steps.push('제출 누름'); fullClick(button); return verify(0); }
+                    if (tries < 5) return setTimeout(function() { submit(tries + 1, input); }, 300);
+                    if (input) { steps.push('Enter'); pressEnter(input); } else steps.push('제출 버튼 없음');
+                    verify(0);
+                }
+                function choose(n) {
+                    if (n >= idxs.length) return submit(0, null);
+                    var card = findCard();
+                    if (sig(card) !== firstSig) { steps.push(n + '개 누른 뒤 카드가 바뀜'); return finish(n === idxs.length ? 'ok' : 'changed'); }
+                    if (idxs[n] < 0 || idxs[n] >= card.opts.length) { steps.push('없는 선택지 ' + idxs[n]); return finish('nooption'); }
+                    steps.push('선택 ' + idxs[n]);
+                    clickOption(card, idxs[n]);
+                    setTimeout(function() { choose(n + 1); }, 400);
+                }
+                function write(value, tries, opened) {
+                    var card = findCard();
+                    if (!card) { steps.push('입력 중 카드가 사라짐'); return finish('nocard'); }
+                    var input = findInput(card.card);
+                    if (input) {
+                        steps.push('입력');
+                        setInput(input, value);
+                        return setTimeout(function() { submit(0, input); }, 400);
+                    }
+                    if (!opened) { opened = openOther(card.card); if (opened) steps.push('기타 누름'); }
+                    if (tries >= 6) { steps.push(opened ? '입력칸 없음' : '기타 없음'); return finish('noinput'); }
+                    setTimeout(function() { write(value, tries + 1, opened); }, 400);
+                }
+                if (!first) return finish('nocard');
+                if (!text) return idxs.length ? choose(0) : finish('noop');
+                var labels = idxs.map(function(i) { return first.opts[i] ? first.opts[i].label : ''; }).filter(function(x) { return x; });
+                write(labels.length ? '선택: ' + labels.join(', ') + '\n' + text : text, 0, false);
             }
         """
 
