@@ -32,6 +32,7 @@ function mbtaSite(kind) {
         if (!rules.working) rules.working = function() { return !!rules.stopButton(); };
         // 보내는 중에 읽을 답 칸. null 이면 전송 스크립트의 선택자를 씀
         if (!rules.replyNodes) rules.replyNodes = function() { return null; };
+        if (!rules.replyText) rules.replyText = function(node) { return plainReplyText(node); };
         return rules;
     }
 
@@ -85,6 +86,47 @@ function mbtaSite(kind) {
         });
     }
 
+    // ChatGPT (2026-12-02 실기기 구조): 내 글 [data-user-message-bubble], 답 [data-response-body],
+    // 작업 중이면 턴의 data-talvt-turn-state="in_progress". 이 표시가 없는 예전 화면은 예전 규칙
+    function chatgpt() {
+        var old = unverified('[data-message-author-role="user"], [data-message-author-role="assistant"]');
+        var shape = '[data-user-message-bubble="true"], [data-response-body]';
+        var rules = {
+            turns: function() {
+                return all(shape).map(function(el) { return { el: el, user: !!(el.getAttribute && el.getAttribute('data-user-message-bubble')) }; });
+            },
+            textOf: function(turn) {
+                if (!turn.user) return plainReplyText(turn.el);
+                var passage = turn.el.querySelector('[data-thread-reading-passage]');
+                return shownText(passage || turn.el);
+            },
+            replyNodes: function() { return all('[data-response-body]'); },
+            stopButton: function() { return buttonNamed(/^(중지|stop|stop streaming)$/i); },
+            working: function() { return !!document.querySelector('[data-talvt-turn-state="in_progress"]') || !!rules.stopButton(); }
+        };
+        var current = site(rules);
+        return all(shape).length ? current : old;
+    }
+
+    // Claude 채팅 (2026-12-02 실기기 구조): 내 글 [data-testid="user-message"], 답 [data-testid="assistant-message"],
+    // 생성 중이면 data-is-streaming="true", 중지 버튼은 '응답 중지'
+    function claudeChat() {
+        var old = unverified('[data-testid="user-message"], .font-user-message, .font-claude-response, .font-claude-message');
+        var shape = '[data-testid="user-message"], [data-testid="assistant-message"]';
+        var rules = {
+            turns: function() {
+                return all(shape).map(function(el) { return { el: el, user: el.getAttribute('data-testid') === 'user-message' }; });
+            },
+            textOf: function(turn) { return turn.user ? shownText(turn.el) : replyText(turn.el); },
+            replyNodes: function() { return all('[data-testid="assistant-message"]'); },
+            replyText: function(node) { return replyText(node); },
+            stopButton: function() { return buttonNamed(/^(응답 중지|stop response)$/i); },
+            working: function() { return !!document.querySelector('[data-is-streaming="true"]') || !!rules.stopButton(); }
+        };
+        var current = site(rules);
+        return all(shape).length ? current : old;
+    }
+
     // 아래는 실제 화면 구조를 아직 확인하지 못한 웹: 확인 전까지 예전 규칙 그대로
     function unverified(selector) {
         function attr(el, name) { return (el.getAttribute && el.getAttribute(name)) || ''; }
@@ -121,8 +163,8 @@ function mbtaSite(kind) {
 
     if (host.indexOf('claude.ai') >= 0 && (kind === 'REMOTE_WEB' || path.indexOf('/code') === 0)) return claudeCode();
     if (kind === 'GEMINI_WEB' || host === 'gemini.google.com') return gemini();
-    if (kind === 'CHATGPT_WEB' || host === 'chatgpt.com') return unverified('[data-message-author-role="user"], [data-message-author-role="assistant"]');
-    if (kind === 'CLAUDE_WEB' || host === 'claude.ai') return unverified('[data-testid="user-message"], .font-user-message, .font-claude-response, .font-claude-message');
+    if (kind === 'CHATGPT_WEB' || host === 'chatgpt.com') return chatgpt();
+    if (kind === 'CLAUDE_WEB' || host === 'claude.ai') return claudeChat();
     if (kind === 'REMOTE_WEB') return unverified('[data-testid="user-message"], .font-user-message, .font-claude-response, .font-claude-message, [data-message-author-role], article');
     return unverified('[data-message-author-role], user-query, model-response, article');
 }

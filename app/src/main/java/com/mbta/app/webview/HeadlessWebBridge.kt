@@ -2923,7 +2923,7 @@ class HeadlessWebBridge(
                     function getLatestMsgText() {
                         if (isCodeWeb) return getCodeReply();
                         var own = site.replyNodes();
-                        if (own && own.length) return { count: own.length, text: plainReplyText(own[own.length - 1]) };
+                        if (own && own.length) return { count: own.length, text: site.replyText(own[own.length - 1]) };
                         if (own) return { count: 0, text: '' };
                         for (var i = 0; i < msgSelectors.length; i++) {
                             try {

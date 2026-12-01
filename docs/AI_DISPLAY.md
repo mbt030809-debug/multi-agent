@@ -10,6 +10,8 @@ AI 웹별 규칙은 `assets/web-sites.js` 한 곳. 아래 "어긋나는 곳" 중
 - 4 중 새로고침: 앱이 시작하지 않은 작업도 생성 중에는 새로고침하지 않음 (중지 버튼·대기열은 아직 없음)
 - 5 (중지): Claude Code·Gemini 는 이름이 정확한 버튼. ChatGPT·Claude 채팅은 구조 확인 전이라 예전 방식
 
+- ChatGPT·Claude 채팅은 같은 날 실기기(가상 화면, 새 세션에 보내 확인)에서 구조가 바뀐 것을 확인해 새 구조로 읽음. ChatGPT 는 `data-message-author-role` 이 없어 다시 읽기가 아무것도 못 읽었고, Claude 채팅은 `.font-claude-response` 가 없어 답을 못 읽었음 (보낼 때는 다른 후보로 우연히 읽혔음)
+
 남은 것: 1, 6, 7, 8 과 "못 가져오는 것". 아래 표는 test31 기준.
 
 ## 어디서 읽는가

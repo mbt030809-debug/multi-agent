@@ -58,3 +58,34 @@ test('Claude Code: 작업 중은 진행 줄의 상태, 중지는 이름이 정�
   const idle = site('claude.ai', '/code/session_1', { '[data-testid="code-working-line"]': [line('false')], 'button[aria-label]': buttons });
   assert.strictEqual(idle.working(), false);
 });
+
+test('ChatGPT: 새 구조에서 내 글·답을 읽고, 작업 중은 턴 상태, 중지는 이름이 정확한 버튼', () => {
+  const mine = el('div', '내가 한 말: Reply', { '[data-thread-reading-passage]': [el('div', 'Reply with MANGO')] }, { 'data-user-message-bubble': 'true' });
+  const answer = el('div', 'MANGO', {}, { 'data-response-body': 'x' });
+  const dom = { '[data-user-message-bubble="true"], [data-response-body]': [mine, answer], 'button[aria-label]': [] };
+  assert.deepStrictEqual(read(site('chatgpt.com', '/c/1', dom)), [
+    { role: 'user', content: 'Reply with MANGO' }, { role: 'assistant', content: 'MANGO' },
+  ]);
+  assert.strictEqual(site('chatgpt.com', '/c/1', dom).working(), false);
+  const stop = el('button', '', {}, { 'aria-label': '중지' });
+  const busy = site('chatgpt.com', '/c/1', { ...dom, '[data-talvt-turn-state="in_progress"]': [el('div', '')] });
+  assert.strictEqual(busy.working(), true);
+  assert.strictEqual(site('chatgpt.com', '/c/1', { ...dom, 'button[aria-label]': [stop] }).stopButton(), stop);
+});
+
+test('Claude 채팅: 답은 assistant-message, 생성 중은 data-is-streaming, 중지는 응답 중지', () => {
+  const mine = el('div', '질문', {}, { 'data-testid': 'user-message' });
+  const answer = el('div', '답', {}, { 'data-testid': 'assistant-message' });
+  const shape = '[data-testid="user-message"], [data-testid="assistant-message"]';
+  const stop = el('button', '', {}, { 'aria-label': '응답 중지' });
+  const dom = { [shape]: [mine, answer], 'button[aria-label]': [stop], '[data-is-streaming="true"]': [el('div', '')] };
+  assert.deepStrictEqual(read(site('claude.ai', '/chat/1', dom)), [{ role: 'user', content: '질문' }, { role: 'assistant', content: '답' }]);
+  assert.strictEqual(site('claude.ai', '/chat/1', dom).working(), true);
+  assert.strictEqual(site('claude.ai', '/chat/1', { [shape]: [mine, answer], 'button[aria-label]': [] }).working(), false);
+});
+
+test('ChatGPT·Claude 채팅: 새 구조가 없으면 예전 규칙으로 읽음', () => {
+  const old = el('div', '예전 답', {}, { 'data-message-author-role': 'assistant' });
+  const dom = { '[data-message-author-role="user"], [data-message-author-role="assistant"]': [old] };
+  assert.deepStrictEqual(read(site('chatgpt.com', '/c/1', dom)), [{ role: 'assistant', content: '예전 답' }]);
+});

@@ -10,7 +10,7 @@
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
 - 폰: 0.8.71-test31 설치됨 (2026-12-02)
-- 최신 시험판 0.8.71-test32 (`versionCode` 159): `restructure-3-2` 에서 빌드, 수식 그리기는 폰 확인 전. Gemini 수식(한 줄 글자)·링크는 test13 에서 2026-12-01 사용자 확인("된다", 항목별 확인은 아님). 질문 카드는 test6 에서 2026-12-01 사용자 확인
+- 최신 시험판 0.8.71-test33 (`versionCode` 160): `restructure-3-2` 에서 빌드, 수식 그리기는 폰 확인 전. Gemini 수식(한 줄 글자)·링크는 test13 에서 2026-12-01 사용자 확인("된다", 항목별 확인은 아님). 질문 카드는 test6 에서 2026-12-01 사용자 확인
 - 로컬 작업 브랜치: `restructure-3-2` (v0.8.70은 [PR #24](https://github.com/mbt030809-debug/multi-agent/pull/24)로 `main`에 병합됨)
 
 ## 남은 일
@@ -57,6 +57,13 @@
 - [ ] 예전 인수인계 메모의 "채팅에 노출된 토큰 폐기 후 재발급": 처리 여부 기록 없음
 
 ## 작업 기록
+
+### 2026-12-02: 앱을 직접 보며 ChatGPT·Claude 채팅 구조 확인 (0.8.71-test33)
+
+- 가상 화면에서 새 Gemini·ChatGPT·Claude 채팅 세션에 짧은 글을 보내 확인. 보내기·답 받기는 셋 다 정상 (test32)
+- 발견: ChatGPT 는 `data-message-author-role`·`.markdown`·`#prompt-textarea` 가 없어졌고(내 글 `data-user-message-bubble`, 답 `data-response-body`, 작업 중 `data-talvt-turn-state`, 중지 `중지`), Claude 채팅은 `.font-claude-response` 가 없어졌음(답 `assistant-message`, 생성 중 `data-is-streaming`, 중지 `응답 중지`). 다시 읽기가 ChatGPT 는 전부, Claude 채팅은 답을 못 읽던 상태
+- 수정: `web-sites.js` 에 두 웹의 새 구조 규칙 추가, 새 구조 표시가 없으면 예전 규칙
+- 확인 못 함: 앱을 껐다 켠 뒤 두 웹의 대화를 다시 읽는지(test33 설치 뒤 확인 필요)
 
 ### 2026-12-02: AI 웹별 규칙을 한 파일로 (0.8.71-test32)
 
