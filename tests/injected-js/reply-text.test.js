@@ -159,3 +159,13 @@ test('ChatGPT·Gemini: 링크나 수식만 있는 답도 구조대로 읽음', (
     assert.strictEqual(load().plainReplyText(node), '[문서](https://a.com/x)');
   }
 });
+
+test('따로 한 줄인 수식이 목록 첫 줄·인용·제목에 있으면 문장 속 수식으로, 글 뒤에 있으면 그대로 넘김', () => {
+  const block = () => el('div', { cls: ['math-block'], attrs: { 'data-math': 'a = b' } });
+  const read = tree => load().rowText(el('div', {}, tree));
+  assert.strictEqual(read(el('ul', {}, el('li', {}, block()))), '- \\(a = b\\)');
+  assert.strictEqual(read(el('ul', {}, el('li', {}, block(), el('p', { text: '설명' })))), '- \\(a = b\\)\n\n설명');
+  assert.strictEqual(read(el('ul', {}, el('li', {}, el('p', { text: '글' }), block()))), '- 글\n\n\\[a = b\\]');
+  assert.strictEqual(read(el('blockquote', {}, block())), '> \\(a = b\\)');
+  assert.strictEqual(read(el('h3', {}, block())), '### \\(a = b\\)');
+});

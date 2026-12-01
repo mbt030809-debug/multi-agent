@@ -3386,6 +3386,10 @@ class HeadlessWebBridge(
                 // 따로 한 줄을 차지하는 수식은 앞뒤를 나눔
                 return hasClass(node, 'math-block') || text.indexOf('\n') >= 0 ? '\u0001' + text + '\u0001' : text;
             }
+            // 앱은 \[ \] 를 한 줄을 통째로 차지할 때만 수식으로 읽으므로, 표 칸·인용·제목·목록 첫 줄에서는 문장 속 수식으로 바꿈
+            function asInlineFormula(text) {
+                return text.replace(/\\\[([\s\S]*?)\\\]/g, function(m, tex) { return '\\(' + tex + '\\)'; });
+            }
             function hasClass(node, name) {
                 return !!(node.classList && node.classList.contains(name));
             }
@@ -3413,8 +3417,7 @@ class HeadlessWebBridge(
                             var cellText = cell.querySelector && cell.querySelector('a[href], .katex, math, [data-math]')
                                 ? innerOf(cell, false).replace(/[\u0001\u0002\u0003\n]+/g, ' ') : (cell.textContent || '');
                             // 수식의 | 는 표 칸 구분과 겹치지 않게 같은 뜻의 명령으로 바꿈
-                            cellText = cellText.replace(/\\\[([\s\S]*?)\\\]/g, function(m, tex) { return '\\(' + tex + '\\)'; })
-                                .replace(/\\\([\s\S]*?\\\)/g, function(m) { return m.replace(/\\\|/g, '\\Vert ').replace(/\|/g, '\\vert '); });
+                            cellText = asInlineFormula(cellText).replace(/\\\([\s\S]*?\\\)/g, function(m) { return m.replace(/\\\|/g, '\\Vert ').replace(/\|/g, '\\vert '); });
                             cols.push(cellText.replace(/\s+/g, ' ').trim().replace(/\|/g, '/'));
                         }
                         lines.push('| ' + cols.join(' | ') + ' |');
@@ -3444,6 +3447,10 @@ class HeadlessWebBridge(
                 if (tag === 'li') {
                     var num = listNumber(node);
                     var body = trimBreaks(innerOf(node, inPre));
+                    if (body.indexOf('\\[') === 0) {
+                        var lineEnd = body.search(/[\u0001\u0002\n]/);
+                        body = lineEnd < 0 ? asInlineFormula(body) : asInlineFormula(body.slice(0, lineEnd)) + body.slice(lineEnd);
+                    }
                     if (body) {
                         var indent = '';
                         for (var d = listDepth(node); d > 0; d--) indent += '\u0003\u0003';
@@ -3455,12 +3462,12 @@ class HeadlessWebBridge(
                 if (!inPre) {
                     var level = /^h[1-6]$/.test(tag) ? Number(tag.charAt(1)) : 0;
                     if (level) {
-                        var title = trimBreaks(innerOf(node, false)).replace(/[\u0001\u0002\n]+/g, ' ').replace(/\*\*/g, '');
+                        var title = asInlineFormula(trimBreaks(innerOf(node, false))).replace(/[\u0001\u0002\n]+/g, ' ').replace(/\*\*/g, '');
                         if (title) out.push('\u0002' + '######'.slice(0, level) + ' ' + title + '\u0002');
                         return;
                     }
                     if (tag === 'blockquote') {
-                        var quoted = finishText(innerOf(node, false));
+                        var quoted = asInlineFormula(finishText(innerOf(node, false)));
                         if (quoted) out.push('\u0002' + quoted.split('\n').map(function(l) { return '> ' + l; }).join('\n') + '\u0002');
                         return;
                     }
