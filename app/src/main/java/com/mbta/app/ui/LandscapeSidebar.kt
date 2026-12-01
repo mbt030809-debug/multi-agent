@@ -15,8 +15,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -58,6 +60,7 @@ import com.mbta.app.model.availableEffortsFor
 import com.mbta.app.model.availableModelsFor
 import com.mbta.app.model.defaultModelFor
 import com.mbta.app.model.labelIn
+import com.mbta.app.data.creationNumbers
 
 /** 가로모드 좌측 패널: 프로젝트 · 도구 · 세션 목록 · 모델/effort 선택 */
 @Composable
@@ -65,6 +68,8 @@ internal fun LandscapeSidebar(
     projects: List<Project>,
     activeProject: Project,
     sessions: List<AgentSession>,
+    onMoveSession: (String, String) -> Unit,
+    onMoveSessionEnd: () -> Unit,
     enabledConnections: List<AiConnection>,
     primarySession: AgentSession?,
     secondarySession: AgentSession?,
@@ -165,12 +170,20 @@ internal fun LandscapeSidebar(
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f), modifier = Modifier.padding(top = 4.dp))
 
         // 세션 목록
+        val listState = rememberLazyListState()
+        val reorder = rememberDragReorderState(
+            listState = listState,
+            canMove = { key -> sessions.any { it.id == key } },
+            onMove = onMoveSession
+        )
+        val sessionNumbers = creationNumbers(sessions)
         LazyColumn(
-            modifier = Modifier.weight(1f),
+            state = listState,
+            modifier = Modifier.weight(1f).reorderContainer(reorder, Orientation.Vertical, onMoveSessionEnd),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            itemsIndexed(sessions, key = { _, s -> s.id }) { idx, sess ->
+            items(sessions, key = { it.id }) { sess ->
                 val conn = enabledConnections.find { it.id == sess.connectionId }
                 val isSelected = if (splitMode == SplitMode.SINGLE) {
                     sess.id == primarySession?.id
@@ -187,7 +200,7 @@ internal fun LandscapeSidebar(
                         if (isSelected) MaterialTheme.colorScheme.primary
                         else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
                     ),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().reorderItem(reorder, sess.id, Orientation.Vertical)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
@@ -200,7 +213,7 @@ internal fun LandscapeSidebar(
                         val isDefault = t.isBlank() || t.matches(Regex("^세션\\s*\\d+$")) || t == "기본 세션" ||
                             (conn != null && t == conn.name.trim())
                         Text(
-                            text = if (isDefault) (conn?.labelIn(enabledConnections) ?: "${idx + 1}") else t,
+                            text = if (isDefault) (conn?.labelIn(enabledConnections) ?: "${sessionNumbers[sess.id]}") else t,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer

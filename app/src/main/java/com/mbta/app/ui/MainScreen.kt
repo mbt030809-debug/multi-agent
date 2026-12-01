@@ -7,6 +7,7 @@ import android.widget.FrameLayout
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,6 +32,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -102,6 +104,8 @@ import com.mbta.app.chat.HandoffRequest
 import com.mbta.app.chat.HandoffRunner
 import com.mbta.app.chat.HandoffText
 import com.mbta.app.data.SessionRepository
+import com.mbta.app.data.creationNumbers
+import com.mbta.app.data.moved
 import com.mbta.app.data.WorkspaceStore
 import com.mbta.app.service.AgentKeepAliveService
 import com.mbta.app.model.AgentSession
@@ -1227,15 +1231,24 @@ fun MainScreen(
                     }
                 }
 
+                val tabListState = rememberLazyListState()
+                val tabReorder = rememberDragReorderState(
+                    listState = tabListState,
+                    canMove = { key -> validProjectSessions.any { it.id == key } },
+                    onMove = { from, to -> sessionRepo.updateUnsaved { list -> list.moved(from, to) } }
+                )
+                val sessionNumbers = creationNumbers(validProjectSessions)
                 LazyRow(
+                    state = tabListState,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 0.dp, bottom = 2.dp),
+                        .padding(top = 0.dp, bottom = 2.dp)
+                        .reorderContainer(tabReorder, Orientation.Horizontal) { sessionRepo.save() },
                     contentPadding = PaddingValues(horizontal = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    itemsIndexed(validProjectSessions, key = { _, it -> it.id }) { idx, sess ->
+                    items(validProjectSessions, key = { it.id }) { sess ->
                         val conn = enabledConnections.find { it.id == sess.connectionId }
                         val isSelected = if (splitMode == SplitMode.SINGLE) {
                             sess.id == primarySession?.id
@@ -1243,6 +1256,7 @@ fun MainScreen(
                             sess.id == primarySession?.id || sess.id == secondarySession?.id
                         }
                         Surface(
+                            modifier = Modifier.reorderItem(tabReorder, sess.id, Orientation.Horizontal),
                             onClick = {
                                 unreadDoneSessions.remove(sess.id)
                                 if (splitMode == SplitMode.SINGLE || focusedPane == 0) {
@@ -1278,7 +1292,7 @@ fun MainScreen(
                                     trimmedTitle.matches(Regex("^세션\\s*\\d+$")) ||
                                     trimmedTitle == "기본 세션" ||
                                     (conn != null && trimmedTitle == conn.name.trim())
-                                val baseLabel = if (isDefaultTitle) "${idx + 1}" else trimmedTitle
+                                val baseLabel = if (isDefaultTitle) "${sessionNumbers[sess.id]}" else trimmedTitle
                                 val tabLabel = baseLabel
                                 Text(
                                     text = tabLabel,
@@ -1328,6 +1342,8 @@ fun MainScreen(
                 projects = projects,
                 activeProject = activeProject,
                 sessions = validProjectSessions,
+                onMoveSession = { from, to -> sessionRepo.updateUnsaved { list -> list.moved(from, to) } },
+                onMoveSessionEnd = { sessionRepo.save() },
                 enabledConnections = enabledConnections,
                 primarySession = primarySession,
                 secondarySession = secondarySession,
