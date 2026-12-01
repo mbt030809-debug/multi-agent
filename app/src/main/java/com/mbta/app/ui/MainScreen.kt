@@ -2159,25 +2159,21 @@ fun MainScreen(
             enabledConnections = enabledConnections,
             hasWorkDir = activeProject.workDir.isNotBlank(),
             defaultIndex = validProjectSessions.size + 1,
-            confirmLabel = if (pendingTransfer == null) "생성" else "만들고 전달",
-            dialogTitle = if (pendingTransfer == null) null else "세션 전달",
-            header = pendingTransfer?.let { transfer ->
-                {
-                    TransferHeader(
-                        transfer = transfer,
-                        hasWorkDir = activeProject.workDir.isNotBlank(),
-                        openTargets = validProjectSessions.mapNotNull { s ->
-                            val conn = enabledConnections.find { it.id == s.connectionId }
-                            if (s.id == transfer.sourceId || conn == null) null
-                            else OpenTarget(s.id, s.title, conn.labelIn(enabledConnections))
-                        },
-                        onChange = { pendingTransfer = it },
-                        onPickOpen = { targetId ->
-                            showNewSessionDialog = false
-                            deliverHandoff(transfer, targetId)
-                        }
-                    )
-                }
+            transfer = pendingTransfer?.let { pending ->
+                TransferUi(
+                    state = pending,
+                    hasWorkDir = activeProject.workDir.isNotBlank(),
+                    openTargets = validProjectSessions.mapNotNull { s ->
+                        val conn = enabledConnections.find { it.id == s.connectionId }
+                        if (s.id == pending.sourceId || conn == null) null
+                        else OpenTarget(s.id, s.title, conn.labelIn(enabledConnections))
+                    },
+                    onChange = { pendingTransfer = it },
+                    onSendToOpen = { targetId ->
+                        showNewSessionDialog = false
+                        deliverHandoff(pending, targetId)
+                    }
+                )
             },
             onDismiss = { showNewSessionDialog = false },
             onOpenSettings = {
@@ -2566,10 +2562,8 @@ private fun NewSessionDialog(
     onOpenExisting: (AiConnection) -> Unit = {},
     headlessWebBridge: HeadlessWebBridge? = null,
     onPickExisting: (AiConnection, com.mbta.app.webview.ExternalSessionItem) -> Unit = { _, _ -> },
-    /** 세션 전달로 열었을 때의 제목, 위에 붙는 부분, 확인 버튼 글 */
-    dialogTitle: String? = null,
-    header: (@Composable () -> Unit)? = null,
-    confirmLabel: String = "생성",
+    /** 세션 전달로 열면 열린 세션 / 새 세션 탭과 전달 방식이 붙음 */
+    transfer: TransferUi? = null,
     onCreate: (title: String, connectionId: String, useWorktree: Boolean, phone: PhoneRemote?) -> Unit,
     /** 폰에서 서버를 켜는 중이면 true, status 는 진행·실패 안내 */
     phoneBusy: Boolean = false,
@@ -2607,12 +2601,14 @@ private fun NewSessionDialog(
     var sensitivity by remember { mutableStateOf("medium") }
     var useWorktree by remember { mutableStateOf(false) }
     var pickerConn by remember { mutableStateOf<AiConnection?>(null) }
+    var openTab by remember { mutableStateOf(transfer?.openTargets?.isNotEmpty() == true) }
+    var pickedOpenId by remember { mutableStateOf<String?>(null) }
     val dialogContext = LocalContext.current
     var phone by remember { mutableStateOf(PhoneRemote.load(dialogContext)) }
     val offersPhone = !isOrchMode && mainConn?.kind == ConnectionKind.REMOTE_WEB
 
-    val titleC: @Composable () -> Unit = { Text(dialogTitle ?: if (isOrchMode) "새 Orch 세션" else "새 하위 세션", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
-    val textC: @Composable () -> Unit = {
+    val titleC: @Composable () -> Unit = { Text(if (transfer != null) "세션 전달" else if (isOrchMode) "새 Orch 세션" else "새 하위 세션", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
+    val newSessionC: @Composable () -> Unit = {
             Column(
                 modifier = Modifier
                     .heightIn(max = 560.dp)
@@ -2626,7 +2622,6 @@ private fun NewSessionDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 } else {
-                    header?.invoke()
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -2833,8 +2828,17 @@ private fun NewSessionDialog(
                 }
             }
     }
+    val textC: @Composable () -> Unit = {
+        if (transfer != null && openTab) OpenTargetList(transfer.openTargets, pickedOpenId) { pickedOpenId = it }
+        else newSessionC()
+    }
     val confirmC: @Composable () -> Unit = {
-            if (enabledConnections.isEmpty()) {
+            if (transfer != null && openTab) {
+                Button(
+                    enabled = transfer.openTargets.any { it.sessionId == pickedOpenId },
+                    onClick = { pickedOpenId?.let(transfer.onSendToOpen) }
+                ) { Text("전달") }
+            } else if (enabledConnections.isEmpty()) {
                 Button(onClick = onOpenSettings) {
                     Text("설정으로 이동")
                 }
@@ -2864,7 +2868,7 @@ private fun NewSessionDialog(
                         }
                     }
                 ) {
-                    Text(if (phoneBusy) "서버 켜는 중…" else if (header != null) confirmLabel else if (isOrchMode) "오케스트레이션 시작" else confirmLabel)
+                    Text(if (phoneBusy) "서버 켜는 중…" else if (transfer != null) "만들고 전달" else if (isOrchMode) "오케스트레이션 시작" else "생성")
                 }
             }
     }
@@ -2886,8 +2890,14 @@ private fun NewSessionDialog(
         ) {
             Column(modifier = Modifier.padding(18.dp)) {
                 titleC()
+                if (transfer != null) TransferTabs(openTab) { openTab = it }
                 Spacer(modifier = Modifier.height(12.dp))
-                textC()
+                // 화면이 낮아도 아래의 전달 방식과 버튼은 남도록 목록만 줄어듦
+                androidx.compose.foundation.layout.Box(modifier = Modifier.weight(1f, fill = false)) { textC() }
+                if (transfer != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    TransferOptions(transfer)
+                }
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     dismissC()
