@@ -20,7 +20,7 @@ function setup(claudeBody) {
     `#!${BASH}\necho "$*" >> "$HOME/calls"\n${claudeBody}\n`, { mode: 0o755 });
   // 진짜 claude 가 있는 폴더는 PATH 에서 빼고, 스크립트가 쓰는 PREFIX 도 가짜 폴더로 바꿈
   fs.mkdirSync(path.join(home, 'prefix/bin'), { recursive: true });
-  const tools = ['bash', 'env', 'mkdir', 'cksum', 'cut', 'cat', 'tr', 'grep', 'tail', 'setsid', 'nohup', 'sleep', 'basename', 'rm'];
+  const tools = ['bash', 'env', 'mkdir', 'cksum', 'cut', 'cat', 'tr', 'grep', 'tail', 'setsid', 'nohup', 'sleep', 'basename', 'rm', 'rmdir', 'node'];
   for (const tool of tools) {
     fs.symlinkSync(execSync(`type -P ${tool}`, { encoding: 'utf8', shell: BASH }).trim(), path.join(home, 'prefix/bin', tool));
   }
@@ -36,7 +36,7 @@ function setup(claudeBody) {
     }
     fs.rmSync(home, { recursive: true, force: true });
   };
-  return { run, calls, stop };
+  return { home, run, calls, stop };
 }
 
 // 실제 서버처럼 주소를 찍고 계속 실행 (명령줄에 remote-control 이 남도록 exec 를 쓰지 않음)
@@ -72,14 +72,53 @@ test('같은 폴더를 다른 서버가 쓰면 기다리지 않고 알림', () =
   } finally { s.stop(); }
 });
 
-test('없는 폴더, 모르는 권한 모드, 바로 종료되는 서버는 실패로 알림', () => {
+test('열 수 없는 폴더, 모르는 권한 모드, 바로 종료되는 서버는 실패로 알림', () => {
   const s = setup('echo "Error: not logged in"; exit 1');
   try {
-    assert.strictEqual(s.run('~/none').status, 10);
+    fs.writeFileSync(path.join(s.home, 'file'), '');
+    assert.strictEqual(s.run('~/file').status, 10);
+    assert.strictEqual(s.run('~/file/sub').status, 10);
     assert.strictEqual(s.run('~/work dir', 'x; rm -rf /').status, 14);
     const died = s.run();
     assert.strictEqual(died.status, 12);
     assert.match(died.stderr, /not logged in/);
     assert.strictEqual(died.stdout, '');
+  } finally { s.stop(); }
+});
+
+const config = (home) => JSON.parse(fs.readFileSync(path.join(home, '.claude.json'), 'utf8'));
+
+test('없는 폴더는 만들고 그 폴더만 신뢰로 기록하며 다른 설정은 유지', () => {
+  const s = setup(SERVER);
+  try {
+    fs.writeFileSync(path.join(s.home, '.claude.json'), JSON.stringify({ theme: 'dark', projects: { '/other': { hasTrustDialogAccepted: false } } }), { mode: 0o600 });
+    const result = s.run('~/new/inner dir');
+    assert.strictEqual(result.status, 0, result.stderr);
+    const made = fs.realpathSync(path.join(s.home, 'new/inner dir'));
+    assert.deepStrictEqual(config(s.home), {
+      theme: 'dark',
+      projects: { '/other': { hasTrustDialogAccepted: false }, [made]: { hasTrustDialogAccepted: true } },
+    });
+    assert.strictEqual(fs.statSync(path.join(s.home, '.claude.json')).mode & 0o777, 0o600);
+  } finally { s.stop(); }
+});
+
+test('원래 있던 폴더는 신뢰 설정을 바꾸지 않고, 신뢰 전이면 안내', () => {
+  const s = setup('echo "Error: Workspace not trusted. Please run claude first."\nsleep 30');
+  try {
+    const result = s.run('~/work dir');
+    assert.strictEqual(result.status, 17, result.stderr);
+    assert.match(result.stderr, /신뢰를 승인/);
+    assert.strictEqual(fs.existsSync(path.join(s.home, '.claude.json')), false);
+  } finally { s.stop(); }
+});
+
+test('설정 파일이 깨져 있으면 덮어쓰지 않고, 만든 폴더를 지움', () => {
+  const s = setup(SERVER);
+  try {
+    fs.writeFileSync(path.join(s.home, '.claude.json'), '{broken');
+    assert.strictEqual(s.run('~/fresh').status, 16);
+    assert.strictEqual(fs.readFileSync(path.join(s.home, '.claude.json'), 'utf8'), '{broken');
+    assert.strictEqual(fs.existsSync(path.join(s.home, 'fresh')), false);
   } finally { s.stop(); }
 });

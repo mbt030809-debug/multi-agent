@@ -45,7 +45,7 @@ internal fun PhoneRemoteOption(value: PhoneRemote, status: String?, onChange: (P
             OutlinedTextField(
                 value = value.dir,
                 onValueChange = { onChange(value.copy(dir = it)) },
-                label = { Text("Termux 작업 폴더 (예: ~/MbtA)", fontSize = 12.sp) },
+                label = { Text("Termux 작업 폴더 (없으면 만듦, 예: ~/MbtA)", fontSize = 12.sp) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
