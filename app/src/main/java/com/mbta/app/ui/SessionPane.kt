@@ -1424,17 +1424,17 @@ fun SessionPane(
             val questionKey = detectedQuestion?.dismissKey(if (detectedQuestion.webCard) "web" else lastMsg?.id.orEmpty()).orEmpty()
             LaunchedEffect(lastMsg?.id, questionKey, detectedQuestion?.isPermission, session.skipPermissions) {
                 if (detectedQuestion != null) {
-                    if (detectedQuestion.isPermission && session.skipPermissions && autoApprovedMsgId != questionKey) {
+                    if (detectedQuestion.isPermission && session.skipPermissions && autoApprovedMsgId != questionKey &&
+                        connection != null && connection.usesHiddenWebBridge()
+                    ) {
+                        // 권한 질문인지는 글을 보고 추측하므로, 웹에 실제 승인 버튼이 있을 때만 누름. 글을 대신 보내지 않음
                         autoApprovedMsgId = questionKey
-                        dismissedQuestionMsgId = questionKey
-                        expandedQuestionMsgId = null
-                        android.widget.Toast.makeText(context, "⚡ 권한 자동 승인됨", android.widget.Toast.LENGTH_SHORT).show()
-                        if (connection != null && connection.usesHiddenWebBridge() && headlessWebBridge != null) {
-                            headlessWebBridge.clickWebActionButton(com.mbta.app.model.webSessionKey(connection.id, session.id), "허용") { clicked ->
-                                if (!clicked) onSendMessage("허용")
+                        headlessWebBridge.clickWebActionButton(com.mbta.app.model.webSessionKey(connection.id, session.id), "허용") { clicked ->
+                            if (clicked) {
+                                dismissedQuestionMsgId = questionKey
+                                expandedQuestionMsgId = null
+                                android.widget.Toast.makeText(context, "⚡ 권한 자동 승인됨", android.widget.Toast.LENGTH_SHORT).show()
                             }
-                        } else {
-                            onSendMessage("허용")
                         }
                     } else if (autoOpenedQuestionMsgId != questionKey) {
                         autoOpenedQuestionMsgId = questionKey

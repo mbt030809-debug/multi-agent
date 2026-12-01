@@ -1605,21 +1605,20 @@ class HeadlessWebBridge(
                     $DEEP_QUERY_JS
                     var cands = $candJson;
                     var btns = queryAllDeep('button, [role="button"]');
-                    for (var pass = 0; pass < 2; pass++) {
-                        for (var i = btns.length - 1; i >= 0; i--) {
-                            var b = btns[i];
-                            if (b.disabled || b.getAttribute('aria-disabled') === 'true') continue;
-                            var r = b.getBoundingClientRect();
-                            if (r.width <= 0 || r.height <= 0) continue;
-                            var t = ((b.innerText || b.textContent || b.getAttribute('aria-label') || '') + '').replace(/\s+/g, ' ').trim().toLowerCase();
-                            if (!t || t.length > 40) continue;
-                            for (var j = 0; j < cands.length; j++) {
-                                var c = cands[j];
-                                if ((pass === 0 && t === c) || (pass === 1 && t.indexOf(c) !== -1 && c.length >= 2)) {
-                                    b.scrollIntoView({block: 'center'});
-                                    b.click();
-                                    return '1';
-                                }
+                    // 승인은 되돌릴 수 없어 이름이 정확히 같은 버튼만 누름
+                    for (var i = btns.length - 1; i >= 0; i--) {
+                        var b = btns[i];
+                        if (b.disabled || b.getAttribute('aria-disabled') === 'true') continue;
+                        var r = b.getBoundingClientRect();
+                        if (r.width <= 0 || r.height <= 0) continue;
+                        var t = ((b.innerText || b.textContent || b.getAttribute('aria-label') || '') + '').replace(/\s+/g, ' ').trim().toLowerCase();
+                        if (!t || t.length > 40) continue;
+                        for (var j = 0; j < cands.length; j++) {
+                            var c = cands[j];
+                            if (t === c) {
+                                b.scrollIntoView({block: 'center'});
+                                b.click();
+                                return '1';
                             }
                         }
                     }
