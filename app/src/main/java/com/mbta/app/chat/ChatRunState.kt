@@ -26,6 +26,8 @@ class ChatRunState {
     val subagentJobsMap = mutableStateMapOf<String, Job>()
     /** 웹 AI 의 질문 카드 (세션별 카드 JSON) */
     val webQuestionMap = mutableStateMapOf<String, String>()
+    /** 웹이 작업 중인 세션과 그 상태(JSON). 화면에 보이는 세션만 갱신 */
+    val webActivityMap = mutableStateMapOf<String, String>()
     /** 답이 끝났지만 화면에서 보지 않은 세션 */
     val unreadDoneSessions = mutableStateMapOf<String, Boolean>()
     /** 일시 오류로 자동 재시도한 횟수 (세션별, 성공하면 0) */

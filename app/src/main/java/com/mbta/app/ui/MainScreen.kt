@@ -203,6 +203,7 @@ fun MainScreen(
 
     val sendingMap = chatState.sendingMap
     val webQuestionMap = chatState.webQuestionMap
+    val webActivityMap = chatState.webActivityMap
     val sessionDrafts = remember { SessionDraftStore() }
     // 모든 AI 요청이 지나는 통로
     val gateway = remember { AgentGateway(HiddenWebPort(headlessWebBridge), AppDirectPort()) }
@@ -1014,6 +1015,15 @@ fun MainScreen(
 
     /** 보고 있는 세션의 대화를 새로고침 없이 한 번 확인 */
     suspend fun pollSession(sess: AgentSession) {
+        // 웹의 작업 상태는 앱이 보낸 요청이 아니어도(앱 재시작, 다른 곳에서 시작) 보여줌
+        connections.find { it.id == sess.connectionId }?.takeIf { it.enabled && it.usesHiddenWebBridge() }?.let { webConn ->
+            val activity = kotlinx.coroutines.withTimeoutOrNull(2000L) {
+                kotlinx.coroutines.suspendCancellableCoroutine<String?> { done ->
+                    headlessWebBridge.readWebActivity(com.mbta.app.model.webSessionKey(webConn.id, sess.id)) { if (done.isActive) done.resumeWith(Result.success(it)) }
+                }
+            }
+            if (activity == null) webActivityMap.remove(sess.id) else webActivityMap[sess.id] = activity
+        }
         if (sendingMap[sess.id] == true) return // 보내는 동안의 질문·답은 전송 쪽이 읽음
         val conn = connections.find { it.id == sess.connectionId }?.takeIf { it.enabled } ?: return
         // 질문 카드는 앱을 다시 켰거나 다른 곳에서 시작한 답에서도 떠 있을 수 있어 보는 동안 계속 읽음
@@ -1572,6 +1582,7 @@ fun MainScreen(
                         headlessWebBridge = headlessWebBridge,
                         queuedMessages = queuedPromptsMap[primarySession.id].orEmpty(),
                         webQuestion = webQuestionMap[primarySession.id],
+                        webActivity = webActivityMap[primarySession.id],
                         onWebQuestionClosed = { chatRunner.onWebQuestion(primarySession.id, null) },
                         onCancelSending = { if (primaryConn != null) chatRunner.cancelSessionTask(primarySession, primaryConn) },
                         onRetryStalled = { if (primaryConn != null) retryStalledSession(primarySession, primaryConn) },
@@ -1637,6 +1648,7 @@ fun MainScreen(
                             headlessWebBridge = headlessWebBridge,
                             queuedMessages = queuedPromptsMap[primarySession.id].orEmpty(),
                             webQuestion = webQuestionMap[primarySession.id],
+                            webActivity = webActivityMap[primarySession.id],
                             onWebQuestionClosed = { chatRunner.onWebQuestion(primarySession.id, null) },
                             onCancelSending = { if (primaryConn != null) chatRunner.cancelSessionTask(primarySession, primaryConn) },
                             onRetryStalled = { if (primaryConn != null) retryStalledSession(primarySession, primaryConn) },
@@ -1707,6 +1719,7 @@ fun MainScreen(
                             headlessWebBridge = headlessWebBridge,
                             queuedMessages = queuedPromptsMap[(secondarySession ?: primarySession).id].orEmpty(),
                             webQuestion = webQuestionMap[(secondarySession ?: primarySession).id],
+                            webActivity = webActivityMap[(secondarySession ?: primarySession).id],
                             onWebQuestionClosed = { chatRunner.onWebQuestion((secondarySession ?: primarySession).id, null) },
                             onCancelSending = { if (secondaryConn != null) chatRunner.cancelSessionTask((secondarySession ?: primarySession), secondaryConn) },
                             onRetryStalled = { if (secondaryConn != null) retryStalledSession((secondarySession ?: primarySession), secondaryConn) },
@@ -1775,6 +1788,7 @@ fun MainScreen(
                             headlessWebBridge = headlessWebBridge,
                             queuedMessages = queuedPromptsMap[primarySession.id].orEmpty(),
                             webQuestion = webQuestionMap[primarySession.id],
+                            webActivity = webActivityMap[primarySession.id],
                             onWebQuestionClosed = { chatRunner.onWebQuestion(primarySession.id, null) },
                             onCancelSending = { if (primaryConn != null) chatRunner.cancelSessionTask(primarySession, primaryConn) },
                             onRetryStalled = { if (primaryConn != null) retryStalledSession(primarySession, primaryConn) },
@@ -1845,6 +1859,7 @@ fun MainScreen(
                             headlessWebBridge = headlessWebBridge,
                             queuedMessages = queuedPromptsMap[(secondarySession ?: primarySession).id].orEmpty(),
                             webQuestion = webQuestionMap[(secondarySession ?: primarySession).id],
+                            webActivity = webActivityMap[(secondarySession ?: primarySession).id],
                             onWebQuestionClosed = { chatRunner.onWebQuestion((secondarySession ?: primarySession).id, null) },
                             onCancelSending = { if (secondaryConn != null) chatRunner.cancelSessionTask((secondarySession ?: primarySession), secondaryConn) },
                             onRetryStalled = { if (secondaryConn != null) retryStalledSession((secondarySession ?: primarySession), secondaryConn) },

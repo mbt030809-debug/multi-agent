@@ -508,6 +508,8 @@ fun SessionPane(
     queuedMessages: List<String> = emptyList(),
     /** 웹에 지금 떠 있는 AI 질문 카드(JSON). 없으면 null */
     webQuestion: String? = null,
+    /** 웹이 작업 중일 때의 상태(JSON). 아니면 null */
+    webActivity: String? = null,
     onWebQuestionClosed: () -> Unit = {},
     onCancelSending: () -> Unit = {},
     onRetryStalled: () -> Unit = {},
@@ -1298,7 +1300,11 @@ fun SessionPane(
                     }
                 }
             }
-            if (isSending && !isSummarizing && stalledSec > 0L && webQuestion == null) {
+            if (webActivity != null && webQuestion == null) {
+                WebActivityBar(webActivity, connection)
+            }
+            // 웹이 작업 중이라고 표시하면 글이 안 늘어도 멈춘 것이 아님
+            if (isSending && !isSummarizing && stalledSec > 0L && webQuestion == null && webActivity == null) {
                 NoticeBar("${stalledSec}초째 멈춤 · 재시도 시 중복 가능") {
                     NoticeAction("재시도", onClick = onRetryStalled)
                     NoticeAction("중지", onClick = onCancelSending)

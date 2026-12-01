@@ -31,6 +31,7 @@ internal fun NoticeBar(
     text: String,
     alert: Boolean = true,
     onClick: (() -> Unit)? = null,
+    working: Boolean = false,
     detail: @Composable ColumnScope.() -> Unit = {},
     actions: @Composable RowScope.() -> Unit
 ) {
@@ -42,6 +43,7 @@ internal fun NoticeBar(
     ) {
         Column(modifier = Modifier.padding(horizontal = 10.dp)) {
             Row(modifier = Modifier.defaultMinSize(minHeight = 36.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (working) CircularProgressIndicator(modifier = Modifier.padding(end = 8.dp).size(12.dp), strokeWidth = 2.dp)
                 Text(
                     text = text,
                     fontSize = 11.5.sp,

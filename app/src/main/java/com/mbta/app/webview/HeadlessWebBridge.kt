@@ -702,6 +702,15 @@ class HeadlessWebBridge(
         getOrCreateWebView(key, url)
     }
 
+    /** 웹이 지금 작업 중이면 {tasks, name, elapsed} JSON, 아니면 null. 누가 시작한 작업이든 웹 화면의 상태를 읽음 */
+    fun readWebActivity(key: String, onResult: (String?) -> Unit) {
+        val wv = pool[key] ?: return onResult(null)
+        wv.evaluateJavascript("(function() { try { $DEEP_QUERY_JS $ACTIVITY_JS return webActivity(); } catch (e) { return ''; } })();") { raw ->
+            val json = runCatching { org.json.JSONTokener(raw.orEmpty()).nextValue() as? String }.getOrNull()
+            onResult(json?.ifBlank { null })
+        }
+    }
+
     /** 앱이 화면에 없던 시간은 답이 멈춘 시간으로 세지 않음. 돌아온 때부터 다시 잼 */
     fun restartStallClocks() {
         val now = System.currentTimeMillis()
@@ -3433,6 +3442,33 @@ class HeadlessWebBridge(
                         el.dispatchEvent(ev);
                     });
                 } catch (e) { try { el.click(); } catch (e2) {} }
+            }
+        """
+
+        /**
+         * 웹의 작업 중 상태. Claude Code 웹은 진행 줄의 data-turn-working 과 busy 상태의 작업 줄(2026-12-02 실기기 구조),
+         * Gemini 는 '대답 생성 중지' 버튼(같은 날 확인). 그 밖의 웹의 중지 버튼 이름은 확인 전
+         */
+        private const val ACTIVITY_JS = """
+            function webActivity() {
+                var line = document.querySelector('[data-testid="code-working-line"]');
+                var working;
+                if (line) working = line.getAttribute('data-turn-working') === 'true';
+                else working = queryAllDeep('button[aria-label]').some(function(b) {
+                    return /^(대답 생성 중지|응답 중지|stop response|stop generating|stop streaming)$/i.test((b.getAttribute('aria-label') || '').trim());
+                });
+                if (!working) return '';
+                var busy = queryAllDeep('[data-cds="TurnStatus"][data-state="busy"]').filter(function(el) {
+                    return !(el.closest && el.closest('[data-testid="code-working-line"]'));
+                });
+                var name = '', elapsed = '';
+                if (busy.length) {
+                    var run = queryAllDeep('button[aria-label^="백그라운드에서 실행: "], button[aria-label^="Run in background: "]');
+                    if (run.length) name = run[run.length - 1].getAttribute('aria-label').replace(/^[^:]*: /, '');
+                    var time = /((\d+(시간|분|초|h|m|s)\s*)+)/.exec(busy[busy.length - 1].textContent || '');
+                    if (time) elapsed = time[1].trim();
+                }
+                return JSON.stringify({ tasks: busy.length, name: name, elapsed: elapsed });
             }
         """
 
