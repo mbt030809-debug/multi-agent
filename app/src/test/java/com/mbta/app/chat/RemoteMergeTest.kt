@@ -43,6 +43,13 @@ class RemoteMergeTest {
     }
 
     @Test
+    fun replyBeingCheckedIsReplacedByReadReply() {
+        val local = listOf(user("하나"), ai("앞부분\n\n${InterruptedMessages.CHECKING}"))
+
+        assertEquals(listOf("하나", "완성된 답"), RemoteMerge.merge(local, listOf(user("하나"), ai("완성된 답")))?.texts())
+    }
+
+    @Test
     fun cutShortReplyIsExtended() {
         val start = "답의 앞부분은 이렇게 시작합니다"
         val full = "$start. 그리고 앱이 꺼진 동안 이어진 긴 뒷부분이 더 있습니다"

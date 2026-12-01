@@ -702,6 +702,12 @@ class HeadlessWebBridge(
         getOrCreateWebView(key, url)
     }
 
+    /** 앱이 화면에 없던 시간은 답이 멈춘 시간으로 세지 않음. 돌아온 때부터 다시 잼 */
+    fun restartStallClocks() {
+        val now = System.currentTimeMillis()
+        lastProgressAt.keys.toList().forEach { lastProgressAt[it] = now }
+    }
+
     /** 이 세션(서브 대화 포함)의 웹 답변이 안내 기준 이상 멈춰 있으면 멈춘 초, 아니면 0 */
     fun stalledSeconds(sessionId: String): Long {
         val now = System.currentTimeMillis()

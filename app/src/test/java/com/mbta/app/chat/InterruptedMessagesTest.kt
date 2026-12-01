@@ -10,6 +10,26 @@ import org.junit.Assert.assertSame
 import org.junit.Test
 
 class InterruptedMessagesTest {
+    @Test
+    fun rereadableConversationIsCheckedBeforeItIsCalledFailed() {
+        val session = com.mbta.app.model.AgentSession(
+            id = "s", projectId = "p", title = "t", connectionId = "c", webConversationUrl = "https://claude.ai/code/session_1",
+            messages = listOf(
+                com.mbta.app.model.ChatMessage(id = "u", role = com.mbta.app.model.MessageRole.USER, content = "q"),
+                com.mbta.app.model.ChatMessage(id = "a", role = com.mbta.app.model.MessageRole.ASSISTANT, content = "응답 대기 중...")
+            )
+        )
+
+        val waiting = InterruptedMessages.interrupt(session, InterruptedMessages.RESTARTED, "note")
+        assertEquals(InterruptedMessages.CHECKING, waiting.messages.last().content)
+        assertEquals(false, waiting.messages.last().isError)
+
+        val failed = InterruptedMessages.confirm(waiting)
+        assertEquals(InterruptedMessages.RESTARTED, failed.messages.last().content)
+        assertEquals(true, failed.messages.last().isError)
+        assertSame(failed, InterruptedMessages.confirm(failed))
+    }
+
     private fun session(vararg contents: Pair<MessageRole, String>, runs: List<SubagentRun> = emptyList()) = AgentSession(
         id = "s", projectId = "p", title = "t",
         messages = contents.mapIndexed { i, (role, text) -> ChatMessage(id = "m$i", role = role, content = text) },

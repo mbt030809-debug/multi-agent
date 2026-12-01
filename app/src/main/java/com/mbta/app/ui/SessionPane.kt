@@ -106,7 +106,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.repeatOnLifecycle
 import com.mbta.app.agent.stripAskMarker
+import com.mbta.app.chat.InterruptedMessages
 import com.mbta.app.agent.withAskMarker
 import com.mbta.app.chat.HandoffText
 import com.mbta.app.model.AgentSession
@@ -1285,11 +1287,15 @@ fun SessionPane(
 
             // 웹 답변이 한동안 멈추면 알려주고, 어떻게 할지는 사용자가 정함
             var stalledSec by remember(session.id) { mutableStateOf(0L) }
-            LaunchedEffect(session.id, isSending) {
-                stalledSec = 0L
-                while (isSending) {
-                    kotlinx.coroutines.delay(5000L)
-                    stalledSec = headlessWebBridge.stalledSeconds(session.id)
+            val stallLifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
+            LaunchedEffect(session.id, isSending, stallLifecycle) {
+                // 화면에 돌아오면 예전 값을 지우고 다시 확인
+                stallLifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+                    stalledSec = 0L
+                    while (isSending) {
+                        kotlinx.coroutines.delay(5000L)
+                        stalledSec = headlessWebBridge.stalledSeconds(session.id)
+                    }
                 }
             }
             if (isSending && !isSummarizing && stalledSec > 0L && webQuestion == null) {
@@ -2280,7 +2286,7 @@ private fun ChatBubble(
                                 } else {
                                     val statusRegex = Regex("^(?:🟢\\s*)?(프로세스 활성\\s*·\\s*.+경과)$")
                                     var foundStatus: String? = null
-                                    val bodyLines = stripAskMarker(message.content).lines().filter { line ->
+                                    val bodyLines = stripAskMarker(message.content).removeSuffix(InterruptedMessages.CHECKING).lines().filter { line ->
                                         val m = statusRegex.matchEntire(line.trim())
                                         if (m != null) {
                                             foundStatus = m.groupValues[1]
@@ -2303,6 +2309,8 @@ private fun ChatBubble(
                             }
                             if (isStreaming) {
                                 WavingDotsIndicator(statusText = processStatus)
+                            } else if (InterruptedMessages.isChecking(message)) {
+                                WavingDotsIndicator(statusText = "이전 답 확인 중")
                             }
                         }
                         if (message.isError) {

@@ -104,6 +104,7 @@ import com.mbta.app.agent.isSavableConversationUrl
 import com.mbta.app.chat.ChatEnv
 import com.mbta.app.chat.ChatRunState
 import com.mbta.app.chat.ChatRunner
+import com.mbta.app.chat.InterruptedMessages
 import com.mbta.app.chat.HandoffEnv
 import com.mbta.app.chat.HandoffRequest
 import com.mbta.app.chat.HandoffRunner
@@ -957,7 +958,13 @@ fun MainScreen(
         lastRefreshAtMap[sess.id] = now
 
         val conn = connections.find { it.id == sess.connectionId } ?: return
-        val mergeFetched: (List<ChatMessage>) -> Unit = { applyFetched(sess.id, it) }
+        val mergeFetched: (List<ChatMessage>) -> Unit = { fetched ->
+            applyFetched(sess.id, fetched)
+            // 다시 읽는 데 성공했는데도 답이 없으면 그때 중단으로 표시
+            if (fetched.isNotEmpty() && sendingMap[sess.id] != true) {
+                sessionRepo.update { list -> list.map { if (it.id == sess.id) InterruptedMessages.confirm(it) else it } }
+            }
+        }
         if (conn.usesHiddenWebBridge()) {
             val liveUrl = headlessWebBridge.currentUrl(com.mbta.app.model.webSessionKey(conn.id, sess.id)).orEmpty()
             val targetUrl = sess.webConversationUrl.ifBlank {
@@ -994,6 +1001,7 @@ fun MainScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) stoppedAt = System.currentTimeMillis()
             if (event == Lifecycle.Event.ON_RESUME) {
+                headlessWebBridge.restartStallClocks()
                 if (first || (stoppedAt > 0L && System.currentTimeMillis() - stoppedAt >= 30_000L)) returnCount++
                 first = false
                 stoppedAt = 0L

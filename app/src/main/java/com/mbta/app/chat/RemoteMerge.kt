@@ -84,7 +84,7 @@ object RemoteMerge {
     }
 
     private fun isInterrupted(reply: List<ChatMessage>): Boolean =
-        reply.any { it.isError && it.content.contains(InterruptedMessages.RESTARTED) }
+        reply.any { InterruptedMessages.isChecking(it) || (it.isError && it.content.contains(InterruptedMessages.RESTARTED)) }
 
     /**
      * 마지막 사용자 글 앞의 턴들을 뒤에서부터 사용자 글끼리 짝지어, 기록의 답과 다른 앱의 답을 기록의 답으로 바꿈.
