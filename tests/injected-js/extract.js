@@ -14,6 +14,7 @@ function automationScript({ kind = 'GEMINI_WEB', prompt, checkMs }) {
   const src = fs.readFileSync(SOURCE, 'utf8');
   let js = rawString(src, 'buildAutomationJs');
   for (const name of ['DEEP_QUERY_JS', 'ROW_TEXT_JS', 'CODE_LOG_JS']) js = js.split('$' + name).join(rawString(src, name));
+  js = js.split('$siteJs').join(siteScript());
   const values = {
     $quotedReqId: JSON.stringify('r1'), $quotedKind: JSON.stringify(kind), $quotedPrompt: JSON.stringify(prompt),
     $checkMs: String(checkMs),
@@ -34,8 +35,12 @@ function insertScript({ kind, prompt }) {
   return js;
 }
 
+function siteScript() {
+  return fs.readFileSync(path.join(__dirname, '../../app/src/main/assets/web-sites.js'), 'utf8');
+}
+
 function sharedScript(name) {
   return rawString(fs.readFileSync(SOURCE, 'utf8'), name);
 }
 
-module.exports = { automationScript, insertScript, sharedScript };
+module.exports = { automationScript, insertScript, sharedScript, siteScript };

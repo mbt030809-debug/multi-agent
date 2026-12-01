@@ -2,17 +2,18 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const vm = require('node:vm');
-const { sharedScript } = require('./extract');
+const { sharedScript, siteScript } = require('./extract');
 
 const el = (attrs = {}, extra = {}) => ({ getAttribute: n => attrs[n] ?? null, closest: () => null, textContent: '', ...extra });
 
-function activity({ line, busy = [], buttons = [] }) {
+function activity({ line, busy = [], buttons = [], host = line ? 'claude.ai' : 'gemini.google.com' }) {
   const context = {
+    location: { hostname: host, pathname: line ? '/code/session_1' : '/app/1' },
     document: { querySelector: () => line || null },
     queryAllDeep: sel => sel.includes('TurnStatus') ? busy : sel.startsWith('button[aria-label^=') ? buttons.filter(b => /^(백그라운드에서 실행|Run in background): /.test(b.getAttribute('aria-label'))) : buttons,
   };
   vm.createContext(context);
-  vm.runInContext(sharedScript('ACTIVITY_JS'), context);
+  vm.runInContext(siteScript() + sharedScript('ACTIVITY_JS'), context);
   const out = context.webActivity();
   return out ? JSON.parse(out) : null;
 }

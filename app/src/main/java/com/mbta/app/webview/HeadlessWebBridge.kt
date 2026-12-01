@@ -190,7 +190,9 @@ class HeadlessWebBridge(
                     }
                     window.__mbtaTimers = [];
                     window.__mbtaReqId = null;
-                    var stopBtn = document.querySelector('button[aria-label*="Stop" i], button[aria-label*="중지"], button[data-testid="stop-button"]');
+                    $DEEP_QUERY_JS
+                    $siteJs
+                    var stopBtn = mbtaSite('').stopButton();
                     if (stopBtn) stopBtn.click();
                 } catch(e) {}
             })();
@@ -572,7 +574,8 @@ class HeadlessWebBridge(
     private suspend fun refreshPage(key: String, url: String, label: String): Boolean {
         val existing = pool[key]
         val loadedAt = loadedAtMs[key]
-        val busy = isAnswering(key)
+        val busy = isAnswering(key) || (existing != null && loadedUrls[key] == true &&
+            evaluate(existing, "(function() { try { $DEEP_QUERY_JS $siteJs return mbtaSite('').working(); } catch (e) { return false; } })();", 1000L) == "true")
         val hasQuestion = existing != null && !busy && hasWebQuestion(key)
         val action = WebRefreshPolicy.decide(
             exists = existing != null,
@@ -702,10 +705,13 @@ class HeadlessWebBridge(
         getOrCreateWebView(key, url)
     }
 
+    /** AI 웹마다 다른 읽기·작업 중·중지 규칙 */
+    private val siteJs: String by lazy { context.assets.open("web-sites.js").bufferedReader().use { it.readText() } }
+
     /** 웹이 지금 작업 중이면 {tasks, name, elapsed} JSON, 아니면 null. 누가 시작한 작업이든 웹 화면의 상태를 읽음 */
     fun readWebActivity(key: String, onResult: (String?) -> Unit) {
         val wv = pool[key] ?: return onResult(null)
-        wv.evaluateJavascript("(function() { try { $DEEP_QUERY_JS $ACTIVITY_JS return webActivity(); } catch (e) { return ''; } })();") { raw ->
+        wv.evaluateJavascript("(function() { try { $DEEP_QUERY_JS $siteJs $ACTIVITY_JS return webActivity(); } catch (e) { return ''; } })();") { raw ->
             val json = runCatching { org.json.JSONTokener(raw.orEmpty()).nextValue() as? String }.getOrNull()
             onResult(json?.ifBlank { null })
         }
@@ -1852,17 +1858,6 @@ class HeadlessWebBridge(
         } else false
         val delayMs = if (passive) 0L else if (navigated || reloaded) 1800L else 300L
         val codeWebFetch = kind == ConnectionKind.REMOTE_WEB && url.contains("claude.ai", ignoreCase = true)
-        val selector = when (kind) {
-            ConnectionKind.CHATGPT_WEB -> "[data-message-author-role=\"user\"], [data-message-author-role=\"assistant\"]"
-            ConnectionKind.CLAUDE_WEB -> "[data-testid=\"user-message\"], .font-user-message, .font-claude-response, .font-claude-message"
-            ConnectionKind.REMOTE_WEB -> if (url.contains("claude.ai", ignoreCase = true)) {
-                "[data-testid=\"user-message\"], [data-testid=\"assistant-message\"]"
-            } else {
-                "[data-testid=\"user-message\"], .font-user-message, .font-claude-response, .font-claude-message, [data-message-author-role], article"
-            }
-            ConnectionKind.GEMINI_WEB -> "user-query, model-response"
-            else -> "[data-message-author-role], user-query, model-response, article"
-        }
         val js = """
             (function() {
                 try {
@@ -1878,55 +1873,8 @@ class HeadlessWebBridge(
                         try { scrollers[s].scrollTop = scrollers[s].scrollHeight; } catch(se) {}
                     }
                     $ROW_TEXT_JS
-                    var nodes = queryAllDeep('$selector');
-                    var out = [];
-                    var lastTxt = '';
-                    // claude.ai/code: 대화 행 단위로 읽어 코드 블록 등 assistant-message 바깥 내용도 포함
-                    var codeRows = $codeWebFetch ? queryAllDeep('[data-testid="transcript-row"]') : [];
-                    if (codeRows.length) {
-                        for (var ci = 0; ci < codeRows.length; ci++) {
-                            var cr = codeRows[ci];
-                            var um = cr.querySelector('[data-testid="user-message"]');
-                            var ct = um ? (um.innerText || '').trim() : rowText(cr);
-                            if (!ct || ct === lastTxt) continue;
-                            lastTxt = ct;
-                            out.push({ role: um ? 'user' : 'assistant', content: ct });
-                        }
-                        nodes = [];
-                    }
-                    for (var i = 0; i < nodes.length; i++) {
-                        var el = nodes[i];
-                        var tag = (el.tagName || '').toLowerCase();
-                        var roleAttr = (el.getAttribute && el.getAttribute('data-message-author-role')) || '';
-                        var cls = (el.className || '').toString().toLowerCase();
-                        var testId = (el.getAttribute && el.getAttribute('data-testid')) || '';
-                        var isUser = roleAttr === 'user' || tag === 'user-query' || testId === 'user-message' || cls.indexOf('user-message') !== -1 || cls.indexOf('user-query') !== -1;
-                        var txt = (el.innerText || '').trim().replace(/^Claude\s*(응답|said|responded)\s*[:：]\s*/i, '');
-                        if (isUser) {
-                            txt = txt.replace(/^(?:말씀하신\s*내용|You\s*said)\s*[:：]?\s*\n+/i, '').trim();
-                        } else {
-                            txt = txt.replace(/^(?:Gemini의\s*대답|Gemini\s*said)\s*[:：]?\s*\n+/i, '').trim();
-                        }
-                        // Claude 답은 받을 때와 같은 방식으로 읽음 (링크·수식·목록 유지)
-                        if (!isUser && (cls.indexOf('font-claude-response') !== -1 || cls.indexOf('font-claude-message') !== -1)) txt = replyText(el) || txt;
-                        // ChatGPT·Gemini 답의 본문에 링크·수식·목록 등이 있으면 본문을 구조대로 읽음 (생각 과정이 앞에 있어 마지막 본문을 씀)
-                        if (!isUser && (tag === 'model-response' || roleAttr === 'assistant')) {
-                            var bodies = el.querySelectorAll(tag === 'model-response' ? 'message-content' : '.markdown');
-                            var body = bodies.length ? bodies[bodies.length - 1] : null;
-                            if (body && needsRowText(body)) txt = rowText(body) || txt;
-                        }
-                        if (!txt || txt === lastTxt) continue;
-                        lastTxt = txt;
-                        out.push({ role: isUser ? 'user' : 'assistant', content: txt });
-                    }
-                    // 연속된 assistant 블록(도구 실행 사이로 나뉜 한 응답)은 하나로 합침
-                    var merged = [];
-                    for (var q = 0; q < out.length; q++) {
-                        var prev = merged.length ? merged[merged.length - 1] : null;
-                        if (prev && prev.role === 'assistant' && out[q].role === 'assistant') prev.content += '\n\n' + out[q].content;
-                        else merged.push(out[q]);
-                    }
-                    out = merged;
+                    $siteJs
+                    var out = mbtaSite('${kind.name}').messages();
                     return JSON.stringify(out.slice(-40));
                 } catch(e) { return '[]'; }
             })();
@@ -2864,7 +2812,9 @@ class HeadlessWebBridge(
                 }
 
                 $ROW_TEXT_JS
+                $siteJs
                 $CODE_LOG_JS
+                var site = mbtaSite(kind);
                 // claude.ai/code: 실제 화면 구조(진단 로그 기준) - 마지막 사용자 메시지 이후의 대화 행을 읽음.
                 // 코드 블록이 assistant-message 바깥에 있어도 포함되도록 행 단위로 읽고, 행이 없으면 assistant-message 방식으로 대체
                 var isCodeWeb = (kind === 'REMOTE_WEB' && (location.hostname || '').indexOf('claude.ai') >= 0);
@@ -2972,6 +2922,9 @@ class HeadlessWebBridge(
                 function proceedWithInput(inputEl) {
                     function getLatestMsgText() {
                         if (isCodeWeb) return getCodeReply();
+                        var own = site.replyNodes();
+                        if (own && own.length) return { count: own.length, text: plainReplyText(own[own.length - 1]) };
+                        if (own) return { count: 0, text: '' };
                         for (var i = 0; i < msgSelectors.length; i++) {
                             try {
                                 var nodes = queryAllDeep(msgSelectors[i]);
@@ -3202,7 +3155,6 @@ class HeadlessWebBridge(
                         // 변화 감지는 textContent 길이로 (innerText 와 달리 화면 배치 계산이 필요 없음)
                         function bodySize() { return (document.body && document.body.textContent) ? document.body.textContent.length : 0; }
                         var lastBodyLen = bodySize();
-                        var STOP_SEL = 'button[aria-label*="Stop"], button[aria-label*="중지"], button[data-testid="stop-button"], [data-is-streaming="true"]';
                         var timer = null, observer = null, confirmTimer = null, finished = false;
                         function stopWatch() {
                             finished = true;
@@ -3259,16 +3211,13 @@ class HeadlessWebBridge(
                             var bodyNow = bodySize();
                             var activity = bodyNow !== lastBodyLen;
                             lastBodyLen = bodyNow;
-                            var streamingNow = !!document.querySelector(STOP_SEL);
+                            var streamingNow = site.working();
                             // 질문 카드(건너뛰기 버튼)가 떠 있으면 사용자 답을 기다리는 중이므로 시간 초과/완료로 보지 않음
                             if (!streamingNow && liveSkipOnScreen()) streamingNow = true;
-                            if (!streamingNow && isCodeWeb) {
-                                // Claude Code 웹의 '작업 중' 줄에 글자가 있으면 생성 중 (화면 변화 없이 10분(500ms 틱 1200회)이 지나면 무시)
-                                var wl = document.querySelector('[data-testid="code-working-line"]');
-                                var working = !!(wl && (wl.innerText || '').trim());
-                                // 마지막 화면 변화 시각 기준: 화면 변화 없이 10분이 지나면 '작업 중' 줄이 있어도 생성 중으로 보지 않음
-                                if (activity || !working) lastActivityAt = now;
-                                streamingNow = working && (now - lastActivityAt) < 600000;
+                            if (isCodeWeb) {
+                                // 화면 변화 없이 10분(500ms 틱 1200회)이 지나면 '작업 중' 상태여도 생성 중으로 보지 않음
+                                if (activity || !streamingNow) lastActivityAt = now;
+                                streamingNow = streamingNow && (now - lastActivityAt) < 600000;
                             }
                             // 끼워넣은 글을 웹이 이어받는 동안에는 지금 답이 멈춰 보여도 끝내지 않음
                             if (now < (window.__mbtaHoldUntil || 0)) streamingNow = true;
@@ -3350,7 +3299,7 @@ class HeadlessWebBridge(
                                 var t = Date.now();
                                 if (t - lastProbeAt < 500) return;
                                 lastProbeAt = t;
-                                var s = !!document.querySelector(STOP_SEL);
+                                var s = site.working();
                                 if (wasStreaming && !s) { check(); confirmDone(2); }
                                 wasStreaming = s;
                             });
@@ -3446,18 +3395,12 @@ class HeadlessWebBridge(
         """
 
         /**
-         * 웹의 작업 중 상태. Claude Code 웹은 진행 줄의 data-turn-working 과 busy 상태의 작업 줄(2026-12-02 실기기 구조),
-         * Gemini 는 '대답 생성 중지' 버튼(같은 날 확인). 그 밖의 웹의 중지 버튼 이름은 확인 전
+         * 웹의 작업 중 상태를 표시용으로. 작업 중인지는 web-sites.js 가 판정하고,
+         * Claude Code 웹은 busy 상태의 작업 줄에서 개수·이름·시간을 더함
          */
         private const val ACTIVITY_JS = """
             function webActivity() {
-                var line = document.querySelector('[data-testid="code-working-line"]');
-                var working;
-                if (line) working = line.getAttribute('data-turn-working') === 'true';
-                else working = queryAllDeep('button[aria-label]').some(function(b) {
-                    return /^(대답 생성 중지|응답 중지|stop response|stop generating|stop streaming)$/i.test((b.getAttribute('aria-label') || '').trim());
-                });
-                if (!working) return '';
+                if (!mbtaSite('').working()) return '';
                 var busy = queryAllDeep('[data-cds="TurnStatus"][data-state="busy"]').filter(function(el) {
                     return !(el.closest && el.closest('[data-testid="code-working-line"]'));
                 });

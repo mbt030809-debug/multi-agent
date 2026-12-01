@@ -22,7 +22,8 @@
 | 세션 변경·저장 | `data/SessionRepository.kt` (화면은 이 저장소만 호출, 대입·저장 지점 이동 완료) | 유지 | 3-1 완료 |
 | 웹 창 생성·휴면·확인 간격 | `webview/HeadlessWebBridge.kt`, `webview/IdleWebViewPolicy.kt` | `web/pool` | 4 |
 | 웹 전송·답변 읽기 스크립트 | `webview/HeadlessWebBridge.kt` (`buildAutomationJs`) | `web/automation` + `assets/*.js` | 4 |
-| 사이트별 화면 선택자 | 전송 스크립트와 `fetchWebSessionMessages` 에 각각 — **중복** | `web/sites` 한 곳 | 4 |
+| AI 웹별 대화 읽기·작업 중 판정·중지 버튼 | `assets/web-sites.js` 한 곳 (보내는 중·다시 읽기·작업 표시·중지·새로고침 보류가 같이 씀). 간격·완료·합치기 같은 공통 규칙은 두지 않음 | 유지 | 4 일부 |
+| 그 밖의 사이트별 선택자 (입력창·보내기 버튼, ChatGPT·Claude 채팅의 보내는 중 답 칸) | 전송 스크립트 `buildAutomationJs` | `assets/web-sites.js` | 4 |
 | 웹 대화 불러오기·계정·사용량·질문 카드 | `webview/HeadlessWebBridge.kt` (Claude Code 웹 대화는 `CODE_LOG_JS` 가 기록 API 로 읽음) | `web/history`, `web/account`, `web/question` | 4 |
 | 웹 글자 정리·추출 | `webview/WebTextCleaner.kt`, `HeadlessWebBridge.kt` 의 `ROW_TEXT_JS` (Claude·Claude Code 웹) | `web` | 4 |
 | 연결·모델·effort 규칙 | `model/Connections.kt` | 유지 | - |

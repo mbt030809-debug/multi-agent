@@ -32,9 +32,9 @@ function simulate({ checkMs, genStart = 2000, genEnd = 7300 }) {
     const s = selector.trim(), out = [];
     if (s.includes('rich-textarea')) out.push(editor);
     if (s === 'button[aria-label="메시지 보내기"]') out.push(sendButton);
-    if (s.startsWith('model-response .markdown') && reply) out.push(el(reply));
+    if (s === 'message-content' && reply) out.push(el(reply));
     if (s.startsWith('user-query') && sent) out.push(el(PROMPT));
-    if (s.includes('aria-label*="Stop"') && generating) out.push(el(''));
+    if (s === 'button[aria-label]' && generating) out.push(el('', { getAttribute: a => (a === 'aria-label' ? '대답 생성 중지' : null) }));
     return out;
   };
   const body = el('');
