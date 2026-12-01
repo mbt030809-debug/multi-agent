@@ -102,7 +102,9 @@ class HeadlessWebBridge(
     fun getLogsText(): String {
         val poolInfo = pool.entries.joinToString("\n") { (k, wv) -> "  pool[$k] url=${wv.url} loaded=${loadedUrls[k]}" }
         val logLines = synchronized(logs) { logs.joinToString("\n") }
-        return "=== MbtA WebBridge Diagnostics ===\nActive WebViews:\n$poolInfo\n\nRecent Events:\n$logLines"
+        val cards = cardDumps.mapIndexed { i, dump -> "--- 카드 ${i + 1}/${cardDumps.size} ---\n$dump" }.joinToString("\n")
+        return "=== MbtA WebBridge Diagnostics ===\nActive WebViews:\n$poolInfo\n\nRecent Events:\n$logLines" +
+            "\n\n=== 질문 카드 구조 (${cardDumps.size}개) ===\n$cards"
     }
 
     fun dumpDomDiagnostics(key: String, onResult: (String) -> Unit) {
@@ -145,6 +147,19 @@ class HeadlessWebBridge(
 
     private val pending = mutableMapOf<String, PendingRequest>()
     private val activeReqByKey = mutableMapOf<String, String>()
+    /** 진단용: 화면에 뜬 질문 카드의 구조. 모양이 달라질 때마다 저장 (진단 로그에 함께 복사) */
+    private val cardDumps = ArrayDeque<String>()
+
+    private fun captureQuestionCard(wv: WebView) {
+        wv.evaluateJavascript("(function() { try {\n$DEEP_QUERY_JS\n$CARD_DUMP_JS\nreturn dumpQuestionCard(); } catch(e) { return 'err:' + e; } })();") { raw ->
+            val dump = runCatching { org.json.JSONTokener(raw.orEmpty()).nextValue() as? String }.getOrNull().orEmpty()
+            if (dump.isNotBlank() && dump !in cardDumps) {
+                if (cardDumps.size >= 10) cardDumps.removeFirst()
+                cardDumps.addLast(dump)
+            }
+        }
+    }
+
     /** 질문 카드에 답을 누르고 있는 창 */
     private val answeringKeys = mutableSetOf<String>()
     private val pendingAutoUploadUris = mutableMapOf<String, Uri>()
@@ -2185,6 +2200,7 @@ class HeadlessWebBridge(
     /** claude.ai/code 등 웹 화면에 떠 있는 AI 질문 카드(번호 선택지 + 건너뛰기)를 읽어 JSON으로 반환. 없으면 null */
     fun readWebQuestion(key: String, onResult: (String?) -> Unit) {
         val wv = pool[key]
+        if (wv != null) captureQuestionCard(wv)
         // 앱이 답을 누르는 중인 카드는 선택 표시가 섞여 다른 질문처럼 읽힘
         if (wv == null || key in answeringKeys) {
             onResult(null)
@@ -3859,6 +3875,47 @@ class HeadlessWebBridge(
                     if (name.length <= 40 && names.indexOf(name) < 0) names.push(name);
                 }
                 return names;
+            }
+        """
+
+        /**
+         * 진단용: '건너뛰기' 버튼에서 위로 올라가며 대화 내용·입력창을 포함하지 않는 가장 큰 영역을 글로 옮김.
+         * 앱의 카드 해석과 무관하게 실제 구조를 남김. 아이콘 글자는 {U+코드} 로 표시. 카드가 없으면 빈 글
+         */
+        private const val CARD_DUMP_JS = """
+            function dumpQuestionCard() {
+                var skips = queryAllDeep('button, [role="button"]').filter(function(b) { return /^(건너뛰기|skip)$/i.test((b.textContent || '').trim()); });
+                if (!skips.length) return '';
+                var card = skips[skips.length - 1];
+                for (var up = 0; up < 8 && card.parentElement; up++) {
+                    if (card.parentElement.querySelector('.ProseMirror, [data-testid="transcript-row"], [data-testid="user-message"]')) break;
+                    card = card.parentElement;
+                }
+                function visible(t) {
+                    return t.replace(/[\uE000-\uF8FF\u4E00-\u9FFF]/g, function(c) { return '{U+' + c.charCodeAt(0).toString(16).toUpperCase() + '}'; });
+                }
+                var out = [], size = 0;
+                function walk(node, depth) {
+                    if (size > 7000) return;
+                    var line = '';
+                    if (node.nodeType === 3) {
+                        var t = node.nodeValue.trim();
+                        if (t) line = '"' + visible(t.slice(0, 60)) + '"';
+                    } else if (node.nodeType === 1) {
+                        line = node.tagName.toLowerCase();
+                        Array.prototype.slice.call(node.attributes).forEach(function(a) {
+                            if (/^(role|type|name|disabled|checked|tabindex|class)$|^(aria|data)-/.test(a.name)) line += ' ' + a.name + '=' + visible(a.value.slice(0, a.name === 'class' ? 80 : 40));
+                        });
+                        if (node.checked === true) line += ' [checked]';
+                    }
+                    if (line) { line = new Array(depth + 1).join(' ') + line; out.push(line); size += line.length; }
+                    if (node.nodeType === 1 && node.tagName.toLowerCase() !== 'svg') {
+                        Array.prototype.slice.call(node.childNodes).forEach(function(child) { walk(child, depth + 1); });
+                    }
+                }
+                walk(card, 0);
+                if (size > 7000) out.push('(잘림)');
+                return out.join('\n');
             }
         """
 
