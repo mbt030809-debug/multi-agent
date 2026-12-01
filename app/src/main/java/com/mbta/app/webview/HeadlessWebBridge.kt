@@ -1803,6 +1803,12 @@ class HeadlessWebBridge(
                         } else {
                             txt = txt.replace(/^(?:Gemini의\s*대답|Gemini\s*said)\s*[:：]?\s*\n+/i, '').trim();
                         }
+                        // ChatGPT·Gemini 답의 본문에 링크·수식·목록 등이 있으면 본문을 구조대로 읽음 (생각 과정이 앞에 있어 마지막 본문을 씀)
+                        if (!isUser && (tag === 'model-response' || roleAttr === 'assistant')) {
+                            var bodies = el.querySelectorAll(tag === 'model-response' ? 'message-content' : '.markdown');
+                            var body = bodies.length ? bodies[bodies.length - 1] : null;
+                            if (body && needsRowText(body)) txt = rowText(body) || txt;
+                        }
                         if (!txt || txt === lastTxt) continue;
                         lastTxt = txt;
                         out.push({ role: isUser ? 'user' : 'assistant', content: txt });
@@ -3277,6 +3283,91 @@ class HeadlessWebBridge(
         /** claude.ai/code 대화 행의 텍스트 추출: 코드 블록(pre)을 ```로 감싸 포함하고 shadow DOM까지 읽음 (innerText는 둘 다 놓칠 수 있음) */
         private const val ROW_TEXT_JS = """
             var ROW_SKIP_TESTIDS = { 'message-actions': 1, 'epitaxy-read-aloud': 1, 'user-message-actions': 1, 'user-message-copy': 1, 'code-working-line': 1, 'response-status-announcer': 1, 'jump-to-latest': 1, 'user-message': 1 };
+            // 수식: 웹은 화면용 글자 조각과 MathML 을 함께 두므로 그대로 읽으면 기호마다 줄이 바뀌고 두 번 나옴. 한 줄 글자로 바꿈
+            var SUP_CHARS = scriptMap('0123456789+-−=()abcdefghijklmnoprstuvwxyzT', '⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁼⁽⁾ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻᵀ');
+            var SUB_CHARS = scriptMap('0123456789+-−=()aehijklmnoprstuvx', '₀₁₂₃₄₅₆₇₈₉₊₋₋₌₍₎ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ');
+            var MATH_ACCENTS = { '¯': '̄', 'ˉ': '̄', '‾': '̄', '^': '̂', 'ˆ': '̂', '→': '⃗', '⃗': '⃗', '~': '̃', '∼': '̃', '˜': '̃', '˙': '̇' };
+            var MATH_SPACED_OPS = /^[=≈≠≤≥<>+\-−×÷⋅±∓→←⇒⇔∝≡∈∼≃≅]/;
+            function scriptMap(from, to) {
+                var map = {}, f = Array.from(from), t = Array.from(to);
+                for (var i = 0; i < f.length; i++) map[f[i]] = t[i];
+                return map;
+            }
+            function mathKids(node) {
+                return Array.prototype.filter.call(node.childNodes, function(c) { return c.nodeType === 1; });
+            }
+            // 위·아래 첨자. 모든 글자에 작은 글자가 있으면 그것을, 아니면 ^ _ 로 적음
+            function mathScript(text, map, mark) {
+                var s = text.replace(/\s+/g, '');
+                if (!s) return '';
+                if (s === '∘') return '°';
+                if (/^[′″]+/.test(s)) return s;
+                var chars = Array.from(s);
+                if (chars.every(function(c) { return map[c]; })) return chars.map(function(c) { return map[c]; }).join('');
+                return mark + (chars.length > 1 ? '(' + s + ')' : s);
+            }
+            // 분수·제곱근 안의 식이 한 덩어리가 아니면 괄호로 묶음
+            function mathGroup(text) {
+                var t = text.trim();
+                return /^[\p{L}\p{N}\p{M}.,′]*$/u.test(t) ? t : '(' + t + ')';
+            }
+            function mathRow(nodes) {
+                var out = '', operandBefore = false;
+                for (var i = 0; i < nodes.length; i++) {
+                    var n = nodes[i];
+                    var t = mathText(n);
+                    if ((n.tagName || '').toLowerCase() === 'mo') {
+                        // 맨 앞이나 다른 연산자 뒤의 부호(-x)는 띄우지 않음
+                        if (operandBefore && MATH_SPACED_OPS.test(t)) { out += ' ' + t + ' '; operandBefore = false; continue; }
+                        operandBefore = /^[)\]}|!′%]/.test(t);
+                    } else if (t.trim()) {
+                        operandBefore = true;
+                    }
+                    out += t;
+                }
+                return out;
+            }
+            function mathText(node) {
+                var tag = (node.tagName || '').toLowerCase();
+                var kids = mathKids(node);
+                function k(i) { return kids[i] ? mathText(kids[i]).trim() : ''; }
+                if (tag === 'annotation' || tag === 'annotation-xml' || tag === 'mphantom') return '';
+                if (tag === 'semantics') return kids[0] ? mathText(kids[0]) : '';
+                if (tag === 'mspace') return ' ';
+                if (!kids.length) return (node.textContent || '').replace(/[⁡-⁤​]/g, '').replace(/\s+/g, ' ');
+                if (tag === 'msup') return k(0) + mathScript(k(1), SUP_CHARS, '^');
+                if (tag === 'msub' || tag === 'munder') return k(0) + mathScript(k(1), SUB_CHARS, '_');
+                if (tag === 'msubsup' || tag === 'munderover') return k(0) + mathScript(k(1), SUB_CHARS, '_') + mathScript(k(2), SUP_CHARS, '^');
+                if (tag === 'mover') return MATH_ACCENTS[k(1)] ? k(0) + MATH_ACCENTS[k(1)] : k(0) + mathScript(k(1), SUP_CHARS, '^');
+                if (tag === 'mfrac') return mathGroup(k(0)) + '/' + mathGroup(k(1));
+                if (tag === 'msqrt') return '√' + mathGroup(mathRow(kids));
+                if (tag === 'mroot') return mathScript(k(1), SUP_CHARS, '^') + '√' + mathGroup(k(0));
+                if (tag === 'mtable') return kids.map(function(r) { return mathText(r).trim(); }).join('\n');
+                if (tag === 'mtr' || tag === 'mlabeledtr') return kids.map(function(c) { return mathText(c).trim(); }).filter(function(c) { return c; }).join(' ');
+                return mathRow(kids);
+            }
+            function findMath(node) {
+                if ((node.tagName || '').toLowerCase() === 'math') return node;
+                var kids = mathKids(node);
+                for (var i = 0; i < kids.length; i++) {
+                    var found = findMath(kids[i]);
+                    if (found) return found;
+                }
+                return null;
+            }
+            // 이 요소가 수식 하나면 바꾼 글을, 아니면 null 을 돌려줌. MathML 이 없으면 웹이 적어 둔 LaTeX 원문(data-math)을 씀
+            function formulaText(node, tag) {
+                var tex = node.getAttribute ? node.getAttribute('data-math') : null;
+                var katex = !!(node.classList && node.classList.contains('katex'));
+                if (tag !== 'math' && !katex && tex === null) return null;
+                var math = findMath(node);
+                var text = math ? mathText(math).replace(/[ \t ]+/g, ' ').trim() : '';
+                return text || (tex ? tex.trim() : null);
+            }
+            // innerText 로는 빠지거나 깨지는 것이 있는 답
+            function needsRowText(node) {
+                return !!(node.querySelector && node.querySelector('ol, ul, h1, h2, h3, h4, table, blockquote, strong, b, a[href], .katex, math, [data-math]'));
+            }
             function rowWalk(node, out, inPre) {
                 if (node.nodeType === 3) {
                     var v = node.nodeValue || '';
@@ -3291,7 +3382,13 @@ class HeadlessWebBridge(
                     var trs = node.querySelectorAll('tr'), lines = [];
                     for (var ti = 0; ti < trs.length; ti++) {
                         var cells = trs[ti].querySelectorAll('th, td'), cols = [];
-                        for (var ci = 0; ci < cells.length; ci++) cols.push((cells[ci].textContent || '').replace(/\s+/g, ' ').trim().replace(/\|/g, '/'));
+                        for (var ci = 0; ci < cells.length; ci++) {
+                            var cell = cells[ci];
+                            // 수식·링크가 있는 칸은 본문처럼 읽음
+                            var cellText = cell.querySelector && cell.querySelector('a[href], .katex, math, [data-math]')
+                                ? innerOf(cell, false).replace(/[\u0001\u0002\u0003\n]+/g, ' ') : (cell.textContent || '');
+                            cols.push(cellText.replace(/\s+/g, ' ').trim().replace(/\|/g, '/'));
+                        }
                         lines.push('| ' + cols.join(' | ') + ' |');
                         if (ti === 0) lines.push('|' + cols.map(function() { return ' --- '; }).join('|') + '|');
                     }
@@ -3308,6 +3405,13 @@ class HeadlessWebBridge(
                 try { st = window.getComputedStyle(node); } catch (e) {}
                 if (st && (st.display === 'none' || st.visibility === 'hidden')) return;
                 if (tag === 'br') { out.push('\n'); return; }
+                var formula = formulaText(node, tag);
+                if (formula !== null) {
+                    // 따로 한 줄을 차지하는 수식은 앞뒤를 나눔
+                    var ownLine = (st && st.display === 'block' && tag !== 'math') || (node.classList && node.classList.contains('math-block'));
+                    out.push(ownLine || formula.indexOf('\n') >= 0 ? '\u0001' + formula + '\u0001' : formula);
+                    return;
+                }
                 // 웹이 모양으로만 보여주는 구조는 글자로 읽히지 않으므로 마크다운 기호로 남김
                 if (tag === 'hr') { out.push('\u0002---\u0002'); return; }
                 // 목록의 번호·글머리는 브라우저가 그려 넣는 표시라 직접 붙임
@@ -3393,9 +3497,9 @@ class HeadlessWebBridge(
                 }
                 return null;
             }
-            // ChatGPT·Gemini 답변: 평소에는 innerText, 목록·제목·표·굵은 글씨가 있으면 구조가 빠지지 않게 rowText 로 읽음
+            // ChatGPT·Gemini 답변: 평소에는 innerText, 목록·표·굵은 글씨·링크·수식 등이 있으면 빠지거나 깨지지 않게 rowText 로 읽음
             function plainReplyText(node) {
-                if (node.querySelector && node.querySelector('ol, ul, h1, h2, h3, h4, table, blockquote, strong, b')) return rowText(node);
+                if (needsRowText(node)) return rowText(node);
                 return (node.innerText || '').trim();
             }
             function finishText(joined) {

@@ -108,3 +108,39 @@ test('코드 블록 안에는 기호를 붙이지 않음', () => {
   const pre = el('pre', {}, el('code', { inline: true }, el('b', { text: 'x = 1', inline: true })));
   assert.strictEqual(load().rowText(el('div', {}, pre)), '```\nx = 1\n```');
 });
+
+// KaTeX 가 만드는 구조: 낭독용 MathML 과 화면용 글자 조각이 함께 있음
+const m = (tag, ...kids) => el(tag, typeof kids[0] === 'string' ? { text: kids[0] } : {}, ...(typeof kids[0] === 'string' ? [] : kids));
+const katex = (...row) => el('span', { cls: ['katex'], inline: true },
+  el('span', { cls: ['katex-mathml'], inline: true }, m('math', m('semantics', m('mrow', ...row), m('annotation', 'TEX')))),
+  el('span', { cls: ['katex-html'], inline: true }, el('span', { text: '조각' }), el('span', { text: '조각' })));
+const rm = sub => m('msub', m('mtext', '1RM'), m('mn', sub));
+
+test('수식: 화면용 조각 없이 첨자를 살려 한 줄로 읽음', () => {
+  const f = katex(rm('0'), m('mo', '×'), m('mo', '('), m('mn', '1'), m('mo', '+'), m('mi', 'x'), m('mi', '/'), m('mn', '100'),
+    m('msup', m('mo', ')'), m('mi', 'k')));
+  const block = el('div', { cls: ['math-block'], attrs: { 'data-math': 'TEX' } }, el('span', { cls: ['katex-display'] }, f));
+  const body = el('div', {}, el('p', { text: '공식' }), block, el('p', { text: '끝' }));
+  assert.strictEqual(load().rowText(body), '공식\n\n1RM₀ × (1 + x/100)ᵏ\n\n끝');
+});
+
+test('수식: 문장 안의 수식은 줄을 나누지 않고, 분수·제곱근·음수를 읽음', () => {
+  const f = katex(m('mi', 'y'), m('mo', '='), m('mo', '−'), m('mfrac', m('mrow', m('mi', 'a'), m('mo', '+'), m('mi', 'b')), m('mn', '2')),
+    m('mo', '+'), m('msqrt', m('mi', 'x')), m('msup', m('mi', 'e'), m('mi', 'θ')));
+  const body = el('p', {}, el('span', { text: '값 ', inline: true }), f, el('span', { text: ' 임', inline: true }));
+  assert.strictEqual(load().rowText(el('div', {}, body)), '값 y = −(a + b)/2 + √xe^θ 임');
+});
+
+test('수식: MathML 이 없으면 LaTeX 원문을 씀', () => {
+  const span = el('span', { cls: ['math-inline'], inline: true, attrs: { 'data-math': 'a^2' } }, el('span', { text: '조각', inline: true }));
+  assert.strictEqual(load().rowText(el('div', {}, span)), 'a^2');
+});
+
+test('ChatGPT·Gemini: 링크나 수식만 있는 답도 구조대로 읽음', () => {
+  for (const selector of ['a[href]', '.katex', '[data-math]']) {
+    const node = el('div', {}, el('p', {}, el('a', { text: '문서', inline: true, attrs: { href: 'https://a.com/x' } })));
+    node.querySelector = s => (s.split(',').map(x => x.trim()).includes(selector) ? node : null);
+    node.innerText = '문서';
+    assert.strictEqual(load().plainReplyText(node), '[문서](https://a.com/x)');
+  }
+});
