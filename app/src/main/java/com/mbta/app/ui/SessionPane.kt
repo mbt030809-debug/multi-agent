@@ -952,6 +952,10 @@ fun SessionPane(
 
         }
 
+        if (connection != null && connection.usesHiddenWebBridge()) {
+            ReconnectBar(headlessWebBridge, com.mbta.app.model.webSessionKey(connection.id, session.id), session.webConversationUrl)
+        }
+
         if (session.isOrchestration) {
             val subConn = enabledConnections.find { it.id == session.effectiveSubAgents().firstOrNull()?.connectionId }
             val sensLabel = when (session.subagentSensitivity) {

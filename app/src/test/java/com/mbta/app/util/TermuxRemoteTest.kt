@@ -1,6 +1,7 @@
 package com.mbta.app.util
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -24,6 +25,19 @@ class TermuxRemoteTest {
         val failure = TermuxRemote.parseResult("", "", null, 2, "allow-external-apps is not set").exceptionOrNull()
         assertTrue(failure?.message.orEmpty().contains(TermuxRemote.SETUP_HINT))
         assertTrue(TermuxRemote.needsSetup(failure?.message.orEmpty()))
+    }
+
+    @Test
+    fun resumedSessionAddressIsAccepted() {
+        val session = "https://claude.ai/code/session_01Abc"
+        assertEquals(session, TermuxRemote.parseResult("$session\n", "", 0, ok, "").getOrThrow())
+    }
+
+    @Test
+    fun sessionIdComesOnlyFromConversationAddress() {
+        assertEquals("session_01Abc", TermuxRemote.sessionIdOf("https://claude.ai/code/session_01Abc?from=cli"))
+        assertNull(TermuxRemote.sessionIdOf(url))
+        assertNull(TermuxRemote.sessionIdOf("https://claude.ai/chat/abc"))
     }
 
     @Test

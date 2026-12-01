@@ -16,12 +16,12 @@ import java.util.UUID
 /**
  * 이 폰의 Termux 에서 Claude Code 리모트 컨트롤 서버를 켬 (Termux 의 RUN_COMMAND 사용).
  * 필요: Termux 의 ~/.termux/termux.properties 에 allow-external-apps=true, MbtA 에 실행 권한 허용.
- * 실행하는 내용은 assets/mbta-rc.sh.
+ * 서버가 꺼진 세션을 다시 연결하는 것도 같은 길. 실행하는 내용은 assets/mbta-rc.sh.
  */
 object TermuxRemote {
     const val PERMISSION = "com.termux.permission.RUN_COMMAND"
     const val SETUP_HINT = "Termux 의 allow-external-apps 설정이 켜져 있는지 확인해 주세요. 아래 버튼으로 설정 명령을 복사할 수 있습니다."
-    const val PERMISSION_DENIED = "Termux 실행 권한이 없습니다. 앱 설정의 권한에서 허용한 뒤 '생성'을 다시 눌러 주세요."
+    const val PERMISSION_DENIED = "Termux 실행 권한이 없습니다. 앱 설정의 권한에서 허용한 뒤 다시 눌러 주세요."
 
     /**
      * 사용자가 Termux 에 붙여넣는 설정 명령. 앱은 Termux 의 파일을 고칠 수 없어 한 번은 직접 실행해야 함.
@@ -42,7 +42,11 @@ object TermuxRemote {
     private const val TERMUX = "com.termux"
     private const val BASH = "/data/data/com.termux/files/usr/bin/bash"
     private const val TIMEOUT_MS = 120_000L
-    private val serverUrl = Regex("^https://claude\\.ai/code\\?environment=env_[A-Za-z0-9]+$")
+    private val serverUrl = Regex("^https://claude\\.ai/code(\\?environment=env_|/session_)[A-Za-z0-9]+$")
+    private val sessionInUrl = Regex("^https://claude\\.ai/code/(session_[A-Za-z0-9]+)")
+
+    /** Claude Code 웹의 대화 주소에서 세션 ID. 대화 주소가 아니면 null */
+    fun sessionIdOf(url: String): String? = sessionInUrl.find(url)?.groupValues?.get(1)
 
     fun hasPermission(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, PERMISSION) == PackageManager.PERMISSION_GRANTED
@@ -60,7 +64,14 @@ object TermuxRemote {
     }
 
     /** 서버가 꺼져 있으면 켜고 주소를 돌려줌. 이미 켜져 있으면 그 주소 */
-    suspend fun ensureServer(context: Context, dir: String, permissionMode: String): Result<String> {
+    suspend fun ensureServer(context: Context, dir: String, permissionMode: String): Result<String> =
+        runScript(context, dir, permissionMode)
+
+    /** 서버가 꺼진 세션을 같은 작업 폴더·대화·권한 모드로 다시 연결. 폴더와 권한 모드는 스크립트가 Termux 의 기록에서 찾음 */
+    suspend fun resumeSession(context: Context, sessionId: String): Result<String> =
+        runScript(context, "--resume", sessionId)
+
+    private suspend fun runScript(context: Context, first: String, second: String): Result<String> {
         val app = context.applicationContext
         val script = app.assets.open("mbta-rc.sh").bufferedReader().use { it.readText() }
         val action = "${app.packageName}.TERMUX_RESULT.${UUID.randomUUID()}"
@@ -88,7 +99,7 @@ object TermuxRemote {
             val command = Intent("com.termux.RUN_COMMAND")
                 .setClassName(TERMUX, "com.termux.app.RunCommandService")
                 .putExtra("com.termux.RUN_COMMAND_PATH", BASH)
-                .putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arrayOf("-c", script, "mbta-rc", dir, permissionMode))
+                .putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arrayOf("-c", script, "mbta-rc", first, second))
                 .putExtra("com.termux.RUN_COMMAND_BACKGROUND", true)
                 .putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", callback)
             val started = runCatching { app.startForegroundService(command) }

@@ -1768,6 +1768,23 @@ class HeadlessWebBridge(
         wv.evaluateJavascript(js, null)
     }
 
+    /** 이 창의 Claude Code 세션이 컴퓨터(Termux)와 끊겼는지. 창이 없거나 읽지 못하면 null */
+    fun fetchCodeSessionOffline(key: String, sessionId: String, onResult: (Boolean?) -> Unit) {
+        val wv = pool[key] ?: return onResult(null)
+        val token = UUID.randomUUID().toString()
+        codeLogWaiters[token] = { answer -> onResult(answer.toBooleanStrictOrNull()) }
+        mainHandler.postDelayed({ codeLogWaiters.remove(token)?.invoke("null") }, 10_000L)
+        val js = """
+            (function() {
+                try {
+                    $CODE_LOG_JS
+                    codeOffline('$sessionId', function(offline) { window.MbtABridge.onCodeLog('$token', String(offline)); });
+                } catch (e) { window.MbtABridge.onCodeLog('$token', 'null'); }
+            })();
+        """.trimIndent()
+        wv.evaluateJavascript(js, null)
+    }
+
     /** 페이지가 돌려준 [{role, content}] JSON 을 대화 글로 */
     private fun parseFetchedMessages(json: String, agentName: String): List<com.mbta.app.model.ChatMessage> {
         val list = mutableListOf<com.mbta.app.model.ChatMessage>()
@@ -3460,6 +3477,21 @@ class HeadlessWebBridge(
                 }
                 return out;
             }
+            function codeHeaders(org) {
+                return { 'anthropic-version': '2023-06-01', 'anthropic-beta': 'ccr-byoc-2025-07-29', 'x-organization-uuid': org };
+            }
+            // done(true: 세션을 돌리는 컴퓨터와 끊김, false: 연결됨, null: 알 수 없음)
+            function codeOffline(sid, done) {
+                var org = codeOrgId();
+                if (!org || !window.fetch) { done(null); return; }
+                fetch('/v1/sessions/' + sid, { credentials: 'include', headers: codeHeaders(org) })
+                    .then(function(r) { if (!r.ok) throw new Error('http ' + r.status); return r.json(); })
+                    .then(function(j) {
+                        var state = j && j.connection_status;
+                        done(state === 'disconnected' ? true : state === 'connected' ? false : null);
+                    })
+                    .catch(function() { done(null); });
+            }
             // done(목록, 새 기록이 있었는지). 열린 화면이 그 세션이 아니거나 읽지 못하면 done(null)
             function codeLog(sid, done) {
                 var m = /\/code\/(session_[A-Za-z0-9]+)/.exec(location.pathname || '');
@@ -3470,7 +3502,7 @@ class HeadlessWebBridge(
                 var before = log.lastId, pages = 0;
                 function next() {
                     var url = '/v1/sessions/' + sid + '/events?limit=500' + (log.lastId ? '&after_id=' + encodeURIComponent(log.lastId) : '');
-                    fetch(url, { credentials: 'include', headers: { 'anthropic-version': '2023-06-01', 'anthropic-beta': 'ccr-byoc-2025-07-29', 'x-organization-uuid': org } })
+                    fetch(url, { credentials: 'include', headers: codeHeaders(org) })
                         .then(function(r) { if (!r.ok) throw new Error('http ' + r.status); return r.json(); })
                         .then(function(j) {
                             var data = (j && j.data) || [];

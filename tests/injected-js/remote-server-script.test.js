@@ -86,6 +86,54 @@ test('열 수 없는 폴더, 모르는 권한 모드, 바로 종료되는 서버
   } finally { s.stop(); }
 });
 
+const SID = 'session_01Resume';
+const SESSION_URL = `https://claude.ai/code/${SID}`;
+const resume = (s, sid = SID) => s.run('--resume', sid);
+const record = (home, file, value) => {
+  fs.mkdirSync(path.dirname(path.join(home, file)), { recursive: true });
+  fs.writeFileSync(path.join(home, file), value);
+};
+// 재연결은 서버가 실행된 폴더도 확인해야 해서 claude 가 pwd 를 남김
+const RESUMED = `pwd -P > "$HOME/cwd"\necho Connected\nwhile :; do sleep 1; done`;
+
+test('끊긴 세션은 기록의 작업 폴더와 마지막 권한 모드로 이어서 실행하고, 켜져 있으면 다시 켜지 않음', () => {
+  const s = setup(RESUMED);
+  try {
+    const dir = path.join(s.home, 'work dir');
+    record(s.home, '.claude/sessions/1.json', JSON.stringify({ bridgeSessionId: SID, sessionId: 'local1', cwd: dir }));
+    record(s.home, '.claude/projects/p/local1.jsonl', '{"permissionMode":"default"}\n{"permissionMode":"acceptEdits"}\n');
+    const result = resume(s);
+    assert.strictEqual(result.status, 0, result.stderr);
+    assert.strictEqual(result.stdout.trim(), SESSION_URL);
+    assert.strictEqual(fs.readFileSync(path.join(s.home, 'cwd'), 'utf8').trim(), fs.realpathSync(dir));
+    assert.strictEqual(resume(s).stdout.trim(), SESSION_URL);
+    assert.deepStrictEqual(s.calls(), [`remote-control --session-id ${SID} --permission-mode acceptEdits`]);
+  } finally { s.stop(); }
+});
+
+test('세션 목록 파일이 지워져도 대화 기록에서 작업 폴더를 찾음', () => {
+  const s = setup(RESUMED);
+  try {
+    record(s.home, '.claude/projects/p/local2.jsonl',
+      `{"type":"bridge-session","bridgeSessionId":"cse_01Resume"}\n{"cwd":${JSON.stringify(path.join(s.home, 'work dir'))},"permissionMode":"strange"}\n`);
+    const result = resume(s);
+    assert.strictEqual(result.status, 0, result.stderr);
+    assert.match(s.calls()[0], /--permission-mode default$/);
+  } finally { s.stop(); }
+});
+
+test('기록이 없는 세션, 잘못된 ID, 지워진 작업 폴더는 서버를 켜지 않고 알림', () => {
+  const s = setup(RESUMED);
+  try {
+    assert.strictEqual(resume(s).status, 18);
+    assert.strictEqual(resume(s, 'x; rm -rf /').status, 18);
+    record(s.home, '.claude/projects/p/bridge-pointer.json', JSON.stringify({ sessionId: SID, dir: path.join(s.home, 'gone') }));
+    assert.strictEqual(resume(s).status, 10);
+    assert.strictEqual(fs.existsSync(path.join(s.home, 'gone')), false);
+    assert.strictEqual(fs.existsSync(path.join(s.home, 'calls')), false);
+  } finally { s.stop(); }
+});
+
 const config = (home) => JSON.parse(fs.readFileSync(path.join(home, '.claude.json'), 'utf8'));
 
 test('없는 폴더는 만들고 그 폴더만 신뢰로 기록하며 다른 설정은 유지', () => {

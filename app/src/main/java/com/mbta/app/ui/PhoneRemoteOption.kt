@@ -71,9 +71,16 @@ internal fun PhoneRemoteOption(value: PhoneRemote, status: String?, onChange: (P
                 )
             }
         }
-        if (status != null) SelectionContainer { Text(status, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary) }
-        if (value.enabled && status != null) PhoneRemoteSetup(status)
+        if (status != null && value.enabled) PhoneRemoteStatus(status)
+        else if (status != null) SelectionContainer { Text(status, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary) }
     }
+}
+
+/** Termux 실행의 진행·실패 문구와, 실패 원인에 맞는 설정 안내 */
+@Composable
+internal fun PhoneRemoteStatus(status: String) {
+    SelectionContainer { Text(status, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary) }
+    PhoneRemoteSetup(status)
 }
 
 /** 실패 원인에 따라 앱 권한 화면이나 Termux 설정으로 안내 */
@@ -93,7 +100,7 @@ private fun PhoneRemoteSetup(status: String) {
             if (!TermuxRemote.openTermux(context)) Toast.makeText(context, "Termux 를 찾지 못했습니다", Toast.LENGTH_SHORT).show()
         }) { Text("설정 명령 복사하고 Termux 열기", fontSize = 12.sp) }
         Text(
-            "Termux 에서 길게 눌러 붙여넣고 Enter → 'MbtA 설정 완료' 가 보이면 돌아와 '생성'을 다시 누르세요. " +
+            "Termux 에서 길게 눌러 붙여넣고 Enter → 'MbtA 설정 완료' 가 보이면 돌아와 방금 누른 버튼을 다시 누르세요. " +
                 "켜면 Termux 실행 권한을 허용한 앱이 Termux 에서 명령을 실행할 수 있습니다.",
             fontSize = 11.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
