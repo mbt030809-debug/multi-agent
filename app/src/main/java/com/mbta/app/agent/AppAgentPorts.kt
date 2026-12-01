@@ -16,9 +16,6 @@ class HiddenWebPort(private val bridge: HeadlessWebBridge) : WebPort {
 
     override suspend fun readQuestion(key: String): String? = await { done -> bridge.readWebQuestion(key) { done(it) } }
 
-    override suspend fun skipQuestion(key: String): Boolean =
-        await<Boolean> { done -> bridge.skipWebQuestion(key) { done(it) } } == true
-
     override suspend fun switchSetting(isModel: Boolean, key: String, value: String): String =
         bridge.whileActive(key) {
             val result = CompletableDeferred<String>()

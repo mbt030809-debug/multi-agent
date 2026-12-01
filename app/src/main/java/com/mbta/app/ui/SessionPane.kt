@@ -94,6 +94,7 @@ import com.mbta.app.chat.attMarkerRegex
 import com.mbta.app.chat.codeFenceRegex
 import com.mbta.app.chat.detectQuestionPrompt
 import com.mbta.app.chat.dismissKey
+import com.mbta.app.chat.toggleChoice
 import com.mbta.app.chat.parseAskMarker
 import com.mbta.app.chat.stripAttMarker
 import com.mbta.app.R
@@ -1617,7 +1618,7 @@ fun SessionPane(
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Text(
-                                        text = "선택지 (복수 선택 가능)",
+                                        text = if (detectedQuestion.multiSelect) "선택지 (복수 선택 가능)" else "선택지 (하나만 선택)",
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1626,7 +1627,9 @@ fun SessionPane(
                                         val isSel = idx in selectedOpts
                                         Surface(
                                             onClick = {
-                                                selectedOpts = if (isSel) selectedOpts - idx else selectedOpts + idx
+                                                selectedOpts = toggleChoice(selectedOpts, idx, detectedQuestion.multiSelect)
+                                                // 웹의 단일 선택 질문은 선택지와 직접 입력 중 하나만 보낼 수 있음
+                                                if (detectedQuestion.webCard && !detectedQuestion.multiSelect && selectedOpts.isNotEmpty()) customAnswer = ""
                                             },
                                             shape = RoundedCornerShape(10.dp),
                                             color = if (isSel) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
@@ -1642,7 +1645,10 @@ fun SessionPane(
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
                                                 Text(
-                                                    text = if (isSel) "☑" else "☐",
+                                                    text = when {
+                                                        detectedQuestion.multiSelect -> if (isSel) "☑" else "☐"
+                                                        else -> if (isSel) "◉" else "○"
+                                                    },
                                                     fontSize = 14.sp,
                                                     color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
@@ -1661,7 +1667,10 @@ fun SessionPane(
 
                                 OutlinedTextField(
                                     value = customAnswer,
-                                    onValueChange = { customAnswer = it },
+                                    onValueChange = {
+                                        customAnswer = it
+                                        if (detectedQuestion.webCard && !detectedQuestion.multiSelect && it.isNotBlank()) selectedOpts = emptySet()
+                                    },
                                     label = { Text("세부 답변 · 추가 요청 (선택/직접 입력)", fontSize = 12.sp) },
                                     minLines = 3,
                                     maxLines = 6,
@@ -1707,7 +1716,7 @@ fun SessionPane(
                                                 // 웹 화면의 질문 카드에서 직접 선택/입력 (원본이 답을 기다리며 멈춰 있음)
                                                 val webKey = com.mbta.app.model.webSessionKey(connection.id, session.id)
                                                 val idxs = selectedOpts.sorted()
-                                                headlessWebBridge.answerWebQuestion(webKey, idxs, customAnswer.trim()) { ok ->
+                                                headlessWebBridge.answerWebQuestion(webKey, detectedQuestion.title, idxs, customAnswer.trim()) { ok ->
                                                     if (!ok) {
                                                         // 실패하면 질문창을 다시 살려 재시도/수동 선택이 가능하게 함
                                                         dismissedQuestionMsgId = ""
@@ -1738,6 +1747,27 @@ fun SessionPane(
                         .fillMaxWidth()
                         .background(MaterialTheme.colorScheme.surface)
                         .padding(horizontal = 12.dp, vertical = 2.dp)
+                )
+            }
+            // 웹 AI 가 질문의 답을 기다리는 중에 새 글을 보내면 질문이 닫히므로 먼저 확인
+            val waitingWebQuestion = isSending && connection.usesHiddenWebBridge() &&
+                parseAskMarker(lastMsg?.content.orEmpty())?.webCard == true
+            var sendAfterConfirm by remember(session.id) { mutableStateOf<(() -> Unit)?>(null) }
+            fun confirmSkipThen(send: () -> Unit) {
+                if (waitingWebQuestion) sendAfterConfirm = send else send()
+            }
+            sendAfterConfirm?.let { send ->
+                AlertDialog(
+                    onDismissRequest = { sendAfterConfirm = null },
+                    title = { Text("AI 질문을 건너뛸까요?", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+                    text = { Text("AI가 질문의 답을 기다리고 있습니다. 새 메시지를 보내면 답하지 않은 질문은 닫힙니다.", fontSize = 13.sp) },
+                    confirmButton = {
+                        Button(onClick = {
+                            sendAfterConfirm = null
+                            send()
+                        }) { Text("건너뛰고 보내기") }
+                    },
+                    dismissButton = { TextButton(onClick = { sendAfterConfirm = null }) { Text("취소") } }
                 )
             }
             // 입력칸의 글과 첨부를 deliver 로 보냄
@@ -1843,7 +1873,9 @@ fun SessionPane(
                 IconButton(
                     onClick = {
                         // 대기열 없이 바로 보냄. 적어둔 글이나 첨부가 있으면 그것을, 없으면 Keep going
-                        if (inputText.isBlank() && attachments.isEmpty()) onSendNow("Keep going") else submitInput(onSendNow)
+                        confirmSkipThen {
+                            if (inputText.isBlank() && attachments.isEmpty()) onSendNow("Keep going") else submitInput(onSendNow)
+                        }
                     },
                     modifier = Modifier.size(34.dp)
                 ) {
@@ -1860,7 +1892,7 @@ fun SessionPane(
                 }
                 IconButton(
                     enabled = inputText.isNotBlank() || attachments.isNotEmpty(),
-                    onClick = { submitInput(onSendMessage) }
+                    onClick = { confirmSkipThen { submitInput(onSendMessage) } }
                 ) {
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "전송")
                 }

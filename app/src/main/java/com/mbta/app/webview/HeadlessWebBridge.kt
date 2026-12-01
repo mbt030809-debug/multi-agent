@@ -160,8 +160,6 @@ class HeadlessWebBridge(
         }
     }
 
-    /** 질문 카드에 답을 누르고 있는 창 */
-    private val answeringKeys = mutableSetOf<String>()
     private val pendingAutoUploadUris = mutableMapOf<String, Uri>()
     /** 지연 전송(postDelayed) 중인 프롬프트 주입 작업 — 중지/해제 시 제거하려고 key별로 보관 */
     private val pendingSendRunnables = mutableMapOf<String, Runnable>()
@@ -2200,166 +2198,29 @@ class HeadlessWebBridge(
     /** claude.ai/code 등 웹 화면에 떠 있는 AI 질문 카드(번호 선택지 + 건너뛰기)를 읽어 JSON으로 반환. 없으면 null */
     fun readWebQuestion(key: String, onResult: (String?) -> Unit) {
         val wv = pool[key]
-        if (wv != null) captureQuestionCard(wv)
-        // 앱이 답을 누르는 중인 카드는 선택 표시가 섞여 다른 질문처럼 읽힘
-        if (wv == null || key in answeringKeys) {
+        if (wv == null) {
             onResult(null)
             return
         }
+        captureQuestionCard(wv)
         val js = """
             (function() {
                 try {
-
-                $DEEP_QUERY_JS
-                $CARD_LINES_JS
-                var CTRL = /^(건너뛰기|skip|제출|submit|기타|other)$/i;
-                var CLICKABLE = 'button, [role="button"], [role="radio"], [role="option"], [role="checkbox"], label, input';
-                function mkOpt(row) {
-                    var ls = lns(row);
-                    if (ls.length && /^\d+$/.test(ls[0])) ls = ls.slice(1);
-                    if (!ls.length || CTRL.test(ls[0])) return null;
-                    return { label: ls[0], description: ls.slice(1).join(' '), el: row };
-                }
-                function questionOf(card, firstOpt) {
-                    var all = lns(card);
-                    var q = [];
-                    for (var k = 0; k < all.length; k++) {
-                        if (all[k] === firstOpt.label || /^\d+$/.test(all[k])) break;
-                        q.push(all[k]);
-                    }
-                    return q.join(' ');
-                }
-                // 전략 A: '기타' 행의 형제 행들을 선택지로 사용 (번호가 글자가 아니어도 동작)
-                function strategyA(card) {
-                    var els = Array.prototype.slice.call(card.querySelectorAll('*'));
-                    var other = null;
-                    for (var i = 0; i < els.length; i++) {
-                        var l = lns(els[i]);
-                        if (l.length >= 1 && l.length <= 2 && /^(기타|other)$/i.test(l[0])) other = els[i];
-                    }
-                    if (!other) return null;
-                    var row = other;
-                    while (row.parentElement && row.parentElement !== card && row.parentElement.children.length < 3) row = row.parentElement;
-                    var parent = row.parentElement;
-                    if (!parent) return null;
-                    var sibs = Array.prototype.slice.call(parent.children);
-                    var idx = sibs.indexOf(row);
-                    var before = sibs.slice(0, idx);
-                    var cand = before.filter(function(r) {
-                        var ls = lns(r);
-                        if (!ls.length || /^h[1-6]$/i.test(r.tagName)) return false;
-                        var ptr = false;
-                        try { ptr = window.getComputedStyle(r).cursor === 'pointer'; } catch(e) {}
-                        return ptr || !!r.querySelector(CLICKABLE) || r.matches(CLICKABLE);
-                    });
-                    var opts = cand.map(mkOpt).filter(function(o) { return o; });
-                    if (opts.length >= 2) return { card: card, opts: opts, question: questionOf(card, opts[0]) };
-                    return null;
-                }
-                // 전략 B: 클릭 가능한 요소(버튼/라디오 등) 중 안쪽 것만
-                function strategyB(card) {
-                    var els = Array.prototype.slice.call(card.querySelectorAll(CLICKABLE));
-                    var opts = els.map(mkOpt).filter(function(o) { return o; });
-                    var inner = opts.filter(function(a) { return !opts.some(function(b) { return b !== a && a.el.contains(b.el); }); });
-                    if (inner.length >= 2) return { card: card, opts: inner, question: questionOf(card, inner[0]) };
-                    return null;
-                }
-                // 전략 C: 줄 맨 앞이 숫자인 요소
-                function strategyC(card) {
-                    var els = Array.prototype.slice.call(card.querySelectorAll('div, li, button, label'));
-                    var opts = [];
-                    for (var j = 0; j < els.length; j++) {
-                        var ls = lns(els[j]);
-                        if (ls.length >= 2 && /^\d+$/.test(ls[0])) opts.push({ label: ls[1], description: ls.slice(2).join(' '), el: els[j] });
-                    }
-                    var inner = opts.filter(function(a) { return !opts.some(function(b) { return b !== a && a.el.contains(b.el); }); });
-                    if (inner.length >= 2) return { card: card, opts: inner, question: questionOf(card, inner[0]) };
-                    return null;
-                }
-                // 전략 D: 동그라미(라디오) 표시가 있는 행들 — 행마다 동그라미가 하나씩 있는 카드
-                function isCircle(e) {
-                    if (e.getAttribute && (e.getAttribute('role') === 'radio' || e.getAttribute('role') === 'checkbox' || (e.tagName === 'INPUT' && /radio|checkbox/.test(e.type)))) return true;
-                    if ((e.innerText || '').trim()) return false;
-                    var r = e.getBoundingClientRect();
-                    if (r.width < 10 || r.width > 34 || Math.abs(r.width - r.height) > 3) return false;
-                    var br = '';
-                    try { br = window.getComputedStyle(e).borderRadius || ''; } catch(x) {}
-                    var v = parseFloat(br) || 0;
-                    return br.indexOf('%') >= 0 ? v >= 45 : v >= r.width / 2 - 1;
-                }
-                function strategyD(card) {
-                    var all = Array.prototype.slice.call(card.querySelectorAll('*'));
-                    var circles = all.filter(isCircle).filter(function(c) { return !all.some(function(o) { return o !== c && c.contains(o) && isCircle(o); }); });
-                    if (circles.length < 3) return null;
-                    function cnt(n) { return circles.filter(function(c) { return n.contains(c); }).length; }
-                    var opts = [];
-                    circles.forEach(function(c) {
-                        var row = c;
-                        while (row.parentElement && row.parentElement !== card && cnt(row.parentElement) === 1) row = row.parentElement;
-                        var o = mkOpt(row);
-                        if (o) opts.push(o);
-                    });
-                    if (opts.length >= 2) return { card: card, opts: opts, question: questionOf(card, opts[0]) };
-                    return null;
-                }
-                // 전략 E: 마지막 수단 — 카드 글자 줄(질문, 선택지[, 설명], 기타)을 해석하고 글자로 요소를 찾아 누름
-                function strategyE(card) {
-                    var ls = lns(card);
-                    var oi = -1;
-                    for (var k = 0; k < ls.length; k++) if (/^(기타|other)$/i.test(ls[k])) { oi = k; break; }
-                    if (oi < 3) return null;
-                    var L = ls.slice(0, oi);
-                    var rest = L.slice(1);
-                    var items = [];
-                    if (rest.length % 2 === 0 && rest.length >= 4) {
-                        for (var a = 0; a < rest.length; a += 2) items.push({ label: rest[a], description: rest[a + 1] });
-                    } else {
-                        rest.forEach(function(x) { items.push({ label: x, description: '' }); });
-                    }
-                    if (items.length < 2) return null;
-                    var els = Array.prototype.slice.call(card.querySelectorAll('*'));
-                    var opts = items.map(function(it) {
-                        var m = null;
-                        for (var i = 0; i < els.length; i++) {
-                            var l2 = lns(els[i]);
-                            if (l2.length && l2[0] === it.label && (!m || m.contains(els[i]))) m = els[i];
-                        }
-                        return { label: it.label, description: it.description, el: m || card };
-                    });
-                    return { card: card, opts: opts, question: L[0] };
-                }
-                function findCard() {
-                    var btns = queryAllDeep('button, [role="button"]');
-                    var skip = null;
-                    for (var i = 0; i < btns.length; i++) {
-                        var t = (btns[i].innerText || '').trim();
-                        if (/^(건너뛰기|skip)$/i.test(t)) { skip = btns[i]; break; }
-                    }
-                    if (!skip) return null;
-                    var el = skip;
-                    for (var up = 0; up < 8 && el; up++) {
-                        el = el.parentElement;
-                        if (!el) break;
-                        var r = strategyA(el) || strategyC(el) || strategyD(el) || strategyB(el) || strategyE(el);
-                        if (r && r.question) return r;
-                    }
-                    return null;
-                }
-
-                    var c = findCard();
-                    if (!c || !c.question) return '';
+                    $DEEP_QUERY_JS
+                    $QUESTION_CARD_JS
+                    var card = questionCard();
+                    if (!card) return '';
                     return JSON.stringify({
                         web: true,
-                        question: c.question,
-                        options: c.opts.map(function(o) { return { label: o.label, description: o.description }; })
+                        question: card.question,
+                        multiSelect: card.multiSelect,
+                        options: card.options.map(function(o) { return { label: o.label, description: o.description }; })
                     });
                 } catch(e) { return ''; }
             })();
         """.trimIndent()
         wv.evaluateJavascript(js) { raw ->
-            val cleaned = raw?.trim()?.let {
-                if (it.startsWith("\"") && it.endsWith("\"")) org.json.JSONTokener(it).nextValue().toString() else it
-            }.orEmpty()
+            val cleaned = runCatching { org.json.JSONTokener(raw.orEmpty()).nextValue() as? String }.getOrNull().orEmpty()
             onResult(cleaned.ifBlank { null })
         }
     }
@@ -2388,13 +2249,17 @@ class HeadlessWebBridge(
         wv.evaluateJavascript(js) { raw -> onResult(raw?.trim('"') == "clicked") }
     }
 
-    /** 웹 질문 카드에서 선택지를 대신 클릭하거나, '기타' 입력란에 직접 답변을 넣어 전송 */
-    fun answerWebQuestion(key: String, optionIndices: List<Int>, freeText: String, onResult: (Boolean) -> Unit) {
+    /**
+     * 웹 질문 카드에 답함. question 은 사용자가 본 질문이며, 웹의 카드가 다른 질문이면 아무것도 누르지 않음.
+     * 카드가 사라지거나 다음 질문으로 바뀐 것을 확인해야 성공.
+     */
+    fun answerWebQuestion(key: String, question: String, optionIndices: List<Int>, freeText: String, onResult: (Boolean) -> Unit) {
         val wv = pool[key]
         if (wv == null) {
             onResult(false)
             return
         }
+        val quotedQuestion = JSONObject.quote(question)
         val quotedText = JSONObject.quote(freeText)
         val idxArr = optionIndices.joinToString(",")
         val reqId = "__ans_$key"
@@ -2402,214 +2267,14 @@ class HeadlessWebBridge(
         val js = """
             (function() {
                 try {
-
-                $DEEP_QUERY_JS
-                $FULL_CLICK_JS
-                $CARD_LINES_JS
-                var CTRL = /^(건너뛰기|skip|제출|submit|기타|other)$/i;
-                var CLICKABLE = 'button, [role="button"], [role="radio"], [role="option"], [role="checkbox"], label, input';
-                function mkOpt(row) {
-                    var ls = lns(row);
-                    if (ls.length && /^\d+$/.test(ls[0])) ls = ls.slice(1);
-                    if (!ls.length || CTRL.test(ls[0])) return null;
-                    return { label: ls[0], description: ls.slice(1).join(' '), el: row };
-                }
-                function questionOf(card, firstOpt) {
-                    var all = lns(card);
-                    var q = [];
-                    for (var k = 0; k < all.length; k++) {
-                        if (all[k] === firstOpt.label || /^\d+$/.test(all[k])) break;
-                        q.push(all[k]);
-                    }
-                    return q.join(' ');
-                }
-                // 전략 A: '기타' 행의 형제 행들을 선택지로 사용 (번호가 글자가 아니어도 동작)
-                function strategyA(card) {
-                    var els = Array.prototype.slice.call(card.querySelectorAll('*'));
-                    var other = null;
-                    for (var i = 0; i < els.length; i++) {
-                        var l = lns(els[i]);
-                        if (l.length >= 1 && l.length <= 2 && /^(기타|other)$/i.test(l[0])) other = els[i];
-                    }
-                    if (!other) return null;
-                    var row = other;
-                    while (row.parentElement && row.parentElement !== card && row.parentElement.children.length < 3) row = row.parentElement;
-                    var parent = row.parentElement;
-                    if (!parent) return null;
-                    var sibs = Array.prototype.slice.call(parent.children);
-                    var idx = sibs.indexOf(row);
-                    var before = sibs.slice(0, idx);
-                    var cand = before.filter(function(r) {
-                        var ls = lns(r);
-                        if (!ls.length || /^h[1-6]$/i.test(r.tagName)) return false;
-                        var ptr = false;
-                        try { ptr = window.getComputedStyle(r).cursor === 'pointer'; } catch(e) {}
-                        return ptr || !!r.querySelector(CLICKABLE) || r.matches(CLICKABLE);
-                    });
-                    var opts = cand.map(mkOpt).filter(function(o) { return o; });
-                    if (opts.length >= 2) return { card: card, opts: opts, question: questionOf(card, opts[0]) };
-                    return null;
-                }
-                // 전략 B: 클릭 가능한 요소(버튼/라디오 등) 중 안쪽 것만
-                function strategyB(card) {
-                    var els = Array.prototype.slice.call(card.querySelectorAll(CLICKABLE));
-                    var opts = els.map(mkOpt).filter(function(o) { return o; });
-                    var inner = opts.filter(function(a) { return !opts.some(function(b) { return b !== a && a.el.contains(b.el); }); });
-                    if (inner.length >= 2) return { card: card, opts: inner, question: questionOf(card, inner[0]) };
-                    return null;
-                }
-                // 전략 C: 줄 맨 앞이 숫자인 요소
-                function strategyC(card) {
-                    var els = Array.prototype.slice.call(card.querySelectorAll('div, li, button, label'));
-                    var opts = [];
-                    for (var j = 0; j < els.length; j++) {
-                        var ls = lns(els[j]);
-                        if (ls.length >= 2 && /^\d+$/.test(ls[0])) opts.push({ label: ls[1], description: ls.slice(2).join(' '), el: els[j] });
-                    }
-                    var inner = opts.filter(function(a) { return !opts.some(function(b) { return b !== a && a.el.contains(b.el); }); });
-                    if (inner.length >= 2) return { card: card, opts: inner, question: questionOf(card, inner[0]) };
-                    return null;
-                }
-                // 전략 D: 동그라미(라디오) 표시가 있는 행들 — 행마다 동그라미가 하나씩 있는 카드
-                function isCircle(e) {
-                    if (e.getAttribute && (e.getAttribute('role') === 'radio' || e.getAttribute('role') === 'checkbox' || (e.tagName === 'INPUT' && /radio|checkbox/.test(e.type)))) return true;
-                    if ((e.innerText || '').trim()) return false;
-                    var r = e.getBoundingClientRect();
-                    if (r.width < 10 || r.width > 34 || Math.abs(r.width - r.height) > 3) return false;
-                    var br = '';
-                    try { br = window.getComputedStyle(e).borderRadius || ''; } catch(x) {}
-                    var v = parseFloat(br) || 0;
-                    return br.indexOf('%') >= 0 ? v >= 45 : v >= r.width / 2 - 1;
-                }
-                function strategyD(card) {
-                    var all = Array.prototype.slice.call(card.querySelectorAll('*'));
-                    var circles = all.filter(isCircle).filter(function(c) { return !all.some(function(o) { return o !== c && c.contains(o) && isCircle(o); }); });
-                    if (circles.length < 3) return null;
-                    function cnt(n) { return circles.filter(function(c) { return n.contains(c); }).length; }
-                    var opts = [];
-                    circles.forEach(function(c) {
-                        var row = c;
-                        while (row.parentElement && row.parentElement !== card && cnt(row.parentElement) === 1) row = row.parentElement;
-                        var o = mkOpt(row);
-                        if (o) opts.push(o);
-                    });
-                    if (opts.length >= 2) return { card: card, opts: opts, question: questionOf(card, opts[0]) };
-                    return null;
-                }
-                // 전략 E: 마지막 수단 — 카드 글자 줄(질문, 선택지[, 설명], 기타)을 해석하고 글자로 요소를 찾아 누름
-                function strategyE(card) {
-                    var ls = lns(card);
-                    var oi = -1;
-                    for (var k = 0; k < ls.length; k++) if (/^(기타|other)$/i.test(ls[k])) { oi = k; break; }
-                    if (oi < 3) return null;
-                    var L = ls.slice(0, oi);
-                    var rest = L.slice(1);
-                    var items = [];
-                    if (rest.length % 2 === 0 && rest.length >= 4) {
-                        for (var a = 0; a < rest.length; a += 2) items.push({ label: rest[a], description: rest[a + 1] });
-                    } else {
-                        rest.forEach(function(x) { items.push({ label: x, description: '' }); });
-                    }
-                    if (items.length < 2) return null;
-                    var els = Array.prototype.slice.call(card.querySelectorAll('*'));
-                    var opts = items.map(function(it) {
-                        var m = null;
-                        for (var i = 0; i < els.length; i++) {
-                            var l2 = lns(els[i]);
-                            if (l2.length && l2[0] === it.label && (!m || m.contains(els[i]))) m = els[i];
-                        }
-                        return { label: it.label, description: it.description, el: m || card };
-                    });
-                    return { card: card, opts: opts, question: L[0] };
-                }
-                function findCard() {
-                    var btns = queryAllDeep('button, [role="button"]');
-                    var skip = null;
-                    for (var i = 0; i < btns.length; i++) {
-                        var t = (btns[i].innerText || '').trim();
-                        if (/^(건너뛰기|skip)$/i.test(t)) { skip = btns[i]; break; }
-                    }
-                    if (!skip) return null;
-                    var el = skip;
-                    for (var up = 0; up < 8 && el; up++) {
-                        el = el.parentElement;
-                        if (!el) break;
-                        var r = strategyA(el) || strategyC(el) || strategyD(el) || strategyB(el) || strategyE(el);
-                        if (r && r.question) return r;
-                    }
-                    return null;
-                }
-
-                    function labelOf(e) { return lns(e)[0] || ''; }
-                    function findInput(card) {
-                        var selector = 'textarea, input[type="text"], input:not([type]), [contenteditable="true"]';
-                        var inside = card.querySelector(selector);
-                        if (inside) return inside;
-                        // 입력칸이 카드 바로 바깥에 열리는 경우. 대화 입력창(ProseMirror)은 제외
-                        var outer = card.parentElement;
-                        var near = outer ? outer.querySelector(selector) : null;
-                        return near && !near.matches('.ProseMirror') ? near : null;
-                    }
-                    function openOther(card) {
-                        // '기타'는 글자 없이 aria-label 만 있는 버튼
-                        var hit = card.querySelector('[aria-label="기타"], [aria-label="Other" i]') ||
-                            Array.prototype.slice.call(card.querySelectorAll('button, [role="button"], [role="radio"], [role="checkbox"], label, div'))
-                                .filter(function(o) { return /^(기타|other)$/i.test(labelOf(o)); }).pop();
-                        if (hit) fullClick(hit);
-                        return !!hit;
-                    }
-                    function clickOption(el) {
-                        fullClick(el.matches(CLICKABLE) ? el : (el.querySelector(CLICKABLE) || el));
-                    }
-                    function hasSkipButton(card) {
-                        return Array.prototype.slice.call(card.querySelectorAll('button, [role="button"]'))
-                            .some(function(b) { return /^(건너뛰기|skip)$/i.test(labelOf(b)); });
-                    }
-                    function setInput(inp, value) {
-                        inp.focus();
-                        if (inp.isContentEditable) {
-                            document.execCommand('selectAll');
-                            document.execCommand('insertText', false, value);
-                        } else {
-                            var proto = inp.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-                            Object.getOwnPropertyDescriptor(proto, 'value').set.call(inp, value);
-                            inp.dispatchEvent(new Event('input', { bubbles: true }));
-                        }
-                    }
-                    function pressEnter(inp) {
-                        var kd = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true };
-                        inp.dispatchEvent(new KeyboardEvent('keydown', kd));
-                        inp.dispatchEvent(new KeyboardEvent('keyup', kd));
-                    }
-                    // 선택지를 눌러도 '제출' 버튼을 따로 눌러야 하는 카드가 있음
-                    function findSubmit(card) {
-                        var bs = Array.prototype.slice.call(card.querySelectorAll('button, [role="button"]'));
-                        for (var q = 0; q < bs.length; q++) {
-                            if (/^(제출|submit|보내기|전송|확인|답변 제출|완료|다음|next)$/i.test(labelOf(bs[q])) && !bs[q].disabled && bs[q].getAttribute('aria-disabled') !== 'true') return bs[q];
-                        }
-                        return null;
-                    }
-                    // 진단용: 카드 안팎의 누를 수 있는 요소와 입력칸
-                    function outline(cardEl) {
-                        if (!cardEl || !cardEl.isConnected) { var found = findCard(); cardEl = found && found.card; }
-                        if (!cardEl) return [];
-                        var scope = cardEl.parentElement || cardEl;
-                        return Array.prototype.slice.call(scope.querySelectorAll(CLICKABLE + ', textarea, [contenteditable="true"]')).slice(0, 30).map(function(e) {
-                            var states = ['role', 'type', 'aria-label', 'aria-checked', 'aria-selected', 'aria-disabled', 'data-state'].map(function(n) {
-                                var v = e.getAttribute(n);
-                                return v === null ? '' : ' ' + n + '=' + v.slice(0, 20);
-                            }).join('');
-                            return e.tagName.toLowerCase() + states + (e.disabled ? ' disabled' : '') + (cardEl.contains(e) ? '' : ' 카드밖') + ' "' + (labelOf(e) || (e.textContent || '').trim()).slice(0, 24) + '"';
-                        });
-                    }
-                    var firstCard = findCard();
-                    var shapes = firstCard ? firstCard.opts.slice(0, 2).map(function(o) { return (o.el.outerHTML || '').replace(/<path[^>]*>(<\/path>)?/g, '').slice(0, 700); }) : [];
+                    $DEEP_QUERY_JS
+                    $FULL_CLICK_JS
+                    $QUESTION_CARD_JS
                     function report(result) {
-                        result.shapes = shapes;
                         try { window.MbtABridge.onChunk($quotedReq, JSON.stringify(result)); } catch(e) {}
                     }
                     $ANSWER_FLOW_JS
-                    runAnswer([$idxArr], $quotedText);
+                    runAnswer($quotedQuestion, [$idxArr], $quotedText);
                     return 'started';
                 } catch(e) { return 'err:' + e; }
             })();
@@ -2621,22 +2286,16 @@ class HeadlessWebBridge(
             onDone = { _, _, _ -> },
             onError = { _ -> }
         )
-        answeringKeys.add(key)
         backgroundScope.launch {
             wv.evaluateJavascript(js) { raw ->
                 if (raw?.trim('"') != "started") result.complete(JSONObject().put("status", raw.orEmpty()).toString())
             }
             val payload = withTimeoutOrNull(15_000L) { result.await() }
             pending.remove(reqId)
-            answeringKeys.remove(key)
             val json = runCatching { JSONObject(payload.orEmpty()) }.getOrNull()
             val status = json?.optString("status") ?: "timeout"
-            json?.optJSONArray("shapes")?.let { log("answerWebQuestion 선택지 구조=$it") }
             log("answerWebQuestion key=$key 선택=[$idxArr] 직접입력=${freeText.length}자 결과=$status 단계=${json?.optJSONArray("steps")}")
-            if (status != "ok") {
-                log("answerWebQuestion 처음 카드=${json?.optJSONArray("before")}")
-                log("answerWebQuestion 남은 카드=${json?.optJSONArray("after")}")
-            }
+            if (status != "ok") captureQuestionCard(wv)
             onResult(status == "ok")
         }
     }
@@ -3641,6 +3300,8 @@ class HeadlessWebBridge(
                 if (tag === 'script' || tag === 'style' || tag === 'svg' || tag === 'button' || tag === 'noscript') return;
                 var tid = node.getAttribute ? node.getAttribute('data-testid') : null;
                 if (tid && ROW_SKIP_TESTIDS[tid]) return;
+                // 질문 카드는 답변 글이 아님
+                if (node.getAttribute && node.getAttribute('data-question-card-slot') !== null) return;
                 if (node.getAttribute && node.getAttribute('role') === 'button') return;
                 var st = null;
                 try { st = window.getComputedStyle(node); } catch (e) {}
@@ -3919,83 +3580,134 @@ class HeadlessWebBridge(
             }
         """
 
-        /** 질문 카드의 글줄. 선택 표시 같은 아이콘 글꼴 글자와 낱자 한자 줄은 글이 아니므로 뺌 */
-        private const val CARD_LINES_JS = """
-            function lns(e) {
-                return (e.innerText || '').replace(/[\uE000-\uF8FF]/g, '').split('\n').map(function(l) { return l.trim(); })
-                    .filter(function(l) { return l && !/^[\u4E00-\u9FFF]$/.test(l); });
+        /**
+         * Claude Code 웹의 질문 카드 해석. 읽기와 답 전송이 함께 씀. 2026-12-01 실기기 카드 구조 기준.
+         * 선택지는 button[data-question-answer], 선택 상태는 aria-pressed, 단일 선택은 radio-mark 표시.
+         * 복수 선택 카드의 표시는 아직 보지 못해, radio-mark 가 없으면 복수 선택으로 봄.
+         */
+        private const val QUESTION_CARD_JS = """
+            function questionCard() {
+                var answers = queryAllDeep('button[data-question-answer]');
+                if (!answers.length) return null;
+                var el = answers[answers.length - 1].closest('[data-approval-card-root]');
+                if (!el) return null;
+                function isOther(b) { return /^(기타|other)$/i.test(b.getAttribute('aria-label') || ''); }
+                function textOf(node) { return node ? (node.textContent || '').trim() : ''; }
+                var buttons = Array.prototype.slice.call(el.querySelectorAll('button[data-question-answer]'));
+                var options = buttons.filter(function(b) { return !isOther(b); }).map(function(b) {
+                    var body = Array.prototype.slice.call(b.children).filter(function(c) { return c.tagName === 'DIV'; })[0];
+                    var label = body && body.children.length ? textOf(body.children[0]) : textOf(body || b);
+                    var description = body && body.children.length > 1 ? textOf(body.children[1]) : '';
+                    return { label: label, description: description === label ? '' : description, selected: b.getAttribute('aria-pressed') === 'true', el: b };
+                });
+                var question = (el.getAttribute('aria-label') || '').trim();
+                if (!question || !options.length) return null;
+                // 제출·다음·건너뛰기. 질문 사이를 오가는 화살표는 aria-label 만 있어 글자로 걸러짐
+                function action(pattern) {
+                    return Array.prototype.slice.call(el.querySelectorAll('button')).filter(function(b) {
+                        return !b.getAttribute('aria-label') && pattern.test(textOf(b));
+                    })[0] || null;
+                }
+                return {
+                    el: el,
+                    question: question,
+                    options: options,
+                    multiSelect: !el.querySelector('.epitaxy-radio-mark'),
+                    other: buttons.filter(isOther)[0] || null,
+                    submit: action(/^(제출|다음|submit|next)/i)
+                };
             }
         """
 
         /**
-         * 질문 카드에 답하는 순서. 선택한 버튼은 글자가 달라져 카드를 다시 해석할 수 없으므로,
-         * 처음 읽은 카드에 질문 글과 건너뛰기 버튼이 남아 있는지로 같은 질문인지 판단함.
-         * 질문 카드가 사라지거나 다음 질문으로 바뀐 것을 확인해야 성공(ok)으로 알림.
+         * 질문 카드에 답하는 순서. 단계마다 카드를 다시 읽고, 누르기 전에 선택 상태를 확인해
+         * 원하는 상태로 맞춤 (이미 선택된 것을 눌러 해제하지 않음).
+         * 사용자가 본 질문이 아니면 누르지 않고, 카드가 사라지거나 다른 질문이 되어야 성공(ok).
          */
         private const val ANSWER_FLOW_JS = """
-            function runAnswer(idxs, text) {
+            function runAnswer(question, idxs, text) {
                 var steps = [];
-                var first = findCard();
-                var before = outline(first && first.card);
-                function squash(t) { return (t || '').replace(/\s+/g, ''); }
-                // 지금도 처음 질문을 묻고 있는 카드 (없으면 null)
+                function finish(status) { report({ status: status, steps: steps }); }
                 function current() {
-                    var el = first.card;
-                    if (el.isConnected) return squash(el.textContent).indexOf(squash(first.question)) >= 0 && hasSkipButton(el) ? el : null;
-                    var redrawn = findCard();
-                    return redrawn && redrawn.question.indexOf(first.question) === 0 ? redrawn.card : null;
+                    var card = questionCard();
+                    return card && card.question === question ? card : null;
                 }
-                function finish(status) { report({ status: status, steps: steps, before: before, after: status === 'ok' ? [] : outline(first && first.card) }); }
-                function optionElement(i) {
-                    var el = first.opts[i].el;
-                    if (el.isConnected) return el;
-                    var redrawn = findCard();
-                    var same = redrawn ? redrawn.opts.filter(function(o) { return o.label === first.opts[i].label; })[0] : null;
-                    return same ? same.el : null;
+                var first = current();
+                if (!first) return finish(questionCard() ? 'mismatch' : 'nocard');
+                if (!idxs.length && !text) return finish('noop');
+                if (idxs.some(function(i) { return i < 0 || i >= first.options.length; })) return finish('nooption');
+                var multi = first.multiSelect;
+                if (!multi && idxs.length + (text ? 1 : 0) > 1) return finish('single');
+                var pressed = function(b) { return !!b && b.getAttribute('aria-pressed') === 'true'; };
+                var clicks = 0;
+
+                // 한 번에 하나씩 눌러 원하는 선택 상태로 맞춤
+                function nextToggle(card) {
+                    for (var i = 0; i < card.options.length; i++) {
+                        var want = idxs.indexOf(i) >= 0;
+                        var option = card.options[i];
+                        // 단일 선택은 다른 것을 고르면 자동으로 해제되므로 해제하러 누르지 않음
+                        if (want !== option.selected && (want || multi)) return { name: '선택 ' + i, el: option.el };
+                    }
+                    if (text && !pressed(card.other)) return card.other ? { name: '기타', el: card.other } : null;
+                    if (!text && multi && pressed(card.other)) return { name: '기타 해제', el: card.other };
+                    return null;
+                }
+                function select() {
+                    var card = current();
+                    if (!card) {
+                        // 단일 선택은 누르자마자 다음으로 넘어갈 수 있음
+                        return finish(!multi && clicks > 0 && !text ? 'ok' : 'changed');
+                    }
+                    var step = nextToggle(card);
+                    if (!step) return text ? write(0) : submit(0);
+                    if (++clicks > card.options.length + 2) return finish('select-failed');
+                    steps.push(step.name);
+                    fullClick(step.el);
+                    setTimeout(select, 400);
+                }
+                function findInput(card) {
+                    return card.el.querySelector('textarea, input[type="text"], input:not([type]), [contenteditable="true"]');
+                }
+                function write(tries) {
+                    var card = current();
+                    if (!card) return finish('changed');
+                    if (!card.other) return finish('noinput');
+                    var input = findInput(card);
+                    if (!input) {
+                        if (tries >= 6) return finish('noinput');
+                        return setTimeout(function() { write(tries + 1); }, 400);
+                    }
+                    steps.push('입력');
+                    input.focus();
+                    if (input.isContentEditable) {
+                        document.execCommand('selectAll');
+                        document.execCommand('insertText', false, text);
+                    } else {
+                        var proto = input.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+                        Object.getOwnPropertyDescriptor(proto, 'value').set.call(input, text);
+                        input.dispatchEvent(new Event('input', { bubbles: true }));
+                    }
+                    setTimeout(function() { submit(0); }, 400);
+                }
+                function submit(tries) {
+                    var card = current();
+                    if (!card) return finish('ok');
+                    var button = card.submit;
+                    if (button && !button.disabled && button.getAttribute('aria-disabled') !== 'true') {
+                        steps.push('제출');
+                        fullClick(button);
+                        return verify(0);
+                    }
+                    if (tries < 5) return setTimeout(function() { submit(tries + 1); }, 300);
+                    finish('nosubmit');
                 }
                 function verify(tries) {
                     if (!current()) return finish('ok');
                     if (tries >= 10) return finish('stuck');
                     setTimeout(function() { verify(tries + 1); }, 300);
                 }
-                function submit(tries, input) {
-                    var card = current();
-                    // 선택만으로 넘어갔으면 다음 질문의 버튼은 누르지 않음
-                    if (!card) return finish('ok');
-                    var button = findSubmit(card);
-                    if (button) { steps.push('제출 누름'); fullClick(button); return verify(0); }
-                    if (tries < 5) return setTimeout(function() { submit(tries + 1, input); }, 300);
-                    if (input) { steps.push('Enter'); pressEnter(input); } else steps.push('제출 버튼 없음');
-                    verify(0);
-                }
-                function choose(n) {
-                    if (n >= idxs.length) return text ? write(0, false) : submit(0, null);
-                    if (!current()) {
-                        steps.push(n + '개 누른 뒤 질문이 넘어감');
-                        return finish('changed');
-                    }
-                    var el = idxs[n] >= 0 && idxs[n] < first.opts.length ? optionElement(idxs[n]) : null;
-                    if (!el) { steps.push('없는 선택지 ' + idxs[n]); return finish('nooption'); }
-                    steps.push('선택 ' + idxs[n]);
-                    clickOption(el);
-                    setTimeout(function() { choose(n + 1); }, 400);
-                }
-                function write(tries, opened) {
-                    var card = current();
-                    if (!card) { steps.push('입력 전에 질문이 넘어감'); return finish('changed'); }
-                    var input = opened ? findInput(card) : null;
-                    if (input) {
-                        steps.push('입력');
-                        setInput(input, text);
-                        return setTimeout(function() { submit(0, input); }, 400);
-                    }
-                    if (!opened) { opened = openOther(card); if (opened) steps.push('기타 누름'); }
-                    if (tries >= 6) { steps.push(opened ? '입력칸 없음' : '기타 없음'); return finish('noinput'); }
-                    setTimeout(function() { write(tries + 1, opened); }, 400);
-                }
-                if (!first) return finish('nocard');
-                if (!idxs.length && !text) return finish('noop');
-                choose(0);
+                select();
             }
         """
 

@@ -32,7 +32,6 @@ class AgentGatewayTest {
         override fun endUse(key: String) { holds-- }
         override suspend fun ensureLoaded(key: String, url: String) { calls.add("load $url") }
         override suspend fun readQuestion(key: String): String? { questionReads++; return leftoverCard }
-        override suspend fun skipQuestion(key: String): Boolean { calls.add("skip"); leftoverCard = null; return true }
         override suspend fun switchSetting(isModel: Boolean, key: String, value: String): String { calls.add("switch $value"); return switchJson }
         /** showsModel 이 차례로 돌려줄 값. 비면 true */
         val shown = ArrayDeque<Boolean?>()
@@ -59,7 +58,7 @@ class AgentGatewayTest {
 
     @Test
     fun webPreparesThenSendsAndReturnsSavableUrl() = runBlocking {
-        val web = FakeWeb().apply { leftoverCard = "{\"question\":\"q\"}" }
+        val web = FakeWeb()
         val partials = mutableListOf<String>()
         val notices = mutableListOf<String>()
         val reply = AgentGateway(web, FakeDirect()).ask(
@@ -69,12 +68,21 @@ class AgentGatewayTest {
                 override fun onNotice(message: String, long: Boolean) { notices.add(message) }
             }
         )
-        assertEquals(listOf("load https://gemini.google.com/app", "skip", "switch Neon", "send 안녕"), web.calls)
+        assertEquals(listOf("load https://gemini.google.com/app", "switch Neon", "send 안녕"), web.calls)
         assertEquals("답", reply.text)
         assertEquals("https://gemini.google.com/app/abc123", reply.conversationUrl)
         assertEquals(listOf("부분"), partials)
         assertTrue(reply.warnings.isEmpty())
-        assertEquals(1, notices.size) // 질문 건너뛰기 안내만 (전환 성공은 알리지 않음)
+        assertTrue(notices.isEmpty()) // 전환 성공은 알리지 않음
+    }
+
+    @Test
+    fun unansweredQuestionCardIsNotClosedAndNothingIsSent() = runBlocking {
+        val web = FakeWeb().apply { leftoverCard = "{\"question\":\"q\"}" }
+        val reply = AgentGateway(web, FakeDirect()).ask(AgentRequest(gemini, "안녕", "g#1", webModel = "Neon"))
+        assertEquals(AgentGateway.LEFTOVER_CARD_MESSAGE, reply.error)
+        assertEquals(listOf("load https://gemini.google.com/app"), web.calls)
+        assertEquals(0, web.holds)
     }
 
     @Test
@@ -240,9 +248,8 @@ class AgentGatewayTest {
     }
 
     @Test
-    fun cardLinesAreRemovedFromReplyText() {
+    fun askMarkerIsStrippedFromText() {
         val card = "{\"question\":\"색을 고르세요\",\"options\":[{\"label\":\"빨강\"}]}"
-        assertEquals("본문", removeCardLines("본문\n색을 고르세요\n1\n빨강\n건너뛰기", card))
         assertEquals("글", stripAskMarker(withAskMarker("글", card)))
     }
 

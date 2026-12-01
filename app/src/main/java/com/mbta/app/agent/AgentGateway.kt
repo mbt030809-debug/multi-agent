@@ -53,7 +53,8 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
         val key = request.webKey
         val baseUrl = request.connection.endpointUrl
         web.ensureLoaded(key, request.conversationUrl.ifBlank { baseUrl })
-        skipLeftoverCard(key, listener)
+        // 답하지 않은 질문 카드는 확인 없이 닫지 않음. 새 글이 들어가지 않으므로 보내지 않고 알림
+        if (web.readQuestion(key) != null) return@coroutineScope AgentReply(text = "", error = LEFTOVER_CARD_MESSAGE)
         val warnings = mutableListOf<String>()
         val notices = mutableListOf<String>()
         if (request.applyWebSettings) {
@@ -77,15 +78,12 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
             }
             showNotices(notices, listener)
         }
-        // 질문 카드의 글자는 답변 본문에서 걸러야 해서 마지막으로 본 카드를 기억
-        var seenCard: String? = null
         var shownCard: String? = null
         val questionWatch = if (request.connection.kind == ConnectionKind.REMOTE_WEB) {
             launch {
                 delay(QUESTION_FIRST_CHECK_MS)
                 while (true) {
                     val card = web.readQuestion(key)
-                    if (card != null) seenCard = card
                     if (card != shownCard) {
                         shownCard = card
                         listener.onQuestion(card)
@@ -95,7 +93,7 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
             }
         } else null
         val reply = try {
-            web.send(request) { partial -> listener.onPartial(removeCardLines(partial, seenCard)) }
+            web.send(request) { partial -> listener.onPartial(partial) }
         } finally {
             questionWatch?.cancel()
             if (shownCard != null) listener.onQuestion(null)
@@ -106,7 +104,6 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
             warnings.add("⚠️ 답을 받은 뒤 웹의 모델 표시가 $wanted 이(가) 아닙니다 — 이 답은 다른 모델일 수 있습니다")
         }
         reply.copy(
-            text = removeCardLines(reply.text, seenCard),
             conversationUrl = web.currentUrl(key).takeIf { isSavableConversationUrl(it, baseUrl) },
             warnings = warnings
         )
@@ -121,15 +118,6 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
             delay(step)
             waited += step
             if (web.checkIntervalMs(key) < interval) return
-        }
-    }
-
-    private suspend fun skipLeftoverCard(key: String, listener: AgentListener) {
-        // 답하지 않고 남은 질문 카드가 떠 있으면 새 입력이 막히므로 건너뛰기로 닫음
-        if (web.readQuestion(key) == null) return
-        if (web.skipQuestion(key)) {
-            listener.onNotice("⏭ 답하지 않은 AI 질문을 건너뛰고 전송합니다", long = false)
-            delay(AFTER_SKIP_MS)
         }
     }
 
@@ -176,9 +164,9 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
     companion object {
         const val SETTLE_AFTER_SWITCH_MS = 400L
         const val SWITCH_TIMEOUT_MS = 10_000L
+        const val LEFTOVER_CARD_MESSAGE = "웹에 답하지 않은 AI 질문이 있어 보내지 않았습니다. 👁️ 웹 화면에서 답하거나 건너뛴 뒤 다시 보내 주세요."
         const val QUESTION_FIRST_CHECK_MS = 4000L
         const val WAKE_STEP_MS = 300L
-        const val AFTER_SKIP_MS = 1200L
         const val PROGRESS_CHECK_MS = 1200L
     }
 }

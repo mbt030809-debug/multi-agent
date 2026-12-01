@@ -30,7 +30,9 @@ internal data class DetectedQuestion(
     val title: String,
     val options: List<String>,
     val isPermission: Boolean = false,
-    val webCard: Boolean = false
+    val webCard: Boolean = false,
+    /** false 면 하나만 고름 */
+    val multiSelect: Boolean = true
 )
 
 /**
@@ -39,6 +41,13 @@ internal data class DetectedQuestion(
  */
 internal fun DetectedQuestion.dismissKey(messageId: String): String =
     if (webCard) "$messageId\n$title\n${options.joinToString("\n")}" else messageId
+
+/** 선택지를 눌렀을 때의 새 선택. 단일 선택은 하나만 남고, 선택된 것을 다시 누르면 해제 */
+internal fun toggleChoice(selected: Set<Int>, index: Int, multiSelect: Boolean): Set<Int> = when {
+    index in selected -> selected - index
+    multiSelect -> selected + index
+    else -> setOf(index)
+}
 
 private val askMarkerRegex = Regex("<<ASK>>([\\s\\S]*?)<</ASK>>")
 
@@ -66,7 +75,10 @@ internal fun parseAskMarker(raw: String): DetectedQuestion? {
             "\n(추가 질문 ${qs.length() - 1}개는 세부 답변란에 함께 답해 주세요: " +
                 (1 until qs.length()).joinToString(" / ") { qs.getJSONObject(it).optString("question") } + ")"
         } else ""
-        DetectedQuestion(title = question + extra, options = opts, isPermission = false, webCard = obj.optBoolean("web"))
+        DetectedQuestion(
+            title = question + extra, options = opts, isPermission = false, webCard = obj.optBoolean("web"),
+            multiSelect = first.optBoolean("multiSelect", true)
+        )
     }.getOrNull()
 }
 

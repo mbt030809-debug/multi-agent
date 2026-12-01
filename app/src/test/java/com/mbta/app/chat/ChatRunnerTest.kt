@@ -33,7 +33,6 @@ class ChatRunnerTest {
     private class NoWeb : WebPort {
         override suspend fun ensureLoaded(key: String, url: String) = error("web")
         override suspend fun readQuestion(key: String): String? = error("web")
-        override suspend fun skipQuestion(key: String): Boolean = error("web")
         override suspend fun switchSetting(isModel: Boolean, key: String, value: String): String = error("web")
         override suspend fun showsModel(key: String, model: String): Boolean? = error("web")
         override suspend fun send(request: AgentRequest, onChunk: (String) -> Unit): AgentReply = error("web")
@@ -91,7 +90,6 @@ class ChatRunnerTest {
         var reply = CompletableDeferred<AgentReply>()
         override suspend fun ensureLoaded(key: String, url: String) {}
         override suspend fun readQuestion(key: String): String? = null
-        override suspend fun skipQuestion(key: String) = false
         override suspend fun switchSetting(isModel: Boolean, key: String, value: String) = ""
         override suspend fun showsModel(key: String, model: String): Boolean? = null
         override suspend fun send(request: AgentRequest, onChunk: (String) -> Unit): AgentReply {

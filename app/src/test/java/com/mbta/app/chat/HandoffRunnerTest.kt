@@ -43,7 +43,6 @@ class HandoffRunnerTest {
     private class NoWeb : WebPort {
         override suspend fun ensureLoaded(key: String, url: String) = error("web")
         override suspend fun readQuestion(key: String): String? = error("web")
-        override suspend fun skipQuestion(key: String): Boolean = error("web")
         override suspend fun switchSetting(isModel: Boolean, key: String, value: String): String = error("web")
         override suspend fun showsModel(key: String, model: String): Boolean? = error("web")
         override suspend fun send(request: AgentRequest, onChunk: (String) -> Unit): AgentReply = error("web")

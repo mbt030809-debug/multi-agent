@@ -18,6 +18,21 @@ class QuestionKeyTest {
     }
 
     @Test
+    fun singleSelectKeepsOnlyOneChoice() {
+        assertEquals(setOf(1), toggleChoice(setOf(0), 1, multiSelect = false))
+        assertEquals(emptySet<Int>(), toggleChoice(setOf(1), 1, multiSelect = false))
+        assertEquals(setOf(0, 1), toggleChoice(setOf(0), 1, multiSelect = true))
+    }
+
+    @Test
+    fun selectionTypeComesFromQuestionCard() {
+        fun parsed(extra: String) = parseAskMarker("<<ASK>>{\"question\":\"q\",\"options\":[\"a\",\"b\"]$extra}<</ASK>>")!!.multiSelect
+        assertEquals(false, parsed(",\"multiSelect\":false"))
+        assertEquals(true, parsed(",\"multiSelect\":true"))
+        assertEquals(true, parsed(""))
+    }
+
+    @Test
     fun otherQuestionsAreKeyedByMessageOnly() {
         assertEquals("m1", card("진행할까요?", false).dismissKey("m1"))
     }
