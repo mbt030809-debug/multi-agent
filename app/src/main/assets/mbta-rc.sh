@@ -63,7 +63,7 @@ chat=
 if [ "$1" = --resume ]; then
     resume=$2
     [[ $resume =~ ^session_[A-Za-z0-9]+$ ]] || { echo "세션 ID 형식이 아닙니다: $resume" >&2; exit 18; }
-    found=$(find_session "$resume") || { echo "이 폰의 Termux 에서 이 세션의 기록을 찾지 못했습니다 (다른 컴퓨터에서 만든 세션이거나 기록이 지워짐): $resume" >&2; exit 18; }
+    found=$(find_session "$resume") || { echo "이 폰에 세션 기록 없음: $resume" >&2; exit 18; }
     { read -r dir; read -r mode; read -r chat; } <<<"$found"
     [[ $chat =~ ^[A-Za-z0-9-]*$ ]] || { echo "대화 ID 형식이 아닙니다: $chat" >&2; exit 18; }
     case $mode in default|acceptEdits|bypassPermissions|auto|dontAsk|plan) ;; *) mode=default ;; esac
@@ -147,7 +147,7 @@ fi
 pid=$(cat "$pidfile" 2>/dev/null)
 # 직접 켠 터미널에서 아직 실행 중인 대화는 하나 더 열면 기록이 엇갈리므로 열지 않음
 if [ -n "$chat" ] && ! running "$pid" && live_pid "$resume" >/dev/null; then
-    echo "이 대화는 Termux 에서 아직 실행 중입니다. 그 화면에서 /remote-control 을 다시 켜거나, 종료(/exit)한 뒤 재실행해 주세요." >&2
+    echo "Termux 에서 실행 중 · /exit 후 재실행 (또는 거기서 /remote-control)" >&2
     exit 19
 fi
 if [ -n "$chat" ] && ! command -v script >/dev/null 2>&1; then

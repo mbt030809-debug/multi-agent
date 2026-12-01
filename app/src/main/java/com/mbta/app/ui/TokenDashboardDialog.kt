@@ -85,7 +85,7 @@ fun TokenDashboardDialog(
 
                 if (connections.isEmpty()) {
                     Text(
-                        text = "설정에서 AI 또는 CLI 연결을 등록하면 에이전트별 토큰 사용량이 표시됩니다.",
+                        text = "연결 없음",
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

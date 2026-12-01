@@ -391,7 +391,7 @@ private fun FileRefCards(refs: List<FileRef>, fromWeb: Boolean) {
                                         .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
                                 )
                             }.onFailure {
-                                android.widget.Toast.makeText(ctx, "열 수 있는 앱이 없습니다. Download 폴더를 확인하세요.", android.widget.Toast.LENGTH_SHORT).show()
+                                android.widget.Toast.makeText(ctx, "여는 앱 없음 · Download 폴더 확인", android.widget.Toast.LENGTH_SHORT).show()
                             }
                         }) { Text("열기", fontSize = 12.sp) }
                     }
@@ -431,7 +431,7 @@ private fun skipWebCardIfNeeded(
     bridge.skipWebQuestion(com.mbta.app.model.webSessionKey(connection.id, sessionId)) { ok ->
         android.widget.Toast.makeText(
             context,
-            if (ok) "⏭ 질문을 건너뛰었습니다 (웹에서도 닫음)" else "웹 질문 카드를 닫지 못했습니다. 웹 화면에서 직접 건너뛰어 주세요.",
+            if (ok) "⏭ 질문을 건너뛰었습니다 (웹에서도 닫음)" else "질문을 닫지 못함 · 웹 화면에서 건너뛰기",
             android.widget.Toast.LENGTH_SHORT
         ).show()
     }
@@ -927,7 +927,7 @@ fun SessionPane(
                         onToggleSkipPermissions()
                         android.widget.Toast.makeText(
                             context,
-                            if (nextOn) "⚡ 자동 승인 ON (--dangerously-skip-permissions)" else "🔒 자동 승인 OFF",
+                            if (nextOn) "⚡ 자동 승인 켬" else "🔒 자동 승인 끔",
                             android.widget.Toast.LENGTH_SHORT
                         ).show()
                     },
@@ -1044,7 +1044,7 @@ fun SessionPane(
                     ) {
                         Text("연결된 AI / CLI가 없습니다", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                         Text(
-                            text = "설정에서 Claude, ChatGPT, Gemini, Termux CLI 또는 Remote Control을 등록한 뒤 새 세션을 만들어 주세요.",
+                            text = "설정에서 AI를 연결해 주세요.",
                             fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1182,7 +1182,7 @@ fun SessionPane(
                 val webNotice = when {
                     !readsCommands -> null
                     webCommands == null -> "웹에서 명령·스킬을 찾는 중…"
-                    webCommands.orEmpty().isEmpty() -> "웹에서 찾지 못함 (답변 중이거나 웹 입력칸에 글이 있으면 읽지 않음)"
+                    webCommands.orEmpty().isEmpty() -> "웹에서 찾지 못함"
                     webQuery.isNullOrEmpty() -> "스킬은 이름을 이어서 입력하면 웹에서 검색"
                     else -> null
                 }
@@ -1294,23 +1294,9 @@ fun SessionPane(
                 }
             }
             if (isSending && !isSummarizing && stalledSec > 0L && parseAskMarker(session.messages.lastOrNull()?.content.orEmpty()) == null) {
-                Surface(
-                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "답변이 ${stalledSec}초째 그대로예요. 다시 보내면 웹 대화에 같은 글이 두 번 남을 수 있어요.",
-                            fontSize = 10.5.sp,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = onRetryStalled) { Text("재시도", fontSize = 11.sp) }
-                        TextButton(onClick = onCancelSending) { Text("중지", fontSize = 11.sp) }
-                    }
+                NoticeBar("${stalledSec}초째 멈춤 · 재시도 시 중복 가능") {
+                    NoticeAction("재시도", onClick = onRetryStalled)
+                    NoticeAction("중지", onClick = onCancelSending)
                 }
             }
 
@@ -1455,53 +1441,26 @@ fun SessionPane(
                 }
             }
             if (detectedQuestion != null && lastMsg != null) {
-                Surface(
-                    color = if (detectedQuestion.isPermission) {
-                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
-                    } else {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { expandedQuestionMsgId = questionKey }
+                NoticeBar(
+                    text = if (detectedQuestion.isPermission) "권한 확인" else "AI 질문 · 선택지 ${detectedQuestion.options.size}",
+                    alert = detectedQuestion.isPermission,
+                    onClick = { expandedQuestionMsgId = questionKey }
                 ) {
-                    Row(
+                    NoticeAction("열기") { expandedQuestionMsgId = questionKey }
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = "질문창 닫기",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f),
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = if (detectedQuestion.isPermission) "⚠️ 권한 확인이 필요합니다" else "📋 AI 질문에 답변하기 (${detectedQuestion.options.size}개 선택지)",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (detectedQuestion.isPermission) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = "열기",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (detectedQuestion.isPermission) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                        )
-                        Icon(
-                            Icons.Default.Close,
-                            contentDescription = "질문창 닫기",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f),
-                            modifier = Modifier
-                                .size(17.dp)
-                                .clickable {
-                                    dismissedQuestionMsgId = questionKey
-                                    expandedQuestionMsgId = null
-                                    if (skipWebCardIfNeeded(context, headlessWebBridge, connection, session.id, detectedQuestion.webCard)) {
-                                        skippedQuestionMsgId = lastMsg.id
-                                    }
+                            .size(17.dp)
+                            .clickable {
+                                dismissedQuestionMsgId = questionKey
+                                expandedQuestionMsgId = null
+                                if (skipWebCardIfNeeded(context, headlessWebBridge, connection, session.id, detectedQuestion.webCard)) {
+                                    skippedQuestionMsgId = lastMsg.id
                                 }
-                        )
-                    }
+                            }
+                    )
                 }
             }
 
@@ -1725,7 +1684,7 @@ fun SessionPane(
                                                         // 실패하면 질문창을 다시 살려 재시도/수동 선택이 가능하게 함
                                                         dismissedQuestionMsgId = ""
                                                         expandedQuestionMsgId = questionKey
-                                                        android.widget.Toast.makeText(context, "웹 질문 카드에 답하지 못했습니다. 다시 시도하거나 웹 화면에서 직접 선택해 주세요.", android.widget.Toast.LENGTH_LONG).show()
+                                                        android.widget.Toast.makeText(context, "답하지 못함 · 다시 시도", android.widget.Toast.LENGTH_LONG).show()
                                                     } else {
                                                         android.widget.Toast.makeText(context, "웹 질문 카드에 답을 전달했습니다.", android.widget.Toast.LENGTH_SHORT).show()
                                                     }
@@ -1764,7 +1723,7 @@ fun SessionPane(
                 AlertDialog(
                     onDismissRequest = { sendAfterConfirm = null },
                     title = { Text("AI 질문을 건너뛸까요?", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
-                    text = { Text("AI가 질문의 답을 기다리고 있습니다. 새 메시지를 보내면 답하지 않은 질문은 닫힙니다.", fontSize = 13.sp) },
+                    text = { Text("보내면 답하지 않은 질문은 닫힙니다.", fontSize = 13.sp) },
                     confirmButton = {
                         Button(onClick = {
                             sendAfterConfirm = null
@@ -1911,7 +1870,7 @@ fun SessionPane(
                 showLoginWarning = false
             },
             title = { Text("로그인이 필요합니다", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
-            text = { Text("${connection.labelIn(enabledConnections)}에 로그인되어 있지 않아 대화를 보내거나 한도를 확인할 수 없습니다.", fontSize = 13.sp) },
+            text = { Text("${connection.labelIn(enabledConnections)} 로그인이 필요합니다.", fontSize = 13.sp) },
             confirmButton = {
                 Button(onClick = {
                     showLoginWarning = false

@@ -47,14 +47,14 @@ private val permissionModes = listOf("default" to "매번 확인", "acceptEdits"
 internal fun PhoneRemoteOption(value: PhoneRemote, status: String?, onChange: (PhoneRemote) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("이 폰에서 실행 (Termux 서버 자동 시작)", fontSize = 12.sp)
+            Text("이 폰에서 실행", fontSize = 12.sp)
             Switch(checked = value.enabled, onCheckedChange = { onChange(value.copy(enabled = it)) })
         }
         if (value.enabled) {
             OutlinedTextField(
                 value = value.dir,
                 onValueChange = { onChange(value.copy(dir = it)) },
-                label = { Text("Termux 작업 폴더 (없으면 만듦, 예: ~/MbtA)", fontSize = 12.sp) },
+                label = { Text("작업 폴더 (예: ~/MbtA)", fontSize = 12.sp) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -65,7 +65,7 @@ internal fun PhoneRemoteOption(value: PhoneRemote, status: String?, onChange: (P
             }
             if (value.mode == "bypassPermissions") {
                 Text(
-                    "명령 실행·파일 수정·삭제를 승인 없이 진행합니다. 작업 폴더 밖도 막지 않습니다.",
+                    "⚠ 폴더 밖까지 승인 없이 실행·삭제",
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.error
                 )
@@ -98,10 +98,10 @@ private fun PhoneRemoteSetup(status: String) {
         OutlinedButton(onClick = {
             clipboard.setText(AnnotatedString(TermuxRemote.SETUP_COMMAND))
             if (!TermuxRemote.openTermux(context)) Toast.makeText(context, "Termux 를 찾지 못했습니다", Toast.LENGTH_SHORT).show()
-        }) { Text("설정 명령 복사하고 Termux 열기", fontSize = 12.sp) }
+        }) { Text("설정 명령 복사 → Termux", fontSize = 12.sp) }
+        // 이 설정은 다른 앱의 명령 실행을 여는 것이라 알리고 켜게 함
         Text(
-            "Termux 에서 길게 눌러 붙여넣고 Enter → 'MbtA 설정 완료' 가 보이면 돌아와 방금 누른 버튼을 다시 누르세요. " +
-                "켜면 Termux 실행 권한을 허용한 앱이 Termux 에서 명령을 실행할 수 있습니다.",
+            "붙여넣고 Enter · 권한 받은 앱의 Termux 명령 실행이 허용됨",
             fontSize = 11.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

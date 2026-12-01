@@ -225,7 +225,7 @@ fun SettingsScreen(
                             }
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "AI 작업 중 다른 앱으로 전환하거나 화면이 꺼져도 연결과 응답 수신을 유지합니다.",
+                                text = "화면을 꺼도 응답 받기",
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -286,7 +286,7 @@ fun SettingsScreen(
                             Text("멈춤 감지 & 자동 재개 (Auto-Resume)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "네트워크 오류·타임아웃·레이트 리밋으로 끊기면 자동으로 Keep going을 재전송하고(최대 2회), 2분 이상 응답이 없으면 알림을 보냅니다.",
+                                text = "끊기면 Keep going 최대 2회 · 2분 무응답 알림",
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -373,7 +373,7 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "등록된 연결이 없습니다. 위 버튼을 눌러 Claude, ChatGPT, Gemini, Termux CLI 또는 Remote Control을 추가하세요.",
+                            text = "위 버튼으로 연결 추가",
                             fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(14.dp)
@@ -571,7 +571,7 @@ fun SettingsScreen(
                             }
                         }
                         Text(
-                            text = "Termux에서 아래 명령을 실행하면 MbtA 앱 테마 안에서 바로 CLI 명령을 실행할 수 있습니다.",
+                            text = "Termux 에서 실행",
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -744,7 +744,7 @@ private fun SmartAddConnectionDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    "URL(Claude, ChatGPT, Gemini, Antigravity Remote 등) 또는 API 키를 붙여넣으면 자동으로 분류됩니다.",
+                    "URL·API 키 붙여넣기 → 자동 분류",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -925,7 +925,7 @@ private fun ConnectionEditorDialog(
                 )
                 if (isRemoteKind) {
                     Text(
-                        "웹 URL 대신 로컬 브릿지(127.0.0.1:8765/agy 또는 /claude)를 사용하면 웹페이지 없이 100% MbtA 네이티브 테마로 대화할 수 있습니다.",
+                        "로컬 브릿지",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

@@ -1500,7 +1500,7 @@ fun MainScreen(
                             if (enabledConnections.isEmpty()) {
                                 Text("등록된 AI 연결이 없습니다", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                                 Text(
-                                    text = "설정에서 먼저 AI(Claude, ChatGPT, Gemini 등)를 연결하세요.",
+                                    text = "설정에서 AI를 연결해 주세요.",
                                     fontSize = 13.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1512,7 +1512,7 @@ fun MainScreen(
                             } else {
                                 Text("열려 있는 세션이 없습니다", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                                 Text(
-                                    text = "연결할 AI를 선택해 새 세션을 만들어 주세요.",
+                                    text = "AI를 골라 새 세션 만들기",
                                     fontSize = 13.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1950,7 +1950,7 @@ fun MainScreen(
                 ) {
                     Text(reason.take(400), fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
                     Text(
-                        "기존 대화는 그대로입니다. 다른 AI를 고르면 앱에 저장된 대화를 보내 요약합니다. 앱에 없는 작업 내용은 요약에 담기지 않습니다.",
+                        "다른 AI로 요약 (앱에 저장된 대화만)",
                         fontSize = 12.sp
                     )
                     enabledConnections
@@ -2069,7 +2069,7 @@ fun MainScreen(
                             } else {
                                 val started = AppUpdater.installApk(context, file)
                                 if (!started) {
-                                    updateStatusMsg = "출처를 알 수 없는 앱 설치 권한을 허용한 뒤 다시 '지금 업데이트'를 눌러주세요."
+                                    updateStatusMsg = "앱 설치 권한을 허용한 뒤 다시 눌러 주세요."
                                 } else {
                                     availableUpdate = null
                                 }
@@ -2186,7 +2186,7 @@ fun MainScreen(
                     ChatMessage(
                         id = "msg_${UUID.randomUUID()}",
                         role = MessageRole.SYSTEM,
-                        content = "연결됨 — 새 메시지를 보내면 기존 대화에 이어집니다."
+                        content = "연결됨"
                     )
                 )
             }
@@ -2490,7 +2490,7 @@ private fun ExistingSessionList(
                             )
                             Text(
                                 if (conn.usesHiddenWebBridge()) {
-                                    "웹을 새로고침하고 세션 목록을 불러오는 중... (느리면 1분쯤)"
+                                    "목록 불러오는 중…"
                                 } else {
                                     "세션 목록 불러오는 중..."
                                 },
@@ -2500,7 +2500,7 @@ private fun ExistingSessionList(
                         }
                     } else if (items.isEmpty()) {
                         Text(
-                            "불러올 기존 세션이 없습니다. (웹 연결은 먼저 로그인되어 있어야 합니다)",
+                            "세션 없음 · 로그인 확인",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -2510,7 +2510,7 @@ private fun ExistingSessionList(
                                 headlessWebBridge.dumpSidebarDiagnostics(conn.id) { dump ->
                                     val cm = diagCtx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                                     cm.setPrimaryClip(android.content.ClipData.newPlainText("MbtA Sidebar", dump))
-                                    android.widget.Toast.makeText(diagCtx, "목록 진단 정보가 복사되었습니다. 채팅에 붙여 넣어 주세요.", android.widget.Toast.LENGTH_LONG).show()
+                                    android.widget.Toast.makeText(diagCtx, "진단 정보 복사됨", android.widget.Toast.LENGTH_LONG).show()
                                 }
                             }) { Text("진단 정보 복사", fontSize = 12.sp) }
                         }
@@ -2585,7 +2585,7 @@ private fun ExistingSessionPickerDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (selectable.isEmpty()) {
-                    Text("불러올 수 있는 웹/로컬 브릿지 연결이 없습니다.", fontSize = 13.sp)
+                    Text("불러올 연결 없음", fontSize = 13.sp)
                 } else {
                     if (selectable.size > 1) Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -2696,7 +2696,7 @@ private fun NewSessionDialog(
             ) {
                 if (enabledConnections.isEmpty()) {
                     Text(
-                        "등록된 AI / CLI 연결이 없습니다. 먼저 설정에서 연결을 추가해주세요.",
+                        "설정에서 연결을 추가해 주세요.",
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -2817,7 +2817,7 @@ private fun NewSessionDialog(
                         }
                     } else {
                         Text(
-                            "메인 AI가 지휘합니다. 작은 작업은 직접 처리하고, 큰 작업은 서브에게 맡긴 뒤 결과를 검토합니다.",
+                            "메인이 지휘 · 큰 작업은 서브에게",
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -2897,7 +2897,7 @@ private fun NewSessionDialog(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("독립 Git Worktree 격리 (가능 시)", fontSize = 12.sp)
+                            Text("Git Worktree 분리", fontSize = 12.sp)
                             androidx.compose.material3.Switch(
                                 checked = useWorktree,
                                 onCheckedChange = { useWorktree = it }

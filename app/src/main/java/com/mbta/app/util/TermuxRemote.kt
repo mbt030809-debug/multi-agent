@@ -20,8 +20,8 @@ import java.util.UUID
  */
 object TermuxRemote {
     const val PERMISSION = "com.termux.permission.RUN_COMMAND"
-    const val SETUP_HINT = "Termux 의 allow-external-apps 설정이 켜져 있는지 확인해 주세요. 아래 버튼으로 설정 명령을 복사할 수 있습니다."
-    const val PERMISSION_DENIED = "Termux 실행 권한이 없습니다. 앱 설정의 권한에서 허용한 뒤 다시 눌러 주세요."
+    const val SETUP_HINT = "Termux allow-external-apps 설정 필요"
+    const val PERMISSION_DENIED = "Termux 실행 권한 필요"
 
     /**
      * 사용자가 Termux 에 붙여넣는 설정 명령. 앱은 Termux 의 파일을 고칠 수 없어 한 번은 직접 실행해야 함.
