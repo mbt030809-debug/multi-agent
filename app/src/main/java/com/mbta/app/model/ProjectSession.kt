@@ -27,10 +27,10 @@ enum class MessageRole {
     SYSTEM
 }
 
-@Serializable
 /** 웹 대화 기록(Claude Code 웹의 기록 API)에서 읽은 글의 id 앞부분. 화면에서 읽은 글과 달리 대화 전체가 빠짐없이 들어 있음 */
 const val FROM_LOG_ID_PREFIX = "log_"
 
+@Serializable
 data class ChatMessage(
     val id: String,
     val role: MessageRole,
