@@ -199,9 +199,9 @@ class HeadlessWebBridge(
     }
 
     /** 웹 화면에서 긁어온 텍스트의 아이콘 폰트 글리프(사설 영역 문자)와 낱자 한자 줄을 제거 */
-    private fun cleanWebText(raw: String, final: Boolean = true): String {
+    private fun cleanWebText(raw: String): String {
         if (raw.startsWith("__")) return raw
-        return WebTextCleaner.clean(raw, final)
+        return WebTextCleaner.clean(raw)
     }
 
     private inner class JsBridge {
@@ -209,7 +209,7 @@ class HeadlessWebBridge(
         fun onChunk(requestId: String, text: String) {
             mainHandler.post {
                 lastProgressAt[requestId] = System.currentTimeMillis()
-                pending[requestId]?.onChunk?.invoke(cleanWebText(text, final = false))
+                pending[requestId]?.onChunk?.invoke(cleanWebText(text))
             }
         }
 
