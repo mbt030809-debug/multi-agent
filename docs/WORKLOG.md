@@ -10,13 +10,14 @@
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
 - 폰: 0.8.71-test31 설치됨 (2026-12-02)
-- 최신 시험판 0.8.71-test33 (`versionCode` 160): `restructure-3-2` 에서 빌드, 수식 그리기는 폰 확인 전. Gemini 수식(한 줄 글자)·링크는 test13 에서 2026-12-01 사용자 확인("된다", 항목별 확인은 아님). 질문 카드는 test6 에서 2026-12-01 사용자 확인
+- 최신 시험판 0.8.71-test34 (`versionCode` 161): `restructure-3-2` 에서 빌드, 수식 그리기는 폰 확인 전. Gemini 수식(한 줄 글자)·링크는 test13 에서 2026-12-01 사용자 확인("된다", 항목별 확인은 아님). 질문 카드는 test6 에서 2026-12-01 사용자 확인
 - 로컬 작업 브랜치: `restructure-3-2` (v0.8.70은 [PR #24](https://github.com/mbt030809-debug/multi-agent/pull/24)로 `main`에 병합됨)
 
 ## 남은 일
 
 ### 폰 확인 필요
 
+- [ ] agy 리모트·브릿지 켜기 (0.8.71-test34): Antigravity Remote 연결의 새 세션 `이 폰에서 실행` 으로 agy 가 켜지고 주소가 세션에 들어가는지, agy 를 끈 뒤 `Termux 연결 끊김` 줄과 `재실행`(새 주소로 바뀌어 같은 대화가 보이는지), 브릿지를 끄면 `브릿지 꺼짐` 줄과 `켜기`. antigravity.google.com 웹 화면에서 앱이 대화를 읽는지는 구조 확인 전
 - [ ] 웹 작업 중 줄 (0.8.71-test31): Claude Code 의 `Clauding… · 실행 중 작업 N개`, 앱 재시작 뒤에도 보이는지, 끝나면 사라지는지, Gemini 의 `답 생성 중`. ChatGPT·Claude 채팅의 중지 버튼 이름은 확인 전
 - [ ] 앱 재시작·복귀 (0.8.71-test30): 답을 받는 중에 앱을 껐다 켜면 중단 표시 없이 `답 이어받는 중` 뒤에 답이 채워지는지, 다른 앱에 다녀온 직후 `초째 멈춤` 이 안 뜨는지
 - [ ] 글 정리 규칙 제거 (0.8.71-test28): ChatGPT·Claude 일반 채팅의 답, 각 웹에서 받는 중인 답에 시간·상태 줄이나 겹친 글이 섞이는지. 섞이면 그 화면 구조를 확인해 읽는 단계에서 뺌
@@ -57,6 +58,15 @@
 - [ ] 예전 인수인계 메모의 "채팅에 노출된 토큰 폐기 후 재발급": 처리 여부 기록 없음
 
 ## 작업 기록
+
+### 2026-12-02: agy 리모트와 브릿지 켜기 (0.8.71-test34)
+
+- 요청: agy 도 Claude Code 처럼 폴더에서 리모트로 켜고, 브릿지는 Claude Code 도 되며 리모트처럼 세션을 이어가게
+- 정정: 앞서 "agy 에는 리모트가 없다" 고 한 것은 틀렸음 (도움말을 잘라 봄). `agy --remote-control` 이 있고 `https://antigravity.google.com/r/<ID>-v2` 주소를 줌
+- agy: 다시 켜면(`agy --resume <대화> --remote-control`) 같은 대화가 이어지지만 원격 주소는 새로 만들어짐. 주소와 대화·폴더의 연결은 `~/.gemini/antigravity-cli/log/cli-*.log` 에만 있음. `assets/mbta-agy.sh` (start·resume·alive) 를 이 폰의 실제 agy 로 확인(새 폴더 신뢰 자동, 켜짐 확인, 강제 종료 뒤 재실행에서 새 주소와 이전 대화 유지)
+- 버그 수정: 새 세션의 `이 폰에서 실행` 이 Antigravity Remote 연결에서도 `claude remote-control` 을 켜던 것
+- 브릿지: `assets/mbta-bridge.sh` 가 꺼져 있으면 켬(이 폰에서 실제로 확인, 한 번만 켜짐, Claude Code·agy 세션 목록 응답 확인). 앱은 `브릿지 꺼짐` 줄에서 켬. 대화 이어가기는 브릿지가 저장한 CLI 세션 ID 로 이미 됨
+- 확인 못 함: 앱에서의 동작 (와이파이가 없어 adb 불가), antigravity 웹 화면 구조
 
 ### 2026-12-02: 앱을 직접 보며 ChatGPT·Claude 채팅 구조 확인 (0.8.71-test33)
 

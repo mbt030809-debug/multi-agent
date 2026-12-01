@@ -1584,6 +1584,7 @@ fun MainScreen(
                         webQuestion = webQuestionMap[primarySession.id],
                         webActivity = webActivityMap[primarySession.id],
                         onWebQuestionClosed = { chatRunner.onWebQuestion(primarySession.id, null) },
+                        onWebUrlChanged = { url -> sessionRepo.update { list -> list.map { if (it.id == primarySession.id) it.copy(webConversationUrl = url) else it } } },
                         onCancelSending = { if (primaryConn != null) chatRunner.cancelSessionTask(primarySession, primaryConn) },
                         onRetryStalled = { if (primaryConn != null) retryStalledSession(primarySession, primaryConn) },
                         onRemoveQueued = { idx ->
@@ -1650,6 +1651,7 @@ fun MainScreen(
                             webQuestion = webQuestionMap[primarySession.id],
                             webActivity = webActivityMap[primarySession.id],
                             onWebQuestionClosed = { chatRunner.onWebQuestion(primarySession.id, null) },
+                            onWebUrlChanged = { url -> sessionRepo.update { list -> list.map { if (it.id == primarySession.id) it.copy(webConversationUrl = url) else it } } },
                             onCancelSending = { if (primaryConn != null) chatRunner.cancelSessionTask(primarySession, primaryConn) },
                             onRetryStalled = { if (primaryConn != null) retryStalledSession(primarySession, primaryConn) },
                             onRemoveQueued = { idx ->
@@ -1721,6 +1723,7 @@ fun MainScreen(
                             webQuestion = webQuestionMap[(secondarySession ?: primarySession).id],
                             webActivity = webActivityMap[(secondarySession ?: primarySession).id],
                             onWebQuestionClosed = { chatRunner.onWebQuestion((secondarySession ?: primarySession).id, null) },
+                            onWebUrlChanged = { url -> sessionRepo.update { list -> list.map { if (it.id == (secondarySession ?: primarySession).id) it.copy(webConversationUrl = url) else it } } },
                             onCancelSending = { if (secondaryConn != null) chatRunner.cancelSessionTask((secondarySession ?: primarySession), secondaryConn) },
                             onRetryStalled = { if (secondaryConn != null) retryStalledSession((secondarySession ?: primarySession), secondaryConn) },
                             onRemoveQueued = { idx ->
@@ -1790,6 +1793,7 @@ fun MainScreen(
                             webQuestion = webQuestionMap[primarySession.id],
                             webActivity = webActivityMap[primarySession.id],
                             onWebQuestionClosed = { chatRunner.onWebQuestion(primarySession.id, null) },
+                            onWebUrlChanged = { url -> sessionRepo.update { list -> list.map { if (it.id == primarySession.id) it.copy(webConversationUrl = url) else it } } },
                             onCancelSending = { if (primaryConn != null) chatRunner.cancelSessionTask(primarySession, primaryConn) },
                             onRetryStalled = { if (primaryConn != null) retryStalledSession(primarySession, primaryConn) },
                             onRemoveQueued = { idx ->
@@ -1861,6 +1865,7 @@ fun MainScreen(
                             webQuestion = webQuestionMap[(secondarySession ?: primarySession).id],
                             webActivity = webActivityMap[(secondarySession ?: primarySession).id],
                             onWebQuestionClosed = { chatRunner.onWebQuestion((secondarySession ?: primarySession).id, null) },
+                            onWebUrlChanged = { url -> sessionRepo.update { list -> list.map { if (it.id == (secondarySession ?: primarySession).id) it.copy(webConversationUrl = url) else it } } },
                             onCancelSending = { if (secondaryConn != null) chatRunner.cancelSessionTask((secondarySession ?: primarySession), secondaryConn) },
                             onRetryStalled = { if (secondaryConn != null) retryStalledSession((secondarySession ?: primarySession), secondaryConn) },
                             onRemoveQueued = { idx ->
@@ -2298,7 +2303,7 @@ fun MainScreen(
                     val start: () -> Unit = {
                         phoneServerStatus = "Termux 에서 서버를 켜는 중입니다…"
                         phoneServerJob = scope.launch {
-                            TermuxRemote.ensureServer(context, phone.dir.trim(), phone.mode).fold(
+                            TermuxRemote.ensureServer(context, phone.dir.trim(), phone.mode, TermuxRemote.toolOf(conn.endpointUrl)).fold(
                                 onSuccess = { url ->
                                     val newSess = AgentSession(
                                         id = "sess_${UUID.randomUUID()}",

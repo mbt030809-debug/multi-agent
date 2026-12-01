@@ -511,6 +511,8 @@ fun SessionPane(
     /** 웹이 작업 중일 때의 상태(JSON). 아니면 null */
     webActivity: String? = null,
     onWebQuestionClosed: () -> Unit = {},
+    /** 다시 켠 리모트 세션의 원격 주소가 바뀌었을 때 (Antigravity) */
+    onWebUrlChanged: (String) -> Unit = {},
     onCancelSending: () -> Unit = {},
     onRetryStalled: () -> Unit = {},
     onRemoveQueued: (Int) -> Unit = {},
@@ -1283,8 +1285,14 @@ fun SessionPane(
                 }
             }
 
+            if (connection.kind == ConnectionKind.REMOTE_CONTROL || connection.kind == ConnectionKind.TERMUX_CLI) {
+                BridgeBar()
+            }
             if (connection.usesHiddenWebBridge()) {
-                ReconnectBar(headlessWebBridge, com.mbta.app.model.webSessionKey(connection.id, session.id), session.webConversationUrl)
+                ReconnectBar(
+                    headlessWebBridge, com.mbta.app.model.webSessionKey(connection.id, session.id), session.webConversationUrl,
+                    onUrlChanged = onWebUrlChanged
+                )
             }
 
             // 웹 답변이 한동안 멈추면 알려주고, 어떻게 할지는 사용자가 정함

@@ -42,8 +42,22 @@ object TermuxRemote {
     private const val TERMUX = "com.termux"
     private const val BASH = "/data/data/com.termux/files/usr/bin/bash"
     private const val TIMEOUT_MS = 120_000L
-    private val serverUrl = Regex("^https://claude\\.ai/code(\\?environment=env_|/session_)[A-Za-z0-9]+$")
+    private val serverUrl = Regex(
+        "^(https://claude\\.ai/code(\\?environment=env_|/session_)[A-Za-z0-9]+|https://antigravity\\.google\\.com/r/[0-9a-f-]+-v2|http://127\\.0\\.0\\.1:\\d+)$"
+    )
     private val sessionInUrl = Regex("^https://claude\\.ai/code/(session_[A-Za-z0-9]+)")
+    private val antigravityUrl = Regex("^https://antigravity\\.google\\.com/r/[0-9a-f-]+-v2")
+
+    /** 이 폰에서 리모트 모드로 켤 수 있는 CLI. Claude Code 는 `claude remote-control`, Antigravity 는 `agy --remote-control` */
+    enum class RemoteTool { CLAUDE, AGY }
+
+    /** 연결 주소로 어느 CLI 인지 (Antigravity Remote 연결이면 agy) */
+    fun toolOf(endpointUrl: String): RemoteTool =
+        if (endpointUrl.contains("antigravity", ignoreCase = true)) RemoteTool.AGY else RemoteTool.CLAUDE
+
+    /** 다시 켤 때 스크립트에 넘기는 값: Claude Code 는 세션 ID, Antigravity 는 원격 주소. 이 폰에서 켠 것으로 보이지 않으면 null */
+    fun remoteKeyOf(conversationUrl: String): String? =
+        sessionIdOf(conversationUrl) ?: antigravityUrl.find(conversationUrl)?.value
 
     /** Claude Code 웹의 대화 주소에서 세션 ID. 대화 주소가 아니면 null */
     fun sessionIdOf(url: String): String? = sessionInUrl.find(url)?.groupValues?.get(1)
@@ -64,16 +78,35 @@ object TermuxRemote {
     }
 
     /** 서버가 꺼져 있으면 켜고 주소를 돌려줌. 이미 켜져 있으면 그 주소 */
-    suspend fun ensureServer(context: Context, dir: String, permissionMode: String): Result<String> =
-        runScript(context, dir, permissionMode)
+    suspend fun ensureServer(context: Context, dir: String, permissionMode: String, tool: RemoteTool = RemoteTool.CLAUDE): Result<String> =
+        when (tool) {
+            RemoteTool.CLAUDE -> runScript(context, "mbta-rc.sh", dir, permissionMode)
+            RemoteTool.AGY -> runScript(context, "mbta-agy.sh", "start", dir, permissionMode)
+        }
 
-    /** 서버가 꺼진 세션을 같은 작업 폴더·대화·권한 모드로 다시 연결. 폴더와 권한 모드는 스크립트가 Termux 의 기록에서 찾음 */
-    suspend fun resumeSession(context: Context, sessionId: String): Result<String> =
-        runScript(context, "--resume", sessionId)
+    /**
+     * 서버가 꺼진 세션을 같은 작업 폴더·대화로 다시 연결. 폴더는 스크립트가 Termux 의 기록에서 찾음.
+     * Claude Code 는 같은 주소, Antigravity 는 새 원격 주소를 돌려주므로 세션의 주소를 이것으로 바꿔야 함
+     */
+    suspend fun resumeSession(context: Context, key: String, permissionMode: String = "default"): Result<String> =
+        if (key.startsWith("https://antigravity.google.com/")) runScript(context, "mbta-agy.sh", "resume", key, permissionMode)
+        else runScript(context, "mbta-rc.sh", "--resume", key)
 
-    private suspend fun runScript(context: Context, first: String, second: String): Result<String> {
+    /** Antigravity 원격 연결이 아직 켜져 있는지. Termux 에 물어 확인하지 못하면 null */
+    suspend fun isAgyAlive(context: Context, url: String): Boolean? {
+        val result = runScript(context, "mbta-agy.sh", "alive", url)
+        if (result.isSuccess) return true
+        return if (result.exceptionOrNull()?.message.orEmpty().contains(NOT_RUNNING)) false else null
+    }
+
+    /** 로컬 브릿지가 꺼져 있으면 켬 */
+    suspend fun ensureBridge(context: Context): Result<String> = runScript(context, "mbta-bridge.sh")
+
+    const val NOT_RUNNING = "실행 중이 아님"
+
+    private suspend fun runScript(context: Context, asset: String, vararg args: String): Result<String> {
         val app = context.applicationContext
-        val script = app.assets.open("mbta-rc.sh").bufferedReader().use { it.readText() }
+        val script = app.assets.open(asset).bufferedReader().use { it.readText() }
         val action = "${app.packageName}.TERMUX_RESULT.${UUID.randomUUID()}"
         val result = CompletableDeferred<Result<String>>()
         val receiver = object : BroadcastReceiver() {
@@ -99,7 +132,7 @@ object TermuxRemote {
             val command = Intent("com.termux.RUN_COMMAND")
                 .setClassName(TERMUX, "com.termux.app.RunCommandService")
                 .putExtra("com.termux.RUN_COMMAND_PATH", BASH)
-                .putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arrayOf("-c", script, "mbta-rc", first, second))
+                .putExtra("com.termux.RUN_COMMAND_ARGUMENTS", arrayOf("-c", script, asset.removeSuffix(".sh"), *args))
                 .putExtra("com.termux.RUN_COMMAND_BACKGROUND", true)
                 .putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", callback)
             val started = runCatching { app.startForegroundService(command) }

@@ -41,6 +41,23 @@ class TermuxRemoteTest {
     }
 
     @Test
+    fun antigravityAndBridgeAddressesAreAccepted() {
+        val agy = "https://antigravity.google.com/r/7f1090b7-917d-4f71-a675-a0f0eba07f11-v2"
+        assertEquals(agy, TermuxRemote.parseResult("$agy\n", "", 0, ok, "").getOrThrow())
+        assertEquals("http://127.0.0.1:8765", TermuxRemote.parseResult("http://127.0.0.1:8765\n", "", 0, ok, "").getOrThrow())
+    }
+
+    @Test
+    fun toolAndRemoteKeyFollowTheAddress() {
+        assertEquals(TermuxRemote.RemoteTool.AGY, TermuxRemote.toolOf("https://antigravity.google.com/"))
+        assertEquals(TermuxRemote.RemoteTool.CLAUDE, TermuxRemote.toolOf("https://claude.ai/code"))
+        val agy = "https://antigravity.google.com/r/7f1090b7-917d-4f71-a675-a0f0eba07f11-v2"
+        assertEquals(agy, TermuxRemote.remoteKeyOf(agy))
+        assertEquals("session_01Abc", TermuxRemote.remoteKeyOf("https://claude.ai/code/session_01Abc"))
+        assertNull(TermuxRemote.remoteKeyOf("https://antigravity.google.com/"))
+    }
+
+    @Test
     fun otherAddressIsNotAccepted() {
         assertTrue(TermuxRemote.parseResult("https://example.com/?environment=env_1", "", 0, ok, "").isFailure)
     }
