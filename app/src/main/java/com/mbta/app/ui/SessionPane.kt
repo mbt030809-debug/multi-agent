@@ -952,10 +952,6 @@ fun SessionPane(
 
         }
 
-        if (connection != null && connection.usesHiddenWebBridge()) {
-            ReconnectBar(headlessWebBridge, com.mbta.app.model.webSessionKey(connection.id, session.id), session.webConversationUrl)
-        }
-
         if (session.isOrchestration) {
             val subConn = enabledConnections.find { it.id == session.effectiveSubAgents().firstOrNull()?.connectionId }
             val sensLabel = when (session.subagentSensitivity) {
@@ -1282,6 +1278,10 @@ fun SessionPane(
                         )
                     }
                 }
+            }
+
+            if (connection.usesHiddenWebBridge()) {
+                ReconnectBar(headlessWebBridge, com.mbta.app.model.webSessionKey(connection.id, session.id), session.webConversationUrl)
             }
 
             // 웹 답변이 한동안 멈추면 알려주고, 어떻게 할지는 사용자가 정함
