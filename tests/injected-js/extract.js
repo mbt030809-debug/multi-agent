@@ -13,7 +13,7 @@ function rawString(src, name) {
 function automationScript({ kind = 'GEMINI_WEB', prompt, checkMs }) {
   const src = fs.readFileSync(SOURCE, 'utf8');
   let js = rawString(src, 'buildAutomationJs');
-  for (const name of ['DEEP_QUERY_JS', 'ROW_TEXT_JS']) js = js.split('$' + name).join(rawString(src, name));
+  for (const name of ['DEEP_QUERY_JS', 'ROW_TEXT_JS', 'CODE_LOG_JS']) js = js.split('$' + name).join(rawString(src, name));
   const values = {
     $quotedReqId: JSON.stringify('r1'), $quotedKind: JSON.stringify(kind), $quotedPrompt: JSON.stringify(prompt),
     $checkMs: String(checkMs),

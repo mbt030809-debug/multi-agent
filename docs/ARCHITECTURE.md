@@ -23,7 +23,7 @@
 | 웹 창 생성·휴면·확인 간격 | `webview/HeadlessWebBridge.kt`, `webview/IdleWebViewPolicy.kt` | `web/pool` | 4 |
 | 웹 전송·답변 읽기 스크립트 | `webview/HeadlessWebBridge.kt` (`buildAutomationJs`) | `web/automation` + `assets/*.js` | 4 |
 | 사이트별 화면 선택자 | 전송 스크립트와 `fetchWebSessionMessages` 에 각각 — **중복** | `web/sites` 한 곳 | 4 |
-| 웹 대화 불러오기·계정·사용량·질문 카드 | `webview/HeadlessWebBridge.kt` | `web/history`, `web/account`, `web/question` | 4 |
+| 웹 대화 불러오기·계정·사용량·질문 카드 | `webview/HeadlessWebBridge.kt` (Claude Code 웹 대화는 `CODE_LOG_JS` 가 기록 API 로 읽음) | `web/history`, `web/account`, `web/question` | 4 |
 | 웹 글자 정리·추출 | `webview/WebTextCleaner.kt`, `HeadlessWebBridge.kt` 의 `ROW_TEXT_JS` (Claude·Claude Code 웹) | `web` | 4 |
 | 연결·모델·effort 규칙 | `model/Connections.kt` | 유지 | - |
 | 모델·effort 선택 화면 | `SessionPane`, `LandscapeSidebar`, `NewSessionDialog`, `SubAgentEditor` — **중복** | `ui/common/ModelPicker` | 5 |

@@ -146,6 +146,8 @@ class HeadlessWebBridge(
     )
 
     private val pending = mutableMapOf<String, PendingRequest>()
+    /** Claude Code 웹 대화 기록을 받을 곳 (페이지의 비동기 결과가 onCodeLog 로 돌아옴) */
+    private val codeLogWaiters = java.util.concurrent.ConcurrentHashMap<String, (String) -> Unit>()
     private val activeReqByKey = mutableMapOf<String, String>()
     /** 진단용: 화면에 뜬 질문 카드의 구조. 모양이 달라질 때마다 저장 (진단 로그에 함께 복사) */
     private val cardDumps = ArrayDeque<String>()
@@ -222,6 +224,11 @@ class HeadlessWebBridge(
                 val outTokens = ceil(cleaned.length / 3.0).toLong().coerceAtLeast(1L)
                 req.onDone(cleaned, req.inputTokens, outTokens)
             }
+        }
+
+        @JavascriptInterface
+        fun onCodeLog(token: String, json: String) {
+            mainHandler.post { codeLogWaiters.remove(token)?.invoke(json) }
         }
 
         @JavascriptInterface
@@ -1735,6 +1742,55 @@ class HeadlessWebBridge(
         wv.evaluateJavascript(js, null)
     }
 
+    /**
+     * Claude Code 웹 세션의 대화 전체를 기록 API 로 읽음. 읽지 못하면 null (화면 읽기로 대신함).
+     * onlyNew: 지난 확인 뒤 새 기록이 없으면 빈 목록
+     */
+    private fun readCodeLog(wv: WebView, sessionId: String, onlyNew: Boolean, agentName: String, onResult: (List<com.mbta.app.model.ChatMessage>?) -> Unit) {
+        val token = UUID.randomUUID().toString()
+        codeLogWaiters[token] = { json ->
+            if (json == "null") onResult(null) else onResult(parseFetchedMessages(json, agentName))
+        }
+        mainHandler.postDelayed({ codeLogWaiters.remove(token)?.invoke("null") }, 10_000L)
+        val js = """
+            (function() {
+                try {
+                    $CODE_LOG_JS
+                    codeLog('$sessionId', function(list, changed) {
+                        var log = window.__mbtaCodeLog;
+                        var fresh = !!log && log.polledId !== log.lastId;
+                        if (list && $onlyNew) log.polledId = log.lastId;
+                        window.MbtABridge.onCodeLog('$token', !list ? 'null' : JSON.stringify(($onlyNew && !fresh) ? [] : list.slice(-40)));
+                    });
+                } catch (e) { window.MbtABridge.onCodeLog('$token', 'null'); }
+            })();
+        """.trimIndent()
+        wv.evaluateJavascript(js, null)
+    }
+
+    /** 페이지가 돌려준 [{role, content}] JSON 을 대화 글로 */
+    private fun parseFetchedMessages(json: String, agentName: String): List<com.mbta.app.model.ChatMessage> {
+        val list = mutableListOf<com.mbta.app.model.ChatMessage>()
+        try {
+            val arr = org.json.JSONArray(json)
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val content = obj.optString("content").trim()
+                if (content.isBlank()) continue
+                val role = if (obj.optString("role") == "user") com.mbta.app.model.MessageRole.USER else com.mbta.app.model.MessageRole.ASSISTANT
+                list.add(
+                    com.mbta.app.model.ChatMessage(
+                        id = "msg_${UUID.randomUUID()}",
+                        role = role,
+                        content = content,
+                        agentName = if (role == com.mbta.app.model.MessageRole.ASSISTANT) agentName else ""
+                    )
+                )
+            }
+        } catch (_: Exception) {}
+        return list
+    }
+
     fun fetchWebSessionMessages(
         key: String,
         kind: ConnectionKind,
@@ -1847,6 +1903,9 @@ class HeadlessWebBridge(
         var stableReads = 0
         var lastCount = -1
         var lastTail = ""
+        // Claude Code 웹은 대화 기록 API 를 먼저 씀 (화면은 보이는 곳 근처만 그려 긴 답이 빠짐)
+        val codeSessionId = if (codeWebFetch) Regex("/code/(session_[A-Za-z0-9]+)").find(url)?.groupValues?.get(1) else null
+        var codeLogTried = codeSessionId == null
         fun attemptFetch(attempt: Int) {
             val curWvUrl = wv.url.orEmpty()
             // Wait for reload/navigation onPageFinished before reading DOM so we never read stale pre-reload DOM
@@ -1856,6 +1915,18 @@ class HeadlessWebBridge(
             }
             if (expectedPath.isNotBlank() && !curWvUrl.contains(expectedPath) && attempt < 18) {
                 mainHandler.postDelayed({ attemptFetch(attempt + 1) }, 600L)
+                return
+            }
+            if (!codeLogTried && codeSessionId != null) {
+                readCodeLog(wv, codeSessionId, onlyNew = passive, agentName = agentName) { found ->
+                    if (found != null && (passive || found.isNotEmpty())) {
+                        if (!passive) log("fetchWebSessionMessages codeLog key=$key count=${found.size}")
+                        onResult(found)
+                    } else {
+                        codeLogTried = true
+                        attemptFetch(attempt)
+                    }
+                }
                 return
             }
             wv.evaluateJavascript(js) { raw ->
@@ -2762,6 +2833,7 @@ class HeadlessWebBridge(
                 }
 
                 $ROW_TEXT_JS
+                $CODE_LOG_JS
                 // claude.ai/code: 실제 화면 구조(진단 로그 기준) - 마지막 사용자 메시지 이후의 대화 행을 읽음.
                 // 코드 블록이 assistant-message 바깥에 있어도 포함되도록 행 단위로 읽고, 행이 없으면 assistant-message 방식으로 대체
                 var isCodeWeb = (kind === 'REMOTE_WEB' && (location.hostname || '').indexOf('claude.ai') >= 0);
@@ -3122,6 +3194,33 @@ class HeadlessWebBridge(
                         // 일반 채팅(ChatGPT/Claude/Gemini)은 셀렉터만 사용, 그 외(Claude Code 웹 등)는 화면 텍스트 증가분도 보조로 사용
                         var useBodyFallback = (!isCodeWeb && kind !== 'CHATGPT_WEB' && kind !== 'CLAUDE_WEB' && kind !== 'GEMINI_WEB');
                         var delivered = !isCodeWeb;
+                        // 답 완료. Claude Code 웹은 화면이 긴 답의 앞부분을 그리지 않으므로 기록 API 에서 이 글에 대한 답 전체를 읽어 씀
+                        function finishReply(screenText) {
+                            var sent = false;
+                            function send(t) {
+                                if (sent) return;
+                                sent = true;
+                                if (window.MbtABridge) window.MbtABridge.onDone(reqId, t || screenText);
+                            }
+                            var sm = /\/code\/(session_[A-Za-z0-9]+)/.exec(location.pathname || '');
+                            if (!isCodeWeb || !sm) { send(''); return; }
+                            setTimeout(function() { send(''); }, 8000);
+                            function norm(t) { return (t || '').replace(/\s+/g, ' ').trim(); }
+                            try {
+                                codeLog(sm[1], function(list) {
+                                    if (!list) { send(''); return; }
+                                    // 마지막 내 글이 이번에 보낸 글일 때만 그 뒤의 답을 씀 (끼워넣은 글 등은 화면에서 읽은 글을 씀)
+                                    for (var i = list.length - 1; i >= 0; i--) {
+                                        if (list[i].role !== 'user') continue;
+                                        var want = norm(promptText).slice(0, 40);
+                                        var next = list[i + 1];
+                                        send(want && norm(list[i].content).indexOf(want) === 0 && next && next.role === 'assistant' ? next.content : '');
+                                        return;
+                                    }
+                                    send('');
+                                });
+                            } catch (e) { send(''); }
+                        }
                         function check() {
                             if (finished) return;
                             if (window.__mbtaReqId !== reqId) { stopWatch(); return; }
@@ -3192,7 +3291,7 @@ class HeadlessWebBridge(
                                     // 마지막 텍스트 변화 후 2.5초 경과하면 완료
                                     if (now - stableSince >= 2500) {
                                         stopWatch();
-                                        if (window.MbtABridge) window.MbtABridge.onDone(reqId, lastText);
+                                        finishReply(lastText);
                                     }
                                 } else {
                                     stableSince = now;
@@ -3316,6 +3415,83 @@ class HeadlessWebBridge(
         """
 
         /** claude.ai/code 대화 행의 텍스트 추출: 코드 블록(pre)을 ```로 감싸 포함하고 shadow DOM까지 읽음 (innerText는 둘 다 놓칠 수 있음) */
+        /**
+         * Claude Code 웹의 대화 기록. 웹 화면은 보이는 곳 근처의 줄만 그려 긴 답·긴 대화를 화면에서 다 읽을 수 없으므로,
+         * 웹이 대화를 받아 오는 기록 API 를 같은 로그인으로 불러 읽음. 지난번에 받은 뒤의 기록만 이어서 받음
+         */
+        private const val CODE_LOG_JS = """
+            function codeOrgId() {
+                var m = /(?:^|;\s*)lastActiveOrg=([0-9a-f-]{36})/.exec(document.cookie || '');
+                if (m) return m[1];
+                var names = [];
+                try { names = performance.getEntriesByType('resource').map(function(e) { return e.name; }); } catch (e) {}
+                for (var i = names.length - 1; i >= 0; i--) {
+                    var o = /\/organizations\/([0-9a-f-]{36})/.exec(names[i]);
+                    if (o) return o[1];
+                }
+                return null;
+            }
+            // 기록 하나를 대화 글로 줄임: 사람이 보낸 글과 답의 글만 (도구 실행·결과, 하위 작업, 자동으로 넣은 글은 뺌)
+            function codeLogItem(e) {
+                if (!e || e.parent_tool_use_id || !e.message) return null;
+                var c = e.message.content;
+                var blocks = typeof c === 'string' ? [{ type: 'text', text: c }] : (Array.isArray(c) ? c : []);
+                var texts = [];
+                for (var i = 0; i < blocks.length; i++) {
+                    if (blocks[i] && blocks[i].type === 'tool_result') return null;
+                    if (blocks[i] && blocks[i].type === 'text' && blocks[i].text) texts.push(blocks[i].text);
+                }
+                var text = texts.join('\n').trim();
+                if (!text) return null;
+                if (e.type === 'user') {
+                    if (e.isSynthetic || /^\[Request interrupted/.test(text)) return null;
+                    return { role: 'user', content: text };
+                }
+                if (e.type === 'assistant') return { role: 'assistant', content: text };
+                return null;
+            }
+            // 대화 글 목록. 한 답이 도구 실행으로 나뉜 글은 하나로 합침
+            function codeLogMessages(items) {
+                var out = [];
+                for (var i = 0; i < items.length; i++) {
+                    var prev = out.length ? out[out.length - 1] : null;
+                    if (prev && prev.role === 'assistant' && items[i].role === 'assistant') prev.content += '\n\n' + items[i].content;
+                    else out.push({ role: items[i].role, content: items[i].content });
+                }
+                return out;
+            }
+            // done(목록, 새 기록이 있었는지). 열린 화면이 그 세션이 아니거나 읽지 못하면 done(null)
+            function codeLog(sid, done) {
+                var m = /\/code\/(session_[A-Za-z0-9]+)/.exec(location.pathname || '');
+                var org = codeOrgId();
+                if (!m || m[1] !== sid || !org || !window.fetch) { done(null, false); return; }
+                var log = window.__mbtaCodeLog;
+                if (!log || log.sid !== sid) log = window.__mbtaCodeLog = { sid: sid, items: [], seen: {}, lastId: null };
+                var before = log.lastId, pages = 0;
+                function next() {
+                    var url = '/v1/sessions/' + sid + '/events?limit=500' + (log.lastId ? '&after_id=' + encodeURIComponent(log.lastId) : '');
+                    fetch(url, { credentials: 'include', headers: { 'anthropic-version': '2023-06-01', 'anthropic-beta': 'ccr-byoc-2025-07-29', 'x-organization-uuid': org } })
+                        .then(function(r) { if (!r.ok) throw new Error('http ' + r.status); return r.json(); })
+                        .then(function(j) {
+                            var data = (j && j.data) || [];
+                            for (var i = 0; i < data.length; i++) {
+                                var e = data[i];
+                                if (!e || !e.uuid || log.seen[e.uuid]) continue;
+                                log.seen[e.uuid] = 1;
+                                var it = codeLogItem(e);
+                                if (it) log.items.push(it);
+                            }
+                            if (data.length) log.lastId = j.last_id || data[data.length - 1].uuid;
+                            pages++;
+                            if (j && j.has_more && data.length && pages < 40) next();
+                            else done(codeLogMessages(log.items), log.lastId !== before);
+                        })
+                        .catch(function() { done(null, false); });
+                }
+                next();
+            }
+        """
+
         private const val ROW_TEXT_JS = """
             var ROW_SKIP_TESTIDS = { 'message-actions': 1, 'epitaxy-read-aloud': 1, 'user-message-actions': 1, 'user-message-copy': 1, 'code-working-line': 1, 'response-status-announcer': 1, 'jump-to-latest': 1, 'user-message': 1 };
             // 수식: 웹은 화면용 글자 조각과 MathML 을 함께 두므로 그대로 읽으면 기호마다 줄이 바뀌고 두 번 나옴. 한 줄 글자로 바꿈
