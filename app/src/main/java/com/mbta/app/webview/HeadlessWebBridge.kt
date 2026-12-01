@@ -2563,7 +2563,8 @@ class HeadlessWebBridge(
                 function userMessages() { return queryAllDeep('[data-testid="user-message"]'); }
                 var isCodeWeb = typeof location !== 'undefined' && /^\/code(\/|$)/.test(location.pathname || '');
                 var anchor = null;
-                function key(s) { return String(s || '').toLowerCase().replace(/[^0-9a-z가-힣]+/g, ''); }
+                // 낱자 한글(ㅎㅇ)·다른 나라 글자를 지우면 안 됨. 기호·이모지뿐인 글은 공백만 빼고 비교
+                function key(s) { var t = String(s || '').toLowerCase(); return t.replace(/[^\p{L}\p{N}]+/gu, '') || t.replace(/\s+/g, ''); }
                 // Claude Code 웹은 받은 글을 대기시키고 하던 답을 계속 씀. 대화에 올라간 때에 말풍선을 나눠야 앞의 답이 안 잘림
                 function waitUntilShown() {
                     if (window.__mbtaInsert !== state) return;
@@ -2853,7 +2854,7 @@ class HeadlessWebBridge(
                     var before = getLatestMsgText();
                     // claude.ai/code: 보낸 글이 대화에 올라간 것을 확인하기 전에는 어떤 글도 답으로 받지 않음
                     // (대화가 늦게 그려지면 이전 답이 새 답처럼 보임)
-                    function plainKey(s) { return String(s || '').toLowerCase().replace(/[^0-9a-z가-힣]+/g, ''); }
+                    function plainKey(s) { var t = String(s || '').toLowerCase(); return t.replace(/[^\p{L}\p{N}]+/gu, '') || t.replace(/\s+/g, ''); }
                     function lastUserMessage() {
                         var els = [];
                         try { els = queryAllDeep('[data-testid="user-message"]'); } catch (e) {}
