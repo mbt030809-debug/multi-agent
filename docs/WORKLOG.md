@@ -10,7 +10,7 @@
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
 - 폰: 0.8.71-test22 설치됨 (2026-12-01)
-- 최신 시험판 0.8.71-test22 (`versionCode` 149): `restructure-3-2` 에서 빌드, 수식 그리기는 폰 확인 전. Gemini 수식(한 줄 글자)·링크는 test13 에서 2026-12-01 사용자 확인("된다", 항목별 확인은 아님). 질문 카드는 test6 에서 2026-12-01 사용자 확인
+- 최신 시험판 0.8.71-test23 (`versionCode` 150): `restructure-3-2` 에서 빌드, 수식 그리기는 폰 확인 전. Gemini 수식(한 줄 글자)·링크는 test13 에서 2026-12-01 사용자 확인("된다", 항목별 확인은 아님). 질문 카드는 test6 에서 2026-12-01 사용자 확인
 - 로컬 작업 브랜치: `restructure-3-2` (v0.8.70은 [PR #24](https://github.com/mbt030809-debug/multi-agent/pull/24)로 `main`에 병합됨)
 
 ## 남은 일
@@ -50,6 +50,14 @@
 - [ ] 예전 인수인계 메모의 "채팅에 노출된 토큰 폐기 후 재발급": 처리 여부 기록 없음
 
 ## 작업 기록
+
+### 2026-12-01: 터미널에서 켠 리모트 세션도 `재실행` (0.8.71-test23)
+
+- 증상(사용자 캡처): `재실행` 이 `Session … has no environment` 로 실패
+- 원인: Termux 에서 `claude` 를 켜고 `/remote-control` 한 세션은 `claude remote-control` 서버 세션이 아니라 `--session-id` 로 열 수 없음. test22 는 서버 세션만 시험했음
+- 수정: 기록의 `entrypoint` 가 `cli` 면 `script` 가상 터미널에서 `claude --resume <대화 ID> --remote-control`. 요약 선택창은 환경 변수로 끔. 다른 터미널에서 실행 중인 대화는 열지 않음. 보관(archived) 상태도 끊김으로 봄
+- 실제 대화형 시험 세션으로 확인: 정상 종료(보관)·강제 종료 뒤에 같은 세션 주소로 다시 연결, 암호 단어를 답함, 실행 중이면 열지 않음
+- 확인 못 함: 큰 대화에서 선택창이 실제로 안 뜨는지
 
 ### 2026-12-01: 끊긴 Claude Code 리모트 세션 `재실행` (0.8.71-test22)
 

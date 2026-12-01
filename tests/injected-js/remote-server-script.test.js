@@ -4,7 +4,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync, execSync } = require('node:child_process');
+const { spawn, spawnSync, execSync } = require('node:child_process');
 
 // Termux 에는 /usr/bin/env 가 없음. 첫 줄 경로가 틀리면 PATH 의 진짜 claude 가 실행되므로 실제 bash 경로를 씀
 const BASH = execSync('command -v bash', { encoding: 'utf8' }).trim();
@@ -20,7 +20,7 @@ function setup(claudeBody) {
     `#!${BASH}\necho "$*" >> "$HOME/calls"\n${claudeBody}\n`, { mode: 0o755 });
   // 진짜 claude 가 있는 폴더는 PATH 에서 빼고, 스크립트가 쓰는 PREFIX 도 가짜 폴더로 바꿈
   fs.mkdirSync(path.join(home, 'prefix/bin'), { recursive: true });
-  const tools = ['bash', 'env', 'mkdir', 'cksum', 'cut', 'cat', 'tr', 'grep', 'tail', 'setsid', 'nohup', 'sleep', 'basename', 'rm', 'rmdir', 'node'];
+  const tools = ['bash', 'env', 'mkdir', 'cksum', 'cut', 'cat', 'tr', 'grep', 'tail', 'setsid', 'nohup', 'sleep', 'basename', 'rm', 'rmdir', 'node', 'sed', 'script', 'mkfifo', 'stty'];
   for (const tool of tools) {
     fs.symlinkSync(execSync(`type -P ${tool}`, { encoding: 'utf8', shell: BASH }).trim(), path.join(home, 'prefix/bin', tool));
   }
@@ -132,6 +132,39 @@ test('기록이 없는 세션, 잘못된 ID, 지워진 작업 폴더는 서버�
     assert.strictEqual(fs.existsSync(path.join(s.home, 'gone')), false);
     assert.strictEqual(fs.existsSync(path.join(s.home, 'calls')), false);
   } finally { s.stop(); }
+});
+
+// 터미널 대화: 실제 claude 처럼 실행 목록을 남기고, 화면 제어 문자가 섞인 '리모트가 켜졌다' 줄을 찍음
+const CHAT = `pwd -P > "$HOME/cwd"
+printf '{"bridgeSessionId":"${SID}"}' > "$HOME/.claude/sessions/$$.json"
+printf '/remote-control\\033[1Cis\\033[1Cactive ${SESSION_URL}\\n'
+while :; do sleep 1; done`;
+const chatRecord = (s) => record(s.home, '.claude/projects/p/0a1b-2c3d.jsonl',
+  `{"type":"bridge-session","bridgeSessionId":"cse_01Resume"}\n{"entrypoint":"cli","cwd":${JSON.stringify(path.join(s.home, 'work dir'))},"permissionMode":"bypassPermissions"}\n`);
+
+test('터미널에서 켠 세션은 가상 터미널에서 그 대화를 --resume 으로 열고, 켜져 있으면 다시 켜지 않음', () => {
+  const s = setup(CHAT);
+  try {
+    fs.mkdirSync(path.join(s.home, '.claude/sessions'), { recursive: true });
+    chatRecord(s);
+    const result = resume(s);
+    assert.strictEqual(result.status, 0, result.stderr);
+    assert.strictEqual(result.stdout.trim(), SESSION_URL);
+    assert.strictEqual(resume(s).stdout.trim(), SESSION_URL);
+    assert.deepStrictEqual(s.calls(), ['--resume 0a1b-2c3d --remote-control --permission-mode bypassPermissions']);
+  } finally { s.stop(); }
+});
+
+test('다른 터미널에서 실행 중인 대화는 하나 더 열지 않음', () => {
+  const s = setup(CHAT);
+  const other = spawn(BASH, ['-c', 'while :; do sleep 1; done', 'claude'], { stdio: 'ignore' });
+  try {
+    chatRecord(s);
+    record(s.home, `.claude/sessions/${other.pid}.json`, JSON.stringify({ bridgeSessionId: SID }));
+    const result = resume(s);
+    assert.strictEqual(result.status, 19, result.stderr);
+    assert.strictEqual(fs.existsSync(path.join(s.home, 'calls')), false);
+  } finally { other.kill('SIGKILL'); s.stop(); }
 });
 
 const config = (home) => JSON.parse(fs.readFileSync(path.join(home, '.claude.json'), 'utf8'));

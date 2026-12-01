@@ -82,10 +82,11 @@ test('열린 화면이 다른 세션이거나 기록을 못 읽으면 null', asy
 
 test('세션의 연결 상태를 읽어 끊김·연결됨·알 수 없음을 구분', async () => {
   const offline = ctx => new Promise(done => ctx.codeOffline(SID, done));
-  const ctx = load([{ connection_status: 'disconnected' }, { connection_status: 'connected' }, {}, { status: 404 }]);
+  const ctx = load([{ connection_status: 'disconnected' }, { connection_status: 'connected' }, {}, { status: 404 }, { session_status: 'archived' }]);
   assert.strictEqual(await offline(ctx), true);
   assert.strictEqual(await offline(ctx), false);
   assert.strictEqual(await offline(ctx), null);
   assert.strictEqual(await offline(ctx), null);
+  assert.strictEqual(await offline(ctx), true);
   assert.strictEqual(ctx.calls[0].url, '/v1/sessions/' + SID);
 });

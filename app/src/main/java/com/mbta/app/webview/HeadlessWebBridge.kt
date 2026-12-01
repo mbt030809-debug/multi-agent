@@ -3488,7 +3488,9 @@ class HeadlessWebBridge(
                     .then(function(r) { if (!r.ok) throw new Error('http ' + r.status); return r.json(); })
                     .then(function(j) {
                         var state = j && j.connection_status;
-                        done(state === 'disconnected' ? true : state === 'connected' ? false : null);
+                        // 터미널에서 정상 종료한 세션은 보관 상태가 되고 connection_status 가 없을 수 있음
+                        var archived = /archived/i.test((j && j.session_status) || '');
+                        done(state === 'disconnected' || archived ? true : state === 'connected' ? false : null);
                     })
                     .catch(function() { done(null); });
             }
