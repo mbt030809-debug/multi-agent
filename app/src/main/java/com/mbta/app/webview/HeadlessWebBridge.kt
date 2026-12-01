@@ -145,6 +145,8 @@ class HeadlessWebBridge(
 
     private val pending = mutableMapOf<String, PendingRequest>()
     private val activeReqByKey = mutableMapOf<String, String>()
+    /** 질문 카드에 답을 누르고 있는 창 */
+    private val answeringKeys = mutableSetOf<String>()
     private val pendingAutoUploadUris = mutableMapOf<String, Uri>()
     /** 지연 전송(postDelayed) 중인 프롬프트 주입 작업 — 중지/해제 시 제거하려고 key별로 보관 */
     private val pendingSendRunnables = mutableMapOf<String, Runnable>()
@@ -2183,7 +2185,8 @@ class HeadlessWebBridge(
     /** claude.ai/code 등 웹 화면에 떠 있는 AI 질문 카드(번호 선택지 + 건너뛰기)를 읽어 JSON으로 반환. 없으면 null */
     fun readWebQuestion(key: String, onResult: (String?) -> Unit) {
         val wv = pool[key]
-        if (wv == null) {
+        // 앱이 답을 누르는 중인 카드는 선택 표시가 섞여 다른 질문처럼 읽힘
+        if (wv == null || key in answeringKeys) {
             onResult(null)
             return
         }
@@ -2192,7 +2195,7 @@ class HeadlessWebBridge(
                 try {
 
                 $DEEP_QUERY_JS
-                function lns(e) { return (e.innerText || '').split('\n').map(function(l) { return l.trim(); }).filter(function(l) { return l; }); }
+                $CARD_LINES_JS
                 var CTRL = /^(건너뛰기|skip|제출|submit|기타|other)$/i;
                 var CLICKABLE = 'button, [role="button"], [role="radio"], [role="option"], [role="checkbox"], label, input';
                 function mkOpt(row) {
@@ -2386,7 +2389,7 @@ class HeadlessWebBridge(
 
                 $DEEP_QUERY_JS
                 $FULL_CLICK_JS
-                function lns(e) { return (e.innerText || '').split('\n').map(function(l) { return l.trim(); }).filter(function(l) { return l; }); }
+                $CARD_LINES_JS
                 var CTRL = /^(건너뛰기|skip|제출|submit|기타|other)$/i;
                 var CLICKABLE = 'button, [role="button"], [role="radio"], [role="option"], [role="checkbox"], label, input';
                 function mkOpt(row) {
@@ -2583,7 +2586,10 @@ class HeadlessWebBridge(
                             return e.tagName.toLowerCase() + states + (e.disabled ? ' disabled' : '') + (cardEl.contains(e) ? '' : ' 카드밖') + ' "' + (labelOf(e) || (e.textContent || '').trim()).slice(0, 24) + '"';
                         });
                     }
+                    var firstCard = findCard();
+                    var shapes = firstCard ? firstCard.opts.slice(0, 2).map(function(o) { return (o.el.outerHTML || '').replace(/<path[^>]*>(<\/path>)?/g, '').slice(0, 700); }) : [];
                     function report(result) {
+                        result.shapes = shapes;
                         try { window.MbtABridge.onChunk($quotedReq, JSON.stringify(result)); } catch(e) {}
                     }
                     $ANSWER_FLOW_JS
@@ -2599,14 +2605,17 @@ class HeadlessWebBridge(
             onDone = { _, _, _ -> },
             onError = { _ -> }
         )
+        answeringKeys.add(key)
         backgroundScope.launch {
             wv.evaluateJavascript(js) { raw ->
                 if (raw?.trim('"') != "started") result.complete(JSONObject().put("status", raw.orEmpty()).toString())
             }
             val payload = withTimeoutOrNull(15_000L) { result.await() }
             pending.remove(reqId)
+            answeringKeys.remove(key)
             val json = runCatching { JSONObject(payload.orEmpty()) }.getOrNull()
             val status = json?.optString("status") ?: "timeout"
+            json?.optJSONArray("shapes")?.let { log("answerWebQuestion 선택지 구조=$it") }
             log("answerWebQuestion key=$key 선택=[$idxArr] 직접입력=${freeText.length}자 결과=$status 단계=${json?.optJSONArray("steps")}")
             if (status != "ok") {
                 log("answerWebQuestion 처음 카드=${json?.optJSONArray("before")}")
@@ -3850,6 +3859,14 @@ class HeadlessWebBridge(
                     if (name.length <= 40 && names.indexOf(name) < 0) names.push(name);
                 }
                 return names;
+            }
+        """
+
+        /** 질문 카드의 글줄. 선택 표시 같은 아이콘 글꼴 글자와 낱자 한자 줄은 글이 아니므로 뺌 */
+        private const val CARD_LINES_JS = """
+            function lns(e) {
+                return (e.innerText || '').replace(/[\uE000-\uF8FF]/g, '').split('\n').map(function(l) { return l.trim(); })
+                    .filter(function(l) { return l && !/^[\u4E00-\u9FFF]$/.test(l); });
             }
         """
 
