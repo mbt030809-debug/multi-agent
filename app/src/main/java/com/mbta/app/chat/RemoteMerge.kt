@@ -2,6 +2,7 @@ package com.mbta.app.chat
 
 import com.mbta.app.agent.stripAskMarker
 import com.mbta.app.model.ChatMessage
+import com.mbta.app.model.FROM_LOG_ID_PREFIX
 import com.mbta.app.model.MessageRole
 
 /**
@@ -18,6 +19,12 @@ object RemoteMerge {
         val localLast = talk.indexOfLast { it.role == MessageRole.USER }
         if (localLast < 0) return null
         val anchor = anchorIn(talk, localLast, fetched) ?: return null
+        val fromLog = fetched.all { it.id.startsWith(FROM_LOG_ID_PREFIX) }
+        // 기록에서 읽은 대화는 앞의 턴 답도 맞춤 (알림 뒤에 이어진 답 등이 나중에 붙음)
+        if (fromLog) {
+            val fixed = fixEarlierReplies(local, fetched, anchor)
+            if (fixed != null) return merge(fixed, fetched) ?: fixed
+        }
 
         val nextUser = (anchor + 1 until fetched.size).firstOrNull { fetched[it].role == MessageRole.USER } ?: fetched.size
         val remoteReply = fetched.subList(anchor + 1, nextUser)
@@ -28,7 +35,9 @@ object RemoteMerge {
         val tail = local.drop(lastUserAt + 1)
         val localReply = tail.filter { it.role == MessageRole.ASSISTANT }
 
-        val replace = remoteReply.isNotEmpty() && (localReply.isEmpty() || isInterrupted(localReply) || isCutShort(localReply, remoteReply))
+        // 기록에서 읽은 답은 빠짐없는 원본이라 앱의 답과 다르면 바꿈. 화면에서 읽은 답은 앱의 답이 그 앞부분일 때만 바꿈
+        val replace = remoteReply.isNotEmpty() && (localReply.isEmpty() || isInterrupted(localReply) ||
+            (if (fromLog) differs(localReply, remoteReply) else isCutShort(localReply, remoteReply)))
         if (!replace && newTurns.isEmpty()) return null
         val newTail = if (replace) tail.filter { it.role != MessageRole.ASSISTANT } + remoteReply else tail
         return head + newTail + newTurns
@@ -76,6 +85,36 @@ object RemoteMerge {
 
     private fun isInterrupted(reply: List<ChatMessage>): Boolean =
         reply.any { it.isError && it.content.contains(InterruptedMessages.RESTARTED) }
+
+    /**
+     * 마지막 사용자 글 앞의 턴들을 뒤에서부터 사용자 글끼리 짝지어, 기록의 답과 다른 앱의 답을 기록의 답으로 바꿈.
+     * 짝이 맞지 않는 곳에서 멈춤. 바꾼 것이 없으면 null
+     */
+    private fun fixEarlierReplies(local: List<ChatMessage>, fetched: List<ChatMessage>, anchor: Int): List<ChatMessage>? {
+        val mineUsers = local.indices.filter { local[it].role == MessageRole.USER }
+        val theirUsers = fetched.indices.filter { fetched[it].role == MessageRole.USER }
+        var i = mineUsers.size - 2
+        var j = theirUsers.indexOf(anchor) - 1
+        val out = local.toMutableList()
+        var changed = false
+        while (i >= 0 && j >= 0 && same(local[mineUsers[i]], fetched[theirUsers[j]])) {
+            val mine = (mineUsers[i] + 1 until mineUsers[i + 1])
+            val theirs = fetched.subList(theirUsers[j] + 1, theirUsers[j + 1]).filter { it.role == MessageRole.ASSISTANT }
+            val mineReply = mine.map { local[it] }.filter { it.role == MessageRole.ASSISTANT }
+            if (theirs.isNotEmpty() && differs(mineReply, theirs)) {
+                val keep = mine.map { local[it] }.filter { it.role != MessageRole.ASSISTANT }
+                for (k in mine.reversed()) out.removeAt(k)
+                out.addAll(mine.first, keep + theirs)
+                changed = true
+            }
+            i--
+            j--
+        }
+        return if (changed) out else null
+    }
+
+    private fun differs(local: List<ChatMessage>, remote: List<ChatMessage>): Boolean =
+        local.joinToString("") { key(it.content) } != remote.joinToString("") { key(it.content) }
 
     /** 앱에 저장된 답이 읽은 답의 앞부분일 뿐인지. 쓰는 중인 답은 조금씩 늘고, 끝부분은 꾸밈이 완성되며 달라질 수 있음 */
     private fun isCutShort(local: List<ChatMessage>, remote: List<ChatMessage>): Boolean {

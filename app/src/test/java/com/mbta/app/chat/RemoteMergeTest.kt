@@ -85,4 +85,24 @@ class RemoteMergeTest {
     fun emptySessionTakesFetchedList() {
         assertEquals(listOf("하나", "답"), RemoteMerge.merge(emptyList(), listOf(user("하나"), ai("답")))?.texts())
     }
+
+    private fun logged(m: ChatMessage) = m.copy(id = com.mbta.app.model.FROM_LOG_ID_PREFIX + m.id)
+
+    @Test
+    fun replyFromLogReplacesDifferentLocalReply() {
+        // 화면에서 읽어 저장한 답(단계 이름 포함)에 알림 뒤의 답이 붙지 않던 경우
+        val local = listOf(user("고쳐"), ai("고치겠습니다.\nRun fixed rowText\n고쳤습니다."), user("설치해"), ai("설치됨"))
+        val fetched = listOf(user("고쳐"), ai("고치겠습니다.\n\n고쳤습니다.\n\n설치했습니다."), user("설치해"), ai("설치됨")).map(::logged)
+
+        val merged = RemoteMerge.merge(local, fetched)
+
+        assertEquals(listOf("고쳐", "고치겠습니다.\n\n고쳤습니다.\n\n설치했습니다.", "설치해", "설치됨"), merged?.texts())
+    }
+
+    @Test
+    fun replyFromLogThatMatchesIsLeftAlone() {
+        val local = listOf(user("질문"), ai("답 **굵게**"))
+
+        assertNull(RemoteMerge.merge(local, listOf(user("질문"), ai("답 굵게")).map(::logged)))
+    }
 }

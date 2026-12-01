@@ -1780,7 +1780,7 @@ class HeadlessWebBridge(
                 val role = if (obj.optString("role") == "user") com.mbta.app.model.MessageRole.USER else com.mbta.app.model.MessageRole.ASSISTANT
                 list.add(
                     com.mbta.app.model.ChatMessage(
-                        id = "msg_${UUID.randomUUID()}",
+                        id = "${com.mbta.app.model.FROM_LOG_ID_PREFIX}${UUID.randomUUID()}",
                         role = role,
                         content = content,
                         agentName = if (role == com.mbta.app.model.MessageRole.ASSISTANT) agentName else ""
