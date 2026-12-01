@@ -1,0 +1,85 @@
+// 앱이 Termux 에서 실행하는 서버 시작 스크립트를 가짜 claude 로 시험
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync, execSync } = require('node:child_process');
+
+// Termux 에는 /usr/bin/env 가 없음. 첫 줄 경로가 틀리면 PATH 의 진짜 claude 가 실행되므로 실제 bash 경로를 씀
+const BASH = execSync('command -v bash', { encoding: 'utf8' }).trim();
+
+const SCRIPT = fs.readFileSync(path.join(__dirname, '../../app/src/main/assets/mbta-rc.sh'), 'utf8');
+const URL = 'https://claude.ai/code?environment=env_TEST123';
+
+function setup(claudeBody) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'mbta-rc-'));
+  fs.mkdirSync(path.join(home, '.local/bin'), { recursive: true });
+  fs.mkdirSync(path.join(home, 'work dir'));
+  fs.writeFileSync(path.join(home, '.local/bin/claude'),
+    `#!${BASH}\necho "$*" >> "$HOME/calls"\n${claudeBody}\n`, { mode: 0o755 });
+  // 진짜 claude 가 있는 폴더는 PATH 에서 빼고, 스크립트가 쓰는 PREFIX 도 가짜 폴더로 바꿈
+  fs.mkdirSync(path.join(home, 'prefix/bin'), { recursive: true });
+  const tools = ['bash', 'env', 'mkdir', 'cksum', 'cut', 'cat', 'tr', 'grep', 'tail', 'setsid', 'nohup', 'sleep', 'basename', 'rm'];
+  for (const tool of tools) {
+    fs.symlinkSync(execSync(`type -P ${tool}`, { encoding: 'utf8', shell: BASH }).trim(), path.join(home, 'prefix/bin', tool));
+  }
+  const run = (dir = '~/work dir', mode = 'default') => spawnSync(BASH, ['-c', SCRIPT, 'mbta-rc', dir, mode], {
+    env: { HOME: home, PREFIX: path.join(home, 'prefix'), PATH: path.join(home, 'prefix/bin'), LD_PRELOAD: process.env.LD_PRELOAD || '', MBTA_NO_WAKE_LOCK: '1', MBTA_RC_WAIT: '6' },
+    encoding: 'utf8', timeout: 20000,
+  });
+  const calls = () => fs.readFileSync(path.join(home, 'calls'), 'utf8').trim().split('\n');
+  const stop = () => {
+    const state = path.join(home, '.cache/mbta-rc');
+    for (const f of fs.existsSync(state) ? fs.readdirSync(state) : []) {
+      if (f.endsWith('.pid')) { try { process.kill(Number(fs.readFileSync(path.join(state, f), 'utf8'))); } catch {} }
+    }
+    fs.rmSync(home, { recursive: true, force: true });
+  };
+  return { run, calls, stop };
+}
+
+// 실제 서버처럼 주소를 찍고 계속 실행 (명령줄에 remote-control 이 남도록 exec 를 쓰지 않음)
+const SERVER = `printf '\\033[32mConnected\\033[0m\\nContinue coding at ${URL}\\n'\nwhile :; do sleep 1; done`;
+
+test('서버를 켜서 주소만 출력하고, 켜져 있으면 다시 켜지 않음', () => {
+  const s = setup(SERVER);
+  try {
+    const first = s.run();
+    assert.strictEqual(first.status, 0, first.stderr);
+    assert.strictEqual(first.stdout.trim(), URL);
+    assert.strictEqual(s.run().stdout.trim(), URL);
+    assert.strictEqual(s.calls().length, 1);
+    assert.match(s.calls()[0], /^remote-control --name 폰-work dir --permission-mode default --no-create-session-in-dir$/);
+  } finally { s.stop(); }
+});
+
+test('권한 모드가 다르면 따로 켬', () => {
+  const s = setup(SERVER);
+  try {
+    s.run('~/work dir', 'default');
+    s.run('~/work dir', 'bypassPermissions');
+    assert.strictEqual(s.calls().length, 2);
+  } finally { s.stop(); }
+});
+
+test('같은 폴더를 다른 서버가 쓰면 기다리지 않고 알림', () => {
+  const s = setup('echo "Error: This folder is already served by a terminal server. Stop it first."\nsleep 30');
+  try {
+    const result = s.run();
+    assert.strictEqual(result.status, 15, result.stderr);
+    assert.match(result.stderr, /이미 다른 리모트 서버/);
+  } finally { s.stop(); }
+});
+
+test('없는 폴더, 모르는 권한 모드, 바로 종료되는 서버는 실패로 알림', () => {
+  const s = setup('echo "Error: not logged in"; exit 1');
+  try {
+    assert.strictEqual(s.run('~/none').status, 10);
+    assert.strictEqual(s.run('~/work dir', 'x; rm -rf /').status, 14);
+    const died = s.run();
+    assert.strictEqual(died.status, 12);
+    assert.match(died.stderr, /not logged in/);
+    assert.strictEqual(died.stdout, '');
+  } finally { s.stop(); }
+});

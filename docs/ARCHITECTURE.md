@@ -26,6 +26,7 @@
 | 연결·모델·effort 규칙 | `model/Connections.kt` | 유지 | - |
 | 모델·effort 선택 화면 | `SessionPane`, `LandscapeSidebar`, `NewSessionDialog`, `SubAgentEditor` — **중복** | `ui/common/ModelPicker` | 5 |
 | 대화 화면 배치 | `MainScreen` 의 `SessionPane(...)` 호출 5곳 — **중복** | `ui/common/PaneHost` | 5 |
+| 새 리모트 세션의 폰 서버 켜기 (Termux `RUN_COMMAND`) | `util/TermuxRemote.kt`, 실행 스크립트 `assets/mbta-rc.sh`, 설정 화면 `ui/PhoneRemoteOption.kt` | 유지 | - |
 | 백그라운드 서비스·알림·업데이트 | `service/`, `util/` | 유지 | - |
 
 ## 의존 방향

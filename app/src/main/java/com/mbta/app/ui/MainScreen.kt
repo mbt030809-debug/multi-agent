@@ -87,6 +87,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.mbta.app.util.TermuxRemote
 import com.mbta.app.agent.AgentGateway
 import com.mbta.app.agent.AgentListener
 import com.mbta.app.agent.AgentReply
@@ -2108,6 +2109,23 @@ fun MainScreen(
         }
     }
 
+    var phoneServerJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var phoneServerStatus by remember { mutableStateOf<String?>(null) }
+    val askTermuxPermission = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        phoneServerStatus = if (granted) "권한을 허용했습니다. '생성'을 다시 눌러 주세요."
+        else "Termux 실행 권한이 없습니다. 안드로이드 설정 → 앱 → MbtA → 권한에서 허용해 주세요."
+    }
+    // 대화상자를 닫으면 서버 응답을 기다리던 일을 멈춤
+    LaunchedEffect(showNewSessionDialog) {
+        if (!showNewSessionDialog) {
+            phoneServerJob?.cancel()
+            phoneServerJob = null
+            phoneServerStatus = null
+        }
+    }
+
     if (showNewSessionDialog) {
         NewSessionDialog(
             headlessWebBridge = headlessWebBridge,
@@ -2125,8 +2143,41 @@ fun MainScreen(
                 existingPickerConnId = conn.id
                 showExistingSessionDialog = true
             },
-            onCreate = { title, connId, useWorktree ->
+            phoneBusy = phoneServerJob?.isActive == true,
+            phoneStatus = phoneServerStatus,
+            onCreate = { title, connId, useWorktree, phone ->
                 val conn = enabledConnections.find { it.id == connId } ?: return@NewSessionDialog
+                if (phone != null) {
+                    // 서버가 켜진 것을 확인한 뒤에만 세션을 만듦. 폰의 서버에 연결된 새 대화 화면에서 시작
+                    if (!TermuxRemote.hasPermission(context)) {
+                        askTermuxPermission.launch(TermuxRemote.PERMISSION)
+                    } else {
+                        phoneServerStatus = "Termux 에서 서버를 켜는 중입니다…"
+                        phoneServerJob = scope.launch {
+                            TermuxRemote.ensureServer(context, phone.dir.trim(), phone.mode).fold(
+                                onSuccess = { url ->
+                                    val newSess = AgentSession(
+                                        id = "sess_${UUID.randomUUID()}",
+                                        projectId = activeProject.id,
+                                        title = title,
+                                        connectionId = conn.id,
+                                        webConversationUrl = url
+                                    )
+                                    sessionRepo.update { list -> list + newSess }
+                                    activeSessionId = newSess.id
+                                    store.saveActiveSessionId(newSess.id)
+                                    phoneServerJob = null
+                                    showNewSessionDialog = false
+                                },
+                                onFailure = {
+                                    phoneServerJob = null
+                                    phoneServerStatus = it.message
+                                }
+                            )
+                        }
+                    }
+                    return@NewSessionDialog
+                }
                 showNewSessionDialog = false
                 scope.launch {
                     val wtPath = if (useWorktree && activeProject.workDir.isNotBlank()) {
@@ -2466,7 +2517,10 @@ private fun NewSessionDialog(
     onOpenExisting: (AiConnection) -> Unit = {},
     headlessWebBridge: HeadlessWebBridge? = null,
     onPickExisting: (AiConnection, com.mbta.app.webview.ExternalSessionItem) -> Unit = { _, _ -> },
-    onCreate: (title: String, connectionId: String, useWorktree: Boolean) -> Unit,
+    onCreate: (title: String, connectionId: String, useWorktree: Boolean, phone: PhoneRemote?) -> Unit,
+    /** 폰에서 서버를 켜는 중이면 true, status 는 진행·실패 안내 */
+    phoneBusy: Boolean = false,
+    phoneStatus: String? = null,
     onCreateOrchestration: (
         title: String,
         mainConnId: String,
@@ -2500,6 +2554,9 @@ private fun NewSessionDialog(
     var sensitivity by remember { mutableStateOf("medium") }
     var useWorktree by remember { mutableStateOf(false) }
     var pickerConn by remember { mutableStateOf<AiConnection?>(null) }
+    val dialogContext = LocalContext.current
+    var phone by remember { mutableStateOf(PhoneRemote.load(dialogContext)) }
+    val offersPhone = !isOrchMode && mainConn?.kind == ConnectionKind.REMOTE_WEB
 
     val titleC: @Composable () -> Unit = { Text(if (isOrchMode) "새 Orch 세션" else "새 하위 세션", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
     val textC: @Composable () -> Unit = {
@@ -2704,6 +2761,8 @@ private fun NewSessionDialog(
                         OrchLimits(maxRounds, { maxRounds = it }, sensitivity, { sensitivity = it })
                     }
 
+                    if (offersPhone) PhoneRemoteOption(phone, phoneStatus) { phone = it }
+
                     if (hasWorkDir) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -2727,8 +2786,9 @@ private fun NewSessionDialog(
                 }
             } else {
                 Button(
-                    enabled = selectedConnId != null,
+                    enabled = selectedConnId != null && !phoneBusy && !(offersPhone && phone.enabled && phone.dir.isBlank()),
                     onClick = {
+                        if (offersPhone) phone.save(dialogContext)
                         selectedConnId?.let { id ->
                             if (isOrchMode) {
                                 onCreateOrchestration(
@@ -2742,12 +2802,15 @@ private fun NewSessionDialog(
                                     useWorktree
                                 )
                             } else {
-                                onCreate(title.trim().ifEmpty { "세션 $defaultIndex" }, id, useWorktree)
+                                onCreate(
+                                    title.trim().ifEmpty { "세션 $defaultIndex" }, id, useWorktree,
+                                    phone.takeIf { offersPhone && it.enabled }
+                                )
                             }
                         }
                     }
                 ) {
-                    Text(if (isOrchMode) "오케스트레이션 시작" else "생성")
+                    Text(if (isOrchMode) "오케스트레이션 시작" else if (phoneBusy) "서버 켜는 중…" else "생성")
                 }
             }
     }
