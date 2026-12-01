@@ -2523,17 +2523,28 @@ class HeadlessWebBridge(
 
                     function labelOf(e) { return lns(e)[0] || ''; }
                     function findInput(card) {
-                        return card.querySelector('textarea, input[type="text"], input:not([type]), [contenteditable="true"]');
+                        var selector = 'textarea, input[type="text"], input:not([type]), [contenteditable="true"]';
+                        var inside = card.querySelector(selector);
+                        if (inside) return inside;
+                        // 입력칸이 카드 바로 바깥에 열리는 경우. 대화 입력창(ProseMirror)은 제외
+                        var outer = card.parentElement;
+                        var near = outer ? outer.querySelector(selector) : null;
+                        return near && !near.matches('.ProseMirror') ? near : null;
                     }
                     function openOther(card) {
-                        var others = Array.prototype.slice.call(card.querySelectorAll('button, [role="button"], [role="radio"], [role="checkbox"], label, div'));
-                        var hit = others.filter(function(o) { return /^(기타|other)$/i.test(labelOf(o)); }).pop();
+                        // '기타'는 글자 없이 aria-label 만 있는 버튼
+                        var hit = card.querySelector('[aria-label="기타"], [aria-label="Other" i]') ||
+                            Array.prototype.slice.call(card.querySelectorAll('button, [role="button"], [role="radio"], [role="checkbox"], label, div'))
+                                .filter(function(o) { return /^(기타|other)$/i.test(labelOf(o)); }).pop();
                         if (hit) fullClick(hit);
                         return !!hit;
                     }
-                    function clickOption(card, i) {
-                        var target = card.opts[i].el;
-                        fullClick(target.matches(CLICKABLE) ? target : (target.querySelector(CLICKABLE) || target));
+                    function clickOption(el) {
+                        fullClick(el.matches(CLICKABLE) ? el : (el.querySelector(CLICKABLE) || el));
+                    }
+                    function hasSkipButton(card) {
+                        return Array.prototype.slice.call(card.querySelectorAll('button, [role="button"]'))
+                            .some(function(b) { return /^(건너뛰기|skip)$/i.test(labelOf(b)); });
                     }
                     function setInput(inp, value) {
                         inp.focus();
@@ -2560,16 +2571,16 @@ class HeadlessWebBridge(
                         return null;
                     }
                     // 진단용: 카드 안팎의 누를 수 있는 요소와 입력칸
-                    function outline() {
-                        var card = findCard();
-                        if (!card) return [];
-                        var scope = card.card.parentElement || card.card;
+                    function outline(cardEl) {
+                        if (!cardEl || !cardEl.isConnected) { var found = findCard(); cardEl = found && found.card; }
+                        if (!cardEl) return [];
+                        var scope = cardEl.parentElement || cardEl;
                         return Array.prototype.slice.call(scope.querySelectorAll(CLICKABLE + ', textarea, [contenteditable="true"]')).slice(0, 30).map(function(e) {
                             var states = ['role', 'type', 'aria-label', 'aria-checked', 'aria-selected', 'aria-disabled', 'data-state'].map(function(n) {
                                 var v = e.getAttribute(n);
                                 return v === null ? '' : ' ' + n + '=' + v.slice(0, 20);
                             }).join('');
-                            return e.tagName.toLowerCase() + states + (e.disabled ? ' disabled' : '') + (card.card.contains(e) ? '' : ' 카드밖') + ' "' + labelOf(e).slice(0, 24) + '"';
+                            return e.tagName.toLowerCase() + states + (e.disabled ? ' disabled' : '') + (cardEl.contains(e) ? '' : ' 카드밖') + ' "' + (labelOf(e) || (e.textContent || '').trim()).slice(0, 24) + '"';
                         });
                     }
                     function report(result) {
@@ -3843,58 +3854,74 @@ class HeadlessWebBridge(
         """
 
         /**
-         * 질문 카드에 답하는 순서. 누를 때마다 카드를 다시 읽고(누르면 화면이 다시 그려짐),
+         * 질문 카드에 답하는 순서. 선택한 버튼은 글자가 달라져 카드를 다시 해석할 수 없으므로,
+         * 처음 읽은 카드에 질문 글과 건너뛰기 버튼이 남아 있는지로 같은 질문인지 판단함.
          * 질문 카드가 사라지거나 다음 질문으로 바뀐 것을 확인해야 성공(ok)으로 알림.
          */
         private const val ANSWER_FLOW_JS = """
             function runAnswer(idxs, text) {
                 var steps = [];
                 var first = findCard();
-                var before = outline();
-                function sig(card) { return card ? card.question + '|' + card.opts.map(function(o) { return o.label; }).join('|') : ''; }
-                var firstSig = sig(first);
-                function finish(status) { report({ status: status, steps: steps, before: before, after: status === 'ok' ? [] : outline() }); }
-                function moved() { return sig(findCard()) !== firstSig; }
+                var before = outline(first && first.card);
+                function squash(t) { return (t || '').replace(/\s+/g, ''); }
+                // 지금도 처음 질문을 묻고 있는 카드 (없으면 null)
+                function current() {
+                    var el = first.card;
+                    if (el.isConnected) return squash(el.textContent).indexOf(squash(first.question)) >= 0 && hasSkipButton(el) ? el : null;
+                    var redrawn = findCard();
+                    return redrawn && redrawn.question.indexOf(first.question) === 0 ? redrawn.card : null;
+                }
+                function finish(status) { report({ status: status, steps: steps, before: before, after: status === 'ok' ? [] : outline(first && first.card) }); }
+                function optionElement(i) {
+                    var el = first.opts[i].el;
+                    if (el.isConnected) return el;
+                    var redrawn = findCard();
+                    var same = redrawn ? redrawn.opts.filter(function(o) { return o.label === first.opts[i].label; })[0] : null;
+                    return same ? same.el : null;
+                }
                 function verify(tries) {
-                    if (moved()) return finish('ok');
+                    if (!current()) return finish('ok');
                     if (tries >= 10) return finish('stuck');
                     setTimeout(function() { verify(tries + 1); }, 300);
                 }
                 function submit(tries, input) {
+                    var card = current();
                     // 선택만으로 넘어갔으면 다음 질문의 버튼은 누르지 않음
-                    if (moved()) return finish('ok');
-                    var button = findSubmit(findCard().card);
+                    if (!card) return finish('ok');
+                    var button = findSubmit(card);
                     if (button) { steps.push('제출 누름'); fullClick(button); return verify(0); }
                     if (tries < 5) return setTimeout(function() { submit(tries + 1, input); }, 300);
                     if (input) { steps.push('Enter'); pressEnter(input); } else steps.push('제출 버튼 없음');
                     verify(0);
                 }
                 function choose(n) {
-                    if (n >= idxs.length) return submit(0, null);
-                    var card = findCard();
-                    if (sig(card) !== firstSig) { steps.push(n + '개 누른 뒤 카드가 바뀜'); return finish(n === idxs.length ? 'ok' : 'changed'); }
-                    if (idxs[n] < 0 || idxs[n] >= card.opts.length) { steps.push('없는 선택지 ' + idxs[n]); return finish('nooption'); }
+                    if (n >= idxs.length) return text ? write(0, false) : submit(0, null);
+                    if (!current()) {
+                        steps.push(n + '개 누른 뒤 질문이 넘어감');
+                        return finish('changed');
+                    }
+                    var el = idxs[n] >= 0 && idxs[n] < first.opts.length ? optionElement(idxs[n]) : null;
+                    if (!el) { steps.push('없는 선택지 ' + idxs[n]); return finish('nooption'); }
                     steps.push('선택 ' + idxs[n]);
-                    clickOption(card, idxs[n]);
+                    clickOption(el);
                     setTimeout(function() { choose(n + 1); }, 400);
                 }
-                function write(value, tries, opened) {
-                    var card = findCard();
-                    if (!card) { steps.push('입력 중 카드가 사라짐'); return finish('nocard'); }
-                    var input = findInput(card.card);
+                function write(tries, opened) {
+                    var card = current();
+                    if (!card) { steps.push('입력 전에 질문이 넘어감'); return finish('changed'); }
+                    var input = opened ? findInput(card) : null;
                     if (input) {
                         steps.push('입력');
-                        setInput(input, value);
+                        setInput(input, text);
                         return setTimeout(function() { submit(0, input); }, 400);
                     }
-                    if (!opened) { opened = openOther(card.card); if (opened) steps.push('기타 누름'); }
+                    if (!opened) { opened = openOther(card); if (opened) steps.push('기타 누름'); }
                     if (tries >= 6) { steps.push(opened ? '입력칸 없음' : '기타 없음'); return finish('noinput'); }
-                    setTimeout(function() { write(value, tries + 1, opened); }, 400);
+                    setTimeout(function() { write(tries + 1, opened); }, 400);
                 }
                 if (!first) return finish('nocard');
-                if (!text) return idxs.length ? choose(0) : finish('noop');
-                var labels = idxs.map(function(i) { return first.opts[i] ? first.opts[i].label : ''; }).filter(function(x) { return x; });
-                write(labels.length ? '선택: ' + labels.join(', ') + '\n' + text : text, 0, false);
+                if (!idxs.length && !text) return finish('noop');
+                choose(0);
             }
         """
 
