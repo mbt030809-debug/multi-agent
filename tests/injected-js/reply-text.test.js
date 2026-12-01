@@ -119,7 +119,7 @@ const rm = sub => m('msub', m('mtext', '1RM'), m('mn', sub));
 test('수식: 화면용 조각 없이 첨자를 살려 한 줄로 읽음', () => {
   const f = katex(rm('0'), m('mo', '×'), m('mo', '('), m('mn', '1'), m('mo', '+'), m('mi', 'x'), m('mi', '/'), m('mn', '100'),
     m('msup', m('mo', ')'), m('mi', 'k')));
-  const block = el('div', { cls: ['math-block'], attrs: { 'data-math': 'TEX' } }, el('span', { cls: ['katex-display'] }, f));
+  const block = el('div', { cls: ['math-block'] }, el('span', { cls: ['katex-display'] }, f));
   const body = el('div', {}, el('p', { text: '공식' }), block, el('p', { text: '끝' }));
   assert.strictEqual(load().rowText(body), '공식\n\n1RM₀ × (1 + x/100)ᵏ\n\n끝');
 });
@@ -131,9 +131,24 @@ test('수식: 문장 안의 수식은 줄을 나누지 않고, 분수·제곱근
   assert.strictEqual(load().rowText(el('div', {}, body)), '값 y = −(a + b)/2 + √xe^θ 임');
 });
 
-test('수식: MathML 이 없으면 LaTeX 원문을 씀', () => {
-  const span = el('span', { cls: ['math-inline'], inline: true, attrs: { 'data-math': 'a^2' } }, el('span', { text: '조각', inline: true }));
-  assert.strictEqual(load().rowText(el('div', {}, span)), 'a^2');
+test('수식: data-math 가 있으면 LaTeX 원문을 넘기고, 따로 한 줄인 수식은 \\[ \\] 로 감쌈', () => {
+  const inline = el('span', { cls: ['math-inline'], inline: true, attrs: { 'data-math': 'R_{보정}' } }, katex(m('mi', 'R')));
+  const block = el('div', { cls: ['math-block'], attrs: { 'data-math': 'W = \\frac{a}{b}\n \\times U' } }, el('span', { cls: ['katex-display'] }, katex(m('mi', 'W'))));
+  const body = el('div', {}, el('p', {}, el('span', { text: '횟수 ', inline: true }), inline), block);
+  assert.strictEqual(load().rowText(body), '횟수 \\(R_{보정}\\)\n\n\\[W = \\frac{a}{b} \\times U\\]');
+});
+
+test('수식: data-math 가 없으면 KaTeX annotation 의 원문을 씀', () => {
+  const tex = el('annotation', { text: 'x^2', attrs: { encoding: 'application/x-tex' } });
+  const k = el('span', { cls: ['katex'], inline: true }, m('math', m('semantics', m('mi', 'x'), tex)));
+  assert.strictEqual(load().rowText(el('div', {}, el('span', { cls: ['katex-display'] }, k))), '\\[x^2\\]');
+});
+
+test('표의 칸에 있는 수식의 | 는 칸 구분으로 바뀌지 않음', () => {
+  const cell = el('td', {}, el('span', { inline: true, attrs: { 'data-math': '|x|' } }));
+  cell.querySelector = () => cell;
+  const table = el('table', {}, el('tr', {}, el('th', { text: '값' })), el('tr', {}, cell));
+  assert.strictEqual(load().rowText(el('div', {}, table)), '| 값 |\n| --- |\n| \\(\\vert x\\vert \\) |');
 });
 
 test('ChatGPT·Gemini: 링크나 수식만 있는 답도 구조대로 읽음', () => {

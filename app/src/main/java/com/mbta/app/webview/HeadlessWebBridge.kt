@@ -3334,7 +3334,7 @@ class HeadlessWebBridge(
                 if (tag === 'annotation' || tag === 'annotation-xml' || tag === 'mphantom') return '';
                 if (tag === 'semantics') return kids[0] ? mathText(kids[0]) : '';
                 if (tag === 'mspace') return ' ';
-                if (!kids.length) return (node.textContent || '').replace(/[⁡-⁤​]/g, '').replace(/\s+/g, ' ');
+                if (!kids.length) return (node.textContent || '').replace(/[\u2061-\u2064\u200B]/g, '').replace(/\s+/g, ' ');
                 if (tag === 'msup') return k(0) + mathScript(k(1), SUP_CHARS, '^');
                 if (tag === 'msub' || tag === 'munder') return k(0) + mathScript(k(1), SUB_CHARS, '_');
                 if (tag === 'msubsup' || tag === 'munderover') return k(0) + mathScript(k(1), SUB_CHARS, '_') + mathScript(k(2), SUP_CHARS, '^');
@@ -3355,14 +3355,39 @@ class HeadlessWebBridge(
                 }
                 return null;
             }
-            // 이 요소가 수식 하나면 바꾼 글을, 아니면 null 을 돌려줌. MathML 이 없으면 웹이 적어 둔 LaTeX 원문(data-math)을 씀
+            // KaTeX 가 MathML 안에 적어 두는 LaTeX 원문
+            function texAnnotation(node) {
+                if ((node.tagName || '').toLowerCase() === 'annotation') {
+                    return node.getAttribute('encoding') === 'application/x-tex' ? (node.textContent || '') : null;
+                }
+                var kids = mathKids(node);
+                for (var i = 0; i < kids.length; i++) {
+                    var found = texAnnotation(kids[i]);
+                    if (found !== null) return found;
+                }
+                return null;
+            }
+            // 이 요소가 수식 하나면 앱에 넘길 글을, 아니면 null 을 돌려줌.
+            // LaTeX 원문(data-math 또는 KaTeX annotation)이 있으면 앱이 수식으로 그리도록 \( \) 나 \[ \] 로 감싸고, 없으면 MathML 을 한 줄 글자로 바꿈
             function formulaText(node, tag) {
                 var tex = node.getAttribute ? node.getAttribute('data-math') : null;
                 var katex = !!(node.classList && node.classList.contains('katex'));
                 if (tag !== 'math' && !katex && tex === null) return null;
                 var math = findMath(node);
-                var text = math ? mathText(math).replace(/[ \t ]+/g, ' ').trim() : '';
-                return text || (tex ? tex.trim() : null);
+                var source = (tex || texAnnotation(node) || '').replace(/\s*\n\s*/g, ' ').trim();
+                if (source) {
+                    var parent = node.parentElement;
+                    var display = hasClass(node, 'math-block') || hasClass(node, 'katex-display') || !!(parent && hasClass(parent, 'katex-display')) ||
+                        !!(math && math.getAttribute && math.getAttribute('display') === 'block');
+                    return display ? '\u0001\\[' + source + '\\]\u0001' : '\\(' + source + '\\)';
+                }
+                var text = math ? mathText(math).replace(/[ \t\u00A0]+/g, ' ').trim() : '';
+                if (!text) return null;
+                // 따로 한 줄을 차지하는 수식은 앞뒤를 나눔
+                return hasClass(node, 'math-block') || text.indexOf('\n') >= 0 ? '\u0001' + text + '\u0001' : text;
+            }
+            function hasClass(node, name) {
+                return !!(node.classList && node.classList.contains(name));
             }
             // innerText 로는 빠지거나 깨지는 것이 있는 답
             function needsRowText(node) {
@@ -3387,6 +3412,9 @@ class HeadlessWebBridge(
                             // 수식·링크가 있는 칸은 본문처럼 읽음
                             var cellText = cell.querySelector && cell.querySelector('a[href], .katex, math, [data-math]')
                                 ? innerOf(cell, false).replace(/[\u0001\u0002\u0003\n]+/g, ' ') : (cell.textContent || '');
+                            // 수식의 | 는 표 칸 구분과 겹치지 않게 같은 뜻의 명령으로 바꿈
+                            cellText = cellText.replace(/\\\[([\s\S]*?)\\\]/g, function(m, tex) { return '\\(' + tex + '\\)'; })
+                                .replace(/\\\([\s\S]*?\\\)/g, function(m) { return m.replace(/\\\|/g, '\\Vert ').replace(/\|/g, '\\vert '); });
                             cols.push(cellText.replace(/\s+/g, ' ').trim().replace(/\|/g, '/'));
                         }
                         lines.push('| ' + cols.join(' | ') + ' |');
@@ -3407,9 +3435,7 @@ class HeadlessWebBridge(
                 if (tag === 'br') { out.push('\n'); return; }
                 var formula = formulaText(node, tag);
                 if (formula !== null) {
-                    // 따로 한 줄을 차지하는 수식은 앞뒤를 나눔
-                    var ownLine = (st && st.display === 'block' && tag !== 'math') || (node.classList && node.classList.contains('math-block'));
-                    out.push(ownLine || formula.indexOf('\n') >= 0 ? '\u0001' + formula + '\u0001' : formula);
+                    out.push(formula);
                     return;
                 }
                 // 웹이 모양으로만 보여주는 구조는 글자로 읽히지 않으므로 마크다운 기호로 남김

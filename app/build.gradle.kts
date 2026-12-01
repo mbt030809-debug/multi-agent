@@ -13,8 +13,8 @@ android {
         applicationId = "com.mbta.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 140
-        versionName = "0.8.71-test13"
+        versionCode = 141
+        versionName = "0.8.71-test14"
     }
 
     signingConfigs {
@@ -67,6 +67,8 @@ dependencies {
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // 답변의 LaTeX 수식 그리기 (GPLv2, 링크 예외 조항 있음)
+    implementation("ru.noties:jlatexmath-android:0.2.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
     testImplementation("junit:junit:4.13.2")

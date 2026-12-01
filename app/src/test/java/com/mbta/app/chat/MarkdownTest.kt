@@ -21,6 +21,24 @@ class MarkdownTest {
     }
 
     @Test
+    fun formulasBecomeBlocksAndSpans() {
+        assertEquals(
+            listOf(
+                MdBlock.Paragraph("식"),
+                MdBlock.Formula("a = \\frac{1}{2}"),
+                MdBlock.Formula("b\n+ c"),
+                MdBlock.Paragraph("\\[1] 참고")
+            ),
+            Markdown.blocks("식\n\\[a = \\frac{1}{2}\\]\n\\[\nb\n+ c\n\\]\n\\[1] 참고")
+        )
+        assertEquals(listOf(MdBlock.Paragraph("\\[a\\] 와 \\[b\\]")), Markdown.blocks("\\[a\\] 와 \\[b\\]"))
+        assertEquals(
+            listOf(MdSpan("값 "), MdSpan("R_{보정}", bold = true, math = true), MdSpan(" 임", bold = true)),
+            Markdown.spans("값 **\\(R_{보정}\\) 임**")
+        )
+    }
+
+    @Test
     fun tableNeedsDividerLine() {
         assertEquals(
             listOf(MdBlock.Table(listOf(listOf("A", "B"), listOf("1", "2")))),
