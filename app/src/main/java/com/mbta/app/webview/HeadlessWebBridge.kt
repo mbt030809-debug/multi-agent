@@ -1741,18 +1741,29 @@ class HeadlessWebBridge(
         url: String,
         agentName: String,
         forceReload: Boolean = false,
+        // 보고 있는 동안의 확인: 열려 있는 화면을 그대로 한 번 읽음 (창 만들기·이동·새로고침·재시도·로그 없음). 항상 onResult 를 부름
+        passive: Boolean = false,
         onResult: (List<com.mbta.app.model.ChatMessage>) -> Unit
     ) {
-        val wv = getOrCreateWebView(key, url)
-        val navigated = navigateIfNeeded(key, url)
-        val reloaded = if (!navigated && forceReload) {
+        val expectedPath = runCatching { Uri.parse(url).path.orEmpty() }.getOrDefault("")
+        val wv = if (!passive) getOrCreateWebView(key, url) else {
+            val open = pool[key]
+            if (open == null || loadedUrls[key] != true || isAnswering(key) || lockFor(key).isLocked ||
+                !open.url.orEmpty().contains(expectedPath)
+            ) {
+                onResult(emptyList())
+                return
+            }
+            open
+        }
+        val navigated = !passive && navigateIfNeeded(key, url)
+        val reloaded = if (!passive && !navigated && forceReload) {
             loadedUrls[key] = false
             log("fetchWebSessionMessages reload key=$key url=$url")
             mainHandler.post { wv.reload() }
             true
         } else false
-        val expectedPath = runCatching { Uri.parse(url).path.orEmpty() }.getOrDefault("")
-        val delayMs = if (navigated || reloaded) 1800L else 300L
+        val delayMs = if (passive) 0L else if (navigated || reloaded) 1800L else 300L
         val codeWebFetch = kind == ConnectionKind.REMOTE_WEB && url.contains("claude.ai", ignoreCase = true)
         val selector = when (kind) {
             ConnectionKind.CHATGPT_WEB -> "[data-message-author-role=\"user\"], [data-message-author-role=\"assistant\"]"
@@ -1768,6 +1779,12 @@ class HeadlessWebBridge(
         val js = """
             (function() {
                 try {
+                    // 반복 확인: 화면의 글이 지난번과 같으면 대화를 다시 읽지 않음
+                    if ($passive) {
+                        var size = ((document.body && document.body.textContent) || '').length;
+                        if (window.__mbtaPollSize === size) return '[]';
+                        window.__mbtaPollSize = size;
+                    }
                     $DEEP_QUERY_JS
                     var scrollers = queryAllDeep('infinite-scroller, .chat-history, main, [role="main"]');
                     for (var s = 0; s < scrollers.length; s++) {
@@ -1866,6 +1883,10 @@ class HeadlessWebBridge(
                         )
                     }
                 } catch (_: Exception) {}
+                if (passive) {
+                    onResult(list)
+                    return@evaluateJavascript
+                }
                 val tailSig = list.lastOrNull()?.content.orEmpty()
                 // 새로 열었거나 새로고침한 화면은 내용이 다 뜨기 전일 수 있어 두 번 같게 읽힐 때까지 기다림
                 if (list.isNotEmpty() && (reloaded || navigated)) {
@@ -3552,10 +3573,15 @@ class HeadlessWebBridge(
                     .replace(/\u0003/g, ' ');
                 return t;
             }
+            // Claude Code 웹의 진행 표시("생각 중 / 생각 중 / 11초")는 답이 아님. 겹쳐 놓은 같은 글 두 줄과 경과 시간이 이어질 때만 지움
+            function withoutWorkingStatus(text) {
+                var status = /(^|\n)([^\n]{1,40})\n+\2\n+(?:\d+\s*(?:시간|h)\s*)?(?:\d+\s*(?:분|m)\s*)?\d+\s*(?:초|s)(?=\n|$)/g;
+                return text.replace(status, '$1').replace(/\n{3,}/g, '\n\n').trim();
+            }
             function rowText(row) {
                 var out = [];
                 rowWalk(row, out, false);
-                var t = finishText(out.join(''));
+                var t = withoutWorkingStatus(finishText(out.join('')));
                 return t.replace(/^Claude\s*(응답|said|responded)\s*[:：]\s*/i, '');
             }
             // Claude 웹 답변: 본문(markdown) 영역만 읽어 낭독용 제목·생각 요약·버튼 글자를 제외

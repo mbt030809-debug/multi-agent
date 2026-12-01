@@ -1,5 +1,7 @@
 package com.mbta.app.ui
 
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.lifecycle.repeatOnLifecycle
 import com.mbta.app.chat.RemoteMerge
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.Lifecycle
@@ -948,6 +950,16 @@ fun MainScreen(
         onConsumeNotifAction()
     }
 
+    /** 웹·CLI 에서 읽은 대화를 앱의 세션에 반영 */
+    fun applyFetched(sessionId: String, raw: List<ChatMessage>) {
+        // 중지·실패한 인수인계 요약의 요청과 답은 앱 대화에 가져오지 않음
+        val fetched = HandoffText.withoutSummaryExchange(raw)
+        if (sendingMap[sessionId] == true) return
+        val latest = sessions.find { it.id == sessionId } ?: return
+        val merged = RemoteMerge.merge(latest.messages, fetched) ?: return
+        sessionRepo.update { list -> list.map { if (it.id == sessionId) it.copy(messages = merged) else it } }
+    }
+
     val lastRefreshAtMap = remember { mutableStateMapOf<String, Long>() }
     fun refreshSessionFromRemote(sess: AgentSession) {
         if (sendingMap[sess.id] == true) return
@@ -957,17 +969,7 @@ fun MainScreen(
         lastRefreshAtMap[sess.id] = now
 
         val conn = connections.find { it.id == sess.connectionId } ?: return
-        val mergeFetched: (List<ChatMessage>) -> Unit = { raw ->
-            // 중지·실패한 인수인계 요약의 요청과 답은 앱 대화에 가져오지 않음
-            val fetched = HandoffText.withoutSummaryExchange(raw)
-            if (sendingMap[sess.id] != true) {
-                val latest = sessions.find { it.id == sess.id }
-                val merged = latest?.let { RemoteMerge.merge(it.messages, fetched) }
-                if (merged != null) {
-                    sessionRepo.update { list -> list.map { if (it.id == sess.id) it.copy(messages = merged) else it } }
-                }
-            }
-        }
+        val mergeFetched: (List<ChatMessage>) -> Unit = { applyFetched(sess.id, it) }
         if (conn.usesHiddenWebBridge()) {
             val liveUrl = headlessWebBridge.currentUrl(com.mbta.app.model.webSessionKey(conn.id, sess.id)).orEmpty()
             val targetUrl = sess.webConversationUrl.ifBlank {
@@ -1019,6 +1021,55 @@ fun MainScreen(
         listOfNotNull(primarySession, secondarySession.takeIf { splitMode != SplitMode.SINGLE })
             .distinctBy { it.id }
             .forEach { refreshSessionFromRemote(it) }
+    }
+
+    /** 보고 있는 세션의 대화를 새로고침 없이 한 번 확인 */
+    suspend fun pollSession(sess: AgentSession) {
+        // 오케스트레이션은 웹의 글(서브에 보낸 지시 등)이 앱 대화와 달라 가져오지 않음
+        if (sendingMap[sess.id] == true || sess.isOrchestration || sess.subagentRuns.isNotEmpty()) return
+        val conn = connections.find { it.id == sess.connectionId }?.takeIf { it.enabled } ?: return
+        if (conn.usesHiddenWebBridge()) {
+            if (sess.webConversationUrl.isBlank()) return
+            val key = com.mbta.app.model.webSessionKey(conn.id, sess.id)
+            // 창이 아직 없으면 한 번 열어서 읽고, 다음부터는 열린 화면을 확인
+            if (headlessWebBridge.currentUrl(key) == null) {
+                refreshSessionFromRemote(sess)
+                return
+            }
+            val fetched = kotlinx.coroutines.withTimeoutOrNull(5000L) {
+                kotlinx.coroutines.suspendCancellableCoroutine<List<ChatMessage>> { done ->
+                    headlessWebBridge.fetchWebSessionMessages(
+                        key = key,
+                        kind = conn.kind,
+                        url = sess.webConversationUrl,
+                        agentName = conn.labelIn(connections),
+                        passive = true,
+                        onResult = { if (done.isActive) done.resumeWith(Result.success(it)) }
+                    )
+                }
+            }
+            if (!fetched.isNullOrEmpty()) applyFetched(sess.id, fetched)
+        } else if (sess.cliSessionId.isNotBlank()) {
+            val bridgeKind = if (conn.endpointUrl.lowercase().contains("/agy")) "agy" else "claude"
+            applyFetched(sess.id, GitBridgeClient.fetchSessionMessages(bridgeKind, sess.cliSessionId, conn.name))
+        }
+    }
+
+    // 앱이 화면에 있고 세션이 보이는 동안 1초마다 확인 (앞의 확인이 끝난 뒤부터 잼)
+    val pollViewed by rememberUpdatedState<suspend () -> Unit> {
+        if (!showSettings && loginConnection == null) {
+            listOfNotNull(primarySession, secondarySession.takeIf { splitMode != SplitMode.SINGLE })
+                .distinctBy { it.id }
+                .forEach { pollSession(it) }
+        }
+    }
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                kotlinx.coroutines.delay(1000L)
+                pollViewed()
+            }
+        }
     }
 
     fun retryLastInSession(session: AgentSession, conn: AiConnection) {

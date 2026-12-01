@@ -77,10 +77,10 @@ object RemoteMerge {
     private fun isInterrupted(reply: List<ChatMessage>): Boolean =
         reply.any { it.isError && it.content.contains(InterruptedMessages.RESTARTED) }
 
-    /** 앱에 저장된 답이 읽은 답의 앞부분일 뿐인지 */
+    /** 앱에 저장된 답이 읽은 답의 앞부분일 뿐인지. 쓰는 중인 답은 조금씩 늘고, 끝부분은 꾸밈이 완성되며 달라질 수 있음 */
     private fun isCutShort(local: List<ChatMessage>, remote: List<ChatMessage>): Boolean {
         val x = local.joinToString("") { key(it.content) }
         val y = remote.joinToString("") { key(it.content) }
-        return x.isNotEmpty() && y.length > x.length + 20 && y.startsWith(x)
+        return x.isNotEmpty() && y.length > x.length && x.commonPrefixWith(y).length >= x.length - minOf(20, x.length / 10)
     }
 }

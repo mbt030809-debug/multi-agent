@@ -169,3 +169,12 @@ test('따로 한 줄인 수식이 목록 첫 줄·인용·제목에 있으면 �
   assert.strictEqual(read(el('blockquote', {}, block())), '> \\(a = b\\)');
   assert.strictEqual(read(el('h3', {}, block())), '### \\(a = b\\)');
 });
+
+test('Claude Code 웹의 진행 표시(같은 글 두 줄과 경과 시간)는 답에서 뺌', () => {
+  const read = (...lines) => load().rowText(el('div', {}, ...lines.map(text => el('p', { text }))));
+  assert.strictEqual(read('확인하겠습니다.', '생각 중', '생각 중', '11초'), '확인하겠습니다.');
+  assert.strictEqual(read('Thinking', 'Thinking', '1m 5s'), '');
+  assert.strictEqual(read('생각 중', '생각 중', '1분 5초', '다음 글'), '다음 글');
+  assert.strictEqual(read('네', '네', '11초 걸림'), '네\n\n네\n\n11초 걸림');
+  assert.strictEqual(read('대기', '11초'), '대기\n\n11초');
+});

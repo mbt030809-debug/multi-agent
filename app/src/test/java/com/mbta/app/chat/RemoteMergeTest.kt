@@ -51,6 +51,15 @@ class RemoteMergeTest {
     }
 
     @Test
+    fun replyBeingWrittenIsFollowed() {
+        val local = listOf(user("하나"), ai("가나다라마바사아자차카"))
+
+        assertEquals(listOf("하나", "가나다라마바사아자차카타"), RemoteMerge.merge(local, listOf(user("하나"), ai("가나다라마바사아자차카타")))?.texts())
+        assertNull(RemoteMerge.merge(local, listOf(user("하나"), ai("전혀 다른 내용의 더 긴 답변 글입니다"))))
+        assertNull(RemoteMerge.merge(local, listOf(user("하나"), ai("가나다라"))))
+    }
+
+    @Test
     fun sameConversationChangesNothing() {
         val local = listOf(user("하나"), system("안내"), ai("**답**"))
 
