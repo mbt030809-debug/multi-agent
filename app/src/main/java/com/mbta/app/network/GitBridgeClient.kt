@@ -223,6 +223,23 @@ object GitBridgeClient {
         val weekResetMs: Long = 0L
     )
 
+    /** CLI 의 슬래시 명령·스킬 (브릿지가 agy 의 /help·/skills, Claude Code 의 스킬·명령 파일에서 읽음) */
+    data class CliCommand(val command: String, val description: String, val isSkill: Boolean)
+
+    suspend fun fetchCommands(kind: String): List<CliCommand> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("$BASE/commands?kind=$kind").get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching emptyList()
+                json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["commands"]?.jsonArray.orEmpty().mapNotNull { el ->
+                    val o = el.jsonObject
+                    val command = o["command"]?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("/") } ?: return@mapNotNull null
+                    CliCommand(command, o["description"]?.jsonPrimitive?.contentOrNull.orEmpty(), o["type"]?.jsonPrimitive?.contentOrNull == "skill")
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
     suspend fun fetchQuota(kind: String, force: Boolean = false): QuotaInfo = withContext(Dispatchers.IO) {
         runCatching {
             val f = if (force) "1" else "0"

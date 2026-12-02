@@ -85,7 +85,7 @@ import com.mbta.app.model.shortLabel
 import com.mbta.app.util.AppUpdater
 import java.util.UUID
 
-private const val TERMUX_BRIDGE_CMD = "nohup python3 ~/multi-agent/scripts/mbta-bridge.py > ~/mbta-bridge.log 2>&1 &"
+private const val TERMUX_BRIDGE_CMD = "nohup python3 ~/MbtA/scripts/mbta-bridge.py > ~/mbta-bridge.log 2>&1 &"
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable

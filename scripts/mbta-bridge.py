@@ -3,7 +3,7 @@
 MbtA Unified Local Bridge
 Listens on 127.0.0.1:8765 and bridges Termux CLI, Claude Code, and Antigravity CLI
 with per-session conversation continuity.
-Usage: python3 ~/multi-agent/scripts/mbta-bridge.py
+Usage: python3 ~/MbtA/scripts/mbta-bridge.py
 """
 import datetime
 import glob
@@ -20,6 +20,9 @@ import sqlite3
 import subprocess
 import sys
 import threading
+
+# 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
+BRIDGE_VERSION = 2
 
 SESSION_FILE = os.path.expanduser("~/.cache/mbta-bridge-sessions.json")
 SESSION_LOCK = threading.Lock()
@@ -344,6 +347,83 @@ def fetch_agy_models():
         "Claude Sonnet 5.5 (Medium)",
         "Claude Opus 5.5 (Medium)",
     ]
+
+
+COMMANDS_CACHE = {}
+
+
+def _tab_lines(args):
+    """agy 의 슬래시 명령 출력(탭으로 나뉜 줄)을 [(이름, 설명)] 로"""
+    try:
+        proc = subprocess.run(["agy", "-p", *args, "--output-format", "text"], capture_output=True, text=True, timeout=25)
+    except Exception:
+        return []
+    rows = []
+    for line in (proc.stdout or "").splitlines():
+        parts = line.split("\t", 1)
+        if len(parts) == 2 and parts[0].strip() and not parts[0].startswith(("ERROR", "Fetching")):
+            rows.append((parts[0].strip(), parts[1].strip()))
+    return rows
+
+
+def _front_matter(path):
+    """SKILL.md·명령 파일 맨 위의 name·description"""
+    meta = {}
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            text = f.read(4000)
+    except OSError:
+        return meta
+    m = re.match(r"^---\s*\n(.*?)\n---", text, re.S)
+    if m:
+        lines = m.group(1).splitlines()
+        i = 0
+        while i < len(lines):
+            line = lines[i]
+            i += 1
+            if ":" not in line or line.startswith((" ", "\t")):
+                continue
+            k, v = line.split(":", 1)
+            v = v.strip()
+            if v in (">", "|", ">-", "|-"):
+                # 여러 줄로 쓴 값: 들여쓴 줄을 이어 붙임
+                block = []
+                while i < len(lines) and (lines[i].startswith((" ", "\t")) or not lines[i].strip()):
+                    block.append(lines[i].strip())
+                    i += 1
+                v = " ".join(b for b in block if b)
+            meta[k.strip()] = v.strip("\"'")
+    if "description" not in meta:
+        body = text[m.end():] if m else text
+        first = next((ln.strip().lstrip("# ") for ln in body.splitlines() if ln.strip()), "")
+        meta["description"] = first[:160]
+    return meta
+
+
+def fetch_commands(kind):
+    """앱의 / 목록에 보여줄 CLI 의 명령과 스킬: [{command, description, type}]"""
+    items = []
+    if kind == "agy":
+        for name, desc in _tab_lines(["/help"]):
+            items.append({"command": name.split()[0], "description": desc, "type": "command"})
+        for name, desc in _tab_lines(["/skills"]):
+            items.append({"command": "/" + name.split()[0], "description": desc, "type": "skill"})
+    else:
+        base = os.path.expanduser("~/.claude")
+        for path in sorted(glob.glob(os.path.join(base, "skills", "*", "SKILL.md"))):
+            meta = _front_matter(path)
+            name = meta.get("name") or os.path.basename(os.path.dirname(path))
+            items.append({"command": "/" + name, "description": meta.get("description", ""), "type": "skill"})
+        for path in sorted(glob.glob(os.path.join(base, "commands", "**", "*.md"), recursive=True)):
+            meta = _front_matter(path)
+            name = os.path.splitext(os.path.relpath(path, os.path.join(base, "commands")))[0].replace(os.sep, ":")
+            items.append({"command": "/" + name, "description": meta.get("description", ""), "type": "command"})
+    seen, out = set(), []
+    for it in items:
+        if it["command"] not in seen:
+            seen.add(it["command"])
+            out.append(it)
+    return out
 
 
 def fetch_claude_models():
@@ -752,7 +832,7 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(401, {"error": "Unauthorized"})
             return
         if self.path == "/health":
-            self._send_json(200, {"status": "ok", "endpoints": ["/claude", "/agy", "/exec", "/sessions", "/progress"]})
+            self._send_json(200, {"status": "ok", "version": BRIDGE_VERSION, "endpoints": ["/claude", "/agy", "/exec", "/sessions", "/progress", "/commands"]})
         elif self.path.startswith("/filestat") or self.path.startswith("/download"):
             from urllib.parse import urlparse, parse_qs
             qs = parse_qs(urlparse(self.path).query)
@@ -801,6 +881,19 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             sid = (qs.get("id") or [""])[0]
             msgs = load_agy_messages(sid) if kind == "agy" else load_claude_messages(sid)
             self._send_json(200, {"messages": msgs})
+        elif self.path.startswith("/commands"):
+            from urllib.parse import urlparse, parse_qs
+            qs = parse_qs(urlparse(self.path).query)
+            kind = (qs.get("kind") or ["agy"])[0]
+            now = time.time()
+            cached = COMMANDS_CACHE.get(kind)
+            if cached and now - cached[0] < 600:
+                commands = cached[1]
+            else:
+                commands = fetch_commands("agy" if kind == "agy" else "claude")
+                if commands:
+                    COMMANDS_CACHE[kind] = (now, commands)
+            self._send_json(200, {"commands": commands})
         elif self.path.startswith("/models"):
             from urllib.parse import urlparse, parse_qs
             qs = parse_qs(urlparse(self.path).query)

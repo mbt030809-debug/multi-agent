@@ -1159,6 +1159,13 @@ fun SessionPane(
             } else null
             val readsCommands = webQuery != null && connection != null && connection.readsWebEffort() &&
                 connection.kind != ConnectionKind.GEMINI_WEB
+            // 로컬 브릿지 연결은 CLI(agy·Claude Code)의 명령·스킬을 브릿지에서 읽음
+            val bridgeCliKind = connection?.takeIf { it.kind == ConnectionKind.REMOTE_CONTROL }
+                ?.let { if (it.endpointUrl.lowercase().contains("/agy")) "agy" else "claude" }
+            var cliCommands by remember(connection?.id) { mutableStateOf<List<GitBridgeClient.CliCommand>>(emptyList()) }
+            LaunchedEffect(connection?.id, slashOpen) {
+                if (bridgeCliKind != null && slashOpen && cliCommands.isEmpty()) cliCommands = GitBridgeClient.fetchCommands(bridgeCliKind)
+            }
             var webCommands by remember(session.id, connection?.id, webQuery) { mutableStateOf<List<String>?>(null) }
             LaunchedEffect(session.id, connection?.id, webQuery) {
                 val query = webQuery
@@ -1174,9 +1181,12 @@ fun SessionPane(
             }
             if (slashOpen) {
                 val query = inputText.lowercase()
+                val cliSkills = cliCommands.map {
+                    SlashSkill(it.command, if (it.isSkill) "스킬" else "명령", it.description, "${it.command} ")
+                }
                 val appSkills = builtInSkills + customSkills.map {
                     SlashSkill(it.command, it.title, it.description, it.promptTemplate)
-                }
+                } + cliSkills.filter { c -> builtInSkills.none { it.command == c.command } && customSkills.none { it.command == c.command } }
                 // 웹 항목은 웹이 검색한 결과 그대로 위에 둠. 이름이 겹치면 앱 항목만 씀
                 val appCommands = appSkills.map { it.command }.toSet()
                 val webSkills = webCommands.orEmpty().map { "/$it" }.filter { it !in appCommands }
