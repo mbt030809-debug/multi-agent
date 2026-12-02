@@ -215,13 +215,16 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         isAppInForeground = true
-        headlessWebBridge.resumeAll()
-        headlessWebBridge.setAppForeground(true)
+        // 오류 화면만 띄운 경우에는 앱 본체(웹 브리지)가 만들어지지 않았음
+        if (::headlessWebBridge.isInitialized) {
+            headlessWebBridge.resumeAll()
+            headlessWebBridge.setAppForeground(true)
+        }
     }
 
     override fun onPause() {
         isAppInForeground = false
-        headlessWebBridge.setAppForeground(false)
+        if (::headlessWebBridge.isInitialized) headlessWebBridge.setAppForeground(false)
         super.onPause()
     }
 
@@ -229,7 +232,7 @@ class MainActivity : ComponentActivity() {
         if (isFinishing) {
             AgentKeepAliveService.stop(this)
         }
-        headlessWebBridge.destroyAll()
+        if (::headlessWebBridge.isInitialized) headlessWebBridge.destroyAll()
         super.onDestroy()
     }
 }
