@@ -2381,11 +2381,9 @@ fun MainScreen(
                 val transfer = pendingTransfer
                 showNewSessionDialog = false
                 scope.launch {
-                    val trimmedDir = customWorkDir.trim()
-                    val baseDir = trimmedDir.ifBlank { activeProject.workDir }
-                    val wtPath = if (useWorktree && baseDir.isNotBlank()) {
-                        GitBridgeClient.createWorktree(baseDir, title) ?: trimmedDir
-                    } else trimmedDir
+                    val wtPath = if (useWorktree && activeProject.workDir.isNotBlank()) {
+                        GitBridgeClient.createWorktree(activeProject.workDir, title) ?: ""
+                    } else ""
                     val newSess = AgentSession(
                         id = "sess_${UUID.randomUUID()}",
                         projectId = activeProject.id,
