@@ -10,7 +10,7 @@
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
 - 폰: 0.8.71-test31 설치됨 (2026-12-02)
-- 최신 시험판 0.8.71-test42 (`versionCode` 169): `restructure-3-2` 에서 빌드, 수식 그리기는 폰 확인 전. Gemini 수식(한 줄 글자)·링크는 test13 에서 2026-12-01 사용자 확인("된다", 항목별 확인은 아님). 질문 카드는 test6 에서 2026-12-01 사용자 확인
+- 최신 시험판 0.8.71-test43 (`versionCode` 170): `restructure-3-2` 에서 빌드, 수식 그리기는 폰 확인 전. Gemini 수식(한 줄 글자)·링크는 test13 에서 2026-12-01 사용자 확인("된다", 항목별 확인은 아님). 질문 카드는 test6 에서 2026-12-01 사용자 확인
 - 로컬 작업 브랜치: `restructure-3-2` (v0.8.70은 [PR #24](https://github.com/mbt030809-debug/multi-agent/pull/24)로 `main`에 병합됨)
 
 ## 남은 일
@@ -49,7 +49,7 @@
 
 ### 미해결
 
-- [ ] 앱이 갑자기 열리지 않음 (2026-12-02 사용자, test41 설치 뒤로 추정, 원인 미확인). 폰 로그를 못 봐(와이파이 없어 adb 불가) test42 에 오류 기록·오류 화면을 넣음. 다음에 죽으면 다운로드 폴더의 `mbta-crash.txt` 를 읽을 것
+- [ ] 앱이 열리지 않던 것 (2026-12-02, test43 에서 고침, 폰 확인 전): 오류 기록으로 원인을 찾음. 앱이 열리는지, agy 이미지 파일 카드가 보이는지 확인
 - [ ] AI 종류별 표시의 어긋남과 못 가져오는 것: [AI_DISPLAY.md](AI_DISPLAY.md)
 - [ ] Gemini: 웹에는 답이 왔다는데 앱은 응답 대기 (2026-12-02 사용자). 그때 앱의 Gemini 창은 본문 칸이 비고 글이 `사고하는 중` 칸 안에만 있으며 `대답 생성 중지` 버튼이 남아 있었음. 원인 미확인
 - [ ] 답 끝의 마침표가 다음 줄로 떨어짐 (사진 첨부 시험에서 발견, 원인 미확인)
@@ -65,6 +65,14 @@
 - [ ] 예전 인수인계 메모의 "채팅에 노출된 토큰 폐기 후 재발급": 처리 여부 기록 없음
 
 ## 작업 기록
+
+### 2026-12-02: 앱이 열리지 않던 원인 (0.8.71-test43)
+
+- 증상(사용자): 갑자기 앱이 열리지 않고 꺼짐. test42 의 오류 기록(`mbta-crash.txt`)이 원인을 남김: 화면을 다시 그리는 중 `ClassCastException: String cannot be cast to CompositionScopedCoroutineScopeCanceller` (`SessionPane`)
+- 이름은 R8 으로 난독화돼 있어 빌드가 올리는 `mapping.txt`(`MbtA-mapping` 아티팩트)로 되돌려 읽음
+- 원인: `FileRefCards` 가 `if (!exists) return@forEach` 로 건너뛴 뒤 `rememberCoroutineScope()` 를 호출. 기기 파일 카드는 `exists` 가 false → true 로 바뀌면서 기억 칸이 늘어 화면을 다시 그릴 때 깨짐. 숨김 폴더 이미지가 막혀 있어 전환이 없다가, test39 에서 agy 이미지(`file://`)를 허용하자 처음으로 일어남
+- 수정: 카드마다 `FileRefCard` 함수로 나눠 그 안에서 `return`. `return@forEach` 가 SessionPane.kt 에 없도록 시험 추가
+- 빌드가 `mapping.txt` 를 함께 올림
 
 ### 2026-12-02: 앱이 열리지 않을 때 원인을 남기는 기능 (0.8.71-test42)
 

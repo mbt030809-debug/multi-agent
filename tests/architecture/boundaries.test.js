@@ -37,3 +37,9 @@ test('agent·orch·chat·model 은 화면을 참조하지 않음', () => {
 test('chat 은 안드로이드 위젯·컨텍스트를 import 하지 않음 (화면·기기 기능은 ChatEnv 로 받음)', () => {
   assert.deepStrictEqual(violations('chat', /^\s*import\s+android\./), []);
 });
+
+test('화면 함수 안의 forEach 에서 return@forEach 로 건너뛰지 않음 (건너뛴 뒤에 기억 칸이 늘면 화면을 다시 그릴 때 ClassCastException 으로 앱이 죽음)', () => {
+  // 2026-12-02: FileRefCards 의 `if (!exists) return@forEach` 뒤의 rememberCoroutineScope() 때문에 앱이 열리지 않았음. 카드마다 함수로 나눠 그 안에서 return 함
+  const source = fs.readFileSync(path.join(ROOT, 'ui/SessionPane.kt'), 'utf8');
+  assert.ok(!source.includes('return@forEach'), 'SessionPane.kt 에 return@forEach 가 있음');
+});
