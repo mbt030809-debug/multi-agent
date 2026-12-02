@@ -7,6 +7,7 @@ import com.mbta.app.data.SessionRepository
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AiConnection
 import com.mbta.app.model.ChatMessage
+import com.mbta.app.model.IMPORTED_ID_PREFIX
 import com.mbta.app.model.ConnectionKind
 import com.mbta.app.model.MessageRole
 import com.mbta.app.model.availableModelsFor
@@ -136,8 +137,12 @@ class HandoffRunner(
             role = MessageRole.SYSTEM,
             content = if (request.autoSend) title else "$title\n\n$body"
         )
+        // AI 에게는 전문을 한 글로 보내지만, 받는 세션 화면에는 이전 대화가 말풍선 그대로 보이게 복사해 둠
+        val copies = messages.map {
+            it.copy(id = IMPORTED_ID_PREFIX + UUID.randomUUID(), inputTokens = 0L, outputTokens = 0L)
+        }
         env.onDelivering(current.id, receiving.id)
-        repo.update { list -> list.map { if (it.id == receiving.id) it.copy(messages = it.messages + banner) else it } }
+        repo.update { list -> list.map { if (it.id == receiving.id) it.copy(messages = it.messages + banner + copies) else it } }
         // 받는 세션이 응답 중이면 대기열에 들어감
         if (request.autoSend) find(receiving.id)?.let { chat.send(it, target, body) }
         // 요약하는 동안 원래 세션에 쌓인 대기열은 이어서 보냄

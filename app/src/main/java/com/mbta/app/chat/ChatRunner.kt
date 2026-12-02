@@ -165,7 +165,8 @@ class ChatRunner(
             role = MessageRole.USER,
             content = textRaw
         )
-        val historyBefore = session.messages
+        // 세션 전달로 화면에만 복사해 둔 이전 대화는 다시 보내지 않음 (전문은 전달 글로 이미 보냄)
+        val historyBefore = session.messages.filterNot { it.id.startsWith(com.mbta.app.model.IMPORTED_ID_PREFIX) }
         val isWeb = targetConn.usesHiddenWebBridge()
         val isBridgeKind = !isWeb && (effectiveConn.kind == ConnectionKind.REMOTE_CONTROL || effectiveConn.kind == ConnectionKind.TERMUX_CLI)
         // 웹·CLI 는 기다리는 동안 보여줄 자리를 먼저 만들고, API 는 답이 온 뒤에 추가

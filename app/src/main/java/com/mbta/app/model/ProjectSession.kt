@@ -30,6 +30,12 @@ enum class MessageRole {
 /** 웹 대화 기록(Claude Code 웹의 기록 API)에서 읽은 글의 id 앞부분. 화면에서 읽은 글과 달리 대화 전체가 빠짐없이 들어 있음 */
 const val FROM_LOG_ID_PREFIX = "log_"
 
+/**
+ * 세션 전달로 받는 세션 화면에 복사해 보여주는 이전 대화의 id 앞부분.
+ * 화면에만 보이는 것이라 AI 에게 다시 보내는 대화 기록(API 연결의 history)에서는 뺌 (전문은 전달 글로 이미 보냄)
+ */
+const val IMPORTED_ID_PREFIX = "imp_"
+
 @Serializable
 data class ChatMessage(
     val id: String,

@@ -6,6 +6,9 @@ import com.mbta.app.model.MessageRole
 
 /** 세션 전달에 쓰는 글 (요약 요청문, 요약 검사, 새 AI에게 보낼 인수인계 글) */
 object HandoffText {
+    /** 새 AI에게 보내는 인수인계 글의 첫 글자. 화면에서는 이 글을 접어서 보여줌 */
+    const val CONTEXT_PREFIX = "[세션 인수인계 —"
+
     /** 요약을 만드는 동안 대화에 잠깐 두는 안내의 시작 글자 */
     const val PROGRESS_PREFIX = "⏳ 인수인계 요약 중"
 
@@ -76,7 +79,7 @@ object HandoffText {
         summaryAuthor: String,
         gitSnapshot: String
     ): String = buildString {
-        append("[세션 인수인계 — 기존 세션 '$sessionTitle' ($fromName → $toName)]\n")
+        append("$CONTEXT_PREFIX 기존 세션 '$sessionTitle' ($fromName → $toName)]\n")
         append("[현재 프로젝트] $projectName")
         if (workDir.isNotBlank()) append(" · 작업 경로: $workDir")
         append("\n※ 이어서 작업할 대상은 위 프로젝트입니다. 아래 과거 대화에 등장하는 다른 프로젝트·앱(예: 키보드 앱)은 이미 끝났거나 별개 작업이므로, 사용자가 명시하지 않는 한 그쪽으로 작업하지 마세요. 최근 대화 원문을 최우선으로 따르세요.\n")

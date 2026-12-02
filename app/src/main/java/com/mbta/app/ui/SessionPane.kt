@@ -2261,10 +2261,16 @@ private fun ChatBubble(
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)) {
                         val msgAtts = remember(message.content) { parseAttMarker(message.content) }
-                        val shownText = remember(message.content) { stripAttMarker(message.content) }
+                        val fullText = remember(message.content) { stripAttMarker(message.content) }
+                        // 새 AI 에게 보낸 인수인계 전문은 화면에서 접어 둠 (이전 대화는 위에 말풍선으로 복사돼 있음)
+                        val isHandoffBody = fullText.startsWith(HandoffText.CONTEXT_PREFIX)
+                        var expandedHandoff by remember(message.id) { mutableStateOf(false) }
+                        val shownText = if (isHandoffBody && !expandedHandoff) {
+                            fullText.lineSequence().first() + "\n📜 이전 대화 전문을 함께 보냈습니다 (${fullText.length}자) · 눌러서 펼치기"
+                        } else fullText
                         // 첨부 파일/이미지는 위에, 내 명령은 아래에 배치
                         if (msgAtts.isNotEmpty()) MessageAttachmentStrip(msgAtts)
-                        SelectionContainer {
+                        SelectionContainer(modifier = if (isHandoffBody) Modifier.clickable { expandedHandoff = !expandedHandoff } else Modifier) {
                             Text(
                                 text = if (isCli) "$ $shownText" else shownText,
                                 fontSize = (11.5f * fontScale).sp,

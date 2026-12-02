@@ -10,6 +10,7 @@ import com.mbta.app.data.SessionStorage
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AiConnection
 import com.mbta.app.model.ChatMessage
+import com.mbta.app.model.IMPORTED_ID_PREFIX
 import com.mbta.app.model.ConnectionKind
 import com.mbta.app.model.MessageRole
 import com.mbta.app.model.Project
@@ -142,8 +143,9 @@ class HandoffRunnerTest {
     fun withoutAutoSendHandoffIsOnlyShownInReceivingSession() = runBlocking {
         val f = Fixture(this)
         f.runner.start(f.request(smart = false, autoSend = false))
-        until { f.env.deliveredTo != null && f.receiver.messages.size == 2 }
-        assertTrue(f.receiver.messages.last().content.contains("글6"))
+        // 받는 쪽의 이전 글 + 안내(전문 포함) + 이전 대화 복사본
+        until { f.env.deliveredTo != null && f.receiver.messages.size == earlier.size + 1 + talk.size }
+        assertTrue(f.receiver.messages[earlier.size].content.contains("글6"))
         assertTrue(f.direct.requests.isEmpty())
         assertEquals(talk, f.session.messages)
     }
@@ -240,6 +242,23 @@ class HandoffRunnerTest {
         assertTrue(f.direct.requests[0].prompt.contains("글1") && f.direct.requests[0].prompt.contains("글6"))
         f.direct.replies[0].complete(AgentReply("확인"))
         until { f.state.sendingMap["r"] == false }
+    }
+
+    @Test
+    fun previousConversationIsCopiedAsBubblesButNotSentAgain() = runBlocking {
+        val f = Fixture(this)
+        f.runner.start(f.request(smart = false))
+        until { f.direct.replies.size == 1 }
+        val copies = f.receiver.messages.filter { it.id.startsWith(IMPORTED_ID_PREFIX) }
+        // 화면에는 이전 대화가 같은 순서·같은 글·같은 말하는 사람으로 보임
+        assertEquals(talk.map { it.content to it.role }, copies.map { it.content to it.role })
+        // 새 AI 에게는 전문이 한 번만 가고, 복사본이 대화 기록으로 또 가지 않음
+        assertTrue(f.direct.requests[0].history.none { it.id.startsWith(IMPORTED_ID_PREFIX) })
+        assertEquals(1, f.direct.requests.size)
+        f.direct.replies[0].complete(AgentReply("확인"))
+        until { f.state.sendingMap["r"] == false }
+        // 원래 세션은 그대로
+        assertEquals(talk, f.session.messages)
     }
 
     @Test
