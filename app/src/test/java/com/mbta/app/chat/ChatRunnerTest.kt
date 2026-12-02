@@ -169,6 +169,9 @@ class ChatRunnerTest {
         web.reply.complete(AgentReply("1. 가\n2. 나\n어느 쪽으로 진행할까요?"))
         until { web.prompts.size == 2 }
         assertEquals(listOf("하나", "대기"), web.prompts)
+        // 두 번째 글의 답도 끝내야 시험이 기다리지 않고 끝남
+        web.reply.complete(AgentReply("끝"))
+        until { f.state.sendingMap["s"] == false }
     }
 
     @Test
