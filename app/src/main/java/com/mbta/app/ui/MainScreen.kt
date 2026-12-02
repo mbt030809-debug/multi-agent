@@ -2288,6 +2288,7 @@ fun MainScreen(
             onPickExisting = handlePickExisting,
             enabledConnections = enabledConnections,
             hasWorkDir = activeProject.workDir.isNotBlank(),
+            defaultWorkDir = activeProject.workDir,
             defaultIndex = validProjectSessions.size + 1,
             transfer = pendingTransfer?.let { pending ->
                 TransferUi(
@@ -2317,7 +2318,7 @@ fun MainScreen(
             },
             phoneBusy = phoneServerJob?.isActive == true,
             phoneStatus = phoneServerStatus,
-            onCreate = { title, connId, useWorktree, phone ->
+            onCreate = { title, connId, useWorktree, phone, customWorkDir ->
                 val conn = enabledConnections.find { it.id == connId } ?: return@NewSessionDialog
                 val transfer = pendingTransfer
                 if (phone != null) {
@@ -2356,9 +2357,11 @@ fun MainScreen(
                 }
                 showNewSessionDialog = false
                 scope.launch {
-                    val wtPath = if (useWorktree && activeProject.workDir.isNotBlank()) {
-                        GitBridgeClient.createWorktree(activeProject.workDir, title) ?: ""
-                    } else ""
+                    val trimmedDir = customWorkDir.trim()
+                    val baseDir = trimmedDir.ifBlank { activeProject.workDir }
+                    val wtPath = if (useWorktree && baseDir.isNotBlank()) {
+                        GitBridgeClient.createWorktree(baseDir, title) ?: trimmedDir
+                    } else trimmedDir
                     val newSess = AgentSession(
                         id = "sess_${UUID.randomUUID()}",
                         projectId = activeProject.id,
@@ -2378,9 +2381,11 @@ fun MainScreen(
                 val transfer = pendingTransfer
                 showNewSessionDialog = false
                 scope.launch {
-                    val wtPath = if (useWorktree && activeProject.workDir.isNotBlank()) {
-                        GitBridgeClient.createWorktree(activeProject.workDir, title) ?: ""
-                    } else ""
+                    val trimmedDir = customWorkDir.trim()
+                    val baseDir = trimmedDir.ifBlank { activeProject.workDir }
+                    val wtPath = if (useWorktree && baseDir.isNotBlank()) {
+                        GitBridgeClient.createWorktree(baseDir, title) ?: trimmedDir
+                    } else trimmedDir
                     val newSess = AgentSession(
                         id = "sess_${UUID.randomUUID()}",
                         projectId = activeProject.id,
@@ -2686,6 +2691,7 @@ private fun formatExternalSessionTime(updatedAt: Long, updatedLabel: String): St
 private fun NewSessionDialog(
     enabledConnections: List<AiConnection>,
     hasWorkDir: Boolean,
+    defaultWorkDir: String = "",
     defaultIndex: Int,
     onDismiss: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -2694,7 +2700,7 @@ private fun NewSessionDialog(
     onPickExisting: (AiConnection, com.mbta.app.webview.ExternalSessionItem) -> Unit = { _, _ -> },
     /** 세션 전달로 열면 열린 세션 / 새 세션 탭과 전달 방식이 붙음 */
     transfer: TransferUi? = null,
-    onCreate: (title: String, connectionId: String, useWorktree: Boolean, phone: PhoneRemote?) -> Unit,
+    onCreate: (title: String, connectionId: String, useWorktree: Boolean, phone: PhoneRemote?, customWorkDir: String) -> Unit,
     /** 폰에서 서버를 켜는 중이면 true, status 는 진행·실패 안내 */
     phoneBusy: Boolean = false,
     phoneStatus: String? = null,
@@ -2736,6 +2742,8 @@ private fun NewSessionDialog(
     val dialogContext = LocalContext.current
     var phone by remember { mutableStateOf(PhoneRemote.load(dialogContext)) }
     val offersPhone = !isOrchMode && mainConn?.kind == ConnectionKind.REMOTE_WEB
+    val offersBridgeDir = !isOrchMode && (mainConn?.kind == ConnectionKind.REMOTE_CONTROL || mainConn?.kind == ConnectionKind.TERMUX_CLI)
+    var bridgeWorkDir by remember(defaultWorkDir) { mutableStateOf(defaultWorkDir) }
 
     val titleC: @Composable () -> Unit = { Text(if (transfer != null) "세션 전달" else if (isOrchMode) "새 Orch 세션" else "새 하위 세션", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
     val newSessionC: @Composable () -> Unit = {
@@ -2941,6 +2949,16 @@ private fun NewSessionDialog(
                     }
 
                     if (offersPhone) PhoneRemoteOption(phone, phoneStatus) { phone = it }
+                    if (offersBridgeDir) {
+                        OutlinedTextField(
+                            value = bridgeWorkDir,
+                            onValueChange = { bridgeWorkDir = it },
+                            label = { Text("작업 폴더 (예: ~/MbtA)", fontSize = 12.sp) },
+                            placeholder = { Text("비우면 프로젝트 경로 또는 홈(~) 사용", fontSize = 12.sp) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
 
                     if (hasWorkDir) {
                         Row(
@@ -2992,7 +3010,8 @@ private fun NewSessionDialog(
                             } else {
                                 onCreate(
                                     title.trim().ifEmpty { "세션 $defaultIndex" }, id, useWorktree,
-                                    phone.takeIf { offersPhone && it.enabled }
+                                    phone.takeIf { offersPhone && it.enabled },
+                                    if (offersBridgeDir) bridgeWorkDir else ""
                                 )
                             }
                         }

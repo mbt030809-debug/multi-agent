@@ -10,7 +10,7 @@
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
 - 폰: 0.8.71-test46 설치됨 (2026-12-03, adb), 가상 화면에서 실행·파일 카드·사용량(`96%`)·탭 이름(`세션 7`)·브릿지 v4 확인 완료
-- 최신 시험판 0.8.71-test47 (`versionCode` 174): `restructure-3-2` 에서 빌드 (본문 `file://` 링크, 선택지 백틱·링크 문구 보존 포함)
+- 최신 시험판 0.8.71-test48 (`versionCode` 175): `restructure-3-2` 에서 빌드 (브릿지 `~` 경로 확장 및 새 세션 작업 폴더 입력칸 추가 포함)
 - 로컬 작업 브랜치: `restructure-3-2` (v0.8.70은 [PR #24](https://github.com/mbt030809-debug/multi-agent/pull/24)로 `main`에 병합됨)
 
 ## 앞으로 할 일
@@ -42,6 +42,11 @@
 - [ ] 보고 있지 않은 세션이나 다른 앱에 30초 넘게 다녀오면 웹이 닫혀 다시 불러올 수 있음 (유지 시 메모리·배터리 증가와 트레이드오프)
 
 ## 작업 기록
+
+### 2026-12-03: 브릿지 ~ 경로 확장 및 새 세션 작업 폴더 입력칸 추가 (0.8.71-test48)
+
+- `scripts/mbta-bridge.py` (`BRIDGE_VERSION = 5`): `run_cli`가 `os.path.expanduser`로 `~` 경로를 확장하도록 수정 (`~/MbtA` 같은 경로가 홈 폴더로 빠지던 문제 해결), `mbta-bridge.sh` 요구 버전을 5로 상향
+- `MainScreen.kt` (`NewSessionDialog`): 브릿지(`REMOTE_CONTROL`)·Termux CLI 새 세션 생성 창에 `작업 폴더 (예: ~/MbtA)` 입력칸 추가 (기본값은 프로젝트 경로, 입력 시 세션별 `worktreePath`로 저장돼 `cwd`로 전달)
 
 ### 2026-12-03: 본문 file:// 마크다운 링크 표시 및 선택지 백틱·링크 문구 보존 (0.8.71-test47)
 

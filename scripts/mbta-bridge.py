@@ -22,7 +22,7 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 4
+BRIDGE_VERSION = 5
 
 SESSION_FILE = os.path.expanduser("~/.cache/mbta-bridge-sessions.json")
 SESSION_LOCK = threading.Lock()
@@ -545,7 +545,8 @@ def load_claude_messages(sid, limit=40):
 
 
 def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, session_key=""):
-    work_dir = cwd if (cwd and os.path.isdir(cwd)) else None
+    expanded = os.path.expanduser(cwd.strip()) if isinstance(cwd, str) and cwd.strip() else ""
+    work_dir = expanded if (expanded and os.path.isdir(expanded)) else None
     if not progress_key:
         return subprocess.run(cmd, cwd=work_dir, capture_output=True, text=True, timeout=timeout)
     with PROGRESS_LOCK:
