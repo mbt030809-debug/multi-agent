@@ -1213,7 +1213,7 @@ fun SessionPane(
             }
 
             if (connection.kind == ConnectionKind.REMOTE_CONTROL || connection.kind == ConnectionKind.TERMUX_CLI) {
-                BridgeBar()
+                BridgeBar(sessionKey = session.id)
             }
             if (connection.usesHiddenWebBridge()) {
                 ReconnectBar(

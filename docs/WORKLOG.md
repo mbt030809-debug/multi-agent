@@ -10,7 +10,7 @@
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
 - 폰: 0.8.71-test46 설치됨 (2026-12-03, adb), 가상 화면에서 실행·파일 카드·사용량(`96%`)·탭 이름(`세션 7`)·브릿지 v4 확인 완료
-- 최신 시험판 0.8.71-test48 (`versionCode` 175): `restructure-3-2` 에서 빌드 (브릿지 `~` 경로 확장 및 새 세션 작업 폴더 입력칸 추가 포함)
+- 최신 시험판 0.8.71-test49 (`versionCode` 176): `restructure-3-2` 에서 빌드 (브릿지·리모트 자동 재실행, X 취소·재시도 버튼 포함)
 - 로컬 작업 브랜치: `restructure-3-2` (v0.8.70은 [PR #24](https://github.com/mbt030809-debug/multi-agent/pull/24)로 `main`에 병합됨)
 
 ## 앞으로 할 일
@@ -42,6 +42,14 @@
 - [ ] 보고 있지 않은 세션이나 다른 앱에 30초 넘게 다녀오면 웹이 닫혀 다시 불러올 수 있음 (유지 시 메모리·배터리 증가와 트레이드오프)
 
 ## 작업 기록
+
+### 2026-12-03: 브릿지·리모트 세션 진입 시 자동 재실행 및 X 취소·재시도 (0.8.71-test49)
+
+- 요청(사용자): 앱을 껐다 켜거나 연결이 끊겼을 때 세션을 보면 자동으로 브릿지 켜기·리모트 재실행이 바로 시작되고, 진행 중 `X` 버튼으로 취소, 취소·실패 뒤 `재시도` 버튼으로 재시도. 다른 세션 탭에 갔다 돌아오면 다시 자동 실행
+- 수정:
+  - `ReconnectBar.kt`: `ReconnectBar`·`BridgeBar`가 끊김 감지 + Termux 권한 보유 시 자동으로 켜기/재실행 시작. 진행 중 `NoticeBar(working = true)` + `Close(X)` 취소 버튼, 취소·실패 시 `재시도` 버튼 표시. 탭 전환 시 `remember(key, remoteKey)` / `remember(sessionKey)` 초기화로 재진입 시 다시 자동 실행
+  - `SessionPane.kt`: `BridgeBar(sessionKey = session.id)` 전달
+  - `ReconnectAutoTest.kt`: `shouldAutoReconnect` 조건 단위 테스트 추가
 
 ### 2026-12-03: 브릿지 ~ 경로 확장 및 새 세션 작업 폴더 입력칸 추가 (0.8.71-test48)
 
