@@ -1238,8 +1238,9 @@ fun SessionPane(
             if (webActivity != null && webQuestion == null) {
                 WebActivityBar(webActivity, connection)
             }
-            // 웹이 작업 중이라고 표시하면 글이 안 늘어도 멈춘 것이 아님
-            if (isSending && !isSummarizing && stalledSec > 0L && webQuestion == null && webActivity == null) {
+            // 웹이 작업 이름·시간 등을 보여주면 멈춘 것이 아님. 단 중지 버튼만 남고 60초 이상 변화가 없으면 멈춤 안내
+            val stalledWithNoDetail = webActivity == null || (!hasDetailedWebActivity(webActivity) && stalledSec >= 60L)
+            if (isSending && !isSummarizing && stalledSec > 0L && webQuestion == null && stalledWithNoDetail) {
                 NoticeBar("${stalledSec}초째 멈춤 · 재시도 시 중복 가능") {
                     NoticeAction("재시도", onClick = onRetryStalled)
                     NoticeAction("중지", onClick = onCancelSending)

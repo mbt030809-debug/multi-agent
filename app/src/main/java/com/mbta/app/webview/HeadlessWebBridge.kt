@@ -3741,7 +3741,7 @@ class HeadlessWebBridge(
                     }
                 }
                 var isPre = (tag === 'pre');
-                var block = st ? (st.display !== 'inline' && st.display !== 'inline-block' && st.display !== 'contents')
+                var block = st ? (st.display.indexOf('inline') !== 0 && st.display !== 'contents' && st.display !== 'ruby')
                                : /^(div|p|pre|li|ul|ol|h[1-6]|table|tr|blockquote)$/.test(tag);
                 var hardBlock = /^(p|ul|ol|table)$/.test(tag) && !(/^(ul|ol)$/.test(tag) && listDepth(node) > 0);
                 var BRK = hardBlock ? '\u0002' : '\u0001';

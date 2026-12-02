@@ -4,9 +4,9 @@ const assert = require('node:assert');
 const vm = require('node:vm');
 const { sharedScript } = require('./extract');
 
-function el(tag, { cls = [], attrs = {}, text, inline = false } = {}, ...children) {
+function el(tag, { cls = [], attrs = {}, text, inline = false, display } = {}, ...children) {
   const node = {
-    nodeType: 1, tagName: tag.toUpperCase(), shadowRoot: null, inline,
+    nodeType: 1, tagName: tag.toUpperCase(), shadowRoot: null, inline, display,
     classList: { contains: c => cls.includes(c) },
     getAttribute: n => (n in attrs ? attrs[n] : null),
     childNodes: text === undefined ? children : [{ nodeType: 3, nodeValue: text }, ...children],
@@ -22,7 +22,7 @@ function el(tag, { cls = [], attrs = {}, text, inline = false } = {}, ...childre
 }
 
 function load() {
-  const context = { window: { getComputedStyle: n => ({ display: n.inline ? 'inline' : 'block', visibility: 'visible' }) } };
+  const context = { window: { getComputedStyle: n => ({ display: n.display || (n.inline ? 'inline' : 'block'), visibility: 'visible' }) } };
   vm.createContext(context);
   vm.runInContext(sharedScript('ROW_TEXT_JS'), context);
   return context;
@@ -182,4 +182,10 @@ test('Claude Code 웹: 진행 중인 단계 표시는 빼고, 끝난 단계는 �
   assert.strictEqual(row(step('done', '실행됨 명령 2개')), '확인하겠습니다.\n\n실행됨 명령 2개');
   // 같은 글 두 줄과 시간처럼 보이는 실제 답은 그대로
   assert.strictEqual(load().rowText(el('div', {}, ...['네', '네', '11초'].map(text => el('p', { text })))), '네\n\n네\n\n11초');
+});
+
+test('inline-flex 요소 뒤의 마침표가 다음 줄로 떨어지지 않음', () => {
+  const chip = el('span', { text: '파일', display: 'inline-flex' });
+  const p = el('p', { text: '첨부된 ' }, chip, { nodeType: 3, nodeValue: '.' });
+  assert.strictEqual(load().rowText(el('div', {}, p)), '첨부된 파일.');
 });
