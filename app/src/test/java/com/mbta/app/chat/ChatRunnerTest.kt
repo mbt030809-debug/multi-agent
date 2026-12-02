@@ -157,6 +157,21 @@ class ChatRunnerTest {
     }
 
     @Test
+    fun queuedMessageIsSentEvenWhenTheAnswerLooksLikeAQuestion() = runBlocking {
+        val gemini = AiConnection(id = "g", name = "Gemini", kind = ConnectionKind.GEMINI_WEB, endpointUrl = "https://gemini.google.com/app")
+        val web = ManualWeb()
+        val f = Fixture(this, gemini, web = web)
+        f.runner.send(f.session, gemini, "하나")
+        until { web.prompts.size == 1 }
+        f.runner.send(f.session, gemini, "대기")
+        assertEquals(listOf("대기"), f.state.queuedPromptsMap["s"])
+        // 선택지와 질문으로 끝나는 답: 글 모양으로 보류하지 않고 바로 다음 글을 보냄
+        web.reply.complete(AgentReply("1. 가\n2. 나\n어느 쪽으로 진행할까요?"))
+        until { web.prompts.size == 2 }
+        assertEquals(listOf("하나", "대기"), web.prompts)
+    }
+
+    @Test
     fun messagesWaitWhileQuestionIsOpenAndFollowItInOrder() = runBlocking {
         val f = Fixture(this, api)
         f.runner.onWebQuestion("s", "{\"question\":\"q\"}")

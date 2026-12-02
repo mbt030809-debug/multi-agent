@@ -1062,6 +1062,25 @@ fun MainScreen(
         }
     }
 
+    // 대기열이 있는 웹 세션은 앱이 화면에 없어도 답이 끝나는 것을 빨리 알아야 바로 다음 글을 보냄
+    LaunchedEffect(Unit) {
+        androidx.compose.runtime.snapshotFlow {
+            sessions.mapNotNull { s ->
+                val conn = connections.find { it.id == s.connectionId }
+                if (conn != null && conn.usesHiddenWebBridge() && queuedPromptsMap[s.id].orEmpty().isNotEmpty())
+                    com.mbta.app.model.webSessionKey(conn.id, s.id) else null
+            }.toSet()
+        }.collect { fastKeys ->
+            sessions.forEach { s ->
+                val conn = connections.find { it.id == s.connectionId } ?: return@forEach
+                if (conn.usesHiddenWebBridge()) {
+                    val key = com.mbta.app.model.webSessionKey(conn.id, s.id)
+                    headlessWebBridge.setFastCheck(key, key in fastKeys)
+                }
+            }
+        }
+    }
+
     // 로컬 브릿지 연결의 한도는 시작할 때 한 번만 읽으면 그때 브릿지가 꺼져 있었을 때 영영 비므로, 보는 동안 주기적으로 읽음
     LaunchedEffect(lifecycleOwner, enabledConnections.size) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {

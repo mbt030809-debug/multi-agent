@@ -689,8 +689,16 @@ class HeadlessWebBridge(
         applyCheckIntervals()
     }
 
+    /** 앱이 화면에 없어도 답이 끝나자마자 다음 글을 보내야 하는 창 (대기열이 있는 세션) */
+    private val fastKeys = mutableSetOf<String>()
+
+    fun setFastCheck(key: String, fast: Boolean) {
+        val changed = if (fast) fastKeys.add(key) else fastKeys.remove(key)
+        if (changed) applyCheckIntervals()
+    }
+
     fun checkIntervalFor(key: String): Long =
-        IdleWebViewPolicy.checkIntervalMs(appForeground && key in viewedKeys)
+        IdleWebViewPolicy.checkIntervalMs((appForeground && key in viewedKeys) || key in fastKeys)
 
     private fun applyCheckIntervals() {
         pool.forEach { (key, wv) ->

@@ -318,8 +318,9 @@ class ChatRunner(
             if (env.currentActiveSessionId() != session.id) state.unreadDoneSessions[session.id] = true
             val replies = quickRepliesOf(answer)
             notifyAnswered(answer, replies)
-            // 응답이 끝나면 대기 큐의 다음 메시지를 자동 전송 (질문/권한 대기 중이면 보류)
-            if (replies.isEmpty()) sendNextQueued()
+            // 응답이 끝나면 대기 큐의 다음 메시지를 바로 보냄. 글 모양으로 질문을 추측해 보류하지 않음
+            // (웹에 질문 카드가 실제로 떠 있으면 send 가 대기열에 다시 보관함)
+            sendNextQueued()
         }
 
         fun finishDirect(reply: AgentReply) {
