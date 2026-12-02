@@ -1,12 +1,81 @@
 # MbtA (Multi-Agent Android App)
 
-여러 AI 서비스(Claude, ChatGPT, Gemini), Remote Control, Termux CLI를 하나의 Android 앱에서 탭 전환 및 화면 분할로 동시에 사용할 수 있는 멀티 에이전트 앱입니다.
+여러 AI 서비스(API, 웹 계정, 로컬 CLI 브릿지, Termux 리모트)를 하나의 Android 앱에서 멀티 세션·화면 분할·오케스트레이션으로 함께 사용하는 멀티 에이전트 앱입니다.
 
-## Phase 1 기능
-- **멀티 AI WebView 패널**: Claude, ChatGPT, Gemini, Termux CLI(`http://127.0.0.1:7681`), Remote Control 기본 제공 및 커스텀 패널 추가/편집
-- **영구 세션 유지**: 쿠키/로그인 상태 유지 및 탭 전환 시 리로드 방지
-- **화면 분할 (Split View)**: 단일 / 상하 분할 / 좌우 분할 지원 및 화면 교체
-- **워크스페이스 프리셋**: 자주 쓰는 AI 조합 저장 및 원클릭 복원
+- **플랫폼**: Android (`minSdk 26`, `targetSdk 35`, Kotlin + Jetpack Compose)
+- **현재 버전**: `0.8.71-test46` (`versionCode 173`, 최신 정식판은 [GitHub Releases](https://github.com/mbt030809-debug/multi-agent/releases) 참고)
 
-## APK 다운로드
-GitHub Actions의 **Build MbtA APK** 워크플로우 실행 결과에서 `MbtA-debug-apk` 아티팩트를 다운로드해 설치할 수 있습니다.
+## 주요 기능
+
+### 멀티 AI 연결
+- **API 연결**: Claude API, OpenAI(ChatGPT) API, Gemini API 직접 호출
+- **숨은 웹뷰 원격 연결**: Claude, ChatGPT, Gemini, Claude Code 웹(`claude.ai/code`) 및 Remote 웹 세션을 세션별 독립 WebView로 연결해 네이티브 채팅 UI로 사용 (실시간 갱신, 작업 중 상태 표시, 모델·effort 전환, Claude Code 웹 기록 API 읽기)
+- **로컬 브릿지 (`127.0.0.1:8765`, `scripts/mbta-bridge.py`)**: Termux의 Claude Code(`/claude`), Antigravity CLI(`/agy`), 셸 명령 연동, 세션별 대화 이어가기(`--resume`), 슬래시 명령·스킬 목록(`/commands`), 사용량 조회(`/quota`), 앱 내 `브릿지 꺼짐` 알림에서 자동 시작·버전 갱신
+- **Termux 리모트 (`claude remote-control` / `agy --remote-control`)**: 새 세션의 `이 폰에서 실행`으로 Termux에서 리모트 서버를 자동 기동하고, 끊긴 세션은 `재실행`으로 같은 폴더·대화에 다시 연결
+
+### 세션 관리 & 멀티 에이전트
+- **멀티 세션 & 화면 분할**: 탭 드래그 순서 변경, 단일/분할 화면, 프로젝트 단위 세션 관리
+- **오케스트레이션**: 메인 에이전트가 서브 에이전트를 지휘·반복 실행 (`orch/Conductor.kt`)
+- **세션 전달 (Handoff)**: 원래 대화를 유지한 채 열린 세션이나 새 세션으로 전문 또는 요약 전달. 받는 세션 화면에는 이전 대화를 말풍선 복사본으로 표시(AI 재전송 제외)하고 연쇄 전달 시 중첩 헤더를 정리
+- **대기열 (Queue)**: AI 응답 중이거나 웹 질문 카드 대기 중 보낸 메시지를 대기열에 보관했다가 완료 후 자동 전송
+
+### 대화 UI & 렌더링
+- **선택지 패널 & 질문 카드**: 웹 질문 카드·선택지·권한 승인 요청을 입력창 위 패널로 표시(`✎ 기타` 선택 시에만 키보드 표시), 연결 끊김·답변 멈춤·질문·권한 알림을 `NoticeBar`로 통일
+- **수식·다이어그램·파일 카드**: LaTeX 수식 렌더링(`jlatexmath-android`), Mermaid 다이어그램 렌더링(jsDelivr CDN, 실패 시 코드 표시), `file://` 링크 및 로컬 브릿지 생성 이미지·파일 카드 표시
+
+### 안정성 & 진단
+- **크래시 리포트**: JVM 예외로 앱이 종료되면 오류 기록을 저장해 다음 실행 시 오류 화면에 표시하고 다운로드 폴더에 `mbta-crash.txt`로 저장. CI 빌드 시 R8 `mapping.txt` 아티팩트를 함께 업로드
+
+## 프로젝트 구조
+
+상세한 모듈 역할과 계층 규칙은 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)에 정리되어 있습니다.
+
+```text
+ui → chat · orch → agent → web · network → model
+```
+
+- `app/src/main/java/com/mbta/app/`
+  - `agent/`: AI 요청 단일 진입점(`AgentGateway.kt`), 앱 포트, 텍스트/진행 판정
+  - `chat/`: 대기열·중지·재시도(`ChatRunner.kt`), 세션 전달(`HandoffRunner.kt`), 원격 대화 병합(`RemoteMerge.kt`)
+  - `orch/`: 오케스트레이션 지휘 규칙(`Conductor.kt`, `ConductorProtocol.kt`)
+  - `data/`: 세션 저장소(`SessionRepository.kt`)
+  - `network/`: API·로컬 브릿지·Git 브릿지 클라이언트
+  - `webview/`: 숨은 WebView 풀·자동화·텍스트 정리(`HeadlessWebBridge.kt` 등)
+  - `model/`: 연결·모델·effort·세션 모델(`Connections.kt` 등)
+  - `ui/`: Compose 화면(`MainScreen.kt`, `SessionPane.kt`, `NoticeBar.kt`, `MathText.kt` 등)
+  - `service/`, `util/`: 백그라운드 서비스, Termux 리모트 실행(`TermuxRemote.kt`), 크래시 리포트(`CrashReport.kt`)
+- `app/src/main/assets/`: 웹 사이트별 읽기/중지 스크립트(`web-sites.js`), Termux 실행 스크립트(`mbta-rc.sh`, `mbta-agy.sh`, `mbta-bridge.sh`)
+- `scripts/mbta-bridge.py`: Termux 로컬 브릿지 서버 (`127.0.0.1:8765`)
+- `tests/`: 주입 JS 모의 시험(`tests/injected-js/`) 및 계층 규칙 검사(`tests/architecture/`)
+
+## 실행 · 빌드 · 테스트
+
+### Termux 로컬 브릿지 & 리모트 준비
+1. **로컬 브릿지 실행** (앱의 `브릿지 꺼짐` → `켜기`로도 자동 실행 가능):
+   ```bash
+   python3 ~/MbtA/scripts/mbta-bridge.py
+   ```
+2. **Termux 리모트 실행 권한** (`이 폰에서 실행` / `재실행` 사용 시 1회 설정):
+   - `~/.termux/termux.properties`에 `allow-external-apps = true` 추가 후 `termux-reload-settings`
+   - Android 앱 권한에서 MbtA의 Termux 명령 실행 권한 허용
+
+### 테스트
+```bash
+# 웹 주입 스크립트 및 아키텍처 계층 규칙 검사
+node --test tests/injected-js/*.test.js tests/architecture/*.test.js
+
+# Android Kotlin 단위 테스트
+gradle testDebugUnitTest
+```
+
+### APK 빌드 및 다운로드
+- **로컬 빌드** (JDK 17, Gradle 8.10.2):
+  ```bash
+  gradle assembleRelease
+  ```
+- **GitHub Actions / Releases**: **Build MbtA APK** 워크플로우에서 `MbtA-release-apk`와 `MbtA-mapping` 아티팩트를 생성하며, `main` 브랜치 푸시 시 GitHub Releases에 `MbtA-v<versionName>.apk`가 자동 배포됩니다.
+
+## 관련 문서
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): 코드 구조와 계층 규칙
+- [docs/WORKLOG.md](docs/WORKLOG.md): 변경 이력 및 확인 상태
+- [docs/AI_DISPLAY.md](docs/AI_DISPLAY.md): AI별 표시 차이 및 제약 정리
