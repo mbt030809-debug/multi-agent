@@ -350,17 +350,6 @@ fun MainScreen(
         refreshQuotaForConnection(conn, force = false)
     }
 
-    // 로컬 브릿지 연결의 한도는 시작할 때 한 번만 읽으면 그때 브릿지가 꺼져 있었을 때 영영 비므로, 보는 동안 주기적으로 읽음
-    LaunchedEffect(lifecycleOwner, enabledConnections.size) {
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (true) {
-                enabledConnections.filter { it.kind == ConnectionKind.REMOTE_CONTROL }
-                    .forEach { refreshQuotaForConnection(it, force = false) }
-                kotlinx.coroutines.delay(60_000L)
-            }
-        }
-    }
-
     /** 답 하나의 토큰 사용량과 한도 표시를 반영 */
     fun recordUsage(conn: AiConnection, reply: AgentReply) {
         if (reply.inputTokens > 0L || reply.outputTokens > 0L) {
@@ -1070,6 +1059,17 @@ fun MainScreen(
         } else if (sess.cliSessionId.isNotBlank()) {
             val bridgeKind = if (conn.endpointUrl.lowercase().contains("/agy")) "agy" else "claude"
             applyFetched(sess.id, GitBridgeClient.fetchSessionMessages(bridgeKind, sess.cliSessionId, conn.name))
+        }
+    }
+
+    // 로컬 브릿지 연결의 한도는 시작할 때 한 번만 읽으면 그때 브릿지가 꺼져 있었을 때 영영 비므로, 보는 동안 주기적으로 읽음
+    LaunchedEffect(lifecycleOwner, enabledConnections.size) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                enabledConnections.filter { it.kind == ConnectionKind.REMOTE_CONTROL }
+                    .forEach { refreshQuotaForConnection(it, force = false) }
+                kotlinx.coroutines.delay(60_000L)
+            }
         }
     }
 
