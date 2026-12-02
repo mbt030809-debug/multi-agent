@@ -15,8 +15,8 @@ health() {
     fi
 }
 healthy() { health | grep -q '"status": *"ok"'; }
-# 앱이 쓰는 기능(스킬 목록 등)이 있는 브릿지 버전. 낮으면 옛 복사본이 켜져 있는 것
-need=3
+# 앱이 쓰는 기능(스킬 목록, 초기 세션 ID 저장 등)이 있는 브릿지 버전. 낮으면 옛 복사본이 켜져 있는 것
+need=4
 version=$(health | grep -o '"version": *[0-9]*' | grep -o '[0-9]*$')
 
 if healthy && [ "${version:-0}" -ge "$need" ]; then
@@ -26,7 +26,7 @@ fi
 
 command -v python3 >/dev/null 2>&1 || { echo "python3 를 찾지 못했습니다" >&2; exit 11; }
 py=
-for candidate in "$MBTA_BRIDGE_PY" "$HOME/multi-agent/scripts/mbta-bridge.py" "$HOME/MbtA/scripts/mbta-bridge.py"; do
+for candidate in "$MBTA_BRIDGE_PY" "$HOME/MbtA/scripts/mbta-bridge.py" "$HOME/multi-agent/scripts/mbta-bridge.py"; do
     [ -n "$candidate" ] && [ -f "$candidate" ] || continue
     # 같은 브릿지가 여러 곳에 복사돼 있을 수 있어 가장 최근에 고친 것을 씀
     if [ -z "$py" ] || [ "$candidate" -nt "$py" ]; then py=$candidate; fi

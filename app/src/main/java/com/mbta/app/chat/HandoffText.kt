@@ -2,6 +2,7 @@ package com.mbta.app.chat
 
 import com.mbta.app.agent.stripAskMarker
 import com.mbta.app.model.ChatMessage
+import com.mbta.app.model.IMPORTED_ID_PREFIX
 import com.mbta.app.model.MessageRole
 
 /** 세션 전달에 쓰는 글 (요약 요청문, 요약 검사, 새 AI에게 보낼 인수인계 글) */
@@ -17,6 +18,9 @@ object HandoffText {
 
     /** 새 AI에게 요약과 함께 원문으로 넘기는 마지막 메시지 수 */
     const val RECENT_COUNT = 4
+
+    private const val TRAILING_INSTRUCTION =
+        "위 인수인계 맥락을 정확히 숙지했다면 핵심만 2~3줄로 확인 응답해 주세요. 바로 이어서 작업하겠습니다."
 
     private val sections = listOf(
         "목표",
@@ -42,10 +46,62 @@ object HandoffText {
 
     private fun plain(content: String) = stripAttMarker(stripAskMarker(content))
 
+    /**
+     * 이미 이전 대화 복사본(imp_)이 들어 있는 세션에서 다시 전달할 때,
+     * 복사본과 내용이 겹치는 이전 [세션 인수인계 — ...] 사용자 말풍선은 제외한다.
+     */
+    fun withoutRedundantHandoffs(messages: List<ChatMessage>): List<ChatMessage> {
+        var sawImported = false
+        return messages.filter { m ->
+            if (m.id.startsWith(IMPORTED_ID_PREFIX)) {
+                sawImported = true
+                return@filter true
+            }
+            val isRedundantHandoff = sawImported &&
+                m.role == MessageRole.USER &&
+                m.content.trimStart().startsWith(CONTEXT_PREFIX)
+            !isRedundantHandoff
+        }
+    }
+
+    /**
+     * 웹에서 다시 읽어 온 대화처럼 복사본 없이 [세션 인수인계 — ...] 메시지만 남아 있을 때,
+     * 중첩된 인수인계 머리말·안내문·꼬리말을 재귀적으로 벗겨 평탄한 대화 기록만 남긴다.
+     */
+    fun unwrapNestedHandoff(content: String): String {
+        var text = content.trim()
+        repeat(8) {
+            if (text.startsWith("[User]: $CONTEXT_PREFIX")) {
+                text = text.removePrefix("[User]: ").trimStart()
+            }
+            if (!text.startsWith(CONTEXT_PREFIX)) return text
+            val fullIdx = text.indexOf("\n### 이전 대화 원문\n")
+            val summaryIdx = text.indexOf("\n### 이전 대화 요약")
+            text = when {
+                summaryIdx >= 0 && (fullIdx < 0 || summaryIdx < fullIdx) ->
+                    text.substring(summaryIdx + 1)
+                fullIdx >= 0 ->
+                    text.substring(fullIdx + "\n### 이전 대화 원문\n".length)
+                else -> return text
+            }
+            text = text.trim()
+            if (text.endsWith(TRAILING_INSTRUCTION)) {
+                text = text.removeSuffix(TRAILING_INSTRUCTION).trimEnd()
+            }
+        }
+        return text
+    }
+
     fun transcript(messages: List<ChatMessage>): String = buildString {
-        messages.forEach { m ->
-            val who = if (m.role == MessageRole.USER) "User" else m.agentName.ifBlank { "Assistant" }
-            append("[$who]: ${plain(m.content)}\n\n")
+        withoutRedundantHandoffs(messages).forEach { m ->
+            val text = plain(m.content)
+            if (m.role == MessageRole.USER && text.trimStart().startsWith(CONTEXT_PREFIX)) {
+                val inner = unwrapNestedHandoff(text)
+                if (inner.isNotBlank()) append(inner).append("\n\n")
+            } else {
+                val who = if (m.role == MessageRole.USER) "User" else m.agentName.ifBlank { "Assistant" }
+                append("[$who]: $text\n\n")
+            }
         }
     }.trimEnd()
 
@@ -90,6 +146,6 @@ object HandoffText {
             append("\n### 이전 대화 원문\n").append(transcript(messages)).append('\n')
         }
         if (gitSnapshot.isNotBlank()) append('\n').append(gitSnapshot)
-        append("\n위 인수인계 맥락을 정확히 숙지했다면 핵심만 2~3줄로 확인 응답해 주세요. 바로 이어서 작업하겠습니다.")
+        append('\n').append(TRAILING_INSTRUCTION)
     }
 }

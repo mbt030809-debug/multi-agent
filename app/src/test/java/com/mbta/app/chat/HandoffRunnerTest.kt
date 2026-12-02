@@ -280,4 +280,57 @@ class HandoffRunnerTest {
         assertFalse(closed.messages.last().content.startsWith(HandoffText.PROGRESS_PREFIX))
         assertEquals(talk, closed.messages.dropLast(1))
     }
+
+    @Test
+    fun chainedHandoffDoesNotDuplicateImportedBubblesOrNestHeaders() = runBlocking {
+        val f = Fixture(this)
+        // 1차 전달: s -> r (전체 원문)
+        f.runner.start(f.request(smart = false))
+        until { f.direct.replies.size == 1 }
+        f.direct.replies[0].complete(AgentReply("숙지했습니다"))
+        until { f.state.sendingMap["r"] == false }
+
+        // r 에서 추가 대화 뒤 3번째 세션 c 로 2차 전달
+        f.repo.update { list ->
+            list.map {
+                if (it.id == "r") it.copy(
+                    messages = it.messages + ChatMessage(id = "u_next", role = MessageRole.USER, content = "추가 질문")
+                ) else it
+            } + AgentSession(id = "c", projectId = "p", title = "세션 C", connectionId = helper.id)
+        }
+        f.runner.start(HandoffRequest("r", "c", smartSummary = false, includeGit = false, autoSend = true))
+        until { f.direct.replies.size == 2 }
+        val secondPrompt = f.direct.requests[1].prompt
+        // [세션 인수인계 — 머리말이 한 번만 나와야 함
+        assertEquals(1, Regex(Regex.escape(HandoffText.CONTEXT_PREFIX)).findAll(secondPrompt).count())
+        // 원본 글1·글6·추가 질문이 각각 한 번씩만 포함되어야 함
+        assertEquals(1, Regex("글1").findAll(secondPrompt).count())
+        assertEquals(1, Regex("글6").findAll(secondPrompt).count())
+        assertTrue(secondPrompt.contains("추가 질문"))
+        f.direct.replies[1].complete(AgentReply("확인"))
+        until { f.state.sendingMap["c"] == false }
+    }
+
+    @Test
+    fun nestedHandoffFromWebHistoryIsUnwrapped() {
+        val inner = HandoffText.context(
+            sessionTitle = "세션 1", fromName = "A", toName = "B",
+            projectName = "P", workDir = "", messages = talk.take(2),
+            summary = null, summaryAuthor = "", gitSnapshot = ""
+        )
+        val outer = HandoffText.context(
+            sessionTitle = "세션 2", fromName = "B", toName = "C",
+            projectName = "P", workDir = "",
+            messages = listOf(
+                ChatMessage(id = "w1", role = MessageRole.USER, content = inner),
+                ChatMessage(id = "w2", role = MessageRole.ASSISTANT, content = "숙지했습니다"),
+                ChatMessage(id = "w3", role = MessageRole.USER, content = "후속 질문")
+            ),
+            summary = null, summaryAuthor = "", gitSnapshot = ""
+        )
+        assertEquals(1, Regex(Regex.escape(HandoffText.CONTEXT_PREFIX)).findAll(outer).count())
+        assertTrue(outer.contains("[User]: 글1"))
+        assertTrue(outer.contains("[Assistant]: 글2"))
+        assertTrue(outer.contains("[User]: 후속 질문"))
+    }
 }

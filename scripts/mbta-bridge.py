@@ -22,7 +22,7 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 3
+BRIDGE_VERSION = 4
 
 SESSION_FILE = os.path.expanduser("~/.cache/mbta-bridge-sessions.json")
 SESSION_LOCK = threading.Lock()
@@ -217,6 +217,16 @@ def save_sessions(sessions):
     os.makedirs(os.path.dirname(SESSION_FILE), exist_ok=True)
     with open(SESSION_FILE, "w", encoding="utf-8") as f:
         json.dump(sessions, f, ensure_ascii=False, indent=2)
+
+
+def remember_session_id(session_key, sid):
+    if not session_key or not sid:
+        return
+    with SESSION_LOCK:
+        sessions = load_sessions()
+        if sessions.get(session_key) != sid:
+            sessions[session_key] = sid
+            save_sessions(sessions)
 
 
 def extract_json_payload(stdout_text):
@@ -534,7 +544,7 @@ def load_claude_messages(sid, limit=40):
     return msgs[-limit:]
 
 
-def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False):
+def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, session_key=""):
     work_dir = cwd if (cwd and os.path.isdir(cwd)) else None
     if not progress_key:
         return subprocess.run(cmd, cwd=work_dir, capture_output=True, text=True, timeout=timeout)
@@ -590,6 +600,15 @@ def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False):
                 ev = obj.get("event")
                 tp = obj.get("type")
                 if ev == "init":
+                    init_obj = obj.get("init") if isinstance(obj.get("init"), dict) else {}
+                    init_sid = (
+                        obj.get("conversation_id")
+                        or obj.get("session_id")
+                        or init_obj.get("conversation_id")
+                        or init_obj.get("session_id")
+                        or ""
+                    )
+                    remember_session_id(session_key, init_sid)
                     append_progress(progress_key, "🔗 Antigravity 세션 연결됨")
                 elif ev == "step_update":
                     su = obj.get("step_update") or {}
@@ -627,7 +646,17 @@ def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False):
                                         arr.append(label)
                 elif ev == "result":
                     final_result = obj.get("result")
+                    res_obj = final_result if isinstance(final_result, dict) else {}
+                    res_sid = (
+                        obj.get("conversation_id")
+                        or obj.get("session_id")
+                        or res_obj.get("conversation_id")
+                        or res_obj.get("session_id")
+                        or ""
+                    )
+                    remember_session_id(session_key, res_sid)
                 elif tp == "system" and obj.get("subtype") == "init":
+                    remember_session_id(session_key, obj.get("session_id") or "")
                     append_progress(progress_key, "🔗 Claude 세션 연결됨")
                 elif tp == "assistant":
                     msg = obj.get("message") or {}
@@ -641,6 +670,7 @@ def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False):
                                 append_progress(progress_key, f"💬 {blk['text'][:100].replace(chr(10), ' ')}")
                 elif tp == "result":
                     final_result = obj
+                    remember_session_id(session_key, obj.get("session_id") or "")
             proc.wait(timeout=timeout)
             out = json.dumps(final_result, ensure_ascii=False) if final_result is not None else "".join(stdout_lines)
         else:
@@ -1173,7 +1203,7 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                 if cli_sid:
                     cmd.extend(["--resume", cli_sid])
             ASK_CAPTURE.pop(mbta_session_id, None)
-            proc = run_cli(cmd, cwd=cwd, progress_key=mbta_session_id, stream_mode=True)
+            proc = run_cli(cmd, cwd=cwd, progress_key=mbta_session_id, stream_mode=True, session_key=key)
             if proc.returncode != 0:
                 self._send_json(500, {"error": proc.stderr or proc.stdout or "claude failed"})
                 return
@@ -1227,7 +1257,7 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                     cli_sid = str(data.get("cli_session_id")).strip()
                 if cli_sid:
                     cmd.extend(["--resume", cli_sid])
-            proc = run_cli(cmd, cwd=cwd, progress_key=mbta_session_id, stream_mode=True)
+            proc = run_cli(cmd, cwd=cwd, progress_key=mbta_session_id, stream_mode=True, session_key=key)
             model_warning = ""
             if proc.returncode != 0 and "invalid model selection" in ((proc.stderr or "") + (proc.stdout or "")).lower():
                 fallback_cmd = ["agy", "-p", prompt, "--output-format", "json"]

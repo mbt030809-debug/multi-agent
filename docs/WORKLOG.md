@@ -10,7 +10,7 @@
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
 - 폰: 0.8.71-test44 설치됨 (2026-12-02, adb), 열리는지 확인 전
-- 최신 시험판 0.8.71-test44 (`versionCode` 171): `restructure-3-2` 에서 빌드, 수식 그리기는 폰 확인 전. Gemini 수식(한 줄 글자)·링크는 test13 에서 2026-12-01 사용자 확인("된다", 항목별 확인은 아님). 질문 카드는 test6 에서 2026-12-01 사용자 확인
+- 최신 시험판 0.8.71-test45 (`versionCode` 172): `restructure-3-2` 에서 빌드, 수식 그리기는 폰 확인 전. Gemini 수식(한 줄 글자)·링크는 test13 에서 2026-12-01 사용자 확인("된다", 항목별 확인은 아님). 질문 카드는 test6 에서 2026-12-01 사용자 확인
 - 로컬 작업 브랜치: `restructure-3-2` (v0.8.70은 [PR #24](https://github.com/mbt030809-debug/multi-agent/pull/24)로 `main`에 병합됨)
 
 ## 남은 일
@@ -65,6 +65,17 @@
 - [ ] 예전 인수인계 메모의 "채팅에 노출된 토큰 폐기 후 재발급": 처리 여부 기록 없음
 
 ## 작업 기록
+
+### 2026-12-03: 세션 전달 중첩 방지 및 브릿지 초기 세션 ID 즉시 저장 (0.8.71-test45)
+
+- 증상(실기기 재현): Claude Code Remote → Antigravity 세션 전달 시 과거 인수인계 전문이 3중 중첩(약 4.8만 자)되어 전달됐고, 첫 전달 턴이 완료되기 전 중단되자 다음 메시지가 같은 MbtA 세션인데도 새 Antigravity 대화로 분리됨
+- 원인:
+  1. `HandoffRunner`/`HandoffText`가 이전 대화 복사본(`imp_`)과 기존 `[세션 인수인계 — ...]` 사용자 말풍선을 둘 다 다시 포함하고, 웹에서 다시 읽은 중첩 인수인계 머리말도 그대로 감쌈
+  2. `scripts/mbta-bridge.py`가 `agy`/`claude`의 `conversation_id`/`session_id`를 프로세스 정상 종료(`returncode == 0`) 뒤에만 저장해, 첫 턴이 취소·오류로 끝나면 다음 메시지가 `--resume`하지 못함
+- 수정:
+  - `HandoffText.withoutRedundantHandoffs`·`unwrapNestedHandoff` 추가 및 `HandoffRunner` 적용, `HandoffRunnerTest`에 연쇄 전달·중첩 해제 시험 2개 추가
+  - `scripts/mbta-bridge.py` (`BRIDGE_VERSION = 4`)가 `stream-json`의 `init`·`result` 이벤트에서 세션 ID를 즉시 저장하도록 수정, `mbta-bridge.sh` 요구 버전을 4로 올리고 `~/MbtA/scripts/mbta-bridge.py`를 우선 탐색하도록 정리
+- 확인: `scripts/mbta-bridge.py` 문법·초기 `init` 이벤트 저장 단위 검증 통과, JS 시험 107개 통과. Kotlin 단위 시험 및 CI 빌드는 커밋·푸시 후 확인 필요, 로컬 브릿지 재시작(v4 반영)은 앱의 `브릿지 켜기` 또는 수동 재시작 필요
 
 ### 2026-12-02: 오류 화면이 앱을 다시 죽이던 것 (0.8.71-test44)
 

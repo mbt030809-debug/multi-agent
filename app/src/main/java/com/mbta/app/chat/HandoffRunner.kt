@@ -90,7 +90,9 @@ class HandoffRunner(
 
     private suspend fun run(request: HandoffRequest, previous: AiConnection?) {
         val source = find(request.sessionId) ?: return finish(request.sessionId)
-        val messages = source.messages.filter { it.role != MessageRole.SYSTEM }
+        val messages = HandoffText.withoutRedundantHandoffs(
+            source.messages.filter { it.role != MessageRole.SYSTEM }
+        )
 
         var summary: Summary.Ok? = null
         if (request.smartSummary && messages.isNotEmpty()) {
