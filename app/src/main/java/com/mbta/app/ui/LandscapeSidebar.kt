@@ -60,7 +60,6 @@ import com.mbta.app.model.availableEffortsFor
 import com.mbta.app.model.availableModelsFor
 import com.mbta.app.model.defaultModelFor
 import com.mbta.app.model.labelIn
-import com.mbta.app.data.creationNumbers
 
 /** 가로모드 좌측 패널: 프로젝트 · 도구 · 세션 목록 · 모델/effort 선택 */
 @Composable
@@ -177,7 +176,6 @@ internal fun LandscapeSidebar(
             canMove = { key -> sessions.any { it.id == key } },
             onMove = onMoveSession
         )
-        val sessionNumbers = creationNumbers(sessions)
         LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f).reorderContainer(reorder, Orientation.Vertical, onMoveSessionEnd),
@@ -210,11 +208,8 @@ internal fun LandscapeSidebar(
                     ) {
                         SessionStatusBadge(sess, conn, sendingMap[sess.id] == true, unreadDoneSessions[sess.id] == true, sess.id in webQuestionMap)
                         ProviderMarkIcon(connection = conn, size = 19.dp)
-                        val t = sess.title.trim()
-                        val isDefault = t.isBlank() || t.matches(Regex("^세션\\s*\\d+$")) || t == "기본 세션" ||
-                            (conn != null && t == conn.name.trim())
                         Text(
-                            text = if (isDefault) (conn?.labelIn(enabledConnections) ?: "${sessionNumbers[sess.id]}") else t,
+                            text = sess.title.trim().ifBlank { "세션" },
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer

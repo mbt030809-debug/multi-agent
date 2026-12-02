@@ -9,7 +9,3 @@ fun List<AgentSession>.moved(fromId: String, toId: String): List<AgentSession> {
     if (from < 0 || to < 0 || from == to) return this
     return toMutableList().apply { add(to, removeAt(from)) }
 }
-
-/** 이름 없는 세션에 표시할 번호. 만든 순서로 매겨서 위치를 옮겨도 번호가 따라감 */
-fun creationNumbers(sessions: List<AgentSession>): Map<String, Int> =
-    sessions.sortedBy { it.createdAt }.mapIndexed { i, s -> s.id to i + 1 }.toMap()

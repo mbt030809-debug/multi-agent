@@ -29,11 +29,4 @@ class SessionOrderTest {
 
         assertEquals(listOf("b", "a", "x", "y"), mixed.moved("b", "a").ids())
     }
-
-    @Test
-    fun numberFollowsSessionAfterMove() {
-        val numbers = creationNumbers(list.moved("c", "a"))
-
-        assertEquals(listOf(3, 1, 2), list.moved("c", "a").map { numbers[it.id] })
-    }
 }

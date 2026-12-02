@@ -109,7 +109,6 @@ import com.mbta.app.chat.HandoffRequest
 import com.mbta.app.chat.HandoffRunner
 import com.mbta.app.chat.HandoffText
 import com.mbta.app.data.SessionRepository
-import com.mbta.app.data.creationNumbers
 import com.mbta.app.data.moved
 import com.mbta.app.data.WorkspaceStore
 import com.mbta.app.service.AgentKeepAliveService
@@ -1336,7 +1335,6 @@ fun MainScreen(
                     canMove = { key -> validProjectSessions.any { it.id == key } },
                     onMove = { from, to -> sessionRepo.updateUnsaved { list -> list.moved(from, to) } }
                 )
-                val sessionNumbers = creationNumbers(validProjectSessions)
                 LazyRow(
                     state = tabListState,
                     modifier = Modifier
@@ -1386,15 +1384,9 @@ fun MainScreen(
                             ) {
                                 SessionStatusBadge(sess, conn, sendingMap[sess.id] == true, unreadDoneSessions[sess.id] == true, sess.id in webQuestionMap)
                                 ProviderMarkIcon(connection = conn, size = 19.dp)
-                                val trimmedTitle = sess.title.trim()
-                                val isDefaultTitle = trimmedTitle.isBlank() ||
-                                    trimmedTitle.matches(Regex("^세션\\s*\\d+$")) ||
-                                    trimmedTitle == "기본 세션" ||
-                                    (conn != null && trimmedTitle == conn.name.trim())
-                                val baseLabel = if (isDefaultTitle) "${sessionNumbers[sess.id]}" else trimmedTitle
-                                val tabLabel = baseLabel
+                                // 이름은 만들 때(또는 바꿀 때) 한 번 정해지면 탭 순서가 바뀌어도 그대로 보여줌
                                 Text(
-                                    text = tabLabel,
+                                    text = sess.title.trim().ifBlank { "세션" },
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (isSelected) {
@@ -1404,7 +1396,7 @@ fun MainScreen(
                                     },
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = if (isDefaultTitle) Modifier else Modifier.widthIn(max = 100.dp)
+                                    modifier = Modifier.widthIn(max = 100.dp)
                                 )
                                 Icon(
                                     Icons.Default.Close,
