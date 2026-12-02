@@ -172,6 +172,6 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
         const val QUESTION_WAITING = "AI 질문에 먼저 답해 주세요"
         const val QUESTION_FIRST_CHECK_MS = 4000L
         const val WAKE_STEP_MS = 300L
-        const val PROGRESS_CHECK_MS = 1200L
+        const val PROGRESS_CHECK_MS = 2500L
     }
 }

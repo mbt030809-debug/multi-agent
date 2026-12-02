@@ -2575,6 +2575,15 @@ class HeadlessWebBridge(
         }
     }
 
+    /** 앱이 백그라운드로 갈 때 작업 중이 아닌 WebView 의 렌더링을 일시정지해 배터리 소모를 줄임 */
+    fun pauseIdle() {
+        pool.forEach { (key, wv) ->
+            if (!isAnswering(key) && key !in fastKeys) {
+                runCatching { wv.onPause() }
+            }
+        }
+    }
+
     private fun buildInsertJs(insertId: String, kindName: String, prompt: String): String {
         val quotedInsertId = JSONObject.quote(insertId)
         val quotedInsertKind = JSONObject.quote(kindName)

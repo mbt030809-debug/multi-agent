@@ -646,7 +646,7 @@ object AiApiClient {
                 try {
                     while (true) {
                         // delay 는 취소를 감지한다. 취소되면 아래 finally 에서 브릿지 작업을 중지한다.
-                        delay(1500L)
+                        delay(2500L)
                         if (System.currentTimeMillis() - startedAt > BRIDGE_MAX_WAIT_MS) {
                             return AiReply(text = "", error = "로컬 브릿지 작업이 최대 대기 시간(90분)을 초과해 중단했습니다.")
                         }

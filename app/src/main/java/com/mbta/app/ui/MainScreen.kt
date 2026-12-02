@@ -1092,19 +1092,22 @@ fun MainScreen(
         }
     }
 
-    // 앱이 화면에 있고 세션이 보이는 동안 1초마다 확인 (앞의 확인이 끝난 뒤부터 잼)
-    val pollViewed by rememberUpdatedState<suspend () -> Unit> {
-        if (!showSettings && loginConnection == null) {
+    // 앱이 화면에 있고 세션이 보이는 동안 확인 (작업 중이면 1.5초, 유휴 시 4초로 배터리 절감)
+    val pollViewed by rememberUpdatedState<suspend () -> Long> {
+        val visible = if (!showSettings && loginConnection == null) {
             listOfNotNull(primarySession, secondarySession.takeIf { splitMode != SplitMode.SINGLE })
                 .distinctBy { it.id }
-                .forEach { pollSession(it) }
-        }
+        } else emptyList()
+        visible.forEach { pollSession(it) }
+        val active = visible.any { sendingMap[it.id] == true || webActivityMap.containsKey(it.id) }
+        if (active) 1500L else 4000L
     }
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var nextDelay = 1500L
             while (true) {
-                kotlinx.coroutines.delay(1000L)
-                pollViewed()
+                kotlinx.coroutines.delay(nextDelay)
+                nextDelay = pollViewed()
             }
         }
     }

@@ -28,10 +28,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
-private const val CHECK_INTERVAL_MS = 10_000L
-private const val BUSY_CHECK_INTERVAL_MS = 2_000L
+private const val CHECK_INTERVAL_MS = 20_000L
+private const val BUSY_CHECK_INTERVAL_MS = 2_500L
 /** Termux 의 Antigravity 연결은 Termux 에 물어 확인하므로 덜 자주 */
-private const val AGY_CHECK_INTERVAL_MS = 20_000L
+private const val AGY_CHECK_INTERVAL_MS = 45_000L
 /** Termux 가 켜졌다고 한 뒤에도 이 시간 안에 연결 표시가 안 바뀌면 버튼을 다시 누를 수 있게 함 */
 private const val CONNECT_WAIT_MS = 60_000L
 

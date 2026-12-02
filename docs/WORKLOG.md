@@ -10,7 +10,7 @@
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
 - 폰: 0.8.71-test46 설치됨 (2026-12-03, adb), 가상 화면에서 실행·파일 카드·사용량(`96%`)·탭 이름(`세션 7`)·브릿지 v4 확인 완료
-- 최신 시험판 0.8.71-test49 (`versionCode` 176): `restructure-3-2` 에서 빌드 (브릿지·리모트 자동 재실행, X 취소·재시도 버튼 포함)
+- 최신 시험판 0.8.71-test50 (`versionCode` 177): `restructure-3-2` 에서 빌드 (배터리 최적화: 가변 폴링·브릿지 폴링 완화·유휴 WebView onPause·termux-wake-lock 영구 점유 제거 포함)
 - 로컬 작업 브랜치: `restructure-3-2` (v0.8.70은 [PR #24](https://github.com/mbt030809-debug/multi-agent/pull/24)로 `main`에 병합됨)
 
 ## 앞으로 할 일
@@ -42,6 +42,16 @@
 - [ ] 보고 있지 않은 세션이나 다른 앱에 30초 넘게 다녀오면 웹이 닫혀 다시 불러올 수 있음 (유지 시 메모리·배터리 증가와 트레이드오프)
 
 ## 작업 기록
+
+### 2026-12-03: 배터리 사용량 절감 최적화 (0.8.71-test50)
+
+- 요청(사용자): 앱 배터리 사용량이 큰 원인을 전체 점검하고 개선 사항 전체 적용
+- 수정:
+  - `MainScreen.kt`: 포그라운드 `pollViewed`를 고정 1초 → 가변 간격(작업 중 1.5초 / 유휴 4초)으로 변경해 유휴 시 WebView JS 주입 75% 절감
+  - `AgentGateway.kt`·`AiApiClient.kt`: 브릿지 진행률(`/progress`)·작업 상태(`/job_status`) 폴링 간격을 각각 1.2초·1.5초 → 2.5초로 완화
+  - `ReconnectBar.kt`: 연결 상태 체크 간격을 10초 → 20초, `agy` Termux 생존 체크(`isAgyAlive`)를 20초 → 45초로 완화
+  - `HeadlessWebBridge.kt`·`MainActivity.kt`: 백그라운드 전환(`onPause`) 시 응답 대기 중이 아닌 유휴 WebView에 `onPause()` 호출해 렌더링 절전
+  - `mbta-bridge.sh`·`mbta-rc.sh`·`mbta-agy.sh`: 해제되지 않던 `termux-wake-lock` 영구 점유 제거 (`MBTA_WAKE_LOCK=1` 지정 시에만 사용)
 
 ### 2026-12-03: 브릿지·리모트 세션 진입 시 자동 재실행 및 X 취소·재시도 (0.8.71-test49)
 

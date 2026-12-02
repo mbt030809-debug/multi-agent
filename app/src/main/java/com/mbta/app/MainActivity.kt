@@ -224,7 +224,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         isAppInForeground = false
-        if (::headlessWebBridge.isInitialized) headlessWebBridge.setAppForeground(false)
+        if (::headlessWebBridge.isInitialized) {
+            headlessWebBridge.setAppForeground(false)
+            headlessWebBridge.pauseIdle()
+        }
         super.onPause()
     }
 
