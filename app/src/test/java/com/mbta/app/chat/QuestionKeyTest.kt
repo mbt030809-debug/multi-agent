@@ -36,4 +36,18 @@ class QuestionKeyTest {
     fun otherQuestionsAreKeyedByMessageOnly() {
         assertEquals("m1", card("진행할까요?", false).dismissKey("m1"))
     }
+
+    @Test
+    fun backtickedAndLinkedOptionLabelsArePreserved() {
+        val text = """
+            어느 작업을 진행할까요?
+            1. `README.md` 현행화 (`0.8.71-test46`)
+            2. [AI_DISPLAY.md](file:///sdcard/AI_DISPLAY.md) 점검
+        """.trimIndent()
+        val detected = detectQuestionPrompt(text)!!
+        assertEquals(
+            listOf("README.md 현행화 (0.8.71-test46)", "AI_DISPLAY.md 점검"),
+            detected.options
+        )
+    }
 }

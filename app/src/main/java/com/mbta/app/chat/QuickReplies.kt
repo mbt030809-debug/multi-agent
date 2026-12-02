@@ -1,8 +1,9 @@
 package com.mbta.app.chat
 
 internal val codeFenceRegex = Regex("```[\\s\\S]*?```")
-private val inlineCodeRegex = Regex("`[^`\\n]+`")
-private val urlRegex = Regex("https?://\\S+")
+private val inlineCodeRegex = Regex("`([^`\\n]+)`")
+private val mdLinkRegex = Regex("\\[([^\\]\\n]+)]\\((?:https?|file)://[^)\\s]+\\)")
+private val urlRegex = Regex("(?:https?|file)://\\S+")
 private val permissionCardRegex = Regex(
     "(?:flagged\\s+as\\s+potentially\\s+unsafe|위험\\s*요소\\s*검토|민감하다고\\s*생각하실\\s*수도\\s*있는\\s*작업)",
     RegexOption.IGNORE_CASE
@@ -90,7 +91,8 @@ internal fun detectQuestionPrompt(rawContent: String, structuredOnly: Boolean = 
     parseAskMarker(rawContent)?.let { return it }
     val cleaned = rawContent
         .replace(codeFenceRegex, "")
-        .replace(inlineCodeRegex, "")
+        .replace(mdLinkRegex, "$1")
+        .replace(inlineCodeRegex, "$1")
         .replace(urlRegex, "")
         .trim()
     if (cleaned.isEmpty()) return null

@@ -55,9 +55,11 @@ class MarkdownTest {
                 MdSpan("굵게 ", bold = true),
                 MdSpan("a_b", bold = true, code = true),
                 MdSpan(" "),
-                MdSpan("링크", link = "https://a.com/x")
+                MdSpan("링크", link = "https://a.com/x"),
+                MdSpan(" "),
+                MdSpan("파일", link = "file:///sdcard/a.txt")
             ),
-            Markdown.spans("앞 **굵게 `a_b`** [링크](https://a.com/x)")
+            Markdown.spans("앞 **굵게 `a_b`** [링크](https://a.com/x) [파일](file:///sdcard/a.txt)")
         )
         assertEquals(listOf(MdSpan("2 ** 3 ** 4")), Markdown.spans("2 ** 3 ** 4"))
     }

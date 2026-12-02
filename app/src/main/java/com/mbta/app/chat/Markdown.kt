@@ -29,7 +29,7 @@ object Markdown {
     private val tableDivider = Regex("^\\s*\\|?\\s*:?-{2,}:?\\s*(\\|\\s*:?-{2,}:?\\s*)*\\|?\\s*$")
     private val listLine = Regex("^( *)([-*•◦]|\\d{1,3}[.)])\\s+(.*)$")
     private val quoteLine = Regex("^\\s*>\\s?(.*)$")
-    private val inline = Regex("`([^`\\n]+)`|\\*\\*(?=\\S)(.+?)(?<=\\S)\\*\\*|\\[([^\\]\\n]+)]\\((https?://[^)\\s]+)\\)|\\\\\\((.+?)\\\\\\)")
+    private val inline = Regex("`([^`\\n]+)`|\\*\\*(?=\\S)(.+?)(?<=\\S)\\*\\*|\\[([^\\]\\n]+)]\\(((?:https?|file)://[^)\\s]+)\\)|\\\\\\((.+?)\\\\\\)")
 
     fun blocks(text: String): List<MdBlock> {
         val lines = text.replace("\r", "").split('\n')
