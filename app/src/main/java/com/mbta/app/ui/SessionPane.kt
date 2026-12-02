@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.layout.offset
@@ -1507,17 +1508,26 @@ fun SessionPane(
             if (detectedQuestion != null && expandedQuestionMsgId == questionKey) {
                 var selectedOpts by remember(questionKey) { mutableStateOf<Set<Int>>(emptySet()) }
                 var customAnswer by remember(questionKey) { mutableStateOf("") }
-                Dialog(
-                    onDismissRequest = { expandedQuestionMsgId = null },
-                    properties = DialogProperties(usePlatformDefaultWidth = false)
-                ) {
+                // 위의 대화를 볼 수 있게 가운데 창이 아니라 입력창 위에 붙여 보여줌. 키보드는 '기타' 를 고를 때만 엶
+                var otherOpen by remember(questionKey) { mutableStateOf(false) }
+                val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+                val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+                val otherFocus = remember(questionKey) { androidx.compose.ui.focus.FocusRequester() }
+                androidx.compose.runtime.LaunchedEffect(questionKey) {
+                    keyboard?.hide()
+                    focusManager.clearFocus()
+                }
+                androidx.compose.runtime.LaunchedEffect(otherOpen) {
+                    if (otherOpen) otherFocus.requestFocus() else keyboard?.hide()
+                }
+                run {
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
                         color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
                         modifier = Modifier
-                            .fillMaxWidth(0.94f)
-                            .heightIn(min = 320.dp, max = 620.dp)
+                            .fillMaxWidth()
+                            .heightIn(max = 300.dp)
                     ) {
                         Column(
                             modifier = Modifier
@@ -1546,7 +1556,7 @@ fun SessionPane(
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(max = 150.dp)
+                                    .heightIn(max = 80.dp)
                             ) {
                                 Column(
                                     modifier = Modifier
@@ -1631,6 +1641,7 @@ fun SessionPane(
                                         Surface(
                                             onClick = {
                                                 selectedOpts = toggleChoice(selectedOpts, idx, detectedQuestion.multiSelect)
+                                                if (!detectedQuestion.multiSelect) otherOpen = false
                                                 // 웹의 단일 선택 질문은 선택지와 직접 입력 중 하나만 보낼 수 있음
                                                 if (detectedQuestion.webCard && !detectedQuestion.multiSelect && selectedOpts.isNotEmpty()) customAnswer = ""
                                             },
@@ -1666,19 +1677,43 @@ fun SessionPane(
                                             }
                                         }
                                     }
+                                    // 선택지에 없는 답: 고르면 직접 입력 칸이 열리고 키보드가 올라옴
+                                    Surface(
+                                        onClick = {
+                                            otherOpen = !otherOpen
+                                            if (otherOpen && detectedQuestion.webCard && !detectedQuestion.multiSelect) selectedOpts = emptySet()
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (otherOpen) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                                        border = BorderStroke(
+                                            if (otherOpen) 1.5.dp else 1.dp,
+                                            if (otherOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
+                                        ),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = "✎ 기타 (직접 입력)",
+                                            fontSize = 13.sp,
+                                            fontWeight = if (otherOpen) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                        )
+                                    }
                                 }
 
-                                OutlinedTextField(
-                                    value = customAnswer,
-                                    onValueChange = {
-                                        customAnswer = it
-                                        if (detectedQuestion.webCard && !detectedQuestion.multiSelect && it.isNotBlank()) selectedOpts = emptySet()
-                                    },
-                                    label = { Text("세부 답변 · 추가 요청 (선택/직접 입력)", fontSize = 12.sp) },
-                                    minLines = 3,
-                                    maxLines = 6,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
+                                if (otherOpen) {
+                                    OutlinedTextField(
+                                        value = customAnswer,
+                                        onValueChange = {
+                                            customAnswer = it
+                                            if (detectedQuestion.webCard && !detectedQuestion.multiSelect && it.isNotBlank()) selectedOpts = emptySet()
+                                        },
+                                        label = { Text("직접 입력", fontSize = 12.sp) },
+                                        minLines = 2,
+                                        maxLines = 4,
+                                        modifier = Modifier.fillMaxWidth().focusRequester(otherFocus)
+                                    )
+                                }
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
