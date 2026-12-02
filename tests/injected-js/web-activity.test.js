@@ -18,11 +18,18 @@ function activity({ line, busy = [], buttons = [], host = line ? 'claude.ai' : '
   return out ? JSON.parse(out) : null;
 }
 
-test('Claude Code 웹: 작업 중이면 실행 중인 작업 수·이름·시간, 진행 줄 안의 표시는 세지 않음', () => {
+test('Claude Code 웹: 작업 수, 그리고 이름과 시간은 같은 줄 하나에서만 읽음 (진행 줄 안의 표시는 세지 않음)', () => {
   const inLine = el({}, { closest: () => ({}) });
+  // 오래 전에 시작해 아직 busy 로 남은 줄과 지금 작업 줄이 함께 있어도 한 줄의 값만 씀
+  const stale = el({}, { textContent: 'Old build Old build 349분 58초 실행 중', querySelector: () => el({ 'aria-label': '백그라운드에서 실행: Old build' }) });
+  const current = el({}, { textContent: 'Commit and push Commit and push 10분 3초 실행 중', querySelector: () => el({ 'aria-label': '백그라운드에서 실행: Commit and push' }) });
+  assert.deepStrictEqual(activity({ line: el({ 'data-turn-working': 'true' }), busy: [stale, current, inLine] }),
+    { tasks: 2, name: 'Commit and push', elapsed: '10분 3초' });
+});
+
+test('Claude Code 웹: 이름 버튼이 줄 안에 없으면 줄의 글에서 읽고, 겹친 복사본은 한 번만', () => {
   const task = el({}, { textContent: 'Run tests Run tests 1분 6초 실행 중' });
-  const run = el({ 'aria-label': '백그라운드에서 실행: Run tests' });
-  assert.deepStrictEqual(activity({ line: el({ 'data-turn-working': 'true' }), busy: [task, inLine], buttons: [run] }),
+  assert.deepStrictEqual(activity({ line: el({ 'data-turn-working': 'true' }), busy: [task] }),
     { tasks: 1, name: 'Run tests', elapsed: '1분 6초' });
 });
 

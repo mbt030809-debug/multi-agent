@@ -3404,12 +3404,23 @@ class HeadlessWebBridge(
                 var busy = queryAllDeep('[data-cds="TurnStatus"][data-state="busy"]').filter(function(el) {
                     return !(el.closest && el.closest('[data-testid="code-working-line"]'));
                 });
+                // 이름과 시간은 같은 줄 하나에서만 읽음 (다른 줄의 값이 섞이지 않게)
                 var name = '', elapsed = '';
                 if (busy.length) {
-                    var run = queryAllDeep('button[aria-label^="백그라운드에서 실행: "], button[aria-label^="Run in background: "]');
-                    if (run.length) name = run[run.length - 1].getAttribute('aria-label').replace(/^[^:]*: /, '');
-                    var time = /((\d+(시간|분|초|h|m|s)\s*)+)/.exec(busy[busy.length - 1].textContent || '');
+                    var row = busy[busy.length - 1];
+                    var text = (row.textContent || '').replace(/\s+/g, ' ').trim();
+                    var time = /((\d+\s*(시간|분|초|h|m|s)\s*)+)/.exec(text);
                     if (time) elapsed = time[1].trim();
+                    var run = row.querySelector && row.querySelector('button[aria-label^="백그라운드에서 실행: "], button[aria-label^="Run in background: "]');
+                    if (run) {
+                        name = run.getAttribute('aria-label').replace(/^[^:]*: /, '');
+                    } else {
+                        // 줄의 글: 반짝임용 복사본으로 같은 글이 두 번 나오면 한 번만
+                        name = text.replace(time ? time[1] : '', '').replace(/\s*(실행 중|running)\s*$/i, '').trim();
+                        var half = name.length / 2;
+                        if (name.length % 2 === 1 && name.slice(0, Math.floor(half)) === name.slice(Math.ceil(half))) name = name.slice(0, Math.floor(half));
+                        if (name.length > 2 && name.slice(0, name.length / 2).trim() === name.slice(name.length / 2).trim()) name = name.slice(0, name.length / 2).trim();
+                    }
                 }
                 return JSON.stringify({ tasks: busy.length, name: name, elapsed: elapsed });
             }
