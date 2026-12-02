@@ -22,7 +22,7 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 2
+BRIDGE_VERSION = 3
 
 SESSION_FILE = os.path.expanduser("~/.cache/mbta-bridge-sessions.json")
 SESSION_LOCK = threading.Lock()
@@ -163,6 +163,27 @@ DOWNLOAD_ROOTS = [os.path.expanduser("~"), "/storage/emulated/0", "/sdcard"]
 DOWNLOAD_EXTS = {"apk", "zip", "pdf", "png", "jpg", "jpeg", "gif", "webp", "mp4", "mp3", "csv", "xls", "xlsx", "doc", "docx", "ppt", "pptx", "tar", "gz", "7z", "html", "htm", "txt", "md", "json", "log"}
 
 
+AGY_BRAIN = os.path.join(".gemini", "antigravity-cli", "brain")
+
+
+def _is_agy_artifact(rel):
+    """agy 가 만든 이미지·산출물 (~/.gemini/antigravity-cli/brain/<대화>/…).
+    숨김 폴더 안이지만 agy 의 결과물이라 허용하되, 그 안의 기록·로그는 계속 막음:
+    숨김 폴더는 사용자가 올린 파일(.user_uploaded)과 생성 미디어(.system_generated/logs/media)만 허용."""
+    parts = rel.split(os.sep)
+    base = AGY_BRAIN.split(os.sep)
+    if parts[:len(base)] != base or len(parts) < len(base) + 2:
+        return False
+    inner = parts[len(base) + 1:-1]  # 대화 폴더 아래, 파일 이름 앞
+    if not inner:
+        return True
+    if inner == [".user_uploaded"]:
+        return True
+    if inner == [".system_generated", "logs", "media"]:
+        return True
+    return not any(part.startswith(".") for part in inner)
+
+
 def safe_download_path(raw):
     """앱에서 파일 카드로 내려받을 수 있는 경로만 허용 (홈 폴더/공용 저장소 하위의 실제 파일)"""
     if not raw:
@@ -178,7 +199,7 @@ def safe_download_path(raw):
         rr = os.path.realpath(root)
         if p.startswith(rr + os.sep):
             rel = p[len(rr) + 1:]
-            if any(part.startswith(".") for part in rel.split(os.sep)):
+            if any(part.startswith(".") for part in rel.split(os.sep)) and not _is_agy_artifact(rel):
                 return ""
             return p
     return ""

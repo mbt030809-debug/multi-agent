@@ -291,6 +291,8 @@ internal data class FileRef(val name: String, val url: String?, val path: String
 
 private const val FILE_EXTS = "apk|zip|pdf|png|jpe?g|gif|webp|mp4|mp3|csv|xlsx?|docx?|pptx?|tar|gz|7z|html?|txt|md|json|log"
 private val mdFileLinkRegex = Regex("\\[([^\\]\\n]+)]\\((https?://[^)\\s]+)\\)")
+// agy 는 기기의 파일을 [이름](file:///경로) 로 돌려줌
+private val fileSchemeLinkRegex = Regex("\\[([^\\]\\n]+)]\\(file://(/[^)\\s]+)\\)")
 private val plainFileUrlRegex = Regex("https?://[^\\s)\\]>\"']+?\\.(?:$FILE_EXTS)(?:\\?[^\\s)\\]>\"']*)?(?=[\\s)\\]>\"',;]|$)", RegexOption.IGNORE_CASE)
 private val localFilePathRegex = Regex("(?<![\\w:/.])(?:~|/storage|/sdcard|/data/data/com\\.termux)(?:/[\\w.\\-가-힣()+]+)+\\.(?:$FILE_EXTS)\\b", RegexOption.IGNORE_CASE)
 
@@ -306,6 +308,12 @@ internal fun extractFileRefs(text: String): List<FileRef> {
         val isFile = Regex("\\.(?:$FILE_EXTS)$", RegexOption.IGNORE_CASE).containsMatchIn(url.substringBefore('?')) ||
             Regex("\\.(?:$FILE_EXTS)$", RegexOption.IGNORE_CASE).containsMatchIn(label) || url.contains("/download", true) || url.contains("/files/", true)
         if (isFile) out.putIfAbsent(url, FileRef(label.ifBlank { last }, url, null))
+    }
+    fileSchemeLinkRegex.findAll(noCode).forEach { m ->
+        val path = java.net.URLDecoder.decode(m.groupValues[2].replace("+", "%2B"), "UTF-8")
+        if (Regex("\\.(?:$FILE_EXTS)$", RegexOption.IGNORE_CASE).containsMatchIn(path)) {
+            out.putIfAbsent(path, FileRef(path.substringAfterLast('/'), null, path))
+        }
     }
     plainFileUrlRegex.findAll(noCode).forEach { m ->
         val url = m.value
@@ -2135,7 +2143,7 @@ fun SessionPane(
 }
 
 @Composable
-private fun ActionSquareBadge(
+internal fun ActionSquareBadge(
     letter: String,
     tint: androidx.compose.ui.graphics.Color? = null,
     onClick: () -> Unit
@@ -2407,6 +2415,8 @@ private fun FormattedMessageContent(text: String, isCli: Boolean, fontScale: Flo
                 )
             } else if (!isCode) {
                 MarkdownText(body, fontScale)
+            } else if (lang.equals("mermaid", ignoreCase = true)) {
+                MermaidBlock(body)
             } else {
                 Surface(
                     shape = RoundedCornerShape(8.dp),

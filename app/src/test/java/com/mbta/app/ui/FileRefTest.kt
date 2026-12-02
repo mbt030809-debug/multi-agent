@@ -21,6 +21,18 @@ class FileRefTest {
     }
 
     @Test
+    fun agyFileSchemeLinkIsADevicePath() {
+        // agy 의 실제 답 모양: 이름 링크가 file:// 이고 같은 경로가 백틱 안에 한 번 더 나옴 (두 번 세지 않음)
+        val path = "/data/data/com.termux/files/home/mbta-agy-img/red_circle.png"
+        val r = extractFileRefs("Created the PNG image at [red_circle.png](file://$path) (`$path`).")
+        assertEquals(1, r.size)
+        assertEquals("red_circle.png", r[0].name)
+        assertEquals(path, r[0].path)
+        val onlyLink = extractFileRefs("[그림](file:///data/data/com.termux/files/home/a%20b/x.png)")
+        assertEquals("/data/data/com.termux/files/home/a b/x.png", onlyLink.single().path)
+    }
+
+    @Test
     fun localDevicePaths() {
         val r = extractFileRefs("저장: /storage/emulated/0/Download/report.pdf 그리고 ~/mbta-uploads/shot.png")
         assertEquals(listOf("report.pdf", "shot.png"), r.map { it.name })
