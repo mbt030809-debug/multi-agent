@@ -78,8 +78,54 @@ class MainActivity : ComponentActivity() {
         filePathCallback = null
     }
 
+    /** 지난번에 앱이 죽었으면 앱을 시작하지 않고 원인을 보여줌 (같은 원인으로 계속 죽어 열리지 않는 것을 막고 원인을 알 수 있게) */
+    private fun showCrashScreen(report: String) {
+        val saved = com.mbta.app.util.CrashReport.saveToDownloads(this, report)
+        val density = resources.displayMetrics.density
+        fun dp(n: Int) = (n * density).toInt()
+        val root = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(dp(16), dp(48), dp(16), dp(16))
+            setBackgroundColor(0xFF11121C.toInt())
+        }
+        root.addView(android.widget.TextView(this).apply {
+            text = "앱이 지난번에 오류로 멈췄습니다"
+            textSize = 18f
+            setTextColor(0xFFFFFFFF.toInt())
+        })
+        root.addView(android.widget.TextView(this).apply {
+            text = if (saved) "원인을 다운로드 폴더에 mbta-crash.txt 로 저장했습니다. 개발자에게 이 화면이나 파일을 보여 주세요."
+            else "아래 내용을 개발자에게 보여 주세요."
+            textSize = 13f
+            setTextColor(0xFFB8BCD0.toInt())
+            setPadding(0, dp(6), 0, dp(10))
+        })
+        val body = android.widget.TextView(this).apply {
+            text = report
+            textSize = 10f
+            typeface = android.graphics.Typeface.MONOSPACE
+            setTextColor(0xFFE8E9F0.toInt())
+            setTextIsSelectable(true)
+        }
+        root.addView(android.widget.ScrollView(this).apply { addView(body) },
+            android.widget.LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(android.widget.Button(this).apply {
+            text = "그래도 다시 시작 (저장된 대화는 지워지지 않음)"
+            setOnClickListener {
+                com.mbta.app.util.CrashReport.clear(this@MainActivity)
+                recreate()
+            }
+        })
+        setContentView(root)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.mbta.app.util.CrashReport.install(this)
+        com.mbta.app.util.CrashReport.read(this)?.let {
+            showCrashScreen(it)
+            return
+        }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
