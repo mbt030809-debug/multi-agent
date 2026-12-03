@@ -5,6 +5,8 @@ import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.text.style.TextOverflow
@@ -175,12 +177,16 @@ fun SettingsScreen(
                 var showKnowledge by remember { mutableStateOf(false) }
                 var agyModels by remember {
                     mutableStateOf(
-                        listOf("Gemini 4 Neon (High)", "Gemini 4 Carbon (High)", "Gemini 4 Hydrogen (High)", "Gemini 4 Hydrogen (Low)")
+                        listOf(
+                            "Gemini 4 Neon (High)",
+                            "Gemini 4 Neon (Medium)",
+                            "Gemini 4 Carbon (High)",
+                            "Gemini 4 Hydrogen (High)",
+                            "Gemini 4 Hydrogen (Low)",
+                            "Claude Opus 5.5 (High)",
+                            "Claude Sonnet 5.5 (High)"
+                        )
                     )
-                }
-                LaunchedEffect(Unit) {
-                    val fetched = com.mbta.app.network.GitBridgeClient.fetchModels("agy")
-                    if (fetched.isNotEmpty()) agyModels = fetched
                 }
 
                 Surface(
