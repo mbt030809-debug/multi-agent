@@ -4,12 +4,16 @@ import android.annotation.SuppressLint
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,16 +49,21 @@ internal fun MermaidBlock(source: String, dark: Boolean = MaterialTheme.colorSch
     val clipboard = LocalClipboardManager.current
     var heightDp by remember(source) { mutableIntStateOf(160) }
     var error by remember(source) { mutableStateOf<String?>(null) }
+    var fullScreen by remember(source) { mutableStateOf(false) }
 
     Surface(
         shape = RoundedCornerShape(8.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth().clickable(enabled = error == null) { fullScreen = true }
     ) {
         Column(modifier = Modifier.padding(6.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("mermaid", fontSize = 10.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+                Text("mermaid (눌러서 전체화면)", fontSize = 10.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+                if (error == null) {
+                    ActionSquareBadge("⤢") { fullScreen = true }
+                    Spacer(modifier = Modifier.width(4.dp))
+                }
                 ActionSquareBadge("C") { clipboard.setText(AnnotatedString(source)) }
             }
             if (error == null) {
@@ -80,6 +89,46 @@ internal fun MermaidBlock(source: String, dark: Boolean = MaterialTheme.colorSch
                 Text("그리지 못함 · 코드를 보여줍니다 (${error})", fontSize = 10.sp, color = MaterialTheme.colorScheme.error)
                 Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
                     Text(source, fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurface)
+                }
+            }
+        }
+    }
+
+    if (fullScreen && error == null) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { fullScreen = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.background,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("다이어그램 (핀치 확대 · 드래그 이동)", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+                        ActionSquareBadge("✕") { fullScreen = false }
+                    }
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { context ->
+                            WebView(context).apply {
+                                setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                                settings.javaScriptEnabled = true
+                                settings.allowFileAccess = false
+                                settings.allowContentAccess = false
+                                settings.setSupportZoom(true)
+                                settings.builtInZoomControls = true
+                                settings.displayZoomControls = false
+                                settings.useWideViewPort = true
+                                settings.loadWithOverviewMode = true
+                                loadDataWithBaseURL("https://mermaid.local/", mermaidPage(source, dark), "text/html", "utf-8", null)
+                            }
+                        },
+                        onRelease = { it.destroy() }
+                    )
                 }
             }
         }
