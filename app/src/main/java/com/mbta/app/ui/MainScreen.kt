@@ -2513,12 +2513,112 @@ private fun ProjectEditorDialog(
     )
 }
 
+/** 기존 세션 대화 내역 미리보기 (CLI·웹 공통) */
+@Composable
+private fun ExistingSessionPreview(
+    conn: AiConnection,
+    item: com.mbta.app.webview.ExternalSessionItem,
+    headlessWebBridge: HeadlessWebBridge
+) {
+    var loading by remember(conn.id, item.id) { mutableStateOf(true) }
+    var messages by remember(conn.id, item.id) { mutableStateOf<List<ChatMessage>>(emptyList()) }
+
+    LaunchedEffect(conn.id, item.id) {
+        loading = true
+        messages = emptyList()
+        if (conn.usesHiddenWebBridge() && item.url.isNotBlank()) {
+            headlessWebBridge.fetchWebSessionMessages(conn.id, conn.kind, item.url, conn.name) { fetched ->
+                messages = fetched
+                loading = false
+            }
+        } else {
+            val bridgeKind = if (conn.endpointUrl.lowercase().contains("/agy")) "agy" else "claude"
+            messages = GitBridgeClient.fetchSessionMessages(bridgeKind, item.id, conn.name)
+            loading = false
+        }
+    }
+
+    HorizontalDivider(
+        modifier = Modifier.padding(vertical = 6.dp),
+        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+    )
+    when {
+        loading -> {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(vertical = 4.dp)
+            ) {
+                androidx.compose.material3.CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 2.dp
+                )
+                Text("대화 내역 불러오는 중...", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        messages.isEmpty() -> {
+            Text(
+                "표시할 대화 내역이 없습니다",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 4.dp)
+            )
+        }
+        else -> {
+            Text(
+                "대화 내역 (${messages.size}개) · 아래 '생성' 버튼으로 불러오기",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(bottom = 4.dp)
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 180.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                messages.forEach { msg ->
+                    val isUser = msg.role == MessageRole.USER
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (isUser) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)) {
+                            Text(
+                                text = if (isUser) "나" else (msg.agentName.ifBlank { "AI" }),
+                                fontSize = 9.5f.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isUser) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = msg.content.trim(),
+                                fontSize = 11.sp,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /** AI 하나의 기존 세션 목록. 상태는 AI·새로고침마다 새로 만들어 이전 AI 의 늦은 결과가 섞이지 않음 */
 @Composable
 private fun ExistingSessionList(
     conn: AiConnection,
     headlessWebBridge: HeadlessWebBridge,
-    onPick: (AiConnection, com.mbta.app.webview.ExternalSessionItem) -> Unit
+    selectedItemId: String?,
+    onSelect: (AiConnection, com.mbta.app.webview.ExternalSessionItem?) -> Unit
 ) {
     var reloadNonce by remember(conn.id) { mutableIntStateOf(0) }
     var loading by remember(conn.id, reloadNonce) { mutableStateOf(true) }
@@ -2582,19 +2682,27 @@ private fun ExistingSessionList(
                             Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         LazyColumn(
-                            modifier = Modifier.heightIn(max = 260.dp),
+                            modifier = Modifier.heightIn(max = 320.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             items(items, key = { it.id }) { item ->
+                                val isSelected = item.id == selectedItemId
                                 val timeText = remember(item.updatedAt, item.updatedLabel) {
                                     formatExternalSessionTime(item.updatedAt, item.updatedLabel)
                                 }
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
-                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surface.copy(alpha = 0.6f)
+                                    },
+                                    border = if (isSelected) {
+                                        BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                                    } else null,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { onPick(conn, item) }
+                                        .clickable { onSelect(conn, if (isSelected) null else item) }
                                 ) {
                                     Column(
                                         modifier = Modifier.padding(10.dp),
@@ -2615,6 +2723,9 @@ private fun ExistingSessionList(
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
+                                        }
+                                        if (isSelected) {
+                                            ExistingSessionPreview(conn, item, headlessWebBridge)
                                         }
                                     }
                                 }
@@ -2640,6 +2751,7 @@ private fun ExistingSessionPickerDialog(
         it.usesHiddenWebBridge() || it.kind == ConnectionKind.REMOTE_CONTROL
     }
     var selectedConn by remember { mutableStateOf(selectable.firstOrNull()) }
+    var selectedItem by remember(selectedConn?.id) { mutableStateOf<com.mbta.app.webview.ExternalSessionItem?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2661,11 +2773,27 @@ private fun ExistingSessionPickerDialog(
                             )
                         }
                     }
-                    selectedConn?.let { ExistingSessionList(it, headlessWebBridge, onPick) }
+                    selectedConn?.let { c ->
+                        ExistingSessionList(
+                            conn = c,
+                            headlessWebBridge = headlessWebBridge,
+                            selectedItemId = selectedItem?.id,
+                            onSelect = { _, item -> selectedItem = item }
+                        )
+                    }
                 }
             }
         },
-        confirmButton = {},
+        confirmButton = {
+            Button(
+                enabled = selectedConn != null && selectedItem != null,
+                onClick = {
+                    val c = selectedConn
+                    val item = selectedItem
+                    if (c != null && item != null) onPick(c, item)
+                }
+            ) { Text("생성") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("닫기") } }
     )
 }
@@ -2743,6 +2871,7 @@ private fun NewSessionDialog(
     var sensitivity by remember { mutableStateOf("medium") }
     var useWorktree by remember { mutableStateOf(false) }
     var pickerConn by remember { mutableStateOf<AiConnection?>(null) }
+    var selectedExisting by remember { mutableStateOf<Pair<AiConnection, com.mbta.app.webview.ExternalSessionItem>?>(null) }
     var openTab by remember { mutableStateOf(transfer?.openTargets?.isNotEmpty() == true) }
     var pickedOpenId by remember { mutableStateOf<String?>(null) }
     val dialogContext = LocalContext.current
@@ -2821,7 +2950,10 @@ private fun NewSessionDialog(
                                     modifier = Modifier
                                         .clickable {
                                             selectedConnId = conn.id
-                                            if (pickerConn?.id != conn.id) pickerConn = null
+                                            if (pickerConn?.id != conn.id) {
+                                                pickerConn = null
+                                                selectedExisting = null
+                                            }
                                         }
                                         .padding(10.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -2851,7 +2983,13 @@ private fun NewSessionDialog(
                                                 // 불러올 AI 가 곧 선택한 AI
                                                 selectedConnId = conn.id
                                                 if (headlessWebBridge == null) onOpenExisting(conn)
-                                                else pickerConn = if (pickerConn?.id == conn.id) null else conn
+                                                else {
+                                                    val next = if (pickerConn?.id == conn.id) null else conn
+                                                    pickerConn = next
+                                                    if (next == null || selectedExisting?.first?.id != next.id) {
+                                                        selectedExisting = null
+                                                    }
+                                                }
                                             },
                                             modifier = Modifier.size(28.dp)
                                         ) {
@@ -2873,7 +3011,12 @@ private fun NewSessionDialog(
                                             androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(150))
                                     ) {
                                         Column(modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp)) {
-                                            ExistingSessionList(conn, headlessWebBridge, onPickExisting)
+                                            ExistingSessionList(
+                                                conn = conn,
+                                                headlessWebBridge = headlessWebBridge,
+                                                selectedItemId = selectedExisting?.takeIf { it.first.id == conn.id }?.second?.id,
+                                                onSelect = { c, item -> selectedExisting = item?.let { c to it } }
+                                            )
                                         }
                                     }
                                 }
@@ -3021,9 +3164,12 @@ private fun NewSessionDialog(
                 }
             } else {
                 Button(
-                    enabled = selectedConnId != null && !phoneBusy && !(offersPhone && phone.enabled && phone.dir.isBlank()),
+                    enabled = selectedExisting != null || (selectedConnId != null && !phoneBusy && !(offersPhone && phone.enabled && phone.dir.isBlank())),
                     onClick = {
-                        if (!isOrchMode && offersBridgeDir && bridgeWorkDir.isBlank()) {
+                        val picked = selectedExisting
+                        if (!isOrchMode && picked != null) {
+                            onPickExisting(picked.first, picked.second)
+                        } else if (!isOrchMode && offersBridgeDir && bridgeWorkDir.isBlank()) {
                             showEmptyDirWarning = true
                         } else {
                             doCreate()
