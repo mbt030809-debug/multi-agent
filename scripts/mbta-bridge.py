@@ -22,7 +22,7 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 6
+BRIDGE_VERSION = 7
 
 SESSION_FILE = os.path.expanduser("~/.cache/mbta-bridge-sessions.json")
 KNOWLEDGE_DB = os.path.expanduser("~/.cache/mbta-knowledge.db")
@@ -856,6 +856,7 @@ def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, ses
                         or ""
                     )
                     remember_session_id(session_key, res_sid)
+                    break
                 elif tp == "system" and obj.get("subtype") == "init":
                     remember_session_id(session_key, obj.get("session_id") or "")
                     append_progress(progress_key, "🔗 Claude 세션 연결됨")
@@ -872,13 +873,28 @@ def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, ses
                 elif tp == "result":
                     final_result = obj
                     remember_session_id(session_key, obj.get("session_id") or "")
-            proc.wait(timeout=timeout)
+                    break
+            if final_result is not None:
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=1)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                rc = 0
+            else:
+                proc.wait(timeout=timeout)
+                rc = proc.returncode
             out = json.dumps(final_result, ensure_ascii=False) if final_result is not None else "".join(stdout_lines)
         else:
             out, _ = proc.communicate(timeout=timeout)
+            rc = proc.returncode
     except subprocess.TimeoutExpired:
         proc.kill()
         out, _ = proc.communicate()
+        rc = proc.returncode
     finally:
         watchdog.cancel()
         with PROGRESS_LOCK:
@@ -887,7 +903,7 @@ def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, ses
             ACTIVE_STARTED.pop(progress_key, None)
             PROGRESS_MAP.pop(progress_key, None)
     t.join(timeout=1)
-    return subprocess.CompletedProcess(cmd, proc.returncode, out or "", "".join(stderr_lines))
+    return subprocess.CompletedProcess(cmd, rc, out or "", "".join(stderr_lines))
 
 
 TRIVIAL_GREETINGS = {"ㅎㅇ", "ㅎㅇㅎㅇ", "ㅎㅎ", "ㅎㅎㅇ", "ㅇㅇ", "ㅇㅇㅇ", "ㅇㅇㅇ?", "안녕", "안녕하세요", "hi", "hello", "hey", "test", "테스트"}
