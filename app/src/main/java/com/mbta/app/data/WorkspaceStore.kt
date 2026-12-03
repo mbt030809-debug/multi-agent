@@ -44,7 +44,7 @@ class WorkspaceStore(context: Context) : SessionStorage {
     }
 
     override fun saveSessions(sessions: List<AgentSession>) {
-        prefs.edit().putString(KEY_SESSIONS, json.encodeToString(sessions)).apply()
+        prefs.edit().putString(KEY_SESSIONS, json.encodeToString(sessions)).commit()
     }
 
     fun loadActiveProjectId(): String =
