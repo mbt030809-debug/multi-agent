@@ -36,7 +36,7 @@ object InterruptedMessages {
             when {
                 closed != null -> {
                     changed = true
-                    m.copy(content = closed, isError = !rereadable)
+                    m.copy(content = closed, isError = !rereadable && notice != CANCELLED)
                 }
                 m.role == MessageRole.SYSTEM && m.content.startsWith(HandoffText.PROGRESS_PREFIX) -> {
                     changed = true

@@ -1223,16 +1223,10 @@ fun SessionPane(
             if (connection.kind == ConnectionKind.REMOTE_CONTROL || connection.kind == ConnectionKind.TERMUX_CLI) {
                 BridgeBar(sessionKey = session.id)
             }
-            // 세션에 처음 들어왔을 때 예기치 않은 중단·오류로 멈춰 있으면 1회만 자동 재가동 (진행 중 중지·재구성 시 반복 실행 방지)
+            // 세션에 처음 들어왔을 때 실제 오류(isError = true: Job not found, 재시작 중단 등)면 1회 자동 재가동 (정지 취소는 isError = false)
             LaunchedEffect(session.id) {
                 val lastMessage = session.messages.lastOrNull()
-                val interrupted = lastMessage != null && (
-                    lastMessage.isError ||
-                        lastMessage.content.contains("Job not found", ignoreCase = true) ||
-                        lastMessage.content.contains("앱이 다시 시작되어", ignoreCase = true) ||
-                        lastMessage.content.contains("응답이 종료되었습니다", ignoreCase = true)
-                    ) && !lastMessage.content.contains("중지") && !lastMessage.content.contains("취소")
-                if (!isSending && interrupted) {
+                if (!isSending && lastMessage?.isError == true) {
                     onRetryLast()
                 }
             }

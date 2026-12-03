@@ -104,7 +104,6 @@ internal fun SessionStatusBadge(
                 structuredOnly = conn?.endpointUrl?.lowercase()?.let { it.contains("/claude") || it.contains("claude.ai") } == true
             )?.webCard == false
     }
-    val isUserCancelled = last != null && (last.content.contains("중지했습니다") || last.content.contains("취소했습니다"))
     when {
         sending -> {
             val rot by rememberInfiniteTransition(label = "spin").animateFloat(
@@ -116,9 +115,9 @@ internal fun SessionStatusBadge(
             // 화살촉이 반시계 방향이므로 반대로 회전
             StatusIcon("진행 중", Color(0xFF3B82F6), SpinnerMark, rotation = -rot)
         }
-        last?.isError == true && !isUserCancelled -> StatusIcon("오류", Color(0xFFEF4444), ExclaimMark)
+        last?.isError == true -> StatusIcon("오류", Color(0xFFEF4444), ExclaimMark)
         webQuestion || hasQuestion -> StatusIcon("질문", Color(0xFFF59E0B), QuestionMark)
-        unreadDone || isUserCancelled -> StatusIcon("완료", Color(0xFF22C55E), CheckMark)
+        unreadDone -> StatusIcon("완료", Color(0xFF22C55E), CheckMark)
         else -> StatusIcon("대기", Color(0xFF8B90A5), MoonMark)
     }
 }
