@@ -1224,13 +1224,16 @@ fun SessionPane(
                 BridgeBar(sessionKey = session.id)
             }
             val lastMessage = session.messages.lastOrNull()
-            var autoRetriedJobId by remember(session.id) { mutableStateOf<String?>(null) }
+            var autoRetriedMsgId by remember(session.id) { mutableStateOf<String?>(null) }
             LaunchedEffect(session.id, lastMessage?.id, isSending) {
-                if (!isSending && lastMessage != null &&
-                    autoRetriedJobId != lastMessage.id &&
-                    lastMessage.content.contains("Job not found", ignoreCase = true)
-                ) {
-                    autoRetriedJobId = lastMessage.id
+                val interrupted = lastMessage != null && (
+                    lastMessage.isError ||
+                        lastMessage.content.contains("Job not found", ignoreCase = true) ||
+                        lastMessage.content.contains("앱이 다시 시작되어", ignoreCase = true) ||
+                        lastMessage.content.contains("응답이 종료되었습니다", ignoreCase = true)
+                    ) && !lastMessage.content.contains("중지했습니다")
+                if (!isSending && interrupted && autoRetriedMsgId != lastMessage?.id) {
+                    autoRetriedMsgId = lastMessage?.id
                     onRetryLast()
                 }
             }
