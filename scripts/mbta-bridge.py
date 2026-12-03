@@ -342,7 +342,27 @@ def build_knowledge_mermaid(limit=25):
     return "\n".join(lines)
 
 
-def refine_knowledge_async(limit=5, model=""):
+def _call_free_api(prompt, model, api_key, endpoint_url, kind):
+    import urllib.request
+    if kind == "GEMINI_API" or "generativelanguage.googleapis.com" in (endpoint_url or ""):
+        m = model or "gemini-2.5-flash"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={api_key}"
+        body = json.dumps({"contents": [{"parts": [{"text": prompt}]}]}).encode("utf-8")
+        req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            res = json.loads(resp.read().decode("utf-8"))
+        return res["candidates"][0]["content"]["parts"][0]["text"].strip()
+    base = (endpoint_url or "https://api.openai.com/v1").rstrip("/")
+    if not base.endswith("/chat/completions"):
+        base += "/chat/completions"
+    body = json.dumps({"model": model or "llama-3.3-70b-versatile", "messages": [{"role": "user", "content": prompt}]}).encode("utf-8")
+    req = urllib.request.Request(base, data=body, headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"}, method="POST")
+    with urllib.request.urlopen(req, timeout=45) as resp:
+        res = json.loads(resp.read().decode("utf-8"))
+    return res["choices"][0]["message"]["content"].strip()
+
+
+def refine_knowledge_async(limit=5, model="", api_key="", endpoint_url="", kind=""):
     def _worker():
         with KNOWLEDGE_LOCK:
             conn = _knowledge_conn()
@@ -356,16 +376,24 @@ def refine_knowledge_async(limit=5, model=""):
                 "형식:\n요약: <3줄 이내>\n태그: <태그1, 태그2>\n\n"
                 f"제목: {title}\n파일: {files}\n내용:\n{summary}"
             )
-            refine_model = normalize_agy_model(model) if model else os.environ.get("MBTA_REFINE_MODEL", "")
-            cmd = ["agy", "-p", prompt, "--output-format", "text"]
-            if refine_model:
-                cmd.extend(["--model", refine_model])
-            proc = run_cli(cmd, timeout=60)
-            if proc.returncode != 0 and refine_model and "invalid model selection" in ((proc.stderr or "") + (proc.stdout or "")).lower():
-                proc = run_cli(["agy", "-p", prompt, "--output-format", "text"], timeout=60)
-            if proc.returncode != 0 or not proc.stdout.strip():
+            out = ""
+            if api_key:
+                try:
+                    out = _call_free_api(prompt, model, api_key, endpoint_url, kind)
+                except Exception:
+                    out = ""
+            if not out:
+                refine_model = normalize_agy_model(model) if model else os.environ.get("MBTA_REFINE_MODEL", "")
+                cmd = ["agy", "-p", prompt, "--output-format", "text"]
+                if refine_model:
+                    cmd.extend(["--model", refine_model])
+                proc = run_cli(cmd, timeout=60)
+                if proc.returncode != 0 and refine_model and "invalid model selection" in ((proc.stderr or "") + (proc.stdout or "")).lower():
+                    proc = run_cli(["agy", "-p", prompt, "--output-format", "text"], timeout=60)
+                if proc.returncode == 0:
+                    out = proc.stdout.strip()
+            if not out:
                 continue
-            out = proc.stdout.strip()
             new_sum, new_tags = summary, ""
             for ln in out.splitlines():
                 if ln.startswith("요약:"):
@@ -1329,7 +1357,10 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
         if self.path == "/knowledge/refine":
             limit = int(data.get("limit") or 5)
             model = (data.get("model") or "").strip()
-            refine_knowledge_async(limit=limit, model=model)
+            api_key = (data.get("api_key") or "").strip()
+            endpoint_url = (data.get("endpoint_url") or "").strip()
+            kind = (data.get("kind") or "").strip()
+            refine_knowledge_async(limit=limit, model=model, api_key=api_key, endpoint_url=endpoint_url, kind=kind)
             self._send_json(200, {"ok": True, "started": True})
             return
 

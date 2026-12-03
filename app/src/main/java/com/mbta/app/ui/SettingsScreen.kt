@@ -173,21 +173,15 @@ fun SettingsScreen(
 
             item {
                 val prefs = remember(context) { context.getSharedPreferences("mbta_knowledge", android.content.Context.MODE_PRIVATE) }
-                var refineModel by remember { mutableStateOf(prefs.getString("refine_model", "Gemini 4 Neon (High)") ?: "Gemini 4 Neon (High)") }
-                var showKnowledge by remember { mutableStateOf(false) }
-                var agyModels by remember {
+                val apiConns = remember(connections) { connections.filter { it.enabled && it.apiKey.isNotBlank() } }
+                var selectedConnId by remember(apiConns) {
                     mutableStateOf(
-                        listOf(
-                            "Gemini 4 Neon (High)",
-                            "Gemini 4 Neon (Medium)",
-                            "Gemini 4 Carbon (High)",
-                            "Gemini 4 Hydrogen (High)",
-                            "Gemini 4 Hydrogen (Low)",
-                            "Claude Opus 5.5 (High)",
-                            "Claude Sonnet 5.5 (High)"
-                        )
+                        prefs.getString("refine_conn_id", "")?.takeIf { id -> apiConns.any { it.id == id } }
+                            ?: apiConns.firstOrNull()?.id.orEmpty()
                     )
                 }
+                val selectedConn = apiConns.find { it.id == selectedConnId }
+                var showKnowledge by remember { mutableStateOf(false) }
 
                 Surface(
                     shape = RoundedCornerShape(10.dp),
@@ -205,26 +199,41 @@ fun SettingsScreen(
                                 Text("검색 · 다이어그램", fontSize = 11.sp)
                             }
                         }
-                        Text("심화 정리 모델 (agy)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            agyModels.forEach { modelName ->
-                                FilterChip(
-                                    selected = refineModel == modelName,
-                                    onClick = {
-                                        refineModel = modelName
-                                        prefs.edit().putString("refine_model", modelName).apply()
-                                    },
-                                    label = { Text(modelName, fontSize = 11.sp) }
-                                )
+                        Text("심화 정리 API (이미 등록된 연결)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (apiConns.isEmpty()) {
+                            Text(
+                                "등록된 API 키 연결이 없습니다. 아래에서 Gemini API 등을 추가하면 무료 티어로 정리됩니다.",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                apiConns.forEach { conn ->
+                                    val label = "${conn.name} (${conn.model.ifBlank { "기본" }})"
+                                    FilterChip(
+                                        selected = selectedConnId == conn.id,
+                                        onClick = {
+                                            selectedConnId = conn.id
+                                            prefs.edit().putString("refine_conn_id", conn.id).apply()
+                                        },
+                                        label = { Text(label, fontSize = 11.sp) }
+                                    )
+                                }
                             }
                         }
                     }
                 }
                 if (showKnowledge) {
-                    KnowledgeDialog(refineModel = refineModel, onDismiss = { showKnowledge = false })
+                    KnowledgeDialog(
+                        refineModel = selectedConn?.model.orEmpty(),
+                        apiKey = selectedConn?.apiKey.orEmpty(),
+                        endpointUrl = selectedConn?.endpointUrl.orEmpty(),
+                        kind = selectedConn?.kind?.name.orEmpty(),
+                        onDismiss = { showKnowledge = false }
+                    )
                 }
             }
 

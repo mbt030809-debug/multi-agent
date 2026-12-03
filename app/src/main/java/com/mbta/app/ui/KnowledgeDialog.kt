@@ -35,6 +35,9 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun KnowledgeDialog(
     refineModel: String,
+    apiKey: String = "",
+    endpointUrl: String = "",
+    kind: String = "",
     onDismiss: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -77,8 +80,8 @@ internal fun KnowledgeDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(onClick = {
                         scope.launch {
-                            val ok = GitBridgeClient.refineKnowledge(refineModel)
-                            status = if (ok) "백그라운드 정리 시작됨 (${refineModel.ifBlank { "기본 최고 성능" }})" else "브릿지 연결 실패"
+                            val ok = GitBridgeClient.refineKnowledge(refineModel, apiKey, endpointUrl, kind)
+                            status = if (ok) "백그라운드 정리 시작됨 (${refineModel.ifBlank { "기본" }})" else "브릿지 연결 실패"
                         }
                     }) { Text("AI 심화 정리", fontSize = 11.sp) }
                     OutlinedButton(onClick = {

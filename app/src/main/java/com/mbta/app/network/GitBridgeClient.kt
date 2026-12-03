@@ -280,11 +280,20 @@ object GitBridgeClient {
         }.getOrDefault("")
     }
 
-    suspend fun refineKnowledge(model: String, limit: Int = 5): Boolean = withContext(Dispatchers.IO) {
+    suspend fun refineKnowledge(
+        model: String,
+        apiKey: String = "",
+        endpointUrl: String = "",
+        kind: String = "",
+        limit: Int = 5
+    ): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             val body = buildJsonObject {
                 put("limit", JsonPrimitive(limit))
                 if (model.isNotBlank()) put("model", JsonPrimitive(model))
+                if (apiKey.isNotBlank()) put("api_key", JsonPrimitive(apiKey))
+                if (endpointUrl.isNotBlank()) put("endpoint_url", JsonPrimitive(endpointUrl))
+                if (kind.isNotBlank()) put("kind", JsonPrimitive(kind))
             }.toString()
             val req = Request.Builder().url("$BASE/knowledge/refine").post(body.toRequestBody(jsonMedia)).build()
             client.newCall(req).execute().use { it.isSuccessful }
