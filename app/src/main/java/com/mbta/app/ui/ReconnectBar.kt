@@ -172,6 +172,7 @@ internal fun BridgeBar(sessionKey: String = "") {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     var down by remember(sessionKey) { mutableStateOf(false) }
+    var bridgeVersion by remember(sessionKey) { mutableStateOf<Int?>(null) }
     var busy by remember(sessionKey) { mutableStateOf(false) }
     var autoTried by remember(sessionKey) { mutableStateOf(false) }
     var cancelled by remember(sessionKey) { mutableStateOf(false) }
@@ -186,10 +187,19 @@ internal fun BridgeBar(sessionKey: String = "") {
         val job = scope.launch {
             try {
                 val failure = TermuxRemote.ensureBridge(context).exceptionOrNull()
-                status = failure?.message
-                if (failure == null) {
-                    down = false
-                    autoTried = false
+                if (failure != null) {
+                    status = failure.message
+                } else {
+                    val v = GitBridgeClient.fetchBridgeVersion()
+                    bridgeVersion = v
+                    if ((v ?: -1) >= GitBridgeClient.MIN_BRIDGE_VERSION) {
+                        down = false
+                        autoTried = false
+                        status = null
+                    } else {
+                        down = true
+                        status = "브릿지 스크립트가 구버전입니다 (현재 v${v ?: 0}, 필요 v${GitBridgeClient.MIN_BRIDGE_VERSION})"
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -211,7 +221,9 @@ internal fun BridgeBar(sessionKey: String = "") {
     LaunchedEffect(sessionKey, lifecycle, busy) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
-                down = !GitBridgeClient.checkHealth()
+                val v = GitBridgeClient.fetchBridgeVersion()
+                bridgeVersion = v
+                down = (v ?: -1) < GitBridgeClient.MIN_BRIDGE_VERSION
                 if (!down) {
                     status = null
                     autoTried = false
@@ -234,10 +246,12 @@ internal fun BridgeBar(sessionKey: String = "") {
     ) { granted -> if (granted) { autoTried = true; start() } else status = TermuxRemote.PERMISSION_DENIED }
 
     if (!down) return
+    val outdated = bridgeVersion != null
     NoticeBar(
         text = when {
-            busy -> "브릿지 자동 시작 중…"
+            busy -> if (outdated) "브릿지 업데이트 재시작 중…" else "브릿지 자동 시작 중…"
             cancelled -> "브릿지 시작 취소됨"
+            outdated -> "브릿지 구버전 (v$bridgeVersion → v${GitBridgeClient.MIN_BRIDGE_VERSION})"
             else -> "브릿지 꺼짐"
         },
         alert = !busy,

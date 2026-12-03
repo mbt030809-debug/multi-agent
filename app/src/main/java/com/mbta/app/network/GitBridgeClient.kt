@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -34,14 +35,24 @@ object GitBridgeClient {
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
 
-    suspend fun checkHealth(): Boolean = withContext(Dispatchers.IO) {
+    const val MIN_BRIDGE_VERSION = 7
+
+    /** /health 응답의 version 정수. 꺼져 있거나 응답 실패면 null. */
+    suspend fun fetchBridgeVersion(): Int? = withContext(Dispatchers.IO) {
         try {
             val req = Request.Builder().url("$BASE/health").get().build()
-            client.newCall(req).execute().use { it.isSuccessful }
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext null
+                val raw = resp.body?.string().orEmpty()
+                json.parseToJsonElement(raw).jsonObject["version"]?.jsonPrimitive?.intOrNull ?: 0
+            }
         } catch (_: Exception) {
-            false
+            null
         }
     }
+
+    suspend fun checkHealth(minVersion: Int = MIN_BRIDGE_VERSION): Boolean =
+        (fetchBridgeVersion() ?: -1) >= minVersion
 
     suspend fun cancelSession(sessionId: String): Boolean = withContext(Dispatchers.IO) {
         if (sessionId.isBlank()) return@withContext false

@@ -624,10 +624,12 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(12.dp)) {
-                        var bridgeAlive by remember { mutableStateOf<Boolean?>(null) }
+                        var bridgeVersion by remember { mutableStateOf<Int?>(null) }
+                        var bridgeChecked by remember { mutableStateOf(false) }
                         val bridgeScope = rememberCoroutineScope()
                         LaunchedEffect(Unit) {
-                            bridgeAlive = GitBridgeClient.checkHealth()
+                            bridgeVersion = GitBridgeClient.fetchBridgeVersion()
+                            bridgeChecked = true
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -636,23 +638,28 @@ fun SettingsScreen(
                         ) {
                             Column {
                                 Text("Termux 로컬 브릿지 실행 명령", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                val statusText = when (bridgeAlive) {
-                                    true -> "● 브릿지 실행 중 (127.0.0.1:8765)"
-                                    false -> "○ 브릿지 미실행"
-                                    null -> "○ 상태 확인 중..."
+                                val v = bridgeVersion
+                                val statusText = when {
+                                    !bridgeChecked -> "○ 상태 확인 중..."
+                                    v == null -> "○ 브릿지 미실행"
+                                    v < GitBridgeClient.MIN_BRIDGE_VERSION -> "● 브릿지 구버전 (v$v · v${GitBridgeClient.MIN_BRIDGE_VERSION} 필요)"
+                                    else -> "● 브릿지 실행 중 (v$v · 127.0.0.1:8765)"
                                 }
-                                val statusColor = when (bridgeAlive) {
-                                    true -> Color(0xFF4CAF50)
-                                    false -> MaterialTheme.colorScheme.error
-                                    null -> MaterialTheme.colorScheme.onSurfaceVariant
+                                val statusColor = when {
+                                    !bridgeChecked -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    v == null || v < GitBridgeClient.MIN_BRIDGE_VERSION -> MaterialTheme.colorScheme.error
+                                    else -> Color(0xFF4CAF50)
                                 }
                                 Text(statusText, fontSize = 11.sp, color = statusColor)
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 IconButton(
                                     onClick = {
-                                        bridgeAlive = null
-                                        bridgeScope.launch { bridgeAlive = GitBridgeClient.checkHealth() }
+                                        bridgeChecked = false
+                                        bridgeScope.launch {
+                                            bridgeVersion = GitBridgeClient.fetchBridgeVersion()
+                                            bridgeChecked = true
+                                        }
                                     },
                                     modifier = Modifier.size(28.dp)
                                 ) {
