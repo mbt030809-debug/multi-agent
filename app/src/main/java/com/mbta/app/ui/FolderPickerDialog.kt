@@ -1,5 +1,6 @@
 package com.mbta.app.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,6 +19,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
@@ -53,33 +55,76 @@ import com.mbta.app.network.DirListResult
 import com.mbta.app.network.GitBridgeClient
 import kotlinx.coroutines.launch
 
-/** 직접 입력 + 폴더 찾아보기(브라우징·새 폴더 생성) 버튼이 붙은 작업 폴더 입력칸 */
+/** 브라우징 전용 작업 폴더 선택 필드 (직접 입력 불가, 눌러서 폴더 탐색·생성) */
 @Composable
 internal fun WorkDirField(
     value: String,
     onValueChange: (String) -> Unit,
-    placeholder: String? = "비우면 프로젝트 경로 또는 홈(~) 사용",
+    placeholder: String? = "눌러서 작업 폴더 선택",
     modifier: Modifier = Modifier
 ) {
     var showPicker by remember { mutableStateOf(false) }
 
-    OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
-        label = { Text("작업 폴더 (예: ~/MbtA)", fontSize = 12.sp) },
-        placeholder = placeholder?.let { { Text(it, fontSize = 12.sp) } },
-        singleLine = true,
-        trailingIcon = {
-            IconButton(onClick = { showPicker = true }) {
-                Icon(
-                    Icons.Default.FolderOpen,
-                    contentDescription = "폴더 찾아보기",
-                    modifier = Modifier.size(20.dp)
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (value.isNotBlank()) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+            else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable { showPicker = true }
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                Icons.Default.FolderOpen,
+                contentDescription = "폴더 찾아보기",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "작업 폴더",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = value.ifBlank { placeholder ?: "눌러서 작업 폴더 선택" },
+                    fontSize = 13.sp,
+                    fontFamily = if (value.isNotBlank()) FontFamily.Monospace else FontFamily.Default,
+                    color = if (value.isNotBlank()) MaterialTheme.colorScheme.onSurface
+                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-        },
-        modifier = modifier.fillMaxWidth()
-    )
+            if (value.isNotBlank()) {
+                IconButton(
+                    onClick = { onValueChange("") },
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = "경로 지우기",
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            } else {
+                Text(
+                    text = "찾아보기",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+    }
 
     if (showPicker) {
         FolderPickerDialog(

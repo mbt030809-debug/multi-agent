@@ -2982,6 +2982,33 @@ private fun NewSessionDialog(
         if (transfer != null && openTab) OpenTargetList(transfer.openTargets, pickedOpenId) { pickedOpenId = it }
         else newSessionC()
     }
+    var showEmptyDirWarning by remember { mutableStateOf(false) }
+    var openPickerFromWarning by remember { mutableStateOf(false) }
+
+    fun doCreate() {
+        if (offersPhone) phone.save(dialogContext)
+        selectedConnId?.let { id ->
+            if (isOrchMode) {
+                onCreateOrchestration(
+                    title.trim().ifEmpty { "오케스트레이션 $defaultIndex" },
+                    id,
+                    mainModel,
+                    mainEffort,
+                    subs,
+                    maxRounds,
+                    sensitivity,
+                    useWorktree
+                )
+            } else {
+                onCreate(
+                    title.trim().ifEmpty { "세션 $defaultIndex" }, id, useWorktree,
+                    phone.takeIf { offersPhone && it.enabled },
+                    if (offersBridgeDir) bridgeWorkDir else ""
+                )
+            }
+        }
+    }
+
     val confirmC: @Composable () -> Unit = {
             if (transfer != null && openTab) {
                 Button(
@@ -2996,26 +3023,10 @@ private fun NewSessionDialog(
                 Button(
                     enabled = selectedConnId != null && !phoneBusy && !(offersPhone && phone.enabled && phone.dir.isBlank()),
                     onClick = {
-                        if (offersPhone) phone.save(dialogContext)
-                        selectedConnId?.let { id ->
-                            if (isOrchMode) {
-                                onCreateOrchestration(
-                                    title.trim().ifEmpty { "오케스트레이션 $defaultIndex" },
-                                    id,
-                                    mainModel,
-                                    mainEffort,
-                                    subs,
-                                    maxRounds,
-                                    sensitivity,
-                                    useWorktree
-                                )
-                            } else {
-                                onCreate(
-                                    title.trim().ifEmpty { "세션 $defaultIndex" }, id, useWorktree,
-                                    phone.takeIf { offersPhone && it.enabled },
-                                    if (offersBridgeDir) bridgeWorkDir else ""
-                                )
-                            }
+                        if (!isOrchMode && offersBridgeDir && bridgeWorkDir.isBlank()) {
+                            showEmptyDirWarning = true
+                        } else {
+                            doCreate()
                         }
                     }
                 ) {
@@ -3057,6 +3068,46 @@ private fun NewSessionDialog(
                 }
             }
         }
+    }
+
+    if (showEmptyDirWarning) {
+        AlertDialog(
+            onDismissRequest = { showEmptyDirWarning = false },
+            title = { Text("작업 폴더가 비어 있습니다", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                Text(
+                    "작업 폴더를 선택하지 않으면 기본 경로(프로젝트 폴더 또는 홈 ~)에서 실행됩니다.\n그대로 생성할까요?",
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showEmptyDirWarning = false
+                    doCreate()
+                }) {
+                    Text("그래도 생성")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showEmptyDirWarning = false
+                    openPickerFromWarning = true
+                }) {
+                    Text("폴더 선택")
+                }
+            }
+        )
+    }
+
+    if (openPickerFromWarning) {
+        FolderPickerDialog(
+            initialPath = "~",
+            onDismiss = { openPickerFromWarning = false },
+            onSelect = { selected ->
+                bridgeWorkDir = selected
+                openPickerFromWarning = false
+            }
+        )
     }
 }
 
