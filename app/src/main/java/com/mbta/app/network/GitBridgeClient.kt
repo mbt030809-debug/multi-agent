@@ -240,6 +240,57 @@ object GitBridgeClient {
         }.getOrDefault(emptyList())
     }
 
+    data class KnowledgeItem(
+        val sessionId: String,
+        val project: String,
+        val title: String,
+        val summary: String,
+        val tags: String,
+        val files: String
+    )
+
+    suspend fun searchKnowledge(query: String, limit: Int = 6): List<KnowledgeItem> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = java.net.URLEncoder.encode(query, "UTF-8")
+            val req = Request.Builder().url("$BASE/knowledge/search?q=$encoded&limit=$limit").get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching emptyList()
+                json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["results"]?.jsonArray.orEmpty().map { el ->
+                    val o = el.jsonObject
+                    KnowledgeItem(
+                        sessionId = o["session_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        project = o["project"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        title = o["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        summary = o["summary"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        tags = o["tags"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        files = o["files"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun fetchKnowledgeGraph(limit: Int = 25): String = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("$BASE/knowledge/graph?limit=$limit").get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching ""
+                json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["mermaid"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            }
+        }.getOrDefault("")
+    }
+
+    suspend fun refineKnowledge(model: String, limit: Int = 5): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = buildJsonObject {
+                put("limit", JsonPrimitive(limit))
+                if (model.isNotBlank()) put("model", JsonPrimitive(model))
+            }.toString()
+            val req = Request.Builder().url("$BASE/knowledge/refine").post(body.toRequestBody(jsonMedia)).build()
+            client.newCall(req).execute().use { it.isSuccessful }
+        }.getOrDefault(false)
+    }
+
     suspend fun fetchQuota(kind: String, force: Boolean = false): QuotaInfo = withContext(Dispatchers.IO) {
         runCatching {
             val f = if (force) "1" else "0"

@@ -22,9 +22,11 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 5
+BRIDGE_VERSION = 6
 
 SESSION_FILE = os.path.expanduser("~/.cache/mbta-bridge-sessions.json")
+KNOWLEDGE_DB = os.path.expanduser("~/.cache/mbta-knowledge.db")
+KNOWLEDGE_LOCK = threading.Lock()
 SESSION_LOCK = threading.Lock()
 QUOTA_CACHE = {}
 QUOTA_LOCK = threading.Lock()
@@ -217,6 +219,169 @@ def save_sessions(sessions):
     os.makedirs(os.path.dirname(SESSION_FILE), exist_ok=True)
     with open(SESSION_FILE, "w", encoding="utf-8") as f:
         json.dump(sessions, f, ensure_ascii=False, indent=2)
+
+
+def _knowledge_conn():
+    os.makedirs(os.path.dirname(KNOWLEDGE_DB), exist_ok=True)
+    conn = sqlite3.connect(KNOWLEDGE_DB, timeout=10)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS notes (
+            id TEXT PRIMARY KEY,
+            session_id TEXT,
+            project TEXT,
+            title TEXT,
+            summary TEXT,
+            tags TEXT,
+            files TEXT,
+            commit_hash TEXT,
+            updated_at INTEGER,
+            refined INTEGER DEFAULT 0
+        )
+    """)
+    conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(id UNINDEXED, title, summary, tags, files)")
+    conn.execute("CREATE TABLE IF NOT EXISTS edges (src TEXT, rel TEXT, dst TEXT, PRIMARY KEY(src, rel, dst))")
+    return conn
+
+
+def _git_context(cwd):
+    work_dir = os.path.expanduser(cwd.strip()) if isinstance(cwd, str) and cwd.strip() else ""
+    if not work_dir or not os.path.isdir(work_dir):
+        return "", [], ""
+    project = os.path.basename(os.path.realpath(work_dir))
+    files, commit_hash = [], ""
+    try:
+        p = subprocess.run(["git", "-C", work_dir, "status", "--porcelain"], capture_output=True, text=True, timeout=3)
+        if p.returncode == 0:
+            files = [ln[3:].strip() for ln in p.stdout.splitlines() if len(ln) > 3][:12]
+        c = subprocess.run(["git", "-C", work_dir, "log", "-1", "--pretty=%h %s"], capture_output=True, text=True, timeout=3)
+        if c.returncode == 0:
+            commit_hash = c.stdout.strip()
+    except Exception:
+        pass
+    return project, files, commit_hash
+
+
+def record_knowledge(session_id, title, summary, files=None, tags="", project="", commit_hash="", parent_session_id=""):
+    if not session_id or not summary.strip():
+        return
+    files = files or []
+    files_str = ", ".join(files)
+    now = int(time.time() * 1000)
+    with KNOWLEDGE_LOCK:
+        conn = _knowledge_conn()
+        try:
+            conn.execute(
+                "INSERT OR REPLACE INTO notes(id, session_id, project, title, summary, tags, files, commit_hash, updated_at, refined) VALUES(?,?,?,?,?,?,?,?,?,0)",
+                (session_id, session_id, project, title[:120], summary[:1200], tags, files_str, commit_hash, now),
+            )
+            conn.execute("DELETE FROM notes_fts WHERE id = ?", (session_id,))
+            conn.execute(
+                "INSERT INTO notes_fts(id, title, summary, tags, files) VALUES(?,?,?,?,?)",
+                (session_id, title[:120], summary[:1200], tags, files_str),
+            )
+            for f in files[:8]:
+                conn.execute("INSERT OR IGNORE INTO edges(src, rel, dst) VALUES(?,?,?)", (session_id, "수정", f))
+                for (other,) in conn.execute("SELECT DISTINCT src FROM edges WHERE rel='수정' AND dst=? AND src!=?", (f, session_id)):
+                    conn.execute("INSERT OR IGNORE INTO edges(src, rel, dst) VALUES(?,?,?)", (other, "연관", session_id))
+            if commit_hash:
+                conn.execute("INSERT OR IGNORE INTO edges(src, rel, dst) VALUES(?,?,?)", (session_id, "커밋", commit_hash.split()[0]))
+            if parent_session_id and parent_session_id != session_id:
+                conn.execute("INSERT OR IGNORE INTO edges(src, rel, dst) VALUES(?,?,?)", (parent_session_id, "전달", session_id))
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def search_knowledge(query, limit=3):
+    q = re.sub(r"[^\w가-힣\s]", " ", query or "").strip()
+    if not q:
+        return []
+    tokens = [t for t in q.split() if len(t) >= 2][:6]
+    if not tokens:
+        return []
+    fts_query = " OR ".join(tokens)
+    with KNOWLEDGE_LOCK:
+        conn = _knowledge_conn()
+        try:
+            rows = conn.execute(
+                "SELECT n.session_id, n.project, n.title, n.summary, n.tags, n.files, n.updated_at "
+                "FROM notes_fts f JOIN notes n ON f.id = n.id WHERE notes_fts MATCH ? ORDER BY rank LIMIT ?",
+                (fts_query, limit),
+            ).fetchall()
+            return [
+                {"session_id": r[0], "project": r[1], "title": r[2], "summary": r[3], "tags": r[4], "files": r[5], "updated_at": r[6]}
+                for r in rows
+            ]
+        except Exception:
+            return []
+        finally:
+            conn.close()
+
+
+def build_knowledge_mermaid(limit=25):
+    with KNOWLEDGE_LOCK:
+        conn = _knowledge_conn()
+        try:
+            edges = conn.execute("SELECT src, rel, dst FROM edges LIMIT ?", (limit,)).fetchall()
+            titles = dict(conn.execute("SELECT id, title FROM notes").fetchall())
+        finally:
+            conn.close()
+    if not edges:
+        return "flowchart LR\n  empty[\"아직 기록된 작업 연결이 없습니다\"]"
+    ids, lines = {}, ["flowchart LR"]
+    def nid(raw):
+        if raw not in ids:
+            ids[raw] = f"N{len(ids)}"
+        return ids[raw]
+    def label(raw):
+        txt = titles.get(raw) or raw
+        return txt.replace('"', "'")[:36]
+    for src, rel, dst in edges:
+        s, d = nid(src), nid(dst)
+        lines.append(f'  {s}["{label(src)}"] -->|{rel}| {d}["{label(dst)}"]')
+    return "\n".join(lines)
+
+
+def refine_knowledge_async(limit=5, model=""):
+    def _worker():
+        with KNOWLEDGE_LOCK:
+            conn = _knowledge_conn()
+            try:
+                rows = conn.execute("SELECT id, title, summary, files FROM notes WHERE refined=0 ORDER BY updated_at DESC LIMIT ?", (limit,)).fetchall()
+            finally:
+                conn.close()
+        for nid, title, summary, files in rows:
+            prompt = (
+                "다음 작업 기록을 3줄 이내 핵심 요약과 쉼표로 구분된 태그(예: 배터리, 핸드오프, UI)로만 정리해 주세요.\n"
+                "형식:\n요약: <3줄 이내>\n태그: <태그1, 태그2>\n\n"
+                f"제목: {title}\n파일: {files}\n내용:\n{summary}"
+            )
+            refine_model = normalize_agy_model(model) if model else os.environ.get("MBTA_REFINE_MODEL", "")
+            cmd = ["agy", "-p", prompt, "--output-format", "text"]
+            if refine_model:
+                cmd.extend(["--model", refine_model])
+            proc = run_cli(cmd, timeout=60)
+            if proc.returncode != 0 and refine_model and "invalid model selection" in ((proc.stderr or "") + (proc.stdout or "")).lower():
+                proc = run_cli(["agy", "-p", prompt, "--output-format", "text"], timeout=60)
+            if proc.returncode != 0 or not proc.stdout.strip():
+                continue
+            out = proc.stdout.strip()
+            new_sum, new_tags = summary, ""
+            for ln in out.splitlines():
+                if ln.startswith("요약:"):
+                    new_sum = ln[3:].strip()
+                elif ln.startswith("태그:"):
+                    new_tags = ln[3:].strip()
+            with KNOWLEDGE_LOCK:
+                conn = _knowledge_conn()
+                try:
+                    conn.execute("UPDATE notes SET summary=?, tags=?, refined=1 WHERE id=?", (new_sum, new_tags, nid))
+                    conn.execute("DELETE FROM notes_fts WHERE id=?", (nid,))
+                    conn.execute("INSERT INTO notes_fts(id, title, summary, tags, files) VALUES(?,?,?,?,?)", (nid, title, new_sum, new_tags, files))
+                    conn.commit()
+                finally:
+                    conn.close()
+    threading.Thread(target=_worker, daemon=True).start()
 
 
 def remember_session_id(session_key, sid):
@@ -940,6 +1105,19 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             sid = (qs.get("id") or [""])[0]
             msgs = load_agy_messages(sid) if kind == "agy" else load_claude_messages(sid)
             self._send_json(200, {"messages": msgs})
+        elif self.path.startswith("/knowledge/search"):
+            from urllib.parse import urlparse, parse_qs
+            qs = parse_qs(urlparse(self.path).query)
+            q = (qs.get("q") or [""])[0]
+            limit = int((qs.get("limit") or ["3"])[0] or 3)
+            self._send_json(200, {"results": search_knowledge(q, limit=limit)})
+            return
+        elif self.path.startswith("/knowledge/graph"):
+            from urllib.parse import urlparse, parse_qs
+            qs = parse_qs(urlparse(self.path).query)
+            limit = int((qs.get("limit") or ["25"])[0] or 25)
+            self._send_json(200, {"mermaid": build_knowledge_mermaid(limit=limit)})
+            return
         elif self.path.startswith("/commands"):
             from urllib.parse import urlparse, parse_qs
             qs = parse_qs(urlparse(self.path).query)
@@ -1136,6 +1314,25 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, {"ok": p.returncode == 0, "output": (p.stdout + p.stderr).strip()})
             return
 
+        if self.path == "/knowledge/record":
+            sid = (data.get("session_id") or data.get("mbta_session_id") or "").strip()
+            title = (data.get("title") or sid).strip()
+            summary = (data.get("summary") or "").strip()
+            files = data.get("files") if isinstance(data.get("files"), list) else []
+            tags = (data.get("tags") or "").strip()
+            project = (data.get("project") or "").strip()
+            parent = (data.get("parent_session_id") or "").strip()
+            record_knowledge(sid, title, summary, files=files, tags=tags, project=project, parent_session_id=parent)
+            self._send_json(200, {"ok": True})
+            return
+
+        if self.path == "/knowledge/refine":
+            limit = int(data.get("limit") or 5)
+            model = (data.get("model") or "").strip()
+            refine_knowledge_async(limit=limit, model=model)
+            self._send_json(200, {"ok": True, "started": True})
+            return
+
         if self.path == "/start_job":
             import urllib.request
             job_id = str(uuid.uuid4())
@@ -1230,8 +1427,14 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                         save_sessions(sessions)
                 mu = parsed.get("modelUsage")
                 served = next(iter(mu.keys()), "") if isinstance(mu, dict) and mu else ""
+                resp_text = str(parsed.get("result", proc.stdout))
+                if mbta_session_id:
+                    def _bg_rec():
+                        proj, gfiles, gcommit = _git_context(cwd)
+                        record_knowledge(mbta_session_id, prompt[:80], f"Q: {prompt[:200]}\nA: {resp_text[:500]}", files=gfiles, project=proj, commit_hash=gcommit)
+                    threading.Thread(target=_bg_rec, daemon=True).start()
                 self._send_json(200, {
-                    "response": parsed.get("result", proc.stdout),
+                    "response": resp_text,
                     "input_tokens": usage.get("input_tokens", 0),
                     "output_tokens": usage.get("output_tokens", 0),
                     "session_id": new_sid,
@@ -1287,8 +1490,14 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                         sessions[key] = new_sid
                         save_sessions(sessions)
                 usage = parsed.get("usage", {})
+                resp_text = model_warning + str(text)
+                if mbta_session_id:
+                    def _bg_rec_agy():
+                        proj, gfiles, gcommit = _git_context(cwd)
+                        record_knowledge(mbta_session_id, prompt[:80], f"Q: {prompt[:200]}\nA: {resp_text[:500]}", files=gfiles, project=proj, commit_hash=gcommit)
+                    threading.Thread(target=_bg_rec_agy, daemon=True).start()
                 self._send_json(200, {
-                    "response": model_warning + str(text),
+                    "response": resp_text,
                     "input_tokens": usage.get("input_tokens", 0),
                     "output_tokens": usage.get("output_tokens", 0)
                 })

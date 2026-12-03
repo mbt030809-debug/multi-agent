@@ -10,7 +10,7 @@
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
 - 폰: 0.8.71-test46 설치됨 (2026-12-03, adb), 가상 화면에서 실행·파일 카드·사용량(`96%`)·탭 이름(`세션 7`)·브릿지 v4 확인 완료
-- 최신 시험판 0.8.71-test52 (`versionCode` 179): `restructure-3-2` 에서 빌드 (글머리 선택지 뒤 확인 질문 오인 방지 포함)
+- 최신 시험판 0.8.71-test53 (`versionCode` 180): `restructure-3-2` 에서 빌드 (로컬 지식 DB FTS5·연결관계 Mermaid 다이어그램·설정 모델 선택 포함)
 - 로컬 작업 브랜치: `restructure-3-2` (v0.8.70은 [PR #24](https://github.com/mbt030809-debug/multi-agent/pull/24)로 `main`에 병합됨)
 
 ## 앞으로 할 일
@@ -42,6 +42,11 @@
 - [ ] 보고 있지 않은 세션이나 다른 앱에 30초 넘게 다녀오면 웹이 닫혀 다시 불러올 수 있음 (유지 시 메모리·배터리 증가와 트레이드오프)
 
 ## 작업 기록
+
+### 2026-12-03: 작업 지식 RAG 검색·연결관계 다이어그램·정리 모델 선택 (0.8.71-test53)
+
+- `scripts/mbta-bridge.py` (`BRIDGE_VERSION = 6`): SQLite FTS5 기반 로컬 지식 DB(`~/.cache/mbta-knowledge.db`) 추가. `/claude`·`/agy` 작업 완료 시 백그라운드 자동 저장 및 `수정`/`커밋`/`전달`/`연관` 엣지 추출, `/knowledge/search`·`/knowledge/graph`(Mermaid)·`/knowledge/refine`(agy 모델 선택 지원) 구현
+- `GitBridgeClient.kt`·`KnowledgeDialog.kt`·`SettingsScreen.kt`: 설정 화면에서 심화 정리 모델(`기본 (최고 성능)`/`gemini-2.5-pro`/`gemini-2.5-flash`) 선택 및 `검색 · 다이어그램` 다이얼로그(`MermaidBlock` 렌더링) 추가
 
 ### 2026-12-03: 글머리 선택지 뒤 예·아니오 확인 질문 오인 방지 (0.8.71-test52)
 

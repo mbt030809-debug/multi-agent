@@ -170,6 +170,48 @@ fun SettingsScreen(
             }
 
             item {
+                val prefs = remember(context) { context.getSharedPreferences("mbta_knowledge", android.content.Context.MODE_PRIVATE) }
+                var refineModel by remember { mutableStateOf(prefs.getString("refine_model", "") ?: "") }
+                var showKnowledge by remember { mutableStateOf(false) }
+                val modelOptions = listOf("" to "기본 (최고 성능)", "gemini-2.5-pro" to "Gemini 2.5 Pro", "gemini-2.5-flash" to "Gemini 2.5 Flash")
+
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("작업 지식 · 연결관계", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            OutlinedButton(onClick = { showKnowledge = true }) {
+                                Text("검색 · 다이어그램", fontSize = 11.sp)
+                            }
+                        }
+                        Text("심화 정리 모델 (agy)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            modelOptions.forEach { (id, label) ->
+                                FilterChip(
+                                    selected = refineModel == id,
+                                    onClick = {
+                                        refineModel = id
+                                        prefs.edit().putString("refine_model", id).apply()
+                                    },
+                                    label = { Text(label, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                    }
+                }
+                if (showKnowledge) {
+                    KnowledgeDialog(refineModel = refineModel, onDismiss = { showKnowledge = false })
+                }
+            }
+
+            item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
