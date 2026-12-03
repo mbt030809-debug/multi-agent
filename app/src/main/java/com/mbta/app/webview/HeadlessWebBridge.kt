@@ -1779,7 +1779,7 @@ class HeadlessWebBridge(
             val wv = WebView(context).apply {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
-                settings.userAgentString = DESKTOP_UA
+                anyViewOf(key)?.settings?.userAgentString?.let { settings.userAgentString = it }
                 CookieManager.getInstance().setAcceptCookie(true)
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
             }
