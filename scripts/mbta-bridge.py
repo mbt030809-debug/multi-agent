@@ -885,6 +885,7 @@ def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, ses
             if ACTIVE_PROCS.get(progress_key) is proc:
                 ACTIVE_PROCS.pop(progress_key, None)
             ACTIVE_STARTED.pop(progress_key, None)
+            PROGRESS_MAP.pop(progress_key, None)
     t.join(timeout=1)
     return subprocess.CompletedProcess(cmd, proc.returncode, out or "", "".join(stderr_lines))
 

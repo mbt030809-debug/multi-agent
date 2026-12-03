@@ -237,6 +237,7 @@ class ChatRunner(
             var lastProgress = ""
             var lastProgressAt = System.currentTimeMillis()
             var stuckNotified = false
+            @Volatile var replyArrived = false
 
             override fun onPartial(text: String) {
                 val shown = afterSplit(text)
@@ -251,6 +252,7 @@ class ChatRunner(
             override fun onNotice(message: String, long: Boolean) = env.toast(message, long)
 
             override fun onProgress(lines: List<String>) {
+                if (replyArrived) return
                 val signature = lines.filterNot { it.contains("프로세스 활성") }.joinToString("\n")
                 if (signature != lastProgress) {
                     lastProgress = signature
@@ -371,6 +373,7 @@ class ChatRunner(
         if (liveRun != null) state.liveWebRuns[session.id] = liveRun else state.liveWebRuns.remove(session.id)
         state.activeJobs[session.id] = scope.launch {
             val reply = gateway.ask(request, listener)
+            listener.replyArrived = true
             if (liveRun != null) state.liveWebRuns.remove(session.id, liveRun)
             if (reply.heldForQuestion) {
                 // 보내지 않았으므로 방금 넣은 말풍선을 빼고 글은 대기열 맨 앞에 둠
