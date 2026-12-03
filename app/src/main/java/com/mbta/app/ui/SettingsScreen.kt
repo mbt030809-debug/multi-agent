@@ -171,9 +171,17 @@ fun SettingsScreen(
 
             item {
                 val prefs = remember(context) { context.getSharedPreferences("mbta_knowledge", android.content.Context.MODE_PRIVATE) }
-                var refineModel by remember { mutableStateOf(prefs.getString("refine_model", "") ?: "") }
+                var refineModel by remember { mutableStateOf(prefs.getString("refine_model", "Gemini 4 Neon (High)") ?: "Gemini 4 Neon (High)") }
                 var showKnowledge by remember { mutableStateOf(false) }
-                val modelOptions = listOf("" to "기본 (최고 성능)", "gemini-2.5-pro" to "Gemini 2.5 Pro", "gemini-2.5-flash" to "Gemini 2.5 Flash")
+                var agyModels by remember {
+                    mutableStateOf(
+                        listOf("Gemini 4 Neon (High)", "Gemini 4 Carbon (High)", "Gemini 4 Hydrogen (High)", "Gemini 4 Hydrogen (Low)")
+                    )
+                }
+                LaunchedEffect(Unit) {
+                    val fetched = com.mbta.app.network.GitBridgeClient.fetchModels("agy")
+                    if (fetched.isNotEmpty()) agyModels = fetched
+                }
 
                 Surface(
                     shape = RoundedCornerShape(10.dp),
@@ -192,15 +200,18 @@ fun SettingsScreen(
                             }
                         }
                         Text("심화 정리 모델 (agy)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            modelOptions.forEach { (id, label) ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            agyModels.forEach { modelName ->
                                 FilterChip(
-                                    selected = refineModel == id,
+                                    selected = refineModel == modelName,
                                     onClick = {
-                                        refineModel = id
-                                        prefs.edit().putString("refine_model", id).apply()
+                                        refineModel = modelName
+                                        prefs.edit().putString("refine_model", modelName).apply()
                                     },
-                                    label = { Text(label, fontSize = 11.sp) }
+                                    label = { Text(modelName, fontSize = 11.sp) }
                                 )
                             }
                         }
