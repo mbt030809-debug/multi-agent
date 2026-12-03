@@ -22,7 +22,7 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 8
+BRIDGE_VERSION = 9
 
 SESSION_FILE = os.path.expanduser("~/.cache/mbta-bridge-sessions.json")
 KNOWLEDGE_DB = os.path.expanduser("~/.cache/mbta-knowledge.db")
@@ -78,16 +78,22 @@ def fetch_agy_quota():
             if not m:
                 continue
             val = max(0, min(100, int(m.group(1))))
-            rest_ms = duration_to_ms(" ".join(parts[3:])) if len(parts) > 3 else 0
+            raw_reset = " ".join(parts[3:]).strip() if len(parts) > 3 else ""
+            abs_ms = iso_to_ms(raw_reset)
+            if abs_ms > 0:
+                reset_ts = abs_ms
+            else:
+                rest_ms = duration_to_ms(raw_reset)
+                reset_ts = (now_ms + rest_ms) if rest_ms else 0
             if "gemini" in group:
                 if "five hour" in metric or "5" in metric:
                     g5 = val
-                    if rest_ms:
-                        reset5 = now_ms + rest_ms
+                    if reset_ts > 0:
+                        reset5 = reset_ts
                 elif "weekly" in metric or "week" in metric:
                     g7 = val
-                    if rest_ms:
-                        reset7 = now_ms + rest_ms
+                    if reset_ts > 0:
+                        reset7 = reset_ts
             elif "claude" in group or "gpt" in group:
                 if "five hour" in metric or "5" in metric:
                     c5 = val
@@ -148,16 +154,29 @@ def fetch_claude_quota():
         return {"ok": False, "quotaPercent": None, "quotaLabel": "", "error": str(e)}
 
 
+QUOTA_BACKOFF = {}
+
+
 def fetch_real_quota(kind, force=False):
     now = time.time()
     with QUOTA_LOCK:
         cached = QUOTA_CACHE.get(kind)
+        backoff_until = QUOTA_BACKOFF.get(kind, 0)
         if not force and cached and (now - cached[0] < 120):
             return cached[1]
+        if not force and now < backoff_until:
+            return cached[1] if cached else {"ok": False, "quotaPercent": None, "quotaLabel": "", "error": "rate_limited"}
     res = fetch_claude_quota() if kind == "claude" else fetch_agy_quota()
-    if res.get("ok"):
-        with QUOTA_LOCK:
+    with QUOTA_LOCK:
+        if res.get("ok"):
             QUOTA_CACHE[kind] = (time.time(), res)
+            QUOTA_BACKOFF.pop(kind, None)
+            return res
+        if "429" in str(res.get("error", "")):
+            QUOTA_BACKOFF[kind] = time.time() + 300
+        cached = QUOTA_CACHE.get(kind)
+        if cached:
+            return cached[1]
     return res
 
 

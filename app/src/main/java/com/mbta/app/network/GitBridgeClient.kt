@@ -42,7 +42,7 @@ object GitBridgeClient {
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
 
-    const val MIN_BRIDGE_VERSION = 8
+    const val MIN_BRIDGE_VERSION = 9
 
     /** /health 응답의 version 정수. 꺼져 있거나 응답 실패면 null. */
     suspend fun fetchBridgeVersion(): Int? = withContext(Dispatchers.IO) {
