@@ -1076,12 +1076,20 @@ fun SessionPane(
             } else null
             val readsCommands = webQuery != null && connection != null && connection.readsWebEffort() &&
                 connection.kind != ConnectionKind.GEMINI_WEB
-            // 로컬 브릿지 연결은 CLI(agy·Claude Code)의 명령·스킬을 브릿지에서 읽음
-            val bridgeCliKind = connection?.takeIf { it.kind == ConnectionKind.REMOTE_CONTROL }
-                ?.let { if (it.endpointUrl.lowercase().contains("/agy")) "agy" else "claude" }
-            var cliCommands by remember(connection?.id) { mutableStateOf<List<GitBridgeClient.CliCommand>>(emptyList()) }
-            LaunchedEffect(connection?.id, slashOpen) {
-                if (bridgeCliKind != null && slashOpen && cliCommands.isEmpty()) cliCommands = GitBridgeClient.fetchCommands(bridgeCliKind)
+            // 로컬 브릿지 및 Antigravity Remote 연결은 CLI(agy·Claude Code)의 명령·스킬을 브릿지에서 미리 읽음
+            val bridgeCliKind = connection?.let { conn ->
+                when {
+                    conn.kind == ConnectionKind.REMOTE_CONTROL ->
+                        if (conn.endpointUrl.lowercase().contains("/agy")) "agy" else "claude"
+                    conn.kind == ConnectionKind.REMOTE_WEB &&
+                        (conn.endpointUrl.lowercase().contains("antigravity.google.com") ||
+                            session.webConversationUrl.lowercase().contains("antigravity.google.com")) -> "agy"
+                    else -> null
+                }
+            }
+            var cliCommands by remember(connection?.id, bridgeCliKind) { mutableStateOf<List<GitBridgeClient.CliCommand>>(emptyList()) }
+            LaunchedEffect(connection?.id, bridgeCliKind, slashOpen) {
+                if (bridgeCliKind != null && cliCommands.isEmpty()) cliCommands = GitBridgeClient.fetchCommands(bridgeCliKind)
             }
             var webCommands by remember(session.id, connection?.id, webQuery) { mutableStateOf<List<String>?>(null) }
             LaunchedEffect(session.id, connection?.id, webQuery) {

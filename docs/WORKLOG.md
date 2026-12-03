@@ -10,7 +10,7 @@
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
 - 폰: 0.8.71-test46 설치됨 (2026-12-03, adb), 가상 화면에서 실행·파일 카드·사용량(`96%`)·탭 이름(`세션 7`)·브릿지 v4 확인 완료
-- 최신 시험판 0.8.71-test50 (`versionCode` 177): `restructure-3-2` 에서 빌드 (배터리 최적화: 가변 폴링·브릿지 폴링 완화·유휴 WebView onPause·termux-wake-lock 영구 점유 제거 포함)
+- 최신 시험판 0.8.71-test51 (`versionCode` 178): `restructure-3-2` 에서 빌드 (Antigravity 스킬 디스크 즉시 읽기·Remote 스킬 조회·프리로드 포함)
 - 로컬 작업 브랜치: `restructure-3-2` (v0.8.70은 [PR #24](https://github.com/mbt030809-debug/multi-agent/pull/24)로 `main`에 병합됨)
 
 ## 앞으로 할 일
@@ -42,6 +42,12 @@
 - [ ] 보고 있지 않은 세션이나 다른 앱에 30초 넘게 다녀오면 웹이 닫혀 다시 불러올 수 있음 (유지 시 메모리·배터리 증가와 트레이드오프)
 
 ## 작업 기록
+
+### 2026-12-03: Antigravity 스킬 디스크 즉시 읽기 및 Remote 스킬 조회·프리로드 (0.8.71-test51)
+
+- `scripts/mbta-bridge.py`: `fetch_commands("agy")`가 `agy -p /skills` 대신 `~/.gemini/config/skills/*/SKILL.md` 및 `builtin/skills/*/SKILL.md`에서 즉시 읽도록 변경
+- `~/.claude/skills/*`를 `~/.gemini/config/skills/`에 심볼릭 링크로 연결
+- `SessionPane.kt`: Antigravity Remote 세션도 `bridgeCliKind = "agy"`로 브릿지 `/commands?kind=agy`를 조회하고, `/` 입력 전 세션 진입 시 미리 불러오도록 개선
 
 ### 2026-12-03: 배터리 사용량 절감 최적화 (0.8.71-test50)
 

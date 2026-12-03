@@ -437,8 +437,15 @@ def fetch_commands(kind):
     if kind == "agy":
         for name, desc in _tab_lines(["/help"]):
             items.append({"command": name.split()[0], "description": desc, "type": "command"})
-        for name, desc in _tab_lines(["/skills"]):
-            items.append({"command": "/" + name.split()[0], "description": desc, "type": "skill"})
+        skill_dirs = [
+            os.path.expanduser("~/.gemini/config/skills"),
+            os.path.expanduser("~/.gemini/antigravity-cli/builtin/skills"),
+        ]
+        for sdir in skill_dirs:
+            for path in sorted(glob.glob(os.path.join(sdir, "*", "SKILL.md"))):
+                meta = _front_matter(path)
+                name = meta.get("name") or os.path.basename(os.path.dirname(path))
+                items.append({"command": "/" + name, "description": meta.get("description", ""), "type": "skill"})
     else:
         base = os.path.expanduser("~/.claude")
         for path in sorted(glob.glob(os.path.join(base, "skills", "*", "SKILL.md"))):
