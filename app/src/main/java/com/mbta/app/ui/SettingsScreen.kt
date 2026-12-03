@@ -172,6 +172,45 @@ fun SettingsScreen(
             }
 
             item {
+                var a11yEnabled by remember { mutableStateOf(com.mbta.app.service.MbtAAccessibilityService.isRunning()) }
+                val a11yLifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current
+                androidx.compose.runtime.DisposableEffect(a11yLifecycle) {
+                    val obs = androidx.lifecycle.LifecycleEventObserver { _, ev ->
+                        if (ev == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                            a11yEnabled = com.mbta.app.service.MbtAAccessibilityService.isRunning()
+                        }
+                    }
+                    a11yLifecycle.lifecycle.addObserver(obs)
+                    onDispose { a11yLifecycle.lifecycle.removeObserver(obs) }
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("접근성 폰 조작", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text(
+                                if (a11yEnabled) "켜짐 (127.0.0.1:8766)" else "꺼짐 · 설정에서 MbtA 접근성을 켜세요",
+                                fontSize = 11.sp,
+                                color = if (a11yEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        OutlinedButton(onClick = {
+                            runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                        }) {
+                            Text(if (a11yEnabled) "설정 열기" else "접근성 켜기", fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+
+            item {
                 val prefs = remember(context) { context.getSharedPreferences("mbta_knowledge", android.content.Context.MODE_PRIVATE) }
                 val bridgeModels = listOf(
                     "Gemini 4 Hydrogen (Low)",
