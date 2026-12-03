@@ -1223,6 +1223,17 @@ fun SessionPane(
             if (connection.kind == ConnectionKind.REMOTE_CONTROL || connection.kind == ConnectionKind.TERMUX_CLI) {
                 BridgeBar(sessionKey = session.id)
             }
+            val lastMessage = session.messages.lastOrNull()
+            var autoRetriedJobId by remember(session.id) { mutableStateOf<String?>(null) }
+            LaunchedEffect(session.id, lastMessage?.id, isSending) {
+                if (!isSending && lastMessage != null &&
+                    autoRetriedJobId != lastMessage.id &&
+                    lastMessage.content.contains("Job not found", ignoreCase = true)
+                ) {
+                    autoRetriedJobId = lastMessage.id
+                    onRetryLast()
+                }
+            }
             if (connection.usesHiddenWebBridge()) {
                 ReconnectBar(
                     headlessWebBridge, com.mbta.app.model.webSessionKey(connection.id, session.id), session.webConversationUrl,
