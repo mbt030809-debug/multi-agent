@@ -85,6 +85,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -2538,72 +2547,133 @@ private fun ExistingSessionPreview(
         }
     }
 
-    HorizontalDivider(
-        modifier = Modifier.padding(vertical = 6.dp),
-        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
-    )
-    when {
-        loading -> {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.padding(vertical = 4.dp)
-            ) {
-                androidx.compose.material3.CircularProgressIndicator(
-                    modifier = Modifier.size(14.dp),
-                    strokeWidth = 2.dp
-                )
-                Text("대화 내역 불러오는 중...", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val previewBg = if (isDark) androidx.compose.ui.graphics.Color(0xFF0F1218) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
+    val trackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.18f)
+    val thumbColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
+    val previewScroll = rememberScrollState()
+    val blockParentScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
+                Offset(0f, available.y)
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
+                Velocity(0f, available.y)
         }
-        messages.isEmpty() -> {
-            Text(
-                "표시할 대화 내역이 없습니다",
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 4.dp)
-            )
-        }
-        else -> {
-            Text(
-                "대화 내역 (${messages.size}개) · 아래 '생성' 버튼으로 불러오기",
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(bottom = 4.dp)
-            )
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 180.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                messages.forEach { msg ->
-                    val isUser = msg.role == MessageRole.USER
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = if (isUser) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
-                        },
-                        modifier = Modifier.fillMaxWidth()
+    }
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = previewBg,
+        border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+        shadowElevation = 4.dp,
+        tonalElevation = 2.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp)
+            .nestedScroll(blockParentScroll)
+    ) {
+        Column(modifier = Modifier.padding(8.dp)) {
+            when {
+                loading -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(vertical = 6.dp)
                     ) {
-                        Column(modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)) {
-                            Text(
-                                text = if (isUser) "나" else (msg.agentName.ifBlank { "AI" }),
-                                fontSize = 9.5f.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isUser) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = msg.content.trim(),
-                                fontSize = 11.sp,
-                                maxLines = 4,
-                                overflow = TextOverflow.Ellipsis,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
+                        androidx.compose.material3.CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Text("대화 내역 불러오는 중...", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                messages.isEmpty() -> {
+                    Text(
+                        "표시할 대화 내역이 없습니다",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 6.dp)
+                    )
+                }
+                else -> {
+                    Text(
+                        "💬 대화 내역 (${messages.size}개) · 아래 '생성' 버튼으로 불러오기",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(bottom = 5.dp)
+                    )
+                    HorizontalDivider(
+                        modifier = Modifier.padding(bottom = 6.dp),
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                    )
+                    androidx.compose.foundation.layout.Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 200.dp)
+                            .drawWithContent {
+                                drawContent()
+                                val max = previewScroll.maxValue
+                                if (max > 0 && size.height > 0f) {
+                                    val barWidth = 4.dp.toPx()
+                                    val barX = size.width - barWidth - 1.dp.toPx()
+                                    val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
+                                    drawRoundRect(
+                                        color = trackColor,
+                                        topLeft = Offset(barX, 0f),
+                                        size = Size(barWidth, size.height),
+                                        cornerRadius = radius
+                                    )
+                                    val totalHeight = size.height + max.toFloat()
+                                    val thumbHeight = (size.height / totalHeight * size.height)
+                                        .coerceIn(22.dp.toPx(), size.height)
+                                    val thumbY = (previewScroll.value.toFloat() / max.toFloat()) *
+                                        (size.height - thumbHeight)
+                                    drawRoundRect(
+                                        color = thumbColor,
+                                        topLeft = Offset(barX, thumbY),
+                                        size = Size(barWidth, thumbHeight),
+                                        cornerRadius = radius
+                                    )
+                                }
+                            }
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(previewScroll)
+                                .padding(end = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            messages.forEach { msg ->
+                                val isUser = msg.role == MessageRole.USER
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (isUser) {
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f)
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)) {
+                                        Text(
+                                            text = if (isUser) "나" else (msg.agentName.ifBlank { "AI" }),
+                                            fontSize = 9.5f.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isUser) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = msg.content.trim(),
+                                            fontSize = 11.sp,
+                                            maxLines = 4,
+                                            overflow = TextOverflow.Ellipsis,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
