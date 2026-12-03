@@ -161,7 +161,9 @@ internal fun detectQuestionPrompt(rawContent: String, structuredOnly: Boolean = 
     }
 
     // 4. 마지막 줄 자체가 명확한 확인/예·아니오 질문(?로 끝남)일 때만 표시
-    val isClearConfirmation = !isBulletOrQuotedLast && lastLine.endsWith("?") && (
+    // 단, 직전에 글머리(-, *, •) 항목이 2개 이상 있으면 여러 선택지를 나열한 것이므로 예·아니오로 오인하지 않음
+    val bulletCount = tailBlock.count { it.startsWith("- ") || it.startsWith("* ") || it.startsWith("• ") }
+    val isClearConfirmation = bulletCount < 2 && !isBulletOrQuotedLast && lastLine.endsWith("?") && (
         confirmQuestionEndingRegex.containsMatchIn(lastLine) ||
             englishYesNoQuestionRegex.containsMatchIn(lastLine) ||
             Regex("(?:할까요|하시겠습니까|할래요|괜찮을까요|맞나요|진행해|바꿀까요|넣을까요|뺄까요)").containsMatchIn(lastLine)

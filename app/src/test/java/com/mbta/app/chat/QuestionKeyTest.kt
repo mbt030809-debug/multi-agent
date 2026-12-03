@@ -50,4 +50,17 @@ class QuestionKeyTest {
             detected.options
         )
     }
+
+    @Test
+    fun bulletedChoicesDoNotTriggerYesNoConfirmation() {
+        val text = """
+            원하시면 아래를 고쳐 드릴 수 있습니다:
+            - mbta-bridge.py에서 즉시 읽도록 변경
+            - SessionPane.kt에서 미리 받아 두기
+            - 스킬 폴더 연결
+
+            어디까지 적용해 드릴까요?
+        """.trimIndent()
+        assertEquals(null, detectQuestionPrompt(text))
+    }
 }
