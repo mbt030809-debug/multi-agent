@@ -111,7 +111,10 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.mbta.app.agent.stripAskMarker
 import com.mbta.app.chat.InterruptedMessages
 import com.mbta.app.agent.withAskMarker
+import com.mbta.app.chat.AttachmentEntry
+import com.mbta.app.chat.CollapsibleMessageParser
 import com.mbta.app.chat.HandoffText
+import com.mbta.app.chat.ProgressLogSection
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AgentTokenUsage
 import com.mbta.app.model.AiConnection
@@ -180,41 +183,76 @@ private fun makeAttachmentThumb(context: android.content.Context, bytes: ByteArr
 }
 
 @Composable
-private fun MessageAttachmentStrip(atts: List<MsgAttachment>) {
+private fun CollapsibleAttachmentSection(
+    messageId: String,
+    atts: List<AttachmentEntry>,
+    fontScale: Float,
+    textColor: androidx.compose.ui.graphics.Color
+) {
+    var expanded by remember(messageId) { mutableStateOf(false) }
     var zoomPath by remember { mutableStateOf<String?>(null) }
-    Column(
-        modifier = Modifier.padding(bottom = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.2f),
+        modifier = Modifier
+            .padding(bottom = 5.dp)
+            .clickable { expanded = !expanded }
     ) {
-        atts.forEach { a ->
-            val bmp = remember(a.thumbPath) {
-                if (a.thumbPath.isNotBlank()) {
-                    runCatching { android.graphics.BitmapFactory.decodeFile(a.thumbPath)?.asImageBitmap() }.getOrNull()
-                } else null
-            }
-            if (bmp != null) {
-                androidx.compose.foundation.Image(
-                    bitmap = bmp,
-                    contentDescription = a.name,
-                    contentScale = androidx.compose.ui.layout.ContentScale.Fit,
-                    modifier = Modifier
-                        .widthIn(max = 240.dp)
-                        .heightIn(max = 220.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { zoomPath = a.thumbPath }
+        Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "📎 첨부파일 ${atts.size}개",
+                    fontSize = (10.5f * fontScale).sp,
+                    fontWeight = FontWeight.Medium,
+                    color = textColor
                 )
-            } else {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f)
-                ) {
-                    Text(
-                        text = "📎 ${a.name}${if (a.size > 0) " · ${formatBytes(a.size)}" else ""}",
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
+                Text(
+                    text = if (expanded) "▾" else "▸",
+                    fontSize = (10.5f * fontScale).sp,
+                    color = textColor.copy(alpha = 0.75f)
+                )
+            }
+            if (expanded) {
+                Spacer(modifier = Modifier.height(5.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    atts.forEach { a ->
+                        val bmp = remember(a.thumbPath) {
+                            if (a.thumbPath.isNotBlank()) {
+                                runCatching { android.graphics.BitmapFactory.decodeFile(a.thumbPath)?.asImageBitmap() }.getOrNull()
+                            } else null
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            if (bmp != null) {
+                                androidx.compose.foundation.Image(
+                                    bitmap = bmp,
+                                    contentDescription = a.name,
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                                    modifier = Modifier
+                                        .widthIn(max = 220.dp)
+                                        .heightIn(max = 180.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable { zoomPath = a.thumbPath }
+                                )
+                            }
+                            Text(
+                                text = "• ${a.name}${if (a.size > 0) " (${formatBytes(a.size)})" else ""}${if (a.failed) " · 첨부 실패" else ""}",
+                                fontSize = (10.5f * fontScale).sp,
+                                fontWeight = FontWeight.Medium,
+                                color = textColor
+                            )
+                            if (a.path.isNotBlank()) {
+                                Text(
+                                    text = a.path,
+                                    fontSize = (9.5f * fontScale).sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = textColor.copy(alpha = 0.8f)
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -224,6 +262,74 @@ private fun MessageAttachmentStrip(atts: List<MsgAttachment>) {
         val orig = java.io.File(zp.removeSuffix(".jpg") + ".orig")
         val zb = remember(zp) { decodeSampled(if (orig.exists()) orig.absolutePath else zp, null, 4096) }
         if (zb != null) ZoomImageDialog(zb) { zoomPath = null }
+    }
+}
+
+@Composable
+private fun CollapsibleProgressSection(
+    messageId: String,
+    section: ProgressLogSection,
+    fontScale: Float
+) {
+    var expanded by remember(messageId) { mutableStateOf(false) }
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { expanded = !expanded }
+    ) {
+        if (!expanded) {
+            Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = section.lastSummary,
+                    fontSize = (10.5f * fontScale).sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = if (section.logLines.size > 1) "${section.logLines.size}단계 ▸" else "▸",
+                    fontSize = (9.5f * fontScale).sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                )
+            }
+        } else {
+            Column(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "⏳ 작업 진행 로그 (${section.logLines.size}단계)",
+                        fontSize = (10f * fontScale).sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "▾ 접기",
+                        fontSize = (9.5f * fontScale).sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                    )
+                }
+                section.logLines.forEach { line ->
+                    Text(
+                        text = line,
+                        fontSize = (10f * fontScale).sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -2319,21 +2425,37 @@ private fun ChatBubble(
                     Column(modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)) {
                         val msgAtts = remember(message.content) { parseAttMarker(message.content) }
                         val fullText = remember(message.content) { stripAttMarker(message.content) }
+                        val parsedUser = remember(fullText, msgAtts) {
+                            CollapsibleMessageParser.parseUserMessageAttachments(
+                                fullText,
+                                msgAtts.map { AttachmentEntry(name = it.name, size = it.size, thumbPath = it.thumbPath) }
+                            )
+                        }
+                        val bodyText = parsedUser.bodyText
                         // 새 AI 에게 보낸 인수인계 전문은 화면에서 접어 둠 (이전 대화는 위에 말풍선으로 복사돼 있음)
-                        val isHandoffBody = fullText.startsWith(HandoffText.CONTEXT_PREFIX)
+                        val isHandoffBody = bodyText.startsWith(HandoffText.CONTEXT_PREFIX)
                         var expandedHandoff by remember(message.id) { mutableStateOf(false) }
                         val shownText = if (isHandoffBody && !expandedHandoff) {
-                            fullText.lineSequence().first() + "\n📜 이전 대화 전문을 함께 보냈습니다 (${fullText.length}자) · 눌러서 펼치기"
-                        } else fullText
-                        // 첨부 파일/이미지는 위에, 내 명령은 아래에 배치
-                        if (msgAtts.isNotEmpty()) MessageAttachmentStrip(msgAtts)
-                        SelectionContainer(modifier = if (isHandoffBody) Modifier.clickable { expandedHandoff = !expandedHandoff } else Modifier) {
-                            Text(
-                                text = if (isCli) "$ $shownText" else shownText,
-                                fontSize = (11.5f * fontScale).sp,
-                                fontFamily = if (isCli) FontFamily.Monospace else FontFamily.Default,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            bodyText.lineSequence().first() + "\n📜 이전 대화 전문을 함께 보냈습니다 (${bodyText.length}자) · 눌러서 펼치기"
+                        } else bodyText
+                        // 첨부 파일은 기본 접힘(첨부파일 N개), 누르면 이름·경로·썸네일 표시
+                        if (parsedUser.attachments.isNotEmpty()) {
+                            CollapsibleAttachmentSection(
+                                messageId = message.id,
+                                atts = parsedUser.attachments,
+                                fontScale = fontScale,
+                                textColor = MaterialTheme.colorScheme.onPrimaryContainer
                             )
+                        }
+                        if (shownText.isNotEmpty()) {
+                            SelectionContainer(modifier = if (isHandoffBody) Modifier.clickable { expandedHandoff = !expandedHandoff } else Modifier) {
+                                Text(
+                                    text = if (isCli) "$ $shownText" else shownText,
+                                    fontSize = (11.5f * fontScale).sp,
+                                    fontFamily = if (isCli) FontFamily.Monospace else FontFamily.Default,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
                         }
                         Row(
                             modifier = Modifier.padding(top = 4.dp),
@@ -2393,7 +2515,20 @@ private fun ChatBubble(
                                     bodyLines.joinToString("\n").trim() to foundStatus
                                 }
                             }
-                            if (displayBody.isNotEmpty()) {
+                            val progressSection = remember(displayBody) { CollapsibleMessageParser.parseProgressLog(displayBody) }
+                            if (progressSection != null) {
+                                if (progressSection.prefixText.isNotEmpty()) {
+                                    SelectionContainer {
+                                        FormattedMessageContent(text = progressSection.prefixText, isCli = isCli, fontScale = fontScale)
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                }
+                                CollapsibleProgressSection(
+                                    messageId = message.id,
+                                    section = progressSection,
+                                    fontScale = fontScale
+                                )
+                            } else if (displayBody.isNotEmpty()) {
                                 SelectionContainer {
                                     FormattedMessageContent(text = displayBody, isCli = isCli, fontScale = fontScale)
                                 }
