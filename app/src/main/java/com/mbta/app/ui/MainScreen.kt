@@ -333,6 +333,11 @@ fun MainScreen(
                     if (pct != null) applyQuotaUpdate(conn.id, pct, lbl)
                 }
             }
+            ConnectionKind.GEMINI_WEB -> {
+                headlessWebBridge.fetchGeminiWebUsagePercent(conn.id) { pct, lbl, r5, r7 ->
+                    if (pct != null) applyQuotaUpdate(conn.id, pct, lbl, r5, r7)
+                }
+            }
             else -> Unit
         }
     }
