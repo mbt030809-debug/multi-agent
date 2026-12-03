@@ -162,6 +162,13 @@ fun MainScreen(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    androidx.activity.compose.BackHandler {
+        if (showSettings) {
+            showSettings = false
+        } else {
+            (context as? android.app.Activity)?.moveTaskToBack(true)
+        }
+    }
 
     var connections by remember { mutableStateOf(store.loadConnections()) }
     var customSkills by remember { mutableStateOf(store.loadCustomSkills()) }
