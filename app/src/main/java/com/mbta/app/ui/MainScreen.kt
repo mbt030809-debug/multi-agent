@@ -2473,12 +2473,10 @@ private fun ProjectEditorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                WorkDirField(
                     value = workDir,
                     onValueChange = { workDir = it },
-                    label = { Text("작업 디렉토리 (예: ~/multi-agent)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    placeholder = "비우면 홈(~) 사용"
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TextButton(onClick = { workDir = "~/multi-agent" }) { Text("~/multi-agent", fontSize = 11.sp) }
@@ -2958,13 +2956,9 @@ private fun NewSessionDialog(
 
                     if (offersPhone) PhoneRemoteOption(phone, phoneStatus) { phone = it }
                     if (offersBridgeDir) {
-                        OutlinedTextField(
+                        WorkDirField(
                             value = bridgeWorkDir,
-                            onValueChange = { bridgeWorkDir = it },
-                            label = { Text("작업 폴더 (예: ~/MbtA)", fontSize = 12.sp) },
-                            placeholder = { Text("비우면 프로젝트 경로 또는 홈(~) 사용", fontSize = 12.sp) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                            onValueChange = { bridgeWorkDir = it }
                         )
                     }
 

@@ -22,7 +22,7 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 7
+BRIDGE_VERSION = 8
 
 SESSION_FILE = os.path.expanduser("~/.cache/mbta-bridge-sessions.json")
 KNOWLEDGE_DB = os.path.expanduser("~/.cache/mbta-knowledge.db")
@@ -1102,6 +1102,39 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             return
         if self.path == "/health":
             self._send_json(200, {"status": "ok", "version": BRIDGE_VERSION, "endpoints": ["/claude", "/agy", "/exec", "/sessions", "/progress", "/commands"]})
+        elif self.path.startswith("/dirs"):
+            from urllib.parse import urlparse, parse_qs
+            qs = parse_qs(urlparse(self.path).query)
+            raw = (qs.get("path") or ["~"])[0].strip() or "~"
+            show_hidden = (qs.get("hidden") or ["0"])[0] in ("1", "true", "yes")
+            home = os.path.realpath(os.path.expanduser("~"))
+            def _disp(p):
+                if p == home:
+                    return "~"
+                if p.startswith(home + "/"):
+                    return "~/" + p[len(home) + 1:]
+                return p
+            target = os.path.realpath(os.path.expanduser(raw))
+            if not os.path.isdir(target):
+                target = home
+            try:
+                entries = []
+                for name in os.listdir(target):
+                    if not show_hidden and name.startswith("."):
+                        continue
+                    full = os.path.join(target, name)
+                    if os.path.isdir(full):
+                        entries.append(name)
+                entries.sort(key=str.lower)
+                parent_abs = os.path.dirname(target) if target != "/" else ""
+                self._send_json(200, {
+                    "path": _disp(target),
+                    "abs_path": target,
+                    "parent": _disp(parent_abs) if parent_abs else "",
+                    "dirs": entries,
+                })
+            except Exception as e:
+                self._send_json(500, {"error": str(e)})
         elif self.path.startswith("/filestat") or self.path.startswith("/download"):
             from urllib.parse import urlparse, parse_qs
             qs = parse_qs(urlparse(self.path).query)
@@ -1249,6 +1282,27 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(200, {"cancelled": True})
             else:
                 self._send_json(200, {"cancelled": False})
+            return
+
+        if self.path == "/mkdir":
+            parent_raw = (data.get("parent") or "~").strip() or "~"
+            name = (data.get("name") or "").strip()
+            if not name or "/" in name or "\\" in name or name in (".", "..") or "\x00" in name:
+                self._send_json(400, {"error": "올바른 폴더 이름을 입력하세요"})
+                return
+            home = os.path.realpath(os.path.expanduser("~"))
+            parent = os.path.realpath(os.path.expanduser(parent_raw))
+            if not os.path.isdir(parent):
+                self._send_json(400, {"error": f"상위 폴더를 찾을 수 없습니다: {parent_raw}"})
+                return
+            target = os.path.join(parent, name)
+            try:
+                os.makedirs(target, exist_ok=True)
+                real = os.path.realpath(target)
+                disp = "~" if real == home else ("~/" + real[len(home) + 1:] if real.startswith(home + "/") else real)
+                self._send_json(200, {"ok": True, "path": disp, "abs_path": real})
+            except Exception as e:
+                self._send_json(500, {"error": str(e)})
             return
 
         if self.path == "/upload":

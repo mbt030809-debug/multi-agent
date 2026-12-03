@@ -51,12 +51,10 @@ internal fun PhoneRemoteOption(value: PhoneRemote, status: String?, onChange: (P
             Switch(checked = value.enabled, onCheckedChange = { onChange(value.copy(enabled = it)) })
         }
         if (value.enabled) {
-            OutlinedTextField(
+            WorkDirField(
                 value = value.dir,
                 onValueChange = { onChange(value.copy(dir = it)) },
-                label = { Text("작업 폴더 (예: ~/MbtA)", fontSize = 12.sp) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+                placeholder = null
             )
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 permissionModes.forEach { (mode, label) ->

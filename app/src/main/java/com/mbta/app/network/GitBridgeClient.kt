@@ -26,6 +26,13 @@ data class GitStatusResult(
     val error: String? = null
 )
 
+data class DirListResult(
+    val path: String = "~",
+    val parent: String = "",
+    val dirs: List<String> = emptyList(),
+    val error: String? = null
+)
+
 object GitBridgeClient {
     private const val BASE = "http://127.0.0.1:8765"
     private val json = Json { ignoreUnknownKeys = true }
@@ -35,7 +42,7 @@ object GitBridgeClient {
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
 
-    const val MIN_BRIDGE_VERSION = 7
+    const val MIN_BRIDGE_VERSION = 8
 
     /** /health 응답의 version 정수. 꺼져 있거나 응답 실패면 null. */
     suspend fun fetchBridgeVersion(): Int? = withContext(Dispatchers.IO) {
@@ -53,6 +60,51 @@ object GitBridgeClient {
 
     suspend fun checkHealth(minVersion: Int = MIN_BRIDGE_VERSION): Boolean =
         (fetchBridgeVersion() ?: -1) >= minVersion
+
+    suspend fun listDirs(path: String = "~", showHidden: Boolean = false): DirListResult = withContext(Dispatchers.IO) {
+        try {
+            val encoded = java.net.URLEncoder.encode(path.ifBlank { "~" }, "UTF-8")
+            val hiddenParam = if (showHidden) "&hidden=1" else ""
+            val req = Request.Builder().url("$BASE/dirs?path=$encoded$hiddenParam").get().build()
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val err = runCatching { json.parseToJsonElement(raw).jsonObject["error"]?.jsonPrimitive?.contentOrNull }.getOrNull()
+                    return@withContext DirListResult(path = path, error = err ?: "폴더 조회 실패 (HTTP ${resp.code})")
+                }
+                val obj = json.parseToJsonElement(raw).jsonObject
+                val curPath = obj["path"]?.jsonPrimitive?.contentOrNull ?: path
+                val parent = obj["parent"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val dirs = obj["dirs"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
+                DirListResult(path = curPath, parent = parent, dirs = dirs)
+            }
+        } catch (e: Exception) {
+            DirListResult(path = path, error = "브릿지 연결 실패: ${e.message ?: "응답 없음"}")
+        }
+    }
+
+    suspend fun createDir(parent: String, name: String): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val body = buildJsonObject {
+                put("parent", JsonPrimitive(parent.ifBlank { "~" }))
+                put("name", JsonPrimitive(name.trim()))
+            }.toString()
+            val req = Request.Builder().url("$BASE/mkdir").post(body.toRequestBody(jsonMedia)).build()
+            client.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+                if (!resp.isSuccessful) {
+                    val err = obj?.get("error")?.jsonPrimitive?.contentOrNull ?: "폴더 생성 실패 (HTTP ${resp.code})"
+                    return@withContext Result.failure(IllegalStateException(err))
+                }
+                val created = obj?.get("path")?.jsonPrimitive?.contentOrNull
+                    ?: return@withContext Result.failure(IllegalStateException("응답에 경로가 없습니다"))
+                Result.success(created)
+            }
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("브릿지 연결 실패: ${e.message ?: "응답 없음"}"))
+        }
+    }
 
     suspend fun cancelSession(sessionId: String): Boolean = withContext(Dispatchers.IO) {
         if (sessionId.isBlank()) return@withContext false

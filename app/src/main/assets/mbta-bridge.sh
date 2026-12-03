@@ -16,7 +16,7 @@ health() {
 }
 healthy() { health | grep -q '"status": *"ok"'; }
 # 앱이 쓰는 기능(스킬 목록, 초기 세션 ID 저장, ~ 경로 확장, 지식 DB 등)이 있는 브릿지 버전. 낮으면 옛 복사본이 켜져 있는 것
-need=7
+need=8
 version=$(health | grep -o '"version": *[0-9]*' | grep -o '[0-9]*$')
 
 if healthy && [ "${version:-0}" -ge "$need" ]; then
