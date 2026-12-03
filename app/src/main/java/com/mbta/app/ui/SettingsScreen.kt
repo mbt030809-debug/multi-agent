@@ -173,14 +173,18 @@ fun SettingsScreen(
 
             item {
                 val prefs = remember(context) { context.getSharedPreferences("mbta_knowledge", android.content.Context.MODE_PRIVATE) }
-                val apiConns = remember(connections) { connections.filter { it.enabled && it.apiKey.isNotBlank() } }
-                var selectedConnId by remember(apiConns) {
+                val bridgeModels = listOf(
+                    "Gemini 4 Hydrogen (Low)",
+                    "Gemini 4 Hydrogen (Medium)",
+                    "Gemini 4 Carbon (Medium)",
+                    "Gemini 4 Neon (Medium)",
+                    "Gemini 4 Neon (High)"
+                )
+                var refineModel by remember {
                     mutableStateOf(
-                        prefs.getString("refine_conn_id", "")?.takeIf { id -> apiConns.any { it.id == id } }
-                            ?: apiConns.firstOrNull()?.id.orEmpty()
+                        prefs.getString("refine_model", "Gemini 4 Hydrogen (Low)") ?: "Gemini 4 Hydrogen (Low)"
                     )
                 }
-                val selectedConn = apiConns.find { it.id == selectedConnId }
                 var showKnowledge by remember { mutableStateOf(false) }
 
                 Surface(
@@ -199,39 +203,27 @@ fun SettingsScreen(
                                 Text("검색 · 다이어그램", fontSize = 11.sp)
                             }
                         }
-                        Text("심화 정리 API (이미 등록된 연결)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (apiConns.isEmpty()) {
-                            Text(
-                                "등록된 API 키 연결이 없습니다. 아래에서 Gemini API 등을 추가하면 무료 티어로 정리됩니다.",
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        } else {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                apiConns.forEach { conn ->
-                                    val label = "${conn.name} (${conn.model.ifBlank { "기본" }})"
-                                    FilterChip(
-                                        selected = selectedConnId == conn.id,
-                                        onClick = {
-                                            selectedConnId = conn.id
-                                            prefs.edit().putString("refine_conn_id", conn.id).apply()
-                                        },
-                                        label = { Text(label, fontSize = 11.sp) }
-                                    )
-                                }
+                        Text("심화 정리 모델 (agy 브릿지 · API 키 불필요)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            bridgeModels.forEach { modelName ->
+                                FilterChip(
+                                    selected = refineModel == modelName,
+                                    onClick = {
+                                        refineModel = modelName
+                                        prefs.edit().putString("refine_model", modelName).apply()
+                                    },
+                                    label = { Text(modelName, fontSize = 11.sp) }
+                                )
                             }
                         }
                     }
                 }
                 if (showKnowledge) {
                     KnowledgeDialog(
-                        refineModel = selectedConn?.model.orEmpty(),
-                        apiKey = selectedConn?.apiKey.orEmpty(),
-                        endpointUrl = selectedConn?.endpointUrl.orEmpty(),
-                        kind = selectedConn?.kind?.name.orEmpty(),
+                        refineModel = refineModel,
                         onDismiss = { showKnowledge = false }
                     )
                 }
