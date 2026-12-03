@@ -343,23 +343,60 @@ fun SettingsScreen(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("접근성 폰 조작", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                            Text(
-                                if (a11yEnabled) "켜짐 (127.0.0.1:8766)" else "꺼짐 · 설정에서 MbtA 접근성을 켜세요",
-                                fontSize = 11.sp,
-                                color = if (a11yEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("접근성 폰 조작", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                Text(
+                                    if (a11yEnabled) "켜짐 (127.0.0.1:8766)" else "꺼짐 · 설정에서 MbtA 접근성을 켜세요",
+                                    fontSize = 11.sp,
+                                    color = if (a11yEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (!a11yEnabled) {
+                                    Text(
+                                        "회색으로 잠기면 앱 정보 → 우측 상단 ⋮ → 제한된 설정 허용",
+                                        fontSize = 10.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                                    )
+                                }
+                            }
                         }
-                        OutlinedButton(onClick = {
-                            runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-                        }) {
-                            Text(if (a11yEnabled) "설정 열기" else "접근성 켜기", fontSize = 11.sp)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(
+                                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                                Uri.parse("package:${context.packageName}")
+                                            )
+                                        )
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(32.dp)
+                            ) {
+                                Text("제한된 설정 허용 (앱 정보)", fontSize = 11.sp)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(32.dp)
+                            ) {
+                                Text(if (a11yEnabled) "접근성 설정" else "접근성 켜기", fontSize = 11.sp)
+                            }
                         }
                     }
                 }
