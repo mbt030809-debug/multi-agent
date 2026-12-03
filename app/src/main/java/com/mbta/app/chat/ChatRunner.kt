@@ -256,15 +256,6 @@ class ChatRunner(
                     lastProgress = signature
                     lastProgressAt = System.currentTimeMillis()
                     stuckNotified = false
-                } else if (!stuckNotified && System.currentTimeMillis() - lastProgressAt >= 120_000L) {
-                    stuckNotified = true
-                    env.notifyEvent(
-                        session.id,
-                        "⏱️ ${targetConn.labelIn(env.connectionList())} 응답 지연",
-                        "2분 동안 새 진행 업데이트가 없습니다.",
-                        true,
-                        listOf("Keep going")
-                    )
                 }
                 if (lines.isNotEmpty()) updatePlaceholder { "⏳ 작업 진행 로그:\n" + lines.joinToString("\n") }
             }
