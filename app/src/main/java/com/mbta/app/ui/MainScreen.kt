@@ -162,13 +162,6 @@ fun MainScreen(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    androidx.activity.compose.BackHandler {
-        if (showSettings) {
-            showSettings = false
-        } else {
-            (context as? android.app.Activity)?.moveTaskToBack(true)
-        }
-    }
 
     var connections by remember { mutableStateOf(store.loadConnections()) }
     var customSkills by remember { mutableStateOf(store.loadCustomSkills()) }
@@ -184,6 +177,13 @@ fun MainScreen(
     var focusedPane by remember { mutableIntStateOf(0) }
 
     var showSettings by remember { mutableStateOf(false) }
+    androidx.activity.compose.BackHandler {
+        if (showSettings) {
+            showSettings = false
+        } else {
+            (context as? android.app.Activity)?.moveTaskToBack(true)
+        }
+    }
     var loginConnection by remember { mutableStateOf<AiConnection?>(null) }
     // 눈알로 열면 그 세션의 웹 창을 보여줌. null 이면 로그인용 창
     var viewWebSession by remember { mutableStateOf<AgentSession?>(null) }
