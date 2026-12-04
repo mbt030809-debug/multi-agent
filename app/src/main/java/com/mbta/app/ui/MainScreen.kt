@@ -135,6 +135,7 @@ import com.mbta.app.model.SubagentRun
 import com.mbta.app.model.availableEffortsFor
 import com.mbta.app.model.availableModelsFor
 import com.mbta.app.model.bridgeKind
+import com.mbta.app.model.groupedByBrand
 import com.mbta.app.model.defaultModelFor
 import com.mbta.app.model.formatTokens
 import com.mbta.app.model.kindBadge
@@ -2801,7 +2802,16 @@ private fun NewSessionDialog(
 
                     if (!isOrchMode) {
                         Text("사용할 AI 선택 (등록된 연결만 표시)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        enabledConnections.forEach { conn ->
+                        val brandGroups = remember(enabledConnections) { enabledConnections.groupedByBrand() }
+                        brandGroups.forEach { (brand, conns) ->
+                            Text(
+                                text = brand,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                            conns.forEach { conn ->
                             val selected = conn.id == selectedConnId
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
@@ -2888,6 +2898,7 @@ private fun NewSessionDialog(
                                     }
                                 }
                               }
+                            }
                             }
                         }
                     } else {

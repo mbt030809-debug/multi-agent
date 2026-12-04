@@ -346,6 +346,30 @@ fun autoDetectConnection(rawInput: String): DetectedConnection {
 fun AiConnection.bridgeKind(): String =
     if (endpointUrl.lowercase().contains("/agy")) "agy" else "claude"
 
+/** AI 브랜드별 그룹 이름 (Claude / Gemini · Antigravity / ChatGPT / 기타 · CLI) */
+fun AiConnection.brandGroup(): String {
+    val lowerUrl = endpointUrl.lowercase()
+    val lowerName = name.lowercase()
+    return when {
+        kind == ConnectionKind.CLAUDE_WEB || kind == ConnectionKind.CLAUDE_API ||
+            lowerUrl.contains("claude") || lowerUrl.contains("/claude") || lowerName.contains("claude") -> "Claude"
+        kind == ConnectionKind.GEMINI_WEB || kind == ConnectionKind.GEMINI_API ||
+            lowerUrl.contains("gemini") || lowerUrl.contains("antigravity") || lowerUrl.contains("/agy") ||
+            lowerName.contains("gemini") || lowerName.contains("antigravity") || lowerName.contains("agy") -> "Gemini · Antigravity"
+        kind == ConnectionKind.CHATGPT_WEB || kind == ConnectionKind.OPENAI_API ||
+            lowerUrl.contains("chatgpt") || lowerUrl.contains("openai") ||
+            lowerName.contains("chatgpt") || lowerName.contains("openai") || lowerName.contains("gpt") -> "ChatGPT"
+        else -> "기타 · CLI"
+    }
+}
+
+private val BRAND_GROUP_ORDER = listOf("Claude", "Gemini · Antigravity", "ChatGPT", "기타 · CLI")
+
+fun List<AiConnection>.groupedByBrand(): List<Pair<String, List<AiConnection>>> {
+    val map = groupBy { it.brandGroup() }
+    return BRAND_GROUP_ORDER.mapNotNull { g -> map[g]?.takeIf { it.isNotEmpty() }?.let { g to it } }
+}
+
 private fun normalizeUrl(raw: String, defaultScheme: String = "https://"): String {
     if (raw.isBlank()) return defaultScheme
     return if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "$defaultScheme$raw"

@@ -80,6 +80,7 @@ import com.mbta.app.model.autoDetectConnection
 import com.mbta.app.model.availableModelsFor
 import com.mbta.app.model.defaultEndpointFor
 import com.mbta.app.model.defaultModelFor
+import com.mbta.app.model.groupedByBrand
 import com.mbta.app.model.displayLabel
 import com.mbta.app.model.isHiddenWebBridge
 import com.mbta.app.model.kindBadge
@@ -527,7 +528,11 @@ fun SettingsScreen(
                     }
                 }
             } else {
-                items(connections, key = { it.id }) { conn ->
+                connections.groupedByBrand().forEach { (brand, conns) ->
+                    item(key = "brand_$brand") {
+                        SettingsSectionHeader("$brand (${conns.size})")
+                    }
+                    items(conns, key = { it.id }) { conn ->
                     var urlExpanded by remember(conn.id) { mutableStateOf(false) }
                     Surface(
                         shape = RoundedCornerShape(10.dp),
@@ -616,6 +621,7 @@ fun SettingsScreen(
                             }
                         }
                     }
+                }
                 }
             }
 
