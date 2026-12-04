@@ -1627,7 +1627,7 @@ fun SessionPane(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surface)
-                    .padding(start = 8.dp, end = 8.dp, top = 1.dp, bottom = 3.dp),
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -1668,29 +1668,47 @@ fun SessionPane(
                         )
                     }
                 }
-                IconButton(
-                    onClick = {
-                        // 대기열 없이 바로 보냄. 적어둔 글이나 첨부가 있으면 그것을, 없으면 Keep going
-                        if (inputText.isBlank() && attachments.isEmpty()) onSendNow("Keep going") else submitInput(onSendNow)
-                    },
-                    modifier = Modifier.size(34.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Icon(
-                        painter = painterResource(id = R.drawable.ic_whip_keep),
-                        contentDescription = "Keep going",
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-                if (isSending) {
-                    IconButton(onClick = onCancelSending) {
-                        Icon(Icons.Default.Stop, contentDescription = "작업 취소", tint = MaterialTheme.colorScheme.error)
+                    IconButton(
+                        onClick = {
+                            // 대기열 없이 바로 보냄. 적어둔 글이나 첨부가 있으면 그것을, 없으면 Keep going
+                            if (inputText.isBlank() && attachments.isEmpty()) onSendNow("Keep going") else submitInput(onSendNow)
+                        },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(id = R.drawable.ic_whip_keep),
+                            contentDescription = "Keep going",
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
-                }
-                IconButton(
-                    enabled = inputText.isNotBlank() || attachments.isNotEmpty(),
-                    onClick = { submitInput(onSendMessage) }
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "전송")
+                    if (isSending) {
+                        IconButton(
+                            onClick = onCancelSending,
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Stop,
+                                contentDescription = "작업 취소",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    IconButton(
+                        enabled = inputText.isNotBlank() || attachments.isNotEmpty(),
+                        onClick = { submitInput(onSendMessage) },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Send,
+                            contentDescription = "전송",
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         }
