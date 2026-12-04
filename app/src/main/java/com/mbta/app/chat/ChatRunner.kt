@@ -372,7 +372,15 @@ class ChatRunner(
         val liveRun = if (isWeb) LiveWebRun(request.webKey, request.connection.kind, ::split) else null
         if (liveRun != null) state.liveWebRuns[session.id] = liveRun else state.liveWebRuns.remove(session.id)
         state.activeJobs[session.id] = scope.launch {
-            val reply = gateway.ask(request, listener)
+            // 웹·API 세션 첫 턴에는 작업 폴더의 프로젝트 규칙(CLAUDE.md/GEMINI.md 등)을 자동 주입
+            val finalPrompt = if (historyBefore.isEmpty() && !isBridgeKind && effectiveDir.isNotBlank() && env.projectContextOn()) {
+                val rules = runCatching { env.fetchProjectRules(effectiveDir) }.getOrDefault("")
+                if (rules.isNotBlank()) "[프로젝트 규칙]\n$rules\n\n$effectivePrompt" else effectivePrompt
+            } else {
+                effectivePrompt
+            }
+            val finalRequest = if (finalPrompt == request.prompt) request else request.copy(prompt = finalPrompt)
+            val reply = gateway.ask(finalRequest, listener)
             listener.replyArrived = true
             if (liveRun != null) state.liveWebRuns.remove(session.id, liveRun)
             if (reply.heldForQuestion) {

@@ -43,7 +43,7 @@ object GitBridgeClient {
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
 
-    const val MIN_BRIDGE_VERSION = 9
+    const val MIN_BRIDGE_VERSION = 10
 
     /** /health 응답의 version 정수. 꺼져 있거나 응답 실패면 null. */
     suspend fun fetchBridgeVersion(): Int? = withContext(Dispatchers.IO) {
@@ -231,7 +231,13 @@ object GitBridgeClient {
         }
     }
 
-    suspend fun createWorktree(cwd: String, name: String): String? = withContext(Dispatchers.IO) {
+    data class WorktreeInfo(
+        val worktreePath: String,
+        val branch: String,
+        val baseCwd: String = ""
+    )
+
+    suspend fun createWorktreeInfo(cwd: String, name: String): WorktreeInfo? = withContext(Dispatchers.IO) {
         runCatching {
             val body = buildJsonObject {
                 put("cwd", JsonPrimitive(cwd))
@@ -241,10 +247,68 @@ object GitBridgeClient {
             client.newCall(req).execute().use { resp ->
                 val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
                 if (obj["ok"]?.jsonPrimitive?.booleanOrNull == true) {
-                    obj["worktreePath"]?.jsonPrimitive?.contentOrNull
+                    val path = obj["worktreePath"]?.jsonPrimitive?.contentOrNull ?: return@use null
+                    val branch = obj["branch"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val base = obj["baseCwd"]?.jsonPrimitive?.contentOrNull ?: cwd
+                    WorktreeInfo(worktreePath = path, branch = branch, baseCwd = base)
                 } else null
             }
         }.getOrNull()
+    }
+
+    suspend fun createWorktree(cwd: String, name: String): String? =
+        createWorktreeInfo(cwd, name)?.worktreePath
+
+    suspend fun mergeWorktree(
+        baseCwd: String,
+        worktreePath: String,
+        branch: String,
+        removeAfter: Boolean = true
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        try {
+            val body = buildJsonObject {
+                put("baseCwd", JsonPrimitive(baseCwd))
+                put("worktreePath", JsonPrimitive(worktreePath))
+                put("branch", JsonPrimitive(branch))
+                put("removeAfter", JsonPrimitive(removeAfter))
+            }.toString()
+            val req = Request.Builder().url("$BASE/git/worktree/merge").post(body.toRequestBody(jsonMedia)).build()
+            client.newCall(req).execute().use { resp ->
+                val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                val ok = obj["ok"]?.jsonPrimitive?.booleanOrNull == true
+                val msg = obj["output"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["error"]?.jsonPrimitive?.contentOrNull
+                    ?: if (ok) "병합 완료" else "병합 실패"
+                ok to msg
+            }
+        } catch (e: Exception) {
+            false to (e.message ?: "오류")
+        }
+    }
+
+    suspend fun removeWorktree(
+        baseCwd: String,
+        worktreePath: String,
+        branch: String
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        try {
+            val body = buildJsonObject {
+                put("baseCwd", JsonPrimitive(baseCwd))
+                put("worktreePath", JsonPrimitive(worktreePath))
+                put("branch", JsonPrimitive(branch))
+            }.toString()
+            val req = Request.Builder().url("$BASE/git/worktree/remove").post(body.toRequestBody(jsonMedia)).build()
+            client.newCall(req).execute().use { resp ->
+                val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                val ok = obj["ok"]?.jsonPrimitive?.booleanOrNull == true
+                val msg = obj["output"]?.jsonPrimitive?.contentOrNull
+                    ?: obj["error"]?.jsonPrimitive?.contentOrNull
+                    ?: if (ok) "삭제 완료" else "삭제 실패"
+                ok to msg
+            }
+        } catch (e: Exception) {
+            false to (e.message ?: "오류")
+        }
     }
 
     suspend fun commit(cwd: String, message: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
@@ -362,6 +426,18 @@ object GitBridgeClient {
             val req = Request.Builder().url("$BASE/knowledge/refine").post(body.toRequestBody(jsonMedia)).build()
             client.newCall(req).execute().use { it.isSuccessful }
         }.getOrDefault(false)
+    }
+
+    suspend fun fetchProjectRules(cwd: String): String = withContext(Dispatchers.IO) {
+        if (cwd.isBlank()) return@withContext ""
+        runCatching {
+            val encoded = java.net.URLEncoder.encode(cwd, "UTF-8")
+            val req = Request.Builder().url("$BASE/project/rules?cwd=$encoded").get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching ""
+                json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["rules"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            }
+        }.getOrDefault("")
     }
 
     suspend fun fetchQuota(kind: String, force: Boolean = false): QuotaInfo = withContext(Dispatchers.IO) {

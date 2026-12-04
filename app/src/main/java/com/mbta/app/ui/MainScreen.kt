@@ -457,6 +457,30 @@ fun MainScreen(
             // effort가 모델 이름 변형으로 표현되는 연결(Antigravity 등)은 effort를 모델에 반영
             val modelFinal = com.mbta.app.model.modelWithEffort(cfg.model, cfg.effort, availableModelsFor(subConn))
             val effectiveSubConn = if (modelFinal.isNotBlank()) subConn.copy(model = modelFinal) else subConn
+            // 오케스트레이션 CLI 서브에이전트는 Git 워크트리로 자동 격리
+            var subCwd = effectiveDir
+            var subWtPath = cfg.worktreePath
+            var subWtBranch = cfg.worktreeBranch
+            var subWtBase = cfg.worktreeBaseDir.ifBlank { effectiveDir }
+            if (!effectiveSubConn.usesHiddenWebBridge() && effectiveDir.isNotBlank()) {
+                if (subWtPath.isBlank()) {
+                    val created = GitBridgeClient.createWorktreeInfo(effectiveDir, "${session.id.take(6)}-${cfg.id}")
+                    if (created != null) {
+                        subWtPath = created.worktreePath
+                        subWtBranch = created.branch
+                        subWtBase = created.baseCwd.ifBlank { effectiveDir }
+                        updateSubConfig(session.id, cfg.uid) { c ->
+                            c.copy(worktreePath = subWtPath, worktreeBranch = subWtBranch, worktreeBaseDir = subWtBase)
+                        }
+                    }
+                }
+                if (subWtPath.isNotBlank()) {
+                    subCwd = subWtPath
+                    updateSubagentRun(session.id, run.id) {
+                        it.copy(worktreePath = subWtPath, worktreeBranch = subWtBranch, worktreeBaseDir = subWtBase)
+                    }
+                }
+            }
             val reply = gateway.ask(
                 AgentRequest(
                     connection = effectiveSubConn,
@@ -467,7 +491,7 @@ fun MainScreen(
                     webEffort = cfg.effort,
                     history = cfg.history,
                     sessionId = "${session.id}_sub_${cfg.uid}",
-                    cwd = effectiveDir,
+                    cwd = subCwd,
                     effort = cfg.effort,
                     skipPermissions = session.skipPermissions
                 ),
@@ -524,6 +548,58 @@ fun MainScreen(
             runSingleSubagent(sess, run.subId, effectiveDir, restarted)
         }
         subagentJobsMap[runId] = job
+    }
+
+    fun mergeSubagentWorktree(sessionId: String, runId: String) {
+        val sess = sessions.find { it.id == sessionId } ?: return
+        val run = sess.subagentRuns.find { it.id == runId } ?: return
+        if (run.worktreePath.isBlank() || run.worktreeBranch.isBlank()) return
+        val baseDir = run.worktreeBaseDir.ifBlank { sess.worktreePath.ifBlank { projectOf(sess).workDir } }
+        scope.launch {
+            val (ok, msg) = GitBridgeClient.mergeWorktree(baseDir, run.worktreePath, run.worktreeBranch, removeAfter = true)
+            showToast(if (ok) "워크트리 병합 완료: ${run.worktreeBranch}" else "병합 실패: $msg", long = !ok)
+            if (ok) {
+                val targetPath = run.worktreePath
+                sessionRepo.update { list ->
+                    list.map { s ->
+                        if (s.id != sessionId) s else s.copy(
+                            subAgents = s.subAgents.map { c ->
+                                if (c.worktreePath == targetPath) c.copy(worktreePath = "", worktreeBranch = "", worktreeBaseDir = "") else c
+                            },
+                            subagentRuns = s.subagentRuns.map { r ->
+                                if (r.worktreePath == targetPath) r.copy(worktreePath = "", worktreeBranch = "", worktreeBaseDir = "") else r
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun removeSubagentWorktree(sessionId: String, runId: String) {
+        val sess = sessions.find { it.id == sessionId } ?: return
+        val run = sess.subagentRuns.find { it.id == runId } ?: return
+        if (run.worktreePath.isBlank()) return
+        val baseDir = run.worktreeBaseDir.ifBlank { sess.worktreePath.ifBlank { projectOf(sess).workDir } }
+        scope.launch {
+            val (ok, msg) = GitBridgeClient.removeWorktree(baseDir, run.worktreePath, run.worktreeBranch)
+            showToast(if (ok) "워크트리 삭제 완료" else "삭제 실패: $msg", long = !ok)
+            if (ok) {
+                val targetPath = run.worktreePath
+                sessionRepo.update { list ->
+                    list.map { s ->
+                        if (s.id != sessionId) s else s.copy(
+                            subAgents = s.subAgents.map { c ->
+                                if (c.worktreePath == targetPath) c.copy(worktreePath = "", worktreeBranch = "", worktreeBaseDir = "") else c
+                            },
+                            subagentRuns = s.subagentRuns.map { r ->
+                                if (r.worktreePath == targetPath) r.copy(worktreePath = "", worktreeBranch = "", worktreeBaseDir = "") else r
+                            }
+                        )
+                    }
+                }
+            }
+        }
     }
 
     /** 세션이 속한 프로젝트 (없으면 선택된 프로젝트). 대기열·재시도 전송도 원래 프로젝트 기준 */
@@ -787,8 +863,29 @@ fun MainScreen(
             com.mbta.app.data.AppPrefs.isAutoResumeEnabled(context)
         override fun startOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String) =
             runOrchestration(session, conn, textRaw, text)
+        override suspend fun fetchProjectRules(cwd: String): String =
+            GitBridgeClient.fetchProjectRules(cwd)
     }
     chatRunner = ChatRunner(sessionRepo, chatState, gateway, scope, chatEnv)
+
+    fun compactSession(sessionId: String) {
+        val sess = sessions.find { it.id == sessionId } ?: return
+        val compacted = com.mbta.app.chat.ContextCompaction.compactMessages(sess.messages)
+        if (compacted.size == sess.messages.size) {
+            showToast("압축할 이전 대화가 부족합니다", false)
+            return
+        }
+        sessionRepo.update { list ->
+            list.map { s ->
+                if (s.id != sessionId) s else s.copy(
+                    messages = compacted,
+                    webConversationUrl = "",
+                    cliSessionId = ""
+                )
+            }
+        }
+        showToast("컨텍스트 압축 완료 (${sess.messages.size} → ${compacted.size}건)", false)
+    }
 
     val handoffEnv = object : HandoffEnv {
         override suspend fun gitSnapshot(dir: String): String {
@@ -1645,6 +1742,9 @@ fun MainScreen(
                         onStopSubagent = { runId -> stopSubagentRun(primarySession.id, runId) },
                         onResetSubagents = { resetSubConversations((primarySession).id) },
                         onRetrySubagent = { runId -> retrySubagentRun(primarySession.id, runId) },
+                        onMergeSubagentWorktree = { runId -> mergeSubagentWorktree(primarySession.id, runId) },
+                        onRemoveSubagentWorktree = { runId -> removeSubagentWorktree(primarySession.id, runId) },
+                        onCompactSession = { compactSession(primarySession.id) },
                         onAttachOrchestration = { en, subs, maxR, sens ->
                             attachOrchestrationToSession(primarySession, en, subs, maxR, sens)
                         },
@@ -1712,6 +1812,9 @@ fun MainScreen(
                             onStopSubagent = { runId -> stopSubagentRun(primarySession.id, runId) },
                             onResetSubagents = { resetSubConversations((primarySession).id) },
                             onRetrySubagent = { runId -> retrySubagentRun(primarySession.id, runId) },
+                            onMergeSubagentWorktree = { runId -> mergeSubagentWorktree(primarySession.id, runId) },
+                            onRemoveSubagentWorktree = { runId -> removeSubagentWorktree(primarySession.id, runId) },
+                            onCompactSession = { compactSession(primarySession.id) },
                             onAttachOrchestration = { en, subs, maxR, sens ->
                                 attachOrchestrationToSession(primarySession, en, subs, maxR, sens)
                             },
@@ -1784,6 +1887,9 @@ fun MainScreen(
                             onStopSubagent = { runId -> stopSubagentRun((secondarySession ?: primarySession).id, runId) },
                             onResetSubagents = { resetSubConversations((secondarySession ?: primarySession).id) },
                             onRetrySubagent = { runId -> retrySubagentRun((secondarySession ?: primarySession).id, runId) },
+                            onMergeSubagentWorktree = { runId -> mergeSubagentWorktree((secondarySession ?: primarySession).id, runId) },
+                            onRemoveSubagentWorktree = { runId -> removeSubagentWorktree((secondarySession ?: primarySession).id, runId) },
+                            onCompactSession = { compactSession((secondarySession ?: primarySession).id) },
                             onAttachOrchestration = { en, subs, maxR, sens ->
                                 attachOrchestrationToSession(secondarySession ?: primarySession, en, subs, maxR, sens)
                             },
@@ -1854,6 +1960,9 @@ fun MainScreen(
                             onStopSubagent = { runId -> stopSubagentRun(primarySession.id, runId) },
                             onResetSubagents = { resetSubConversations((primarySession).id) },
                             onRetrySubagent = { runId -> retrySubagentRun(primarySession.id, runId) },
+                            onMergeSubagentWorktree = { runId -> mergeSubagentWorktree(primarySession.id, runId) },
+                            onRemoveSubagentWorktree = { runId -> removeSubagentWorktree(primarySession.id, runId) },
+                            onCompactSession = { compactSession(primarySession.id) },
                             onAttachOrchestration = { en, subs, maxR, sens ->
                                 attachOrchestrationToSession(primarySession, en, subs, maxR, sens)
                             },
@@ -1926,6 +2035,9 @@ fun MainScreen(
                             onStopSubagent = { runId -> stopSubagentRun((secondarySession ?: primarySession).id, runId) },
                             onResetSubagents = { resetSubConversations((secondarySession ?: primarySession).id) },
                             onRetrySubagent = { runId -> retrySubagentRun((secondarySession ?: primarySession).id, runId) },
+                            onMergeSubagentWorktree = { runId -> mergeSubagentWorktree((secondarySession ?: primarySession).id, runId) },
+                            onRemoveSubagentWorktree = { runId -> removeSubagentWorktree((secondarySession ?: primarySession).id, runId) },
+                            onCompactSession = { compactSession((secondarySession ?: primarySession).id) },
                             onAttachOrchestration = { en, subs, maxR, sens ->
                                 attachOrchestrationToSession(secondarySession ?: primarySession, en, subs, maxR, sens)
                             },

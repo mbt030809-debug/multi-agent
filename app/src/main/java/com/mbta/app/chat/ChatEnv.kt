@@ -43,4 +43,6 @@ interface ChatEnv {
     val autoRetryDelayMs: Long get() = 5000L
     /** 웹 중지 뒤 대기열 전송 전 대기 시간(ms) */
     val webCancelDelayMs: Long get() = 1200L
+    /** 작업 폴더의 프로젝트 규칙 파일(CLAUDE.md/GEMINI.md 등) 읽기 */
+    suspend fun fetchProjectRules(cwd: String): String = ""
 }

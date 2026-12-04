@@ -43,6 +43,13 @@
 
 ## 작업 기록
 
+### 2026-12-05: 오케스트레이션 서브에이전트 Git 워크트리 격리·병합/삭제 및 컨텍스트 압축·규칙 자동 주입 (0.8.71-test83)
+
+- `scripts/mbta-bridge.py` (`BRIDGE_VERSION = 10`)·`GitBridgeClient.kt`: `/git/worktree/create`(UUID 충돌 방지)·`/git/worktree/merge`(미커밋 자동 스냅샷·충돌 시 abort)·`/git/worktree/remove` 및 `GET /project/rules`(작업 폴더 `CLAUDE.md`/`GEMINI.md`/`AGENTS.md` 읽기) 추가
+- `ProjectSession.kt`·`MainScreen.kt`·`SessionPane.kt`: 오케스트레이션 CLI 서브에이전트 실행 시 Git 워크트리 자동 생성·격리, 상단 Orch 바 `🌿` 배지 및 서브에이전트 상세 다이얼로그 `병합`/`삭제` 버튼 추가
+- `ContextCompaction.kt`·`ChatEnv.kt`·`ChatRunner.kt`·`SessionPane.kt`: 대화 24,000자 이상 또는 기능 구현 완료 감지 시 `NoticeBar`로 컨텍스트 압축 제안(`압축`/`무시`), 웹·API 세션 첫 턴에 프로젝트 규칙 자동 주입
+- 확인: `py_compile` 및 `node --test tests/injected-js/*.test.js tests/architecture/*.test.js` 통과. Kotlin 빌드·단위 테스트(CI) 및 실기기 동작은 미확인
+
 ### 2026-12-03: 작업 지식 RAG 검색·연결관계 다이어그램·정리 모델 선택 (0.8.71-test53)
 
 - `scripts/mbta-bridge.py` (`BRIDGE_VERSION = 6`): SQLite FTS5 기반 로컬 지식 DB(`~/.cache/mbta-knowledge.db`) 추가. `/claude`·`/agy` 작업 완료 시 백그라운드 자동 저장 및 `수정`/`커밋`/`전달`/`연관` 엣지 추출, `/knowledge/search`·`/knowledge/graph`(Mermaid)·`/knowledge/refine`(agy 모델 선택 지원) 구현

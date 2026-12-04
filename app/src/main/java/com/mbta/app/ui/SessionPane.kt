@@ -292,6 +292,9 @@ fun SessionPane(
     drafts: SessionDraftStore? = null,
     onStopSubagent: (String) -> Unit = {},
     onRetrySubagent: (String) -> Unit = {},
+    onMergeSubagentWorktree: (String) -> Unit = {},
+    onRemoveSubagentWorktree: (String) -> Unit = {},
+    onCompactSession: () -> Unit = {},
     onAttachOrchestration: (enabled: Boolean, subs: List<com.mbta.app.model.SubAgentConfig>, maxRounds: Int, sensitivity: String) -> Unit = { _, _, _, _ -> },
     onResetSubagents: () -> Unit = {},
     onToggleSkipPermissions: () -> Unit = {},
@@ -783,7 +786,7 @@ fun SessionPane(
                             modifier = Modifier.clickable { inspectingSubagentId = run.id }
                         ) {
                             Text(
-                                text = "$icon ${run.label}",
+                                text = "$icon ${if (run.worktreePath.isNotBlank()) "🌿 " else ""}${run.label}",
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = fgColor,
@@ -1113,6 +1116,20 @@ fun SessionPane(
                 NoticeBar("${stalledSec}초째 멈춤 · 재시도 시 중복 가능") {
                     NoticeAction("재시도", onClick = onRetryStalled)
                     NoticeAction("중지", onClick = onCancelSending)
+                }
+            }
+            var dismissedCompactAtCount by remember(session.id) { mutableStateOf(-1) }
+            val compactReason = if (!isSending && !isSummarizing && webQuestion == null && session.messages.size != dismissedCompactAtCount) {
+                com.mbta.app.chat.ContextCompaction.shouldSuggest(session.messages)
+            } else null
+            if (compactReason != null) {
+                val compactLabel = when (compactReason) {
+                    is com.mbta.app.chat.CompactionReason.Length -> "대화가 길어졌습니다 (${compactReason.totalChars / 1000}k자) · 컨텍스트 압축"
+                    com.mbta.app.chat.CompactionReason.FeatureDone -> "작업이 완료되었습니다 · 컨텍스트 압축"
+                }
+                NoticeBar(compactLabel, alert = false) {
+                    NoticeAction("압축", onClick = onCompactSession)
+                    NoticeAction("무시", onClick = { dismissedCompactAtCount = session.messages.size })
                 }
             }
 
@@ -1767,6 +1784,32 @@ fun SessionPane(
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.primary
                     )
+                    if (inspectedRun.worktreePath.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "🌿 격리 워크트리: ${inspectedRun.worktreeBranch.ifBlank { "mbta" }}",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                Text(
+                                    text = inspectedRun.worktreePath,
+                                    fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
                     Text("지시 내용", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                     Surface(
                         shape = RoundedCornerShape(6.dp),
@@ -1812,6 +1855,20 @@ fun SessionPane(
                             }
                         ) { Text("중단", color = MaterialTheme.colorScheme.error) }
                     } else {
+                        if (inspectedRun.worktreePath.isNotBlank()) {
+                            TextButton(
+                                onClick = {
+                                    onMergeSubagentWorktree(inspectedRun.id)
+                                    inspectingSubagentId = null
+                                }
+                            ) { Text("병합", color = androidx.compose.ui.graphics.Color(0xFF15803D)) }
+                            TextButton(
+                                onClick = {
+                                    onRemoveSubagentWorktree(inspectedRun.id)
+                                    inspectingSubagentId = null
+                                }
+                            ) { Text("삭제", color = MaterialTheme.colorScheme.error) }
+                        }
                         TextButton(
                             onClick = {
                                 onRetrySubagent(inspectedRun.id)

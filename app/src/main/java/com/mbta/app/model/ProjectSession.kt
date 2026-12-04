@@ -59,7 +59,11 @@ data class SubagentRun(
     val startedAt: Long = System.currentTimeMillis(),
     val finishedAt: Long = 0L,
     /** 어느 서브의 작업인지 (SubAgentConfig.id) */
-    val subId: String = ""
+    val subId: String = "",
+    /** 오케스트레이션 서브에이전트 격리 워크트리 정보 */
+    val worktreePath: String = "",
+    val worktreeBranch: String = "",
+    val worktreeBaseDir: String = ""
 )
 
 /** 사용자가 설정한 서브 하나와 그 서브의 이어지는 대화 */
@@ -73,10 +77,21 @@ data class SubAgentConfig(
     val role: String = "",
     val started: Boolean = false,
     val conversationUrl: String = "",
-    val history: List<ChatMessage> = emptyList()
+    val history: List<ChatMessage> = emptyList(),
+    val worktreePath: String = "",
+    val worktreeBranch: String = "",
+    val worktreeBaseDir: String = ""
 ) {
     fun resetConversation(newUid: String): SubAgentConfig =
-        copy(uid = newUid, started = false, conversationUrl = "", history = emptyList())
+        copy(
+            uid = newUid,
+            started = false,
+            conversationUrl = "",
+            history = emptyList(),
+            worktreePath = "",
+            worktreeBranch = "",
+            worktreeBaseDir = ""
+        )
 }
 
 @Serializable

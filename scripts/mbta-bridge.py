@@ -16,13 +16,14 @@ import os
 import re
 import hmac
 import secrets
+import shutil
 import sqlite3
 import subprocess
 import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 9
+BRIDGE_VERSION = 10
 
 SESSION_FILE = os.path.expanduser("~/.cache/mbta-bridge-sessions.json")
 KNOWLEDGE_DB = os.path.expanduser("~/.cache/mbta-knowledge.db")
@@ -1120,7 +1121,42 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(401, {"error": "Unauthorized"})
             return
         if self.path == "/health":
-            self._send_json(200, {"status": "ok", "version": BRIDGE_VERSION, "endpoints": ["/claude", "/agy", "/exec", "/sessions", "/progress", "/commands"]})
+            self._send_json(200, {"status": "ok", "version": BRIDGE_VERSION, "endpoints": ["/claude", "/agy", "/exec", "/sessions", "/progress", "/commands", "/project/rules"]})
+        elif self.path.startswith("/project/rules"):
+            from urllib.parse import urlparse, parse_qs
+            qs = parse_qs(urlparse(self.path).query)
+            raw_cwd = (qs.get("cwd") or [""])[0].strip()
+            cwd = os.path.expanduser(raw_cwd) if raw_cwd else ""
+            parts = []
+            loaded = []
+            seen_real = set()
+            total_chars = 0
+            max_chars = 6000
+            if cwd and os.path.isdir(cwd):
+                for fname in ("CLAUDE.md", "GEMINI.md", "AGENTS.md"):
+                    fpath = os.path.join(cwd, fname)
+                    if not os.path.isfile(fpath):
+                        continue
+                    real_p = os.path.realpath(fpath)
+                    if real_p in seen_real:
+                        continue
+                    seen_real.add(real_p)
+                    try:
+                        with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
+                            content = f.read().strip()
+                        if not content:
+                            continue
+                        remain = max_chars - total_chars
+                        if remain <= 200:
+                            break
+                        if len(content) > remain:
+                            content = content[:remain] + "\n…(생략)"
+                        parts.append(f"### {fname}\n{content}")
+                        loaded.append(fname)
+                        total_chars += len(content)
+                    except Exception:
+                        pass
+            self._send_json(200, {"ok": True, "rules": "\n\n".join(parts), "files": loaded})
         elif self.path.startswith("/dirs"):
             from urllib.parse import urlparse, parse_qs
             qs = parse_qs(urlparse(self.path).query)
@@ -1403,8 +1439,9 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             safe = re.sub(r"[^a-zA-Z0-9_-]", "-", raw_name).strip("-") or "session"
             wt_root = os.path.expanduser("~/.cache/mbta-worktrees")
             os.makedirs(wt_root, exist_ok=True)
-            wt_path = os.path.join(wt_root, f"{safe}-{os.getpid()}")
-            branch_name = f"mbta/{safe}-{os.getpid()}"
+            suffix = uuid.uuid4().hex[:6]
+            wt_path = os.path.join(wt_root, f"{safe}-{suffix}")
+            branch_name = f"mbta/{safe}-{suffix}"
             p = subprocess.run(
                 ["git", "-C", cwd, "worktree", "add", "-b", branch_name, wt_path],
                 capture_output=True, text=True
@@ -1412,7 +1449,61 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             if p.returncode != 0:
                 self._send_json(200, {"ok": False, "error": p.stderr.strip()})
             else:
-                self._send_json(200, {"ok": True, "worktreePath": wt_path, "branch": branch_name})
+                self._send_json(200, {"ok": True, "worktreePath": wt_path, "branch": branch_name, "baseCwd": cwd})
+            return
+
+        if self.path == "/git/worktree/merge":
+            base_cwd = os.path.expanduser(data.get("baseCwd") or data.get("cwd") or "~")
+            wt_path = os.path.expanduser(data.get("worktreePath") or "")
+            branch = (data.get("branch") or "").strip()
+            remove_after = data.get("removeAfter", True)
+            if not branch:
+                self._send_json(200, {"ok": False, "error": "병합할 브랜치 이름이 없습니다."})
+                return
+            # 워크트리에 미커밋 변경이 있으면 먼저 스냅샷 커밋
+            if wt_path and os.path.isdir(wt_path):
+                st = subprocess.run(["git", "-C", wt_path, "status", "--porcelain"], capture_output=True, text=True)
+                if st.returncode == 0 and st.stdout.strip():
+                    subprocess.run(["git", "-C", wt_path, "add", "-A"], capture_output=True, text=True)
+                    cm = subprocess.run(
+                        ["git", "-C", wt_path, "commit", "-m", f"chore(mbta): {branch} 작업 반영"],
+                        capture_output=True, text=True
+                    )
+                    if cm.returncode != 0:
+                        self._send_json(200, {"ok": False, "error": f"워크트리 자동 커밋 실패: {(cm.stdout + cm.stderr).strip()}"})
+                        return
+            mg = subprocess.run(["git", "-C", base_cwd, "merge", "--no-edit", branch], capture_output=True, text=True)
+            if mg.returncode != 0:
+                subprocess.run(["git", "-C", base_cwd, "merge", "--abort"], capture_output=True, text=True)
+                self._send_json(200, {"ok": False, "error": f"병합 충돌로 중단됨: {(mg.stdout + mg.stderr).strip()}"})
+                return
+            out = (mg.stdout + mg.stderr).strip() or "병합 완료"
+            if remove_after:
+                if wt_path:
+                    subprocess.run(["git", "-C", base_cwd, "worktree", "remove", "--force", wt_path], capture_output=True, text=True)
+                if branch.startswith("mbta/"):
+                    subprocess.run(["git", "-C", base_cwd, "branch", "-d", branch], capture_output=True, text=True)
+            self._send_json(200, {"ok": True, "output": out})
+            return
+
+        if self.path == "/git/worktree/remove":
+            base_cwd = os.path.expanduser(data.get("baseCwd") or data.get("cwd") or "~")
+            wt_path = os.path.expanduser(data.get("worktreePath") or "")
+            branch = (data.get("branch") or "").strip()
+            msgs = []
+            if wt_path:
+                rm = subprocess.run(["git", "-C", base_cwd, "worktree", "remove", "--force", wt_path], capture_output=True, text=True)
+                if rm.returncode != 0 and os.path.isdir(wt_path):
+                    wt_root = os.path.realpath(os.path.expanduser("~/.cache/mbta-worktrees"))
+                    real_wt = os.path.realpath(wt_path)
+                    if real_wt.startswith(wt_root + os.sep):
+                        shutil.rmtree(real_wt, ignore_errors=True)
+                        subprocess.run(["git", "-C", base_cwd, "worktree", "prune"], capture_output=True, text=True)
+                msgs.append((rm.stdout + rm.stderr).strip())
+            if branch.startswith("mbta/"):
+                br = subprocess.run(["git", "-C", base_cwd, "branch", "-D", branch], capture_output=True, text=True)
+                msgs.append((br.stdout + br.stderr).strip())
+            self._send_json(200, {"ok": True, "output": " ".join(m for m in msgs if m) or "워크트리 삭제 완료"})
             return
 
         if self.path == "/git/commit":
