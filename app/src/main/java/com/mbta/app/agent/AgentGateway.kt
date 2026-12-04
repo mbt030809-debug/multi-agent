@@ -166,6 +166,9 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
         }
     }
 
+    /** 로컬 브릿지에서 해당 세션 프로세스가 아직 실행 중인지 확인 */
+    suspend fun isBridgeRunning(sessionId: String): Boolean = direct.progress(sessionId).isNotEmpty()
+
     companion object {
         const val SETTLE_AFTER_SWITCH_MS = 400L
         const val SWITCH_TIMEOUT_MS = 10_000L

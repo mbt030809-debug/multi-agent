@@ -1253,7 +1253,7 @@ fun MainScreen(
             val afterCli = sessions.find { it.id == sess.id }
             val lastCli = afterCli?.messages?.lastOrNull()
             if (lastCli != null && com.mbta.app.chat.InterruptedMessages.isChecking(lastCli)) {
-                val stillRunning = GitBridgeClient.fetchProgress(sess.id).isNotEmpty()
+                val stillRunning = gateway.isBridgeRunning(sess.id)
                 if (!stillRunning) {
                     sessionRepo.update { list ->
                         list.map { s ->
