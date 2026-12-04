@@ -43,6 +43,11 @@
 
 ## 작업 기록
 
+### 2026-12-05: 컨텍스트 압축 AI 의미 요약 + 로컬 폴백 전환 (0.8.71-test84)
+
+- `ContextCompaction.kt`·`MainScreen.kt`: 컨텍스트 압축을 단순 로컬 문자열 자르기에서 `gateway.ask` 기반 AI 의미 요약(목표·변경 파일·결정 사항·남은 작업 4항목)으로 전환하고, AI 요약 실패·오프라인 시에만 로컬 압축으로 자동 폴백하도록 변경
+- 확인: `node --test tests/architecture/*.test.js` 5/5 통과. Kotlin 빌드·단위 테스트(CI) 및 실기기 동작은 미확인
+
 ### 2026-12-05: 오케스트레이션 서브에이전트 Git 워크트리 격리·병합/삭제 및 컨텍스트 압축·규칙 자동 주입 (0.8.71-test83)
 
 - `scripts/mbta-bridge.py` (`BRIDGE_VERSION = 10`)·`GitBridgeClient.kt`: `/git/worktree/create`(UUID 충돌 방지)·`/git/worktree/merge`(미커밋 자동 스냅샷·충돌 시 abort)·`/git/worktree/remove` 및 `GET /project/rules`(작업 폴더 `CLAUDE.md`/`GEMINI.md`/`AGENTS.md` 읽기) 추가

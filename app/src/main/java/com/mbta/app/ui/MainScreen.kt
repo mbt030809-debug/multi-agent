@@ -869,22 +869,70 @@ fun MainScreen(
     chatRunner = ChatRunner(sessionRepo, chatState, gateway, scope, chatEnv)
 
     fun compactSession(sessionId: String) {
+        if (sendingMap[sessionId] == true) return
         val sess = sessions.find { it.id == sessionId } ?: return
-        val compacted = com.mbta.app.chat.ContextCompaction.compactMessages(sess.messages)
-        if (compacted.size == sess.messages.size) {
+        val activeCount = sess.messages.count { !it.id.startsWith(com.mbta.app.model.IMPORTED_ID_PREFIX) }
+        if (activeCount <= 3) {
             showToast("압축할 이전 대화가 부족합니다", false)
             return
         }
-        sessionRepo.update { list ->
-            list.map { s ->
-                if (s.id != sessionId) s else s.copy(
-                    messages = compacted,
-                    webConversationUrl = "",
-                    cliSessionId = ""
-                )
+        val conn = enabledConnections.find { it.id == sess.connectionId } ?: enabledConnections.firstOrNull()
+        if (conn == null) {
+            val compacted = com.mbta.app.chat.ContextCompaction.compactMessages(sess.messages)
+            sessionRepo.update { list ->
+                list.map { s -> if (s.id != sessionId) s else s.copy(messages = compacted, webConversationUrl = "", cliSessionId = "") }
+            }
+            showToast("컨텍스트 로컬 압축 완료 (${sess.messages.size} → ${compacted.size}건)", false)
+            return
+        }
+        sendingMap[sessionId] = true
+        showToast("AI로 컨텍스트 요약 중...", false)
+        scope.launch {
+            try {
+                val prompt = com.mbta.app.chat.ContextCompaction.buildSummarizePrompt(sess.messages)
+                val modelFinal = com.mbta.app.model.modelWithEffort(sess.selectedModel, sess.selectedEffort, availableModelsFor(conn))
+                val effectiveConn = if (modelFinal.isNotBlank()) conn.copy(model = modelFinal) else conn
+                val reply = runCatching {
+                    gateway.ask(
+                        AgentRequest(
+                            connection = effectiveConn,
+                            prompt = prompt,
+                            webKey = "${effectiveConn.id}#compact_$sessionId",
+                            conversationUrl = "",
+                            webModel = modelFinal,
+                            webEffort = sess.selectedEffort,
+                            history = emptyList(),
+                            sessionId = "compact_${sessionId}_${System.currentTimeMillis()}",
+                            cwd = sess.worktreePath.ifBlank { projectOf(sess).workDir },
+                            effort = sess.selectedEffort,
+                            skipPermissions = true
+                        ),
+                        object : AgentListener {
+                            override fun onNotice(message: String, long: Boolean) = showToast(message, long)
+                        }
+                    )
+                }.getOrNull()
+                val aiText = if (reply != null && reply.error == null && reply.text.isNotBlank()) reply.text.trim() else null
+                val latest = sessions.find { it.id == sessionId } ?: sess
+                val compacted = com.mbta.app.chat.ContextCompaction.applySummary(latest.messages, aiText)
+                sessionRepo.update { list ->
+                    list.map { s ->
+                        if (s.id != sessionId) s else s.copy(
+                            messages = compacted,
+                            webConversationUrl = "",
+                            cliSessionId = ""
+                        )
+                    }
+                }
+                if (aiText != null) {
+                    showToast("AI 컨텍스트 압축 완료 (${latest.messages.size} → ${compacted.size}건)", false)
+                } else {
+                    showToast("AI 요약 실패 — 로컬 압축으로 대체했습니다", true)
+                }
+            } finally {
+                sendingMap[sessionId] = false
             }
         }
-        showToast("컨텍스트 압축 완료 (${sess.messages.size} → ${compacted.size}건)", false)
     }
 
     val handoffEnv = object : HandoffEnv {

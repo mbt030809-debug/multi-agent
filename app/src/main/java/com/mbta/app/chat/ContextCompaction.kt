@@ -58,7 +58,58 @@ object ContextCompaction {
     }
 
     /**
-     * 이전 대화를 압축 요약 메시지 1건 + 최근 2건으로 줄여 돌려준다.
+     * AI 모델에게 전달할 의미 기반 컨텍스트 압축(Semantic Compaction) 요약 프롬프트를 만든다.
+     */
+    fun buildSummarizePrompt(messages: List<ChatMessage>, maxInputChars: Int = 18_000): String {
+        val active = messages.filterNot { it.id.startsWith(IMPORTED_ID_PREFIX) }
+        val older = if (active.size > 2) active.dropLast(2) else active
+        val transcript = buildString {
+            for (m in older) {
+                val tag = if (m.role == MessageRole.USER) "User" else (m.agentName.ifBlank { "Assistant" })
+                val chunk = "[$tag]: ${m.content.trim()}\n\n"
+                if (length + chunk.length > maxInputChars) {
+                    append("...(이하 생략)\n")
+                    break
+                }
+                append(chunk)
+            }
+        }
+        return """
+아래 대화를 다음 턴에서도 맥락 손실 없이 이어갈 수 있도록 핵심만 간결하게 요약해 주세요.
+불필요한 인사·반복·오타는 제외하고 아래 4개 항목만 한국어 마크다운으로 정리하세요.
+
+1. **목표 및 현재 상태**
+2. **변경된 파일·코드 핵심**
+3. **확정된 결정 사항·규칙**
+4. **남은 작업 / 미검증 항목**
+
+---
+$transcript
+        """.trimIndent()
+    }
+
+    /**
+     * AI가 생성한 요약문으로 이전 대화를 압축(요약 1건 + 최근 2건)한다.
+     * 요약문이 비어 있으면 로컬 문자열 압축([compactMessages])으로 폴백한다.
+     */
+    fun applySummary(messages: List<ChatMessage>, aiSummary: String?): List<ChatMessage> {
+        val cleaned = aiSummary?.trim().orEmpty()
+        if (cleaned.isBlank()) return compactMessages(messages)
+        val active = messages.filterNot { it.id.startsWith(IMPORTED_ID_PREFIX) }
+        if (active.size <= 3) return messages
+        val olderCount = active.size - 2
+        val recent = active.takeLast(2)
+        val summaryMsg = ChatMessage(
+            id = "${COMPACT_ID_PREFIX}${System.currentTimeMillis()}",
+            role = MessageRole.ASSISTANT,
+            content = "[컨텍스트 압축 요약 (AI) — 이전 메시지 ${olderCount}건 정리]\n\n$cleaned",
+            agentName = "컨텍스트 압축"
+        )
+        return listOf(summaryMsg) + recent
+    }
+
+    /**
+     * 이전 대화를 압축 요약 메시지 1건 + 최근 2건으로 줄여 돌려준다 (로컬 폴백용).
      */
     fun compactMessages(messages: List<ChatMessage>, maxSummaryChars: Int = 3200): List<ChatMessage> {
         val active = messages.filterNot { it.id.startsWith(IMPORTED_ID_PREFIX) }
