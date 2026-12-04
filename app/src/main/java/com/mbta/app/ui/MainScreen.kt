@@ -554,7 +554,7 @@ fun MainScreen(
         val sess = sessions.find { it.id == sessionId } ?: return
         val run = sess.subagentRuns.find { it.id == runId } ?: return
         if (run.worktreePath.isBlank() || run.worktreeBranch.isBlank()) return
-        val baseDir = run.worktreeBaseDir.ifBlank { sess.worktreePath.ifBlank { projectOf(sess).workDir } }
+        val baseDir = run.worktreeBaseDir.ifBlank { sess.worktreePath.ifBlank { (projects.find { it.id == sess.projectId } ?: activeProject).workDir } }
         scope.launch {
             val (ok, msg) = GitBridgeClient.mergeWorktree(baseDir, run.worktreePath, run.worktreeBranch, removeAfter = true)
             showToast(if (ok) "워크트리 병합 완료: ${run.worktreeBranch}" else "병합 실패: $msg", long = !ok)
@@ -580,7 +580,7 @@ fun MainScreen(
         val sess = sessions.find { it.id == sessionId } ?: return
         val run = sess.subagentRuns.find { it.id == runId } ?: return
         if (run.worktreePath.isBlank()) return
-        val baseDir = run.worktreeBaseDir.ifBlank { sess.worktreePath.ifBlank { projectOf(sess).workDir } }
+        val baseDir = run.worktreeBaseDir.ifBlank { sess.worktreePath.ifBlank { (projects.find { it.id == sess.projectId } ?: activeProject).workDir } }
         scope.launch {
             val (ok, msg) = GitBridgeClient.removeWorktree(baseDir, run.worktreePath, run.worktreeBranch)
             showToast(if (ok) "워크트리 삭제 완료" else "삭제 실패: $msg", long = !ok)
