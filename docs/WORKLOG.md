@@ -43,6 +43,15 @@
 
 ## 작업 기록
 
+### 2026-12-05: 알림은 완료인데 세션에 답이 없는 문제 — MainActivity 인스턴스 하나로 고정 (0.8.71-test96)
+
+- 원인(폰 `dumpsys activity`·이벤트 로그·사용자 캡처로 확인): `MainActivity` 에 `launchMode` 가 없어 런처(삼성 `LAUNCH_MULTIPLE`)로 열 때마다 한 태스크에 새 인스턴스가 쌓임 (실측 6개). `SessionRepository`·`ChatRunner`·`HeadlessWebBridge` 가 인스턴스마다 따로 생기고, `saveSessions` 는 전체 목록을 덮어써서 옛 인스턴스가 받은 답은 보는 화면에 없고(알림만 뜸) 새 인스턴스가 저장하면 사라질 수 있음. 전역 `AiApiClient.webModelSource` 등은 가장 나중 인스턴스를 가리킴
+- `AndroidManifest.xml`: `MainActivity` 에 `launchMode="singleTask"` (알림 탭은 기존 `onNewIntent` → `handleNotificationIntent` 로 받음)
+- `tests/architecture/single-instance.test.js` 추가: `singleTask` 선언과 `onNewIntent` 처리를 검사 (수정 전 매니페스트에서는 실패함을 확인)
+- 확인: `node --test` 통과. Kotlin 빌드·단위 테스트(CI)와 실기기 동작은 미확인 (GitHub 토큰 403 으로 푸시·CI 불가, 로컬 커밋만 있음)
+- 미확인: 옛 인스턴스가 알림을 보내는 순간·저장 덮어쓰기를 앱 로그로 직접 보지는 못함 (로그가 메모리 전용). 한 글에 브릿지 작업이 2건 돈 이유도 미확인
+- 검증 방법: 설치 후 `adb shell dumpsys activity activities | grep "ActivityRecord.*MainActivity"` 가 1건인지, 런처로 여러 번 열어도 늘지 않는지, 백그라운드에서 답이 온 뒤 알림을 눌렀을 때 세션에 답이 보이는지
+
 ### 2026-12-04: 답 수신 지연·알림 후 답 누락 방어·세션 전달 이름 통일 (0.8.71-test95)
 
 - `HandoffRunner.kt`: 세션 전달 시 받는 세션 제목을 원래 세션 제목과 똑같이 맞춤 (`HandoffRunnerTest` 추가)
