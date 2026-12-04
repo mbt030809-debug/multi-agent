@@ -141,38 +141,7 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("앱 테마", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(onClick = onCopyDiagnostics) {
-                            Text("진단 로그 복사", fontSize = 11.sp)
-                        }
-                        OutlinedButton(onClick = onCheckUpdate) {
-                            Text("업데이트 확인 (v${AppUpdater.getCurrentVersionName(context)})", fontSize = 11.sp)
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(
-                        AppThemeMode.DARK to "다크",
-                        AppThemeMode.LIGHT to "라이트",
-                        AppThemeMode.SYSTEM to "시스템"
-                    ).forEach { (mode, label) ->
-                        FilterChip(
-                            selected = themeMode == mode,
-                            onClick = { onThemeModeChanged(mode) },
-                            label = { Text(label) }
-                        )
-                    }
-                }
-            }
-
-            item {
+                SettingsSectionHeader("데이터 · 지식 · 사용량")
                 val prefs = remember(context) { context.getSharedPreferences("mbta_knowledge", android.content.Context.MODE_PRIVATE) }
                 val bridgeModels = listOf(
                     "Gemini 4 Hydrogen (Low)",
@@ -189,35 +158,61 @@ fun SettingsScreen(
                 var showKnowledge by remember { mutableStateOf(false) }
 
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("작업 지식 · 연결관계", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                            OutlinedButton(onClick = { showKnowledge = true }) {
-                                Text("검색 · 다이어그램", fontSize = 11.sp)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("토큰 사용량", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                SettingsStatusBadge(com.mbta.app.model.formatTokens(totalTokens), ok = true)
+                            }
+                            OutlinedButton(
+                                onClick = onOpenTokenDashboard,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(30.dp)
+                            ) {
+                                Text("대시보드", fontSize = 11.sp)
                             }
                         }
-                        Text("심화 정리 모델 (agy 브릿지 · API 키 불필요)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            bridgeModels.forEach { modelName ->
-                                FilterChip(
-                                    selected = refineModel == modelName,
-                                    onClick = {
-                                        refineModel = modelName
-                                        prefs.edit().putString("refine_model", modelName).apply()
-                                    },
-                                    label = { Text(modelName, fontSize = 11.sp) }
-                                )
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("작업 지식 · 연결관계", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                OutlinedButton(
+                                    onClick = { showKnowledge = true },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text("검색 · 다이어그램", fontSize = 11.sp)
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                bridgeModels.forEach { modelName ->
+                                    FilterChip(
+                                        selected = refineModel == modelName,
+                                        onClick = {
+                                            refineModel = modelName
+                                            prefs.edit().putString("refine_model", modelName).apply()
+                                        },
+                                        label = { Text(modelName, fontSize = 11.sp) }
+                                    )
+                                }
                             }
                         }
                     }
@@ -231,172 +226,58 @@ fun SettingsScreen(
             }
 
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("토큰 사용량", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    OutlinedButton(onClick = onOpenTokenDashboard) {
-                        Text("전체 ${com.mbta.app.model.formatTokens(totalTokens)} · 보기", fontSize = 11.sp)
-                    }
-                }
-            }
-
-            item {
-                val pm = remember(context) {
-                    context.getSystemService(android.content.Context.POWER_SERVICE) as? PowerManager
-                }
-                var isIgnoringBatteryOpt by remember {
-                    mutableStateOf(pm?.isIgnoringBatteryOptimizations(context.packageName) == true)
-                }
-                // 허용 창·시스템 설정에서 바꾼 값은 앱 화면으로 돌아올 때 다시 읽음
-                val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
-                androidx.compose.runtime.DisposableEffect(lifecycleOwner, pm) {
-                    val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-                        if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                            isIgnoringBatteryOpt = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
-                        }
-                    }
-                    lifecycleOwner.lifecycle.addObserver(observer)
-                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-                }
+                SettingsSectionHeader("앱 테마 · 정보")
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text("백그라운드 실행 유지", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                Text(
-                                    text = if (isIgnoringBatteryOpt) "최적화 해제됨" else "제한될 수 있음",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (isIgnoringBatteryOpt) Color(0xFF22C55E) else MaterialTheme.colorScheme.error
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = "화면을 꺼도 응답 받기",
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                if (isIgnoringBatteryOpt) {
-                                    // 이미 해제된 상태: 앱 상세 설정 화면을 열어 사용자가 직접 조정할 수 있게 함
-                                    runCatching {
-                                        val intent = Intent(
-                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                            Uri.parse("package:${context.packageName}")
-                                        )
-                                        context.startActivity(intent)
-                                    }.onFailure {
-                                        runCatching {
-                                            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                                        }
-                                    }
-                                } else {
-                                    runCatching {
-                                        val intent = Intent(
-                                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                                            Uri.parse("package:${context.packageName}")
-                                        )
-                                        context.startActivity(intent)
-                                    }.onFailure {
-                                        runCatching {
-                                            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                                        }
-                                    }
-                                }
-                            }
-                        ) {
-                            Text(if (isIgnoringBatteryOpt) "설정 열기" else "배터리 최적화 해제", fontSize = 11.sp)
-                        }
-                    }
-                }
-            }
-
-            item {
-                var a11yEnabled by remember { mutableStateOf(com.mbta.app.service.MbtAAccessibilityService.isRunning()) }
-                val a11yLifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current
-                androidx.compose.runtime.DisposableEffect(a11yLifecycle) {
-                    val obs = androidx.lifecycle.LifecycleEventObserver { _, ev ->
-                        if (ev == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                            a11yEnabled = com.mbta.app.service.MbtAAccessibilityService.isRunning()
-                        }
-                    }
-                    a11yLifecycle.lifecycle.addObserver(obs)
-                    onDispose { a11yLifecycle.lifecycle.removeObserver(obs) }
-                }
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("접근성 폰 조작", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                                Text(
-                                    if (a11yEnabled) "켜짐 (127.0.0.1:8766)" else "꺼짐 · 설정에서 MbtA 접근성을 켜세요",
-                                    fontSize = 11.sp,
-                                    color = if (a11yEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                if (!a11yEnabled) {
-                                    Text(
-                                        "회색으로 잠기면 앱 정보 → 우측 상단 ⋮ → 제한된 설정 허용",
-                                        fontSize = 10.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                            Text("앱 테마", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(
+                                    AppThemeMode.DARK to "다크",
+                                    AppThemeMode.LIGHT to "라이트",
+                                    AppThemeMode.SYSTEM to "시스템"
+                                ).forEach { (mode, label) ->
+                                    FilterChip(
+                                        selected = themeMode == mode,
+                                        onClick = { onThemeModeChanged(mode) },
+                                        label = { Text(label, fontSize = 11.sp) }
                                     )
                                 }
                             }
                         }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            OutlinedButton(
-                                onClick = {
-                                    runCatching {
-                                        context.startActivity(
-                                            Intent(
-                                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                                Uri.parse("package:${context.packageName}")
-                                            )
-                                        )
-                                    }
-                                },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                modifier = Modifier.height(32.dp)
-                            ) {
-                                Text("제한된 설정 허용 (앱 정보)", fontSize = 11.sp)
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-                                },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                modifier = Modifier.height(32.dp)
-                            ) {
-                                Text(if (a11yEnabled) "접근성 설정" else "접근성 켜기", fontSize = 11.sp)
+                            Text("v${AppUpdater.getCurrentVersionName(context)}", fontWeight = FontWeight.Medium, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(
+                                    onClick = onCopyDiagnostics,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text("진단 로그", fontSize = 11.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = onCheckUpdate,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text("업데이트 확인", fontSize = 11.sp)
+                                }
                             }
                         }
                     }
@@ -404,90 +285,199 @@ fun SettingsScreen(
             }
 
             item {
+                SettingsSectionHeader("실행 환경 · 기기 권한")
+                val pm = remember(context) { context.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager }
+                var isIgnoringBatteryOpt by remember {
+                    mutableStateOf(pm?.isIgnoringBatteryOptimizations(context.packageName) == true)
+                }
+                var a11yEnabled by remember { mutableStateOf(com.mbta.app.service.MbtAAccessibilityService.isRunning()) }
                 var adbWifiEnabled by remember {
                     mutableStateOf(
-                        runCatching {
-                            Settings.Global.getInt(context.contentResolver, "adb_wifi_enabled", 0) == 1
-                        }.getOrDefault(false)
+                        runCatching { Settings.Global.getInt(context.contentResolver, "adb_wifi_enabled", 0) == 1 }.getOrDefault(false)
                     )
                 }
-                val adbLifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current
-                androidx.compose.runtime.DisposableEffect(adbLifecycle) {
-                    val obs = androidx.lifecycle.LifecycleEventObserver { _, ev ->
-                        if (ev == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+                androidx.compose.runtime.DisposableEffect(lifecycleOwner, pm) {
+                    val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                        if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                            isIgnoringBatteryOpt = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+                            a11yEnabled = com.mbta.app.service.MbtAAccessibilityService.isRunning()
                             adbWifiEnabled = runCatching {
                                 Settings.Global.getInt(context.contentResolver, "adb_wifi_enabled", 0) == 1
                             }.getOrDefault(false)
                         }
                     }
-                    adbLifecycle.lifecycle.addObserver(obs)
-                    onDispose { adbLifecycle.lifecycle.removeObserver(obs) }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
                 }
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("무선 디버깅", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                            Text(
-                                if (adbWifiEnabled) "켜짐 · 개발자 옵션에서 포트 확인" else "꺼짐 · 개발자 옵션에서 무선 디버깅을 켜세요",
-                                fontSize = 11.sp,
-                                color = if (adbWifiEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                runCatching {
-                                    context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
-                                }
-                            },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.height(32.dp)
-                        ) {
-                            Text(if (adbWifiEnabled) "설정 열기" else "무선 디버깅 켜기", fontSize = 11.sp)
-                        }
-                    }
-                }
-            }
 
-            item {
                 val uiPrefs = remember(context) { context.getSharedPreferences("mbta_ui_prefs", android.content.Context.MODE_PRIVATE) }
                 var autoResume by remember { mutableStateOf(uiPrefs.getBoolean("auto_resume_enabled", true)) }
+
+                var bridgeVersion by remember { mutableStateOf<Int?>(null) }
+                var bridgeChecked by remember { mutableStateOf(false) }
+                val bridgeScope = rememberCoroutineScope()
+                LaunchedEffect(Unit) {
+                    bridgeVersion = GitBridgeClient.fetchBridgeVersion()
+                    bridgeChecked = true
+                }
+
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("멈춤 감지 & 자동 재개 (Auto-Resume)", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = "끊기면 Keep going 최대 2회",
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
+                                Text("백그라운드 실행 유지", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                SettingsStatusBadge(if (isIgnoringBatteryOpt) "해제됨" else "제한됨", ok = isIgnoringBatteryOpt)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    if (isIgnoringBatteryOpt) {
+                                        runCatching {
+                                            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
+                                        }.onFailure {
+                                            runCatching { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+                                        }
+                                    } else {
+                                        runCatching {
+                                            context.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}")))
+                                        }.onFailure {
+                                            runCatching { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+                                        }
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(30.dp)
+                            ) {
+                                Text(if (isIgnoringBatteryOpt) "설정" else "해제", fontSize = 11.sp)
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
+                                Text("접근성 폰 조작", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                SettingsStatusBadge(if (a11yEnabled) "켜짐" else "꺼짐", ok = a11yEnabled)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text("제한 해제", fontSize = 11.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text(if (a11yEnabled) "설정" else "켜기", fontSize = 11.sp)
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
+                                Text("무선 디버깅", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                SettingsStatusBadge(if (adbWifiEnabled) "켜짐" else "꺼짐", ok = adbWifiEnabled)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(30.dp)
+                            ) {
+                                Text(if (adbWifiEnabled) "설정" else "켜기", fontSize = 11.sp)
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("멈춤 감지 & 자동 재개", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                            Switch(
+                                checked = autoResume,
+                                onCheckedChange = { enabled ->
+                                    autoResume = enabled
+                                    uiPrefs.edit().putBoolean("auto_resume_enabled", enabled).apply()
+                                }
                             )
                         }
-                        Switch(
-                            checked = autoResume,
-                            onCheckedChange = { enabled ->
-                                autoResume = enabled
-                                uiPrefs.edit().putBoolean("auto_resume_enabled", enabled).apply()
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val v = bridgeVersion
+                            val ok = bridgeChecked && v != null && v >= GitBridgeClient.MIN_BRIDGE_VERSION
+                            val badgeText = when {
+                                !bridgeChecked -> "확인 중"
+                                v == null -> "미실행"
+                                v < GitBridgeClient.MIN_BRIDGE_VERSION -> "v$v (구버전)"
+                                else -> "v$v"
                             }
-                        )
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
+                                Text("Termux 브릿지", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                SettingsStatusBadge(badgeText, ok = ok)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = {
+                                        bridgeChecked = false
+                                        bridgeScope.launch {
+                                            bridgeVersion = GitBridgeClient.fetchBridgeVersion()
+                                            bridgeChecked = true
+                                        }
+                                    },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = "상태 새로고침", modifier = Modifier.size(16.dp))
+                                }
+                                IconButton(
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(TERMUX_BRIDGE_CMD))
+                                        copiedBanner = true
+                                    },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = "명령 복사", modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -706,91 +696,6 @@ fun SettingsScreen(
                 }
             }
 
-            item {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                Spacer(modifier = Modifier.height(6.dp))
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        var bridgeVersion by remember { mutableStateOf<Int?>(null) }
-                        var bridgeChecked by remember { mutableStateOf(false) }
-                        val bridgeScope = rememberCoroutineScope()
-                        LaunchedEffect(Unit) {
-                            bridgeVersion = GitBridgeClient.fetchBridgeVersion()
-                            bridgeChecked = true
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column {
-                                Text("Termux 로컬 브릿지 실행 명령", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                val v = bridgeVersion
-                                val statusText = when {
-                                    !bridgeChecked -> "○ 상태 확인 중..."
-                                    v == null -> "○ 브릿지 미실행"
-                                    v < GitBridgeClient.MIN_BRIDGE_VERSION -> "● 브릿지 구버전 (v$v · v${GitBridgeClient.MIN_BRIDGE_VERSION} 필요)"
-                                    else -> "● 브릿지 실행 중 (v$v · 127.0.0.1:8765)"
-                                }
-                                val statusColor = when {
-                                    !bridgeChecked -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    v == null || v < GitBridgeClient.MIN_BRIDGE_VERSION -> MaterialTheme.colorScheme.error
-                                    else -> Color(0xFF4CAF50)
-                                }
-                                Text(statusText, fontSize = 11.sp, color = statusColor)
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(
-                                    onClick = {
-                                        bridgeChecked = false
-                                        bridgeScope.launch {
-                                            bridgeVersion = GitBridgeClient.fetchBridgeVersion()
-                                            bridgeChecked = true
-                                        }
-                                    },
-                                    modifier = Modifier.size(28.dp)
-                                ) {
-                                    Icon(Icons.Default.Refresh, contentDescription = "상태 새로고침", modifier = Modifier.size(16.dp))
-                                }
-                                IconButton(
-                                    onClick = {
-                                        clipboard.setText(AnnotatedString(TERMUX_BRIDGE_CMD))
-                                        copiedBanner = true
-                                    },
-                                    modifier = Modifier.size(28.dp)
-                                ) {
-                                    Icon(Icons.Default.ContentCopy, contentDescription = "복사", modifier = Modifier.size(16.dp))
-                                }
-                            }
-                        }
-                        Text(
-                            text = "Termux 에서 실행",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = TERMUX_BRIDGE_CMD,
-                            fontSize = 10.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 4
-                        )
-                        if (copiedBanner) {
-                            Text(
-                                text = "클립보드에 복사되었습니다.",
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(top = 4.dp)
-                            )
-                        }
-                    }
-                }
-            }
         }
     }
 
@@ -1194,4 +1099,31 @@ private fun ConnectionEditorDialog(
             }
         }
     )
+}
+
+@Composable
+private fun SettingsSectionHeader(title: String) {
+    Text(
+        text = title,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+    )
+}
+
+@Composable
+private fun SettingsStatusBadge(text: String, ok: Boolean) {
+    Surface(
+        shape = RoundedCornerShape(4.dp),
+        color = if (ok) Color(0xFF22C55E).copy(alpha = 0.16f) else MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
+    ) {
+        Text(
+            text = text,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (ok) Color(0xFF22C55E) else MaterialTheme.colorScheme.error,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+        )
+    }
 }
