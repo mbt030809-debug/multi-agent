@@ -144,7 +144,8 @@ class HandoffRunner(
             it.copy(id = IMPORTED_ID_PREFIX + UUID.randomUUID(), inputTokens = 0L, outputTokens = 0L)
         }
         env.onDelivering(current.id, receiving.id)
-        repo.update { list -> list.map { if (it.id == receiving.id) it.copy(messages = it.messages + banner + copies) else it } }
+        // 받는 세션 이름은 원래 세션 이름과 똑같이 맞춤
+        repo.update { list -> list.map { if (it.id == receiving.id) it.copy(title = current.title, messages = it.messages + banner + copies) else it } }
         // 받는 세션이 응답 중이면 대기열에 들어감
         if (request.autoSend) find(receiving.id)?.let { chat.send(it, target, body) }
         // 요약하는 동안 원래 세션에 쌓인 대기열은 이어서 보냄

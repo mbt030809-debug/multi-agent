@@ -296,7 +296,15 @@ class ChatRunner(
                     if (s.id == session.id) {
                         s.copy(
                             webConversationUrl = reply.conversationUrl ?: s.webConversationUrl,
-                            messages = s.messages.map { m ->
+                            messages = if (s.messages.none { it.id == placeholderId }) {
+                                // 답 칸이 사라졌어도(복구·병합 등) 받은 답을 버리지 않고 대화 끝에 붙임
+                                s.messages + ChatMessage(
+                                    id = placeholderId, role = MessageRole.ASSISTANT, agentName = displayAgentName,
+                                    content = if (deferError) InterruptedMessages.CHECKING else content,
+                                    isError = error != null && !deferError,
+                                    inputTokens = reply.inputTokens, outputTokens = reply.outputTokens
+                                )
+                            } else s.messages.map { m ->
                                 if (m.id != placeholderId) m
                                 else if (deferError) m.copy(content = InterruptedMessages.CHECKING, isError = false)
                                 else if (error != null) m.copy(content = content, isError = true)
@@ -342,7 +350,7 @@ class ChatRunner(
             repo.update { list ->
                 list.map {
                     if (it.id == session.id) {
-                        val updated = if (placeholderId.isNotBlank()) {
+                        val updated = if (placeholderId.isNotBlank() && it.messages.any { m -> m.id == placeholderId }) {
                             it.messages.map { m -> if (m.id == placeholderId) assistantMsg else m }
                         } else {
                             it.messages + assistantMsg

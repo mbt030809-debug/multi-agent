@@ -1189,6 +1189,15 @@ fun MainScreen(
         allOpen.forEach { refreshSessionFromRemote(it) }
     }
 
+    // 알림 등으로 세션에 들어왔을 때 답이 아직 안 와 있으면(답 이어받는 중이거나 내 글이 마지막) 기다리지 않고 바로 다시 읽음
+    LaunchedEffect(activeSessionId) {
+        val sess = sessions.find { it.id == activeSessionId } ?: return@LaunchedEffect
+        if (sendingMap[sess.id] == true) return@LaunchedEffect
+        val last = sess.messages.lastOrNull() ?: return@LaunchedEffect
+        val unanswered = last.role == com.mbta.app.model.MessageRole.USER || com.mbta.app.chat.InterruptedMessages.isChecking(last)
+        if (unanswered) refreshSessionFromRemote(sess)
+    }
+
     /** 보고 있는 세션의 대화를 새로고침 없이 한 번 확인 */
     suspend fun pollSession(sess: AgentSession) {
         // 웹의 작업 상태는 앱이 보낸 요청이 아니어도(앱 재시작, 다른 곳에서 시작) 보여줌
@@ -1217,6 +1226,13 @@ fun MainScreen(
             val key = com.mbta.app.model.webSessionKey(conn.id, sess.id)
             // 창이 아직 없으면 한 번 열어서 읽고, 다음부터는 열린 화면을 확인
             if (headlessWebBridge.currentUrl(key) == null) {
+                refreshSessionFromRemote(sess)
+                return
+            }
+            // 답 이어받는 중이면 열린 화면만 읽어서는 멈춘 화면을 벗어나지 못하므로 10초마다 새로고침해서 읽음
+            val checking = sessions.find { it.id == sess.id }?.messages?.lastOrNull()
+                ?.let { com.mbta.app.chat.InterruptedMessages.isChecking(it) } == true
+            if (checking && System.currentTimeMillis() - (lastRefreshAtMap[sess.id] ?: 0L) >= 10_000L) {
                 refreshSessionFromRemote(sess)
                 return
             }

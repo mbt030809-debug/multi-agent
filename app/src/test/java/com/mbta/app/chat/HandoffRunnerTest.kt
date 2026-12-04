@@ -140,6 +140,15 @@ class HandoffRunnerTest {
     }
 
     @Test
+    fun receivingSessionTakesSourceTitle() = runBlocking {
+        val f = Fixture(this)
+        f.runner.start(f.request(smart = false, autoSend = false))
+        until { f.env.deliveredTo != null && f.receiver.messages.size == earlier.size + 1 + talk.size }
+        assertEquals("t", f.receiver.title)
+        assertEquals("t", f.session.title)
+    }
+
+    @Test
     fun withoutAutoSendHandoffIsOnlyShownInReceivingSession() = runBlocking {
         val f = Fixture(this)
         f.runner.start(f.request(smart = false, autoSend = false))

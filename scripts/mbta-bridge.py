@@ -896,7 +896,7 @@ def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, ses
                     break
             if final_result is not None:
                 try:
-                    proc.wait(timeout=2)
+                    proc.wait(timeout=0.5)
                 except subprocess.TimeoutExpired:
                     proc.terminate()
                     try:
