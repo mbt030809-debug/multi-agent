@@ -112,6 +112,7 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     var editingConnection by remember { mutableStateOf<AiConnection?>(null) }
+    var expandedConnId by remember { mutableStateOf<String?>(null) }
     var addingKind by remember { mutableStateOf<ConnectionKind?>(null) }
     var showSmartAdd by remember { mutableStateOf(false) }
     var editingSkill by remember { mutableStateOf<CustomSkill?>(null) }
@@ -529,99 +530,133 @@ fun SettingsScreen(
                 }
             } else {
                 connections.groupedByBrand().forEach { (brand, conns) ->
-                    item(key = "brand_$brand") {
-                        SettingsSectionHeader("$brand (${conns.size})")
-                    }
-                    items(conns, key = { it.id }) { conn ->
-                    var urlExpanded by remember(conn.id) { mutableStateOf(false) }
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    item(key = "brand_card_$brand") {
+                        val activeConn = conns.find { it.id == expandedConnId }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (activeConn != null) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    conn.labelIn(connections),
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 14.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
+                                    text = "$brand · ${conns.size}",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
                                 )
-                                val badge = conn.kindBadge()
-                                if (!conn.name.contains(badge, ignoreCase = true)) {
-                                    Surface(
-                                        shape = RoundedCornerShape(4.dp),
-                                        color = MaterialTheme.colorScheme.primaryContainer
-                                    ) {
-                                        Text(
-                                            text = badge,
-                                            fontSize = 10.sp,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                        )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    conns.forEach { conn ->
+                                        val isSelected = conn.id == expandedConnId
+                                        val label = conn.labelIn(connections)
+                                        val badge = conn.kindBadge()
+                                        val chipText = if (!conn.name.contains(badge, ignoreCase = true) && badge.isNotBlank()) {
+                                            "$label · $badge"
+                                        } else label
+                                        val needsLogin = conn.kind.isHiddenWebBridge() && loginStatusMap[conn.id] != true
+                                        val dotColor = when {
+                                            !conn.enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                                            needsLogin -> MaterialTheme.colorScheme.error
+                                            else -> Color(0xFF22C55E)
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                                            ),
+                                            modifier = Modifier.clickable {
+                                                expandedConnId = if (isSelected) null else conn.id
+                                            }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Text("●", fontSize = 8.sp, color = dotColor)
+                                                Text(
+                                                    text = chipText,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                                    color = if (conn.enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
                                     }
                                 }
-                            }
-                            val subtitle = if (conn.model.isNotBlank()) {
-                                conn.model
-                            } else {
-                                conn.endpointUrl.ifBlank { defaultEndpointFor(conn.kind) }
-                            }
-                            Text(
-                                text = subtitle,
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = if (urlExpanded) Int.MAX_VALUE else 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { urlExpanded = !urlExpanded }
-                                    .padding(top = 2.dp)
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (conn.kind.isHiddenWebBridge()) {
-                                    val isLoggedIn = loginStatusMap[conn.id] == true
-                                    TextButton(onClick = { onLoginConnection(conn) }) {
-                                        Text(
-                                            text = if (isLoggedIn) "● 로그인됨" else "○ 로그인 필요",
-                                            fontSize = 11.sp,
-                                            maxLines = 1,
-                                            color = if (isLoggedIn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                                        )
+                                androidx.compose.animation.AnimatedVisibility(visible = activeConn != null) {
+                                    activeConn?.let { conn ->
+                                        val subtitle = if (conn.model.isNotBlank()) {
+                                            conn.model
+                                        } else {
+                                            conn.endpointUrl.ifBlank { defaultEndpointFor(conn.kind) }
+                                        }
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                                            Text(
+                                                text = subtitle,
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                if (conn.kind.isHiddenWebBridge()) {
+                                                    val isLoggedIn = loginStatusMap[conn.id] == true
+                                                    TextButton(onClick = { onLoginConnection(conn) }) {
+                                                        Text(
+                                                            text = if (isLoggedIn) "● 로그인됨" else "○ 로그인 필요",
+                                                            fontSize = 11.sp,
+                                                            maxLines = 1,
+                                                            color = if (isLoggedIn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                                                        )
+                                                    }
+                                                }
+                                                Spacer(modifier = Modifier.weight(1f))
+                                                Switch(
+                                                    checked = conn.enabled,
+                                                    onCheckedChange = { enabled ->
+                                                        onSaveConnection(conn.copy(enabled = enabled))
+                                                    }
+                                                )
+                                                IconButton(onClick = { editingConnection = conn }) {
+                                                    Icon(Icons.Default.Edit, contentDescription = "편집", modifier = Modifier.size(18.dp))
+                                                }
+                                                IconButton(onClick = {
+                                                    expandedConnId = null
+                                                    onDeleteConnection(conn.id)
+                                                }) {
+                                                    Icon(
+                                                        Icons.Default.Delete,
+                                                        contentDescription = "삭제",
+                                                        tint = MaterialTheme.colorScheme.error,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
-                                }
-                                Spacer(modifier = Modifier.weight(1f))
-                                Switch(
-                                    checked = conn.enabled,
-                                    onCheckedChange = { enabled ->
-                                        onSaveConnection(conn.copy(enabled = enabled))
-                                    }
-                                )
-                                IconButton(onClick = { editingConnection = conn }) {
-                                    Icon(Icons.Default.Edit, contentDescription = "편집", modifier = Modifier.size(18.dp))
-                                }
-                                IconButton(onClick = { onDeleteConnection(conn.id) }) {
-                                    Icon(
-                                        Icons.Default.Delete,
-                                        contentDescription = "삭제",
-                                        tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(18.dp)
-                                    )
                                 }
                             }
                         }
                     }
-                }
                 }
             }
 

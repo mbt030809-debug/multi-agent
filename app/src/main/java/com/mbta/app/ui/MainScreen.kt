@@ -15,6 +15,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -2689,6 +2691,7 @@ private fun ProjectEditorDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun NewSessionDialog(
     enabledConnections: List<AiConnection>,
@@ -2804,101 +2807,119 @@ private fun NewSessionDialog(
                         Text("사용할 AI 선택 (등록된 연결만 표시)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         val brandGroups = remember(enabledConnections) { enabledConnections.groupedByBrand() }
                         brandGroups.forEach { (brand, conns) ->
-                            Text(
-                                text = brand,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(top = 4.dp)
-                            )
-                            conns.forEach { conn ->
-                            val selected = conn.id == selectedConnId
+                            val selectedInBrand = conns.find { it.id == selectedConnId }
+                            val canResumeSelected = selectedInBrand != null &&
+                                (selectedInBrand.usesHiddenWebBridge() || selectedInBrand.kind == ConnectionKind.REMOTE_CONTROL)
                             Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selectedInBrand != null) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.2f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
+                                },
                                 border = BorderStroke(
                                     1.dp,
-                                    if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                                    if (selectedInBrand != null) MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+                                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
                                 ),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                              Column {
-                                Row(
-                                    modifier = Modifier
-                                        .clickable {
-                                            selectedConnId = conn.id
-                                            if (pickerConn?.id != conn.id) {
-                                                pickerConn = null
-                                                selectedExisting = null
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "$brand · ${conns.size}",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (selectedInBrand != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                        )
+                                        if (canResumeSelected && selectedInBrand != null) {
+                                            val isPickerOpen = pickerConn?.id == selectedInBrand.id
+                                            TextButton(
+                                                onClick = {
+                                                    if (headlessWebBridge == null) onOpenExisting(selectedInBrand)
+                                                    else {
+                                                        val next = if (isPickerOpen) null else selectedInBrand
+                                                        pickerConn = next
+                                                        if (next == null || selectedExisting?.first?.id != next.id) {
+                                                            selectedExisting = null
+                                                        }
+                                                    }
+                                                },
+                                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                                modifier = Modifier.height(26.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.Refresh,
+                                                    contentDescription = "이전 세션 불러오기",
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Spacer(modifier = Modifier.size(3.dp))
+                                                Text(if (isPickerOpen) "이전 세션 닫기" else "이전 세션", fontSize = 11.sp)
                                             }
                                         }
-                                        .padding(10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        conn.labelIn(enabledConnections),
-                                        fontWeight = FontWeight.Medium,
-                                        fontSize = 14.sp,
-                                        maxLines = 1,
-                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    if (!conn.name.contains(conn.kind.shortLabel(), ignoreCase = true)) {
-                                        Text(
-                                            conn.kindBadge(),
-                                            fontSize = 11.sp,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.padding(horizontal = 6.dp)
-                                        )
                                     }
-                                    if (conn.usesHiddenWebBridge() || conn.kind == ConnectionKind.REMOTE_CONTROL) {
-                                        IconButton(
-                                            onClick = {
-                                                // 불러올 AI 가 곧 선택한 AI
-                                                selectedConnId = conn.id
-                                                if (headlessWebBridge == null) onOpenExisting(conn)
-                                                else {
-                                                    val next = if (pickerConn?.id == conn.id) null else conn
-                                                    pickerConn = next
-                                                    if (next == null || selectedExisting?.first?.id != next.id) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        conns.forEach { conn ->
+                                            val selected = conn.id == selectedConnId
+                                            val label = conn.labelIn(enabledConnections)
+                                            val badge = conn.kindBadge()
+                                            val chipText = if (!conn.name.contains(conn.kind.shortLabel(), ignoreCase = true) && badge.isNotBlank()) {
+                                                "$label · $badge"
+                                            } else label
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                                                border = BorderStroke(
+                                                    1.dp,
+                                                    if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                                                ),
+                                                modifier = Modifier.clickable {
+                                                    selectedConnId = conn.id
+                                                    if (pickerConn?.id != conn.id) {
+                                                        pickerConn = null
                                                         selectedExisting = null
                                                     }
                                                 }
-                                            },
-                                            modifier = Modifier.size(28.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.Default.Refresh,
-                                                contentDescription = "이전 세션 불러오기",
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(18.dp)
-                                            )
+                                            ) {
+                                                Text(
+                                                    text = chipText,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                                )
+                                            }
                                         }
                                     }
-                                }
-                                if (headlessWebBridge != null) {
-                                    androidx.compose.animation.AnimatedVisibility(
-                                        visible = pickerConn?.id == conn.id,
-                                        enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(260)) +
-                                            androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(260)),
-                                        exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(200)) +
-                                            androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(150))
-                                    ) {
-                                        Column(modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp)) {
+                                    if (headlessWebBridge != null && selectedInBrand != null) {
+                                        androidx.compose.animation.AnimatedVisibility(
+                                            visible = pickerConn?.id == selectedInBrand.id,
+                                            enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(220)) +
+                                                androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220)),
+                                            exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.tween(180)) +
+                                                androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(140))
+                                        ) {
                                             ExistingSessionList(
-                                                conn = conn,
+                                                conn = selectedInBrand,
                                                 headlessWebBridge = headlessWebBridge,
-                                                selectedItemId = selectedExisting?.takeIf { it.first.id == conn.id }?.second?.id,
+                                                selectedItemId = selectedExisting?.takeIf { it.first.id == selectedInBrand.id }?.second?.id,
                                                 onSelect = { c, item -> selectedExisting = item?.let { c to it } }
                                             )
                                         }
                                     }
                                 }
-                              }
-                            }
                             }
                         }
                     } else {
