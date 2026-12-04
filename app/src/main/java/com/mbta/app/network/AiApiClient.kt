@@ -683,6 +683,20 @@ object AiApiClient {
                         } else if (status == "error") {
                             finished = true
                             val err = pollResult["error"]?.jsonPrimitive?.contentOrNull ?: "로컬 브릿지 실행 오류"
+                            // 브릿지 재시작 등으로 job not found 가 떴을 때, 이미 디스크 세션 기록에 새 답이 있으면 재전송 없이 복구
+                            if (err.contains("job not found", ignoreCase = true) && cliSessionId.isNotBlank()) {
+                                val kind = if (bridgeEndpoint == "/claude") "claude" else "agy"
+                                val saved = runCatching {
+                                    GitBridgeClient.fetchSessionMessages(kind, cliSessionId, "")
+                                }.getOrDefault(emptyList())
+                                val latest = saved.lastOrNull()
+                                val prevAssistant = history.lastOrNull { it.role == MessageRole.ASSISTANT }?.content?.trim()
+                                if (latest != null && latest.role == MessageRole.ASSISTANT &&
+                                    latest.content.isNotBlank() && latest.content.trim() != prevAssistant
+                                ) {
+                                    return AiReply(text = latest.content)
+                                }
+                            }
                             return AiReply(text = "", error = err)
                         }
                     }

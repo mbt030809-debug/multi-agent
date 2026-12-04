@@ -360,7 +360,7 @@ class ChatRunner(
             } else if (!deferError) {
                 env.notifyEvent(session.id, "❌ ${targetConn.labelIn(env.connectionList())} 작업 오류", error.take(140), true, listOf("Keep going"))
                 val autoResumeOn = env.autoResumeEnabled()
-                val isTransient = Regex("(timeout|timed out|rate.?limit|429|502|503|overloaded|connection|reset|broken pipe|eof)", RegexOption.IGNORE_CASE)
+                val isTransient = Regex("(timeout|timed out|rate.?limit|429|502|503|overloaded|connection|reset|broken pipe|eof|job not found)", RegexOption.IGNORE_CASE)
                     .containsMatchIn(error)
                 val retries = state.autoRetryCountMap[session.id] ?: 0
                 if (autoResumeOn && isTransient && retries < 2) {
