@@ -8,41 +8,41 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import com.mbta.app.model.AppThemeMode
 
-// 눈이 편안하고 시인성 높은 네이비 · 베이지 테마 (다크: 딥 네이비 + 웜 베이지 / 라이트: 웜 베이지 + 딥 네이비)
+// 눈이 편안한 베이지 · 브라운 테마 (블루라이트를 줄인 에스프레소 브라운 & 웜 베이지)
 private val DarkColorScheme = darkColorScheme(
-    primary = Color(0xFFE6D5B8),
-    onPrimary = Color(0xFF132036),
-    primaryContainer = Color(0xFF24385A),
-    onPrimaryContainer = Color(0xFFF6EFE2),
-    secondary = Color(0xFFC9B79C),
-    onSecondary = Color(0xFF132036),
-    background = Color(0xFF0E1624),
-    onBackground = Color(0xFFF2ECE1),
-    surface = Color(0xFF152033),
-    onSurface = Color(0xFFF2ECE1),
-    surfaceVariant = Color(0xFF1E2C44),
-    onSurfaceVariant = Color(0xFFB9B4A8),
-    outline = Color(0xFF314360),
-    error = Color(0xFFF08A7E),
-    errorContainer = Color(0xFF4A2328)
+    primary = Color(0xFFDFC5A4),
+    onPrimary = Color(0xFF1E1712),
+    primaryContainer = Color(0xFF3D3127),
+    onPrimaryContainer = Color(0xFFF3E8D8),
+    secondary = Color(0xFFC4A484),
+    onSecondary = Color(0xFF1E1712),
+    background = Color(0xFF1A1512),
+    onBackground = Color(0xFFEDE3D5),
+    surface = Color(0xFF231D19),
+    onSurface = Color(0xFFEDE3D5),
+    surfaceVariant = Color(0xFF2E2620),
+    onSurfaceVariant = Color(0xFFB5A695),
+    outline = Color(0xFF473B31),
+    error = Color(0xFFE58A7B),
+    errorContainer = Color(0xFF4A2622)
 )
 
 private val LightColorScheme = lightColorScheme(
-    primary = Color(0xFF1B355B),
-    onPrimary = Color(0xFFFAF7F0),
-    primaryContainer = Color(0xFFDCE4F0),
-    onPrimaryContainer = Color(0xFF122645),
-    secondary = Color(0xFF3A5478),
-    onSecondary = Color(0xFFFAF7F0),
-    background = Color(0xFFF5F0E6),
-    onBackground = Color(0xFF182438),
-    surface = Color(0xFFFAF7F0),
-    onSurface = Color(0xFF182438),
-    surfaceVariant = Color(0xFFEAE2D3),
-    onSurfaceVariant = Color(0xFF556073),
-    outline = Color(0xFFD2C8B6),
-    error = Color(0xFFC94A4A),
-    errorContainer = Color(0xFFF9DFDD)
+    primary = Color(0xFF5C3D2E),
+    onPrimary = Color(0xFFFAF6EE),
+    primaryContainer = Color(0xFFE2D2BE),
+    onPrimaryContainer = Color(0xFF3A2419),
+    secondary = Color(0xFF8C6A52),
+    onSecondary = Color(0xFFFAF6EE),
+    background = Color(0xFFF4EDE2),
+    onBackground = Color(0xFF2A201A),
+    surface = Color(0xFFFAF6EE),
+    onSurface = Color(0xFF2A201A),
+    surfaceVariant = Color(0xFFEAE0D0),
+    onSurfaceVariant = Color(0xFF6B5B4E),
+    outline = Color(0xFFCFC2B0),
+    error = Color(0xFFB84A39),
+    errorContainer = Color(0xFFF7DFDA)
 )
 
 @Composable

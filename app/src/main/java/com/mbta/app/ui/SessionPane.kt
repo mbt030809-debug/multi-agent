@@ -2233,12 +2233,7 @@ private fun ChatBubble(
         }
         MessageRole.USER -> {
             val clipboard = LocalClipboardManager.current
-            // 다크 테마에서는 내 명령(파랑 톤)과 AI 대답(회색 톤)을 확실히 구분
-            val userBubbleColor = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) {
-                androidx.compose.ui.graphics.Color(0xFF2F4170)
-            } else {
-                MaterialTheme.colorScheme.primaryContainer
-            }
+            val userBubbleColor = MaterialTheme.colorScheme.primaryContainer
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
