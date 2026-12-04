@@ -48,7 +48,7 @@ class AgentKeepAliveService : Service() {
         )
 
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(com.mbta.app.R.drawable.ic_launcher_monochrome)
+            .setSmallIcon(com.mbta.app.R.drawable.ic_stat_mbta)
             .setContentTitle("MbtA 백그라운드 실행 중")
             .setContentText(status)
             .setOngoing(true)

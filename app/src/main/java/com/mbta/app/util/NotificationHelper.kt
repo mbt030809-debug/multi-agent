@@ -71,7 +71,7 @@ object NotificationHelper {
         )
 
         val builder = NotificationCompat.Builder(context, channelId)
-            .setSmallIcon(com.mbta.app.R.drawable.ic_launcher_monochrome)
+            .setSmallIcon(com.mbta.app.R.drawable.ic_stat_mbta)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
