@@ -142,7 +142,6 @@ fun SettingsScreen(
         ) {
             item {
                 SettingsSectionHeader("데이터 · 지식 · 사용량")
-                val prefs = remember(context) { context.getSharedPreferences("mbta_knowledge", android.content.Context.MODE_PRIVATE) }
                 val bridgeModels = listOf(
                     "Gemini 4 Hydrogen (Low)",
                     "Gemini 4 Hydrogen (Medium)",
@@ -150,11 +149,7 @@ fun SettingsScreen(
                     "Gemini 4 Neon (Medium)",
                     "Gemini 4 Neon (High)"
                 )
-                var refineModel by remember {
-                    mutableStateOf(
-                        prefs.getString("refine_model", "Gemini 4 Hydrogen (Low)") ?: "Gemini 4 Hydrogen (Low)"
-                    )
-                }
+                var refineModel by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getKnowledgeRefineModel(context)) }
                 var showKnowledge by remember { mutableStateOf(false) }
 
                 Surface(
@@ -208,7 +203,7 @@ fun SettingsScreen(
                                         selected = refineModel == modelName,
                                         onClick = {
                                             refineModel = modelName
-                                            prefs.edit().putString("refine_model", modelName).apply()
+                                            com.mbta.app.data.AppPrefs.setKnowledgeRefineModel(context, modelName)
                                         },
                                         label = { Text(modelName, fontSize = 11.sp) }
                                     )
@@ -291,28 +286,21 @@ fun SettingsScreen(
                     mutableStateOf(pm?.isIgnoringBatteryOptimizations(context.packageName) == true)
                 }
                 var a11yEnabled by remember { mutableStateOf(com.mbta.app.service.MbtAAccessibilityService.isRunning()) }
-                var adbWifiEnabled by remember {
-                    mutableStateOf(
-                        runCatching { Settings.Global.getInt(context.contentResolver, "adb_wifi_enabled", 0) == 1 }.getOrDefault(false)
-                    )
-                }
+                var adbWifiEnabled by remember { mutableStateOf(com.mbta.app.util.SystemSettings.isAdbWifiEnabled(context)) }
                 val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
                 androidx.compose.runtime.DisposableEffect(lifecycleOwner, pm) {
                     val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
                         if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                             isIgnoringBatteryOpt = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
                             a11yEnabled = com.mbta.app.service.MbtAAccessibilityService.isRunning()
-                            adbWifiEnabled = runCatching {
-                                Settings.Global.getInt(context.contentResolver, "adb_wifi_enabled", 0) == 1
-                            }.getOrDefault(false)
+                            adbWifiEnabled = com.mbta.app.util.SystemSettings.isAdbWifiEnabled(context)
                         }
                     }
                     lifecycleOwner.lifecycle.addObserver(observer)
                     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
                 }
 
-                val uiPrefs = remember(context) { context.getSharedPreferences("mbta_ui_prefs", android.content.Context.MODE_PRIVATE) }
-                var autoResume by remember { mutableStateOf(uiPrefs.getBoolean("auto_resume_enabled", true)) }
+                var autoResume by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isAutoResumeEnabled(context)) }
 
                 var bridgeVersion by remember { mutableStateOf<Int?>(null) }
                 var bridgeChecked by remember { mutableStateOf(false) }
@@ -339,21 +327,7 @@ fun SettingsScreen(
                                 SettingsStatusBadge(if (isIgnoringBatteryOpt) "해제됨" else "제한됨", ok = isIgnoringBatteryOpt)
                             }
                             OutlinedButton(
-                                onClick = {
-                                    if (isIgnoringBatteryOpt) {
-                                        runCatching {
-                                            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
-                                        }.onFailure {
-                                            runCatching { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
-                                        }
-                                    } else {
-                                        runCatching {
-                                            context.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}")))
-                                        }.onFailure {
-                                            runCatching { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
-                                        }
-                                    }
-                                },
+                                onClick = { com.mbta.app.util.SystemSettings.openBatteryOptimization(context, isIgnoringBatteryOpt) },
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                 modifier = Modifier.height(30.dp)
                             ) {
@@ -374,20 +348,14 @@ fun SettingsScreen(
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 OutlinedButton(
-                                    onClick = {
-                                        runCatching {
-                                            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
-                                        }
-                                    },
+                                    onClick = { com.mbta.app.util.SystemSettings.openAppDetails(context) },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                     modifier = Modifier.height(30.dp)
                                 ) {
                                     Text("제한 해제", fontSize = 11.sp)
                                 }
                                 OutlinedButton(
-                                    onClick = {
-                                        runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-                                    },
+                                    onClick = { com.mbta.app.util.SystemSettings.openAccessibilitySettings(context) },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                     modifier = Modifier.height(30.dp)
                                 ) {
@@ -408,9 +376,7 @@ fun SettingsScreen(
                                 SettingsStatusBadge(if (adbWifiEnabled) "켜짐" else "꺼짐", ok = adbWifiEnabled)
                             }
                             OutlinedButton(
-                                onClick = {
-                                    runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
-                                },
+                                onClick = { com.mbta.app.util.SystemSettings.openDevelopmentSettings(context) },
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                 modifier = Modifier.height(30.dp)
                             ) {
@@ -430,7 +396,7 @@ fun SettingsScreen(
                                 checked = autoResume,
                                 onCheckedChange = { enabled ->
                                     autoResume = enabled
-                                    uiPrefs.edit().putBoolean("auto_resume_enabled", enabled).apply()
+                                    com.mbta.app.data.AppPrefs.setAutoResumeEnabled(context, enabled)
                                 }
                             )
                         }

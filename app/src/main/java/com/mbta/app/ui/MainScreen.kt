@@ -134,6 +134,7 @@ import com.mbta.app.model.SubAgentConfig
 import com.mbta.app.model.SubagentRun
 import com.mbta.app.model.availableEffortsFor
 import com.mbta.app.model.availableModelsFor
+import com.mbta.app.model.bridgeKind
 import com.mbta.app.model.defaultModelFor
 import com.mbta.app.model.formatTokens
 import com.mbta.app.model.kindBadge
@@ -309,7 +310,7 @@ fun MainScreen(
     fun refreshQuotaForConnection(conn: AiConnection, force: Boolean = false) {
         when (conn.kind) {
             ConnectionKind.REMOTE_CONTROL -> {
-                val bridgeKind = if (conn.endpointUrl.lowercase().contains("/agy")) "agy" else "claude"
+                val bridgeKind = conn.bridgeKind()
                 scope.launch {
                     val q = GitBridgeClient.fetchQuota(bridgeKind, force)
                     if (q.pct != null) applyQuotaUpdate(conn.id, q.pct, q.label, q.fiveHourResetMs, q.weekResetMs)
@@ -783,7 +784,7 @@ fun MainScreen(
             GitBridgeClient.cancelSession(sessionId)
         }
         override fun autoResumeEnabled(): Boolean =
-            context.getSharedPreferences("mbta_ui_prefs", android.content.Context.MODE_PRIVATE).getBoolean("auto_resume_enabled", true)
+            com.mbta.app.data.AppPrefs.isAutoResumeEnabled(context)
         override fun startOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String) =
             runOrchestration(session, conn, textRaw, text)
     }
@@ -998,7 +999,7 @@ fun MainScreen(
                 )
             }
         } else if (!conn.usesHiddenWebBridge() && sess.cliSessionId.isNotBlank()) {
-            val bridgeKind = if (conn.endpointUrl.lowercase().contains("/agy")) "agy" else "claude"
+            val bridgeKind = conn.bridgeKind()
             scope.launch {
                 mergeFetched(GitBridgeClient.fetchSessionMessages(bridgeKind, sess.cliSessionId, conn.name))
             }
@@ -1078,7 +1079,7 @@ fun MainScreen(
             }
             if (!fetched.isNullOrEmpty()) applyFetched(sess.id, fetched)
         } else if (sess.cliSessionId.isNotBlank()) {
-            val bridgeKind = if (conn.endpointUrl.lowercase().contains("/agy")) "agy" else "claude"
+            val bridgeKind = conn.bridgeKind()
             applyFetched(sess.id, GitBridgeClient.fetchSessionMessages(bridgeKind, sess.cliSessionId, conn.name))
         }
     }
@@ -2273,7 +2274,7 @@ fun MainScreen(
         if (conn.usesHiddenWebBridge() && item.url.isNotBlank()) {
             headlessWebBridge.fetchWebSessionMessages(conn.id, conn.kind, item.url, conn.name, onResult = applyMessages)
         } else {
-            val bridgeKind = if (conn.endpointUrl.lowercase().contains("/agy")) "agy" else "claude"
+            val bridgeKind = conn.bridgeKind()
             scope.launch {
                 applyMessages(GitBridgeClient.fetchSessionMessages(bridgeKind, item.id, conn.name))
             }
@@ -2546,7 +2547,7 @@ private fun ExistingSessionPreview(
                 loading = false
             }
         } else {
-            val bridgeKind = if (conn.endpointUrl.lowercase().contains("/agy")) "agy" else "claude"
+            val bridgeKind = conn.bridgeKind()
             messages = GitBridgeClient.fetchSessionMessages(bridgeKind, item.id, conn.name)
             loading = false
         }
@@ -2708,7 +2709,7 @@ private fun ExistingSessionList(
             if (!stale) items = read
             loading = false
         } else {
-            val bridgeKind = if (conn.endpointUrl.lowercase().contains("/agy")) "agy" else "claude"
+            val bridgeKind = conn.bridgeKind()
             items = GitBridgeClient.fetchBridgeSessions(bridgeKind)
             loading = false
         }

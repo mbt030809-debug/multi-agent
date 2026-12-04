@@ -34,7 +34,8 @@ data class DirListResult(
 )
 
 object GitBridgeClient {
-    private const val BASE = "http://127.0.0.1:8765"
+    const val BASE_URL = "http://127.0.0.1:8765"
+    private const val BASE = BASE_URL
     private val json = Json { ignoreUnknownKeys = true }
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val client = OkHttpClient.Builder()

@@ -342,6 +342,10 @@ fun autoDetectConnection(rawInput: String): DetectedConnection {
     }
 }
 
+/** 로컬 브릿지 연결의 CLI 종류 ("agy" 또는 "claude") */
+fun AiConnection.bridgeKind(): String =
+    if (endpointUrl.lowercase().contains("/agy")) "agy" else "claude"
+
 private fun normalizeUrl(raw: String, defaultScheme: String = "https://"): String {
     if (raw.isBlank()) return defaultScheme
     return if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "$defaultScheme$raw"

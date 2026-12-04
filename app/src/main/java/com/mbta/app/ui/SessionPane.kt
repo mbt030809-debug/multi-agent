@@ -126,6 +126,7 @@ import com.mbta.app.model.MessageRole
 import com.mbta.app.model.Project
 import com.mbta.app.model.availableEffortsFor
 import com.mbta.app.model.availableModelsFor
+import com.mbta.app.model.bridgeKind
 import com.mbta.app.model.defaultModelFor
 import com.mbta.app.model.displayLabel
 import com.mbta.app.model.extractParenEffort
@@ -1186,7 +1187,7 @@ fun SessionPane(
             val bridgeCliKind = connection?.let { conn ->
                 when {
                     conn.kind == ConnectionKind.REMOTE_CONTROL ->
-                        if (conn.endpointUrl.lowercase().contains("/agy")) "agy" else "claude"
+                        conn.bridgeKind()
                     conn.kind == ConnectionKind.REMOTE_WEB &&
                         (conn.endpointUrl.lowercase().contains("antigravity.google.com") ||
                             session.webConversationUrl.lowercase().contains("antigravity.google.com")) -> "agy"

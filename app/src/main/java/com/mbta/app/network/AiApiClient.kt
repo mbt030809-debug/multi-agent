@@ -126,7 +126,7 @@ object AiApiClient {
             runCatching {
                 val body = buildJsonObject { put("session_id", JsonPrimitive(sessionId)) }.toString()
                 val req = Request.Builder()
-                    .url("http://127.0.0.1:8765/cancel")
+                    .url("${GitBridgeClient.BASE_URL}/cancel")
                     .addHeader("content-type", "application/json")
                     .post(body.toRequestBody(jsonMediaType))
                     .build()
@@ -182,7 +182,7 @@ object AiApiClient {
             when (connection.kind) {
                 ConnectionKind.REMOTE_CONTROL -> {
                     val kind = if (connection.endpointUrl.lowercase().contains("/claude")) "claude" else "agy"
-                    val req = Request.Builder().url("http://127.0.0.1:8765/models?kind=$kind").get().build()
+                    val req = Request.Builder().url("${GitBridgeClient.BASE_URL}/models?kind=$kind").get().build()
                     client.newCall(req).await().use { resp ->
                         if (!resp.isSuccessful) return@withContext fallback
                         val arr = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["models"]?.jsonArray
@@ -623,7 +623,7 @@ object AiApiClient {
 
         if (isLocalBridge) {
             val startReq = Request.Builder()
-                .url("http://127.0.0.1:8765/start_job")
+                .url("${GitBridgeClient.BASE_URL}/start_job")
                 .addHeader("content-type", "application/json")
                 .post(payload.toRequestBody(jsonMediaType))
                 .build()
@@ -651,7 +651,7 @@ object AiApiClient {
                             return AiReply(text = "", error = "로컬 브릿지 작업이 최대 대기 시간(90분)을 초과해 중단했습니다.")
                         }
                         val pollReq = Request.Builder()
-                            .url("http://127.0.0.1:8765/job_status?job_id=$jobId")
+                            .url("${GitBridgeClient.BASE_URL}/job_status?job_id=$jobId")
                             .get()
                             .build()
                         val pollResult = try {

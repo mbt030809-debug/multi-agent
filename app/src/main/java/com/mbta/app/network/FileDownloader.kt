@@ -29,7 +29,7 @@ object FileDownloader {
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
     fun bridgeUrl(path: String): String =
-        "http://127.0.0.1:8765/download?path=" + URLEncoder.encode(path, "UTF-8")
+        "${GitBridgeClient.BASE_URL}/download?path=" + URLEncoder.encode(path, "UTF-8")
 
     fun guessMime(name: String): String {
         val ext = name.substringAfterLast('.', "").lowercase()
@@ -101,7 +101,7 @@ object FileDownloader {
     suspend fun bridgeFileExists(path: String): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             val req = Request.Builder()
-                .url("http://127.0.0.1:8765/filestat?path=" + URLEncoder.encode(path, "UTF-8"))
+                .url("${GitBridgeClient.BASE_URL}/filestat?path=" + URLEncoder.encode(path, "UTF-8"))
                 .get().build()
             client.newCall(req).execute().use { it.isSuccessful }
         }.getOrDefault(false)
