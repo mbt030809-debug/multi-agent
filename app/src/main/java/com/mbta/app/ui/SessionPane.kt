@@ -1250,7 +1250,7 @@ fun SessionPane(
                 } else if (lastMsg == null || lastMsg.role != MessageRole.ASSISTANT || lastMsg.isError) {
                     null
                 } else {
-                    val q = detectQuestionPrompt(lastMsg.content, structuredOnly = connection?.endpointUrl?.lowercase()?.let { it.contains("/claude") || it.contains("claude.ai") } == true)
+                    val q = detectQuestionPrompt(lastMsg.content, structuredOnly = true)
                     // 웹 카드는 webQuestion 으로만 보여줌 (예전에 대화에 저장된 카드는 무시)
                     if (q != null && !q.webCard && (!isSending || q.isPermission) && q.dismissKey(lastMsg.id) != dismissedQuestionMsgId) q else null
                 }

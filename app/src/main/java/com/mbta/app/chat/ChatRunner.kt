@@ -264,7 +264,7 @@ class ChatRunner(
         }
 
         fun quickRepliesOf(content: String) =
-            detectQuickReplies(content, targetConn.endpointUrl.lowercase().let { it.contains("/claude") || it.contains("claude.ai") })
+            detectQuickReplies(content, structuredOnly = true)
 
         fun notifyAnswered(content: String, replies: List<String>) {
             val name = targetConn.labelIn(env.connectionList())
