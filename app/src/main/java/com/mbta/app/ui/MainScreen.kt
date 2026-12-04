@@ -974,7 +974,7 @@ fun MainScreen(
     var pendingTransfer by remember { mutableStateOf<PendingTransfer?>(null) }
 
     fun openTransfer(source: AgentSession) {
-        pendingTransfer = PendingTransfer(source.id, includeGit = projectOf(source).workDir.isNotBlank())
+        pendingTransfer = PendingTransfer(source.id, includeGit = source.worktreePath.ifBlank { projectOf(source).workDir }.isNotBlank())
         showNewSessionDialog = true
     }
 
@@ -2513,7 +2513,9 @@ fun MainScreen(
             onPickExisting = handlePickExisting,
             enabledConnections = enabledConnections,
             hasWorkDir = activeProject.workDir.isNotBlank(),
-            defaultWorkDir = activeProject.workDir,
+            defaultWorkDir = pendingTransfer?.let { p ->
+                sessions.find { it.id == p.sourceId }?.let { src -> src.worktreePath.ifBlank { projectOf(src).workDir } }
+            } ?: activeProject.workDir,
             defaultIndex = validProjectSessions.size + 1,
             transfer = pendingTransfer?.let { pending ->
                 TransferUi(
