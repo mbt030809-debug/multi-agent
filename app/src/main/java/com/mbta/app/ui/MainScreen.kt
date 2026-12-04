@@ -845,6 +845,8 @@ fun MainScreen(
         activeJobs[session.id] = orchJob
     }
 
+    var isAppForegroundState by remember { mutableStateOf(true) }
+
     // 일반 대화 러너가 화면 값·안드로이드 기능을 읽는 통로 (값은 호출 시점의 최신 값)
     val chatEnv = object : ChatEnv {
         override fun connectionList(): List<AiConnection> = connections
@@ -852,6 +854,7 @@ fun MainScreen(
         override fun projectFor(session: AgentSession): Project = projectOf(session)
         override fun projectContextOn(): Boolean = useProjectContext
         override fun currentActiveSessionId(): String = activeSessionId
+        override fun isAppForeground(): Boolean = isAppForegroundState
         override fun toast(message: String, long: Boolean) = showToast(message, long)
         override fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) =
             onNotifyEvent(sessionId, title, body, isUrgent, actions)
@@ -1154,18 +1157,21 @@ fun MainScreen(
         }
     }
 
-    // 앱을 켜거나 30초 넘게 나갔다 돌아오면 보고 있는 세션의 대화를 다시 읽음.
-    // (파일 고르기처럼 잠깐 나갔다 온 때는 웹을 새로고침하지 않음)
+    // 앱을 켜거나 백그라운드에서 돌아오면 종료되지 않은 모든 열려 있는 세션을 바로 리프레시
     var returnCount by remember { mutableIntStateOf(0) }
     val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         var stoppedAt = 0L
         var first = true
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) stoppedAt = System.currentTimeMillis()
+            if (event == Lifecycle.Event.ON_STOP) {
+                isAppForegroundState = false
+                stoppedAt = System.currentTimeMillis()
+            }
             if (event == Lifecycle.Event.ON_RESUME) {
+                isAppForegroundState = true
                 headlessWebBridge.restartStallClocks()
-                if (first || (stoppedAt > 0L && System.currentTimeMillis() - stoppedAt >= 30_000L)) returnCount++
+                if (first || stoppedAt > 0L) returnCount++
                 first = false
                 stoppedAt = 0L
             }
@@ -1175,11 +1181,12 @@ fun MainScreen(
     }
     LaunchedEffect(returnCount) {
         if (returnCount == 0) return@LaunchedEffect
-        // 화면과 숨은 웹 창을 붙인 뒤에 읽음
-        kotlinx.coroutines.delay(800L)
-        listOfNotNull(primarySession, secondarySession.takeIf { splitMode != SplitMode.SINGLE })
-            .distinctBy { it.id }
-            .forEach { refreshSessionFromRemote(it) }
+        // 화면과 숨은 웹 창을 붙인 뒤에, 보고 있는 세션 우선 + 종료되지 않은 다른 모든 세션 바로 리프레시
+        kotlinx.coroutines.delay(500L)
+        val priority = listOfNotNull(primarySession, secondarySession.takeIf { splitMode != SplitMode.SINGLE })
+        val allOpen = (priority + sessions).distinctBy { it.id }
+            .filter { sendingMap[it.id] != true }
+        allOpen.forEach { refreshSessionFromRemote(it) }
     }
 
     /** 보고 있는 세션의 대화를 새로고침 없이 한 번 확인 */
@@ -1226,9 +1233,39 @@ fun MainScreen(
                 }
             }
             if (!fetched.isNullOrEmpty()) applyFetched(sess.id, fetched)
+            // 화면에서 확인했는데도 답을 못 받았고 웹 작업도 끝났다면 그때 오류(!)로 확정
+            val afterWeb = sessions.find { it.id == sess.id }
+            val lastWeb = afterWeb?.messages?.lastOrNull()
+            if (lastWeb != null && com.mbta.app.chat.InterruptedMessages.isChecking(lastWeb) && webActivityMap[sess.id] == null) {
+                sessionRepo.update { list ->
+                    list.map { s ->
+                        if (s.id != sess.id) s else s.copy(
+                            messages = s.messages.map { m ->
+                                if (m.id == lastWeb.id) m.copy(content = "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요.", isError = true) else m
+                            }
+                        )
+                    }
+                }
+            }
         } else if (sess.cliSessionId.isNotBlank()) {
             val bridgeKind = conn.bridgeKind()
             applyFetched(sess.id, GitBridgeClient.fetchSessionMessages(bridgeKind, sess.cliSessionId, conn.name))
+            val afterCli = sessions.find { it.id == sess.id }
+            val lastCli = afterCli?.messages?.lastOrNull()
+            if (lastCli != null && com.mbta.app.chat.InterruptedMessages.isChecking(lastCli)) {
+                val stillRunning = GitBridgeClient.fetchProgress(sess.id).isNotEmpty()
+                if (!stillRunning) {
+                    sessionRepo.update { list ->
+                        list.map { s ->
+                            if (s.id != sess.id) s else s.copy(
+                                messages = s.messages.map { m ->
+                                    if (m.id == lastCli.id) m.copy(content = "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요.", isError = true) else m
+                                }
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 

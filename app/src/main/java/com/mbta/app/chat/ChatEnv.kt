@@ -21,6 +21,8 @@ interface ChatEnv {
     fun projectContextOn(): Boolean
     /** 화면에서 지금 보고 있는 세션 id */
     fun currentActiveSessionId(): String
+    /** 앱이 현재 포그라운드(화면에 켜져 있음)인지 여부 */
+    fun isAppForeground(): Boolean = true
     /** 짧은 안내 (long=false 면 짧게) */
     fun toast(message: String, long: Boolean)
     /** 알림 (백그라운드·상단 카드 등) */

@@ -287,6 +287,8 @@ class ChatRunner(
 
         fun finishWeb(reply: AgentReply) {
             val error = reply.error
+            val deferError = error != null &&
+                (!env.isAppForeground() || env.currentActiveSessionId() != session.id)
             val answer = afterSplit(reply.text)
             val content = reply.withWarnings(error ?: answer.ifBlank { "(응답 없음)" })
             repo.update { list ->
@@ -296,6 +298,7 @@ class ChatRunner(
                             webConversationUrl = reply.conversationUrl ?: s.webConversationUrl,
                             messages = s.messages.map { m ->
                                 if (m.id != placeholderId) m
+                                else if (deferError) m.copy(content = InterruptedMessages.CHECKING, isError = false)
                                 else if (error != null) m.copy(content = content, isError = true)
                                 else m.copy(content = content, inputTokens = reply.inputTokens, outputTokens = reply.outputTokens)
                             }
@@ -305,7 +308,9 @@ class ChatRunner(
             }
             state.sendingMap[session.id] = false
             if (error != null) {
-                env.notifyEvent(session.id, "❌ ${targetConn.labelIn(env.connectionList())} 작업 오류", error.take(140), true, emptyList())
+                if (!deferError) {
+                    env.notifyEvent(session.id, "❌ ${targetConn.labelIn(env.connectionList())} 작업 오류", error.take(140), true, emptyList())
+                }
                 return
             }
             env.recordReplyUsage(targetConn, reply)
@@ -319,17 +324,20 @@ class ChatRunner(
 
         fun finishDirect(reply: AgentReply) {
             val error = reply.error
+            val rereadable = targetConn.kind == ConnectionKind.REMOTE_CONTROL
+            val deferError = error != null && rereadable &&
+                (!env.isAppForeground() || env.currentActiveSessionId() != session.id)
             val mismatch = if (com.mbta.app.orch.ConductorProtocol.modelMismatch(effectiveConn.model, reply.servedModel)) {
                 "\n\n⚠️ 모델 불일치: 선택 ${effectiveConn.model} → 실제 ${reply.servedModel}"
             } else ""
             val assistantMsg = ChatMessage(
                 id = placeholderId.ifBlank { "msg_${UUID.randomUUID()}" },
                 role = MessageRole.ASSISTANT,
-                content = error ?: (reply.text.ifBlank { "(응답 없음)" } + mismatch),
+                content = if (deferError) InterruptedMessages.CHECKING else (error ?: (reply.text.ifBlank { "(응답 없음)" } + mismatch)),
                 inputTokens = reply.inputTokens,
                 outputTokens = reply.outputTokens,
                 agentName = displayAgentName,
-                isError = error != null
+                isError = error != null && !deferError
             )
             repo.update { list ->
                 list.map {
@@ -345,11 +353,11 @@ class ChatRunner(
             }
             env.recordReplyUsage(targetConn, reply)
             state.sendingMap[session.id] = false
-            if (env.currentActiveSessionId() != session.id) state.unreadDoneSessions[session.id] = true
+            if (env.currentActiveSessionId() != session.id && !deferError) state.unreadDoneSessions[session.id] = true
             if (error == null) {
                 state.autoRetryCountMap[session.id] = 0
                 notifyAnswered(assistantMsg.content, quickRepliesOf(assistantMsg.content))
-            } else {
+            } else if (!deferError) {
                 env.notifyEvent(session.id, "❌ ${targetConn.labelIn(env.connectionList())} 작업 오류", error.take(140), true, listOf("Keep going"))
                 val autoResumeOn = env.autoResumeEnabled()
                 val isTransient = Regex("(timeout|timed out|rate.?limit|429|502|503|overloaded|connection|reset|broken pipe|eof)", RegexOption.IGNORE_CASE)

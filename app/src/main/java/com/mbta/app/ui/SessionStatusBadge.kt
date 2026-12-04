@@ -97,15 +97,16 @@ internal fun SessionStatusBadge(
     webQuestion: Boolean = false
 ) {
     val last = sess.messages.lastOrNull()
-    val hasQuestion = remember(last?.id, last?.content, sending) {
-        !sending && last != null && last.role == MessageRole.ASSISTANT && !last.isError &&
+    val isWorking = sending || (last != null && com.mbta.app.chat.InterruptedMessages.isChecking(last))
+    val hasQuestion = remember(last?.id, last?.content, isWorking) {
+        !isWorking && last != null && last.role == MessageRole.ASSISTANT && !last.isError &&
             detectQuestionPrompt(
                 last.content,
-                structuredOnly = conn?.endpointUrl?.lowercase()?.let { it.contains("/claude") || it.contains("claude.ai") } == true
+                structuredOnly = true
             )?.webCard == false
     }
     when {
-        sending -> {
+        isWorking -> {
             val rot by rememberInfiniteTransition(label = "spin").animateFloat(
                 initialValue = 0f,
                 targetValue = 360f,
