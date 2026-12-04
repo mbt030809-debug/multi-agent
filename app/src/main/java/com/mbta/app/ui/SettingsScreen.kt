@@ -404,6 +404,59 @@ fun SettingsScreen(
             }
 
             item {
+                var adbWifiEnabled by remember {
+                    mutableStateOf(
+                        runCatching {
+                            Settings.Global.getInt(context.contentResolver, "adb_wifi_enabled", 0) == 1
+                        }.getOrDefault(false)
+                    )
+                }
+                val adbLifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current
+                androidx.compose.runtime.DisposableEffect(adbLifecycle) {
+                    val obs = androidx.lifecycle.LifecycleEventObserver { _, ev ->
+                        if (ev == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                            adbWifiEnabled = runCatching {
+                                Settings.Global.getInt(context.contentResolver, "adb_wifi_enabled", 0) == 1
+                            }.getOrDefault(false)
+                        }
+                    }
+                    adbLifecycle.lifecycle.addObserver(obs)
+                    onDispose { adbLifecycle.lifecycle.removeObserver(obs) }
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("무선 디버깅", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                            Text(
+                                if (adbWifiEnabled) "켜짐 · 개발자 옵션에서 포트 확인" else "꺼짐 · 개발자 옵션에서 무선 디버깅을 켜세요",
+                                fontSize = 11.sp,
+                                color = if (adbWifiEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Text(if (adbWifiEnabled) "설정 열기" else "무선 디버깅 켜기", fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+
+            item {
                 val uiPrefs = remember(context) { context.getSharedPreferences("mbta_ui_prefs", android.content.Context.MODE_PRIVATE) }
                 var autoResume by remember { mutableStateOf(uiPrefs.getBoolean("auto_resume_enabled", true)) }
                 Surface(
