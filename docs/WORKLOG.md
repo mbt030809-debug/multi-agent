@@ -43,6 +43,13 @@
 
 ## 작업 기록
 
+### 2026-12-05: 전체 연결 그래프를 force-graph 라이브러리로 교체 (0.8.71-test117)
+
+- 이유: 직접 짠 캔버스 그래프(test114~116)가 폰에서 보이지 않는다는 보고. 모의 시험만 통과했을 뿐 실제 WebView 에서는 한 번도 확인하지 못했고 원인도 못 찾음. 검증된 라이브러리로 바꿈
+- 변경: `force-graph` 1.52.1(MIT, `app/src/main/assets/force-graph.min.js`·`force-graph.LICENSE.txt`)을 페이지에 인라인(오프라인). `ui/WikiGraphView.kt` 의 웹 글은 색(프로젝트별)·선택 이웃 강조·한 번 누르면 선택/한 번 더 누르면 열기·자동 맞춤(손대기 전까지)·크기 0 시작 대응만 담당. 그리기·힘 배치·확대·이동·끌기는 라이브러리가 함
+- 시험: `wikigraph.test.js` 8건(가짜 `ForceGraph` 로 선택·열기·강조·크기 0·자동 맞춤). 실제 라이브러리 렌더는 Node 에서 시험하지 못함
+- 미확인: 폰 WebView 에서 실제로 그려지는지, 터치 조작감, 큰 그래프 성능 (`autoPauseRedraw(false)` 라 대화창이 열려 있는 동안 계속 그림)
+
 ### 2026-12-05: wiki-connect 를 도구로 제공 — Claude Code 는 MCP, API 는 앱 도구 호출 루프 (0.8.71-test116, 브릿지 v19)
 
 - 변경: 브릿지 `--wiki-mcp` 인자로 stdio MCP 서버(`wiki_search`·`wiki_read`)가 뜸. `/claude` 요청에 `wiki_mcp` 가 있으면 `--mcp-config`·`--allowedTools` 를 붙임. 앱 `network/WikiTools.kt` 가 Claude·OpenAI·Gemini API 의 도구 스키마·호출 해석·결과 되돌리기를 맡고, `AiApiClient` 의 `sendClaude/sendOpenAi/sendGemini` 가 최대 3회 도구 루프(마지막 회차는 도구 없이)를 돔. `ChatRunner` 는 도구를 직접 지원하는 연결(API 3종·`/claude` 브릿지)에 `AgentRequest.wikiTools` 를 켜고 텍스트 안내를 생략. 웹·agy 는 기존 `[[WIKI: 검색어]]` 표식 유지. 오케스트레이션 지휘자는 기존 주입 방식 유지
