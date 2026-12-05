@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.jsonArray
@@ -400,6 +401,7 @@ object GitBridgeClient {
     }
 
     data class WikiRef(val id: String, val title: String, val rel: String, val exists: Boolean)
+    data class WikiRelated(val id: String, val title: String, val score: Double, val reasons: List<String>)
     data class WikiNote(
         val id: String,
         val project: String,
@@ -411,7 +413,8 @@ object GitBridgeClient {
         val updatedAt: Long,
         val revisions: List<Pair<Long, String>>,
         val links: List<WikiRef>,
-        val backlinks: List<WikiRef>
+        val backlinks: List<WikiRef>,
+        val related: List<WikiRelated>
     )
     data class WikiTags(val tags: List<Pair<String, Int>>, val projects: List<Pair<String, Int>>)
 
@@ -441,7 +444,16 @@ object GitBridgeClient {
                         (x["ts"]?.jsonPrimitive?.longOrNull ?: 0L) to x["summary"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     },
                     links = refs("links"),
-                    backlinks = refs("backlinks")
+                    backlinks = refs("backlinks"),
+                    related = o["related"]?.jsonArray.orEmpty().map {
+                        val x = it.jsonObject
+                        WikiRelated(
+                            id = x["id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            title = x["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            score = x["score"]?.jsonPrimitive?.doubleOrNull ?: 0.0,
+                            reasons = x["reasons"]?.jsonArray.orEmpty().map { r -> r.jsonPrimitive.contentOrNull.orEmpty() }
+                        )
+                    }
                 )
             }
         }.getOrNull()
@@ -474,9 +486,9 @@ object GitBridgeClient {
         }.getOrNull()
     }
 
-    suspend fun fetchKnowledgeGraph(limit: Int = 25): String = withContext(Dispatchers.IO) {
+    suspend fun fetchKnowledgeGraph(limit: Int = 25, center: String = ""): String = withContext(Dispatchers.IO) {
         runCatching {
-            val req = Request.Builder().url("$BASE/knowledge/graph?limit=$limit").get().build()
+            val req = Request.Builder().url("$BASE/knowledge/graph?limit=$limit&center=${java.net.URLEncoder.encode(center, "UTF-8")}").get().build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@runCatching ""
                 json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["mermaid"]?.jsonPrimitive?.contentOrNull.orEmpty()

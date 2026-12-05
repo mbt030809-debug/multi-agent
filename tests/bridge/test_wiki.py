@@ -86,6 +86,42 @@ class WikiTest(unittest.TestCase):
             os.remove(f)
         self.assertEqual(bridge.export_all_wiki()["count"], 1)
 
+    def test_같은_파일_커밋_태그_핵심어로_관련_노트를_점수순으로_찾는다(self):
+        bridge.record_knowledge("a", "배터리 절전", "배터리 절전 모드 핸드오프 개선", files=["Power.kt", "Main.kt"], tags="전력", project="p", commit_hash="abc123 fix")
+        bridge.record_knowledge("b", "화면", "배터리 절전 핸드오프 확인", files=["Power.kt"], tags="전력", project="p", commit_hash="abc123 fix")
+        bridge.record_knowledge("c", "전혀 다름", "회전 문제", files=["Other.kt"], project="p")
+        rel = bridge.get_wiki_note("a")["related"]
+        self.assertEqual([r["id"] for r in rel], ["b"])  # 같은 프로젝트만으로는 이어지지 않음
+        self.assertTrue(any("파일 Power.kt" in x for x in rel[0]["reasons"]))
+        self.assertTrue(any("커밋 abc123" in x for x in rel[0]["reasons"]))
+        self.assertTrue(any(x.startswith("핵심어") for x in rel[0]["reasons"]))
+        self.assertGreater(rel[0]["score"], 9)
+
+    def test_색인_도입_전_노트도_처음_열때_색인된다(self):
+        bridge.record_knowledge("a", "A", "배터리 절전 핸드오프", files=["x.kt"], project="p")
+        bridge.record_knowledge("b", "B", "배터리 절전 핸드오프", files=["x.kt"], project="p")
+        conn = bridge._knowledge_conn()
+        conn.execute("DROP TABLE note_index")
+        conn.commit()
+        conn.close()
+        self.assertEqual([r["id"] for r in bridge.get_wiki_note("a")["related"]], ["b"])
+
+    def test_이웃_그래프는_중심_노트와_파일_노드를_담는다(self):
+        bridge.record_knowledge("a", "배터리", "절전 핸드오프 개선", files=["x.kt"], project="p")
+        bridge.record_knowledge("b", "화면", "절전 핸드오프 확인", files=["x.kt"], project="p")
+        g = bridge.build_knowledge_mermaid(center="a")
+        self.assertIn("flowchart LR", g)
+        self.assertIn("x.kt", g)
+        self.assertIn("class N0 center", g)
+        self.assertIn("관련", g)
+        self.assertIn("flowchart LR", bridge.build_knowledge_mermaid())  # 중심 없으면 기존 전체 그래프
+
+    def test_마크다운에_관련_노트가_들어간다(self):
+        bridge.record_knowledge("abcdefgh1", "A", "절전 핸드오프", files=["x.kt"], project="proj")
+        bridge.record_knowledge("zzzzzzzz2", "B", "절전 핸드오프", files=["x.kt"], project="proj")
+        text = open(glob.glob(os.path.join(os.environ["MBTA_VAULT"], "proj", "A--*.md"))[0], encoding="utf-8").read()
+        self.assertIn("## 관련 노트\n- [[B--zzzzzzzz]]", text)
+
 
 if __name__ == "__main__":
     unittest.main()

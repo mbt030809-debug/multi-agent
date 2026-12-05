@@ -157,6 +157,7 @@ private fun WikiNoteView(
     onBack: () -> Unit
 ) {
     val fmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.KOREA) }
+    val scope = rememberCoroutineScope()
     TextButton(onClick = onBack) { Text("← 목록", fontSize = 12.sp) }
     Text(note.title, fontSize = 14.sp, fontWeight = FontWeight.Bold)
     Text(
@@ -173,6 +174,19 @@ private fun WikiNoteView(
     if (note.files.isNotBlank()) Text("파일: ${note.files}", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
     WikiRefList("링크", note.links, onOpen)
     WikiRefList("백링크", note.backlinks, onOpen)
+    Text("관련 노트 ${note.related.size}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+    if (note.related.isEmpty()) Text("없음 (같은 파일·커밋·태그·핵심어가 겹치는 노트가 없습니다)", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    note.related.forEach { r ->
+        Column(modifier = Modifier.fillMaxWidth().clickable { onOpen(r.id) }) {
+            Text("[[${r.title}]] · ${r.score}점", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.primary)
+            Text(r.reasons.joinToString(" · "), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+        }
+    }
+    var graph by remember(note.id) { mutableStateOf("") }
+    OutlinedButton(onClick = { scope.launch { graph = if (graph.isBlank()) GitBridgeClient.fetchKnowledgeGraph(30, note.id) else "" } }) {
+        Text(if (graph.isBlank()) "이웃 그래프 보기" else "이웃 그래프 닫기", fontSize = 11.sp)
+    }
+    if (graph.isNotBlank()) MermaidBlock(source = graph)
     if (note.revisions.size > 1) {
         Text("이력 ${note.revisions.size}건", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         note.revisions.drop(1).forEach { (ts, sm) ->

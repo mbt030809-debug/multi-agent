@@ -23,7 +23,7 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 14
+BRIDGE_VERSION = 15
 
 SESSION_FILE = os.path.expanduser("~/.cache/mbta-bridge-sessions.json")
 KNOWLEDGE_DB = os.path.expanduser("~/.cache/mbta-knowledge.db")
@@ -261,7 +261,40 @@ def _knowledge_conn():
     conn.execute("CREATE TABLE IF NOT EXISTS note_revisions (note_id TEXT, ts INTEGER, title TEXT, summary TEXT, tags TEXT, files TEXT, commit_hash TEXT)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_rev_note ON note_revisions(note_id, ts)")
     conn.execute("CREATE TABLE IF NOT EXISTS edges (src TEXT, rel TEXT, dst TEXT, PRIMARY KEY(src, rel, dst))")
+    conn.execute("CREATE TABLE IF NOT EXISTS note_index (note_id TEXT, kind TEXT, key TEXT, PRIMARY KEY(note_id, kind, key))")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_index_key ON note_index(kind, key)")
+    if not conn.execute("SELECT 1 FROM note_index LIMIT 1").fetchone():  # 색인 도입 전 노트를 한 번에 색인
+        for row in conn.execute("SELECT id, project, title, summary, tags, files, commit_hash FROM notes").fetchall():
+            _index_note(conn, *row)
+        conn.commit()
     return conn
+
+
+_PARTICLES = re.compile(r"(에서|으로|에게|까지|부터|이다|하는|하고|했다|합니다|은|는|이|가|을|를|의|에|와|과|도|만|로)$")
+
+
+def _note_terms(title, summary, tags, limit=12):
+    """본문 핵심어: 2자 이상 단어에서 조사를 떼고 많이 나온 순."""
+    counts = {}
+    for w in re.findall(r"[\w가-힣]{2,}", f"{title} {summary} {tags}".lower()):
+        w = _PARTICLES.sub("", w) if len(w) > 2 else w
+        if len(w) < 2 or w.isdigit():
+            continue
+        counts[w] = counts.get(w, 0) + 1
+    return [w for w, _ in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]]
+
+
+def _index_note(conn, note_id, project, title, summary, tags, files, commit_hash):
+    """노트에서 파일·커밋·태그·프로젝트·핵심어를 뽑아 역색인(note_index)에 다시 넣음."""
+    conn.execute("DELETE FROM note_index WHERE note_id=?", (note_id,))
+    items = [("file", f.strip()) for f in (files or "").split(",") if f.strip()]
+    items += [("tag", t.lower()) for t in _split_tags(tags)]
+    items += [("term", w) for w in _note_terms(title, summary, tags)]
+    if commit_hash:
+        items.append(("commit", commit_hash.split()[0]))
+    if project:
+        items.append(("project", project))
+    conn.executemany("INSERT OR IGNORE INTO note_index(note_id, kind, key) VALUES(?,?,?)", [(note_id, k, v) for k, v in items])
 
 
 def _git_context(cwd):
@@ -327,6 +360,7 @@ def record_knowledge(session_id, title, summary, files=None, tags="", project=""
                 conn.execute("INSERT OR IGNORE INTO edges(src, rel, dst) VALUES(?,?,?)", (session_id, "커밋", commit_hash.split()[0]))
             if parent_session_id and parent_session_id != session_id:
                 conn.execute("INSERT OR IGNORE INTO edges(src, rel, dst) VALUES(?,?,?)", (parent_session_id, "전달", session_id))
+            _index_note(conn, session_id, project, title, summary, tags, files_str, commit_hash)
             conn.execute("DELETE FROM edges WHERE src=? AND rel='링크'", (session_id,))
             for name in dict.fromkeys(m.strip() for m in re.findall(r"\[\[([^\]\n]{1,120})\]\]", summary)):
                 row = conn.execute("SELECT id FROM notes WHERE id=? OR title=? ORDER BY updated_at DESC LIMIT 1", (name, name)).fetchone()
@@ -336,14 +370,49 @@ def record_knowledge(session_id, title, summary, files=None, tags="", project=""
                     if row:
                         touched.add(dst)
             conn.commit()
+            touched.update(r["id"] for r in _related(conn, session_id, 5))
         finally:
             conn.close()
-    for nid in touched:  # 링크 대상은 백링크 목록이 바뀌므로 파일을 다시 씀
+    for nid in touched:  # 링크 대상·관련 노트는 목록이 바뀌므로 파일을 다시 씀
         export_wiki_note(nid)
 
 
 def _note_titles(conn):
     return dict(conn.execute("SELECT id, title FROM notes").fetchall())
+
+
+_RELATED_WEIGHT = {"commit": 4, "file": 3, "tag": 2}
+_RELATED_LABEL = {"commit": "커밋", "file": "파일", "tag": "태그"}
+
+
+def _related(conn, note_id, limit=8):
+    """색인을 공유하는 다른 노트를 점수순으로. 커밋 4·파일 3·태그 2·핵심어(2개 이상 겹칠 때 최대 4)·같은 프로젝트 0.5."""
+    rows = conn.execute(
+        "SELECT b.note_id, a.kind, a.key FROM note_index a JOIN note_index b ON a.kind=b.kind AND a.key=b.key "
+        "WHERE a.note_id=? AND b.note_id!=? AND b.note_id IN (SELECT id FROM notes)", (note_id, note_id)).fetchall()
+    per = {}
+    for other, kind, key in rows:
+        per.setdefault(other, []).append((kind, key))
+    titles = _note_titles(conn)
+    out = []
+    for other, hits in per.items():
+        score, reasons, terms = 0.0, [], []
+        for kind, key in hits:
+            if kind == "term":
+                terms.append(key)
+            elif kind != "project":
+                score += _RELATED_WEIGHT[kind]
+                reasons.append(f"{_RELATED_LABEL[kind]} {key}")
+        if len(terms) >= 2:
+            score += min(len(terms), 4)
+            reasons.append("핵심어 " + "·".join(terms[:3]))
+        if score <= 0:
+            continue
+        if any(k == "project" for k, _ in hits):
+            score += 0.5
+        out.append({"id": other, "title": titles.get(other) or other, "score": round(score, 1), "reasons": reasons})
+    out.sort(key=lambda r: (-r["score"], r["title"]))
+    return out[:limit]
 
 
 def get_wiki_note(note_id):
@@ -358,6 +427,7 @@ def get_wiki_note(note_id):
             revs = conn.execute("SELECT ts, summary FROM note_revisions WHERE note_id=? ORDER BY ts DESC LIMIT 30", (note_id,)).fetchall()
             outs = conn.execute("SELECT rel, dst FROM edges WHERE src=? AND (rel='링크' OR dst IN (SELECT id FROM notes))", (note_id,)).fetchall()
             backs = conn.execute("SELECT rel, src FROM edges WHERE dst=? AND src IN (SELECT id FROM notes)", (note_id,)).fetchall()
+            related = _related(conn, note_id)
         finally:
             conn.close()
     def ref(rel, nid):
@@ -368,6 +438,7 @@ def get_wiki_note(note_id):
         "revisions": [{"ts": t, "summary": sm} for t, sm in revs],
         "links": [ref(r, d) for r, d in outs],
         "backlinks": [ref(r, s) for r, s in backs],
+        "related": related,
     }
 
 
@@ -410,6 +481,7 @@ def export_wiki_note(note_id):
             f"# {note['title']}", "", note["summary"], "",
             "## 링크", *([link(r) for r in note["links"]] or ["- 없음"]), "",
             "## 백링크", *([link(r) for r in note["backlinks"]] or ["- 없음"]), "",
+            "## 관련 노트", *([f"- [[{_wiki_stem(r['title'], r['id'])}]] ({r['score']}점: {', '.join(r['reasons'])})" for r in note["related"]] or ["- 없음"]), "",
             "## 이력",
         ]
         for rev in note["revisions"]:
@@ -471,12 +543,29 @@ def search_knowledge(query, limit=3, tag="", project=""):
     ]
 
 
-def build_knowledge_mermaid(limit=25):
+def build_knowledge_mermaid(limit=25, center=""):
+    """center 가 없으면 전체 연결 앞부분, 있으면 그 노트 중심 이웃 그래프(직접 연결 + 관련 노트 + 관련 노트의 관련 노트 2개씩)."""
     with KNOWLEDGE_LOCK:
         conn = _knowledge_conn()
         try:
-            edges = conn.execute("SELECT src, rel, dst FROM edges LIMIT ?", (limit,)).fetchall()
-            titles = dict(conn.execute("SELECT id, title FROM notes").fetchall())
+            titles = _note_titles(conn)
+            if center and center in titles:
+                edges = list(conn.execute("SELECT src, rel, dst FROM edges WHERE src=? OR dst=?", (center, center)).fetchall())
+                for r in _related(conn, center, 6):
+                    edges.append((center, f"관련 {r['score']}", r["id"]))
+                    for r2 in _related(conn, r["id"], 2):
+                        if r2["id"] != center:
+                            edges.append((r["id"], f"관련 {r2['score']}", r2["id"]))
+                seen, uniq = set(), []
+                for e in edges:
+                    key = (frozenset((e[0], e[2])), e[1].split()[0])
+                    if key not in seen:
+                        seen.add(key)
+                        uniq.append(e)
+                edges = uniq[:limit]
+            else:
+                center = ""
+                edges = conn.execute("SELECT src, rel, dst FROM edges LIMIT ?", (limit,)).fetchall()
         finally:
             conn.close()
     if not edges:
@@ -490,8 +579,15 @@ def build_knowledge_mermaid(limit=25):
         txt = titles.get(raw) or raw
         return txt.replace('"', "'")[:36]
     for src, rel, dst in edges:
-        s, d = nid(src), nid(dst)
-        lines.append(f'  {s}["{label(src)}"] -->|{rel}| {d}["{label(dst)}"]')
+        s_, d_ = nid(src), nid(dst)
+        lines.append(f'  {s_}["{label(src)}"] -->|{rel}| {d_}["{label(dst)}"]')
+    others = [ids[r] for r in ids if r not in titles]  # 노트가 아닌 노드(파일·커밋)
+    lines.append("  classDef file fill:#2d3b4d,stroke:#5b7a99,color:#dbe7f3")
+    lines.append("  classDef center fill:#4a3b8c,stroke:#9d8cff,color:#ffffff")
+    if others:
+        lines.append("  class " + ",".join(others) + " file")
+    if center in ids:
+        lines.append(f"  class {ids[center]} center")
     return "\n".join(lines)
 
 
@@ -1505,7 +1601,7 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             from urllib.parse import urlparse, parse_qs
             qs = parse_qs(urlparse(self.path).query)
             limit = int((qs.get("limit") or ["25"])[0] or 25)
-            self._send_json(200, {"mermaid": build_knowledge_mermaid(limit=limit)})
+            self._send_json(200, {"mermaid": build_knowledge_mermaid(limit=limit, center=(qs.get("center") or [""])[0])})
             return
         elif self.path.startswith("/commands"):
             from urllib.parse import urlparse, parse_qs
