@@ -682,7 +682,10 @@ fun MainScreen(
                 } else ""
                 // 지휘 지시문은 매번 사용자 명령 앞에 붙임. Claude CLI 는 시스템 프롬프트를 세션을 만들 때 한 번만 적용해서,
                 // 오케스트레이션을 중간에 켠 세션이나 서브·기준을 바꾼 뒤에는 시스템 프롬프트로 보내도 메인이 받지 못함
-                val firstPrompt = com.mbta.app.orch.ConductorProtocol.userPrompt(instructions, projectContext, text)
+                val wikiContext = if (com.mbta.app.data.AppPrefs.isWikiRagEnabled(context)) {
+                    GitBridgeClient.fetchWikiContext(text, effectiveDir.trimEnd('/').substringAfterLast('/'), session.id)
+                } else ""
+                val firstPrompt = com.mbta.app.orch.ConductorProtocol.userPrompt(instructions, listOf(projectContext.trim(), wikiContext).filter { it.isNotBlank() }.joinToString("\n\n"), text)
                 val mainHistory = baseHistory.toMutableList()
                 var mainTurns = 0
 
@@ -869,6 +872,10 @@ fun MainScreen(
             runOrchestration(session, conn, textRaw, text)
         override suspend fun fetchProjectRules(cwd: String): String =
             GitBridgeClient.fetchProjectRules(cwd)
+        override suspend fun wikiContext(query: String, workDir: String, sessionId: String): String =
+            if (com.mbta.app.data.AppPrefs.isWikiRagEnabled(context)) {
+                GitBridgeClient.fetchWikiContext(query, workDir.trimEnd('/').substringAfterLast('/'), sessionId)
+            } else ""
     }
     chatRunner = ChatRunner(sessionRepo, chatState, gateway, scope, chatEnv)
 

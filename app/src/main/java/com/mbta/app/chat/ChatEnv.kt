@@ -19,6 +19,8 @@ interface ChatEnv {
     fun projectFor(session: AgentSession): Project
     /** 프로젝트 지침·작업 경로를 메시지에 붙일지 */
     fun projectContextOn(): Boolean
+    /** wiki-connect 에서 질문과 맞는 이전 작업 기록을 요청 앞에 붙일 글로 가져옴. 없거나 꺼져 있으면 빈 글 */
+    suspend fun wikiContext(query: String, workDir: String, sessionId: String): String = ""
     /** 화면에서 지금 보고 있는 세션 id */
     fun currentActiveSessionId(): String
     /** 앱이 현재 포그라운드(화면에 켜져 있음)인지 여부 */

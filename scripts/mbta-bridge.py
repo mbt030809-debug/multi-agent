@@ -23,7 +23,7 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 15
+BRIDGE_VERSION = 16
 
 SESSION_FILE = os.path.expanduser("~/.cache/mbta-bridge-sessions.json")
 KNOWLEDGE_DB = os.path.expanduser("~/.cache/mbta-knowledge.db")
@@ -328,6 +328,33 @@ def _wiki_stem(title, note_id):
     return f"{slug}--{note_id[:8]}"
 
 
+_INJECTED_HEAD = ("[프로젝트 컨텍스트]", "[작업 위키", "[프로젝트 규칙]")
+_NOISE_TITLE = ("너는 이 작업의 지휘자다", "너는 지휘자의 지시를 받아 일하는", "아래 대화를 다음 턴에서도", "[지침 블록 오류]")
+
+
+def _note_prompt(prompt):
+    """앱이 앞에 붙인 지휘 지시문·프로젝트 컨텍스트·위키 참고 블록을 걷어 사용자가 실제로 쓴 말만 남김."""
+    text = (prompt or "").strip()
+    if "[사용자 요청]" in text:
+        text = text.rsplit("[사용자 요청]", 1)[1].strip()
+    while text.startswith(_INJECTED_HEAD) and "\n\n" in text:
+        text = text.split("\n\n", 1)[1].strip()
+    return text
+
+
+def _is_noise_note(title):
+    return (title or "").lstrip().startswith(_NOISE_TITLE)
+
+
+def _auto_record(session_id, prompt, resp_text, cwd):
+    """CLI 답이 끝날 때마다 불림. 압축 요청 같은 앱 내부 요청은 노트로 남기지 않음."""
+    q = _note_prompt(prompt)
+    if not q or _is_noise_note(q):
+        return
+    proj, gfiles, gcommit = _git_context(cwd)
+    record_knowledge(session_id, q.split("\n")[0][:80], f"Q: {q[:200]}\nA: {resp_text[:500]}", files=gfiles, project=proj, commit_hash=gcommit)
+
+
 def record_knowledge(session_id, title, summary, files=None, tags="", project="", commit_hash="", parent_session_id=""):
     """위키 노트 기록. 최신본은 notes 에, 바뀔 때마다 note_revisions 에 이력을 쌓고 [[링크]] 를 edges 로 이음."""
     if not session_id or not summary.strip():
@@ -450,6 +477,12 @@ def list_wiki_tags():
         finally:
             conn.close()
     counts, projects = {}, {}
+    with KNOWLEDGE_LOCK:
+        conn = _knowledge_conn()
+        try:
+            index = dict(conn.execute("SELECT kind, COUNT(*) FROM note_index GROUP BY kind").fetchall())
+        finally:
+            conn.close()
     for tags, project in rows:
         for t in _split_tags(tags):
             counts[t] = counts.get(t, 0) + 1
@@ -457,6 +490,7 @@ def list_wiki_tags():
     return {
         "tags": [{"tag": t, "count": c} for t, c in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))],
         "projects": [{"project": p, "count": c} for p, c in sorted(projects.items(), key=lambda kv: (-kv[1], kv[0])) if p],
+        "stats": {"notes": len(rows), "index": index},
     }
 
 
@@ -510,23 +544,38 @@ def export_all_wiki():
     return {"count": done, "total": len(ids), "path": _vault_dir()}
 
 
-def search_knowledge(query, limit=3, tag="", project=""):
-    """부분 문자열 검색(한국어 조사 때문에 단어 일치로는 못 찾음). '#태그' 로 시작하면 태그 필터."""
+def _query_tokens(query):
+    toks = []
+    for t in re.split(r"[\s,]+", re.sub(r"[^\w가-힣\s,]", " ", (query or "").lower())):
+        if len(t) > 2:
+            t = _PARTICLES.sub("", t) or t
+        if len(t) >= 2 and t not in toks:
+            toks.append(t)
+    return toks[:8]
+
+
+def search_knowledge(query, limit=3, tag="", project="", exclude="", min_score=0, prefer=""):
+    """부분 문자열 검색(한국어 조사 때문에 단어 일치로는 못 찾음). '#태그' 로 시작하면 태그 필터.
+    min_score>0 이면 RAG 용: 노트 대부분에 나오는 흔한 단어는 빼고, 점수가 모자란 노트는 돌려주지 않음."""
     query = (query or "").strip()
     if query.startswith("#") and not tag:
         head, _, query = query[1:].partition(" ")
         tag, query = head, query.strip()
-    tokens = [t.lower() for t in re.split(r"[\s,]+", re.sub(r"[^\w가-힣\s,]", " ", query)) if t][:6]
-    tokens = [t for t in tokens if len(t) >= 2] or tokens[:1]
+    tokens = _query_tokens(query) or ([query.lower()] if len(query) == 1 else [])
     with KNOWLEDGE_LOCK:
         conn = _knowledge_conn()
         try:
             rows = conn.execute("SELECT id, project, title, summary, tags, files, updated_at FROM notes").fetchall()
         finally:
             conn.close()
+    if min_score and tokens and len(rows) >= 10:
+        text = [f"{r[2]} {r[3]} {r[4]} {r[5]}".lower() for r in rows]
+        tokens = [t for t in tokens if sum(t in x for x in text) <= 0.4 * len(rows)]
+        if not tokens:
+            return []
     scored = []
     for r in rows:
-        if project and (r[1] or "") != project:
+        if r[0] == exclude or (project and (r[1] or "") != project):
             continue
         if tag and tag.lstrip("#").lower() not in [t.lower() for t in _split_tags(r[4])]:
             continue
@@ -535,12 +584,83 @@ def search_knowledge(query, limit=3, tag="", project=""):
             score += 3 * (t in (r[2] or "").lower()) + 2 * (t in (r[4] or "").lower()) + (t in (r[3] or "").lower()) + (t in (r[5] or "").lower())
         if tokens and score == 0:
             continue
+        if prefer and (r[1] or "") == prefer and score:
+            score += 1
+        if score < min_score:
+            continue
         scored.append((score, r[6], r))
     scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
     return [
         {"session_id": r[0], "project": r[1], "title": r[2], "summary": r[3], "tags": r[4], "files": r[5], "updated_at": r[6]}
         for _, _, r in scored[:limit]
     ]
+
+
+def wiki_context(query, project="", exclude="", limit=3, max_chars=1400):
+    """AI 요청 앞에 붙일 위키 참고 글. 질문과 맞는 노트 + 그 노트와 이어진 노트 2개까지. 맞는 게 없으면 빈 글."""
+    hits = [h for h in search_knowledge(query, limit=limit + 3, exclude=exclude, min_score=2, prefer=project) if not _is_noise_note(h["title"])][:limit]
+    if not hits:
+        return ""
+    seen = {h["session_id"] for h in hits} | {exclude}
+    with KNOWLEDGE_LOCK:
+        conn = _knowledge_conn()
+        try:
+            linked = []
+            for h in hits[:2]:
+                for r in _related(conn, h["session_id"], 2):
+                    if r["id"] not in seen and len(linked) < 2:
+                        seen.add(r["id"])
+                        row = conn.execute("SELECT id, project, title, summary, tags, files, updated_at FROM notes WHERE id=?", (r["id"],)).fetchone()
+                        if row and not _is_noise_note(row[2]):
+                            linked.append({"session_id": row[0], "project": row[1], "title": row[2], "summary": row[3], "tags": row[4], "files": row[5], "updated_at": row[6], "linked": True})
+        finally:
+            conn.close()
+    lines = ["[작업 위키: 이 앱에 저장된 이전 작업 기록 중 관련 있는 것. 오래됐을 수 있으니 참고만 하고 지금 지시가 우선]"]
+    for h in hits + linked:
+        day = datetime.datetime.fromtimestamp((h["updated_at"] or 0) / 1000).strftime("%m-%d")
+        summ = re.sub(r"\s+", " ", h["summary"]).strip()[:220]
+        files = f" (파일: {h['files'][:80]})" if h["files"] else ""
+        lines.append(f"- {'(연결) ' if h.get('linked') else ''}{h['title'][:60]} [{h['project'] or '-'} {day}]: {summ}{files}")
+    return "\n".join(lines)[:max_chars]
+
+
+def _global_mermaid(conn, titles, limit):
+    """전체 연결관계: 최근 노트 60개 사이의 강한 연결(관련 3점 이상, 링크·전달)만, 프로젝트별 묶음으로. 파일·커밋 노드는 넣지 않음."""
+    rows = conn.execute("SELECT id, project FROM notes ORDER BY updated_at DESC LIMIT 60").fetchall()
+    project = {i: p or "-" for i, p in rows}
+    pairs = {}
+    def put(a, b, score, label):
+        key = frozenset((a, b))
+        if len(key) == 2 and (key not in pairs or pairs[key][0] < score):
+            pairs[key] = (score, a, b, label)
+    for nid in project:
+        if _is_noise_note(titles.get(nid)):
+            continue
+        for r in _related(conn, nid, 4):
+            if r["id"] in project and r["score"] >= 3 and not _is_noise_note(r["title"]):
+                put(nid, r["id"], r["score"], f"관련 {r['score']}")
+    for src, rel, dst in conn.execute("SELECT src, rel, dst FROM edges WHERE rel IN ('링크','전달')").fetchall():
+        if src in project and dst in project:
+            put(src, dst, 99, rel)
+    top = sorted(pairs.values(), key=lambda x: -x[0])[:limit]
+    if not top:
+        return "flowchart LR\n  empty[\"아직 노트 사이 연결이 없습니다\"]"
+    ids = {}
+    for _, a, b, _ in top:
+        for n in (a, b):
+            ids.setdefault(n, f"N{len(ids)}")
+    lines = ["flowchart LR"]
+    groups = {}
+    for n in ids:
+        groups.setdefault(project[n], []).append(n)
+    for gi, (proj, members) in enumerate(sorted(groups.items())):
+        lines.append(f'  subgraph G{gi}["{proj.replace(chr(34), chr(39))}"]')
+        for n in members:
+            lines.append(f'    {ids[n]}["{re.sub(chr(10) + "+|\\s+", " ", titles.get(n) or n).replace(chr(34), chr(39))[:24]}"]')
+        lines.append("  end")
+    for _, a, b, label in top:
+        lines.append(f"  {ids[a]} -->|{label}| {ids[b]}")
+    return "\n".join(lines)
 
 
 def build_knowledge_mermaid(limit=25, center=""):
@@ -564,8 +684,7 @@ def build_knowledge_mermaid(limit=25, center=""):
                         uniq.append(e)
                 edges = uniq[:limit]
             else:
-                center = ""
-                edges = conn.execute("SELECT src, rel, dst FROM edges LIMIT ?", (limit,)).fetchall()
+                return _global_mermaid(conn, titles, limit)
         finally:
             conn.close()
     if not edges:
@@ -576,7 +695,7 @@ def build_knowledge_mermaid(limit=25, center=""):
             ids[raw] = f"N{len(ids)}"
         return ids[raw]
     def label(raw):
-        txt = titles.get(raw) or raw
+        txt = re.sub(r"\s+", " ", titles.get(raw) or raw)
         return txt.replace('"', "'")[:36]
     for src, rel, dst in edges:
         s_, d_ = nid(src), nid(dst)
@@ -1594,6 +1713,12 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             note = get_wiki_note((parse_qs(urlparse(self.path).query).get("id") or [""])[0])
             self._send_json(200 if note else 404, note or {"error": "not found"})
             return
+        elif self.path.startswith("/knowledge/context"):
+            from urllib.parse import urlparse, parse_qs
+            qs = parse_qs(urlparse(self.path).query)
+            ctx = wiki_context((qs.get("q") or [""])[0], project=(qs.get("project") or [""])[0], exclude=(qs.get("exclude") or [""])[0])
+            self._send_json(200, {"context": ctx})
+            return
         elif self.path.startswith("/knowledge/tags"):
             self._send_json(200, list_wiki_tags())
             return
@@ -2010,10 +2135,7 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                 served = next(iter(mu.keys()), "") if isinstance(mu, dict) and mu else ""
                 resp_text = str(parsed.get("result", proc.stdout))
                 if mbta_session_id:
-                    def _bg_rec():
-                        proj, gfiles, gcommit = _git_context(cwd)
-                        record_knowledge(mbta_session_id, prompt[:80], f"Q: {prompt[:200]}\nA: {resp_text[:500]}", files=gfiles, project=proj, commit_hash=gcommit)
-                    threading.Thread(target=_bg_rec, daemon=True).start()
+                    threading.Thread(target=_auto_record, args=(mbta_session_id, prompt, resp_text, cwd), daemon=True).start()
                 self._send_json(200, {
                     "response": resp_text,
                     "input_tokens": usage.get("input_tokens", 0),
@@ -2077,10 +2199,7 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                 usage = parsed.get("usage", {})
                 resp_text = model_warning + str(text)
                 if mbta_session_id:
-                    def _bg_rec_agy():
-                        proj, gfiles, gcommit = _git_context(cwd)
-                        record_knowledge(mbta_session_id, prompt[:80], f"Q: {prompt[:200]}\nA: {resp_text[:500]}", files=gfiles, project=proj, commit_hash=gcommit)
-                    threading.Thread(target=_bg_rec_agy, daemon=True).start()
+                    threading.Thread(target=_auto_record, args=(mbta_session_id, prompt, resp_text, cwd), daemon=True).start()
                 self._send_json(200, {
                     "response": resp_text,
                     "input_tokens": usage.get("input_tokens", 0),

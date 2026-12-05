@@ -9,6 +9,7 @@ object AppPrefs {
 
     private const val KEY_AUTO_RESUME = "auto_resume_enabled"
     private const val KEY_GEMINI_TASK_SESSIONS = "gemini_task_sessions"
+    private const val KEY_WIKI_RAG = "wiki_rag_enabled"
     private const val KEY_REFINE_MODEL = "refine_model"
     const val DEFAULT_REFINE_MODEL = "Gemini 4 Hydrogen (Low)"
 
@@ -76,5 +77,11 @@ object AppPrefs {
         val set = prefs.getStringSet(KEY_GEMINI_TASK_SESSIONS, emptySet()).orEmpty().toMutableSet()
         if (enabled) set.add(sessionId) else set.remove(sessionId)
         prefs.edit().putStringSet(KEY_GEMINI_TASK_SESSIONS, set).apply()
+    }
+    /** AI 요청 앞에 wiki-connect 의 관련 노트를 붙일지 (기본 켜짐) */
+    fun isWikiRagEnabled(context: Context): Boolean =
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_WIKI_RAG, true)
+    fun setWikiRagEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_WIKI_RAG, enabled).apply()
     }
 }

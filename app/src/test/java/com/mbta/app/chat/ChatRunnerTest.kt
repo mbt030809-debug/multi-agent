@@ -61,6 +61,9 @@ class ChatRunnerTest {
         var autoResume = true
         var projects = mapOf("p" to Project(id = "p", name = "내 프로젝트", memoryText = "세션 프로젝트 지침"))
         var contextOn = false
+        var wiki = ""
+        val wikiQueries = mutableListOf<String>()
+        override suspend fun wikiContext(query: String, workDir: String, sessionId: String): String { wikiQueries.add(query); return wiki }
         override fun connectionList() = listOf(conn)
         override fun enabledConnections() = listOf(conn)
         override fun projectFor(session: AgentSession) = projects.getValue(session.projectId)
@@ -290,6 +293,27 @@ class ChatRunnerTest {
         assertEquals(1, f.direct.requests.size)
     }
 
+    @Test
+    fun wikiContextIsPrependedToTheRequestButNotShownInTheChat() = runBlocking {
+        val f = Fixture(this, api)
+        f.env.wiki = "[작업 위키: 참고]\n- 이전 작업 기록"
+        f.runner.send(f.session, api, "질문")
+        until { f.direct.replies.size == 1 }
+        assertEquals("[작업 위키: 참고]\n- 이전 작업 기록\n\n질문", f.direct.requests[0].prompt)
+        assertEquals(listOf("질문"), f.env.wikiQueries)
+        assertEquals("질문", f.session.messages.first { it.role == MessageRole.USER }.content)
+        f.direct.replies[0].complete(AgentReply("답"))
+        until { f.state.sendingMap["s"] == false }
+    }
+    @Test
+    fun emptyWikiContextLeavesThePromptUntouched() = runBlocking {
+        val f = Fixture(this, api)
+        f.runner.send(f.session, api, "질문")
+        until { f.direct.replies.size == 1 }
+        assertEquals("질문", f.direct.requests[0].prompt)
+        f.direct.replies[0].complete(AgentReply("답"))
+        until { f.state.sendingMap["s"] == false }
+    }
     @Test
     fun projectContextComesFromTheSessionsProject() = runBlocking {
         val f = Fixture(this, api)

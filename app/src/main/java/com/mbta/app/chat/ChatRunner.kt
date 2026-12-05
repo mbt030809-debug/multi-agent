@@ -398,7 +398,10 @@ class ChatRunner(
             } else {
                 effectivePrompt
             }
-            val finalRequest = if (finalPrompt == request.prompt) request else request.copy(prompt = finalPrompt)
+            // 셸 명령(TERMUX_CLI)에는 글을 덧붙이면 안 됨. 그 밖의 연결에는 질문과 맞는 위키 노트를 앞에 붙임
+            val wiki = if (targetConn.kind == ConnectionKind.TERMUX_CLI) "" else runCatching { env.wikiContext(cleanPrompt, effectiveDir, session.id) }.getOrDefault("")
+            val ragPrompt = if (wiki.isBlank()) finalPrompt else "$wiki\n\n$finalPrompt"
+            val finalRequest = if (ragPrompt == request.prompt) request else request.copy(prompt = ragPrompt)
             val reply = gateway.ask(finalRequest, listener)
             listener.replyArrived = true
             if (liveRun != null) state.liveWebRuns.remove(session.id, liveRun)

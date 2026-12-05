@@ -122,6 +122,49 @@ class WikiTest(unittest.TestCase):
         text = open(glob.glob(os.path.join(os.environ["MBTA_VAULT"], "proj", "A--*.md"))[0], encoding="utf-8").read()
         self.assertIn("## 관련 노트\n- [[B--zzzzzzzz]]", text)
 
+    def test_앱이_붙인_머리말은_걷고_앱_내부_요청은_기록하지_않는다(self):
+        self.assertEqual(bridge._note_prompt("[프로젝트 컨텍스트]\n- 작업 경로: ~/x\n\n진행해"), "진행해")
+        self.assertEqual(bridge._note_prompt("너는 이 작업의 지휘자다.\n...\n\n[사용자 요청]\n배터리 고쳐줘"), "배터리 고쳐줘")
+        bridge._auto_record("a", "아래 대화를 다음 턴에서도 맥락 손실 없이 이어갈 수 있도록 요약", "요약", "")
+        bridge._auto_record("b", "너는 지휘자의 지시를 받아 일하는 서브에이전트 's1'다", "보고", "")
+        self.assertIsNone(bridge.get_wiki_note("a"))
+        self.assertIsNone(bridge.get_wiki_note("b"))
+        bridge._auto_record("c", "[프로젝트 컨텍스트]\n- 작업 경로: ~/x\n\n배터리 절전 고쳐줘", "고쳤습니다", "")
+        self.assertEqual(bridge.get_wiki_note("c")["title"], "배터리 절전 고쳐줘")
+
+    def test_RAG_글은_질문과_맞는_노트만_담고_자기_노트와_무관한_질문은_뺀다(self):
+        bridge.record_knowledge("a", "배터리 절전", "배터리 절전 모드 핸드오프 개선했습니다", files=["Power.kt"], project="p")
+        bridge.record_knowledge("b", "다른 화면", "화면 회전 문제", files=["Power.kt"], project="p")
+        ctx = bridge.wiki_context("배터리가 왜 빨리 닳아? 절전은?", project="p")
+        self.assertIn("배터리 절전", ctx)
+        self.assertTrue(ctx.startswith("[작업 위키"))
+        self.assertIn("(연결) 다른 화면", ctx)  # 같은 파일로 이어진 노트
+        self.assertEqual(bridge.wiki_context("오늘 날씨 어때", project="p"), "")
+        self.assertNotIn("배터리 절전", bridge.wiki_context("배터리 절전", project="p", exclude="a"))  # 지금 세션의 노트는 이미 대화에 있음
+
+    def test_흔한_단어만_겹치면_RAG에_넣지_않는다(self):
+        for i in range(10):
+            bridge.record_knowledge(f"n{i}", f"작업 {i}", f"작업 진행 내용 {i}", project="p")
+        bridge.record_knowledge("x", "특별", "배터리 절전 핸드오프", project="p")
+        self.assertEqual(bridge.wiki_context("작업 진행", project="p"), "")  # 모든 노트에 나오는 단어
+        self.assertIn("특별", bridge.wiki_context("배터리 절전", project="p"))
+
+    def test_전체_연결_그래프는_프로젝트별_묶음으로_노트끼리_잇는다(self):
+        bridge.record_knowledge("a", "배터리\n절전", "절전 핸드오프 개선", files=["x.kt"], project="p1")
+        bridge.record_knowledge("b", "화면", "절전 핸드오프 확인", files=["x.kt"], project="p2")
+        g = bridge.build_knowledge_mermaid()
+        self.assertIn('subgraph G0["p1"]', g)
+        self.assertIn('subgraph G1["p2"]', g)
+        self.assertEqual(g.count("-->"), 1)
+        self.assertNotIn("\n절전", g)  # 노드 이름은 한 줄
+        self.assertNotIn("x.kt", g)  # 전체 그래프에는 파일 노드를 넣지 않음
+
+    def test_통계에_색인_개수가_나온다(self):
+        bridge.record_knowledge("a", "A", "내용 절전", files=["x.kt"], tags="UI", project="p")
+        st = bridge.list_wiki_tags()["stats"]
+        self.assertEqual(st["notes"], 1)
+        self.assertEqual(st["index"]["file"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

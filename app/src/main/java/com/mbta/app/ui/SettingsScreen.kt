@@ -214,6 +214,15 @@ fun SettingsScreen(
                                     )
                                 }
                             }
+                            var wikiRag by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isWikiRagEnabled(context)) }
+                            FilterChip(
+                                selected = wikiRag,
+                                onClick = {
+                                    wikiRag = !wikiRag
+                                    com.mbta.app.data.AppPrefs.setWikiRagEnabled(context, wikiRag)
+                                },
+                                label = { Text(if (wikiRag) "AI가 요청마다 위키 참고: 켜짐" else "AI가 요청마다 위키 참고: 꺼짐", fontSize = 11.sp) }
+                            )
                             Text("자동 정리 주기", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Row(
                                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),

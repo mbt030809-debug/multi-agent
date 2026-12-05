@@ -123,6 +123,13 @@ internal fun KnowledgeDialog(
                         scope.launch { status = GitBridgeClient.exportWiki()?.let { "마크다운 $it" } ?: "내보내기 실패 (브릿지 v14 이상 필요)" }
                     }) { Text("마크다운 내보내기", fontSize = 11.sp) }
                 }
+                if (tags.noteCount > 0) {
+                    val kinds = mapOf("file" to "파일", "tag" to "태그", "commit" to "커밋", "term" to "핵심어")
+                    Text(
+                        "노트 ${tags.noteCount} · 색인 " + tags.index.filter { it.first in kinds }.joinToString(" ") { "${kinds[it.first]} ${it.second}" },
+                        fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 status?.let { Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary) }
                 results.forEach { item ->
                     Surface(
@@ -139,7 +146,7 @@ internal fun KnowledgeDialog(
                     }
                 }
                 if (mermaid.isNotBlank()) {
-                    Text("연결관계 다이어그램", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("전체 연결관계 (최근 노트 60개 중 강한 연결, 프로젝트별 묶음)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     MermaidBlock(source = mermaid)
                 }
             }

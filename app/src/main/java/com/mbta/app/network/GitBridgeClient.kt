@@ -416,7 +416,7 @@ object GitBridgeClient {
         val backlinks: List<WikiRef>,
         val related: List<WikiRelated>
     )
-    data class WikiTags(val tags: List<Pair<String, Int>>, val projects: List<Pair<String, Int>>)
+    data class WikiTags(val tags: List<Pair<String, Int>>, val projects: List<Pair<String, Int>>, val noteCount: Int = 0, val index: List<Pair<String, Int>> = emptyList())
 
     suspend fun fetchWikiNote(id: String): WikiNote? = withContext(Dispatchers.IO) {
         runCatching {
@@ -459,6 +459,21 @@ object GitBridgeClient {
         }.getOrNull()
     }
 
+    /** 질문과 맞는 위키 노트를 AI 요청 앞에 붙일 글로 받음. 브릿지가 없거나 느리면(2.5초) 빈 글이라 전송을 막지 않음 */
+    suspend fun fetchWikiContext(query: String, project: String, excludeSessionId: String): String =
+        kotlinx.coroutines.withTimeoutOrNull(2500) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    fun enc(v: String) = java.net.URLEncoder.encode(v, "UTF-8")
+                    val req = Request.Builder().url("$BASE/knowledge/context?q=${enc(query.take(300))}&project=${enc(project)}&exclude=${enc(excludeSessionId)}").get().build()
+                    client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@runCatching ""
+                        json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["context"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    }
+                }.getOrDefault("")
+            }
+        }.orEmpty()
+
     suspend fun fetchWikiTags(): WikiTags = withContext(Dispatchers.IO) {
         runCatching {
             val req = Request.Builder().url("$BASE/knowledge/tags").get().build()
@@ -469,7 +484,12 @@ object GitBridgeClient {
                     val x = it.jsonObject
                     x[name]?.jsonPrimitive?.contentOrNull.orEmpty() to (x["count"]?.jsonPrimitive?.intOrNull ?: 0)
                 }
-                WikiTags(pairs("tags", "tag"), pairs("projects", "project"))
+                val stats = o["stats"]?.jsonObject
+                WikiTags(
+                    pairs("tags", "tag"), pairs("projects", "project"),
+                    noteCount = stats?.get("notes")?.jsonPrimitive?.intOrNull ?: 0,
+                    index = stats?.get("index")?.jsonObject.orEmpty().map { (k, v) -> k to (v.jsonPrimitive.intOrNull ?: 0) }
+                )
             }
         }.getOrDefault(WikiTags(emptyList(), emptyList()))
     }
@@ -486,7 +506,7 @@ object GitBridgeClient {
         }.getOrNull()
     }
 
-    suspend fun fetchKnowledgeGraph(limit: Int = 25, center: String = ""): String = withContext(Dispatchers.IO) {
+    suspend fun fetchKnowledgeGraph(limit: Int = 40, center: String = ""): String = withContext(Dispatchers.IO) {
         runCatching {
             val req = Request.Builder().url("$BASE/knowledge/graph?limit=$limit&center=${java.net.URLEncoder.encode(center, "UTF-8")}").get().build()
             client.newCall(req).execute().use { resp ->
