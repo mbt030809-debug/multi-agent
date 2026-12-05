@@ -632,7 +632,7 @@ object AiApiClient {
             if (reattach && requestId.isNotBlank()) {
                 return pollBridgeJob("request_id=${java.net.URLEncoder.encode(requestId, "UTF-8")}", sessionId, cliSessionId, history, bridgeEndpoint, detachOnCancel = true)
             }
-            when (val start = startBridgeJob(payload)) {
+            when (val start = startBridgeJobWaitingIfBusy(payload)) {
                 is JobStart.Failed -> return AiReply(text = "", error = start.error)
                 is JobStart.Started -> {
                     // request_id 를 돌려주는 브릿지(v11~)는 그 값으로, 아니면 job_id 로 조회
@@ -640,6 +640,7 @@ object AiApiClient {
                     // 요청 ID 를 붙여 보낸 작업은 앱 화면이 사라져도(다시 시작 등) 중지하지 않고 다시 붙을 수 있게 둠. 사용자가 누른 중지는 따로 브릿지에 전달됨
                     return pollBridgeJob(query, sessionId, cliSessionId, history, bridgeEndpoint, detachOnCancel = requestId.isNotBlank())
                 }
+                JobStart.Busy -> return AiReply(text = "", error = "이 세션의 앞 작업이 끝나지 않아 보내지 못했습니다. (busy)")
                 JobStart.Unsupported -> Unit // 작업 API 가 없는 아주 오래된 브릿지만 아래 직접 호출로 보냄
             }
         }
@@ -692,12 +693,27 @@ object AiApiClient {
         data class Failed(val error: String) : JobStart()
         /** 작업 API(/start_job)가 없는 오래된 브릿지 */
         object Unsupported : JobStart()
+        /** 같은 세션에서 앞 작업이 아직 실행 중(409). 끝나길 기다렸다가 다시 보냄 */
+        object Busy : JobStart()
     }
 
     /**
      * 브릿지에 작업을 시작시킴. 응답을 못 받아도 같은 request_id 로 다시 보내므로 글이 두 번 실행되지 않음
      * (브릿지가 같은 request_id 는 기존 작업을 돌려줌). 직접 호출로 대신 보내지 않음.
      */
+    /** 앞 작업이 실행 중(busy)이면 오류로 끝내지 않고, 끝날 때까지 같은 요청을 2초마다 다시 보냄 (취소되면 즉시 멈춤) */
+    private suspend fun startBridgeJobWaitingIfBusy(payload: String): JobStart {
+        val startedAt = System.currentTimeMillis()
+        while (true) {
+            val result = startBridgeJob(payload)
+            if (result !is JobStart.Busy) return result
+            if (System.currentTimeMillis() - startedAt > BRIDGE_MAX_WAIT_MS) {
+                return JobStart.Failed("이 세션의 앞 작업이 최대 대기 시간(90분) 안에 끝나지 않아 보내지 못했습니다. (busy)")
+            }
+            delay(2000L)
+        }
+    }
+
     private suspend fun startBridgeJob(payload: String): JobStart {
         var lastError = ""
         for (wait in longArrayOf(0L, 400L, 1000L, 2000L)) {
@@ -712,7 +728,7 @@ object AiApiClient {
                     val body = resp.body?.string().orEmpty()
                     when {
                         resp.code == 404 -> JobStart.Unsupported
-                        resp.code == 409 -> JobStart.Failed("이 세션에서 이전 작업이 아직 실행 중입니다. 끝난 뒤 다시 보내 주세요. (busy)")
+                        resp.code == 409 -> JobStart.Busy
                         resp.isSuccessful -> {
                             val obj = json.parseToJsonElement(body).jsonObject
                             val jid = obj["job_id"]?.jsonPrimitive?.contentOrNull
