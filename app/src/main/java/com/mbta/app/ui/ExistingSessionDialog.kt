@@ -1,5 +1,6 @@
 package com.mbta.app.ui
 
+import com.mbta.app.model.ExternalSessionItem
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -59,7 +60,7 @@ import com.mbta.app.webview.HeadlessWebBridge
 @Composable
 private fun ExistingSessionPreview(
     conn: AiConnection,
-    item: com.mbta.app.webview.ExternalSessionItem,
+    item: com.mbta.app.model.ExternalSessionItem,
     headlessWebBridge: HeadlessWebBridge
 ) {
     var loading by remember(conn.id, item.id) { mutableStateOf(true) }
@@ -69,7 +70,7 @@ private fun ExistingSessionPreview(
         loading = true
         messages = emptyList()
         if (conn.usesHiddenWebBridge() && item.url.isNotBlank()) {
-            headlessWebBridge.fetchWebSessionMessages(conn.id, conn.kind, item.url, conn.name) { fetched ->
+            headlessWebBridge.queries.fetchWebSessionMessages(conn.id, conn.kind, item.url, conn.name) { fetched ->
                 messages = fetched
                 loading = false
             }
@@ -221,17 +222,17 @@ internal fun ExistingSessionList(
     conn: AiConnection,
     headlessWebBridge: HeadlessWebBridge,
     selectedItemId: String?,
-    onSelect: (AiConnection, com.mbta.app.webview.ExternalSessionItem?) -> Unit
+    onSelect: (AiConnection, com.mbta.app.model.ExternalSessionItem?) -> Unit
 ) {
     var reloadNonce by remember(conn.id) { mutableIntStateOf(0) }
     var loading by remember(conn.id, reloadNonce) { mutableStateOf(true) }
-    var items by remember(conn.id, reloadNonce) { mutableStateOf<List<com.mbta.app.webview.ExternalSessionItem>>(emptyList()) }
+    var items by remember(conn.id, reloadNonce) { mutableStateOf<List<com.mbta.app.model.ExternalSessionItem>>(emptyList()) }
 
     var stale by remember(conn.id, reloadNonce) { mutableStateOf(false) }
 
     LaunchedEffect(conn.id, reloadNonce) {
         if (conn.usesHiddenWebBridge()) {
-            val read = headlessWebBridge.refreshAndFetchSessions(conn.id, conn.kind, conn.endpointUrl) { items = it }
+            val read = headlessWebBridge.queries.refreshAndFetchSessions(conn.id, conn.kind, conn.endpointUrl) { items = it }
             stale = read.isEmpty() && items.isNotEmpty()
             if (!stale) items = read
             loading = false
@@ -348,13 +349,13 @@ internal fun ExistingSessionPickerDialog(
     enabledConnections: List<AiConnection>,
     headlessWebBridge: HeadlessWebBridge,
     onDismiss: () -> Unit,
-    onPick: (AiConnection, com.mbta.app.webview.ExternalSessionItem) -> Unit
+    onPick: (AiConnection, com.mbta.app.model.ExternalSessionItem) -> Unit
 ) {
     val selectable = enabledConnections.filter {
         it.usesHiddenWebBridge() || it.kind == ConnectionKind.REMOTE_CONTROL
     }
     var selectedConn by remember { mutableStateOf(selectable.firstOrNull()) }
-    var selectedItem by remember(selectedConn?.id) { mutableStateOf<com.mbta.app.webview.ExternalSessionItem?>(null) }
+    var selectedItem by remember(selectedConn?.id) { mutableStateOf<com.mbta.app.model.ExternalSessionItem?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,

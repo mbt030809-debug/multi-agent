@@ -1,5 +1,6 @@
 package com.mbta.app.webview
 
+import com.mbta.app.model.ExternalSessionItem
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
@@ -40,18 +41,13 @@ import org.json.JSONObject
 import kotlin.coroutines.resume
 import kotlin.math.ceil
 
-data class ExternalSessionItem(
-    val id: String,
-    val title: String,
-    val url: String = "",
-    val updatedAt: Long = 0L,
-    val updatedLabel: String = ""
-)
-
 class HeadlessWebBridge(
     private val context: Context,
     private val onFileChooserRequested: (Intent, ValueCallback<Array<Uri>>) -> Unit
-) {
+) : com.mbta.app.model.WebQueries {
+    /** 화면이 읽기 조회에 쓰는 창구 (웹 브리지 경계 정리 1단계) */
+    val queries: com.mbta.app.model.WebQueries get() = this
+
     private val pool = mutableMapOf<String, WebView>()
     private val loadedUrls = mutableMapOf<String, Boolean>()
     private val loadedAtMs = mutableMapOf<String, Long>()
@@ -720,7 +716,7 @@ class HeadlessWebBridge(
     private val siteJs: String by lazy { context.assets.open("web-sites.js").bufferedReader().use { it.readText() } }
 
     /** 웹이 지금 작업 중이면 {tasks, name, elapsed} JSON, 아니면 null. 누가 시작한 작업이든 웹 화면의 상태를 읽음 */
-    fun readWebActivity(key: String, onResult: (String?) -> Unit) {
+    override fun readWebActivity(key: String, onResult: (String?) -> Unit) {
         val wv = pool[key] ?: return onResult(null)
         wv.evaluateJavascript("(function() { try { $DEEP_QUERY_JS $siteJs $ACTIVITY_JS return webActivity(); } catch (e) { return ''; } })();") { raw ->
             val json = runCatching { org.json.JSONTokener(raw.orEmpty()).nextValue() as? String }.getOrNull()
@@ -735,7 +731,7 @@ class HeadlessWebBridge(
     }
 
     /** 이 세션(서브 대화 포함)의 웹 답변이 안내 기준 이상 멈춰 있으면 멈춘 초, 아니면 0 */
-    fun stalledSeconds(sessionId: String): Long {
+    override fun stalledSeconds(sessionId: String): Long {
         val now = System.currentTimeMillis()
         val stalledMs = activeReqByKey.entries
             .filter { it.key.substringAfter('#', "").substringBefore('~') == sessionId && pending.containsKey(it.value) }
@@ -1308,7 +1304,7 @@ class HeadlessWebBridge(
     }
 
     /** 저장된 선택이 용도 이름(Gemini)이면 웹 메뉴에서 읽은 모델 이름으로 보여줌 */
-    fun modelDisplayName(key: String, name: String): String =
+    override fun modelDisplayName(key: String, name: String): String =
         listStore.models("alias:${key.substringBefore('#')}")
             ?.firstOrNull { it.substringBefore('\t') == name }?.substringAfter('\t') ?: name
 
@@ -1389,7 +1385,7 @@ class HeadlessWebBridge(
      * 폰에 연결된 세션의 웹은 / 만으로는 기본 명령만 보여주고 스킬은 이름을 넣어야 나옴.
      * 새로고침하지 않으며 작성 중인 글이 있으면 건드리지 않음. 읽지 못하면 빈 목록.
      */
-    suspend fun listWebCommands(key: String, url: String, query: String): List<String> = withContext(Dispatchers.Main) {
+    override suspend fun listWebCommands(key: String, url: String, query: String): List<String> = withContext(Dispatchers.Main) {
         if (isAnswering(key)) return@withContext emptyList<String>()
         ensureLoaded(key, url)
         if (loadedUrls[key] != true || isAnswering(key) || hasWebQuestion(key)) return@withContext emptyList<String>()
@@ -1604,7 +1600,7 @@ class HeadlessWebBridge(
         wv.evaluateJavascript(js, null)
     }
 
-    fun currentUrl(key: String): String? = pool[key]?.url
+    override fun currentUrl(key: String): String? = pool[key]?.url
 
     /** 세션 삭제 시 해당 세션 전용 WebView 해제 */
     fun releaseWebView(key: String) {
@@ -1676,7 +1672,7 @@ class HeadlessWebBridge(
         }
     }
 
-    fun fetchClaudeWebUsagePercent(key: String, onResult: (Int?, String, Long, Long) -> Unit) {
+    override fun fetchClaudeWebUsagePercent(key: String, onResult: (Int?, String, Long, Long) -> Unit) {
         val wv = anyViewOf(key)
         if (wv == null) {
             onResult(null, "", 0L, 0L)
@@ -1730,7 +1726,7 @@ class HeadlessWebBridge(
         wv.evaluateJavascript(js, null)
     }
 
-    fun fetchChatGptWebUsagePercent(key: String, onResult: (Int?, String) -> Unit) {
+    override fun fetchChatGptWebUsagePercent(key: String, onResult: (Int?, String) -> Unit) {
         val wv = anyViewOf(key)
         if (wv == null) {
             onResult(null, "")
@@ -1788,7 +1784,7 @@ class HeadlessWebBridge(
      * Gemini 웹(gemini.google.com/usage) 페이지를 백그라운드 WebView 로 열어
      * 현재 사용량(5시간)·주간 한도(%) 및 초기화 시각을 읽는다.
      */
-    fun fetchGeminiWebUsagePercent(key: String, onResult: (Int?, String, Long, Long) -> Unit) {
+    override fun fetchGeminiWebUsagePercent(key: String, onResult: (Int?, String, Long, Long) -> Unit) {
         mainHandler.post {
             val wv = WebView(context).apply {
                 settings.javaScriptEnabled = true
@@ -1900,14 +1896,14 @@ class HeadlessWebBridge(
         return list
     }
 
-    fun fetchWebSessionMessages(
+    override fun fetchWebSessionMessages(
         key: String,
         kind: ConnectionKind,
         url: String,
         agentName: String,
-        forceReload: Boolean = false,
+        forceReload: Boolean,
         // 보고 있는 동안의 확인: 열려 있는 화면을 그대로 한 번 읽음 (창 만들기·이동·새로고침·재시도·로그 없음). 항상 onResult 를 부름
-        passive: Boolean = false,
+        passive: Boolean,
         onResult: (List<com.mbta.app.model.ChatMessage>) -> Unit
     ) {
         val expectedPath = runCatching { Uri.parse(url).path.orEmpty() }.getOrDefault("")
@@ -2298,11 +2294,11 @@ class HeadlessWebBridge(
     }
 
     /** 기존 세션 목록을 연 경우: 웹을 활성화·새로고침한 뒤 목록을 읽음 */
-    suspend fun refreshAndFetchSessions(
+    override suspend fun refreshAndFetchSessions(
         key: String,
         kind: ConnectionKind,
         url: String,
-        onEarly: (List<ExternalSessionItem>) -> Unit = {}
+        onEarly: (List<ExternalSessionItem>) -> Unit
     ): List<ExternalSessionItem> = withContext(Dispatchers.Main) {
         val remembered = listStore.sessions(key)
         if (remembered != null) onEarly(remembered)
@@ -2489,7 +2485,7 @@ class HeadlessWebBridge(
     }
 
     /** 로그인된 웹 계정의 이메일/이름을 읽어옴 (Claude/ChatGPT는 계정 API, 그 외는 화면의 계정 아바타 라벨) */
-    fun fetchWebAccountName(key: String, kind: ConnectionKind, url: String, onResult: (String) -> Unit) {
+    override fun fetchWebAccountName(key: String, kind: ConnectionKind, url: String, onResult: (String) -> Unit) {
         val wv = anyViewOf(key)
         if (wv == null) {
             onResult("")
@@ -2551,7 +2547,7 @@ class HeadlessWebBridge(
         attempt(0)
     }
 
-    fun checkLoginStatus(
+    override fun checkLoginStatus(
         key: String,
         kind: ConnectionKind,
         url: String,

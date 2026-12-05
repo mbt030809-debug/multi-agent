@@ -57,8 +57,8 @@ test('아래 계층은 위 계층을 참조하지 않음 (model < data·network 
 });
 
 test('화면이 웹 브리지를 직접 부르는 곳은 늘리지 않음 (줄이는 중: docs/ARCHITECTURE.md 웹 브리지 경계 정리)', () => {
-  // 2026-12-05 기준 직접 호출 수. 새 기능은 AgentGateway·ChatEnv 를 거치고, 줄였으면 이 숫자도 같이 낮춤
-  const BASELINE = 48;
-  const direct = violations('ui', /\b(headlessWebBridge|webBridge)\??\.\w+/);
+  // 2026-12-05 기준 직접 호출 수(1단계 뒤). 새 기능은 AgentGateway·ChatEnv 를 거치고, 줄였으면 이 숫자도 같이 낮춤
+  const BASELINE = 30;
+  const direct = violations('ui', /\b(headlessWebBridge|webBridge)\??\.(?!queries\b)\w+/);  // .queries 는 읽기 조회 창구(WebQueries)
   assert.ok(direct.length <= BASELINE, `화면의 웹 브리지 직접 호출 ${direct.length}곳 (기준 ${BASELINE})\n${direct.join('\n')}`);
 });

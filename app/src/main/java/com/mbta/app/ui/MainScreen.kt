@@ -1,5 +1,6 @@
 package com.mbta.app.ui
 
+import com.mbta.app.model.ExternalSessionItem
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.lifecycle.repeatOnLifecycle
 import com.mbta.app.chat.RemoteMerge
@@ -256,12 +257,12 @@ fun MainScreen(
 
     fun refreshLoginStatuses() {
         connections.filter { it.usesHiddenWebBridge() }.forEach { conn ->
-            headlessWebBridge.checkLoginStatus(conn.id, conn.kind, conn.endpointUrl) { ok ->
+            headlessWebBridge.queries.checkLoginStatus(conn.id, conn.kind, conn.endpointUrl) { ok ->
                 if (ok) {
                     loginStatusMap[conn.id] = true
                     persistConfirmedLogins()
                     if (conn.accountName.isBlank()) {
-                        headlessWebBridge.fetchWebAccountName(conn.id, conn.kind, conn.endpointUrl) { acct ->
+                        headlessWebBridge.queries.fetchWebAccountName(conn.id, conn.kind, conn.endpointUrl) { acct ->
                             if (acct.isNotBlank()) {
                                 connections = connections.map {
                                     if (it.id == conn.id && it.accountName.isBlank()) it.copy(accountName = acct) else it
@@ -322,7 +323,7 @@ fun MainScreen(
                 }
             }
             ConnectionKind.CLAUDE_WEB, ConnectionKind.REMOTE_WEB -> {
-                headlessWebBridge.fetchClaudeWebUsagePercent(conn.id) { pct, lbl, r5, r7 ->
+                headlessWebBridge.queries.fetchClaudeWebUsagePercent(conn.id) { pct, lbl, r5, r7 ->
                     if (pct != null) applyQuotaUpdate(conn.id, pct, lbl, r5, r7)
                 }
                 // 웹 조회가 응답 없으면(로그인 전/엔드포인트 차이) 로컬 브리지의 실제 한도 조회로 대체
@@ -335,12 +336,12 @@ fun MainScreen(
                 }
             }
             ConnectionKind.CHATGPT_WEB -> {
-                headlessWebBridge.fetchChatGptWebUsagePercent(conn.id) { pct, lbl ->
+                headlessWebBridge.queries.fetchChatGptWebUsagePercent(conn.id) { pct, lbl ->
                     if (pct != null) applyQuotaUpdate(conn.id, pct, lbl)
                 }
             }
             ConnectionKind.GEMINI_WEB -> {
-                headlessWebBridge.fetchGeminiWebUsagePercent(conn.id) { pct, lbl, r5, r7 ->
+                headlessWebBridge.queries.fetchGeminiWebUsagePercent(conn.id) { pct, lbl, r5, r7 ->
                     if (pct != null) applyQuotaUpdate(conn.id, pct, lbl, r5, r7)
                 }
             }
@@ -1155,7 +1156,7 @@ fun MainScreen(
         val conn = connections.find { it.id == sess.connectionId } ?: return
         val mergeFetched: (List<ChatMessage>) -> Unit = { applyFetched(sess.id, it) }
         if (conn.usesHiddenWebBridge()) {
-            val liveUrl = headlessWebBridge.currentUrl(com.mbta.app.model.webSessionKey(conn.id, sess.id)).orEmpty()
+            val liveUrl = headlessWebBridge.queries.currentUrl(com.mbta.app.model.webSessionKey(conn.id, sess.id)).orEmpty()
             val targetUrl = sess.webConversationUrl.ifBlank {
                 if (isSavableConversationUrl(liveUrl, conn.endpointUrl)) liveUrl else ""
             }
@@ -1163,7 +1164,7 @@ fun MainScreen(
                 if (sess.webConversationUrl.isBlank()) {
                     sessionRepo.update { list -> list.map { if (it.id == sess.id) it.copy(webConversationUrl = targetUrl) else it } }
                 }
-                headlessWebBridge.fetchWebSessionMessages(
+                headlessWebBridge.queries.fetchWebSessionMessages(
                     key = com.mbta.app.model.webSessionKey(conn.id, sess.id),
                     kind = conn.kind,
                     url = targetUrl,
@@ -1227,7 +1228,7 @@ fun MainScreen(
         connections.find { it.id == sess.connectionId }?.takeIf { it.enabled && it.usesHiddenWebBridge() }?.let { webConn ->
             val activity = kotlinx.coroutines.withTimeoutOrNull(2000L) {
                 kotlinx.coroutines.suspendCancellableCoroutine<String?> { done ->
-                    headlessWebBridge.readWebActivity(com.mbta.app.model.webSessionKey(webConn.id, sess.id)) { if (done.isActive) done.resumeWith(Result.success(it)) }
+                    headlessWebBridge.queries.readWebActivity(com.mbta.app.model.webSessionKey(webConn.id, sess.id)) { if (done.isActive) done.resumeWith(Result.success(it)) }
                 }
             }
             if (activity == null) webActivityMap.remove(sess.id) else webActivityMap[sess.id] = activity
@@ -1237,7 +1238,7 @@ fun MainScreen(
         // 질문 카드는 앱을 다시 켰거나 다른 곳에서 시작한 답에서도 떠 있을 수 있어 보는 동안 계속 읽음
         if (conn.kind == ConnectionKind.REMOTE_WEB) {
             val webKey = com.mbta.app.model.webSessionKey(conn.id, sess.id)
-            if (headlessWebBridge.currentUrl(webKey) != null) {
+            if (headlessWebBridge.queries.currentUrl(webKey) != null) {
                 val card = gateway.pendingQuestion(webKey)
                 if (sendingMap[sess.id] != true) chatRunner.onWebQuestion(sess.id, card)
             }
@@ -1248,7 +1249,7 @@ fun MainScreen(
             if (sess.webConversationUrl.isBlank()) return
             val key = com.mbta.app.model.webSessionKey(conn.id, sess.id)
             // 창이 아직 없으면 한 번 열어서 읽고, 다음부터는 열린 화면을 확인
-            if (headlessWebBridge.currentUrl(key) == null) {
+            if (headlessWebBridge.queries.currentUrl(key) == null) {
                 refreshSessionFromRemote(sess)
                 return
             }
@@ -1261,7 +1262,7 @@ fun MainScreen(
             }
             val fetched = kotlinx.coroutines.withTimeoutOrNull(5000L) {
                 kotlinx.coroutines.suspendCancellableCoroutine<List<ChatMessage>> { done ->
-                    headlessWebBridge.fetchWebSessionMessages(
+                    headlessWebBridge.queries.fetchWebSessionMessages(
                         key = key,
                         kind = conn.kind,
                         url = sess.webConversationUrl,
@@ -2212,7 +2213,7 @@ fun MainScreen(
                             }
                             TextButton(onClick = {
                                 headlessWebBridge.flushCookies()
-                                val curUrl = headlessWebBridge.currentUrl(loginKey).orEmpty().lowercase()
+                                val curUrl = headlessWebBridge.queries.currentUrl(loginKey).orEmpty().lowercase()
                                 if (!curUrl.contains("accounts.google.com") &&
                                     !curUrl.contains("/login") &&
                                     !curUrl.contains("/signin")
@@ -2471,7 +2472,7 @@ fun MainScreen(
         )
     }
 
-    val handlePickExisting: (AiConnection, com.mbta.app.webview.ExternalSessionItem) -> Unit = { conn, item ->
+    val handlePickExisting: (AiConnection, com.mbta.app.model.ExternalSessionItem) -> Unit = { conn, item ->
         val transfer = pendingTransfer
         pendingTransfer = null
         showNewSessionDialog = false
@@ -2516,7 +2517,7 @@ fun MainScreen(
         }
 
         if (conn.usesHiddenWebBridge() && item.url.isNotBlank()) {
-            headlessWebBridge.fetchWebSessionMessages(conn.id, conn.kind, item.url, conn.name, onResult = applyMessages)
+            headlessWebBridge.queries.fetchWebSessionMessages(conn.id, conn.kind, item.url, conn.name, onResult = applyMessages)
         } else {
             val bridgeKind = conn.bridgeKind()
             scope.launch {
@@ -2786,7 +2787,7 @@ private fun NewSessionDialog(
     onOpenSettings: () -> Unit,
     onOpenExisting: (AiConnection) -> Unit = {},
     headlessWebBridge: HeadlessWebBridge? = null,
-    onPickExisting: (AiConnection, com.mbta.app.webview.ExternalSessionItem) -> Unit = { _, _ -> },
+    onPickExisting: (AiConnection, com.mbta.app.model.ExternalSessionItem) -> Unit = { _, _ -> },
     /** 세션 전달로 열면 열린 세션 / 새 세션 탭과 전달 방식이 붙음 */
     transfer: TransferUi? = null,
     onCreate: (title: String, connectionId: String, useWorktree: Boolean, phone: PhoneRemote?, customWorkDir: String, geminiTask: Boolean) -> Unit,
@@ -2826,7 +2827,7 @@ private fun NewSessionDialog(
     var sensitivity by remember { mutableStateOf("medium") }
     var useWorktree by remember { mutableStateOf(false) }
     var pickerConn by remember { mutableStateOf<AiConnection?>(null) }
-    var selectedExisting by remember { mutableStateOf<Pair<AiConnection, com.mbta.app.webview.ExternalSessionItem>?>(null) }
+    var selectedExisting by remember { mutableStateOf<Pair<AiConnection, com.mbta.app.model.ExternalSessionItem>?>(null) }
     var openTab by remember { mutableStateOf(transfer?.openTargets?.isNotEmpty() == true) }
     var pickedOpenId by remember { mutableStateOf<String?>(null) }
     val dialogContext = LocalContext.current

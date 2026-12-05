@@ -475,7 +475,7 @@ fun SessionPane(
                         // 세션에 지정한 모델이 없으면 웹 화면 현재 설정을 그대로 쓰므로, 실제와 다른 기본 모델명을 보이지 않음
                         session.selectedModel.isBlank() && connection.usesHiddenWebBridge() -> "웹 기본"
                         parenEffort.isNotBlank() && efforts.isNotEmpty() -> stripParenEffort(activeModel)
-                        else -> headlessWebBridge.modelDisplayName(
+                        else -> headlessWebBridge.queries.modelDisplayName(
                             com.mbta.app.model.webSessionKey(connection.id, session.id), activeModel
                         )
                     }
@@ -954,7 +954,7 @@ fun SessionPane(
                 if (query != null && connection != null && readsCommands) {
                     // 글자를 치는 동안에는 읽지 않고 잠시 멈추면 읽음
                     kotlinx.coroutines.delay(400L)
-                    webCommands = headlessWebBridge.listWebCommands(
+                    webCommands = headlessWebBridge.queries.listWebCommands(
                         com.mbta.app.model.webSessionKey(connection.id, session.id),
                         session.webConversationUrl.ifBlank { connection.endpointUrl },
                         query
@@ -1103,7 +1103,7 @@ fun SessionPane(
                     stalledSec = 0L
                     while (isSending) {
                         kotlinx.coroutines.delay(5000L)
-                        stalledSec = headlessWebBridge.stalledSeconds(session.id)
+                        stalledSec = headlessWebBridge.queries.stalledSeconds(session.id)
                     }
                 }
             }

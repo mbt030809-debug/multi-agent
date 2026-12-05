@@ -1,5 +1,6 @@
 package com.mbta.app.webview
 
+import com.mbta.app.model.ExternalSessionItem
 /** 전에 읽은 세션 목록에 새로 읽힌 일부를 합침 (안드로이드와 분리해 테스트 가능) */
 internal object SessionListMerge {
     /** 늘어나기만 하지 않도록 두는 한도 */

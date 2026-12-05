@@ -1,5 +1,6 @@
 package com.mbta.app.network
 
+import com.mbta.app.model.ExternalSessionItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -183,7 +184,7 @@ object GitBridgeClient {
         }
     }
 
-    suspend fun fetchBridgeSessions(kind: String): List<com.mbta.app.webview.ExternalSessionItem> = withContext(Dispatchers.IO) {
+    suspend fun fetchBridgeSessions(kind: String): List<com.mbta.app.model.ExternalSessionItem> = withContext(Dispatchers.IO) {
         try {
             val req = Request.Builder().url("$BASE/sessions?kind=$kind").get().build()
             client.newCall(req).execute().use { resp ->
@@ -196,7 +197,7 @@ object GitBridgeClient {
                     val title = obj["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: id
                     val updatedAt = obj["updatedAt"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L
                     val updatedLabel = obj["updatedLabel"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    com.mbta.app.webview.ExternalSessionItem(
+                    com.mbta.app.model.ExternalSessionItem(
                         id = id,
                         title = title,
                         updatedAt = updatedAt,
