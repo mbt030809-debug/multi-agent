@@ -55,6 +55,8 @@ class WikiMcpServer(unittest.TestCase):
         tools = self.rpc("tools/list", mid=2)["result"]["tools"]
         self.assertEqual([t["name"] for t in tools], ["wiki_search", "wiki_read"])
         self.assertEqual(tools[0]["inputSchema"]["required"], ["query"])
+        # plan 권한 모드에서도 쓰이려면 읽기 전용 표시가 있어야 함 (없으면 Claude Code 가 도구를 막음)
+        self.assertTrue(all(t["annotations"]["readOnlyHint"] for t in tools))
         self.assertEqual(self.rpc("ping", mid=3)["result"], {})
 
     def test_검색은_id와_요약을_주고_읽기는_링크와_관련_노트를_준다(self):

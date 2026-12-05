@@ -23,7 +23,7 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 19
+BRIDGE_VERSION = 20
 
 SESSION_FILE = os.path.expanduser("~/.cache/mbta-bridge-sessions.json")
 KNOWLEDGE_DB = os.environ.get("MBTA_KNOWLEDGE_DB") or os.path.expanduser("~/.cache/mbta-knowledge.db")
@@ -329,7 +329,7 @@ def _wiki_stem(title, note_id):
 
 
 _INJECTED_HEAD = ("[프로젝트 컨텍스트]", "[작업 위키", "[프로젝트 규칙]")
-_NOISE_TITLE = ("너는 이 작업의 지휘자다", "너는 지휘자의 지시를 받아 일하는", "아래 대화를 다음 턴에서도", "[지침 블록 오류]", "[위키 조회 결과")
+_NOISE_TITLE = ("너는 이 작업의 지휘자다", "너는 지휘자의 지시를 받아 일하는", "아래 대화를 다음 턴에서도", "[지침 블록 오류]", "[위키 조회 결과", "[프로젝트 컨텍스트]")
 
 
 def _note_prompt(prompt):
@@ -689,11 +689,13 @@ WIKI_MCP_TOOLS = [
             },
             "required": ["query"],
         },
+        "annotations": {"readOnlyHint": True},
     },
     {
         "name": "wiki_read",
         "description": "위키 노트 한 건의 전문(요약·링크·백링크·관련 노트·최근 이력)을 읽는다. wiki_search 결과의 id 를 쓴다.",
         "inputSchema": {"type": "object", "properties": {"id": {"type": "string", "description": "노트 id"}}, "required": ["id"]},
+        "annotations": {"readOnlyHint": True},
     },
 ]
 
