@@ -23,7 +23,7 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 12
+BRIDGE_VERSION = 13
 
 SESSION_FILE = os.path.expanduser("~/.cache/mbta-bridge-sessions.json")
 KNOWLEDGE_DB = os.path.expanduser("~/.cache/mbta-knowledge.db")
@@ -1237,7 +1237,7 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(401, {"error": "Unauthorized"})
             return
         if self.path == "/health":
-            self._send_json(200, {"status": "ok", "version": BRIDGE_VERSION, "endpoints": ["/claude", "/agy", "/exec", "/sessions", "/progress", "/commands", "/project/rules"]})
+            self._send_json(200, {"status": "ok", "version": BRIDGE_VERSION, "pid": os.getpid(), "endpoints": ["/claude", "/agy", "/exec", "/sessions", "/progress", "/commands", "/project/rules"]})
         elif self.path.startswith("/project/rules"):
             from urllib.parse import urlparse, parse_qs
             qs = parse_qs(urlparse(self.path).query)

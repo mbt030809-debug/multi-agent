@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import com.mbta.app.util.TermuxRemote
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -346,9 +347,41 @@ fun SettingsScreen(
                 var bridgeVersion by remember { mutableStateOf<Int?>(null) }
                 var bridgeChecked by remember { mutableStateOf(false) }
                 val bridgeScope = rememberCoroutineScope()
-                LaunchedEffect(Unit) {
+                // 디스크의 브릿지 스크립트가 떠 있는 것보다 새로우면 '업데이트' 로 다시 켤 수 있음 (Termux 권한이 있을 때만 확인)
+                var bridgeVersions by remember { mutableStateOf<TermuxRemote.BridgeVersions?>(null) }
+                var bridgeUpdating by remember { mutableStateOf(false) }
+                var confirmBridgeUpdate by remember { mutableStateOf(false) }
+                var bridgeUpdateMessage by remember { mutableStateOf<String?>(null) }
+                suspend fun refreshBridgeInfo() {
                     bridgeVersion = GitBridgeClient.fetchBridgeVersion()
                     bridgeChecked = true
+                    bridgeVersions = if (TermuxRemote.hasPermission(context)) TermuxRemote.bridgeVersions(context).getOrNull() else null
+                }
+                LaunchedEffect(Unit) { refreshBridgeInfo() }
+                if (confirmBridgeUpdate) {
+                    AlertDialog(
+                        onDismissRequest = { confirmBridgeUpdate = false },
+                        title = { Text("브릿지 업데이트") },
+                        text = {
+                            val v = bridgeVersions
+                            Text("브릿지를 v${v?.running ?: 0} → v${v?.disk ?: 0} 로 다시 시작합니다.\n지금 실행 중인 Claude Code·agy 작업은 끊깁니다. 작업이 없을 때 진행하세요.")
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                confirmBridgeUpdate = false
+                                bridgeUpdating = true
+                                bridgeUpdateMessage = null
+                                bridgeScope.launch {
+                                    val failure = TermuxRemote.ensureBridge(context).exceptionOrNull()
+                                    bridgeUpdateMessage = failure?.message ?: "브릿지를 다시 시작했습니다"
+                                    android.widget.Toast.makeText(context, bridgeUpdateMessage, android.widget.Toast.LENGTH_LONG).show()
+                                    refreshBridgeInfo()
+                                    bridgeUpdating = false
+                                }
+                            }) { Text("다시 시작") }
+                        },
+                        dismissButton = { TextButton(onClick = { confirmBridgeUpdate = false }) { Text("취소") } }
+                    )
                 }
 
                 Surface(
@@ -455,6 +488,7 @@ fun SettingsScreen(
                                 !bridgeChecked -> "확인 중"
                                 v == null -> "미실행"
                                 v < GitBridgeClient.MIN_BRIDGE_VERSION -> "v$v (구버전)"
+                                bridgeVersions?.updatable == true -> "v$v → v${bridgeVersions?.disk} 업데이트 가능"
                                 else -> "v$v"
                             }
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
@@ -462,13 +496,18 @@ fun SettingsScreen(
                                 SettingsStatusBadge(badgeText, ok = ok)
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (bridgeVersions?.updatable == true || bridgeUpdating) {
+                                    TextButton(
+                                        onClick = { confirmBridgeUpdate = true },
+                                        enabled = !bridgeUpdating,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        modifier = Modifier.height(30.dp)
+                                    ) { Text(if (bridgeUpdating) "재시작 중…" else "업데이트", fontSize = 11.sp) }
+                                }
                                 IconButton(
                                     onClick = {
                                         bridgeChecked = false
-                                        bridgeScope.launch {
-                                            bridgeVersion = GitBridgeClient.fetchBridgeVersion()
-                                            bridgeChecked = true
-                                        }
+                                        bridgeScope.launch { refreshBridgeInfo() }
                                     },
                                     modifier = Modifier.size(30.dp)
                                 ) {

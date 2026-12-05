@@ -61,4 +61,22 @@ class TermuxRemoteTest {
     fun otherAddressIsNotAccepted() {
         assertTrue(TermuxRemote.parseResult("https://example.com/?environment=env_1", "", 0, ok, "").isFailure)
     }
+
+    @Test
+    fun bridgeVersionsAreParsedFromStatusOutput() {
+        val v = TermuxRemote.parseBridgeVersions("running=11 disk=12\n")
+        assertEquals(TermuxRemote.BridgeVersions(11, 12), v)
+        assertTrue(v!!.updatable)
+        assertTrue(!TermuxRemote.BridgeVersions(12, 12).updatable)
+        assertTrue(!TermuxRemote.BridgeVersions(0, 0).updatable)
+        assertNull(TermuxRemote.parseBridgeVersions("브릿지 스크립트를 찾지 못했습니다"))
+    }
+
+    @Test
+    fun statusOutputIsAcceptedByParseResultWhenPickerGiven() {
+        val r = TermuxRemote.parseResult("running=0 disk=12\n", "", 0, ok, "") { out ->
+            Regex("running=\\d+\\s+disk=\\d+").find(out)?.value
+        }
+        assertEquals("running=0 disk=12", r.getOrThrow())
+    }
 }

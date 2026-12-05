@@ -66,12 +66,19 @@ object TermuxRemote {
         ContextCompat.checkSelfPermission(context, PERMISSION) == PackageManager.PERMISSION_GRANTED
 
     /** Termux 가 돌려준 값에서 서버 주소를 꺼냄. 실패하면 사용자에게 보여줄 이유를 담은 예외 */
-    internal fun parseResult(stdout: String, stderr: String, exitCode: Int?, err: Int, errmsg: String): Result<String> {
+    internal fun parseResult(
+        stdout: String,
+        stderr: String,
+        exitCode: Int?,
+        err: Int,
+        errmsg: String,
+        pick: ((String) -> String?)? = null
+    ): Result<String> {
         // err 는 Termux 자체 실행 오류 (정상은 Activity.RESULT_OK)
         if (err != Activity.RESULT_OK && errmsg.isNotBlank()) {
             return Result.failure(IllegalStateException("Termux 가 실행하지 않았습니다: ${errmsg.trim()}\n$SETUP_HINT"))
         }
-        val url = stdout.lines().map { it.trim() }.lastOrNull { serverUrl.matches(it) }
+        val url = if (pick != null) pick(stdout) else stdout.lines().map { it.trim() }.lastOrNull { serverUrl.matches(it) }
         if (exitCode == 0 && url != null) return Result.success(url)
         val reason = stderr.trim().ifBlank { "서버 주소를 받지 못했습니다 (종료 코드 $exitCode)" }
         return Result.failure(IllegalStateException(reason.takeLast(600)))
@@ -99,12 +106,33 @@ object TermuxRemote {
         return if (result.exceptionOrNull()?.message.orEmpty().contains(NOT_RUNNING)) false else null
     }
 
-    /** 로컬 브릿지가 꺼져 있으면 켬 */
+    /** 로컬 브릿지가 꺼져 있거나 디스크 스크립트보다 낮은 버전이면 (다시) 켬. 진행 중인 작업은 끊김 */
     suspend fun ensureBridge(context: Context): Result<String> = runScript(context, "mbta-bridge.sh")
+
+    /** 떠 있는 브릿지 버전과 디스크의 브릿지 스크립트 버전 (0 이면 없음) */
+    data class BridgeVersions(val running: Int, val disk: Int) {
+        /** 디스크 스크립트가 더 새로워 업데이트(재시작)할 수 있음 */
+        val updatable: Boolean get() = disk > running && disk > 0
+    }
+
+    /** 브릿지를 바꾸지 않고 두 버전만 확인 */
+    suspend fun bridgeVersions(context: Context): Result<BridgeVersions> =
+        runScriptWith(context, "mbta-bridge.sh", arrayOf("status")) { out -> BRIDGE_STATUS.findAll(out).lastOrNull()?.value }
+            .mapCatching { checkNotNull(parseBridgeVersions(it)) { "브릿지 버전을 읽지 못했습니다" } }
+
+    private val BRIDGE_STATUS = Regex("running=\\d+\\s+disk=\\d+")
+
+    internal fun parseBridgeVersions(output: String): BridgeVersions? {
+        val m = Regex("running=(\\d+)\\s+disk=(\\d+)").findAll(output).lastOrNull() ?: return null
+        return BridgeVersions(m.groupValues[1].toInt(), m.groupValues[2].toInt())
+    }
 
     const val NOT_RUNNING = "실행 중이 아님"
 
-    private suspend fun runScript(context: Context, asset: String, vararg args: String): Result<String> {
+    private suspend fun runScript(context: Context, asset: String, vararg args: String): Result<String> =
+        runScriptWith(context, asset, args, null)
+
+    private suspend fun runScriptWith(context: Context, asset: String, args: Array<out String>, pick: ((String) -> String?)?): Result<String> {
         val app = context.applicationContext
         val script = app.assets.open(asset).bufferedReader().use { it.readText() }
         val action = "${app.packageName}.TERMUX_RESULT.${UUID.randomUUID()}"
@@ -118,7 +146,8 @@ object TermuxRemote {
                         stderr = data?.getString("stderr").orEmpty(),
                         exitCode = if (data?.containsKey("exitCode") == true) data.getInt("exitCode") else null,
                         err = data?.getInt("err", Activity.RESULT_OK) ?: Activity.RESULT_OK,
-                        errmsg = data?.getString("errmsg").orEmpty()
+                        errmsg = data?.getString("errmsg").orEmpty(),
+                        pick = pick
                     )
                 )
             }
