@@ -86,14 +86,18 @@ internal fun KnowledgeDialog(
         scope.launch { note = GitBridgeClient.fetchWikiNote(id) ?: note.also { status = "노트를 열 수 없습니다" } }
     }
     LaunchedEffect(Unit) { reload() }
+    // 전체 화면에 가깝게: 기본 너비 제한을 풀고 화면 높이에 맞춤 (그래프를 크게 보여주기 위해)
+    val screenH = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
         title = { Text("wiki-connect", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 520.dp)
+                    .heightIn(max = screenH - 190.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -105,7 +109,7 @@ internal fun KnowledgeDialog(
                 // 맨 위: 전체 연결관계
                 Text("전체 연결관계 (끌어서 이동·두 손가락 확대, 점을 누르면 이웃 강조, 한 번 더 누르면 열기)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 when {
-                    graph.isNotBlank() -> WikiGraphView(graph, onOpen = ::open)
+                    graph.isNotBlank() -> WikiGraphView(graph, onOpen = ::open, height = screenH * 0.5f)
                     graphLoading -> Text("불러오는 중…", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     else -> Text("연결관계를 불러오지 못했습니다. 브릿지가 켜져 있고 v17 이상인지 확인하세요.", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
                 }
