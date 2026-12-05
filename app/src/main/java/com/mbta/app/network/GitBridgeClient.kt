@@ -8,6 +8,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -377,10 +378,10 @@ object GitBridgeClient {
         val files: String
     )
 
-    suspend fun searchKnowledge(query: String, limit: Int = 6): List<KnowledgeItem> = withContext(Dispatchers.IO) {
+    suspend fun searchKnowledge(query: String, limit: Int = 6, project: String = ""): List<KnowledgeItem> = withContext(Dispatchers.IO) {
         runCatching {
             val encoded = java.net.URLEncoder.encode(query, "UTF-8")
-            val req = Request.Builder().url("$BASE/knowledge/search?q=$encoded&limit=$limit").get().build()
+            val req = Request.Builder().url("$BASE/knowledge/search?q=$encoded&limit=$limit&project=${java.net.URLEncoder.encode(project, "UTF-8")}").get().build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@runCatching emptyList()
                 json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["results"]?.jsonArray.orEmpty().map { el ->
@@ -396,6 +397,81 @@ object GitBridgeClient {
                 }
             }
         }.getOrDefault(emptyList())
+    }
+
+    data class WikiRef(val id: String, val title: String, val rel: String, val exists: Boolean)
+    data class WikiNote(
+        val id: String,
+        val project: String,
+        val title: String,
+        val summary: String,
+        val tags: String,
+        val files: String,
+        val commit: String,
+        val updatedAt: Long,
+        val revisions: List<Pair<Long, String>>,
+        val links: List<WikiRef>,
+        val backlinks: List<WikiRef>
+    )
+    data class WikiTags(val tags: List<Pair<String, Int>>, val projects: List<Pair<String, Int>>)
+
+    suspend fun fetchWikiNote(id: String): WikiNote? = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = java.net.URLEncoder.encode(id, "UTF-8")
+            val req = Request.Builder().url("$BASE/knowledge/note?id=$encoded").get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val o = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                fun str(k: String) = o[k]?.jsonPrimitive?.contentOrNull.orEmpty()
+                fun refs(k: String) = o[k]?.jsonArray.orEmpty().map { r ->
+                    val x = r.jsonObject
+                    WikiRef(
+                        id = x["id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        title = x["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        rel = x["rel"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        exists = x["exists"]?.jsonPrimitive?.booleanOrNull ?: false
+                    )
+                }
+                WikiNote(
+                    id = str("id"), project = str("project"), title = str("title"), summary = str("summary"),
+                    tags = str("tags"), files = str("files"), commit = str("commit"),
+                    updatedAt = o["updated_at"]?.jsonPrimitive?.longOrNull ?: 0L,
+                    revisions = o["revisions"]?.jsonArray.orEmpty().map {
+                        val x = it.jsonObject
+                        (x["ts"]?.jsonPrimitive?.longOrNull ?: 0L) to x["summary"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    },
+                    links = refs("links"),
+                    backlinks = refs("backlinks")
+                )
+            }
+        }.getOrNull()
+    }
+
+    suspend fun fetchWikiTags(): WikiTags = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("$BASE/knowledge/tags").get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching WikiTags(emptyList(), emptyList())
+                val o = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                fun pairs(k: String, name: String) = o[k]?.jsonArray.orEmpty().map {
+                    val x = it.jsonObject
+                    x[name]?.jsonPrimitive?.contentOrNull.orEmpty() to (x["count"]?.jsonPrimitive?.intOrNull ?: 0)
+                }
+                WikiTags(pairs("tags", "tag"), pairs("projects", "project"))
+            }
+        }.getOrDefault(WikiTags(emptyList(), emptyList()))
+    }
+
+    /** 저장된 노트 전부를 마크다운 파일로 다시 씀. 성공하면 "N개 → 경로", 실패하면 null */
+    suspend fun exportWiki(): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("$BASE/knowledge/export").post("{}".toRequestBody(jsonMedia)).build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val o = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                "${o["count"]?.jsonPrimitive?.intOrNull ?: 0}개 → ${o["path"]?.jsonPrimitive?.contentOrNull.orEmpty()}"
+            }
+        }.getOrNull()
     }
 
     suspend fun fetchKnowledgeGraph(limit: Int = 25): String = withContext(Dispatchers.IO) {

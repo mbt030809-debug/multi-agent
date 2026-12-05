@@ -23,7 +23,7 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 13
+BRIDGE_VERSION = 14
 
 SESSION_FILE = os.path.expanduser("~/.cache/mbta-bridge-sessions.json")
 KNOWLEDGE_DB = os.path.expanduser("~/.cache/mbta-knowledge.db")
@@ -258,7 +258,8 @@ def _knowledge_conn():
             refined INTEGER DEFAULT 0
         )
     """)
-    conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(id UNINDEXED, title, summary, tags, files)")
+    conn.execute("CREATE TABLE IF NOT EXISTS note_revisions (note_id TEXT, ts INTEGER, title TEXT, summary TEXT, tags TEXT, files TEXT, commit_hash TEXT)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_rev_note ON note_revisions(note_id, ts)")
     conn.execute("CREATE TABLE IF NOT EXISTS edges (src TEXT, rel TEXT, dst TEXT, PRIMARY KEY(src, rel, dst))")
     return conn
 
@@ -281,61 +282,193 @@ def _git_context(cwd):
     return project, files, commit_hash
 
 
+def _split_tags(raw):
+    return [t.strip().lstrip("#").strip() for t in re.split(r"[,\n]", raw or "") if t.strip().lstrip("#").strip()]
+
+
+def _vault_dir():
+    return os.environ.get("MBTA_VAULT") or os.path.expanduser("~/storage/shared/MbtA-Vault/wiki-connect")
+
+
+def _wiki_stem(title, note_id):
+    slug = re.sub(r'[\\/:*?"<>|#^\[\]\r\n\t]+', " ", title or "").strip()[:60] or "note"
+    return f"{slug}--{note_id[:8]}"
+
+
 def record_knowledge(session_id, title, summary, files=None, tags="", project="", commit_hash="", parent_session_id=""):
+    """위키 노트 기록. 최신본은 notes 에, 바뀔 때마다 note_revisions 에 이력을 쌓고 [[링크]] 를 edges 로 이음."""
     if not session_id or not summary.strip():
         return
     files = files or []
     files_str = ", ".join(files)
+    title, summary = title[:120], summary[:1200]
     now = int(time.time() * 1000)
+    touched = {session_id}
     with KNOWLEDGE_LOCK:
         conn = _knowledge_conn()
         try:
+            old = conn.execute("SELECT tags, refined, summary FROM notes WHERE id=?", (session_id,)).fetchone()
+            if not tags and old:
+                tags = old[0] or ""
+            refined = 1 if old and old[1] and old[2] == summary else 0
             conn.execute(
-                "INSERT OR REPLACE INTO notes(id, session_id, project, title, summary, tags, files, commit_hash, updated_at, refined) VALUES(?,?,?,?,?,?,?,?,?,0)",
-                (session_id, session_id, project, title[:120], summary[:1200], tags, files_str, commit_hash, now),
+                "INSERT OR REPLACE INTO notes(id, session_id, project, title, summary, tags, files, commit_hash, updated_at, refined) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (session_id, session_id, project, title, summary, tags, files_str, commit_hash, now, refined),
             )
-            conn.execute("DELETE FROM notes_fts WHERE id = ?", (session_id,))
-            conn.execute(
-                "INSERT INTO notes_fts(id, title, summary, tags, files) VALUES(?,?,?,?,?)",
-                (session_id, title[:120], summary[:1200], tags, files_str),
-            )
+            last = conn.execute("SELECT summary FROM note_revisions WHERE note_id=? ORDER BY ts DESC LIMIT 1", (session_id,)).fetchone()
+            if not last or last[0] != summary:
+                conn.execute("INSERT INTO note_revisions(note_id, ts, title, summary, tags, files, commit_hash) VALUES(?,?,?,?,?,?,?)",
+                             (session_id, now, title, summary, tags, files_str, commit_hash))
             for f in files[:8]:
                 conn.execute("INSERT OR IGNORE INTO edges(src, rel, dst) VALUES(?,?,?)", (session_id, "수정", f))
-                for (other,) in conn.execute("SELECT DISTINCT src FROM edges WHERE rel='수정' AND dst=? AND src!=?", (f, session_id)):
+                for (other,) in conn.execute("SELECT DISTINCT src FROM edges WHERE rel='수정' AND dst=? AND src!=?", (f, session_id)).fetchall():
                     conn.execute("INSERT OR IGNORE INTO edges(src, rel, dst) VALUES(?,?,?)", (other, "연관", session_id))
             if commit_hash:
                 conn.execute("INSERT OR IGNORE INTO edges(src, rel, dst) VALUES(?,?,?)", (session_id, "커밋", commit_hash.split()[0]))
             if parent_session_id and parent_session_id != session_id:
                 conn.execute("INSERT OR IGNORE INTO edges(src, rel, dst) VALUES(?,?,?)", (parent_session_id, "전달", session_id))
+            conn.execute("DELETE FROM edges WHERE src=? AND rel='링크'", (session_id,))
+            for name in dict.fromkeys(m.strip() for m in re.findall(r"\[\[([^\]\n]{1,120})\]\]", summary)):
+                row = conn.execute("SELECT id FROM notes WHERE id=? OR title=? ORDER BY updated_at DESC LIMIT 1", (name, name)).fetchone()
+                dst = row[0] if row else name
+                if dst != session_id:
+                    conn.execute("INSERT OR IGNORE INTO edges(src, rel, dst) VALUES(?,?,?)", (session_id, "링크", dst))
+                    if row:
+                        touched.add(dst)
             conn.commit()
         finally:
             conn.close()
+    for nid in touched:  # 링크 대상은 백링크 목록이 바뀌므로 파일을 다시 씀
+        export_wiki_note(nid)
 
 
-def search_knowledge(query, limit=3):
-    q = re.sub(r"[^\w가-힣\s]", " ", query or "").strip()
-    if not q:
-        return []
-    tokens = [t for t in q.split() if len(t) >= 2][:6]
-    if not tokens:
-        return []
-    fts_query = " OR ".join(tokens)
+def _note_titles(conn):
+    return dict(conn.execute("SELECT id, title FROM notes").fetchall())
+
+
+def get_wiki_note(note_id):
+    """노트 한 건 + 이력 + 나가는 링크 + 백링크. 없으면 None."""
     with KNOWLEDGE_LOCK:
         conn = _knowledge_conn()
         try:
-            rows = conn.execute(
-                "SELECT n.session_id, n.project, n.title, n.summary, n.tags, n.files, n.updated_at "
-                "FROM notes_fts f JOIN notes n ON f.id = n.id WHERE notes_fts MATCH ? ORDER BY rank LIMIT ?",
-                (fts_query, limit),
-            ).fetchall()
-            return [
-                {"session_id": r[0], "project": r[1], "title": r[2], "summary": r[3], "tags": r[4], "files": r[5], "updated_at": r[6]}
-                for r in rows
-            ]
-        except Exception:
-            return []
+            row = conn.execute("SELECT id, project, title, summary, tags, files, commit_hash, updated_at FROM notes WHERE id=?", (note_id,)).fetchone()
+            if not row:
+                return None
+            titles = _note_titles(conn)
+            revs = conn.execute("SELECT ts, summary FROM note_revisions WHERE note_id=? ORDER BY ts DESC LIMIT 30", (note_id,)).fetchall()
+            outs = conn.execute("SELECT rel, dst FROM edges WHERE src=? AND (rel='링크' OR dst IN (SELECT id FROM notes))", (note_id,)).fetchall()
+            backs = conn.execute("SELECT rel, src FROM edges WHERE dst=? AND src IN (SELECT id FROM notes)", (note_id,)).fetchall()
         finally:
             conn.close()
+    def ref(rel, nid):
+        return {"id": nid, "title": titles.get(nid) or nid, "rel": rel, "exists": nid in titles}
+    return {
+        "id": row[0], "project": row[1], "title": row[2], "summary": row[3], "tags": row[4], "files": row[5],
+        "commit": row[6], "updated_at": row[7],
+        "revisions": [{"ts": t, "summary": sm} for t, sm in revs],
+        "links": [ref(r, d) for r, d in outs],
+        "backlinks": [ref(r, s) for r, s in backs],
+    }
+
+
+def list_wiki_tags():
+    with KNOWLEDGE_LOCK:
+        conn = _knowledge_conn()
+        try:
+            rows = conn.execute("SELECT tags, project FROM notes").fetchall()
+        finally:
+            conn.close()
+    counts, projects = {}, {}
+    for tags, project in rows:
+        for t in _split_tags(tags):
+            counts[t] = counts.get(t, 0) + 1
+        projects[project or ""] = projects.get(project or "", 0) + 1
+    return {
+        "tags": [{"tag": t, "count": c} for t, c in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))],
+        "projects": [{"project": p, "count": c} for p, c in sorted(projects.items(), key=lambda kv: (-kv[1], kv[0])) if p],
+    }
+
+
+def export_wiki_note(note_id):
+    """노트를 마크다운 파일로 씀 (<볼트>/<프로젝트>/<제목>--<id8>.md). 저장 위치가 없거나 쓸 수 없으면 조용히 건너뜀."""
+    try:
+        note = get_wiki_note(note_id)
+        if not note:
+            return None
+        base = _vault_dir()
+        folder = os.path.join(base, re.sub(r'[\\/:*?"<>|\r\n\t]+', " ", note["project"] or "").strip() or "_기타")
+        os.makedirs(folder, exist_ok=True)
+        stem = _wiki_stem(note["title"], note_id)
+        def link(r):
+            return f"- [[{_wiki_stem(r['title'], r['id'])}]] ({r['rel']})" if r["exists"] else f"- [[{r['title']}]] ({r['rel']}, 아직 없는 노트)"
+        fm_list = lambda items: "[" + ", ".join(json.dumps(x, ensure_ascii=False) for x in items) + "]"
+        stamp = lambda ms: datetime.datetime.fromtimestamp(ms / 1000).strftime("%Y-%m-%d %H:%M")
+        lines = [
+            "---", f"id: {note_id}", f"project: {json.dumps(note['project'] or '', ensure_ascii=False)}",
+            f"tags: {fm_list(_split_tags(note['tags']))}", f"files: {fm_list([f.strip() for f in note['files'].split(',') if f.strip()])}",
+            f"commit: {json.dumps(note['commit'] or '', ensure_ascii=False)}", f"updated: {stamp(note['updated_at'])}", "---",
+            f"# {note['title']}", "", note["summary"], "",
+            "## 링크", *([link(r) for r in note["links"]] or ["- 없음"]), "",
+            "## 백링크", *([link(r) for r in note["backlinks"]] or ["- 없음"]), "",
+            "## 이력",
+        ]
+        for rev in note["revisions"]:
+            lines += [f"### {stamp(rev['ts'])}", rev["summary"], ""]
+        path = os.path.join(folder, stem + ".md")
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+        os.replace(tmp, path)
+        for old in glob.glob(os.path.join(base, "*", f"*--{note_id[:8]}.md")):  # 제목·프로젝트가 바뀐 옛 파일 정리
+            if os.path.abspath(old) != os.path.abspath(path):
+                os.remove(old)
+        return path
+    except Exception:
+        return None
+
+
+def export_all_wiki():
+    with KNOWLEDGE_LOCK:
+        conn = _knowledge_conn()
+        try:
+            ids = [r[0] for r in conn.execute("SELECT id FROM notes").fetchall()]
+        finally:
+            conn.close()
+    done = sum(1 for nid in ids if export_wiki_note(nid))
+    return {"count": done, "total": len(ids), "path": _vault_dir()}
+
+
+def search_knowledge(query, limit=3, tag="", project=""):
+    """부분 문자열 검색(한국어 조사 때문에 단어 일치로는 못 찾음). '#태그' 로 시작하면 태그 필터."""
+    query = (query or "").strip()
+    if query.startswith("#") and not tag:
+        head, _, query = query[1:].partition(" ")
+        tag, query = head, query.strip()
+    tokens = [t.lower() for t in re.split(r"[\s,]+", re.sub(r"[^\w가-힣\s,]", " ", query)) if t][:6]
+    tokens = [t for t in tokens if len(t) >= 2] or tokens[:1]
+    with KNOWLEDGE_LOCK:
+        conn = _knowledge_conn()
+        try:
+            rows = conn.execute("SELECT id, project, title, summary, tags, files, updated_at FROM notes").fetchall()
+        finally:
+            conn.close()
+    scored = []
+    for r in rows:
+        if project and (r[1] or "") != project:
+            continue
+        if tag and tag.lstrip("#").lower() not in [t.lower() for t in _split_tags(r[4])]:
+            continue
+        score = 0
+        for t in tokens:
+            score += 3 * (t in (r[2] or "").lower()) + 2 * (t in (r[4] or "").lower()) + (t in (r[3] or "").lower()) + (t in (r[5] or "").lower())
+        if tokens and score == 0:
+            continue
+        scored.append((score, r[6], r))
+    scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    return [
+        {"session_id": r[0], "project": r[1], "title": r[2], "summary": r[3], "tags": r[4], "files": r[5], "updated_at": r[6]}
+        for _, _, r in scored[:limit]
+    ]
 
 
 def build_knowledge_mermaid(limit=25):
@@ -424,11 +557,10 @@ def refine_knowledge_async(limit=5, model="", api_key="", endpoint_url="", kind=
                 conn = _knowledge_conn()
                 try:
                     conn.execute("UPDATE notes SET summary=?, tags=?, refined=1 WHERE id=?", (new_sum, new_tags, nid))
-                    conn.execute("DELETE FROM notes_fts WHERE id=?", (nid,))
-                    conn.execute("INSERT INTO notes_fts(id, title, summary, tags, files) VALUES(?,?,?,?,?)", (nid, title, new_sum, new_tags, files))
                     conn.commit()
                 finally:
                     conn.close()
+            export_wiki_note(nid)
     threading.Thread(target=_worker, daemon=True).start()
 
 
@@ -1359,7 +1491,15 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             qs = parse_qs(urlparse(self.path).query)
             q = (qs.get("q") or [""])[0]
             limit = int((qs.get("limit") or ["3"])[0] or 3)
-            self._send_json(200, {"results": search_knowledge(q, limit=limit)})
+            self._send_json(200, {"results": search_knowledge(q, limit=limit, tag=(qs.get("tag") or [""])[0], project=(qs.get("project") or [""])[0])})
+            return
+        elif self.path.startswith("/knowledge/note"):
+            from urllib.parse import urlparse, parse_qs
+            note = get_wiki_note((parse_qs(urlparse(self.path).query).get("id") or [""])[0])
+            self._send_json(200 if note else 404, note or {"error": "not found"})
+            return
+        elif self.path.startswith("/knowledge/tags"):
+            self._send_json(200, list_wiki_tags())
             return
         elif self.path.startswith("/knowledge/graph"):
             from urllib.parse import urlparse, parse_qs
@@ -1657,6 +1797,9 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True})
             return
 
+        if self.path == "/knowledge/export":
+            self._send_json(200, export_all_wiki())
+            return
         if self.path == "/knowledge/refine":
             limit = int(data.get("limit") or 5)
             model = (data.get("model") or "").strip()

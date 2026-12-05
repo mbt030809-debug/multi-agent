@@ -190,7 +190,7 @@ fun SettingsScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("작업 지식 · 연결관계", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                Text("wiki-connect", fontWeight = FontWeight.Medium, fontSize = 13.sp)
                                 OutlinedButton(
                                     onClick = { showKnowledge = true },
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
