@@ -14,6 +14,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.border
@@ -1335,6 +1336,15 @@ fun SessionPane(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 300.dp)
+                            .pointerInput(questionKey) {
+                                var dragged = 0f
+                                detectVerticalDragGestures(
+                                    onDragStart = { dragged = 0f },
+                                    onDragEnd = { if (dragged > 120f) expandedQuestionMsgId = null },
+                                    onDragCancel = { dragged = 0f },
+                                    onVerticalDrag = { _, dy -> dragged += dy }
+                                )
+                            }
                     ) {
                         Column(
                             modifier = Modifier
@@ -1353,25 +1363,11 @@ fun SessionPane(
                                     fontWeight = FontWeight.Bold,
                                     color = if (detectedQuestion.isPermission) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                                 )
-                                androidx.compose.runtime.CompositionLocalProvider(
-                                    androidx.compose.material3.LocalMinimumInteractiveComponentSize provides androidx.compose.ui.unit.Dp.Unspecified
-                                ) {
-                                    TextButton(
-                                        onClick = { expandedQuestionMsgId = null },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                        modifier = Modifier.height(24.dp)
-                                    ) {
-                                        Text("접기", fontSize = 12.sp)
-                                    }
-                                }
-                            }
-
-                            if (!detectedQuestion.isPermission) {
+                                if (!detectedQuestion.isPermission) {
                                 androidx.compose.runtime.CompositionLocalProvider(
                                     androidx.compose.material3.LocalMinimumInteractiveComponentSize provides androidx.compose.ui.unit.Dp.Unspecified
                                 ) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.End,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -1425,6 +1421,7 @@ fun SessionPane(
                                     ) {
                                         Text("답변 전송")
                                     }
+                                }
                                 }
                                 }
                             }
