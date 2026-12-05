@@ -61,10 +61,9 @@ var G = ForceGraph()(el)
     ctx.globalAlpha = lit(n) ? 1 : 0.15;
     ctx.beginPath(); ctx.arc(n.x, n.y, n.r, 0, 6.2832); ctx.fillStyle = color(n); ctx.fill();
     if (n === selected) { ctx.lineWidth = 2 / k; ctx.strokeStyle = '#ffd54a'; ctx.stroke(); }
-    if (k > 1.6 || (selected && lit(n))) {
-      ctx.font = (11 / k) + 'px sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#e6e6e6';
-      ctx.fillText(n.title.length > 18 ? n.title.slice(0, 18) + '…' : n.title, n.x, n.y + n.r + 10 / k);
-    }
+    // 이름은 항상 표시(화면에서 같은 크기). 선택 중이면 이웃만 밝게
+    ctx.font = (10 / k) + 'px sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#e6e6e6';
+    ctx.fillText(n.title.length > 14 ? n.title.slice(0, 14) + '…' : n.title, n.x, n.y + n.r + 10 / k);
     ctx.globalAlpha = 1;
   })
   .nodePointerAreaPaint(function (n, c, ctx) { ctx.fillStyle = c; ctx.beginPath(); ctx.arc(n.x, n.y, n.r + 4, 0, 6.2832); ctx.fill(); })

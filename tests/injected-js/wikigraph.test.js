@@ -106,6 +106,15 @@ test('노드·링크 그리기와 눌림 영역이 예외 없이 동작한다', 
   assert.ok(g.cfg.linkWidth({ score: 99 }) <= 2.6);
 });
 
+test('점 이름은 확대 정도와 선택 여부에 상관없이 항상 그린다', () => {
+  const g = load(data, 300);
+  const n = g.nodes[0]; Object.assign(n, { x: 10, y: 20 });
+  for (const k of [0.3, 1, 4]) {
+    const ctx = fakeCtx(); g.cfg.nodeCanvasObject(n, ctx, k);
+    assert.ok(ctx.log.some(([name, a]) => name === 'fillText' && a[0].startsWith(n.title.slice(0, 5))), `k=${k}`);
+  }
+});
+
 test('창 크기가 0 으로 시작해도 크기 1 이상으로 만들고, 정해지면 다시 맞춘다', () => {
   const g = load(data, 0);
   assert.ok(g.cfg.width >= 1 && g.cfg.height >= 1);
