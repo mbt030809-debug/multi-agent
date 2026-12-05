@@ -11,6 +11,15 @@ object AppPrefs {
     private const val KEY_REFINE_MODEL = "refine_model"
     const val DEFAULT_REFINE_MODEL = "Gemini 4 Hydrogen (Low)"
 
+    private const val KEY_REFINE_MODE = "refine_mode"
+    private const val KEY_REFINE_HOURS = "refine_hours"
+    private const val KEY_REFINE_LAST = "refine_last_at"
+    /** AI 심화 정리 자동 실행 방식: 수동 / 작업 끝날 때마다 / N시간마다 */
+    const val REFINE_MANUAL = "manual"
+    const val REFINE_ON_DONE = "on_done"
+    const val REFINE_INTERVAL = "interval"
+    const val DEFAULT_REFINE_HOURS = 6
+
     fun isAutoResumeEnabled(context: Context): Boolean =
         context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
             .getBoolean(KEY_AUTO_RESUME, true)
@@ -27,5 +36,32 @@ object AppPrefs {
     fun setKnowledgeRefineModel(context: Context, model: String) {
         context.getSharedPreferences(KNOWLEDGE_PREFS, Context.MODE_PRIVATE)
             .edit().putString(KEY_REFINE_MODEL, model).apply()
+    }
+
+    fun getRefineMode(context: Context): String =
+        context.getSharedPreferences(KNOWLEDGE_PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_REFINE_MODE, REFINE_MANUAL) ?: REFINE_MANUAL
+
+    fun setRefineMode(context: Context, mode: String) {
+        context.getSharedPreferences(KNOWLEDGE_PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_REFINE_MODE, mode).apply()
+    }
+
+    fun getRefineHours(context: Context): Int =
+        context.getSharedPreferences(KNOWLEDGE_PREFS, Context.MODE_PRIVATE)
+            .getInt(KEY_REFINE_HOURS, DEFAULT_REFINE_HOURS)
+
+    fun setRefineHours(context: Context, hours: Int) {
+        context.getSharedPreferences(KNOWLEDGE_PREFS, Context.MODE_PRIVATE)
+            .edit().putInt(KEY_REFINE_HOURS, hours).apply()
+    }
+
+    fun getRefineLastAt(context: Context): Long =
+        context.getSharedPreferences(KNOWLEDGE_PREFS, Context.MODE_PRIVATE)
+            .getLong(KEY_REFINE_LAST, 0L)
+
+    fun setRefineLastAt(context: Context, at: Long) {
+        context.getSharedPreferences(KNOWLEDGE_PREFS, Context.MODE_PRIVATE)
+            .edit().putLong(KEY_REFINE_LAST, at).apply()
     }
 }

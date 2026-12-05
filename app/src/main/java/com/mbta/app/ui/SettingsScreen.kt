@@ -153,6 +153,8 @@ fun SettingsScreen(
                 )
                 var refineModel by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getKnowledgeRefineModel(context)) }
                 var showKnowledge by remember { mutableStateOf(false) }
+                var refineMode by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getRefineMode(context)) }
+                var refineHours by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getRefineHours(context)) }
 
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -209,6 +211,43 @@ fun SettingsScreen(
                                         },
                                         label = { Text(modelName, fontSize = 11.sp) }
                                     )
+                                }
+                            }
+                            Text("자동 정리 주기", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(
+                                    com.mbta.app.data.AppPrefs.REFINE_MANUAL to "수동",
+                                    com.mbta.app.data.AppPrefs.REFINE_ON_DONE to "작업 끝날 때마다",
+                                    com.mbta.app.data.AppPrefs.REFINE_INTERVAL to "N시간마다"
+                                ).forEach { (mode, label) ->
+                                    FilterChip(
+                                        selected = refineMode == mode,
+                                        onClick = {
+                                            refineMode = mode
+                                            com.mbta.app.data.AppPrefs.setRefineMode(context, mode)
+                                        },
+                                        label = { Text(label, fontSize = 11.sp) }
+                                    )
+                                }
+                            }
+                            if (refineMode == com.mbta.app.data.AppPrefs.REFINE_INTERVAL) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf(1, 3, 6, 12, 24).forEach { h ->
+                                        FilterChip(
+                                            selected = refineHours == h,
+                                            onClick = {
+                                                refineHours = h
+                                                com.mbta.app.data.AppPrefs.setRefineHours(context, h)
+                                            },
+                                            label = { Text("${h}시간", fontSize = 11.sp) }
+                                        )
+                                    }
                                 }
                             }
                         }
