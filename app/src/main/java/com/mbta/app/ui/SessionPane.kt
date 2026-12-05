@@ -1129,7 +1129,7 @@ fun SessionPane(
                         nowMs = System.currentTimeMillis()
                     }
                 }
-                NoticeBar("컨텍스트 압축 중 · ${((nowMs - compactingSince) / 1000L).coerceAtLeast(0L)}초째 · 끝나면 자동으로 닫힘", alert = false, working = true) {}
+                NoticeBar("컨텍스트 압축 중 · ${((nowMs - compactingSince) / 1000L).coerceAtLeast(0L)}초", alert = false, working = true) {}
             }
             var dismissedCompactAtCount by remember(session.id) { mutableStateOf(-1) }
             val compactReason = if (!isSending && !isSummarizing && webQuestion == null && session.messages.size != dismissedCompactAtCount) {

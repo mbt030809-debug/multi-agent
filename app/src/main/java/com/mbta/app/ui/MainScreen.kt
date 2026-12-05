@@ -886,12 +886,10 @@ fun MainScreen(
             sessionRepo.update { list ->
                 list.map { s -> if (s.id != sessionId) s else s.copy(messages = compacted, webConversationUrl = "", cliSessionId = "") }
             }
-            showToast("컨텍스트 로컬 압축 완료 (${sess.messages.size} → ${compacted.size}건)", false)
             return
         }
         sendingMap[sessionId] = true
         compactingMap[sessionId] = System.currentTimeMillis()
-        showToast("AI로 컨텍스트 요약 중...", false)
         scope.launch {
             try {
                 val prompt = com.mbta.app.chat.ContextCompaction.buildSummarizePrompt(sess.messages)
@@ -929,11 +927,8 @@ fun MainScreen(
                         )
                     }
                 }
-                if (aiText != null) {
-                    showToast("AI 컨텍스트 압축 완료 (${latest.messages.size} → ${compacted.size}건)", false)
-                } else {
-                    showToast("AI 요약 실패 — 로컬 압축으로 대체했습니다", true)
-                }
+                // 완료 팝업은 띄우지 않음(알림 줄이 닫히는 것으로 충분). 실패는 알려야 하므로 유지
+                if (aiText == null) showToast("AI 요약 실패 — 로컬 압축으로 대체했습니다", true)
             } finally {
                 sendingMap[sessionId] = false
                 compactingMap.remove(sessionId)
