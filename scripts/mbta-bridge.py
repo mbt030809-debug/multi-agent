@@ -23,10 +23,15 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 22
+BRIDGE_VERSION = 23
 
 SESSION_FILE = os.path.expanduser("~/.cache/mbta-bridge-sessions.json")
-KNOWLEDGE_DB = os.environ.get("MBTA_KNOWLEDGE_DB") or os.path.expanduser("~/.cache/mbta-knowledge.db")
+# .cache 는 캐시 정리에 지워지므로 위키 DB 는 .local/share 에 둠 (예전 위치에 있으면 처음 한 번 복사만, 지우지 않음)
+KNOWLEDGE_DB = os.environ.get("MBTA_KNOWLEDGE_DB") or os.path.expanduser("~/.local/share/mbta/knowledge.db")
+_OLD_KNOWLEDGE_DB = os.path.expanduser("~/.cache/mbta-knowledge.db")
+if not os.path.exists(KNOWLEDGE_DB) and os.path.exists(_OLD_KNOWLEDGE_DB) and not os.environ.get("MBTA_KNOWLEDGE_DB"):
+    os.makedirs(os.path.dirname(KNOWLEDGE_DB), exist_ok=True)
+    shutil.copy2(_OLD_KNOWLEDGE_DB, KNOWLEDGE_DB)
 KNOWLEDGE_LOCK = threading.Lock()
 SESSION_LOCK = threading.Lock()
 QUOTA_CACHE = {}
@@ -544,6 +549,81 @@ def export_all_wiki():
             conn.close()
     done = sum(1 for nid in ids if export_wiki_note(nid))
     return {"count": done, "total": len(ids), "path": _vault_dir()}
+
+
+def import_vault():
+    """볼트의 .md 를 DB 노트로 되살림 (이미 있는 id 는 건드리지 않음). DB 가 사라졌을 때 복구용."""
+    base = _vault_dir()
+    added = 0
+    with KNOWLEDGE_LOCK:
+        conn = _knowledge_conn()
+        try:
+            for path in glob.glob(os.path.join(base, "*", "*.md")):
+                try:
+                    text = open(path, encoding="utf-8").read()
+                    m = re.match(r"---\n(.*?)\n---\n# (.*?)\n\n(.*?)\n\n## 링크", text, re.S)
+                    if not m:
+                        continue
+                    fm = {}
+                    for line in m.group(1).splitlines():
+                        k, _, v = line.partition(":")
+                        fm[k.strip()] = v.strip()
+                    nid = fm.get("id", "")
+                    if not nid or conn.execute("SELECT 1 FROM notes WHERE id=?", (nid,)).fetchone():
+                        continue
+                    project = json.loads(fm.get("project") or '""')
+                    tags = ",".join(json.loads(fm.get("tags") or "[]"))
+                    files = ",".join(json.loads(fm.get("files") or "[]"))
+                    commit = json.loads(fm.get("commit") or '""')
+                    try:
+                        ts = int(datetime.datetime.strptime(fm.get("updated", ""), "%Y-%m-%d %H:%M").timestamp() * 1000)
+                    except ValueError:
+                        ts = int(os.path.getmtime(path) * 1000)
+                    title, summary = m.group(2), m.group(3)
+                    conn.execute("INSERT INTO notes(id, session_id, project, title, summary, tags, files, commit_hash, updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                                 (nid, nid if nid.startswith("sess_") else "", project, title, summary, tags, files, commit, ts))
+                    _index_note(conn, nid, project, title, summary, tags, files, commit)
+                    added += 1
+                except Exception:
+                    continue
+            conn.commit()
+        finally:
+            conn.close()
+    return added
+
+
+def backup_vault():
+    """볼트를 git 저장소로 두고 변경분을 커밋. 원격(origin)이 있으면 푸시도 시도. DB 사본도 함께 보관."""
+    base = _vault_dir()
+    if not os.path.isdir(base):
+        return
+    run = lambda *a: subprocess.run(["git", "-C", base, *a], capture_output=True, text=True, timeout=120)
+    if not os.path.isdir(os.path.join(base, ".git")):
+        run("init")
+    if os.path.exists(KNOWLEDGE_DB):
+        os.makedirs(os.path.join(base, "_db"), exist_ok=True)
+        try:
+            src = sqlite3.connect(KNOWLEDGE_DB)
+            dst = sqlite3.connect(os.path.join(base, "_db", "knowledge.db"))
+            src.backup(dst)
+            dst.close()
+            src.close()
+        except Exception:
+            pass
+    run("add", "-A")
+    run("-c", "user.name=mbta", "-c", "user.email=mbta@localhost", "commit", "-m", "위키 볼트 자동 백업 " + time.strftime("%Y-%m-%d %H:%M"))
+    if run("remote").stdout.strip():
+        run("push")
+
+
+def _vault_backup_loop():
+    while True:
+        try:
+            import_vault()
+            backup_vault()
+        except Exception:
+            pass
+        time.sleep(6 * 3600)
 
 
 def _query_tokens(query):
@@ -2344,9 +2424,12 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
 
 if __name__ == "__main__" and "--wiki-mcp" in sys.argv:
     wiki_mcp_main()
+elif __name__ == "__main__" and "--import-vault" in sys.argv:
+    print(f"볼트에서 노트 {import_vault()}건 가져옴")
 elif __name__ == "__main__":
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 8765), BridgeHandler)
     _jobs_load()
+    threading.Thread(target=_vault_backup_loop, daemon=True).start()
     load_or_create_bridge_token()
     if BRIDGE_REQUIRE_TOKEN:
         print(f"MbtA Bridge: X-MbtA-Token 검사 강제 (토큰 파일: {BRIDGE_TOKEN_PATH})")
