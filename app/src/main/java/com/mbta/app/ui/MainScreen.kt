@@ -872,10 +872,9 @@ fun MainScreen(
             runOrchestration(session, conn, textRaw, text)
         override suspend fun fetchProjectRules(cwd: String): String =
             GitBridgeClient.fetchProjectRules(cwd)
-        override suspend fun wikiContext(query: String, workDir: String, sessionId: String): String =
-            if (com.mbta.app.data.AppPrefs.isWikiRagEnabled(context)) {
-                GitBridgeClient.fetchWikiContext(query, workDir.trimEnd('/').substringAfterLast('/'), sessionId)
-            } else ""
+        override fun wikiRagOn(): Boolean = com.mbta.app.data.AppPrefs.isWikiRagEnabled(context)
+        override suspend fun wikiContext(query: String, workDir: String, sessionId: String, explicit: Boolean): String =
+            if (wikiRagOn()) GitBridgeClient.fetchWikiContext(query, workDir.trimEnd('/').substringAfterLast('/'), sessionId, explicit) else ""
     }
     chatRunner = ChatRunner(sessionRepo, chatState, gateway, scope, chatEnv)
 

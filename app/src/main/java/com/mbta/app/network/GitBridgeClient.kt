@@ -460,12 +460,12 @@ object GitBridgeClient {
     }
 
     /** 질문과 맞는 위키 노트를 AI 요청 앞에 붙일 글로 받음. 브릿지가 없거나 느리면(2.5초) 빈 글이라 전송을 막지 않음 */
-    suspend fun fetchWikiContext(query: String, project: String, excludeSessionId: String): String =
+    suspend fun fetchWikiContext(query: String, project: String, excludeSessionId: String, explicit: Boolean = false): String =
         kotlinx.coroutines.withTimeoutOrNull(2500) {
             withContext(Dispatchers.IO) {
                 runCatching {
                     fun enc(v: String) = java.net.URLEncoder.encode(v, "UTF-8")
-                    val req = Request.Builder().url("$BASE/knowledge/context?q=${enc(query.take(300))}&project=${enc(project)}&exclude=${enc(excludeSessionId)}").get().build()
+                    val req = Request.Builder().url("$BASE/knowledge/context?q=${enc(query.take(300))}&project=${enc(project)}&exclude=${enc(excludeSessionId)}${if (explicit) "&explicit=1" else ""}").get().build()
                     client.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) return@runCatching ""
                         json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["context"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -506,16 +506,16 @@ object GitBridgeClient {
         }.getOrNull()
     }
 
-    suspend fun fetchKnowledgeGraph(limit: Int = 40, center: String = ""): String = withContext(Dispatchers.IO) {
+    /** 그래프 뷰용 노드·링크 JSON 글. center 가 있으면 그 노트의 이웃 그래프. 실패하면 빈 글 */
+    suspend fun fetchWikiGraph(limit: Int = 40, center: String = ""): String = withContext(Dispatchers.IO) {
         runCatching {
             val req = Request.Builder().url("$BASE/knowledge/graph?limit=$limit&center=${java.net.URLEncoder.encode(center, "UTF-8")}").get().build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@runCatching ""
-                json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["mermaid"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                resp.body?.string().orEmpty().takeIf { runCatching { json.parseToJsonElement(it).jsonObject["nodes"] }.getOrNull() != null }.orEmpty()
             }
         }.getOrDefault("")
     }
-
     suspend fun refineKnowledge(
         model: String,
         apiKey: String = "",

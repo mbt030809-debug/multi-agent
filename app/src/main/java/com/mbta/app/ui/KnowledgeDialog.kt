@@ -52,7 +52,7 @@ internal fun KnowledgeDialog(
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<GitBridgeClient.KnowledgeItem>>(emptyList()) }
     var tags by remember { mutableStateOf(GitBridgeClient.WikiTags(emptyList(), emptyList())) }
-    var mermaid by remember { mutableStateOf("") }
+    var graph by remember { mutableStateOf("") }
     var status by remember { mutableStateOf<String?>(null) }
     var note by remember { mutableStateOf<GitBridgeClient.WikiNote?>(null) }
     fun search(q: String) {
@@ -66,7 +66,7 @@ internal fun KnowledgeDialog(
         scope.launch { note = GitBridgeClient.fetchWikiNote(id) ?: note.also { status = "노트를 열 수 없습니다" } }
     }
     LaunchedEffect(Unit) {
-        mermaid = GitBridgeClient.fetchKnowledgeGraph()
+        graph = GitBridgeClient.fetchWikiGraph()
         tags = GitBridgeClient.fetchWikiTags()
         results = GitBridgeClient.searchKnowledge("", limit = 20)
     }
@@ -115,7 +115,7 @@ internal fun KnowledgeDialog(
                     }) { Text("AI 심화 정리", fontSize = 11.sp) }
                     OutlinedButton(onClick = {
                         scope.launch {
-                            mermaid = GitBridgeClient.fetchKnowledgeGraph()
+                            graph = GitBridgeClient.fetchWikiGraph()
                             tags = GitBridgeClient.fetchWikiTags()
                         }
                     }) { Text("새로고침", fontSize = 11.sp) }
@@ -145,9 +145,9 @@ internal fun KnowledgeDialog(
                         }
                     }
                 }
-                if (mermaid.isNotBlank()) {
-                    Text("전체 연결관계 (최근 노트 60개 중 강한 연결, 프로젝트별 묶음)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    MermaidBlock(source = mermaid)
+                if (graph.isNotBlank()) {
+                    Text("전체 연결관계 (끌어서 이동·두 손가락 확대, 점을 누르면 이웃 강조, 한 번 더 누르면 열기)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    WikiGraphView(graph, onOpen = ::open)
                 }
             }
         },
@@ -189,11 +189,11 @@ private fun WikiNoteView(
             Text(r.reasons.joinToString(" · "), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
         }
     }
-    var graph by remember(note.id) { mutableStateOf("") }
-    OutlinedButton(onClick = { scope.launch { graph = if (graph.isBlank()) GitBridgeClient.fetchKnowledgeGraph(30, note.id) else "" } }) {
-        Text(if (graph.isBlank()) "이웃 그래프 보기" else "이웃 그래프 닫기", fontSize = 11.sp)
+    var localGraph by remember(note.id) { mutableStateOf("") }
+    OutlinedButton(onClick = { scope.launch { localGraph = if (localGraph.isBlank()) GitBridgeClient.fetchWikiGraph(30, note.id) else "" } }) {
+        Text(if (localGraph.isBlank()) "이웃 그래프 보기" else "이웃 그래프 닫기", fontSize = 11.sp)
     }
-    if (graph.isNotBlank()) MermaidBlock(source = graph)
+    if (localGraph.isNotBlank()) WikiGraphView(localGraph, onOpen = onOpen, height = 240.dp)
     if (note.revisions.size > 1) {
         Text("이력 ${note.revisions.size}건", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         note.revisions.drop(1).forEach { (ts, sm) ->

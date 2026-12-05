@@ -62,8 +62,10 @@ class ChatRunnerTest {
         var projects = mapOf("p" to Project(id = "p", name = "내 프로젝트", memoryText = "세션 프로젝트 지침"))
         var contextOn = false
         var wiki = ""
+        var wikiOn = false
         val wikiQueries = mutableListOf<String>()
-        override suspend fun wikiContext(query: String, workDir: String, sessionId: String): String { wikiQueries.add(query); return wiki }
+        override fun wikiRagOn() = wikiOn
+        override suspend fun wikiContext(query: String, workDir: String, sessionId: String, explicit: Boolean): String { wikiQueries.add(query); return wiki }
         override fun connectionList() = listOf(conn)
         override fun enabledConnections() = listOf(conn)
         override fun projectFor(session: AgentSession) = projects.getValue(session.projectId)
@@ -294,24 +296,71 @@ class ChatRunnerTest {
     }
 
     @Test
-    fun wikiContextIsPrependedToTheRequestButNotShownInTheChat() = runBlocking {
+    fun wikiHintIsPrependedButNothingIsFetchedUntilTheAiAsks() = runBlocking {
         val f = Fixture(this, api)
-        f.env.wiki = "[작업 위키: 참고]\n- 이전 작업 기록"
+        f.env.wikiOn = true
         f.runner.send(f.session, api, "질문")
         until { f.direct.replies.size == 1 }
-        assertEquals("[작업 위키: 참고]\n- 이전 작업 기록\n\n질문", f.direct.requests[0].prompt)
-        assertEquals(listOf("질문"), f.env.wikiQueries)
+        assertEquals(WikiLookup.HINT + "\n\n질문", f.direct.requests[0].prompt)
+        assertTrue(f.env.wikiQueries.isEmpty())
         assertEquals("질문", f.session.messages.first { it.role == MessageRole.USER }.content)
         f.direct.replies[0].complete(AgentReply("답"))
         until { f.state.sendingMap["s"] == false }
     }
     @Test
-    fun emptyWikiContextLeavesThePromptUntouched() = runBlocking {
+    fun noWikiHintWhenTheSettingIsOff() = runBlocking {
         val f = Fixture(this, api)
         f.runner.send(f.session, api, "질문")
         until { f.direct.replies.size == 1 }
         assertEquals("질문", f.direct.requests[0].prompt)
-        f.direct.replies[0].complete(AgentReply("답"))
+        f.direct.replies[0].complete(AgentReply("[[WIKI: 배터리]]"))  // 꺼져 있으면 조회하지 않고 그대로 보여줌
+        until { f.state.sendingMap["s"] == false }
+        assertEquals(1, f.direct.requests.size)
+        assertTrue(f.env.wikiQueries.isEmpty())
+    }
+    @Test
+    fun bridgeSessionGetsTheWikiHintOnlyOncePerRun() = runBlocking {
+        val f = Fixture(this, bridge)
+        f.env.wikiOn = true
+        f.runner.send(f.session, bridge, "하나")
+        until { f.direct.replies.size == 1 }
+        f.direct.replies[0].complete(AgentReply("답1"))
+        until { f.state.sendingMap["s"] == false }
+        f.runner.send(f.session, bridge, "둘")
+        until { f.direct.replies.size == 2 }
+        assertTrue(f.direct.requests[0].prompt.startsWith(WikiLookup.HINT))
+        assertEquals("둘", f.direct.requests[1].prompt)
+        f.direct.replies[1].complete(AgentReply("답2"))
+        until { f.state.sendingMap["s"] == false }
+    }
+    @Test
+    fun aiAskedLookupFetchesTheWikiAndSendsTheResultByItself() = runBlocking {
+        val f = Fixture(this, api)
+        f.env.wikiOn = true
+        f.env.wiki = "[작업 위키: 참고]\n- 배터리 기록"
+        f.runner.send(f.session, api, "배터리 왜 닳아?")
+        until { f.direct.replies.size == 1 }
+        f.direct.replies[0].complete(AgentReply("[[WIKI: 배터리 절전]]"))
+        until { f.direct.replies.size == 2 }
+        assertEquals(listOf("배터리 절전"), f.env.wikiQueries)
+        val second = f.direct.requests[1].prompt
+        assertTrue(second.contains("[위키 조회 결과: 배터리 절전]") && second.contains("- 배터리 기록"))
+        // 한 턴에 한 번만: 조회 결과를 받은 뒤 또 조회를 요청해도 되풀이하지 않고 그 답을 보여줌
+        f.direct.replies[1].complete(AgentReply("[[WIKI: 또 조회]]"))
+        until { f.state.sendingMap["s"] == false }
+        assertEquals(2, f.direct.requests.size)
+        assertEquals(listOf("배터리 절전"), f.env.wikiQueries)
+    }
+    @Test
+    fun lookupWithNoRecordsStillAnswersInsteadOfStalling() = runBlocking {
+        val f = Fixture(this, api)
+        f.env.wikiOn = true
+        f.runner.send(f.session, api, "질문")
+        until { f.direct.replies.size == 1 }
+        f.direct.replies[0].complete(AgentReply("[[WIKI: 없는 주제]]"))
+        until { f.direct.replies.size == 2 }
+        assertTrue(f.direct.requests[1].prompt.contains("관련 기록 없음"))
+        f.direct.replies[1].complete(AgentReply("모르겠습니다"))
         until { f.state.sendingMap["s"] == false }
     }
     @Test

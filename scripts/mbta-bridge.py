@@ -23,7 +23,7 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 16
+BRIDGE_VERSION = 17
 
 SESSION_FILE = os.path.expanduser("~/.cache/mbta-bridge-sessions.json")
 KNOWLEDGE_DB = os.path.expanduser("~/.cache/mbta-knowledge.db")
@@ -329,7 +329,7 @@ def _wiki_stem(title, note_id):
 
 
 _INJECTED_HEAD = ("[프로젝트 컨텍스트]", "[작업 위키", "[프로젝트 규칙]")
-_NOISE_TITLE = ("너는 이 작업의 지휘자다", "너는 지휘자의 지시를 받아 일하는", "아래 대화를 다음 턴에서도", "[지침 블록 오류]")
+_NOISE_TITLE = ("너는 이 작업의 지휘자다", "너는 지휘자의 지시를 받아 일하는", "아래 대화를 다음 턴에서도", "[지침 블록 오류]", "[위키 조회 결과")
 
 
 def _note_prompt(prompt):
@@ -596,9 +596,9 @@ def search_knowledge(query, limit=3, tag="", project="", exclude="", min_score=0
     ]
 
 
-def wiki_context(query, project="", exclude="", limit=3, max_chars=1400):
+def wiki_context(query, project="", exclude="", limit=3, max_chars=1400, min_score=2):
     """AI 요청 앞에 붙일 위키 참고 글. 질문과 맞는 노트 + 그 노트와 이어진 노트 2개까지. 맞는 게 없으면 빈 글."""
-    hits = [h for h in search_knowledge(query, limit=limit + 3, exclude=exclude, min_score=2, prefer=project) if not _is_noise_note(h["title"])][:limit]
+    hits = [h for h in search_knowledge(query, limit=limit + 3, exclude=exclude, min_score=min_score, prefer=project) if not _is_noise_note(h["title"])][:limit]
     if not hits:
         return ""
     seen = {h["session_id"] for h in hits} | {exclude}
@@ -624,90 +624,56 @@ def wiki_context(query, project="", exclude="", limit=3, max_chars=1400):
     return "\n".join(lines)[:max_chars]
 
 
-def _global_mermaid(conn, titles, limit):
-    """전체 연결관계: 최근 노트 60개 사이의 강한 연결(관련 3점 이상, 링크·전달)만, 프로젝트별 묶음으로. 파일·커밋 노드는 넣지 않음."""
-    rows = conn.execute("SELECT id, project FROM notes ORDER BY updated_at DESC LIMIT 60").fetchall()
-    project = {i: p or "-" for i, p in rows}
+def _graph_links(conn, titles, limit, center=""):
+    """그래프에 그릴 노트 사이 연결 (a, b, 점수, 이름). 중심이 있으면 그 노트의 이웃, 없으면 최근 노트 60개 사이의 강한 연결(관련 3점 이상·링크·전달)."""
     pairs = {}
     def put(a, b, score, label):
         key = frozenset((a, b))
         if len(key) == 2 and (key not in pairs or pairs[key][0] < score):
             pairs[key] = (score, a, b, label)
-    for nid in project:
-        if _is_noise_note(titles.get(nid)):
-            continue
-        for r in _related(conn, nid, 4):
-            if r["id"] in project and r["score"] >= 3 and not _is_noise_note(r["title"]):
-                put(nid, r["id"], r["score"], f"관련 {r['score']}")
-    for src, rel, dst in conn.execute("SELECT src, rel, dst FROM edges WHERE rel IN ('링크','전달')").fetchall():
-        if src in project and dst in project:
-            put(src, dst, 99, rel)
-    top = sorted(pairs.values(), key=lambda x: -x[0])[:limit]
-    if not top:
-        return "flowchart LR\n  empty[\"아직 노트 사이 연결이 없습니다\"]"
-    ids = {}
-    for _, a, b, _ in top:
-        for n in (a, b):
-            ids.setdefault(n, f"N{len(ids)}")
-    lines = ["flowchart LR"]
-    groups = {}
-    for n in ids:
-        groups.setdefault(project[n], []).append(n)
-    for gi, (proj, members) in enumerate(sorted(groups.items())):
-        lines.append(f'  subgraph G{gi}["{proj.replace(chr(34), chr(39))}"]')
-        for n in members:
-            lines.append(f'    {ids[n]}["{re.sub(chr(10) + "+|\\s+", " ", titles.get(n) or n).replace(chr(34), chr(39))[:24]}"]')
-        lines.append("  end")
-    for _, a, b, label in top:
-        lines.append(f"  {ids[a]} -->|{label}| {ids[b]}")
-    return "\n".join(lines)
+    if center:
+        for src, rel, dst in conn.execute("SELECT src, rel, dst FROM edges WHERE src=? OR dst=?", (center, center)).fetchall():
+            if src in titles and dst in titles:
+                put(src, dst, 99, rel)
+        for r in _related(conn, center, 6):
+            put(center, r["id"], r["score"], f"관련 {r['score']}")
+            for r2 in _related(conn, r["id"], 2):
+                if r2["id"] != center:
+                    put(r["id"], r2["id"], r2["score"], f"관련 {r2['score']}")
+    else:
+        recent = [i for (i,) in conn.execute("SELECT id FROM notes ORDER BY updated_at DESC LIMIT 60").fetchall() if not _is_noise_note(titles.get(i))]
+        ids = set(recent)
+        for nid in recent:
+            for r in _related(conn, nid, 4):
+                if r["id"] in ids and r["score"] >= 3:
+                    put(nid, r["id"], r["score"], f"관련 {r['score']}")
+        for src, rel, dst in conn.execute("SELECT src, rel, dst FROM edges WHERE rel IN ('링크','전달')").fetchall():
+            if src in ids and dst in ids:
+                put(src, dst, 99, rel)
+    return sorted(pairs.values(), key=lambda x: -x[0])[:limit]
 
 
-def build_knowledge_mermaid(limit=25, center=""):
-    """center 가 없으면 전체 연결 앞부분, 있으면 그 노트 중심 이웃 그래프(직접 연결 + 관련 노트 + 관련 노트의 관련 노트 2개씩)."""
+def build_knowledge_graph(limit=40, center=""):
+    """그래프 뷰용 데이터: 노드(id·제목·프로젝트·연결 수)와 링크(점수·이름). 앱이 힘 기반 배치로 그림."""
     with KNOWLEDGE_LOCK:
         conn = _knowledge_conn()
         try:
             titles = _note_titles(conn)
-            if center and center in titles:
-                edges = list(conn.execute("SELECT src, rel, dst FROM edges WHERE src=? OR dst=?", (center, center)).fetchall())
-                for r in _related(conn, center, 6):
-                    edges.append((center, f"관련 {r['score']}", r["id"]))
-                    for r2 in _related(conn, r["id"], 2):
-                        if r2["id"] != center:
-                            edges.append((r["id"], f"관련 {r2['score']}", r2["id"]))
-                seen, uniq = set(), []
-                for e in edges:
-                    key = (frozenset((e[0], e[2])), e[1].split()[0])
-                    if key not in seen:
-                        seen.add(key)
-                        uniq.append(e)
-                edges = uniq[:limit]
-            else:
-                return _global_mermaid(conn, titles, limit)
+            projects = dict(conn.execute("SELECT id, project FROM notes").fetchall())
+            center = center if center in titles else ""
+            links = _graph_links(conn, titles, limit, center)
         finally:
             conn.close()
-    if not edges:
-        return "flowchart LR\n  empty[\"아직 기록된 작업 연결이 없습니다\"]"
-    ids, lines = {}, ["flowchart LR"]
-    def nid(raw):
-        if raw not in ids:
-            ids[raw] = f"N{len(ids)}"
-        return ids[raw]
-    def label(raw):
-        txt = re.sub(r"\s+", " ", titles.get(raw) or raw)
-        return txt.replace('"', "'")[:36]
-    for src, rel, dst in edges:
-        s_, d_ = nid(src), nid(dst)
-        lines.append(f'  {s_}["{label(src)}"] -->|{rel}| {d_}["{label(dst)}"]')
-    others = [ids[r] for r in ids if r not in titles]  # 노트가 아닌 노드(파일·커밋)
-    lines.append("  classDef file fill:#2d3b4d,stroke:#5b7a99,color:#dbe7f3")
-    lines.append("  classDef center fill:#4a3b8c,stroke:#9d8cff,color:#ffffff")
-    if others:
-        lines.append("  class " + ",".join(others) + " file")
-    if center in ids:
-        lines.append(f"  class {ids[center]} center")
-    return "\n".join(lines)
+    degree = {}
+    for _, a, b, _ in links:
+        degree[a] = degree.get(a, 0) + 1
+        degree[b] = degree.get(b, 0) + 1
+    ids = list(degree) + ([center] if center and center not in degree else [])
+    return {
+        "nodes": [{"id": n, "title": re.sub(r"\s+", " ", titles.get(n) or n)[:40], "project": projects.get(n) or "-",
+                   "degree": degree.get(n, 0), "center": n == center} for n in ids],
+        "links": [{"source": a, "target": b, "score": sc, "rel": label} for sc, a, b, label in links],
+    }
 
 
 def _call_free_api(prompt, model, api_key, endpoint_url, kind):
@@ -1716,7 +1682,9 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
         elif self.path.startswith("/knowledge/context"):
             from urllib.parse import urlparse, parse_qs
             qs = parse_qs(urlparse(self.path).query)
-            ctx = wiki_context((qs.get("q") or [""])[0], project=(qs.get("project") or [""])[0], exclude=(qs.get("exclude") or [""])[0])
+            explicit = (qs.get("explicit") or [""])[0] == "1"  # AI 가 직접 조회한 경우: 기준을 낮추고 더 길게
+            ctx = wiki_context((qs.get("q") or [""])[0], project=(qs.get("project") or [""])[0], exclude=(qs.get("exclude") or [""])[0],
+                               limit=4 if explicit else 3, max_chars=2200 if explicit else 1400, min_score=1 if explicit else 2)
             self._send_json(200, {"context": ctx})
             return
         elif self.path.startswith("/knowledge/tags"):
@@ -1726,7 +1694,7 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             from urllib.parse import urlparse, parse_qs
             qs = parse_qs(urlparse(self.path).query)
             limit = int((qs.get("limit") or ["25"])[0] or 25)
-            self._send_json(200, {"mermaid": build_knowledge_mermaid(limit=limit, center=(qs.get("center") or [""])[0])})
+            self._send_json(200, build_knowledge_graph(limit=limit, center=(qs.get("center") or [""])[0]))
             return
         elif self.path.startswith("/commands"):
             from urllib.parse import urlparse, parse_qs

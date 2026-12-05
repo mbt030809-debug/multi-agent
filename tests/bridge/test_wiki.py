@@ -106,16 +106,6 @@ class WikiTest(unittest.TestCase):
         conn.close()
         self.assertEqual([r["id"] for r in bridge.get_wiki_note("a")["related"]], ["b"])
 
-    def test_이웃_그래프는_중심_노트와_파일_노드를_담는다(self):
-        bridge.record_knowledge("a", "배터리", "절전 핸드오프 개선", files=["x.kt"], project="p")
-        bridge.record_knowledge("b", "화면", "절전 핸드오프 확인", files=["x.kt"], project="p")
-        g = bridge.build_knowledge_mermaid(center="a")
-        self.assertIn("flowchart LR", g)
-        self.assertIn("x.kt", g)
-        self.assertIn("class N0 center", g)
-        self.assertIn("관련", g)
-        self.assertIn("flowchart LR", bridge.build_knowledge_mermaid())  # 중심 없으면 기존 전체 그래프
-
     def test_마크다운에_관련_노트가_들어간다(self):
         bridge.record_knowledge("abcdefgh1", "A", "절전 핸드오프", files=["x.kt"], project="proj")
         bridge.record_knowledge("zzzzzzzz2", "B", "절전 핸드오프", files=["x.kt"], project="proj")
@@ -149,21 +139,44 @@ class WikiTest(unittest.TestCase):
         self.assertEqual(bridge.wiki_context("작업 진행", project="p"), "")  # 모든 노트에 나오는 단어
         self.assertIn("특별", bridge.wiki_context("배터리 절전", project="p"))
 
-    def test_전체_연결_그래프는_프로젝트별_묶음으로_노트끼리_잇는다(self):
-        bridge.record_knowledge("a", "배터리\n절전", "절전 핸드오프 개선", files=["x.kt"], project="p1")
-        bridge.record_knowledge("b", "화면", "절전 핸드오프 확인", files=["x.kt"], project="p2")
-        g = bridge.build_knowledge_mermaid()
-        self.assertIn('subgraph G0["p1"]', g)
-        self.assertIn('subgraph G1["p2"]', g)
-        self.assertEqual(g.count("-->"), 1)
-        self.assertNotIn("\n절전", g)  # 노드 이름은 한 줄
-        self.assertNotIn("x.kt", g)  # 전체 그래프에는 파일 노드를 넣지 않음
-
     def test_통계에_색인_개수가_나온다(self):
         bridge.record_knowledge("a", "A", "내용 절전", files=["x.kt"], tags="UI", project="p")
         st = bridge.list_wiki_tags()["stats"]
         self.assertEqual(st["notes"], 1)
         self.assertEqual(st["index"]["file"], 1)
+
+    def test_전체_그래프는_노트끼리의_강한_연결을_노드와_링크로_준다(self):
+        bridge.record_knowledge("a", "배터리\n절전", "절전 핸드오프 개선", files=["x.kt"], project="p1")
+        bridge.record_knowledge("b", "화면", "절전 핸드오프 확인", files=["x.kt"], project="p2")
+        bridge.record_knowledge("c", "혼자", "전혀 다른 이야기", project="p2")
+        g = bridge.build_knowledge_graph()
+        self.assertEqual(sorted(n["id"] for n in g["nodes"]), ["a", "b"])  # 연결 없는 노트는 뺌
+        self.assertEqual({n["id"]: n["project"] for n in g["nodes"]}, {"a": "p1", "b": "p2"})
+        self.assertEqual({n["title"] for n in g["nodes"]}, {"배터리 절전", "화면"})  # 제목은 한 줄
+        self.assertTrue(all(n["degree"] == 1 for n in g["nodes"]))
+        self.assertEqual([(l["source"], l["target"]) for l in g["links"]] in ([("a", "b")], [("b", "a")]), True)
+
+    def test_이웃_그래프는_중심_노트를_표시하고_이웃을_담는다(self):
+        bridge.record_knowledge("a", "배터리", "절전 핸드오프 개선", files=["x.kt"], project="p")
+        bridge.record_knowledge("b", "화면", "절전 핸드오프 확인", files=["x.kt"], project="p")
+        bridge.record_knowledge("c", "혼자", "다른 이야기", project="p")
+        g = bridge.build_knowledge_graph(center="a")
+        self.assertEqual([n["id"] for n in g["nodes"] if n["center"]], ["a"])
+        self.assertEqual(sorted(n["id"] for n in g["nodes"]), ["a", "b"])
+        alone = bridge.build_knowledge_graph(center="c")  # 연결이 없어도 중심 노트는 보임
+        self.assertEqual([n["id"] for n in alone["nodes"]], ["c"])
+        self.assertEqual(alone["links"], [])
+
+    def test_위키_조회_결과_되돌림과_안내는_노트로_남기지_않는다(self):
+        bridge._auto_record("a", "[위키 조회 결과: 배터리]\n- 기록\n\n위 결과를 참고해 답해라", "답", "")
+        bridge._auto_record("b", "[작업 위키 안내] 이 앱에는 위키가 있다.\n\n배터리 고쳐줘", "고침", "")
+        self.assertIsNone(bridge.get_wiki_note("a"))
+        self.assertEqual(bridge.get_wiki_note("b")["title"], "배터리 고쳐줘")
+
+    def test_AI가_직접_조회하면_점수_기준을_낮춘다(self):
+        bridge.record_knowledge("a", "작업", "배터리 최적화 내용", project="p")
+        self.assertEqual(bridge.wiki_context("배터리"), "")  # 본문에만 한 번 나오면 자동 기준(2점)에 못 미침
+        self.assertIn("배터리 최적화", bridge.wiki_context("배터리", min_score=1))
 
 
 if __name__ == "__main__":

@@ -278,6 +278,20 @@ class ChatRunner(
             }
         }
 
+        /** 답이 `[[WIKI: 검색어]]` 한 줄이면 위키를 찾아 결과를 다음 글로 자동 전송. 시작했으면 true (대기열은 그 답이 끝난 뒤에 이어짐) */
+        fun startWikiLookup(answer: String): Boolean {
+            val query = WikiLookup.query(answer) ?: return false
+            if (!env.wikiRagOn() || targetConn.kind == ConnectionKind.TERMUX_CLI) return false
+            // 방금 보낸 글이 조회 결과였다면 이번 턴에는 이미 조회한 것이므로 되풀이하지 않음
+            val lastUser = repo.sessions.find { it.id == session.id }?.messages?.lastOrNull { it.role == MessageRole.USER }?.content.orEmpty()
+            if (WikiLookup.isResult(lastUser)) return false
+            scope.launch {
+                val found = runCatching { env.wikiContext(query, effectiveDir, session.id, explicit = true) }.getOrDefault("")
+                repo.sessions.find { it.id == session.id }?.let { send(it, conn, WikiLookup.followUp(query, found)) }
+            }
+            return true
+        }
+
         fun sendNextQueued() {
             val queued = state.queuedPromptsMap[session.id].orEmpty()
             // 질문이 떠 있으면 보관한 순서 그대로 두고 질문이 끝난 뒤에 보냄
@@ -326,6 +340,7 @@ class ChatRunner(
             }
             env.recordReplyUsage(targetConn, reply)
             if (env.currentActiveSessionId() != session.id) state.unreadDoneSessions[session.id] = true
+            if (startWikiLookup(answer)) return
             val replies = quickRepliesOf(answer)
             notifyAnswered(answer, replies)
             // 응답이 끝나면 대기 큐의 다음 메시지를 바로 보냄. 글 모양으로 질문을 추측해 보류하지 않음
@@ -367,6 +382,7 @@ class ChatRunner(
             if (env.currentActiveSessionId() != session.id && !deferError) state.unreadDoneSessions[session.id] = true
             if (error == null) {
                 state.autoRetryCountMap[session.id] = 0
+                if (startWikiLookup(assistantMsg.content)) return
                 notifyAnswered(assistantMsg.content, quickRepliesOf(assistantMsg.content))
             } else if (!deferError) {
                 env.notifyEvent(session.id, "❌ ${targetConn.labelIn(env.connectionList())} 작업 오류", error.take(140), true, listOf("Keep going"))
@@ -398,9 +414,12 @@ class ChatRunner(
             } else {
                 effectivePrompt
             }
-            // 셸 명령(TERMUX_CLI)에는 글을 덧붙이면 안 됨. 그 밖의 연결에는 질문과 맞는 위키 노트를 앞에 붙임
-            val wiki = if (targetConn.kind == ConnectionKind.TERMUX_CLI) "" else runCatching { env.wikiContext(cleanPrompt, effectiveDir, session.id) }.getOrDefault("")
-            val ragPrompt = if (wiki.isBlank()) finalPrompt else "$wiki\n\n$finalPrompt"
+            // 셸 명령(TERMUX_CLI)에는 글을 덧붙이면 안 됨. 그 밖의 연결에는 위키 조회 안내를 붙임.
+            // 웹·브릿지 세션은 대화가 이어져 한 번이면 되고, API 는 매번 대화를 다시 보내므로 매번 붙임
+            val hint = if (targetConn.kind == ConnectionKind.TERMUX_CLI || !env.wikiRagOn()) ""
+            else if ((isWeb || isBridgeKind) && !state.wikiHinted.add(session.id)) ""
+            else WikiLookup.HINT
+            val ragPrompt = if (hint.isBlank()) finalPrompt else "$hint\n\n$finalPrompt"
             val finalRequest = if (ragPrompt == request.prompt) request else request.copy(prompt = ragPrompt)
             val reply = gateway.ask(finalRequest, listener)
             listener.replyArrived = true

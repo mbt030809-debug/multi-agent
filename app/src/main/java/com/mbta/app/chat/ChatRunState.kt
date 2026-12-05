@@ -14,6 +14,8 @@ internal class LiveWebRun(val webKey: String, val kind: ConnectionKind, val spli
 class ChatRunState {
     // ChatRunner 는 화면을 다시 그릴 때마다 새로 만들어지므로 전송 사이에 이어져야 하는 값은 여기에 둠
     internal val liveWebRuns = mutableMapOf<String, LiveWebRun>()
+    /** 위키 조회 안내를 이미 보낸 세션 (웹·브릿지 세션은 대화가 이어지므로 앱을 켠 뒤 한 번이면 됨) */
+    internal val wikiHinted = mutableSetOf<String>()
     /** 바로 보내기를 누른 순서대로 처리 */
     internal val sendNowLocks = mutableMapOf<String, Mutex>()
     /** 세션별 전송 중 여부 */
