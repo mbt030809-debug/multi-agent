@@ -221,6 +221,8 @@ fun MainScreen(
     var sessionPendingDelete by remember { mutableStateOf<AgentSession?>(null) }
 
     val sendingMap = chatState.sendingMap
+    // AI 컨텍스트 압축이 진행 중인 세션 → 시작 시각(ms). 알림 줄 표시에 씀
+    val compactingMap = remember { androidx.compose.runtime.mutableStateMapOf<String, Long>() }
     val webQuestionMap = chatState.webQuestionMap
     val webActivityMap = chatState.webActivityMap
     val sessionDrafts = remember { SessionDraftStore() }
@@ -888,6 +890,7 @@ fun MainScreen(
             return
         }
         sendingMap[sessionId] = true
+        compactingMap[sessionId] = System.currentTimeMillis()
         showToast("AI로 컨텍스트 요약 중...", false)
         scope.launch {
             try {
@@ -933,6 +936,7 @@ fun MainScreen(
                 }
             } finally {
                 sendingMap[sessionId] = false
+                compactingMap.remove(sessionId)
             }
         }
     }
@@ -1867,6 +1871,7 @@ fun MainScreen(
                         onMergeSubagentWorktree = { runId -> mergeSubagentWorktree(primarySession.id, runId) },
                         onRemoveSubagentWorktree = { runId -> removeSubagentWorktree(primarySession.id, runId) },
                         onCompactSession = { compactSession(primarySession.id) },
+                        compactingSince = compactingMap[primarySession.id] ?: 0L,
                         onAttachOrchestration = { en, subs, maxR, sens ->
                             attachOrchestrationToSession(primarySession, en, subs, maxR, sens)
                         },
@@ -1937,6 +1942,7 @@ fun MainScreen(
                             onMergeSubagentWorktree = { runId -> mergeSubagentWorktree(primarySession.id, runId) },
                             onRemoveSubagentWorktree = { runId -> removeSubagentWorktree(primarySession.id, runId) },
                             onCompactSession = { compactSession(primarySession.id) },
+                            compactingSince = compactingMap[primarySession.id] ?: 0L,
                             onAttachOrchestration = { en, subs, maxR, sens ->
                                 attachOrchestrationToSession(primarySession, en, subs, maxR, sens)
                             },
@@ -2012,6 +2018,7 @@ fun MainScreen(
                             onMergeSubagentWorktree = { runId -> mergeSubagentWorktree((secondarySession ?: primarySession).id, runId) },
                             onRemoveSubagentWorktree = { runId -> removeSubagentWorktree((secondarySession ?: primarySession).id, runId) },
                             onCompactSession = { compactSession((secondarySession ?: primarySession).id) },
+                            compactingSince = compactingMap[(secondarySession ?: primarySession).id] ?: 0L,
                             onAttachOrchestration = { en, subs, maxR, sens ->
                                 attachOrchestrationToSession(secondarySession ?: primarySession, en, subs, maxR, sens)
                             },
@@ -2085,6 +2092,7 @@ fun MainScreen(
                             onMergeSubagentWorktree = { runId -> mergeSubagentWorktree(primarySession.id, runId) },
                             onRemoveSubagentWorktree = { runId -> removeSubagentWorktree(primarySession.id, runId) },
                             onCompactSession = { compactSession(primarySession.id) },
+                            compactingSince = compactingMap[primarySession.id] ?: 0L,
                             onAttachOrchestration = { en, subs, maxR, sens ->
                                 attachOrchestrationToSession(primarySession, en, subs, maxR, sens)
                             },
@@ -2160,6 +2168,7 @@ fun MainScreen(
                             onMergeSubagentWorktree = { runId -> mergeSubagentWorktree((secondarySession ?: primarySession).id, runId) },
                             onRemoveSubagentWorktree = { runId -> removeSubagentWorktree((secondarySession ?: primarySession).id, runId) },
                             onCompactSession = { compactSession((secondarySession ?: primarySession).id) },
+                            compactingSince = compactingMap[(secondarySession ?: primarySession).id] ?: 0L,
                             onAttachOrchestration = { en, subs, maxR, sens ->
                                 attachOrchestrationToSession(secondarySession ?: primarySession, en, subs, maxR, sens)
                             },

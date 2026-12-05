@@ -295,6 +295,8 @@ fun SessionPane(
     onMergeSubagentWorktree: (String) -> Unit = {},
     onRemoveSubagentWorktree: (String) -> Unit = {},
     onCompactSession: () -> Unit = {},
+    /** AI 가 컨텍스트를 압축하는 중이면 시작 시각(ms), 아니면 0 */
+    compactingSince: Long = 0L,
     onAttachOrchestration: (enabled: Boolean, subs: List<com.mbta.app.model.SubAgentConfig>, maxRounds: Int, sensitivity: String) -> Unit = { _, _, _, _ -> },
     onResetSubagents: () -> Unit = {},
     onToggleSkipPermissions: () -> Unit = {},
@@ -1117,6 +1119,17 @@ fun SessionPane(
                     NoticeAction("재시도", onClick = onRetryStalled)
                     NoticeAction("중지", onClick = onCancelSending)
                 }
+            }
+            if (compactingSince > 0L) {
+                // 압축이 끝나면 compactingSince 가 0 이 되어 이 줄은 저절로 사라짐
+                var nowMs by remember(compactingSince) { mutableStateOf(System.currentTimeMillis()) }
+                androidx.compose.runtime.LaunchedEffect(compactingSince) {
+                    while (true) {
+                        kotlinx.coroutines.delay(1000L)
+                        nowMs = System.currentTimeMillis()
+                    }
+                }
+                NoticeBar("컨텍스트 압축 중 · ${((nowMs - compactingSince) / 1000L).coerceAtLeast(0L)}초째 · 끝나면 자동으로 닫힘", alert = false, working = true) {}
             }
             var dismissedCompactAtCount by remember(session.id) { mutableStateOf(-1) }
             val compactReason = if (!isSending && !isSummarizing && webQuestion == null && session.messages.size != dismissedCompactAtCount) {
