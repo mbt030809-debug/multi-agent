@@ -45,7 +45,7 @@
 
 ### 2026-12-05: 사용자가 모르고 보낸 메시지 검토 — 지침 블록 파서 수정, 중복 전송 진단 기록 (브릿지 v21)
 
-- 검토(이 세션 기록의 사용자 메시지 121건): ① 같은 글이 3~32초 간격으로 두 번 도착한 곳이 있음(`중간 사고과정도 업데이트가 안되네` 3초, `Keep going` 9초 등) ② `Keep going` 은 앱이 만든 글: 입력칸이 빈 채 채찍 버튼(`SessionPane.kt`), 오류 알림 버튼(`MainScreen.kt`), 일시 오류 자동 재시도(`ChatRunner.finishDirect`, `autoResume` 설정, 5초 뒤 최대 2회) ③ `[지침 블록 오류]` 는 앱 파서 버그, `인덱싱과 관계 ⏎ ㅣ` 는 끝에 한글 조합 글자 하나가 붙은 것
+- 검토(이 세션 기록의 사용자 메시지 121건): ① 같은 글이 3~32초 간격으로 두 번 도착한 곳이 있음(`중간 사고과정도 업데이트가 안되네` 3초, `Keep going` 9초 등) ② `Keep going` 은 앱이 글을 채워 보내는 경로가 셋 있음: 채찍 버튼(`SessionPane.kt`, 사용자가 누르는 의도된 기능), 오류 알림 버튼(`MainScreen.kt`), 일시 오류 자동 재시도(`ChatRunner.finishDirect`, `autoResume` 설정, 5초 뒤 최대 2회). 세션 기록의 `Keep going` 이 이 중 어느 것인지는 구분되지 않으며, 사용자가 직접 보냈다고 확인한 것도 있음(이상한 요청 아님) ③ `[지침 블록 오류]` 는 앱 파서 버그, `인덱싱과 관계 ⏎ ㅣ` 는 끝에 한글 조합 글자 하나가 붙은 것
 - 중복 전송 원인: 확정하지 못함. 확인된 것 — test96(`launchMode=singleTask`) 이전에는 MainActivity 가 여러 개 쌓여 `ChatRunner` 가 화면마다 따로 돌았음(`duplicate-mainactivity-cause`). 현재 기기에는 MainActivity 1개. 그 뒤에도 몇 분 간격의 같은 글 반복이 남았지만 사용자가 선택지 칩을 다시 누른 것과 구분되지 않음. 코드의 재전송 경로(`sendNow`·`interrupt`·`sendQueuedNow`·`sendNextQueued`·`reattach`·알림 답장)는 읽어서 같은 글을 두 번 보내는 곳을 찾지 못함. 추측으로 막지 않고 진단 기록을 넣음
 - 수정: `ConductorProtocol` 의 블록 정규식이 여는 표시 `[[SUBAGENTS]]` 가 설명 글에 먼저 나오면 첫 표시부터 잡아 `Value ["SUBAGENTS"] … JSONArray` 오류가 나던 것. 몸통 안에 여는 표시가 다시 나오면 안 되게 해 마지막 블록을 씀(`<<SUBAGENTS>>` 도 같음). `ConductorTest` 1건 추가
 - 진단: 브릿지 v21 이 작업 요청마다 `~/.cache/mbta-dispatch.log` 에 시각·세션·request_id·글 해시를 남기고, 같은 세션에 같은 글이 120초 안에 다른 request_id 로 오면 `DUP-SUSPECT` 로 표시. 같은 request_id 는 `duplicate`(응답 유실 재시도, 정상). 다음에 중복이 생기면 이 파일로 앱이 두 번 보낸 것인지 브릿지가 못 걸러낸 것인지 갈림
