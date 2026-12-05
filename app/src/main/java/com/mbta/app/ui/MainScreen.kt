@@ -678,12 +678,9 @@ fun MainScreen(
                         if (sessionProject.memoryText.isNotBlank()) append("- 공용 지침: ${sessionProject.memoryText}\n")
                     }
                 } else ""
-                // Claude 브리지는 지휘 지시문을 시스템 프롬프트로 분리 전달, 그 외는 사용자 명령 앞에 붙임
-                val sysChannel = effectiveMainConn.kind == ConnectionKind.REMOTE_CONTROL &&
-                    effectiveMainConn.endpointUrl.lowercase().contains("/claude")
-                val firstPrompt = com.mbta.app.orch.ConductorProtocol.userPrompt(
-                    if (sysChannel) "" else instructions, projectContext, text
-                )
+                // 지휘 지시문은 매번 사용자 명령 앞에 붙임. Claude CLI 는 시스템 프롬프트를 세션을 만들 때 한 번만 적용해서,
+                // 오케스트레이션을 중간에 켠 세션이나 서브·기준을 바꾼 뒤에는 시스템 프롬프트로 보내도 메인이 받지 못함
+                val firstPrompt = com.mbta.app.orch.ConductorProtocol.userPrompt(instructions, projectContext, text)
                 val mainHistory = baseHistory.toMutableList()
                 var mainTurns = 0
 
@@ -708,7 +705,6 @@ fun MainScreen(
                             cliSessionId = session.cliSessionId,
                             effort = session.selectedEffort,
                             skipPermissions = session.skipPermissions,
-                            systemPrompt = if (sysChannel) instructions else ""
                         ),
                         object : AgentListener {
                             override fun onPartial(text: String) {
