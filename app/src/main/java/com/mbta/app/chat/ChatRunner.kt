@@ -483,6 +483,8 @@ class ChatRunner(
                     }
                 }
                 state.sendingMap[session.id] = false
+                // 기다리던 글이 있으면 멈춰 있지 않게 이어서 보냄 (앞 작업이 아직 돌면 브릿지 busy 대기로 순서가 지켜짐)
+                sendNextInQueue(session.id, conn)
                 return@launch
             }
             val shown = when {

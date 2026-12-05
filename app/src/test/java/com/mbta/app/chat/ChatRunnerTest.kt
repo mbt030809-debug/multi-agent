@@ -441,4 +441,54 @@ class ChatRunnerTest {
         assertEquals("받은 답", f.texts.last())
         assertEquals("", f.session.pendingRequestId)
     }
+
+    @Test
+    fun messageQueuedDuringReattachIsSentEvenWhenReattachFailsTemporarily() = runBlocking {
+        val f = Fixture(this, bridge, initial = interruptedBridgeSession("req_q"))
+        f.runner.reattach(f.session, bridge)
+        until { f.direct.replies.size == 1 }
+        f.runner.send(f.session, bridge, "다음 글")
+        assertEquals(listOf("다음 글"), f.state.queuedPromptsMap["s"])
+        f.direct.replies[0].complete(AgentReply(text = "", error = "로컬 브릿지 상태 조회가 연속 25회 실패해 중단했습니다."))
+        until { f.direct.replies.size == 2 }
+        assertEquals("다음 글", f.direct.requests[1].prompt)
+        assertFalse(f.direct.requests[1].reattach)
+        f.direct.replies[1].complete(AgentReply("답"))
+        until { f.state.sendingMap["s"] == false }
+    }
+
+    @Test
+    fun cancelRightAfterSendThenSendAgainRunsOnlyTheNewOne() = runBlocking {
+        val f = Fixture(this, bridge)
+        f.runner.send(f.session, bridge, "첫 글")
+        until { f.direct.replies.size == 1 }
+        f.runner.cancelSessionTask(f.session, bridge)?.join()
+        f.runner.send(f.session, bridge, "새 글")
+        until { f.direct.replies.size == 2 }
+        // 취소된 첫 요청의 늦은 답이 와도 새 요청 상태를 건드리지 않음
+        f.direct.replies[0].complete(AgentReply("늦게 온 첫 답"))
+        f.direct.replies[1].complete(AgentReply("새 답"))
+        until { f.state.sendingMap["s"] == false }
+        assertEquals("새 답", f.texts.last())
+        assertFalse(f.texts.contains("늦게 온 첫 답"))
+        assertTrue(f.direct.requests[0].requestId != f.direct.requests[1].requestId)
+    }
+
+    @Test
+    fun rapidConsecutiveSendsAreSentInOrderOneAtATime() = runBlocking {
+        val f = Fixture(this, bridge)
+        f.runner.send(f.session, bridge, "1")
+        f.runner.send(f.session, bridge, "2")
+        f.runner.send(f.session, bridge, "3")
+        until { f.direct.replies.size == 1 }
+        assertEquals(1, f.direct.requests.size)
+        f.direct.replies[0].complete(AgentReply("a1"))
+        until { f.direct.replies.size == 2 }
+        f.direct.replies[1].complete(AgentReply("a2"))
+        until { f.direct.replies.size == 3 }
+        f.direct.replies[2].complete(AgentReply("a3"))
+        until { f.state.sendingMap["s"] == false }
+        assertEquals(listOf("1", "2", "3"), f.direct.requests.map { it.prompt })
+        assertEquals(listOf("1", "a1", "2", "a2", "3", "a3"), f.texts)
+    }
 }
