@@ -13,8 +13,8 @@ android {
         applicationId = "com.mbta.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 245
-        versionName = "0.8.71-test118"
+        versionCode = 246
+        versionName = "0.8.71-test119"
     }
 
     signingConfigs {

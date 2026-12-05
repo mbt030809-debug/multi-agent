@@ -43,7 +43,7 @@
 
 ## 작업 기록
 
-### 2026-12-05: 웹 브리지 경계 정리 1단계 — 읽기 조회를 `WebQueries` 로 모음 (동작 변경 없음)
+### 2026-12-05: 웹 브리지 경계 정리 1단계 (APK `0.8.71-test119`(246) 빌드, 폰 확인 안 함) — 읽기 조회를 `WebQueries` 로 모음 (동작 변경 없음)
 - `model/WebQueries.kt` 신설(현재 URL·로그인·계정·사용량 3종·대화/세션 읽기·활동·명령 목록·모델 표시 이름·멈춤 초). `HeadlessWebBridge` 가 구현하고 `queries` 로 내놓음. 화면 호출 18곳을 `headlessWebBridge.queries.x()` 로 바꿈
 - `ExternalSessionItem` 을 `webview` → `model` 로 이동(인터페이스가 `agent`·`webview` 를 몰라도 되게)
 - 경계 시험의 화면 직접 호출 기준 48 → 30. 남은 것: 요청 조작(2단계)·창 수명(3단계)·진단(4단계)
