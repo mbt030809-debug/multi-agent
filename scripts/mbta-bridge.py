@@ -23,7 +23,7 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 20
+BRIDGE_VERSION = 21
 
 SESSION_FILE = os.path.expanduser("~/.cache/mbta-bridge-sessions.json")
 KNOWLEDGE_DB = os.environ.get("MBTA_KNOWLEDGE_DB") or os.path.expanduser("~/.cache/mbta-knowledge.db")
@@ -1013,6 +1013,36 @@ def _jobs_load():
                 JOBS_MAP[jid] = j
                 if j.get("request_id"):
                     JOBS_BY_REQ[j["request_id"]] = jid
+
+
+DISPATCH_LOG = os.environ.get("MBTA_DISPATCH_LOG") or os.path.expanduser("~/.cache/mbta-dispatch.log")
+_LAST_PROMPT = {}
+
+
+def log_dispatch(data, code, info):
+    """앱이 보낸 작업 요청을 시각·세션·request_id·글 해시로 남김. 같은 세션에 같은 글이 120초 안에 다른 request_id 로 오면
+    DUP-SUSPECT 로 표시(앱이 두 번 보낸 것). 같은 request_id 면 duplicate(응답 유실 재시도)라 정상. 진단용이라 실패해도 무시"""
+    try:
+        import hashlib
+        prompt = (data.get("prompt") or "")
+        # 앞에 붙는 지침·컨텍스트를 빼고 사용자 요청만 비교
+        body = prompt.rsplit("[사용자 요청]", 1)[-1].strip()
+        sid = data.get("mbta_session_id") or ""
+        rid = (data.get("request_id") or "")[:80]
+        h = hashlib.md5(body.encode("utf-8")).hexdigest()[:8]
+        now = time.time()
+        tag = ""
+        prev = _LAST_PROMPT.get(sid)
+        if prev and prev[0] == h and prev[1] != rid and now - prev[2] < 120:
+            tag = f" DUP-SUSPECT(앞 요청 {prev[1][:12]} 과 {int(now - prev[2])}초 차이)"
+        if code == 200 and not info.get("duplicate"):
+            _LAST_PROMPT[sid] = (h, rid, now)
+        os.makedirs(os.path.dirname(DISPATCH_LOG), exist_ok=True)
+        with open(DISPATCH_LOG, "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%m-%d %H:%M:%S')} {data.get('endpoint') or '/claude'} sess={sid[:12]} req={rid[:12]} code={code}"
+                    f"{' duplicate' if info.get('duplicate') else ''} md5={h} {body[:30]!r}{tag}\n")
+    except Exception:
+        pass
 
 
 def register_job(request_id, session_id):
@@ -2120,6 +2150,7 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             if endpoint not in ("/claude", "/agy"):
                 endpoint = "/agy"
             code, info = register_job(data.get("request_id"), data.get("mbta_session_id"))
+            log_dispatch(data, code, info)
             if code != 200 or info.get("duplicate"):
                 self._send_json(code, info)
                 return

@@ -44,6 +44,7 @@ class BridgeJobs(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)  # 기록 스레드가 끝난 뒤 쓰는 파일 때문
         bridge.JOBS_FILE = os.path.join(self.tmp.name, "jobs.json")
+        bridge.DISPATCH_LOG = os.path.join(os.path.dirname(os.path.join(self.tmp.name, "jobs.json")), 'dispatch.log')
         # 시험이 실제 지식 DB·위키 폴더에 노트를 남기지 않게 함
         bridge.KNOWLEDGE_DB = os.path.join(self.tmp.name, "knowledge.db")
         os.environ["MBTA_VAULT"] = os.path.join(self.tmp.name, "vault")

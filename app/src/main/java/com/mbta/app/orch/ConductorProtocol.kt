@@ -25,8 +25,9 @@ object ConductorProtocol {
     const val REPORT_LIMIT = 6000
     const val REPORT_TOTAL_LIMIT = 20000
 
-    private val markedBlock = Regex("\\[\\[SUBAGENTS]]([\\s\\S]*?)\\[\\[/SUBAGENTS]]", RegexOption.IGNORE_CASE)
-    private val legacyBlock = Regex("<<SUBAGENTS>>([\\s\\S]*?)<</SUBAGENTS>>", RegexOption.IGNORE_CASE)
+    // 몸통 안에 여는 표시가 또 나오면 안 됨: 설명 글에 `[[SUBAGENTS]]` 를 먼저 언급한 뒤 진짜 블록을 쓰면, 첫 표시부터 잡혀 JSON 이 깨졌음
+    private val markedBlock = Regex("\\[\\[SUBAGENTS]]((?:(?!\\[\\[SUBAGENTS]])[\\s\\S])*?)\\[\\[/SUBAGENTS]]", RegexOption.IGNORE_CASE)
+    private val legacyBlock = Regex("<<SUBAGENTS>>((?:(?!<<SUBAGENTS>>)[\\s\\S])*?)<</SUBAGENTS>>", RegexOption.IGNORE_CASE)
     /** 웹 화면이 <<SUBAGENTS>> 의 태그 부분을 지워 "<>" 만 남긴 형태 */
     private val strippedBlock = Regex("(?m)^[ \\t]*<>[ \\t]*$([\\s\\S]*?)^[ \\t]*<>[ \\t]*$")
     private val openMarker = Regex("\\[\\[SUBAGENTS]]|<<SUBAGENTS>>", RegexOption.IGNORE_CASE)

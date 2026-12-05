@@ -21,6 +21,17 @@ class ConductorTest {
     }
 
     @Test
+    fun markerMentionedInProseBeforeTheRealBlockDoesNotBreakIt() {
+        // 설명 글에 여는 표시를 먼저 언급하고 진짜 블록을 쓴 답: 예전에는 첫 표시부터 잡혀 `Value ["SUBAGENTS"]` JSON 오류가 났음
+        val text = "지침 블록은 ${ConductorProtocol.OPEN} 로 시작합니다.\n\n" + block("```json\n$two\n```")
+        val r = ConductorProtocol.parse(text, ids) as MainReply.Delegate
+        assertEquals(listOf("s1", "s2"), r.tasks.map { it.id })
+        assertTrue(r.preface.contains("로 시작합니다"))
+        val legacy = "앞 설명 <<SUBAGENTS>> 언급\n<<SUBAGENTS>>\n$two\n<</SUBAGENTS>>"
+        assertEquals(2, (ConductorProtocol.parse(legacy, ids) as MainReply.Delegate).tasks.size)
+    }
+
+    @Test
     fun parsesMarkersStrippedByWebPage() {
         val r = ConductorProtocol.parse("대신 이렇게 합니다.\n\n<>\n$two\n<>", ids)
         assertTrue(r is MainReply.Delegate)

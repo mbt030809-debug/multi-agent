@@ -88,6 +88,7 @@ class ClaudeCommand(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         bridge.JOBS_FILE = os.path.join(self.tmp.name, "jobs.json")
+        bridge.DISPATCH_LOG = os.path.join(os.path.dirname(os.path.join(self.tmp.name, "jobs.json")), 'dispatch.log')
         bridge.KNOWLEDGE_DB = os.path.join(self.tmp.name, "k.db")
         os.environ["MBTA_VAULT"] = os.path.join(self.tmp.name, "vault")
         self.cmds = []
