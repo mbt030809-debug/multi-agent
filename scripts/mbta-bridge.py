@@ -23,7 +23,7 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 21
+BRIDGE_VERSION = 22
 
 SESSION_FILE = os.path.expanduser("~/.cache/mbta-bridge-sessions.json")
 KNOWLEDGE_DB = os.environ.get("MBTA_KNOWLEDGE_DB") or os.path.expanduser("~/.cache/mbta-knowledge.db")
@@ -343,13 +343,15 @@ def _note_prompt(prompt):
 
 
 def _is_noise_note(title):
-    return (title or "").lstrip().startswith(_NOISE_TITLE)
+    t = (title or "").strip()
+    # "푸시"·`Keep going` 같은 짧은 명령뿐인 노트는 내용이 없어 저장·검색·주입에서 뺌
+    return t.startswith(_NOISE_TITLE) or t.lower() == "keep going"
 
 
 def _auto_record(session_id, prompt, resp_text, cwd):
     """CLI 답이 끝날 때마다 불림. 압축 요청 같은 앱 내부 요청은 노트로 남기지 않음."""
     q = _note_prompt(prompt)
-    if not q or _is_noise_note(q):
+    if not q or _is_noise_note(q) or len(q.strip()) < 6:  # 짧은 명령("푸시" 등)은 저장하지 않음
         return
     proj, gfiles, gcommit = _git_context(cwd)
     record_knowledge(session_id, q.split("\n")[0][:80], f"Q: {q[:200]}\nA: {resp_text[:500]}", files=gfiles, project=proj, commit_hash=gcommit)
@@ -596,9 +598,15 @@ def search_knowledge(query, limit=3, tag="", project="", exclude="", min_score=0
     ]
 
 
-def wiki_context(query, project="", exclude="", limit=3, max_chars=1400, min_score=2):
-    """AI 요청 앞에 붙일 위키 참고 글. 질문과 맞는 노트 + 그 노트와 이어진 노트 2개까지. 맞는 게 없으면 빈 글."""
-    hits = [h for h in search_knowledge(query, limit=limit + 3, exclude=exclude, min_score=min_score, prefer=project) if not _is_noise_note(h["title"])][:limit]
+def wiki_context(query, project="", exclude="", limit=3, max_chars=1400, min_score=2, strict=False):
+    """AI 요청 앞에 붙일 위키 참고 글. 질문과 맞는 노트 + 그 노트와 이어진 노트 2개까지. 맞는 게 없으면 빈 글.
+    strict(앱이 자동으로 붙일 때): 짧은 요청(`푸시`)에는 붙이지 않고, 프로젝트를 알면 그 프로젝트(와 폴더 없는 노트)만 씀"""
+    if strict and len(re.sub(r"\s+", "", query or "")) < 6:
+        return ""
+    found = search_knowledge(query, limit=limit + 6, exclude=exclude, min_score=min_score, prefer=project)
+    if strict and project:
+        found = [h for h in found if (h.get("project") or "-") in (project, "-")]
+    hits = [h for h in found if not _is_noise_note(h["title"])][:limit]
     if not hits:
         return ""
     seen = {h["session_id"] for h in hits} | {exclude}
@@ -611,7 +619,7 @@ def wiki_context(query, project="", exclude="", limit=3, max_chars=1400, min_sco
                     if r["id"] not in seen and len(linked) < 2:
                         seen.add(r["id"])
                         row = conn.execute("SELECT id, project, title, summary, tags, files, updated_at FROM notes WHERE id=?", (r["id"],)).fetchone()
-                        if row and not _is_noise_note(row[2]):
+                        if row and not _is_noise_note(row[2]) and not (strict and project and (row[1] or "-") not in (project, "-")):
                             linked.append({"session_id": row[0], "project": row[1], "title": row[2], "summary": row[3], "tags": row[4], "files": row[5], "updated_at": row[6], "linked": True})
         finally:
             conn.close()
@@ -1829,7 +1837,7 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             qs = parse_qs(urlparse(self.path).query)
             explicit = (qs.get("explicit") or [""])[0] == "1"  # AI 가 직접 조회한 경우: 기준을 낮추고 더 길게
             ctx = wiki_context((qs.get("q") or [""])[0], project=(qs.get("project") or [""])[0], exclude=(qs.get("exclude") or [""])[0],
-                               limit=4 if explicit else 3, max_chars=2200 if explicit else 1400, min_score=1 if explicit else 2)
+                               limit=4 if explicit else 3, max_chars=2200 if explicit else 1400, min_score=1 if explicit else 2, strict=not explicit)
             self._send_json(200, {"context": ctx})
             return
         elif self.path.startswith("/knowledge/tags"):

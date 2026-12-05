@@ -682,10 +682,8 @@ fun MainScreen(
                 } else ""
                 // 지휘 지시문은 매번 사용자 명령 앞에 붙임. Claude CLI 는 시스템 프롬프트를 세션을 만들 때 한 번만 적용해서,
                 // 오케스트레이션을 중간에 켠 세션이나 서브·기준을 바꾼 뒤에는 시스템 프롬프트로 보내도 메인이 받지 못함
-                val wikiContext = if (com.mbta.app.data.AppPrefs.isWikiRagEnabled(context)) {
-                    GitBridgeClient.fetchWikiContext(text, effectiveDir.trimEnd('/').substringAfterLast('/'), session.id)
-                } else ""
-                val firstPrompt = com.mbta.app.orch.ConductorProtocol.userPrompt(instructions, listOf(projectContext.trim(), wikiContext).filter { it.isNotBlank() }.joinToString("\n\n"), text)
+                // 위키는 요청에 자동으로 붙이지 않음(짧은 명령·다른 프로젝트 노트가 섞였음). 도구를 지원하는 메인은 필요할 때 직접 조회
+                val firstPrompt = com.mbta.app.orch.ConductorProtocol.userPrompt(instructions, projectContext.trim(), text)
                 val mainHistory = baseHistory.toMutableList()
                 var mainTurns = 0
 
@@ -710,6 +708,8 @@ fun MainScreen(
                             cliSessionId = session.cliSessionId,
                             effort = session.selectedEffort,
                             skipPermissions = session.skipPermissions,
+                            wikiTools = !isWebMain && com.mbta.app.data.AppPrefs.isWikiRagEnabled(context) &&
+                                com.mbta.app.chat.WikiLookup.hasNativeTools(effectiveMainConn),
                         ),
                         object : AgentListener {
                             override fun onPartial(text: String) {

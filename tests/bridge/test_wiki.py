@@ -135,9 +135,26 @@ class WikiTest(unittest.TestCase):
     def test_흔한_단어만_겹치면_RAG에_넣지_않는다(self):
         for i in range(10):
             bridge.record_knowledge(f"n{i}", f"작업 {i}", f"작업 진행 내용 {i}", project="p")
-        bridge.record_knowledge("x", "특별", "배터리 절전 핸드오프", project="p")
+        bridge.record_knowledge("x", "특별한 노트", "배터리 절전 핸드오프", project="p")
         self.assertEqual(bridge.wiki_context("작업 진행", project="p"), "")  # 모든 노트에 나오는 단어
         self.assertIn("특별", bridge.wiki_context("배터리 절전", project="p"))
+
+    def test_자동_주입은_짧은_요청에는_붙이지_않고_같은_프로젝트_노트만_쓴다(self):
+        bridge.record_knowledge("a", "배터리 절전 작업", "배터리 절전 모드 핸드오프 개선했습니다", project="MbtA")
+        bridge.record_knowledge("b", "배터리 절전 만화", "배터리 절전 만화앱 푸시 알림", project="comic", files=["x"])
+        bridge.record_knowledge("d", "Keep going", "배터리 절전 이어서", project="MbtA")
+        # 자동(strict): 짧은 요청은 아무것도 붙이지 않음
+        self.assertEqual(bridge.wiki_context("푸시", project="MbtA", strict=True), "")
+        auto = bridge.wiki_context("배터리 절전 어떻게 했지", project="MbtA", strict=True)
+        self.assertIn("배터리 절전 작업", auto)
+        self.assertNotIn("만화", auto)          # 다른 프로젝트 노트는 자동으로 섞지 않음
+        self.assertNotIn("Keep going", auto)    # 내용 없는 채찍 노트
+        # AI 가 직접 조회(explicit)할 때는 프로젝트를 넘나들 수 있음
+        self.assertIn("배터리 절전 만화", bridge.wiki_context("배터리 절전 만화", project="MbtA", min_score=1))
+
+    def test_Keep_going_뿐인_노트는_잡음(self):
+        self.assertTrue(bridge._is_noise_note("Keep going"))
+        self.assertFalse(bridge._is_noise_note("배터리 절전 고쳐줘"))
 
     def test_통계에_색인_개수가_나온다(self):
         bridge.record_knowledge("a", "A", "내용 절전", files=["x.kt"], tags="UI", project="p")
@@ -186,6 +203,25 @@ class WikiTest(unittest.TestCase):
         self.assertEqual({p["project"]: p["count"] for p in tags["projects"]}, {"p1": 1, "-": 1})
         self.assertEqual([r["session_id"] for r in bridge.search_knowledge("", project="p1")], ["a"])
         self.assertEqual([r["session_id"] for r in bridge.search_knowledge("", project="-")], ["b"])
+
+    def test_짧은_명령은_노트로_저장하지_않고_Keep_going_노트는_검색에서_뺀다(self):
+        for short in ("푸시", "Keep going", "keep going"):
+            bridge._auto_record("c1", "[프로젝트 컨텍스트]\n- 작업 경로: ~/x\n\n[사용자 요청]\n" + short, "답", "")
+        self.assertEqual(bridge.search_knowledge("", limit=10), [])  # 저장 자체를 안 함
+        bridge.record_knowledge("old", "Keep going", "Q: Keep going", project="")  # 예전에 저장된 것은 검색에서 뺌
+        self.assertEqual(bridge.search_knowledge("", limit=10), [])
+        bridge._auto_record("c2", "배터리 절전 모드 핸드오프 고쳐줘", "고쳤습니다", "")
+        self.assertEqual([r["session_id"] for r in bridge.search_knowledge("", limit=10)], ["c2"])
+
+    def test_자동_주입은_짧은_요청과_다른_프로젝트_노트를_붙이지_않는다(self):
+        bridge.record_knowledge("a", "배터리 절전 수정", "배터리 절전 모드 핸드오프 개선", files=["Power.kt"], project="MbtA")
+        bridge.record_knowledge("b", "배터리 절전 만화앱", "배터리 절전 모드 핸드오프 개선", files=["Power.kt"], project="comic")
+        long_q = "배터리 절전 모드 핸드오프 어떻게 했지"
+        auto = bridge.wiki_context(long_q, project="MbtA", strict=True)
+        self.assertIn("MbtA", auto)
+        self.assertNotIn("comic", auto)                                     # 자동 주입은 같은 프로젝트만
+        self.assertIn("comic", bridge.wiki_context(long_q, project="MbtA", strict=False))  # AI 가 직접 조회하면 전체
+        self.assertEqual(bridge.wiki_context("푸시", project="MbtA", strict=True), "")      # 짧은 요청에는 붙이지 않음
 
 
 if __name__ == "__main__":
