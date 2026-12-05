@@ -43,6 +43,13 @@
 
 ## 작업 기록
 
+### 2026-12-05: 알림 버튼 답이 세션을 열 때까지 안 보내지던 문제 (0.8.71-test104)
+
+- 증상(사용자 보고): 알림의 답변 버튼(허용·선택지 등)을 눌렀는데 앱이 안 열리고, 나중에 세션을 열 때까지 답이 안 보내짐
+- 원인 추정(실기기에서 재현·확인하지 못함): 기기는 Android SDK 37, 앱 targetSdk 35. 알림 버튼은 `PendingIntent.getActivity` 로 `MainActivity` 를 여는데, 만든 쪽의 백그라운드 실행 허용(`setPendingIntentCreatorBackgroundActivityStartMode`)이 없어 인텐트만 `onNewIntent` 로 전달되고 화면은 앞으로 오지 않은 것으로 보임. 그러면 답을 보내는 코드가 `MainScreen` 의 `LaunchedEffect` 안에 있어 화면이 다시 그려질 때(세션을 열 때)에야 돌았음
+- 수정 2가지: ① `NotificationHelper` 의 PendingIntent 에 백그라운드 실행 허용 옵션(API 34+) ② 화면과 무관하게 바로 처리 — `NotificationActionBridge.handler` 를 `MainScreen` 이 등록하고 `MainActivity.handleNotificationIntent` 가 앱이 떠 있으면 그 핸들러를 즉시 호출(세션 열기 + 답 전송). 앱이 꺼져 있다가 알림으로 시작된 경우는 기존처럼 `LaunchedEffect` 가 처리
+- 시험: 단위·구조 테스트 통과(알림·PendingIntent 동작은 단위 테스트로 확인할 수 없음). **실기기 미확인** — 설치 후 알림 버튼을 눌러 ① 앱이 앞으로 오는지 ② 앱이 안 와도 답이 바로 전송되는지 확인 필요
+
 ### 2026-12-05: 브릿지 업데이트 — 디스크 스크립트가 더 새로우면 교체, 설정에 '업데이트' 버튼 (0.8.71-test103, 브릿지 v13)
 
 - 원인: 앱의 재시작 기능(`BridgeBar`·`mbta-bridge.sh`)은 '앱이 요구하는 최소 버전'만 비교해, 떠 있는 브릿지가 최소 버전 이상이면 디스크에 더 새 스크립트가 있어도 교체하지 않았음. 브릿지만 고친 변경(v12 큰 프롬프트 수정)은 앱 빌드를 올리지 않으면 재시작 수단이 없었음

@@ -1097,33 +1097,39 @@ fun MainScreen(
         }
     }
 
+    /** 알림을 눌렀을 때: 그 세션을 열고, 알림 버튼 답이 있으면 바로 보냄 */
+    fun applyNotificationAction(targetSid: String, replyText: String?) {
+        val targetSess = sessions.find { it.id == targetSid } ?: return
+        if (targetSess.projectId != activeProjectId) {
+            activeProjectId = targetSess.projectId
+            store.saveActiveProjectId(targetSess.projectId)
+        }
+        activeSessionId = targetSess.id
+        store.saveActiveSessionId(targetSess.id)
+        unreadDoneSessions.remove(targetSess.id)
+        if (replyText.isNullOrBlank()) return
+        val targetConn = connections.find { it.id == targetSess.connectionId } ?: return
+        val isPermChoice = replyText in setOf("허용", "허용 안 함", "항상 허용", "거부")
+        if (isPermChoice && targetConn.usesHiddenWebBridge()) {
+            headlessWebBridge.clickWebActionButton(com.mbta.app.model.webSessionKey(targetConn.id, targetSess.id), replyText) { clicked ->
+                if (!clicked) chatRunner.send(targetSess, targetConn, replyText)
+            }
+        } else {
+            chatRunner.send(targetSess, targetConn, replyText)
+        }
+    }
+
+    // 앱이 이미 떠 있을 때는 화면이 앞으로 오기를 기다리지 않고 알림 버튼 답을 바로 처리 (화면이 멈춰 있으면 화면을 열 때까지 안 보내지던 문제)
+    DisposableEffect(Unit) {
+        NotificationActionBridge.handler = ::applyNotificationAction
+        onDispose { NotificationActionBridge.handler = null }
+    }
+
+    // 앱이 꺼져 있다가 알림으로 시작된 경우: 시작 인텐트에 담긴 값을 처리
     LaunchedEffect(pendingNotifSessionId, pendingNotifReply) {
         val targetSid = pendingNotifSessionId ?: return@LaunchedEffect
-        val targetSess = sessions.find { it.id == targetSid }
-        if (targetSess != null) {
-            if (targetSess.projectId != activeProjectId) {
-                activeProjectId = targetSess.projectId
-                store.saveActiveProjectId(targetSess.projectId)
-            }
-            activeSessionId = targetSess.id
-            store.saveActiveSessionId(targetSess.id)
-            unreadDoneSessions.remove(targetSess.id)
-            val replyPair = pendingNotifReply
-            if (replyPair != null && replyPair.first == targetSess.id) {
-                val targetConn = connections.find { it.id == targetSess.connectionId }
-                if (targetConn != null) {
-                    val replyText = replyPair.second
-                    val isPermChoice = replyText in setOf("허용", "허용 안 함", "항상 허용", "거부")
-                    if (isPermChoice && targetConn.usesHiddenWebBridge()) {
-                        headlessWebBridge.clickWebActionButton(com.mbta.app.model.webSessionKey(targetConn.id, targetSess.id), replyText) { clicked ->
-                            if (!clicked) chatRunner.send(targetSess, targetConn, replyText)
-                        }
-                    } else {
-                        chatRunner.send(targetSess, targetConn, replyText)
-                    }
-                }
-            }
-        }
+        val replyPair = pendingNotifReply
+        applyNotificationAction(targetSid, replyPair?.takeIf { it.first == targetSid }?.second)
         onConsumeNotifAction()
     }
 

@@ -42,6 +42,15 @@ class MainActivity : ComponentActivity() {
         if (notifId > 0) NotificationHelper.cancel(this, notifId)
         val sid = intent.getStringExtra(NotificationHelper.EXTRA_SESSION_ID)
         val quickReply = intent.getStringExtra(NotificationHelper.EXTRA_QUICK_REPLY)
+        // 화면이 이미 있으면 앞으로 오기를 기다리지 않고 바로 처리 (앞으로 못 오는 상태에서도 답이 전송되도록)
+        val live = com.mbta.app.ui.NotificationActionBridge.handler
+        if (!sid.isNullOrBlank() && live != null) {
+            intent.removeExtra(NotificationHelper.EXTRA_SESSION_ID)
+            intent.removeExtra(NotificationHelper.EXTRA_QUICK_REPLY)
+            intent.removeExtra(NotificationHelper.EXTRA_NOTIF_ID)
+            live(sid, quickReply)
+            return
+        }
         if (!sid.isNullOrBlank()) {
             pendingNotifSessionId = sid
             if (!quickReply.isNullOrBlank()) {
