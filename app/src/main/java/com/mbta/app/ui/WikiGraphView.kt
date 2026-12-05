@@ -62,8 +62,8 @@ var G = ForceGraph()(el)
     ctx.beginPath(); ctx.arc(n.x, n.y, n.r, 0, 6.2832); ctx.fillStyle = color(n); ctx.fill();
     if (n === selected) { ctx.lineWidth = 2 / k; ctx.strokeStyle = '#ffd54a'; ctx.stroke(); }
     // 이름은 항상 표시(화면에서 같은 크기). 선택 중이면 이웃만 밝게
-    ctx.font = (10 / k) + 'px sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#e6e6e6';
-    ctx.fillText(n.title.length > 14 ? n.title.slice(0, 14) + '…' : n.title, n.x, n.y + n.r + 10 / k);
+    ctx.font = (8 / k) + 'px sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#e6e6e6';
+    ctx.fillText(n.title.length > 14 ? n.title.slice(0, 14) + '…' : n.title, n.x, n.y + n.r + 8 / k);
     ctx.globalAlpha = 1;
   })
   .nodePointerAreaPaint(function (n, c, ctx) { ctx.fillStyle = c; ctx.beginPath(); ctx.arc(n.x, n.y, n.r + 4, 0, 6.2832); ctx.fill(); })
@@ -114,9 +114,15 @@ internal fun WikiGraphView(graphJson: String, onOpen: (String) -> Unit, height: 
                         @JavascriptInterface
                         fun open(id: String) { post { latestOpen.value(id) } }
                     }, "Android")
-                    // 그래프를 끌 때 바깥 스크롤이 가로채지 않게 함
+                    // 그래프를 끌거나 두 손가락으로 확대하는 동안 바깥 스크롤이 가로채지 않게 함.
+                    // 처음 닿을 때만이 아니라 두 번째 손가락·움직임마다 다시 요청하고, 손을 떼면 풀어 줌
+                    isNestedScrollingEnabled = false
+                    overScrollMode = android.view.View.OVER_SCROLL_NEVER
                     setOnTouchListener { v, e ->
-                        if (e.actionMasked == MotionEvent.ACTION_DOWN) v.parent?.requestDisallowInterceptTouchEvent(true)
+                        when (e.actionMasked) {
+                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.parent?.requestDisallowInterceptTouchEvent(false)
+                            else -> v.parent?.requestDisallowInterceptTouchEvent(true)
+                        }
                         false
                     }
                     loadDataWithBaseURL(null, WikiGraphHtml.page(graphJson, graphLib(context)), "text/html", "utf-8", null)
