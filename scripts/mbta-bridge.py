@@ -23,7 +23,7 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 11
+BRIDGE_VERSION = 12
 
 SESSION_FILE = os.path.expanduser("~/.cache/mbta-bridge-sessions.json")
 KNOWLEDGE_DB = os.path.expanduser("~/.cache/mbta-knowledge.db")
@@ -867,23 +867,40 @@ def release_run_state(progress_key, proc):
             PROGRESS_MAP.pop(progress_key, None)
 
 
-def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, session_key=""):
+# 한 인자의 길이 한도(리눅스 MAX_ARG_STRLEN 128KB)를 넘지 않도록, 이 크기를 넘는 프롬프트는 인자 대신 표준입력으로 보냄
+ARG_PROMPT_LIMIT = 60_000
+
+
+def prompt_too_big_for_argv(prompt):
+    return len(prompt.encode("utf-8")) > ARG_PROMPT_LIMIT
+
+
+def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, session_key="", stdin_text=None):
     expanded = os.path.expanduser(cwd.strip()) if isinstance(cwd, str) and cwd.strip() else ""
     work_dir = expanded if (expanded and os.path.isdir(expanded)) else None
     if not progress_key:
-        return subprocess.run(cmd, cwd=work_dir, capture_output=True, text=True, timeout=timeout)
+        return subprocess.run(cmd, cwd=work_dir, capture_output=True, text=True, timeout=timeout, input=stdin_text)
     with PROGRESS_LOCK:
-        PROGRESS_MAP[progress_key] = [f"▶ {' '.join(cmd[:3])} 실행 중..."]
+        PROGRESS_MAP[progress_key] = [f"▶ {' '.join(cmd[:2])} 실행 중..."]
         ACTIVE_STARTED[progress_key] = time.time()
     proc = subprocess.Popen(
         cmd,
         cwd=work_dir,
+        stdin=subprocess.PIPE if stdin_text is not None else None,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
     )
     with PROGRESS_LOCK:
         ACTIVE_PROCS[progress_key] = proc
+    if stdin_text is not None:
+        def _feed_stdin():
+            try:
+                proc.stdin.write(stdin_text)
+                proc.stdin.close()
+            except Exception:
+                pass
+        threading.Thread(target=_feed_stdin, daemon=True).start()
     stderr_lines = []
     stdout_lines = []
     final_result = None
@@ -1707,7 +1724,9 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             permission_mode = (data.get("permission_mode") or "").strip()
             extra_sys = (data.get("system_prompt") or "").strip()
             sys_prompt = ASK_SYSTEM_PROMPT + (("\n\n" + extra_sys) if extra_sys else "")
-            cmd = ["claude", "-p", prompt, "--output-format", "stream-json", "--verbose",
+            # 아주 큰 프롬프트는 인자로 넘기면 OS 한도를 넘어 실행조차 안 되므로 표준입력으로 보냄
+            via_stdin = prompt_too_big_for_argv(prompt)
+            cmd = ["claude", "-p"] + ([] if via_stdin else [prompt]) + ["--output-format", "stream-json", "--verbose",
                    "--append-system-prompt", sys_prompt]
             if data.get("model"):
                 cmd.extend(["--model", data["model"]])
@@ -1726,7 +1745,12 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                 if cli_sid:
                     cmd.extend(["--resume", cli_sid])
             ASK_CAPTURE.pop(mbta_session_id, None)
-            proc = run_cli(cmd, cwd=cwd, progress_key=mbta_session_id, stream_mode=True, session_key=key)
+            try:
+                extra = {"stdin_text": prompt} if via_stdin else {}
+                proc = run_cli(cmd, cwd=cwd, progress_key=mbta_session_id, stream_mode=True, session_key=key, **extra)
+            except OSError as e:
+                self._send_json(500, {"error": f"claude 를 실행하지 못했습니다: {e}"})
+                return
             if proc.returncode != 0:
                 self._send_json(500, {"error": proc.stderr or proc.stdout or "claude failed"})
                 return
@@ -1763,6 +1787,10 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if self.path == "/agy":
+            if prompt_too_big_for_argv(prompt):
+                # agy 는 프롬프트를 인자로만 받으므로 OS 한도를 넘는 글은 실행 전에 알림 (예전에는 실행 실패로 연결이 끊김)
+                self._send_json(413, {"error": f"프롬프트가 너무 커서 agy 로 보낼 수 없습니다 ({len(prompt.encode('utf-8')):,} 바이트, 한도 {ARG_PROMPT_LIMIT:,}). 컨텍스트를 압축한 뒤 다시 보내 주세요."})
+                return
             key = f"agy:{mbta_session_id}" if mbta_session_id else ""
             cwd = (data.get("cwd") or "").strip()
             model = normalize_agy_model(data.get("model") or "")
