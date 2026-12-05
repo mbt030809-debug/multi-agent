@@ -8,7 +8,7 @@ const vm = require('node:vm');
 const SRC = fs.readFileSync(path.join(__dirname, '../../app/src/main/java/com/mbta/app/ui/WikiGraphView.kt'), 'utf8');
 const SCRIPT = SRC.slice(SRC.indexOf('<script>') + 8, SRC.indexOf('</script>'));
 
-function load(data) {
+function load(data, size) {
   const handlers = {};
   const opened = [];
   const rafs = [];
@@ -19,7 +19,8 @@ function load(data) {
   });
   const canvas = { getContext: () => ctx, style: {}, addEventListener: (n, f) => { handlers[n] = f; }, setPointerCapture() {} };
   const tip = { textContent: '' };
-  const win = { innerWidth: 300, innerHeight: 300, devicePixelRatio: 1, addEventListener() {}, Android: { open: (id) => opened.push(id) } };
+  const winHandlers = {};
+  const win = { innerWidth: size === 0 ? 0 : 300, innerHeight: size === 0 ? 0 : 300, devicePixelRatio: 1, addEventListener: (n, f) => { winHandlers[n] = f; }, Android: { open: (id) => opened.push(id) } };
   const sandbox = {
     window: win, Android: win.Android, Math, Object, Array, JSON,
     document: { getElementById: (id) => (id === 'c' ? canvas : tip) },
@@ -30,7 +31,7 @@ function load(data) {
   const frames = () => { for (let i = 0; i < 400 && rafs.length; i++) rafs.shift()(); };
   const pos = (id) => { const n = sandbox.nodes.find((x) => x.id === id); return { x: n.x * sandbox.view.k + sandbox.view.x, y: n.y * sandbox.view.k + sandbox.view.y }; };
   const ev = (type, id, x, y) => handlers[type]({ pointerId: id, clientX: x, clientY: y });
-  return { sandbox, handlers, opened, tip, drawn, frames, pos, ev };
+  return { win, winHandlers, sandbox, handlers, opened, tip, drawn, frames, pos, ev };
 }
 
 const DATA = {
@@ -114,8 +115,29 @@ test('힘 배치가 끝나면 노드가 겹치지 않고 화면 안에 모인다
   g.frames();
   const ns = g.sandbox.nodes;
   assert.ok(ns.every((n) => Number.isFinite(n.x) && Number.isFinite(n.y)));
-  assert.ok(ns.every((n) => n.x > -200 && n.x < 500 && n.y > -200 && n.y < 500));
+  assert.ok(ns.every((n) => { const p = g.pos(n.id); return p.x > 0 && p.x < 300 && p.y > 0 && p.y < 300; }), '모든 노드가 화면 안에 보임');
   let minD = 1e9;
   for (let i = 0; i < ns.length; i++) for (let j = i + 1; j < ns.length; j++) minD = Math.min(minD, Math.hypot(ns[i].x - ns[j].x, ns[i].y - ns[j].y));
   assert.ok(minD > 3, 'min distance ' + minD);
+});
+
+test('웹 창 크기가 0 일 때 시작해도 크기가 정해지면 노드가 화면 안에 보인다', () => {
+  const g = load(DATA, 0);
+  g.frames();
+  g.win.innerWidth = 300; g.win.innerHeight = 300;
+  g.winHandlers.resize();
+  g.frames();
+  for (const n of g.sandbox.nodes) {
+    const p = g.pos(n.id);
+    assert.ok(p.x > 0 && p.x < 300 && p.y > 0 && p.y < 300, n.id + ' 가 화면 밖: ' + JSON.stringify(p));
+  }
+});
+
+test('손으로 움직인 뒤에는 자동 맞춤이 화면을 되돌리지 않는다', () => {
+  const g = load(DATA);
+  g.frames();
+  g.ev('pointerdown', 1, 5, 5); g.ev('pointermove', 1, 55, 5); g.ev('pointerup', 1, 55, 5);
+  const x = g.sandbox.view.x;
+  g.frames();
+  assert.equal(g.sandbox.view.x, x);
 });

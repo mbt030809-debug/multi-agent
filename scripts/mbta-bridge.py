@@ -23,7 +23,7 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 17
+BRIDGE_VERSION = 18
 
 SESSION_FILE = os.path.expanduser("~/.cache/mbta-bridge-sessions.json")
 KNOWLEDGE_DB = os.path.expanduser("~/.cache/mbta-knowledge.db")
@@ -473,7 +473,7 @@ def list_wiki_tags():
     with KNOWLEDGE_LOCK:
         conn = _knowledge_conn()
         try:
-            rows = conn.execute("SELECT tags, project FROM notes").fetchall()
+            rows = [r[:2] for r in conn.execute("SELECT tags, project, title FROM notes").fetchall() if not _is_noise_note(r[2])]
         finally:
             conn.close()
     counts, projects = {}, {}
@@ -486,10 +486,10 @@ def list_wiki_tags():
     for tags, project in rows:
         for t in _split_tags(tags):
             counts[t] = counts.get(t, 0) + 1
-        projects[project or ""] = projects.get(project or "", 0) + 1
+        projects[project or "-"] = projects.get(project or "-", 0) + 1  # 프로젝트가 없는 노트는 "-" 폴더
     return {
         "tags": [{"tag": t, "count": c} for t, c in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))],
-        "projects": [{"project": p, "count": c} for p, c in sorted(projects.items(), key=lambda kv: (-kv[1], kv[0])) if p],
+        "projects": [{"project": p, "count": c} for p, c in sorted(projects.items(), key=lambda kv: (-kv[1], kv[0]))],
         "stats": {"notes": len(rows), "index": index},
     }
 
@@ -575,7 +575,7 @@ def search_knowledge(query, limit=3, tag="", project="", exclude="", min_score=0
             return []
     scored = []
     for r in rows:
-        if r[0] == exclude or (project and (r[1] or "") != project):
+        if r[0] == exclude or _is_noise_note(r[2]) or (project and (r[1] or "-") != project):
             continue
         if tag and tag.lstrip("#").lower() not in [t.lower() for t in _split_tags(r[4])]:
             continue

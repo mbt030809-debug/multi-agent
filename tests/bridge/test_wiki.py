@@ -178,6 +178,15 @@ class WikiTest(unittest.TestCase):
         self.assertEqual(bridge.wiki_context("배터리"), "")  # 본문에만 한 번 나오면 자동 기준(2점)에 못 미침
         self.assertIn("배터리 최적화", bridge.wiki_context("배터리", min_score=1))
 
+    def test_폴더_목록과_검색은_앱_내부_노트를_빼고_프로젝트_없는_노트는_대시_폴더에_둔다(self):
+        bridge.record_knowledge("a", "배터리", "절전 내용", project="p1")
+        bridge.record_knowledge("b", "프로젝트 없음", "내용", project="")
+        bridge.record_knowledge("n", "너는 이 작업의 지휘자다. 서브", "지시문", project="p1")  # 예전에 저장된 앱 내부 노트
+        tags = bridge.list_wiki_tags()
+        self.assertEqual({p["project"]: p["count"] for p in tags["projects"]}, {"p1": 1, "-": 1})
+        self.assertEqual([r["session_id"] for r in bridge.search_knowledge("", project="p1")], ["a"])
+        self.assertEqual([r["session_id"] for r in bridge.search_knowledge("", project="-")], ["b"])
+
 
 if __name__ == "__main__":
     unittest.main()

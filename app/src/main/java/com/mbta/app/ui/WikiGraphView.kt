@@ -35,7 +35,7 @@ var byId = {};
 var nodes = DATA.nodes.map(function (n, i) {
   var a = i * 2.4, r = 18 * Math.sqrt(i + 1);
   var o = { id: n.id, title: n.title, project: n.project, degree: n.degree, center: !!n.center,
-            x: W / 2 + r * Math.cos(a), y: H / 2 + r * Math.sin(a), vx: 0, vy: 0, fixed: false,
+            x: r * Math.cos(a), y: r * Math.sin(a), vx: 0, vy: 0, fixed: false,
             r: 4 + Math.sqrt(n.degree) * 2.6, nb: {} };
   byId[n.id] = o; return o;
 });
@@ -45,7 +45,7 @@ var links = DATA.links.map(function (l) {
   return { s: s, t: t, score: l.score, rel: l.rel };
 });
 var view = { x: 0, y: 0, k: 1 };
-var alpha = 1, selected = null, drag = null, dirty = true, running = false;
+var alpha = 1, selected = null, drag = null, dirty = true, running = false, touched = false;
 var projects = {}; nodes.forEach(function (n) { projects[n.project] = true; });
 function color(n) { return n.center ? '#ffffff' : 'hsl(' + hue(n.project) + ',55%,62%)'; }
 
@@ -62,13 +62,20 @@ function tick() {
     l.s.vx += ddx; l.s.vy += ddy; l.t.vx -= ddx; l.t.vy -= ddy;
   });
   nodes.forEach(function (n) {
-    n.vx += (W / 2 - n.x) * 0.006 * alpha; n.vy += (H / 2 - n.y) * 0.006 * alpha;
+    n.vx -= n.x * 0.006 * alpha; n.vy -= n.y * 0.006 * alpha;
     if (n.fixed) { n.vx = 0; n.vy = 0; return; }
     n.vx *= 0.82; n.vy *= 0.82; n.x += n.vx; n.y += n.vy;
   });
   alpha *= 0.99;
 }
 
+function fit() {
+  if (!nodes.length || W < 10 || H < 10) return;
+  var x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  nodes.forEach(function (n) { x0 = Math.min(x0, n.x - n.r); x1 = Math.max(x1, n.x + n.r); y0 = Math.min(y0, n.y - n.r - 12); y1 = Math.max(y1, n.y + n.r + 14); });
+  var k = Math.max(0.3, Math.min(1.4, (W - 24) / Math.max(x1 - x0, 1), (H - 24) / Math.max(y1 - y0, 1)));
+  view.k = k; view.x = W / 2 - (x0 + x1) / 2 * k; view.y = H / 2 - (y0 + y1) / 2 * k;
+}
 function sx(n) { return n.x * view.k + view.x; }
 function sy(n) { return n.y * view.k + view.y; }
 function draw() {
@@ -100,6 +107,7 @@ function draw() {
 function frame() {
   running = false;
   if (alpha > 0.03) { tick(); dirty = true; }
+  if (!touched) { fit(); dirty = true; }
   if (dirty) { draw(); dirty = false; }
   if (alpha > 0.03 || drag) { running = true; requestAnimationFrame(frame); }
 }
@@ -120,6 +128,7 @@ function setTip() {
 var pts = {}, pinch = null;
 function count() { return Object.keys(pts).length; }
 cv.addEventListener('pointerdown', function (e) {
+  touched = true;
   cv.setPointerCapture && cv.setPointerCapture(e.pointerId);
   pts[e.pointerId] = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, moved: false };
   if (count() === 2) {
@@ -163,9 +172,9 @@ function up(e) {
 }
 cv.addEventListener('pointerup', up);
 cv.addEventListener('pointercancel', up);
-window.addEventListener('resize', function () { resize(); dirty = true; kick(); });
+window.addEventListener('resize', function () { resize(); if (!touched) fit(); dirty = true; kick(); });
 for (var w = 0; w < 160 && nodes.length > 1; w++) tick();
-draw(); kick();
+fit(); draw(); kick();
 </script></body></html>
 """
 }
