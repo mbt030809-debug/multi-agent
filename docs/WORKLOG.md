@@ -43,6 +43,14 @@
 
 ## 작업 기록
 
+### 2026-12-05: 브릿지 전송을 멱등으로 — request_id 중복 방지·앱 재시작 후 같은 작업에 다시 붙기 (0.8.71-test97)
+
+- 배경: 앱을 내렸다 켜면 `⏳ 답 이어받는 중`에서 못 넘어가고, 같은 글에 브릿지 작업이 2건 도는 것이 의심됨(대화 기록상 프롬프트 13건 대 `start_job` 14건). 진행 표시 `활성 0초`는 같은 세션에 새 프로세스가 떠서 시작 시각이 덮인 것
+- `mbta-bridge.py`(v11): 앱이 보내는 `request_id` 로 같은 요청은 한 번만 실행(재전송이면 기존 작업을 돌려줌), 세션당 실행 중 작업은 1개(`409 busy`), `/job_status` 는 `request_id` 로도 조회, 끝난 작업은 `~/.mbta-bridge-jobs.json` 에 저장해 브릿지를 다시 시작해도 조회 가능, 취소는 해당 세션 작업을 취소 상태로 표시, 프로세스 상태는 소유한 프로세스만 지움(`release_run_state`)
+- 앱: `ChatRunner` 가 브릿지(REMOTE_CONTROL) 전송마다 `request_id` 를 만들어 세션 `pendingRequestId` 에 저장, 답이 오면 비움. `AiApiClient` 는 `start_job` 실패 시 같은 `request_id` 로만 재시도하고 직접 호출로 되돌아가지 않음(구버전 브릿지 404 일 때만 예전 방식). 앱 시작 시 `pendingRequestId` 가 있는 세션은 `ChatRunner.reattach` 로 그 작업을 이어받음. `MIN_BRIDGE_VERSION` 11
+- 시험: `tests/bridge`(`python3 -m unittest discover -s tests/bridge`, 9건), `ChatRunnerTest` 20건(추가 7건), `node --test` 115건 통과. 브릿지 시험은 node 시험과 동시에 돌렸을 때 1회 오류가 났으나 단독 5회 재실행은 모두 통과(원인 미확인, 부하 때문으로 추정)
+- 미확인: 실기기 동작, 같은 글이 두 번 실행되던 원래 경로가 막혔는지. 브릿지를 Termux 에서 다시 시작해야 새 기능이 켜짐(구버전 브릿지에서도 동작은 하되 중복 방지·재접속 없음)
+
 ### 2026-12-05: 알림은 완료인데 세션에 답이 없는 문제 — MainActivity 인스턴스 하나로 고정 (0.8.71-test96)
 
 - 원인(폰 `dumpsys activity`·이벤트 로그·사용자 캡처로 확인): `MainActivity` 에 `launchMode` 가 없어 런처(삼성 `LAUNCH_MULTIPLE`)로 열 때마다 한 태스크에 새 인스턴스가 쌓임 (실측 6개). `SessionRepository`·`ChatRunner`·`HeadlessWebBridge` 가 인스턴스마다 따로 생기고, `saveSessions` 는 전체 목록을 덮어써서 옛 인스턴스가 받은 답은 보는 화면에 없고(알림만 뜸) 새 인스턴스가 저장하면 사라질 수 있음. 전역 `AiApiClient.webModelSource` 등은 가장 나중 인스턴스를 가리킴

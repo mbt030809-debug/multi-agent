@@ -24,6 +24,7 @@ import org.junit.Test
 
 class ChatRunnerTest {
     private val api = AiConnection(id = "a", name = "API", kind = ConnectionKind.CLAUDE_API)
+    private val bridge = AiConnection(id = "b", name = "브릿지", kind = ConnectionKind.REMOTE_CONTROL, endpointUrl = "http://127.0.0.1:8765/claude")
 
     private class FakeStorage(var stored: List<AgentSession>) : SessionStorage {
         override fun loadSessions(): List<AgentSession> = stored
@@ -101,8 +102,14 @@ class ChatRunnerTest {
         override fun checkIntervalMs(key: String) = 5L
     }
 
-    private class Fixture(scope: CoroutineScope, conn: AiConnection, orchestration: Boolean = false, web: WebPort = NoWeb()) {
-        val repo = SessionRepository(FakeStorage(listOf(AgentSession(id = "s", projectId = "p", title = "t", connectionId = conn.id, isOrchestration = orchestration))))
+    private class Fixture(
+        scope: CoroutineScope,
+        conn: AiConnection,
+        orchestration: Boolean = false,
+        web: WebPort = NoWeb(),
+        initial: AgentSession? = null
+    ) {
+        val repo = SessionRepository(FakeStorage(listOf(initial ?: AgentSession(id = "s", projectId = "p", title = "t", connectionId = conn.id, isOrchestration = orchestration))))
         val state = ChatRunState()
         val direct = ManualDirect()
         val env = FakeEnv(conn)
@@ -299,5 +306,115 @@ class ChatRunnerTest {
         assertEquals(listOf("해줘"), f.env.orchestrated)
         assertTrue(f.direct.requests.isEmpty())
         assertFalse(f.state.sendingMap["s"] == true)
+    }
+
+    @Test
+    fun bridgeSendCarriesRequestIdAndKeepsItUntilTheAnswerArrives() = runBlocking {
+        val f = Fixture(this, bridge)
+        f.runner.send(f.session, bridge, "안녕")
+        until { f.direct.replies.size == 1 }
+        val id = f.direct.requests[0].requestId
+        assertTrue(id.isNotBlank())
+        assertFalse(f.direct.requests[0].reattach)
+        // 응답을 기다리는 동안 세션에 남아 있어야 앱을 다시 켜도 같은 작업에 붙을 수 있음
+        assertEquals(id, f.session.pendingRequestId)
+        f.direct.replies[0].complete(AgentReply("답"))
+        until { f.state.sendingMap["s"] == false }
+        assertEquals("", f.session.pendingRequestId)
+    }
+
+    @Test
+    fun eachBridgeSendGetsItsOwnRequestId() = runBlocking {
+        val f = Fixture(this, bridge)
+        f.runner.send(f.session, bridge, "하나")
+        until { f.direct.replies.size == 1 }
+        f.direct.replies[0].complete(AgentReply("답1"))
+        until { f.state.sendingMap["s"] == false }
+        f.runner.send(f.session, bridge, "둘")
+        until { f.direct.replies.size == 2 }
+        assertTrue(f.direct.requests[0].requestId != f.direct.requests[1].requestId)
+        f.direct.replies[1].complete(AgentReply("답2"))
+        until { f.state.sendingMap["s"] == false }
+    }
+
+    @Test
+    fun apiSendHasNoRequestId() = runBlocking {
+        val f = Fixture(this, api)
+        f.runner.send(f.session, api, "안녕")
+        until { f.direct.replies.size == 1 }
+        assertEquals("", f.direct.requests[0].requestId)
+        assertEquals("", f.session.pendingRequestId)
+        f.direct.replies[0].complete(AgentReply("답"))
+        until { f.state.sendingMap["s"] == false }
+    }
+
+    @Test
+    fun cancellingClearsPendingRequestId() = runBlocking {
+        val f = Fixture(this, bridge)
+        f.runner.send(f.session, bridge, "안녕")
+        until { f.direct.replies.size == 1 }
+        f.runner.cancelSessionTask(f.session, bridge)
+        assertEquals("", f.session.pendingRequestId)
+    }
+
+    private fun interruptedBridgeSession(requestId: String) = AgentSession(
+        id = "s", projectId = "p", title = "t", connectionId = bridge.id, cliSessionId = "cli",
+        pendingRequestId = requestId,
+        messages = listOf(
+            com.mbta.app.model.ChatMessage(id = "u1", role = MessageRole.USER, content = "강제설치"),
+            com.mbta.app.model.ChatMessage(id = "a1", role = MessageRole.ASSISTANT, content = InterruptedMessages.CHECKING)
+        )
+    )
+
+    @Test
+    fun reattachAsksTheSameRequestInsteadOfSendingAgain() = runBlocking {
+        val f = Fixture(this, bridge, initial = interruptedBridgeSession("req_x"))
+        f.runner.reattach(f.session, bridge)
+        until { f.direct.replies.size == 1 }
+        val req = f.direct.requests.single()
+        assertTrue(req.reattach)
+        assertEquals("req_x", req.requestId)
+        assertEquals("", req.prompt)
+        assertEquals(true, f.state.sendingMap["s"])
+        f.direct.replies[0].complete(AgentReply("설치 끝"))
+        until { f.state.sendingMap["s"] == false }
+        // 글이 새로 생기지 않고 기존 답 칸이 채워짐
+        assertEquals(listOf("강제설치", "설치 끝"), f.texts)
+        assertEquals("", f.session.pendingRequestId)
+        assertTrue(f.env.notices.any { it.contains("응답 완료") })
+        assertEquals(1, f.direct.requests.size)
+    }
+
+    @Test
+    fun reattachWithoutPendingRequestDoesNothing() = runBlocking {
+        val f = Fixture(this, bridge, initial = interruptedBridgeSession(""))
+        f.runner.reattach(f.session, bridge)
+        yield()
+        assertTrue(f.direct.requests.isEmpty())
+        assertEquals(null, f.state.sendingMap["s"])
+    }
+
+    @Test
+    fun reattachWhenBridgeLostTheJobShowsRetryNoticeAndClears() = runBlocking {
+        val f = Fixture(this, bridge, initial = interruptedBridgeSession("req_y"))
+        f.runner.reattach(f.session, bridge)
+        until { f.direct.replies.size == 1 }
+        f.direct.replies[0].complete(AgentReply(text = "", error = "job not found"))
+        until { f.state.sendingMap["s"] == false }
+        assertEquals("⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요.", f.texts.last())
+        assertTrue(f.session.messages.last().isError)
+        assertEquals("", f.session.pendingRequestId)
+        assertEquals(1, f.direct.requests.size)
+    }
+
+    @Test
+    fun reattachAddsAnswerBubbleWhenNoneWasSaved() = runBlocking {
+        val noAnswer = interruptedBridgeSession("req_z").let { it.copy(messages = it.messages.take(1)) }
+        val f = Fixture(this, bridge, initial = noAnswer)
+        f.runner.reattach(f.session, bridge)
+        until { f.direct.replies.size == 1 }
+        f.direct.replies[0].complete(AgentReply("늦게 온 답"))
+        until { f.state.sendingMap["s"] == false }
+        assertEquals(listOf("강제설치", "늦게 온 답"), f.texts)
     }
 }

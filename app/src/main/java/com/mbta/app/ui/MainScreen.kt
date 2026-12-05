@@ -970,6 +970,15 @@ fun MainScreen(
     }
     val handoffRunner = HandoffRunner(sessionRepo, chatState, gateway, scope, chatRunner, chatEnv, handoffEnv)
 
+    // 앱을 다시 켰을 때 브릿지에서 돌고 있던(또는 끝난) 작업에 다시 붙음. 새로 보내지 않으므로 같은 글이 두 번 실행되지 않음
+    LaunchedEffect(Unit) {
+        val pending = sessions.filter { it.pendingRequestId.isNotBlank() }
+        for (sess in pending) {
+            val conn = connections.find { it.id == sess.connectionId && it.enabled }
+            if (conn != null) chatRunner.reattach(sess, conn)
+        }
+    }
+
     /** 세션 전달 중이면 새 세션 창이 받을 세션을 고르는 창이 됨 */
     var pendingTransfer by remember { mutableStateOf<PendingTransfer?>(null) }
 

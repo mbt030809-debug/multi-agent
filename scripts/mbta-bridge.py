@@ -23,7 +23,7 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 10
+BRIDGE_VERSION = 11
 
 SESSION_FILE = os.path.expanduser("~/.cache/mbta-bridge-sessions.json")
 KNOWLEDGE_DB = os.path.expanduser("~/.cache/mbta-knowledge.db")
@@ -539,6 +539,97 @@ ACTIVE_STARTED = {}
 MODELS_CACHE = {}
 JOBS_LOCK = threading.Lock()
 JOBS_MAP = {}
+# 앱이 전송마다 만드는 request_id → job_id. 같은 request_id 가 다시 오면(응답 유실·재시도) 새로 실행하지 않고 기존 작업을 돌려줌
+JOBS_BY_REQ = {}
+JOBS_FILE = os.path.expanduser("~/.mbta-bridge-jobs.json")
+JOB_KEEP_SEC = 6 * 3600
+JOB_KEEP_MAX = 60
+
+
+def _jobs_prune_locked(now):
+    """끝난 작업 중 오래됐거나 너무 많은 것을 지움 (JOBS_LOCK 을 잡은 상태에서 호출)"""
+    finished = sorted((j.get("finished_at") or j.get("started_at") or 0, jid)
+                      for jid, j in JOBS_MAP.items() if j.get("status") != "running")
+    drop = {jid for ts, jid in finished if now - ts > JOB_KEEP_SEC}
+    kept = [jid for ts, jid in finished if jid not in drop]
+    if len(kept) > JOB_KEEP_MAX:
+        drop.update(kept[: len(kept) - JOB_KEEP_MAX])
+    for jid in drop:
+        job = JOBS_MAP.pop(jid, None)
+        if job and JOBS_BY_REQ.get(job.get("request_id")) == jid:
+            JOBS_BY_REQ.pop(job.get("request_id"), None)
+
+
+def _jobs_save_locked():
+    """끝난 작업만 디스크에 보존 (브릿지를 다시 시작해도 앱이 답을 받아 갈 수 있게). 실패해도 작업에는 영향 없음"""
+    try:
+        done = {jid: j for jid, j in JOBS_MAP.items() if j.get("status") != "running"}
+        tmp = JOBS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(done, f, ensure_ascii=False)
+        os.replace(tmp, JOBS_FILE)
+        os.chmod(JOBS_FILE, 0o600)
+    except Exception:
+        pass
+
+
+def _jobs_load():
+    try:
+        with open(JOBS_FILE, "r", encoding="utf-8") as f:
+            saved = json.load(f)
+    except Exception:
+        return
+    with JOBS_LOCK:
+        for jid, j in saved.items():
+            if isinstance(j, dict) and j.get("status") in ("done", "error"):
+                JOBS_MAP[jid] = j
+                if j.get("request_id"):
+                    JOBS_BY_REQ[j["request_id"]] = jid
+
+
+def register_job(request_id, session_id):
+    """작업 등록. (HTTP 코드, 본문). 같은 request_id 는 기존 작업을 돌려주고(duplicate), 같은 세션에서 이미 실행 중이면 409(busy)"""
+    now = time.time()
+    request_id = (request_id or "").strip()[:80]
+    session_id = (session_id or "").strip()
+    with JOBS_LOCK:
+        _jobs_prune_locked(now)
+        if request_id:
+            jid = JOBS_BY_REQ.get(request_id)
+            if jid and jid in JOBS_MAP:
+                return 200, {"job_id": jid, "request_id": request_id, "duplicate": True}
+        if session_id:
+            for jid, job in JOBS_MAP.items():
+                if job.get("status") == "running" and job.get("session_id") == session_id:
+                    return 409, {"error": "busy", "job_id": jid, "request_id": job.get("request_id", "")}
+        job_id = str(uuid.uuid4())
+        # request_id 를 안 보내는 예전 앱은 job_id 를 그대로 요청 ID 로 씀
+        request_id = request_id or job_id
+        JOBS_MAP[job_id] = {"status": "running", "request_id": request_id, "session_id": session_id, "started_at": now}
+        JOBS_BY_REQ[request_id] = job_id
+        return 200, {"job_id": job_id, "request_id": request_id, "duplicate": False}
+
+
+def finish_job(job_id, result):
+    """작업 결과 기록. 이미 취소된 작업은 덮어쓰지 않음"""
+    with JOBS_LOCK:
+        cur = JOBS_MAP.get(job_id)
+        if cur is None or cur.get("cancelled"):
+            return
+        JOBS_MAP[job_id] = {**result, "request_id": cur.get("request_id", ""), "session_id": cur.get("session_id", ""),
+                            "started_at": cur.get("started_at", 0), "finished_at": time.time()}
+        _jobs_save_locked()
+
+
+def cancel_session_jobs(session_id):
+    """세션의 실행 중 작업을 취소로 표시 (취소 직후 새 전송이 busy 로 막히지 않게)"""
+    if not session_id:
+        return
+    with JOBS_LOCK:
+        for jid, job in JOBS_MAP.items():
+            if job.get("status") == "running" and job.get("session_id") == session_id:
+                JOBS_MAP[jid] = {**job, "status": "error", "error": "작업이 취소되었습니다 (cancelled)",
+                                 "cancelled": True, "finished_at": time.time()}
 ASK_CAPTURE = {}
 
 BRIDGE_TOKEN_PATH = os.path.expanduser("~/.mbta-bridge-token")
@@ -764,6 +855,18 @@ def load_claude_messages(sid, limit=40):
     return msgs[-limit:]
 
 
+def release_run_state(progress_key, proc):
+    """프로세스가 끝났을 때 세션의 실행 상태를 정리. 같은 세션에 더 새 프로세스가 있으면 그쪽 상태(시작 시각·진행 줄)를 지우지 않음.
+    소유자가 없으면(/cancel 이 먼저 지움) 정리함"""
+    with PROGRESS_LOCK:
+        owner = ACTIVE_PROCS.get(progress_key)
+        if owner is None or owner is proc:
+            if owner is proc:
+                ACTIVE_PROCS.pop(progress_key, None)
+            ACTIVE_STARTED.pop(progress_key, None)
+            PROGRESS_MAP.pop(progress_key, None)
+
+
 def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, session_key=""):
     expanded = os.path.expanduser(cwd.strip()) if isinstance(cwd, str) and cwd.strip() else ""
     work_dir = expanded if (expanded and os.path.isdir(expanded)) else None
@@ -917,11 +1020,7 @@ def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, ses
         rc = proc.returncode
     finally:
         watchdog.cancel()
-        with PROGRESS_LOCK:
-            if ACTIVE_PROCS.get(progress_key) is proc:
-                ACTIVE_PROCS.pop(progress_key, None)
-            ACTIVE_STARTED.pop(progress_key, None)
-            PROGRESS_MAP.pop(progress_key, None)
+        release_run_state(progress_key, proc)
     t.join(timeout=1)
     return subprocess.CompletedProcess(cmd, rc, out or "", "".join(stderr_lines))
 
@@ -1287,8 +1386,13 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             from urllib.parse import urlparse, parse_qs
             qs = parse_qs(urlparse(self.path).query)
             jid = (qs.get("job_id") or [""])[0]
+            rid = (qs.get("request_id") or [""])[0]
             with JOBS_LOCK:
+                if not jid and rid:
+                    jid = JOBS_BY_REQ.get(rid, "")
                 job = dict(JOBS_MAP.get(jid, {"status": "error", "error": "job not found"}))
+                if jid in JOBS_MAP:
+                    job["job_id"] = jid
             self._send_json(200, job)
         elif self.path.startswith("/sessions"):
             kind = "claude" if "kind=claude" in self.path else ("agy" if "kind=agy" in self.path else "all")
@@ -1327,6 +1431,7 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
 
         if self.path == "/cancel":
             sid = (data.get("session_id") or "").strip()
+            cancel_session_jobs(sid)
             with PROGRESS_LOCK:
                 proc = ACTIVE_PROCS.pop(sid, None)
             if proc is not None:
@@ -1547,32 +1652,34 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
 
         if self.path == "/start_job":
             import urllib.request
-            job_id = str(uuid.uuid4())
             endpoint = data.get("endpoint") or "/agy"
             if endpoint not in ("/claude", "/agy"):
                 endpoint = "/agy"
-            with JOBS_LOCK:
-                JOBS_MAP[job_id] = {"status": "running"}
+            code, info = register_job(data.get("request_id"), data.get("mbta_session_id"))
+            if code != 200 or info.get("duplicate"):
+                self._send_json(code, info)
+                return
+            job_id = info["job_id"]
+            port = self.server.server_address[1]
 
             def _worker():
                 try:
                     req_body = json.dumps(data).encode("utf-8")
                     req = urllib.request.Request(
-                        f"http://127.0.0.1:8765{endpoint}",
+                        f"http://127.0.0.1:{port}{endpoint}",
                         data=req_body,
                         headers={"Content-Type": "application/json"},
                         method="POST",
                     )
                     with urllib.request.urlopen(req, timeout=1850) as resp:
                         res = json.loads(resp.read().decode("utf-8"))
-                    with JOBS_LOCK:
-                        JOBS_MAP[job_id] = {
-                            "status": "done",
-                            "response": res.get("response", ""),
-                            "input_tokens": res.get("input_tokens", 0),
-                            "output_tokens": res.get("output_tokens", 0),
-                            "model": res.get("model", ""),
-                        }
+                    finish_job(job_id, {
+                        "status": "done",
+                        "response": res.get("response", ""),
+                        "input_tokens": res.get("input_tokens", 0),
+                        "output_tokens": res.get("output_tokens", 0),
+                        "model": res.get("model", ""),
+                    })
                 except Exception as e:
                     err_msg = str(e)
                     if hasattr(e, "read"):
@@ -1581,11 +1688,10 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                             err_msg = err_body.get("error", err_msg)
                         except Exception:
                             pass
-                    with JOBS_LOCK:
-                        JOBS_MAP[job_id] = {"status": "error", "error": err_msg}
+                    finish_job(job_id, {"status": "error", "error": err_msg})
 
             threading.Thread(target=_worker, daemon=True).start()
-            self._send_json(200, {"job_id": job_id})
+            self._send_json(200, info)
             return
 
         prompt = data.get("prompt", "")
@@ -1726,6 +1832,7 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 8765), BridgeHandler)
+    _jobs_load()
     load_or_create_bridge_token()
     if BRIDGE_REQUIRE_TOKEN:
         print(f"MbtA Bridge: X-MbtA-Token 검사 강제 (토큰 파일: {BRIDGE_TOKEN_PATH})")

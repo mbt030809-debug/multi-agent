@@ -171,6 +171,8 @@ class ChatRunner(
         val isBridgeKind = !isWeb && (effectiveConn.kind == ConnectionKind.REMOTE_CONTROL || effectiveConn.kind == ConnectionKind.TERMUX_CLI)
         // 웹·CLI 는 기다리는 동안 보여줄 자리를 먼저 만들고, API 는 답이 온 뒤에 추가
         var placeholderId = if (isWeb || isBridgeKind) "msg_${UUID.randomUUID()}" else ""
+        // 로컬 브릿지로 가는 전송마다 식별자를 만들어 세션에 남김. 브릿지가 같은 값은 한 번만 실행하고, 앱을 다시 켜도 이 값으로 같은 작업에 다시 붙음
+        val requestId = if (!isWeb && effectiveConn.kind == ConnectionKind.REMOTE_CONTROL) "req_${UUID.randomUUID()}" else ""
         val waiting = if (placeholderId.isBlank()) null else ChatMessage(
             id = placeholderId,
             role = MessageRole.ASSISTANT,
@@ -179,7 +181,7 @@ class ChatRunner(
         )
         repo.update { list ->
             list.map {
-                if (it.id == session.id) it.copy(messages = it.messages + listOfNotNull(userMsg, waiting)) else it
+                if (it.id == session.id) it.copy(messages = it.messages + listOfNotNull(userMsg, waiting), pendingRequestId = requestId) else it
             }
         }
         state.sendingMap[session.id] = true
@@ -230,7 +232,8 @@ class ChatRunner(
             cwd = effectiveDir,
             cliSessionId = session.cliSessionId,
             effort = session.selectedEffort,
-            skipPermissions = session.skipPermissions
+            skipPermissions = session.skipPermissions,
+            requestId = requestId
         )
 
         val listener = object : AgentListener {
@@ -355,7 +358,7 @@ class ChatRunner(
                         } else {
                             it.messages + assistantMsg
                         }
-                        it.copy(messages = updated)
+                        it.copy(messages = updated, pendingRequestId = if (deferError) it.pendingRequestId else "")
                     } else it
                 }
             }
@@ -412,6 +415,90 @@ class ChatRunner(
         }
     }
 
+    /**
+     * 앱을 다시 켠 뒤, 브릿지에서 아직 돌고 있거나 이미 끝난 작업(session.pendingRequestId)에 다시 붙어 답을 받음.
+     * 새로 보내지 않으므로(브릿지에 같은 request_id 로 조회만 함) 같은 글이 두 번 실행되지 않음
+     */
+    fun reattach(session: AgentSession, conn: AiConnection) {
+        val requestId = session.pendingRequestId
+        if (requestId.isBlank() || conn.kind != ConnectionKind.REMOTE_CONTROL) return
+        if (state.sendingMap[session.id] == true) return
+        val lastUser = session.messages.indexOfLast { it.role == MessageRole.USER }
+        if (lastUser < 0) {
+            repo.updateSession(session.id) { it.copy(pendingRequestId = "") }
+            return
+        }
+        val displayName = conn.labelIn(env.connectionList())
+        val existing = session.messages.drop(lastUser + 1).firstOrNull { it.role == MessageRole.ASSISTANT }
+        val placeholderId = existing?.id ?: "msg_${UUID.randomUUID()}"
+        val waitingText = "⏳ 작업 중..."
+        repo.update { list ->
+            list.map { s ->
+                if (s.id != session.id) s else s.copy(
+                    messages = if (existing == null) {
+                        s.messages + ChatMessage(id = placeholderId, role = MessageRole.ASSISTANT, content = waitingText, agentName = displayName)
+                    } else {
+                        s.messages.map { m -> if (m.id == placeholderId) m.copy(content = waitingText, isError = false) else m }
+                    }
+                )
+            }
+        }
+        state.sendingMap[session.id] = true
+        val listener = object : AgentListener {
+            @Volatile var replyArrived = false
+            override fun onProgress(lines: List<String>) {
+                if (replyArrived || lines.isEmpty()) return
+                repo.updateSessionUnsaved(session.id) { s ->
+                    s.copy(messages = s.messages.map { m ->
+                        if (m.id == placeholderId) m.copy(content = "⏳ 작업 진행 로그:\n" + lines.joinToString("\n")) else m
+                    })
+                }
+            }
+        }
+        val request = AgentRequest(
+            connection = conn,
+            prompt = "",
+            webKey = "",
+            history = session.messages.take(lastUser).filterNot { it.id.startsWith(com.mbta.app.model.IMPORTED_ID_PREFIX) },
+            sessionId = session.id,
+            cliSessionId = session.cliSessionId,
+            requestId = requestId,
+            reattach = true
+        )
+        state.activeJobs[session.id] = scope.launch {
+            val reply = gateway.ask(request, listener)
+            listener.replyArrived = true
+            state.activeJobs.remove(session.id)
+            val error = reply.error
+            val shown = when {
+                error == null -> reply.text.ifBlank { "(응답 없음)" }
+                // 브릿지가 작업을 잃은 경우(브릿지 재시작 등)에는 다시 보내도록 안내
+                error.contains("job not found", ignoreCase = true) -> "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요."
+                else -> error
+            }
+            repo.update { list ->
+                list.map { s ->
+                    if (s.id != session.id) s else s.copy(
+                        pendingRequestId = "",
+                        messages = s.messages.map { m ->
+                            if (m.id != placeholderId) m
+                            else m.copy(content = shown, isError = error != null, inputTokens = reply.inputTokens, outputTokens = reply.outputTokens)
+                        }
+                    )
+                }
+            }
+            state.sendingMap[session.id] = false
+            if (error == null) {
+                env.recordReplyUsage(conn, reply)
+                if (env.currentActiveSessionId() != session.id) state.unreadDoneSessions[session.id] = true
+                env.notifyEvent(session.id, "✅ $displayName 응답 완료", shown.take(140), false, emptyList())
+            } else {
+                env.notifyEvent(session.id, "❌ $displayName 작업 오류", shown.take(140), true, emptyList())
+            }
+            sendNextInQueue(session.id, conn)
+        }
+    }
+
     /** 취소·세션 전달 뒤 대기열의 다음 항목을 이어서 보냄 (이미 다른 전송이 시작됐으면 그 전송이 끝날 때 처리) */
     fun sendNextInQueue(sessionId: String, conn: AiConnection) {
         if (state.sendingMap[sessionId] == true) return
@@ -441,7 +528,7 @@ class ChatRunner(
         repo.update { list ->
             list.map { s ->
                 if (s.id == session.id) {
-                    val closed = InterruptedMessages.interrupt(s, InterruptedMessages.CANCELLED, "메인 작업 취소로 중단됨")
+                    val closed = InterruptedMessages.interrupt(s, InterruptedMessages.CANCELLED, "메인 작업 취소로 중단됨").copy(pendingRequestId = "")
                     if (closed.messages != s.messages) {
                         closed
                     } else {
