@@ -80,7 +80,7 @@ var G = ForceGraph()(el)
     selected = n; setTip();
   })
   .onBackgroundClick(function () { selected = null; setTip(); })
-  .onEngineStop(function () { if (!touched) G.zoomToFit(300, 30); });
+  .onEngineStop(function () { if (!touched) G.zoomToFit(0, 30); });
 G.d3Force('link').distance(70);
 G.d3Force('charge').strength(-90);
 // 손댐 판정: 눌렀다 뗀 것만으로는 자동 맞춤을 막지 않고, 실제로 끌었을 때만 막음
@@ -100,20 +100,26 @@ if (typeof setInterval === 'function') {
   }, 2000);
 }
 function dbg() { var k = G.zoom(); if (!selected) tip.textContent = '확대 ×' + (typeof k === 'number' ? Math.round(k * 100) / 100 : '-') + ' · 터치 ' + seen; }
-el.addEventListener('pointerdown', function (e) { downAt = { x: e.clientX, y: e.clientY }; seen++; dbg(); });
+el.addEventListener('pointerdown', function (e) { downAt = { x: e.clientX, y: e.clientY }; seen++; wake(); dbg(); });
 el.addEventListener('pointermove', function (e) {
   if (downAt && !touched && Math.abs(e.clientX - downAt.x) + Math.abs(e.clientY - downAt.y) > 12) touched = true;
 });
 el.addEventListener('pointerup', function () { downAt = null; dbg(); });
 // 제스처가 안 먹는 기기에서도 쓰도록 버튼으로 확대·축소·맞춤
-document.getElementById('zi').addEventListener('click', function () { touched = true; var k = G.zoom(); if (typeof k === 'number') G.zoom(k * 1.6, 200); });
-document.getElementById('zo').addEventListener('click', function () { touched = true; var k = G.zoom(); if (typeof k === 'number') G.zoom(k / 1.6, 200); });
-document.getElementById('zf').addEventListener('click', function () { touched = false; G.zoomToFit(300, 30); });
+document.getElementById('zi').addEventListener('click', function () { touched = true; var k = G.zoom(); if (typeof k === 'number') G.zoom(k * 1.6); wake(); });
+document.getElementById('zo').addEventListener('click', function () { touched = true; var k = G.zoom(); if (typeof k === 'number') G.zoom(k / 1.6); wake(); });
+document.getElementById('zf').addEventListener('click', function () { touched = false; G.zoomToFit(0, 30); wake(); });
 window.addEventListener('resize', function () {
   var s = size(); G.width(s.w).height(s.h);
   if (!touched) G.zoomToFit(0, 30);
 });
+// 그리기 루프가 시작되지 않거나 멈춘 채로 남는 경우 대비: 루프를 깨우고(wake), 손대기 전까지 몇 차례 즉시 맞춤
+function wake() { try { if (G.resumeAnimation) G.resumeAnimation(); } catch (e) {} }
+function refit() { wake(); if (!touched && nodes.length) G.zoomToFit(0, 30); }
 if (nodes.length) G.zoomToFit(0, 30);
+wake();
+if (typeof setTimeout === 'function') [150, 500, 1200, 2500, 5000].forEach(function (ms) { setTimeout(refit, ms); });
+if (document.addEventListener) document.addEventListener('visibilitychange', refit);
 </script></body></html>
 """
 }
@@ -157,6 +163,10 @@ internal fun WikiGraphView(graphJson: String, onOpen: (String) -> Unit, height: 
                     }
                     // 그래프를 끌거나 두 손가락으로 확대하는 동안 바깥 스크롤이 가로채지 않게 함.
                     // 처음 닿을 때만이 아니라 두 번째 손가락·움직임마다 다시 요청하고, 손을 떼면 풀어 줌
+                    isFocusable = true
+                    isFocusableInTouchMode = true
+                    onResume()
+                    resumeTimers()
                     isNestedScrollingEnabled = false
                     overScrollMode = android.view.View.OVER_SCROLL_NEVER
                     var touchCount = 0
@@ -164,6 +174,7 @@ internal fun WikiGraphView(graphJson: String, onOpen: (String) -> Unit, height: 
                         if (e.actionMasked != MotionEvent.ACTION_MOVE || ++touchCount % 15 == 0) {
                             android.util.Log.d("WikiGraph", "네이티브 터치 action=${e.actionMasked} 포인터=${e.pointerCount} x=${e.x.toInt()} y=${e.y.toInt()} 창=${v.width}x${v.height} 보임=${v.isShown}")
                         }
+                        if (e.actionMasked == MotionEvent.ACTION_DOWN && !v.hasFocus()) v.requestFocus()
                         when (e.actionMasked) {
                             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.parent?.requestDisallowInterceptTouchEvent(false)
                             else -> v.parent?.requestDisallowInterceptTouchEvent(true)
