@@ -328,7 +328,7 @@ class HeadlessWebBridge(
                         log("refreshTiming key=$key 로딩 끝=${System.currentTimeMillis() - it}ms")
                     }
                     CookieManager.getInstance().flush()
-                    if (view != null && com.mbta.app.data.AppPrefs.isGeminiTaskModeEnabled(context) && GeminiTaskMode.isNewChatUrl(loadedUrl)) {
+                    if (view != null && com.mbta.app.data.AppPrefs.isGeminiTaskSession(context, key.substringAfter('#', "")) && GeminiTaskMode.isNewChatUrl(loadedUrl)) {
                         applyGeminiTaskMode(view, loadedUrl.orEmpty())
                     }
                 }

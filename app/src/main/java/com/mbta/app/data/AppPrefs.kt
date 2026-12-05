@@ -8,7 +8,7 @@ object AppPrefs {
     private const val KNOWLEDGE_PREFS = "mbta_knowledge"
 
     private const val KEY_AUTO_RESUME = "auto_resume_enabled"
-    private const val KEY_GEMINI_TASK_MODE = "gemini_task_mode"
+    private const val KEY_GEMINI_TASK_SESSIONS = "gemini_task_sessions"
     private const val KEY_REFINE_MODEL = "refine_model"
     const val DEFAULT_REFINE_MODEL = "Gemini 4 Hydrogen (Low)"
 
@@ -66,13 +66,15 @@ object AppPrefs {
             .edit().putLong(KEY_REFINE_LAST, at).apply()
     }
 
-    /** Gemini 웹을 새 대화로 열 때 채팅 대신 '태스크' 모드로 시작 (기본 꺼짐) */
-    fun isGeminiTaskModeEnabled(context: Context): Boolean =
-        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
-            .getBoolean(KEY_GEMINI_TASK_MODE, false)
+    /** 새 Gemini 세션을 만들 때 '태스크' 로 시작하기로 고른 세션 ID 들 */
+    fun isGeminiTaskSession(context: Context, sessionId: String): Boolean =
+        sessionId.isNotBlank() && context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
+            .getStringSet(KEY_GEMINI_TASK_SESSIONS, emptySet()).orEmpty().contains(sessionId)
 
-    fun setGeminiTaskModeEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
-            .edit().putBoolean(KEY_GEMINI_TASK_MODE, enabled).apply()
+    fun setGeminiTaskSession(context: Context, sessionId: String, enabled: Boolean) {
+        val prefs = context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
+        val set = prefs.getStringSet(KEY_GEMINI_TASK_SESSIONS, emptySet()).orEmpty().toMutableSet()
+        if (enabled) set.add(sessionId) else set.remove(sessionId)
+        prefs.edit().putStringSet(KEY_GEMINI_TASK_SESSIONS, set).apply()
     }
 }

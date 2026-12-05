@@ -2583,7 +2583,7 @@ fun MainScreen(
             },
             phoneBusy = phoneServerJob?.isActive == true,
             phoneStatus = phoneServerStatus,
-            onCreate = { title, connId, useWorktree, phone, customWorkDir ->
+            onCreate = { title, connId, useWorktree, phone, customWorkDir, geminiTask ->
                 val conn = enabledConnections.find { it.id == connId } ?: return@NewSessionDialog
                 val transfer = pendingTransfer
                 if (phone != null) {
@@ -2634,6 +2634,7 @@ fun MainScreen(
                         connectionId = conn.id,
                         worktreePath = wtPath
                     )
+                    if (geminiTask) com.mbta.app.data.AppPrefs.setGeminiTaskSession(context, newSess.id, true)
                     if (conn.usesHiddenWebBridge()) {
                         headlessWebBridge.getOrCreateWebView(conn.id, conn.endpointUrl)
                     }
@@ -2782,7 +2783,7 @@ private fun NewSessionDialog(
     onPickExisting: (AiConnection, com.mbta.app.webview.ExternalSessionItem) -> Unit = { _, _ -> },
     /** 세션 전달로 열면 열린 세션 / 새 세션 탭과 전달 방식이 붙음 */
     transfer: TransferUi? = null,
-    onCreate: (title: String, connectionId: String, useWorktree: Boolean, phone: PhoneRemote?, customWorkDir: String) -> Unit,
+    onCreate: (title: String, connectionId: String, useWorktree: Boolean, phone: PhoneRemote?, customWorkDir: String, geminiTask: Boolean) -> Unit,
     /** 폰에서 서버를 켜는 중이면 true, status 는 진행·실패 안내 */
     phoneBusy: Boolean = false,
     phoneStatus: String? = null,
@@ -2826,6 +2827,8 @@ private fun NewSessionDialog(
     var phone by remember { mutableStateOf(PhoneRemote.load(dialogContext)) }
     val offersPhone = !isOrchMode && mainConn?.kind == ConnectionKind.REMOTE_WEB
     val offersBridgeDir = !isOrchMode && (mainConn?.kind == ConnectionKind.REMOTE_CONTROL || mainConn?.kind == ConnectionKind.TERMUX_CLI)
+    val offersGeminiTask = !isOrchMode && mainConn?.kind == ConnectionKind.GEMINI_WEB
+    var geminiTask by remember { mutableStateOf(false) }
     var bridgeWorkDir by remember(defaultWorkDir) { mutableStateOf(defaultWorkDir) }
 
     val titleC: @Composable () -> Unit = { Text(if (transfer != null) "세션 전달" else if (isOrchMode) "새 Orch 세션" else "새 하위 세션", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
@@ -3073,6 +3076,17 @@ private fun NewSessionDialog(
                         OrchLimits(maxRounds, { maxRounds = it }, sensitivity, { sensitivity = it })
                     }
 
+                    if (offersGeminiTask) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            FilterChip(selected = !geminiTask, onClick = { geminiTask = false }, label = { Text("채팅", fontSize = 12.sp) }, modifier = Modifier.weight(1f))
+                            FilterChip(selected = geminiTask, onClick = { geminiTask = true }, label = { Text("태스크", fontSize = 12.sp) }, modifier = Modifier.weight(1f))
+                        }
+                        if (geminiTask) Text("태스크 모드에서는 보내기·답 읽기가 안 맞을 수 있어요", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     if (offersPhone) PhoneRemoteOption(phone, phoneStatus) { phone = it }
                     if (offersBridgeDir) {
                         WorkDirField(
@@ -3122,7 +3136,8 @@ private fun NewSessionDialog(
                 onCreate(
                     title.trim().ifEmpty { "세션 $defaultIndex" }, id, useWorktree,
                     phone.takeIf { offersPhone && it.enabled },
-                    if (offersBridgeDir) bridgeWorkDir else ""
+                    if (offersBridgeDir) bridgeWorkDir else "",
+                    offersGeminiTask && geminiTask
                 )
             }
         }

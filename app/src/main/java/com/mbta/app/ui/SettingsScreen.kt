@@ -343,7 +343,6 @@ fun SettingsScreen(
                 }
 
                 var autoResume by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isAutoResumeEnabled(context)) }
-                var geminiTaskMode by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isGeminiTaskModeEnabled(context)) }
 
                 var bridgeVersion by remember { mutableStateOf<Int?>(null) }
                 var bridgeChecked by remember { mutableStateOf(false) }
@@ -472,30 +471,6 @@ fun SettingsScreen(
                                 onCheckedChange = { enabled ->
                                     autoResume = enabled
                                     com.mbta.app.data.AppPrefs.setAutoResumeEnabled(context, enabled)
-                                }
-                            )
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Gemini 웹을 태스크로 열기", fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                                Text(
-                                    "새 대화를 열 때 '채팅 | 태스크' 에서 태스크를 선택. 태스크 모드에서는 보내기·답 읽기가 안 맞을 수 있어요. 문제가 있으면 끄세요 (다음에 여는 창부터 적용)",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = geminiTaskMode,
-                                onCheckedChange = { enabled ->
-                                    geminiTaskMode = enabled
-                                    com.mbta.app.data.AppPrefs.setGeminiTaskModeEnabled(context, enabled)
                                 }
                             )
                         }
