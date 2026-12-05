@@ -597,7 +597,7 @@ def backup_vault():
     base = _vault_dir()
     if not os.path.isdir(base):
         return
-    run = lambda *a: subprocess.run(["git", "-C", base, *a], capture_output=True, text=True, timeout=120)
+    run = lambda *a: subprocess.run(["git", "-c", "safe.directory=*", "-C", base, *a], capture_output=True, text=True, timeout=120)
     if not os.path.isdir(os.path.join(base, ".git")):
         run("init")
     if os.path.exists(KNOWLEDGE_DB):
