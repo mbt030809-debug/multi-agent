@@ -85,6 +85,20 @@ G.d3Force('link').distance(70);
 G.d3Force('charge').strength(-90);
 // 손댐 판정: 눌렀다 뗀 것만으로는 자동 맞춤을 막지 않고, 실제로 끌었을 때만 막음
 var downAt = null, seen = 0;
+function alog(m) { try { if (window.Android && Android.log) Android.log(String(m)); } catch (e) {} }
+window.addEventListener('error', function (e) { alog('JS오류 ' + e.message + ' @' + e.lineno); });
+['touchstart', 'touchend', 'click'].forEach(function (n) {
+  window.addEventListener(n, function (e) { alog('이벤트 ' + n + ' target=' + (e.target && (e.target.id || e.target.tagName))); }, true);
+});
+if (typeof setInterval === 'function') {
+  var beats = 0, frames = 0;
+  if (typeof requestAnimationFrame === 'function') { (function f() { frames++; requestAnimationFrame(f); })(); }
+  var hb = setInterval(function () {
+    beats++; var k = G.zoom();
+    alog('박동 ' + beats + ' 프레임=' + frames + ' 확대=' + (typeof k === 'number' ? k.toFixed(2) : '-') + ' 보임=' + document.visibilityState + ' 크기=' + innerWidth + 'x' + innerHeight + ' 터치=' + seen);
+    if (beats >= 20) clearInterval(hb);
+  }, 2000);
+}
 function dbg() { var k = G.zoom(); if (!selected) tip.textContent = '확대 ×' + (typeof k === 'number' ? Math.round(k * 100) / 100 : '-') + ' · 터치 ' + seen; }
 el.addEventListener('pointerdown', function (e) { downAt = { x: e.clientX, y: e.clientY }; seen++; dbg(); });
 el.addEventListener('pointermove', function (e) {
@@ -126,12 +140,30 @@ internal fun WikiGraphView(graphJson: String, onOpen: (String) -> Unit, height: 
                     addJavascriptInterface(object {
                         @JavascriptInterface
                         fun open(id: String) { post { latestOpen.value(id) } }
+                        @JavascriptInterface
+                        fun log(msg: String) { android.util.Log.d("WikiGraph", msg) }
                     }, "Android")
+                    webChromeClient = object : android.webkit.WebChromeClient() {
+                        override fun onConsoleMessage(m: android.webkit.ConsoleMessage): Boolean {
+                            android.util.Log.d("WikiGraph", "콘솔 ${m.messageLevel()} ${m.message()} @${m.lineNumber()}")
+                            return true
+                        }
+                    }
+                    webViewClient = object : android.webkit.WebViewClient() {
+                        override fun onRenderProcessGone(view: android.webkit.WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                            android.util.Log.w("WikiGraph", "렌더러 종료 crashed=${detail.didCrash()}")
+                            return true
+                        }
+                    }
                     // 그래프를 끌거나 두 손가락으로 확대하는 동안 바깥 스크롤이 가로채지 않게 함.
                     // 처음 닿을 때만이 아니라 두 번째 손가락·움직임마다 다시 요청하고, 손을 떼면 풀어 줌
                     isNestedScrollingEnabled = false
                     overScrollMode = android.view.View.OVER_SCROLL_NEVER
+                    var touchCount = 0
                     setOnTouchListener { v, e ->
+                        if (e.actionMasked != MotionEvent.ACTION_MOVE || ++touchCount % 15 == 0) {
+                            android.util.Log.d("WikiGraph", "네이티브 터치 action=${e.actionMasked} 포인터=${e.pointerCount} x=${e.x.toInt()} y=${e.y.toInt()} 창=${v.width}x${v.height} 보임=${v.isShown}")
+                        }
                         when (e.actionMasked) {
                             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.parent?.requestDisallowInterceptTouchEvent(false)
                             else -> v.parent?.requestDisallowInterceptTouchEvent(true)
