@@ -25,17 +25,18 @@ function load(data, size) {
   const factory = () => (el) => builder;
   const winHandlers = {};
   const elHandlers = {};
-  const tip = { textContent: '' };
+  const buttons = {};
+  const tip = { textContent: '', addEventListener() {} };
   const el = { clientWidth: 0, clientHeight: 0, addEventListener: (n, f) => { elHandlers[n] = f; } };
   const win = { innerWidth: size === 0 ? 0 : 300, innerHeight: size === 0 ? 0 : 300, addEventListener: (n, f) => { winHandlers[n] = f; }, Android: { open: (id) => opened.push(id) } };
   const sandbox = {
     window: win, Android: win.Android, Math, Object, Array, JSON,
     ForceGraph: factory,
-    document: { getElementById: (id) => (id === 'g' ? el : tip) },
+    document: { getElementById: (id) => (id === 'g' ? el : (id === 't' ? tip : { addEventListener(n, f) { buttons[id] = f; } })) },
   };
   vm.createContext(sandbox);
   vm.runInContext(SCRIPT.replace('__DATA__', JSON.stringify(data)), sandbox);
-  return { cfg, calls, tip, opened, win, winHandlers, elHandlers, nodes: cfg.graphData.nodes, links: cfg.graphData.links };
+  return { cfg, calls, tip, opened, buttons, win, winHandlers, elHandlers, nodes: cfg.graphData.nodes, links: cfg.graphData.links };
 }
 
 const data = {
@@ -130,7 +131,13 @@ test('손으로 만진 뒤에는 자동 맞춤이 화면을 되돌리지 않는�
   g.calls.length = 0;
   g.cfg.onEngineStop();
   assert.ok(g.calls.some(([k]) => k === 'zoomToFit'));
-  g.elHandlers.pointerdown();
+  g.elHandlers.pointerdown({ clientX: 10, clientY: 10 });
+  g.elHandlers.pointerup();
+  g.calls.length = 0;
+  g.cfg.onEngineStop();
+  assert.ok(g.calls.some(([k]) => k === 'zoomToFit'), '눌렀다 뗀 것만으로는 맞춤을 막지 않음');
+  g.elHandlers.pointerdown({ clientX: 10, clientY: 10 });
+  g.elHandlers.pointermove({ clientX: 60, clientY: 10 });
   g.calls.length = 0;
   g.cfg.onEngineStop();
   g.winHandlers.resize();

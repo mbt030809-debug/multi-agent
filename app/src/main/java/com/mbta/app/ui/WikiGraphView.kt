@@ -28,8 +28,10 @@ internal object WikiGraphHtml {
     private val PAGE = """
 <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
 <style>html,body{margin:0;height:100%;background:#1e1e1e;overflow:hidden}#g{position:absolute;left:0;top:0;right:0;bottom:0;touch-action:none}
+#b{position:absolute;right:8px;top:8px;display:flex;gap:6px}
+#b button{min-width:34px;height:34px;border:0;border-radius:8px;background:rgba(80,80,90,.85);color:#fff;font:15px sans-serif}
 #t{position:absolute;left:8px;bottom:6px;right:8px;color:#dadada;font:12px sans-serif;pointer-events:none;text-shadow:0 0 3px #000}</style></head>
-<body><div id="g"></div><div id="t"></div><script>__LIB__</script><script>
+<body><div id="g"></div><div id="b"><button id="zi">＋</button><button id="zo">－</button><button id="zf">맞춤</button></div><div id="t"></div><script>__LIB__</script><script>
 var DATA = __DATA__;
 var el = document.getElementById('g'), tip = document.getElementById('t');
 function hue(s) { var h = 0; for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 360; return h; }
@@ -72,7 +74,7 @@ var G = ForceGraph()(el)
     return (endId(l.source) === selected.id || endId(l.target) === selected.id) ? 'rgba(255,213,74,0.85)' : 'rgba(160,160,160,0.06)';
   })
   .linkWidth(function (l) { return 0.6 + Math.min(2, (l.score || 0) / 4); })
-  .warmupTicks(120).cooldownTicks(200)
+  .warmupTicks(300).cooldownTicks(200)
   .onNodeClick(function (n) {
     if (selected === n) { if (window.Android) Android.open(n.id); return; }
     selected = n; setTip();
@@ -81,7 +83,18 @@ var G = ForceGraph()(el)
   .onEngineStop(function () { if (!touched) G.zoomToFit(300, 30); });
 G.d3Force('link').distance(70);
 G.d3Force('charge').strength(-90);
-el.addEventListener('pointerdown', function () { touched = true; });
+// 손댐 판정: 눌렀다 뗀 것만으로는 자동 맞춤을 막지 않고, 실제로 끌었을 때만 막음
+var downAt = null, seen = 0;
+function dbg() { var k = G.zoom(); if (!selected) tip.textContent = '확대 ×' + (typeof k === 'number' ? Math.round(k * 100) / 100 : '-') + ' · 터치 ' + seen; }
+el.addEventListener('pointerdown', function (e) { downAt = { x: e.clientX, y: e.clientY }; seen++; dbg(); });
+el.addEventListener('pointermove', function (e) {
+  if (downAt && !touched && Math.abs(e.clientX - downAt.x) + Math.abs(e.clientY - downAt.y) > 12) touched = true;
+});
+el.addEventListener('pointerup', function () { downAt = null; dbg(); });
+// 제스처가 안 먹는 기기에서도 쓰도록 버튼으로 확대·축소·맞춤
+document.getElementById('zi').addEventListener('click', function () { touched = true; var k = G.zoom(); if (typeof k === 'number') G.zoom(k * 1.6, 200); });
+document.getElementById('zo').addEventListener('click', function () { touched = true; var k = G.zoom(); if (typeof k === 'number') G.zoom(k / 1.6, 200); });
+document.getElementById('zf').addEventListener('click', function () { touched = false; G.zoomToFit(300, 30); });
 window.addEventListener('resize', function () {
   var s = size(); G.width(s.w).height(s.h);
   if (!touched) G.zoomToFit(0, 30);
