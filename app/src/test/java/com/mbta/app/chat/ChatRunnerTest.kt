@@ -256,6 +256,9 @@ class ChatRunnerTest {
         until { f.direct.replies.size == 2 }
         assertEquals("셋", f.direct.requests[1].prompt)
         assertEquals(listOf("둘"), f.state.queuedPromptsMap["s"])
+        // 사용자가 누른 중지가 아니므로 '취소됨'이 아니라 '대체됨'으로 남음
+        assertTrue(f.texts.contains(InterruptedMessages.REPLACED))
+        assertFalse(f.texts.contains(InterruptedMessages.CANCELLED))
         f.direct.replies[1].complete(AgentReply("답3"))
         until { f.direct.replies.size == 3 }
         f.direct.replies[2].complete(AgentReply("답2"))

@@ -68,7 +68,7 @@ class ChatRunner(
         }
         if (state.sendingMap[sessionId] == true) {
             val job = state.activeJobs[sessionId]
-            val bridgeCancel = cancelSessionTask(session, conn, drainQueue = false)
+            val bridgeCancel = cancelSessionTask(session, conn, drainQueue = false, replaced = true)
             // 중지가 끝나기 전에는 다른 전송이 끼어들지 않게 함 (늦게 도착한 중지가 새 글까지 끊지 않도록)
             state.sendingMap[sessionId] = true
             job?.join()
@@ -510,7 +510,8 @@ class ChatRunner(
     }
 
     /** 실행 중인 전송·서브를 멈추고 중단 문구를 남김 (오케스트레이션 취소에도 씀) */
-    fun cancelSessionTask(session: AgentSession, conn: AiConnection, drainQueue: Boolean = true): Job? {
+    fun cancelSessionTask(session: AgentSession, conn: AiConnection, drainQueue: Boolean = true, replaced: Boolean = false): Job? {
+        val notice = if (replaced) InterruptedMessages.REPLACED else InterruptedMessages.CANCELLED
         state.liveWebRuns.remove(session.id)
         var bridgeCancel: Job? = null
         val cancelledJob = state.activeJobs.remove(session.id)
@@ -528,12 +529,12 @@ class ChatRunner(
         repo.update { list ->
             list.map { s ->
                 if (s.id == session.id) {
-                    val closed = InterruptedMessages.interrupt(s, InterruptedMessages.CANCELLED, "메인 작업 취소로 중단됨").copy(pendingRequestId = "")
+                    val closed = InterruptedMessages.interrupt(s, notice, if (replaced) "새 메시지로 대체되어 중단됨" else "메인 작업 취소로 중단됨").copy(pendingRequestId = "")
                     if (closed.messages != s.messages) {
                         closed
                     } else {
                         // 진행 문구가 없으면(답이 일부 표시된 상태) 취소 안내를 따로 남김
-                        closed.copy(messages = closed.messages + ChatMessage(id = "msg_${UUID.randomUUID()}", role = MessageRole.SYSTEM, content = InterruptedMessages.CANCELLED))
+                        closed.copy(messages = closed.messages + ChatMessage(id = "msg_${UUID.randomUUID()}", role = MessageRole.SYSTEM, content = notice))
                     }
                 } else s
             }
@@ -549,16 +550,34 @@ class ChatRunner(
         return bridgeCancel
     }
 
-    /** 대기열의 idx 번째 항목을 지금 바로 보냄 (전송 중이면 먼저 중지) */
+    /** 대기열의 idx 번째 항목을 지금 바로 보냄. 실행 중이던 작업은 '취소됨'이 아니라 '대체됨'으로 남김 */
     fun sendQueuedNow(session: AgentSession, conn: AiConnection, idx: Int) {
         val cur = state.queuedPromptsMap[session.id].orEmpty()
         val msg = cur.getOrNull(idx) ?: return
         state.queuedPromptsMap[session.id] = cur.filterIndexed { i, _ -> i != idx }
-        if (state.sendingMap[session.id] == true) {
-            // 바로 보낼 항목을 이어서 보내므로 대기열 자동 처리는 하지 않음
-            cancelSessionTask(session, conn, drainQueue = false)
+        if (state.sendingMap[session.id] != true) {
+            send(repo.sessions.find { it.id == session.id } ?: session, conn, msg)
+            return
         }
-        val latest = repo.sessions.find { it.id == session.id } ?: session
-        send(latest, conn, msg)
+        val lock = state.sendNowLocks.getOrPut(session.id) { Mutex() }
+        scope.launch {
+            lock.withLock {
+                val job = state.activeJobs[session.id]
+                // 바로 보낼 항목을 이어서 보내므로 대기열 자동 처리는 하지 않음
+                val bridgeCancel = cancelSessionTask(session, conn, drainQueue = false, replaced = true)
+                // 끊기가 끝나기 전에는 다른 전송이 끼어들지 않게 하고, 늦게 도착한 중지가 새 글을 끊지 않게 기다림
+                state.sendingMap[session.id] = true
+                job?.join()
+                bridgeCancel?.join()
+                if (conn.usesHiddenWebBridge()) delay(env.webCancelDelayMs)
+                if (state.sendingMap[session.id] != true) {
+                    // 기다리는 사이 사용자가 중지를 누르면 보내지 않고 대기열 맨 앞에 남김
+                    state.queuedPromptsMap[session.id] = listOf(msg) + state.queuedPromptsMap[session.id].orEmpty()
+                    return@withLock
+                }
+                state.sendingMap[session.id] = false
+                send(repo.sessions.find { it.id == session.id } ?: session, conn, msg)
+            }
+        }
     }
 }
