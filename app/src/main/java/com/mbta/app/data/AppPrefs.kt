@@ -8,6 +8,7 @@ object AppPrefs {
     private const val KNOWLEDGE_PREFS = "mbta_knowledge"
 
     private const val KEY_AUTO_RESUME = "auto_resume_enabled"
+    private const val KEY_GEMINI_TASK_MODE = "gemini_task_mode"
     private const val KEY_REFINE_MODEL = "refine_model"
     const val DEFAULT_REFINE_MODEL = "Gemini 4 Hydrogen (Low)"
 
@@ -63,5 +64,15 @@ object AppPrefs {
     fun setRefineLastAt(context: Context, at: Long) {
         context.getSharedPreferences(KNOWLEDGE_PREFS, Context.MODE_PRIVATE)
             .edit().putLong(KEY_REFINE_LAST, at).apply()
+    }
+
+    /** Gemini 웹을 새 대화로 열 때 채팅 대신 '태스크' 모드로 시작 (기본 꺼짐) */
+    fun isGeminiTaskModeEnabled(context: Context): Boolean =
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_GEMINI_TASK_MODE, false)
+
+    fun setGeminiTaskModeEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_GEMINI_TASK_MODE, enabled).apply()
     }
 }

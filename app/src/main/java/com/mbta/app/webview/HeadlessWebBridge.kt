@@ -328,6 +328,9 @@ class HeadlessWebBridge(
                         log("refreshTiming key=$key 로딩 끝=${System.currentTimeMillis() - it}ms")
                     }
                     CookieManager.getInstance().flush()
+                    if (view != null && com.mbta.app.data.AppPrefs.isGeminiTaskModeEnabled(context) && GeminiTaskMode.isNewChatUrl(loadedUrl)) {
+                        applyGeminiTaskMode(view, loadedUrl.orEmpty())
+                    }
                 }
 
                 override fun onReceivedError(
@@ -767,6 +770,17 @@ class HeadlessWebBridge(
         override fun run() {
             runCatching { sleepIdleWebViews() }
             mainHandler.postDelayed(this, IdleWebViewPolicy.SWEEP_MS)
+        }
+    }
+
+    /** 새 Gemini 대화 화면이면 '태스크' 전환을 누름. 화면이 늦게 그려질 수 있어 몇 번 나눠 시도하고, 그 사이 다른 주소로 가면 멈춤 */
+    private fun applyGeminiTaskMode(view: WebView, url: String) {
+        val js = GeminiTaskMode.clickScript(DEEP_QUERY_JS)
+        GeminiTaskMode.retryDelaysMs.forEach { delayMs ->
+            mainHandler.postDelayed({
+                if (view.url.orEmpty() != url) return@postDelayed
+                view.evaluateJavascript(js) { result -> log("geminiTaskMode result=$result delay=$delayMs") }
+            }, delayMs)
         }
     }
 
