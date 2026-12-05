@@ -33,7 +33,9 @@ object WikiTools {
     private var cachedOk = false
 
     /** 브릿지가 위키 API(v14~)를 가졌는지. 30초 캐시 */
-    suspend fun available(): Boolean {
+    var available: suspend () -> Boolean = { bridgeHasWiki() }
+
+    private suspend fun bridgeHasWiki(): Boolean {
         val now = System.currentTimeMillis()
         if (now - cachedAt < CACHE_MS) return cachedOk
         cachedOk = (GitBridgeClient.fetchBridgeVersion() ?: 0) >= MIN_BRIDGE_VERSION

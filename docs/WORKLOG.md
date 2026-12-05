@@ -43,6 +43,12 @@
 
 ## 작업 기록
 
+### 2026-12-05: 위키 도구 여러 환경 시험 (브릿지 v20 코드 임시 포트, API 가짜 서버)
+
+- Claude Code(실제 `claude`, 브릿지 v20 코드를 임시 포트에 띄워 `/claude` 로 호출): plan·acceptEdits·auto(skip)·default 권한 모드, haiku·sonnet, 작업 폴더 `~/MbtA`·`~`·tmp 에서 모두 위키를 찾아 정답(test48) 답함. `wiki_mcp` 를 끄면 `도구없음`(대조), 세션을 이어받아(`cli_session_id`) 다시 물어도 동작
+- API 3종: `AiApiToolLoopTest`(가짜 서버, 순수 ServerSocket)로 Claude(생각 블록 그대로 되돌림)·OpenAI(`role=tool`)·Gemini(`thoughtSignature` 보존) 도구 루프, 토큰 합산, 도구 요청이 계속돼도 3회 뒤 마지막 회차는 도구 없이 답, 설정 꺼짐·브릿지 미지원 시 도구 미전송 5건 통과. `WikiTools.available` 을 바꿔 끼울 수 있게 함
+- 미확인: 실제 Claude·OpenAI·Gemini 서버(가짜 서버는 우리가 짠 응답 형식 기준), 폰에서 앱을 거친 전체 경로, 브릿지 v20 재시작 후 실제 브릿지
+
 ### 2026-12-05: 위키 RAG 직접 시험 — plan 모드에서 MCP 위키 도구가 막히던 것 수정 (브릿지 v20)
 
 - 시험(실제 브릿지 v19, 실제 DB): `/knowledge/context` 5개 질문(ChatGPT 구조·Gemini 태스크·리모트 재실행·경로 확장·RAG 다이어그램)이 모두 관련 노트를 앞에 가져옴, 없는 주제는 0자. 단 `[프로젝트 컨텍스트]`·`라이브러리(force-graph)로…` 같은 예전 원문 노트가 검색에 섞임
