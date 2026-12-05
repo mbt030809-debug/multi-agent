@@ -1276,7 +1276,8 @@ fun SessionPane(
                     }
                 }
             }
-            if (detectedQuestion != null) {
+            // 답변 창을 열었으면 같은 질문을 알리는 줄은 숨김 (접으면 다시 보임)
+            if (detectedQuestion != null && expandedQuestionMsgId != questionKey) {
                 NoticeBar(
                     text = if (detectedQuestion.isPermission) "권한 확인" else "AI 질문 · 선택지 ${detectedQuestion.options.size}",
                     alert = detectedQuestion.isPermission,
@@ -1327,7 +1328,7 @@ fun SessionPane(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(14.dp),
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Row(
@@ -1341,8 +1342,16 @@ fun SessionPane(
                                     fontWeight = FontWeight.Bold,
                                     color = if (detectedQuestion.isPermission) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                                 )
-                                TextButton(onClick = { expandedQuestionMsgId = null }) {
-                                    Text("접기", fontSize = 12.sp)
+                                androidx.compose.runtime.CompositionLocalProvider(
+                                    androidx.compose.material3.LocalMinimumInteractiveComponentSize provides androidx.compose.ui.unit.Dp.Unspecified
+                                ) {
+                                    TextButton(
+                                        onClick = { expandedQuestionMsgId = null },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                        modifier = Modifier.height(24.dp)
+                                    ) {
+                                        Text("접기", fontSize = 12.sp)
+                                    }
                                 }
                             }
 
