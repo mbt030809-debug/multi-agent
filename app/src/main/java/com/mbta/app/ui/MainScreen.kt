@@ -979,6 +979,13 @@ fun MainScreen(
         }
     }
 
+    // 재접속이 일시 실패해 요청 ID 가 남은 세션은 열 때마다 다시 붙음 (이미 붙는 중이면 무시)
+    LaunchedEffect(activeSessionId) {
+        val sess = sessions.find { it.id == activeSessionId && it.pendingRequestId.isNotBlank() } ?: return@LaunchedEffect
+        val conn = connections.find { it.id == sess.connectionId && it.enabled } ?: return@LaunchedEffect
+        chatRunner.reattach(sess, conn)
+    }
+
     /** 세션 전달 중이면 새 세션 창이 받을 세션을 고르는 창이 됨 */
     var pendingTransfer by remember { mutableStateOf<PendingTransfer?>(null) }
 

@@ -420,4 +420,25 @@ class ChatRunnerTest {
         until { f.state.sendingMap["s"] == false }
         assertEquals(listOf("강제설치", "늦게 온 답"), f.texts)
     }
+
+    @Test
+    fun reattachTransientFailureKeepsRequestIdForRetry() = runBlocking {
+        val f = Fixture(this, bridge, initial = interruptedBridgeSession("req_t"))
+        f.runner.reattach(f.session, bridge)
+        until { f.direct.replies.size == 1 }
+        f.direct.replies[0].complete(AgentReply(text = "", error = "로컬 브릿지 상태 조회가 연속 25회 실패해 중단했습니다."))
+        until { f.state.sendingMap["s"] == false }
+        // 답이 브릿지에 남아 있을 수 있으므로 요청 ID 를 지우지 않고 '이어받는 중' 으로 되돌림
+        assertEquals("req_t", f.session.pendingRequestId)
+        assertEquals(InterruptedMessages.CHECKING, f.texts.last())
+        assertFalse(f.session.messages.last().isError)
+        // 다시 열면 같은 요청으로 다시 붙고, 이번에는 답을 받음
+        f.runner.reattach(f.session, bridge)
+        until { f.direct.replies.size == 2 }
+        assertEquals("req_t", f.direct.requests[1].requestId)
+        f.direct.replies[1].complete(AgentReply("받은 답"))
+        until { f.state.sendingMap["s"] == false }
+        assertEquals("받은 답", f.texts.last())
+        assertEquals("", f.session.pendingRequestId)
+    }
 }

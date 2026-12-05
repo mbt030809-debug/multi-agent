@@ -470,11 +470,25 @@ class ChatRunner(
             listener.replyArrived = true
             state.activeJobs.remove(session.id)
             val error = reply.error
+            // 브릿지에 닿지 못한 일시 실패는 답이 아직 브릿지에 있을 수 있으므로 요청 ID 를 남겨 다시 붙을 수 있게 함
+            val retryable = error != null && !error.contains("job not found", ignoreCase = true)
+            if (retryable) {
+                repo.update { list ->
+                    list.map { s ->
+                        if (s.id != session.id) s else s.copy(
+                            messages = s.messages.map { m ->
+                                if (m.id == placeholderId) m.copy(content = InterruptedMessages.CHECKING, isError = false) else m
+                            }
+                        )
+                    }
+                }
+                state.sendingMap[session.id] = false
+                return@launch
+            }
             val shown = when {
                 error == null -> reply.text.ifBlank { "(응답 없음)" }
                 // 브릿지가 작업을 잃은 경우(브릿지 재시작 등)에는 다시 보내도록 안내
-                error.contains("job not found", ignoreCase = true) -> "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요."
-                else -> error
+                else -> "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요."
             }
             repo.update { list ->
                 list.map { s ->
