@@ -414,13 +414,15 @@ class ChatRunner(
             } else {
                 effectivePrompt
             }
-            // 셸 명령(TERMUX_CLI)에는 글을 덧붙이면 안 됨. 그 밖의 연결에는 위키 조회 안내를 붙임.
-            // 웹·브릿지 세션은 대화가 이어져 한 번이면 되고, API 는 매번 대화를 다시 보내므로 매번 붙임
-            val hint = if (targetConn.kind == ConnectionKind.TERMUX_CLI || !env.wikiRagOn()) ""
+            // 셸 명령(TERMUX_CLI)에는 글을 덧붙이면 안 됨. 도구를 직접 지원하는 연결(API·Claude Code)은 도구로 조회하고,
+            // 그 밖의 연결(웹·agy)에는 [[WIKI]] 표식 안내를 붙임. 웹·브릿지 세션은 한 번이면 되고, 웹 아닌 API 는 매번 대화를 다시 보냄
+            val wikiOn = env.wikiRagOn() && targetConn.kind != ConnectionKind.TERMUX_CLI
+            val native = wikiOn && !isWeb && WikiLookup.hasNativeTools(effectiveConn)
+            val hint = if (!wikiOn || native) ""
             else if ((isWeb || isBridgeKind) && !state.wikiHinted.add(session.id)) ""
             else WikiLookup.HINT
             val ragPrompt = if (hint.isBlank()) finalPrompt else "$hint\n\n$finalPrompt"
-            val finalRequest = if (ragPrompt == request.prompt) request else request.copy(prompt = ragPrompt)
+            val finalRequest = request.copy(prompt = ragPrompt, wikiTools = native)
             val reply = gateway.ask(finalRequest, listener)
             listener.replyArrived = true
             if (liveRun != null) state.liveWebRuns.remove(session.id, liveRun)

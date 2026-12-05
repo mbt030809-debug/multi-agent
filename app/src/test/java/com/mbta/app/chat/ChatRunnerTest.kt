@@ -24,6 +24,7 @@ import org.junit.Test
 
 class ChatRunnerTest {
     private val api = AiConnection(id = "a", name = "API", kind = ConnectionKind.CLAUDE_API)
+    private val agy = AiConnection(id = "y", name = "agy", kind = ConnectionKind.REMOTE_CONTROL, endpointUrl = "http://127.0.0.1:8765/agy")
     private val bridge = AiConnection(id = "b", name = "브릿지", kind = ConnectionKind.REMOTE_CONTROL, endpointUrl = "http://127.0.0.1:8765/claude")
 
     private class FakeStorage(var stored: List<AgentSession>) : SessionStorage {
@@ -297,9 +298,9 @@ class ChatRunnerTest {
 
     @Test
     fun wikiHintIsPrependedButNothingIsFetchedUntilTheAiAsks() = runBlocking {
-        val f = Fixture(this, api)
+        val f = Fixture(this, agy)
         f.env.wikiOn = true
-        f.runner.send(f.session, api, "질문")
+        f.runner.send(f.session, agy, "질문")
         until { f.direct.replies.size == 1 }
         assertEquals(WikiLookup.HINT + "\n\n질문", f.direct.requests[0].prompt)
         assertTrue(f.env.wikiQueries.isEmpty())
@@ -308,9 +309,38 @@ class ChatRunnerTest {
         until { f.state.sendingMap["s"] == false }
     }
     @Test
-    fun noWikiHintWhenTheSettingIsOff() = runBlocking {
+    fun nativeToolConnectionsGetWikiToolsInsteadOfTheTextHint() = runBlocking {
+        for (conn in listOf(api, bridge)) {
+            val f = Fixture(this, conn)
+            f.env.wikiOn = true
+            f.runner.send(f.session, conn, "질문")
+            until { f.direct.replies.size == 1 }
+            assertEquals("질문", f.direct.requests[0].prompt)
+            assertTrue(f.direct.requests[0].wikiTools)
+            f.direct.replies[0].complete(AgentReply("답"))
+            until { f.state.sendingMap["s"] == false }
+        }
+        val a = Fixture(this, agy)  // agy 는 도구가 없어 표식 안내를 씀
+        a.env.wikiOn = true
+        a.runner.send(a.session, agy, "질문")
+        until { a.direct.replies.size == 1 }
+        assertFalse(a.direct.requests[0].wikiTools)
+        a.direct.replies[0].complete(AgentReply("답"))
+        until { a.state.sendingMap["s"] == false }
+    }
+    @Test
+    fun noWikiToolsWhenTheSettingIsOff() = runBlocking {
         val f = Fixture(this, api)
         f.runner.send(f.session, api, "질문")
+        until { f.direct.replies.size == 1 }
+        assertFalse(f.direct.requests[0].wikiTools)
+        f.direct.replies[0].complete(AgentReply("답"))
+        until { f.state.sendingMap["s"] == false }
+    }
+    @Test
+    fun noWikiHintWhenTheSettingIsOff() = runBlocking {
+        val f = Fixture(this, agy)
+        f.runner.send(f.session, agy, "질문")
         until { f.direct.replies.size == 1 }
         assertEquals("질문", f.direct.requests[0].prompt)
         f.direct.replies[0].complete(AgentReply("[[WIKI: 배터리]]"))  // 꺼져 있으면 조회하지 않고 그대로 보여줌
@@ -320,13 +350,13 @@ class ChatRunnerTest {
     }
     @Test
     fun bridgeSessionGetsTheWikiHintOnlyOncePerRun() = runBlocking {
-        val f = Fixture(this, bridge)
+        val f = Fixture(this, agy)
         f.env.wikiOn = true
-        f.runner.send(f.session, bridge, "하나")
+        f.runner.send(f.session, agy, "하나")
         until { f.direct.replies.size == 1 }
         f.direct.replies[0].complete(AgentReply("답1"))
         until { f.state.sendingMap["s"] == false }
-        f.runner.send(f.session, bridge, "둘")
+        f.runner.send(f.session, agy, "둘")
         until { f.direct.replies.size == 2 }
         assertTrue(f.direct.requests[0].prompt.startsWith(WikiLookup.HINT))
         assertEquals("둘", f.direct.requests[1].prompt)
@@ -335,10 +365,10 @@ class ChatRunnerTest {
     }
     @Test
     fun aiAskedLookupFetchesTheWikiAndSendsTheResultByItself() = runBlocking {
-        val f = Fixture(this, api)
+        val f = Fixture(this, agy)
         f.env.wikiOn = true
         f.env.wiki = "[작업 위키: 참고]\n- 배터리 기록"
-        f.runner.send(f.session, api, "배터리 왜 닳아?")
+        f.runner.send(f.session, agy, "배터리 왜 닳아?")
         until { f.direct.replies.size == 1 }
         f.direct.replies[0].complete(AgentReply("[[WIKI: 배터리 절전]]"))
         until { f.direct.replies.size == 2 }
@@ -353,9 +383,9 @@ class ChatRunnerTest {
     }
     @Test
     fun lookupWithNoRecordsStillAnswersInsteadOfStalling() = runBlocking {
-        val f = Fixture(this, api)
+        val f = Fixture(this, agy)
         f.env.wikiOn = true
-        f.runner.send(f.session, api, "질문")
+        f.runner.send(f.session, agy, "질문")
         until { f.direct.replies.size == 1 }
         f.direct.replies[0].complete(AgentReply("[[WIKI: 없는 주제]]"))
         until { f.direct.replies.size == 2 }

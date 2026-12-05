@@ -23,10 +23,10 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 18
+BRIDGE_VERSION = 19
 
 SESSION_FILE = os.path.expanduser("~/.cache/mbta-bridge-sessions.json")
-KNOWLEDGE_DB = os.path.expanduser("~/.cache/mbta-knowledge.db")
+KNOWLEDGE_DB = os.environ.get("MBTA_KNOWLEDGE_DB") or os.path.expanduser("~/.cache/mbta-knowledge.db")
 KNOWLEDGE_LOCK = threading.Lock()
 SESSION_LOCK = threading.Lock()
 QUOTA_CACHE = {}
@@ -674,6 +674,119 @@ def build_knowledge_graph(limit=40, center=""):
                    "degree": degree.get(n, 0), "center": n == center} for n in ids],
         "links": [{"source": a, "target": b, "score": sc, "rel": label} for sc, a, b, label in links],
     }
+
+
+WIKI_MCP_SERVER = "mbta_wiki"
+WIKI_MCP_TOOLS = [
+    {
+        "name": "wiki_search",
+        "description": "이 앱에 저장된 이전 작업 기록(wiki-connect)을 검색한다. 과거 작업·결정·원인을 알아야 답할 수 있을 때만 쓰고, 아니면 쓰지 마라. 결과의 id 로 wiki_read 를 부를 수 있다.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "검색어 (파일 이름·기능 이름·증상 등)"},
+                "project": {"type": "string", "description": "프로젝트(폴더) 이름으로 좁힐 때만"},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "wiki_read",
+        "description": "위키 노트 한 건의 전문(요약·링크·백링크·관련 노트·최근 이력)을 읽는다. wiki_search 결과의 id 를 쓴다.",
+        "inputSchema": {"type": "object", "properties": {"id": {"type": "string", "description": "노트 id"}}, "required": ["id"]},
+    },
+]
+
+
+def format_wiki_search(results):
+    if not results:
+        return "일치하는 기록이 없습니다."
+    lines = []
+    for i, r in enumerate(results, 1):
+        day = datetime.datetime.fromtimestamp((r["updated_at"] or 0) / 1000).strftime("%m-%d")
+        title = re.sub(r"\s+", " ", r["title"]).strip()[:80]
+        lines.append(f"{i}. [{r['session_id']}] {title} ({r['project'] or '-'} {day})")
+        lines.append("   " + re.sub(r"\s+", " ", r["summary"]).strip()[:260])
+        extra = [x for x in (f"태그: {r['tags']}" if r["tags"] else "", f"파일: {r['files'][:100]}" if r["files"] else "") if x]
+        if extra:
+            lines.append("   " + " · ".join(extra))
+    return "\n".join(lines)
+
+
+def format_wiki_note(note):
+    if not note:
+        return "노트를 찾을 수 없습니다."
+    day = lambda ms: datetime.datetime.fromtimestamp((ms or 0) / 1000).strftime("%Y-%m-%d %H:%M")
+    refs = lambda items: ", ".join(f"[{r['id']}] {re.sub(chr(10), ' ', r['title'])[:40]}" for r in items) or "없음"
+    lines = [f"# {re.sub(chr(10), ' ', note['title'])}", f"프로젝트: {note['project'] or '-'} · 수정: {day(note['updated_at'])}"]
+    if note["tags"]:
+        lines.append(f"태그: {note['tags']}")
+    if note["files"]:
+        lines.append(f"파일: {note['files']}")
+    lines += ["", note["summary"], "", f"링크: {refs(note['links'])}", f"백링크: {refs(note['backlinks'])}",
+              "관련 노트: " + (", ".join(f"[{r['id']}] {r['title'][:40]} ({r['score']}점)" for r in note["related"]) or "없음")]
+    older = note["revisions"][1:4]
+    if older:
+        lines += ["", "이전 이력:"] + [f"- {day(r['ts'])}: {re.sub(chr(10), ' ', r['summary'])[:160]}" for r in older]
+    return "\n".join(lines)
+
+
+def _wiki_mcp_call(name, args):
+    if name == "wiki_search":
+        query = str(args.get("query") or "").strip()
+        if not query:
+            return "검색어가 비어 있습니다."
+        return format_wiki_search(search_knowledge(query, limit=5, project=str(args.get("project") or "").strip()))
+    if name == "wiki_read":
+        return format_wiki_note(get_wiki_note(str(args.get("id") or "").strip()))
+    raise KeyError(name)
+
+
+def wiki_mcp_handle(msg):
+    """MCP(JSON-RPC 2.0) 요청 하나를 처리해 응답을 돌려줌. 알림이면 None"""
+    method, mid, params = msg.get("method", ""), msg.get("id"), msg.get("params") or {}
+    if mid is None:
+        return None  # notifications/initialized 등은 응답하지 않음
+    def ok(result):
+        return {"jsonrpc": "2.0", "id": mid, "result": result}
+    def err(code, text):
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": code, "message": text}}
+    if method == "initialize":
+        return ok({"protocolVersion": params.get("protocolVersion") or "2024-11-05", "capabilities": {"tools": {}},
+                   "serverInfo": {"name": WIKI_MCP_SERVER, "version": "1"}})
+    if method == "ping":
+        return ok({})
+    if method == "tools/list":
+        return ok({"tools": WIKI_MCP_TOOLS})
+    if method == "tools/call":
+        try:
+            text, is_error = _wiki_mcp_call(params.get("name", ""), params.get("arguments") or {}), False
+        except KeyError:
+            return err(-32602, f"알 수 없는 도구: {params.get('name')}")
+        except Exception as e:
+            text, is_error = f"위키를 읽지 못했습니다: {e}", True
+        return ok({"content": [{"type": "text", "text": text}], "isError": is_error})
+    return err(-32601, f"지원하지 않는 메서드: {method}")
+
+
+def wiki_mcp_main():
+    """CLI(Claude Code 등)가 자식 프로세스로 띄우는 stdio MCP 서버. 한 줄에 JSON 하나씩 주고받음. stdout 은 프로토콜 전용"""
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            resp = wiki_mcp_handle(json.loads(line))
+        except Exception as e:
+            resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"요청을 읽지 못했습니다: {e}"}}
+        if resp is not None:
+            sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
+
+
+def wiki_mcp_config():
+    """claude --mcp-config 에 넘길 JSON. 이 파일을 --wiki-mcp 로 다시 실행하는 서버 하나"""
+    return json.dumps({"mcpServers": {WIKI_MCP_SERVER: {"command": sys.executable, "args": [os.path.abspath(__file__), "--wiki-mcp"]}}})
 
 
 def _call_free_api(prompt, model, api_key, endpoint_url, kind):
@@ -2065,6 +2178,10 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             effort = (data.get("effort") or "").strip().lower()
             if effort in ("low", "medium", "high", "max"):
                 cmd.extend(["--effort", effort])
+            if data.get("wiki_mcp"):
+                # 위키를 도구로 줌: 필요할 때만 AI 가 직접 부름 (읽기 전용이라 허용 목록에 넣어 권한 질문이 뜨지 않게 함)
+                cmd.extend(["--mcp-config", wiki_mcp_config(),
+                            "--allowedTools", f"mcp__{WIKI_MCP_SERVER}__wiki_search", f"mcp__{WIKI_MCP_SERVER}__wiki_read"])
             if data.get("skip_permissions"):
                 cmd.append("--dangerously-skip-permissions")
             elif permission_mode in ("plan", "acceptEdits", "auto", "default", "bypassPermissions", "dontAsk"):
@@ -2184,7 +2301,9 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
         sys.stderr.write("[MbtA-Bridge] " + (format % args) + "\n")
 
 
-if __name__ == "__main__":
+if __name__ == "__main__" and "--wiki-mcp" in sys.argv:
+    wiki_mcp_main()
+elif __name__ == "__main__":
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 8765), BridgeHandler)
     _jobs_load()
     load_or_create_bridge_token()

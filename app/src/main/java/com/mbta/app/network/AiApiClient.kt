@@ -14,6 +14,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -264,7 +266,8 @@ object AiApiClient {
         skipPermissions: Boolean = false,
         systemPrompt: String = "",
         requestId: String = "",
-        reattach: Boolean = false
+        reattach: Boolean = false,
+        wikiTools: Boolean = false
     ): AiReply = withContext(Dispatchers.IO) {
         if (connection.kind != ConnectionKind.TERMUX_CLI &&
             connection.kind != ConnectionKind.REMOTE_CONTROL &&
@@ -278,11 +281,11 @@ object AiApiClient {
 
         try {
             when (connection.kind) {
-                ConnectionKind.CLAUDE_API -> sendClaude(connection, history, userMessage, effort)
-                ConnectionKind.OPENAI_API -> sendOpenAi(connection, history, userMessage, effort)
-                ConnectionKind.GEMINI_API -> sendGemini(connection, history, userMessage, effort)
+                ConnectionKind.CLAUDE_API -> sendClaude(connection, history, userMessage, effort, wikiTools && WikiTools.available())
+                ConnectionKind.OPENAI_API -> sendOpenAi(connection, history, userMessage, effort, wikiTools && WikiTools.available())
+                ConnectionKind.GEMINI_API -> sendGemini(connection, history, userMessage, effort, wikiTools && WikiTools.available())
                 ConnectionKind.TERMUX_CLI -> sendTermuxCli(connection, userMessage)
-                ConnectionKind.REMOTE_CONTROL -> sendRemoteControl(connection, history, userMessage, sessionId, cwd, cliSessionId, effort, skipPermissions, systemPrompt, requestId, reattach)
+                ConnectionKind.REMOTE_CONTROL -> sendRemoteControl(connection, history, userMessage, sessionId, cwd, cliSessionId, effort, skipPermissions, systemPrompt, requestId, reattach, wikiTools)
                 else -> AiReply(text = "", error = "지원하지 않는 연결 형식입니다.")
             }
         } catch (e: CancellationException) {
@@ -296,157 +299,189 @@ object AiApiClient {
         connection: AiConnection,
         history: List<ChatMessage>,
         userMessage: String,
-        effort: String = ""
+        effort: String = "",
+        wikiTools: Boolean = false
     ): AiReply {
         val url = connection.endpointUrl.ifBlank { defaultEndpointFor(ConnectionKind.CLAUDE_API) }
         val model = connection.model.ifBlank { defaultModelFor(ConnectionKind.CLAUDE_API) }
         val systemText = history.filter { it.role == MessageRole.SYSTEM }
             .joinToString("\n\n") { stripAtt(it.content) }
 
-        val messagesArray = buildJsonArray {
-            history.filter { it.role != MessageRole.SYSTEM }.forEach { msg ->
-                add(buildJsonObject {
-                    put("role", JsonPrimitive(if (msg.role == MessageRole.USER) "user" else "assistant"))
-                    put("content", JsonPrimitive(stripAtt(msg.content)))
-                })
-            }
-            add(buildJsonObject {
-                put("role", JsonPrimitive("user"))
-                put("content", JsonPrimitive(userMessage))
+        val msgs = mutableListOf<JsonElement>()
+        history.filter { it.role != MessageRole.SYSTEM }.forEach { msg ->
+            msgs.add(buildJsonObject {
+                put("role", JsonPrimitive(if (msg.role == MessageRole.USER) "user" else "assistant"))
+                put("content", JsonPrimitive(stripAtt(msg.content)))
             })
         }
+        msgs.add(buildJsonObject {
+            put("role", JsonPrimitive("user"))
+            put("content", JsonPrimitive(userMessage))
+        })
 
         val budget = claudeThinkingBudget(model, effort)
-        val payload = buildJsonObject {
-            put("model", JsonPrimitive(model))
-            if (budget != null) {
-                put("max_tokens", JsonPrimitive(budget + 8192))
-                put("thinking", buildJsonObject {
-                    put("type", JsonPrimitive("enabled"))
-                    put("budget_tokens", JsonPrimitive(budget))
-                })
-            } else {
-                put("max_tokens", JsonPrimitive(4096))
-            }
-            if (systemText.isNotBlank()) {
-                put("system", JsonPrimitive(systemText))
-            }
-            put("messages", messagesArray)
-        }.toString()
+        var inSum = 0L
+        var outSum = 0L
+        for (round in 0..WikiTools.MAX_ROUNDS) {
+            val useTools = wikiTools && round < WikiTools.MAX_ROUNDS
+            val payload = buildJsonObject {
+                put("model", JsonPrimitive(model))
+                if (budget != null) {
+                    put("max_tokens", JsonPrimitive(budget + 8192))
+                    put("thinking", buildJsonObject {
+                        put("type", JsonPrimitive("enabled"))
+                        put("budget_tokens", JsonPrimitive(budget))
+                    })
+                } else {
+                    put("max_tokens", JsonPrimitive(4096))
+                }
+                if (systemText.isNotBlank()) {
+                    put("system", JsonPrimitive(systemText))
+                }
+                if (useTools) put("tools", WikiTools.claudeTools())
+                put("messages", JsonArray(msgs))
+            }.toString()
 
-        val request = Request.Builder()
-            .url(url)
-            .addHeader("x-api-key", connection.apiKey.trim())
-            .addHeader("anthropic-version", "2023-06-01")
-            .addHeader("content-type", "application/json")
-            .post(payload.toRequestBody(jsonMediaType))
-            .build()
+            val request = Request.Builder()
+                .url(url)
+                .addHeader("x-api-key", connection.apiKey.trim())
+                .addHeader("anthropic-version", "2023-06-01")
+                .addHeader("content-type", "application/json")
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
 
-        client.newCall(request).await().use { response ->
-            val bodyStr = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                return AiReply(text = "", error = "Claude API 오류 (${response.code}): ${extractError(bodyStr)}")
+            val done: AiReply? = client.newCall(request).await().use { response ->
+                val bodyStr = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@use AiReply(text = "", error = "Claude API 오류 (${response.code}): ${extractError(bodyStr)}")
+                }
+                val root = json.parseToJsonElement(bodyStr).jsonObject
+                val usage = root["usage"]?.jsonObject
+                inSum += usage?.get("input_tokens")?.jsonPrimitive?.longOrNull ?: 0L
+                outSum += usage?.get("output_tokens")?.jsonPrimitive?.longOrNull ?: 0L
+                val content = root["content"]?.jsonArray
+                val calls = if (useTools) WikiTools.claudeCalls(content) else emptyList()
+                if (calls.isNotEmpty()) {
+                    // 생각 블록 포함 content 를 그대로 되돌려 보내야 함
+                    msgs.add(buildJsonObject { put("role", JsonPrimitive("assistant")); put("content", content!!) })
+                    msgs.add(WikiTools.claudeResults(calls))
+                    return@use null
+                }
+                val text = content
+                    ?.filter { it.jsonObject["type"]?.jsonPrimitive?.contentOrNull == "text" }
+                    ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
+                    ?.joinToString("")
+                    .orEmpty()
+                    .let { if (root["stop_reason"]?.jsonPrimitive?.contentOrNull == "max_tokens") it + TRUNCATED_NOTE else it }
+                val rlLimit = response.header("anthropic-ratelimit-tokens-limit")?.toLongOrNull()
+                val rlRem = response.header("anthropic-ratelimit-tokens-remaining")?.toLongOrNull()
+                val quotaPct = if (rlLimit != null && rlRem != null && rlLimit > 0L) {
+                    ((rlRem * 100L) / rlLimit).toInt().coerceIn(0, 100)
+                } else null
+                AiReply(
+                    text = text,
+                    inputTokens = inSum,
+                    outputTokens = outSum,
+                    quotaPercent = quotaPct,
+                    quotaLabel = if (quotaPct != null) "Claude API" else ""
+                )
             }
-            val root = json.parseToJsonElement(bodyStr).jsonObject
-            val text = root["content"]?.jsonArray
-                ?.filter { it.jsonObject["type"]?.jsonPrimitive?.contentOrNull == "text" }
-                ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
-                ?.joinToString("")
-                .orEmpty()
-                .let { if (root["stop_reason"]?.jsonPrimitive?.contentOrNull == "max_tokens") it + TRUNCATED_NOTE else it }
-            val usage = root["usage"]?.jsonObject
-            val inTok = usage?.get("input_tokens")?.jsonPrimitive?.longOrNull ?: 0L
-            val outTok = usage?.get("output_tokens")?.jsonPrimitive?.longOrNull ?: 0L
-            val rlLimit = response.header("anthropic-ratelimit-tokens-limit")?.toLongOrNull()
-            val rlRem = response.header("anthropic-ratelimit-tokens-remaining")?.toLongOrNull()
-            val quotaPct = if (rlLimit != null && rlRem != null && rlLimit > 0L) {
-                ((rlRem * 100L) / rlLimit).toInt().coerceIn(0, 100)
-            } else null
-            return AiReply(
-                text = text,
-                inputTokens = inTok,
-                outputTokens = outTok,
-                quotaPercent = quotaPct,
-                quotaLabel = if (quotaPct != null) "Claude API" else ""
-            )
+            if (done != null) return done
         }
+        return AiReply(text = "", error = "위키 조회가 끝나지 않았습니다.")
     }
 
     private suspend fun sendOpenAi(
         connection: AiConnection,
         history: List<ChatMessage>,
         userMessage: String,
-        effort: String = ""
+        effort: String = "",
+        wikiTools: Boolean = false
     ): AiReply {
         val url = connection.endpointUrl.ifBlank { defaultEndpointFor(ConnectionKind.OPENAI_API) }
         val model = connection.model.ifBlank { defaultModelFor(ConnectionKind.OPENAI_API) }
 
-        val messagesArray = buildJsonArray {
-            history.forEach { msg ->
-                val roleStr = when (msg.role) {
-                    MessageRole.SYSTEM -> "system"
-                    MessageRole.USER -> "user"
-                    MessageRole.ASSISTANT -> "assistant"
-                }
-                add(buildJsonObject {
-                    put("role", JsonPrimitive(roleStr))
-                    put("content", JsonPrimitive(stripAtt(msg.content)))
-                })
+        val msgs = mutableListOf<JsonElement>()
+        history.forEach { msg ->
+            val roleStr = when (msg.role) {
+                MessageRole.SYSTEM -> "system"
+                MessageRole.USER -> "user"
+                MessageRole.ASSISTANT -> "assistant"
             }
-            add(buildJsonObject {
-                put("role", JsonPrimitive("user"))
-                put("content", JsonPrimitive(userMessage))
+            msgs.add(buildJsonObject {
+                put("role", JsonPrimitive(roleStr))
+                put("content", JsonPrimitive(stripAtt(msg.content)))
             })
         }
+        msgs.add(buildJsonObject {
+            put("role", JsonPrimitive("user"))
+            put("content", JsonPrimitive(userMessage))
+        })
 
-        val payload = buildJsonObject {
-            put("model", JsonPrimitive(model))
-            openAiReasoningEffort(model, effort)?.let { put("reasoning_effort", JsonPrimitive(it)) }
-            put("messages", messagesArray)
-        }.toString()
+        var inSum = 0L
+        var outSum = 0L
+        for (round in 0..WikiTools.MAX_ROUNDS) {
+            val useTools = wikiTools && round < WikiTools.MAX_ROUNDS
+            val payload = buildJsonObject {
+                put("model", JsonPrimitive(model))
+                openAiReasoningEffort(model, effort)?.let { put("reasoning_effort", JsonPrimitive(it)) }
+                if (useTools) put("tools", WikiTools.openAiTools())
+                put("messages", JsonArray(msgs))
+            }.toString()
 
-        val request = Request.Builder()
-            .url(url)
-            .addHeader("Authorization", "Bearer ${connection.apiKey.trim()}")
-            .addHeader("content-type", "application/json")
-            .post(payload.toRequestBody(jsonMediaType))
-            .build()
+            val request = Request.Builder()
+                .url(url)
+                .addHeader("Authorization", "Bearer ${connection.apiKey.trim()}")
+                .addHeader("content-type", "application/json")
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
 
-        client.newCall(request).await().use { response ->
-            val bodyStr = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                return AiReply(text = "", error = "OpenAI API 오류 (${response.code}): ${extractError(bodyStr)}")
+            val done: AiReply? = client.newCall(request).await().use { response ->
+                val bodyStr = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@use AiReply(text = "", error = "OpenAI API 오류 (${response.code}): ${extractError(bodyStr)}")
+                }
+                val root = json.parseToJsonElement(bodyStr).jsonObject
+                val choice = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject
+                val usage = root["usage"]?.jsonObject
+                inSum += usage?.get("prompt_tokens")?.jsonPrimitive?.longOrNull ?: 0L
+                outSum += usage?.get("completion_tokens")?.jsonPrimitive?.longOrNull ?: 0L
+                val message = choice?.get("message")?.jsonObject
+                val calls = if (useTools) WikiTools.openAiCalls(message) else emptyList()
+                if (calls.isNotEmpty()) {
+                    msgs.add(message!!)
+                    msgs.addAll(WikiTools.openAiResults(calls))
+                    return@use null
+                }
+                val text = message?.get("content")
+                    ?.jsonPrimitive?.contentOrNull.orEmpty()
+                    .let { if (choice?.get("finish_reason")?.jsonPrimitive?.contentOrNull == "length") it + TRUNCATED_NOTE else it }
+                val rlLimit = response.header("x-ratelimit-limit-tokens")?.toLongOrNull()
+                    ?: response.header("x-ratelimit-limit-requests")?.toLongOrNull()
+                val rlRem = response.header("x-ratelimit-remaining-tokens")?.toLongOrNull()
+                    ?: response.header("x-ratelimit-remaining-requests")?.toLongOrNull()
+                val quotaPct = if (rlLimit != null && rlRem != null && rlLimit > 0L) {
+                    ((rlRem * 100L) / rlLimit).toInt().coerceIn(0, 100)
+                } else null
+                AiReply(
+                    text = text,
+                    inputTokens = inSum,
+                    outputTokens = outSum,
+                    quotaPercent = quotaPct,
+                    quotaLabel = if (quotaPct != null) "OpenAI API" else ""
+                )
             }
-            val root = json.parseToJsonElement(bodyStr).jsonObject
-            val choice = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject
-            val text = choice?.get("message")?.jsonObject?.get("content")
-                ?.jsonPrimitive?.contentOrNull.orEmpty()
-                .let { if (choice?.get("finish_reason")?.jsonPrimitive?.contentOrNull == "length") it + TRUNCATED_NOTE else it }
-            val usage = root["usage"]?.jsonObject
-            val inTok = usage?.get("prompt_tokens")?.jsonPrimitive?.longOrNull ?: 0L
-            val outTok = usage?.get("completion_tokens")?.jsonPrimitive?.longOrNull ?: 0L
-            val rlLimit = response.header("x-ratelimit-limit-tokens")?.toLongOrNull()
-                ?: response.header("x-ratelimit-limit-requests")?.toLongOrNull()
-            val rlRem = response.header("x-ratelimit-remaining-tokens")?.toLongOrNull()
-                ?: response.header("x-ratelimit-remaining-requests")?.toLongOrNull()
-            val quotaPct = if (rlLimit != null && rlRem != null && rlLimit > 0L) {
-                ((rlRem * 100L) / rlLimit).toInt().coerceIn(0, 100)
-            } else null
-            return AiReply(
-                text = text,
-                inputTokens = inTok,
-                outputTokens = outTok,
-                quotaPercent = quotaPct,
-                quotaLabel = if (quotaPct != null) "OpenAI API" else ""
-            )
+            if (done != null) return done
         }
+        return AiReply(text = "", error = "위키 조회가 끝나지 않았습니다.")
     }
 
     private suspend fun sendGemini(
         connection: AiConnection,
         history: List<ChatMessage>,
         userMessage: String,
-        effort: String = ""
+        effort: String = "",
+        wikiTools: Boolean = false
     ): AiReply {
         val baseUrl = connection.endpointUrl.ifBlank { defaultEndpointFor(ConnectionKind.GEMINI_API) }.trimEnd('/')
         val model = connection.model.ifBlank { defaultModelFor(ConnectionKind.GEMINI_API) }
@@ -455,77 +490,88 @@ object AiApiClient {
         val systemText = history.filter { it.role == MessageRole.SYSTEM }
             .joinToString("\n\n") { stripAtt(it.content) }
 
-        val contentsArray = buildJsonArray {
-            history.filter { it.role != MessageRole.SYSTEM }.forEach { msg ->
-                add(buildJsonObject {
-                    put("role", JsonPrimitive(if (msg.role == MessageRole.USER) "user" else "model"))
-                    put("parts", buildJsonArray {
-                        add(buildJsonObject { put("text", JsonPrimitive(stripAtt(msg.content))) })
-                    })
-                })
-            }
-            add(buildJsonObject {
-                put("role", JsonPrimitive("user"))
+        val contents = mutableListOf<JsonElement>()
+        history.filter { it.role != MessageRole.SYSTEM }.forEach { msg ->
+            contents.add(buildJsonObject {
+                put("role", JsonPrimitive(if (msg.role == MessageRole.USER) "user" else "model"))
                 put("parts", buildJsonArray {
-                    add(buildJsonObject { put("text", JsonPrimitive(userMessage)) })
+                    add(buildJsonObject { put("text", JsonPrimitive(stripAtt(msg.content))) })
                 })
             })
         }
+        contents.add(buildJsonObject {
+            put("role", JsonPrimitive("user"))
+            put("parts", buildJsonArray {
+                add(buildJsonObject { put("text", JsonPrimitive(userMessage)) })
+            })
+        })
 
-        val payload = buildJsonObject {
-            if (systemText.isNotBlank()) {
-                put("systemInstruction", buildJsonObject {
-                    put("parts", buildJsonArray {
-                        add(buildJsonObject { put("text", JsonPrimitive(systemText)) })
+        var inSum = 0L
+        var outSum = 0L
+        for (round in 0..WikiTools.MAX_ROUNDS) {
+            val useTools = wikiTools && round < WikiTools.MAX_ROUNDS
+            val payload = buildJsonObject {
+                if (systemText.isNotBlank()) {
+                    put("systemInstruction", buildJsonObject {
+                        put("parts", buildJsonArray {
+                            add(buildJsonObject { put("text", JsonPrimitive(systemText)) })
+                        })
                     })
-                })
-            }
-            put("contents", contentsArray)
-            geminiThinkingBudget(model, effort)?.let { budget ->
-                put("generationConfig", buildJsonObject {
-                    put("thinkingConfig", buildJsonObject {
-                        put("thinkingBudget", JsonPrimitive(budget))
+                }
+                put("contents", JsonArray(contents))
+                if (useTools) put("tools", WikiTools.geminiTools())
+                geminiThinkingBudget(model, effort)?.let { budget ->
+                    put("generationConfig", buildJsonObject {
+                        put("thinkingConfig", buildJsonObject {
+                            put("thinkingBudget", JsonPrimitive(budget))
+                        })
                     })
-                })
-            }
-        }.toString()
+                }
+            }.toString()
 
-        val request = Request.Builder()
-            .url(url)
-            .addHeader("content-type", "application/json")
-            .post(payload.toRequestBody(jsonMediaType))
-            .build()
+            val request = Request.Builder()
+                .url(url)
+                .addHeader("content-type", "application/json")
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
 
-        client.newCall(request).await().use { response ->
-            val bodyStr = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                return AiReply(text = "", error = "Gemini API 오류 (${response.code}): ${extractError(bodyStr)}")
+            val done: AiReply? = client.newCall(request).await().use { response ->
+                val bodyStr = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@use AiReply(text = "", error = "Gemini API 오류 (${response.code}): ${extractError(bodyStr)}")
+                }
+                val root = json.parseToJsonElement(bodyStr).jsonObject
+                val cand = root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
+                val finish = cand?.get("finishReason")?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (cand == null) {
+                    val block = root["promptFeedback"]?.jsonObject?.get("blockReason")?.jsonPrimitive?.contentOrNull
+                    val why = listOfNotNull(block, finish.ifBlank { null }).joinToString(", ").ifBlank { "응답 후보 없음" }
+                    return@use AiReply(text = "", error = "Gemini가 응답을 차단했습니다: $why")
+                }
+                val usage = root["usageMetadata"]?.jsonObject
+                inSum += usage?.get("promptTokenCount")?.jsonPrimitive?.longOrNull ?: 0L
+                outSum += usage?.get("candidatesTokenCount")?.jsonPrimitive?.longOrNull ?: 0L
+                val candContent = cand["content"]?.jsonObject
+                val parts = candContent?.get("parts")?.jsonArray
+                val calls = if (useTools) WikiTools.geminiCalls(parts) else emptyList()
+                if (calls.isNotEmpty()) {
+                    // thought signature 보존을 위해 모델 응답을 그대로 되돌려 보냄
+                    contents.add(candContent!!)
+                    contents.add(WikiTools.geminiResults(calls))
+                    return@use null
+                }
+                val text = parts
+                    ?.filter { it.jsonObject["thought"]?.jsonPrimitive?.contentOrNull != "true" }
+                    ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
+                    ?.joinToString("").orEmpty()
+                if (text.isBlank() && finish in GEMINI_BLOCKED_FINISH) {
+                    return@use AiReply(text = "", error = "Gemini가 응답을 차단했습니다: $finish")
+                }
+                AiReply(text = text, inputTokens = inSum, outputTokens = outSum)
             }
-            val root = json.parseToJsonElement(bodyStr).jsonObject
-            val cand = root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
-            val finish = cand?.get("finishReason")?.jsonPrimitive?.contentOrNull.orEmpty()
-            if (cand == null) {
-                val block = root["promptFeedback"]?.jsonObject?.get("blockReason")?.jsonPrimitive?.contentOrNull
-                val why = listOfNotNull(block, finish.ifBlank { null }).joinToString(", ").ifBlank { "응답 후보 없음" }
-                return AiReply(text = "", error = "Gemini가 응답을 차단했습니다: $why")
-            }
-            val parts = cand["content"]?.jsonObject?.get("parts")?.jsonArray
-            val text = parts
-                ?.filter { it.jsonObject["thought"]?.jsonPrimitive?.contentOrNull != "true" }
-                ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
-                ?.joinToString("").orEmpty()
-            if (text.isBlank() && finish in GEMINI_BLOCKED_FINISH) {
-                return AiReply(text = "", error = "Gemini가 응답을 차단했습니다: $finish")
-            }
-            val usage = root["usageMetadata"]?.jsonObject
-            val inTok = usage?.get("promptTokenCount")?.jsonPrimitive?.longOrNull ?: 0L
-            val outTok = usage?.get("candidatesTokenCount")?.jsonPrimitive?.longOrNull ?: 0L
-            return AiReply(
-                text = text,
-                inputTokens = inTok,
-                outputTokens = outTok
-            )
+            if (done != null) return done
         }
+        return AiReply(text = "", error = "위키 조회가 끝나지 않았습니다.")
     }
 
     private suspend fun sendTermuxCli(
@@ -580,7 +626,8 @@ object AiApiClient {
         skipPermissions: Boolean = false,
         systemPrompt: String = "",
         requestId: String = "",
-        reattach: Boolean = false
+        reattach: Boolean = false,
+        wikiTools: Boolean = false
     ): AiReply {
         val url = connection.endpointUrl.ifBlank { defaultEndpointFor(ConnectionKind.REMOTE_CONTROL) }
         val isLocalBridge = (url.contains("127.0.0.1:8765/agy") || url.contains("127.0.0.1:8765/claude") ||
@@ -610,6 +657,10 @@ object AiApiClient {
             }
             if (systemPrompt.isNotBlank()) {
                 put("system_prompt", JsonPrimitive(systemPrompt))
+            }
+            // Claude Code 만 브릿지의 위키 MCP 서버를 붙임 (agy 는 [[WIKI]] 표식 방식)
+            if (wikiTools && bridgeEndpoint == "/claude") {
+                put("wiki_mcp", JsonPrimitive(true))
             }
             if (skipPermissions) {
                 put("skip_permissions", JsonPrimitive(true))

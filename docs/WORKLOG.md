@@ -43,6 +43,12 @@
 
 ## 작업 기록
 
+### 2026-12-05: wiki-connect 를 도구로 제공 — Claude Code 는 MCP, API 는 앱 도구 호출 루프 (0.8.71-test116, 브릿지 v19)
+
+- 변경: 브릿지 `--wiki-mcp` 인자로 stdio MCP 서버(`wiki_search`·`wiki_read`)가 뜸. `/claude` 요청에 `wiki_mcp` 가 있으면 `--mcp-config`·`--allowedTools` 를 붙임. 앱 `network/WikiTools.kt` 가 Claude·OpenAI·Gemini API 의 도구 스키마·호출 해석·결과 되돌리기를 맡고, `AiApiClient` 의 `sendClaude/sendOpenAi/sendGemini` 가 최대 3회 도구 루프(마지막 회차는 도구 없이)를 돔. `ChatRunner` 는 도구를 직접 지원하는 연결(API 3종·`/claude` 브릿지)에 `AgentRequest.wikiTools` 를 켜고 텍스트 안내를 생략. 웹·agy 는 기존 `[[WIKI: 검색어]]` 표식 유지. 오케스트레이션 지휘자는 기존 주입 방식 유지
+- 확인: `node --test` 124/124, `python3 -m unittest discover -s tests/bridge` 통과(`test_idempotent_jobs` 가 병렬 실행 중 한 번 실패했으나 재실행 2회 통과), Gradle `testDebugUnitTest` 통과. 실제 `claude -p --model haiku --mcp-config … --allowedTools …` 로 임시 DB 의 노트를 도구로 찾아 답함
+- 미확인: 앱 → 브릿지 `wiki_mcp` 경로 실기기, 실제 Claude·OpenAI·Gemini API 도구 루프(특히 Gemini 스키마 대문자 type·thought signature), agy 의 MCP 지원 여부. 브릿지는 Termux 에서 다시 시작해야 v19 가 적용됨 (구버전 브릿지는 `wiki_mcp` 를 무시하므로 그동안 `/claude` 연결에서는 위키 조회가 안 됨)
+
 ### 2026-12-05: wiki-connect 창 배치(그래프 맨 위, 폴더·노트 접힘)와 그래프가 안 보이던 원인 후보 수정 (0.8.71-test115, 브릿지 v18)
 
 - 배치: 지식 창 맨 위에 `전체 연결관계` 그래프, 그 아래 통계·검색·태그 칩·버튼, 그 아래 `폴더`(프로젝트) 목록. 폴더는 접혀 있다가 누르면 노트 제목이 펼쳐지고, 노트를 누르면 상세. 검색하면 폴더 목록 대신 검색 결과가 나오고 `닫기` 로 폴더 목록으로 돌아감. 그래프를 못 받으면 이유를 글로 보여줌(예전에는 아무것도 안 보였음).

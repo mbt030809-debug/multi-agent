@@ -29,7 +29,9 @@ data class AgentRequest(
     /** 전송마다 만드는 식별자. 브릿지가 같은 값이면 같은 작업으로 처리해 글이 두 번 실행되지 않음 */
     val requestId: String = "",
     /** true 면 새로 보내지 않고 브릿지에서 이미 돌고 있는 작업(requestId)에 다시 붙음 (앱을 다시 켠 뒤 이어받기) */
-    val reattach: Boolean = false
+    val reattach: Boolean = false,
+    /** true 면 AI 가 필요할 때 wiki-connect 를 도구로 조회함 (API 는 앱이 실행, Claude Code 는 브릿지 MCP) */
+    val wikiTools: Boolean = false
 )
 
 /** 답을 기다리는 동안의 알림. 필요한 것만 구현 */

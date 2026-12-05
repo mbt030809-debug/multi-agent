@@ -67,7 +67,8 @@ class AppDirectPort : DirectPort {
             skipPermissions = request.skipPermissions,
             systemPrompt = request.systemPrompt,
             requestId = request.requestId,
-            reattach = request.reattach
+            reattach = request.reattach,
+            wikiTools = request.wikiTools
         )
         return AgentReply(
             text = reply.text,

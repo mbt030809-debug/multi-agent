@@ -1,5 +1,7 @@
 package com.mbta.app.chat
 
+import com.mbta.app.model.AiConnection
+import com.mbta.app.model.ConnectionKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -28,5 +30,17 @@ class WikiLookupTest {
         assertTrue(WikiLookup.isResult(text))
         assertTrue(text.contains("관련 기록 없음"))
         assertFalse(WikiLookup.isResult("배터리 왜 닳아?"))
+    }
+
+    @Test
+    fun onlyApiAndClaudeBridgeHaveNativeTools() {
+        fun c(k: ConnectionKind, url: String = "") = AiConnection(id = "x", name = "x", kind = k, endpointUrl = url)
+        assertTrue(WikiLookup.hasNativeTools(c(ConnectionKind.CLAUDE_API)))
+        assertTrue(WikiLookup.hasNativeTools(c(ConnectionKind.OPENAI_API)))
+        assertTrue(WikiLookup.hasNativeTools(c(ConnectionKind.GEMINI_API)))
+        assertTrue(WikiLookup.hasNativeTools(c(ConnectionKind.REMOTE_CONTROL, "http://127.0.0.1:8765/claude")))
+        assertFalse(WikiLookup.hasNativeTools(c(ConnectionKind.REMOTE_CONTROL, "http://127.0.0.1:8765/agy")))
+        assertFalse(WikiLookup.hasNativeTools(c(ConnectionKind.CLAUDE_WEB)))
+        assertFalse(WikiLookup.hasNativeTools(c(ConnectionKind.TERMUX_CLI)))
     }
 }
