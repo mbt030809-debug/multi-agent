@@ -2,6 +2,7 @@ package com.mbta.app.chat
 
 import com.mbta.app.agent.stripAskMarker
 import com.mbta.app.model.ChatMessage
+import com.mbta.app.model.HANDOFF_PROGRESS_PREFIX
 import com.mbta.app.model.IMPORTED_ID_PREFIX
 import com.mbta.app.model.MessageRole
 
@@ -11,7 +12,7 @@ object HandoffText {
     const val CONTEXT_PREFIX = "[세션 인수인계 —"
 
     /** 요약을 만드는 동안 대화에 잠깐 두는 안내의 시작 글자 */
-    const val PROGRESS_PREFIX = "⏳ 인수인계 요약 중"
+    const val PROGRESS_PREFIX = HANDOFF_PROGRESS_PREFIX
 
     /** 요청문에만 있는 표시. 답에 들어 있으면 요청문을 그대로 읽어 온 것 */
     const val REQUEST_TAG = "[MbtA 인수인계 요약 요청]"

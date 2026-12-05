@@ -109,7 +109,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.repeatOnLifecycle
 import com.mbta.app.agent.stripAskMarker
-import com.mbta.app.chat.InterruptedMessages
+import com.mbta.app.model.InterruptedMessages
 import com.mbta.app.agent.withAskMarker
 import com.mbta.app.chat.AttachmentEntry
 import com.mbta.app.chat.CollapsibleMessageParser
@@ -612,9 +612,7 @@ fun SessionPane(
                 }
                 val totalTok = tokenUsage?.totalTokens ?: sessionCtxTokens
                 val remPct = tokenUsage?.quotaPercent
-                val customRemPct = if (customLim != null && customLim > 0L) {
-                    (((customLim - totalTok).coerceAtLeast(0L).toDouble() / customLim.toDouble()) * 100.0).coerceIn(0.0, 100.0)
-                } else null
+                val customRemPct = com.mbta.app.model.customRemainingPercent(customLim, totalTok)
                 val effectiveRemPct = remPct?.toDouble() ?: customRemPct
                 val badgeText = when {
                     remPct != null -> "$remPct%"

@@ -2,7 +2,7 @@ package com.mbta.app.data
 
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
-import com.mbta.app.chat.InterruptedMessages
+import com.mbta.app.model.InterruptedMessages
 import com.mbta.app.model.AgentSession
 
 /** 세션 목록의 영구 저장소 (WorkspaceStore 가 구현) */

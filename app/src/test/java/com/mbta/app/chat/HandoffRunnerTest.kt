@@ -1,5 +1,6 @@
 package com.mbta.app.chat
 
+import com.mbta.app.model.InterruptedMessages
 import com.mbta.app.agent.AgentGateway
 import com.mbta.app.agent.AgentReply
 import com.mbta.app.agent.AgentRequest

@@ -29,6 +29,12 @@ data class AgentTokenUsage(
         get() = inputTokens + outputTokens
 }
 
+/** 직접 정한 한도에서 남은 비율(0~100). 한도가 없거나 0 이하면 null */
+fun customRemainingPercent(customLimit: Long?, usedTokens: Long): Double? {
+    if (customLimit == null || customLimit <= 0L) return null
+    return (((customLimit - usedTokens).coerceAtLeast(0L).toDouble() / customLimit.toDouble()) * 100.0).coerceIn(0.0, 100.0)
+}
+
 /** 남은 시간을 "2시간 15분", "3일 4시간", "12분"처럼 표시 */
 fun formatRemaining(ms: Long): String {
     val totalMin = (ms / 60_000L).coerceAtLeast(0L)

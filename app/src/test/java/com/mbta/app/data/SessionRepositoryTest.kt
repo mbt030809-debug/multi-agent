@@ -1,6 +1,6 @@
 package com.mbta.app.data
 
-import com.mbta.app.chat.InterruptedMessages
+import com.mbta.app.model.InterruptedMessages
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.ChatMessage
 import com.mbta.app.model.MessageRole

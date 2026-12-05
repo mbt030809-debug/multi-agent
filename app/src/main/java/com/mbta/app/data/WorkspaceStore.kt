@@ -115,14 +115,6 @@ class WorkspaceStore(context: Context) : SessionStorage {
 
     companion object {
         private val defaultProjects = listOf(Project(id = "proj_default", name = "기본 프로젝트"))
-        private val defaultSessions = listOf(
-            AgentSession(
-                id = "sess_default",
-                projectId = "proj_default",
-                title = "세션 1",
-                connectionId = null
-            )
-        )
 
         private const val KEY_CONNECTIONS = "connections"
         private const val KEY_PROJECTS = "projects"

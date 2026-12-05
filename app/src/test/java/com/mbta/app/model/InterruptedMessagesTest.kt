@@ -1,4 +1,4 @@
-package com.mbta.app.chat
+package com.mbta.app.model
 
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.ChatMessage

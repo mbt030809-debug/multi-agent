@@ -1,5 +1,6 @@
 package com.mbta.app.chat
 
+import com.mbta.app.model.InterruptedMessages
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.Job

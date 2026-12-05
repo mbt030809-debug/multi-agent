@@ -43,6 +43,14 @@
 
 ## 작업 기록
 
+### 2026-12-05: 구조 점검 — 데드 코드 삭제, 역방향 의존 해소, 경계 시험 보강, 웹 브리지 정리 계획 (동작 변경 없음)
+- 지운 것: `AgentGateway.switchNow`, `GitBridgeClient.checkHealth`, `defaultContextLimitFor(AiConnection)`, `WorkspaceStore.defaultSessions` (호출처 없음 확인)
+- 의존 정리: `InterruptedMessages` 를 `chat` → `model` 로 이동(`data` 가 쓰므로), 인수인계 진행 문구 상수 `HANDOFF_PROGRESS_PREFIX` 를 `model` 에 둠, `claudeSupportsThinking` 을 `network` → `model` 로 이동
+- 중복 합침: 사용량 남은 % 계산을 `model/TokenUsage.kt` `customRemainingPercent` 로 (`SessionPane`, `TokenDashboardDialog`), 시험 추가
+- 시험: `boundaries.test.js` 에 아래 계층→위 계층 참조 금지, 화면의 웹 브리지 직접 호출 48곳 이하(늘리지 않기) 추가. JS 125건, Gradle `testDebugUnitTest` 통과
+- 계획: `docs/ARCHITECTURE.md` 에 웹 브리지 경계 정리 4단계 계획 추가(실행은 아직 안 함)
+- 남김: `ProjectSession` 의 `timestamp`·`createdAt` 는 저장 호환 때문에 그대로, `legacyBlock` 등 예전 형식 수용 코드도 그대로. APK 는 새로 안 만듦(폰 확인 안 함)
+
 ### 2026-12-05: 시스템이 보내는 지침 점검 — 위키 자동 주입 정밀도 (브릿지 v22)
 - 지휘 요청에 위키 주입을 빼고(`MainScreen.kt`), 도구 호출이 되는 메인은 `wikiTools` 로 직접 찾게 함.
 - 브릿지 `wiki_context` 자동 주입은 검색어 6자 미만이면 주입하지 않고, 프로젝트가 있으면 다른 프로젝트 노트를 제외(`strict`). `Keep going` 노트는 검색에서 빼고, 6자 미만 짧은 명령("푸시" 등)은 `_auto_record` 가 노트로 저장하지 않음(이미 저장된 짧은 노트는 그대로).

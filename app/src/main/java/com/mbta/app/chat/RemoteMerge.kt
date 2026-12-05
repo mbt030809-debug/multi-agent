@@ -1,5 +1,6 @@
 package com.mbta.app.chat
 
+import com.mbta.app.model.InterruptedMessages
 import com.mbta.app.agent.stripAskMarker
 import com.mbta.app.model.ChatMessage
 import com.mbta.app.model.FROM_LOG_ID_PREFIX

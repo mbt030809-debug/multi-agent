@@ -97,7 +97,7 @@ internal fun SessionStatusBadge(
     webQuestion: Boolean = false
 ) {
     val last = sess.messages.lastOrNull()
-    val isWorking = sending || (last != null && com.mbta.app.chat.InterruptedMessages.isChecking(last))
+    val isWorking = sending || (last != null && com.mbta.app.model.InterruptedMessages.isChecking(last))
     val hasQuestion = remember(last?.id, last?.content, isWorking) {
         !isWorking && last != null && last.role == MessageRole.ASSISTANT && !last.isError &&
             detectQuestionPrompt(

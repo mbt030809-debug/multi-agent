@@ -1,6 +1,7 @@
 package com.mbta.app.network
 
 import com.mbta.app.model.usesHiddenWebBridge
+import com.mbta.app.model.claudeSupportsThinking
 import com.mbta.app.model.AiConnection
 import com.mbta.app.model.ChatMessage
 import com.mbta.app.model.ConnectionKind
@@ -88,12 +89,6 @@ object AiApiClient {
         "extra", "xhigh" -> 24576
         "max" -> 32000
         else -> null
-    }
-
-    /** thinking 미지원 구형 Claude(3.5 이하) 제외 */
-    fun claudeSupportsThinking(model: String): Boolean {
-        val m = model.lowercase()
-        return m.contains("claude") && !Regex("claude-3-(5|haiku|opus|sonnet)|claude-3\\.5|claude-2|claude-instant").containsMatchIn(m)
     }
 
     /** Gemini thinkingBudget. thinking 미지원 모델(2.0 등)이면 null. */

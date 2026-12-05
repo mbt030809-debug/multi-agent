@@ -1,5 +1,6 @@
 package com.mbta.app.chat
 
+import com.mbta.app.model.InterruptedMessages
 import com.mbta.app.model.ChatMessage
 import com.mbta.app.model.MessageRole
 import org.junit.Assert.assertEquals

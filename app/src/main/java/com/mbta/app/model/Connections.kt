@@ -214,7 +214,7 @@ fun availableEffortsFor(
         }
         ConnectionKind.CLAUDE_API -> {
             // 모든 Claude 모델이 thinking budget 을 지원한다고 가정 (AiApiClient.claudeThinkingBudget 와 일치)
-            if (com.mbta.app.network.AiApiClient.claudeSupportsThinking(mLower)) {
+            if (claudeSupportsThinking(mLower)) {
                 listOf("low", "medium", "high")
             } else emptyList()
         }
@@ -246,16 +246,6 @@ fun defaultContextLimitForKind(kind: ConnectionKind): Long? = when (kind) {
     ConnectionKind.GEMINI_WEB, ConnectionKind.GEMINI_API -> 1_000_000L
     ConnectionKind.REMOTE_CONTROL, ConnectionKind.REMOTE_WEB -> 1_000_000L
     else -> null
-}
-
-fun defaultContextLimitFor(connection: AiConnection): Long? {
-    val lower = connection.endpointUrl.lowercase()
-    if ((connection.kind == ConnectionKind.REMOTE_CONTROL || connection.kind == ConnectionKind.REMOTE_WEB) &&
-        (lower.contains("/claude") || lower.contains("claude.ai"))
-    ) {
-        return 200_000L
-    }
-    return defaultContextLimitForKind(connection.kind)
 }
 
 data class DetectedConnection(
@@ -373,4 +363,10 @@ fun List<AiConnection>.groupedByBrand(): List<Pair<String, List<AiConnection>>> 
 private fun normalizeUrl(raw: String, defaultScheme: String = "https://"): String {
     if (raw.isBlank()) return defaultScheme
     return if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "$defaultScheme$raw"
+}
+
+/** thinking 미지원 구형 Claude(3.5 이하) 제외 */
+fun claudeSupportsThinking(model: String): Boolean {
+    val m = model.lowercase()
+    return m.contains("claude") && !Regex("claude-3-(5|haiku|opus|sonnet)|claude-3\\.5|claude-2|claude-instant").containsMatchIn(m)
 }

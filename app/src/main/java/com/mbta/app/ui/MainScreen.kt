@@ -1217,7 +1217,7 @@ fun MainScreen(
         val sess = sessions.find { it.id == activeSessionId } ?: return@LaunchedEffect
         if (sendingMap[sess.id] == true) return@LaunchedEffect
         val last = sess.messages.lastOrNull() ?: return@LaunchedEffect
-        val unanswered = last.role == com.mbta.app.model.MessageRole.USER || com.mbta.app.chat.InterruptedMessages.isChecking(last)
+        val unanswered = last.role == com.mbta.app.model.MessageRole.USER || com.mbta.app.model.InterruptedMessages.isChecking(last)
         if (unanswered) refreshSessionFromRemote(sess)
     }
 
@@ -1254,7 +1254,7 @@ fun MainScreen(
             }
             // 답 이어받는 중이면 열린 화면만 읽어서는 멈춘 화면을 벗어나지 못하므로 10초마다 새로고침해서 읽음
             val checking = sessions.find { it.id == sess.id }?.messages?.lastOrNull()
-                ?.let { com.mbta.app.chat.InterruptedMessages.isChecking(it) } == true
+                ?.let { com.mbta.app.model.InterruptedMessages.isChecking(it) } == true
             if (checking && System.currentTimeMillis() - (lastRefreshAtMap[sess.id] ?: 0L) >= 10_000L) {
                 refreshSessionFromRemote(sess)
                 return
@@ -1275,7 +1275,7 @@ fun MainScreen(
             // 화면에서 확인했는데도 답을 못 받았고 웹 작업도 끝났다면 그때 오류(!)로 확정
             val afterWeb = sessions.find { it.id == sess.id }
             val lastWeb = afterWeb?.messages?.lastOrNull()
-            if (lastWeb != null && com.mbta.app.chat.InterruptedMessages.isChecking(lastWeb) && webActivityMap[sess.id] == null) {
+            if (lastWeb != null && com.mbta.app.model.InterruptedMessages.isChecking(lastWeb) && webActivityMap[sess.id] == null) {
                 sessionRepo.update { list ->
                     list.map { s ->
                         if (s.id != sess.id) s else s.copy(
@@ -1291,7 +1291,7 @@ fun MainScreen(
             applyFetched(sess.id, GitBridgeClient.fetchSessionMessages(bridgeKind, sess.cliSessionId, conn.name))
             val afterCli = sessions.find { it.id == sess.id }
             val lastCli = afterCli?.messages?.lastOrNull()
-            if (lastCli != null && com.mbta.app.chat.InterruptedMessages.isChecking(lastCli)) {
+            if (lastCli != null && com.mbta.app.model.InterruptedMessages.isChecking(lastCli)) {
                 val stillRunning = gateway.isBridgeRunning(sess.id)
                 if (!stillRunning) {
                     sessionRepo.update { list ->

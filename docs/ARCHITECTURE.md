@@ -46,6 +46,22 @@
 
 - 아래 계층은 위 계층을 참조하지 않습니다.
 - `ui` 는 전송·전환·진행 확인 함수를 직접 부르지 않고 `AgentGateway` 를 씁니다. `tests/architecture/` 가 CI에서 검사합니다.
+- `model` 은 `data`·`network` 이하 어디도, `data`·`network`·`webview` 는 `agent`·`chat`·`orch`·`ui` 를 참조하지 않습니다(같은 시험이 검사). `InterruptedMessages` 는 `data` 가 쓰므로 `model` 에 있습니다.
+
+## 웹 브리지 경계 정리 계획 (화면이 `HeadlessWebBridge` 를 직접 부르는 48곳)
+
+현재 `ui`(주로 `MainScreen.kt`, `SessionPane.kt`)가 웹 브리지 메서드 34종을 직접 부릅니다. `tests/architecture/boundaries.test.js` 가 숫자를 48 이하로 묶어 늘지 않게 하고, 줄이면 숫자도 같이 낮춥니다. 단계마다 동작은 바꾸지 않고, 옮긴 단계에서 예전 호출을 지웁니다.
+
+| 단계 | 대상 | 옮길 곳 |
+|---|---|---|
+| 1 | 읽기 전용 조회: `currentUrl`, `fetchWebSessionMessages`, `refreshAndFetchSessions`, `readWebActivity`, `fetch*UsagePercent`, `fetchWebAccountName`, `listWebCommands`, `modelDisplayName`, `stalledSeconds`, `checkLoginStatus` | `AgentGateway` 의 조회 메서드 (`WebPort` 에 추가) |
+| 2 | 진행 중 요청 조작: `cancelActiveRequest`, `insertWhileAnswering`, `answerWebQuestion`, `clickWebActionButton`, `attachFileToWebInputSuspend` | `ChatEnv` 또는 `AgentGateway` (`ChatRunner` 가 부름) |
+| 3 | 창 수명: `getOrCreateWebView`, `attachToHiddenHost`, `bindHiddenHost`, `releaseWebView`, `onWebViewDropped`, `setViewState`, `prewake`, `navigateIfNeeded`, `goBack`, `reload`, `flushCookies`, `restartStallClocks`, `setFastCheck`, `onNeedLogin` | `web/pool` 로 옮긴 뒤 화면은 `WebHost` 한 곳만 앎 (화면 쪽 `AndroidView` 연결은 남음) |
+| 4 | 진단: `dumpDomDiagnostics`, `dumpSidebarDiagnostics`, `getLogsText` | `AgentGateway.diagnostics()` |
+
+- 순서는 1 → 2 → 3 입니다. 4 는 아무 때나 해도 됩니다.
+- `GitBridgeClient`·`AiApiClient` 를 화면이 직접 부르는 곳(위키·워크트리·모델 목록·사용량)은 전송 경로가 아니므로 이번 계획에서 제외하고, 단계 1~3 이 끝난 뒤 `ui` 용 얇은 창구를 따로 정합니다.
+- 단계마다 가짜 `WebPort` 로 `AgentGatewayTest`·`ChatRunnerTest` 를 먼저 쓰고, 실기기에서 전송·중지·질문 카드·세션 불러오기를 확인합니다.
 
 ## 정리 규칙
 

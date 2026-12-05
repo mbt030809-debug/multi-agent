@@ -1,8 +1,7 @@
-package com.mbta.app.chat
+package com.mbta.app.model
 
-import com.mbta.app.model.AgentSession
-import com.mbta.app.model.ChatMessage
-import com.mbta.app.model.MessageRole
+/** 인수인계 요약 중 표시의 시작. 중단 처리(model)와 화면·전송(chat)이 함께 씀 */
+const val HANDOFF_PROGRESS_PREFIX = "⏳ 인수인계 요약 중"
 
 /** 중지하거나 앱이 다시 시작돼 끝나지 못한 작업의 진행 표시를 정리 */
 object InterruptedMessages {
@@ -40,7 +39,7 @@ object InterruptedMessages {
                     changed = true
                     m.copy(content = closed, isError = !rereadable && notice != CANCELLED && notice != REPLACED)
                 }
-                m.role == MessageRole.SYSTEM && m.content.startsWith(HandoffText.PROGRESS_PREFIX) -> {
+                m.role == MessageRole.SYSTEM && m.content.startsWith(HANDOFF_PROGRESS_PREFIX) -> {
                     changed = true
                     m.copy(content = "$notice (인수인계 요약 중단 — 기존 대화는 그대로입니다)")
                 }

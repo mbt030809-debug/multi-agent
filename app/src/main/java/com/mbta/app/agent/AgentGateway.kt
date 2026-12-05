@@ -26,14 +26,6 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
         checkableModel.remove(key)
     }
 
-    /** 화면에서 모델·effort 를 고른 직후의 전환. 성공이면 null, 실패면 경고 문구 */
-    suspend fun switchNow(isModel: Boolean, key: String, value: String, listener: AgentListener): String? {
-        val notices = mutableListOf<String>()
-        val failure = applySetting(isModel, key, value, notices)
-        showNotices(notices, listener)
-        return failure
-    }
-
     /** 모델과 effort 안내가 따로 두 번 뜨지 않도록 하나로 합쳐 알림 */
     private fun showNotices(notices: List<String>, listener: AgentListener) {
         if (notices.isNotEmpty()) listener.onNotice(notices.joinToString("\n"), long = true)

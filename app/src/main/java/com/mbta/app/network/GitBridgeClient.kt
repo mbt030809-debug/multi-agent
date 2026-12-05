@@ -61,9 +61,6 @@ object GitBridgeClient {
         }
     }
 
-    suspend fun checkHealth(minVersion: Int = MIN_BRIDGE_VERSION): Boolean =
-        (fetchBridgeVersion() ?: -1) >= minVersion
-
     suspend fun listDirs(path: String = "~", showHidden: Boolean = false): DirListResult = withContext(Dispatchers.IO) {
         try {
             val encoded = java.net.URLEncoder.encode(path.ifBlank { "~" }, "UTF-8")

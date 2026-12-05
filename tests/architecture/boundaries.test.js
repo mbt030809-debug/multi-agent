@@ -43,3 +43,22 @@ test('화면 함수 안의 forEach 에서 return@forEach 로 건너뛰지 않음
   const source = fs.readFileSync(path.join(ROOT, 'ui/SessionPane.kt'), 'utf8');
   assert.ok(!source.includes('return@forEach'), 'SessionPane.kt 에 return@forEach 가 있음');
 });
+
+test('아래 계층은 위 계층을 참조하지 않음 (model < data·network < agent < chat·orch < ui)', () => {
+  const upper = {
+    model: /com\.mbta\.app\.(ui|chat|orch|agent|network|data|webview)\./,
+    data: /com\.mbta\.app\.(ui|chat|orch|agent)\./,
+    network: /com\.mbta\.app\.(ui|chat|orch|agent)\./,
+    webview: /com\.mbta\.app\.(ui|chat|orch|agent)\./,
+  };
+  for (const [dir, pattern] of Object.entries(upper)) {
+    assert.deepStrictEqual(violations(dir, pattern), [], dir);
+  }
+});
+
+test('화면이 웹 브리지를 직접 부르는 곳은 늘리지 않음 (줄이는 중: docs/ARCHITECTURE.md 웹 브리지 경계 정리)', () => {
+  // 2026-12-05 기준 직접 호출 수. 새 기능은 AgentGateway·ChatEnv 를 거치고, 줄였으면 이 숫자도 같이 낮춤
+  const BASELINE = 48;
+  const direct = violations('ui', /\b(headlessWebBridge|webBridge)\??\.\w+/);
+  assert.ok(direct.length <= BASELINE, `화면의 웹 브리지 직접 호출 ${direct.length}곳 (기준 ${BASELINE})\n${direct.join('\n')}`);
+});
