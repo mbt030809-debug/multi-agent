@@ -287,8 +287,6 @@ fun SessionPane(
     showModelControls: Boolean = true,
     /** 이 세션을 다른 세션에 전달하는 창을 엶 */
     onHandoff: () -> Unit,
-    splitMode: com.mbta.app.model.SplitMode = com.mbta.app.model.SplitMode.SINGLE,
-    onCycleSplit: () -> Unit = {},
     onDeleteSession: () -> Unit,
     onOpenTokenDashboard: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -641,28 +639,6 @@ fun SessionPane(
                                 modifier = Modifier.size(17.dp)
                             )
                         }
-                    }
-                }
-
-                Surface(
-                    onClick = onCycleSplit,
-                    shape = RoundedCornerShape(6.dp),
-                    color = if (splitMode != com.mbta.app.model.SplitMode.SINGLE) skyBlue.copy(alpha = 0.16f)
-                    else androidx.compose.ui.graphics.Color.Transparent,
-                    modifier = Modifier.size(26.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        val splitIcon = when (splitMode) {
-                            com.mbta.app.model.SplitMode.SINGLE -> androidx.compose.material.icons.Icons.Default.ViewAgenda
-                            com.mbta.app.model.SplitMode.SPLIT_VERTICAL -> androidx.compose.material.icons.Icons.Default.ViewStream
-                            com.mbta.app.model.SplitMode.SPLIT_HORIZONTAL -> androidx.compose.material.icons.Icons.Default.ViewColumn
-                        }
-                        Icon(
-                            splitIcon,
-                            contentDescription = "화면 분할",
-                            tint = skyBlue,
-                            modifier = Modifier.size(16.dp)
-                        )
                     }
                 }
 

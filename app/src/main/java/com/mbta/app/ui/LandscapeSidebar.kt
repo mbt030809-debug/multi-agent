@@ -46,6 +46,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -149,15 +150,15 @@ internal fun LandscapeSidebar(
                         item(key = entry.key) {
                             Surface(
                                 onClick = { onToggleFolder(entry.folderKey) },
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (hasActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(9.dp),
+                                color = if (hasActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
                                 border = BorderStroke(
                                     1.dp,
                                     if (hasActive) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
                                 ),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier.fillMaxWidth().alpha(if (hasActive) 1f else 0.52f)
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
@@ -259,15 +260,15 @@ private fun SidebarSessionRow(
     val conn = enabledConnections.find { it.id == sess.connectionId }
     Surface(
         onClick = onSelect,
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(9.dp),
         color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
-        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
         border = BorderStroke(
             1.dp,
             if (isSelected) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+            else MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
         ),
-        modifier = modifier
+        modifier = modifier.alpha(if (isSelected) 1f else 0.52f)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),

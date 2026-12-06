@@ -10,7 +10,7 @@
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
 - 폰: `0.8.71-test141` (`versionCode` 268) 설치됨 (2026-12-06, ADB 확인), 로컬 브리지 v27 실행 중
-- 최신 시험판: `0.8.71-test162` (`versionCode` 289) — `restructure-3-2` GitHub Actions 빌드 (`~/storage/downloads/MbtA-0.8.71-test162.apk`)
+- 최신 시험판: `0.8.71-test163` (`versionCode` 290) — `restructure-3-2` GitHub Actions 빌드 (`~/storage/downloads/MbtA-0.8.71-test163.apk`)
 - 로컬 작업 브랜치: `restructure-3-2` (v0.8.70은 [PR #24](https://github.com/mbt030809-debug/multi-agent/pull/24)로 `main`에 병합됨)
 
 ## 앞으로 할 일
@@ -42,6 +42,10 @@
 - [ ] 보고 있지 않은 세션이나 다른 앱에 30초 넘게 다녀오면 웹이 닫혀 다시 불러올 수 있음 (유지 시 메모리·배터리 증가와 트레이드오프)
 
 ## 작업 기록
+
+### 2026-12-07: 상단/하위 카드 크기 통일·비선택 탭 어둡게 처리·화면분할 기능 제거 (0.8.71-test163, 290)
+- `ui/MainScreen.kt`·`ui/LandscapeSidebar.kt`: 최상단 탭(단독 세션·폴더 그룹) 카드 크기를 폴더 하위 카드 크기(`9dp`, `padding 8x4dp`, `11.5sp`, 48dp 강제 터치 여백 제거)로 통일하고 비선택 세션·폴더는 어둡게(`alpha 0.52f`) 처리
+- `ui/MainScreen.kt`·`ui/SessionPane.kt`: 화면 분할 버튼 및 분할 모드 제거(단일 화면 고정)
 
 ### 2026-12-07: 탭 드래그앤드롭 복구(단독·폴더·하위 세션) 및 세션 이름·폴더 변경 기능 추가 (0.8.71-test162, 289)
 - `model/ProjectSession.kt`·`ui/MainScreen.kt`: `navEntry.key` 기반 드래그 순서 변경(`reorderSessionsByNavKey`)으로 상단 단독 세션·폴더 그룹 및 폴더 하위 세션 드래그앤드롭 이동 복구 (+ `FolderGroupTest` 단위 테스트)
