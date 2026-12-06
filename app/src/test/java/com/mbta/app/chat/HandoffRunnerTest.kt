@@ -467,4 +467,35 @@ class HandoffRunnerTest {
         assertEquals("handoff_세션_1_테스트.txt", HandoffText.txtFilename("세션 1 / 테스트!"))
         assertEquals("handoff_session.txt", HandoffText.txtFilename("   ///   "))
     }
+
+    @Test
+    fun longSummaryViaBridgeUploadsTxtFile() = runBlocking {
+        val f = Fixture(this, from = old, to = next, sourceMessages = longTalk)
+        f.runner.start(f.request(smart = true, summarizer = bridgeConn))
+        until { f.direct.replies.size == 1 }
+        assertEquals(1, f.direct.uploadedFiles.size)
+        val prompt = f.direct.requests[0].prompt
+        assertTrue(prompt.startsWith(HandoffText.REQUEST_TAG))
+        assertTrue(prompt.length < 1200)
+        assertTrue(prompt.contains("/home/mbta-uploads/handoff_t.txt"))
+        f.direct.replies[0].complete(AgentReply(summary))
+        until { f.direct.replies.size == 2 }
+        f.direct.replies[1].complete(AgentReply("확인"))
+        until { f.state.sendingMap["r"] == false }
+    }
+
+    @Test
+    fun longSummaryViaWebAttachesTxtFile() = runBlocking {
+        val f = Fixture(this, from = old, to = next, sourceMessages = longTalk)
+        f.runner.start(f.request(smart = true, summarizer = webConn))
+        until { f.web.replies.size == 1 }
+        assertEquals(1, f.web.attachedFiles.size)
+        val prompt = f.web.requests[0].prompt
+        assertTrue(prompt.startsWith(HandoffText.REQUEST_TAG))
+        assertTrue(prompt.length < 1200)
+        f.web.replies[0].complete(AgentReply(summary))
+        until { f.direct.replies.size == 1 }
+        f.direct.replies[0].complete(AgentReply("확인"))
+        until { f.state.sendingMap["r"] == false }
+    }
 }

@@ -44,7 +44,9 @@ data class AiReply(
     val quotaLabel: String = "",
     val error: String? = null,
     /** 브리지가 알려준 실제 사용 모델 (선택 모델과 다른지 비교용) */
-    val servedModel: String = ""
+    val servedModel: String = "",
+    /** 브리지가 알려준 CLI 대화 ID (새로고침·재개용) */
+    val cliSessionId: String = ""
 )
 
 object AiApiClient {
@@ -855,7 +857,8 @@ object AiApiClient {
                     val inTok = pollResult["input_tokens"]?.jsonPrimitive?.longOrNull ?: 0L
                     val outTok = pollResult["output_tokens"]?.jsonPrimitive?.longOrNull ?: 0L
                     val served = pollResult["model"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    return AiReply(text = text, inputTokens = inTok, outputTokens = outTok, servedModel = served)
+                    val sid = pollResult["session_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    return AiReply(text = text, inputTokens = inTok, outputTokens = outTok, servedModel = served, cliSessionId = sid)
                 } else if (status == "error") {
                     finished = true
                     val err = pollResult["error"]?.jsonPrimitive?.contentOrNull ?: "로컬 브릿지 실행 오류"

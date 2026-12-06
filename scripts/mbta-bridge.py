@@ -24,7 +24,7 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 26
+BRIDGE_VERSION = 27
 
 
 
@@ -619,7 +619,8 @@ def sync_vault():
     notes = []
     for path in glob.glob(os.path.join(base, "*", "*.md")):
         try:
-            notes.append(_md_parse(open(path, encoding="utf-8").read(), path, base))
+            with open(path, encoding="utf-8") as f:
+                notes.append(_md_parse(f.read(), path, base))
         except Exception:
             continue
     with KNOWLEDGE_LOCK:
@@ -1588,6 +1589,26 @@ def prompt_too_big_for_argv(prompt):
     return len(prompt.encode("utf-8")) > ARG_PROMPT_LIMIT
 
 
+def spill_prompt_to_file(prompt, prefix="agy_prompt", upload_dir=None):
+    up_dir = upload_dir or os.path.expanduser("~/mbta-uploads")
+    os.makedirs(up_dir, exist_ok=True)
+    fname = f"{prefix}_{int(time.time())}_{uuid.uuid4().hex[:8]}.txt"
+    fpath = os.path.join(up_dir, fname)
+    with open(fpath, "w", encoding="utf-8") as f:
+        f.write(prompt)
+    return fpath
+
+
+def build_spilled_prompt(prompt, prefix="agy_prompt", upload_dir=None):
+    fpath = spill_prompt_to_file(prompt, prefix=prefix, upload_dir=upload_dir)
+    fname = os.path.basename(fpath)
+    return (
+        f"프롬프트 본문이 길어({len(prompt):,}자) 아래 파일로 저장했습니다. "
+        f"먼저 이 파일을 읽어 전체 지시와 맥락을 확인한 뒤 답변해 주세요.\n\n"
+        f"[📎 첨부: {fname}]\n경로: {fpath}"
+    ), fpath
+
+
 def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, session_key="", stdin_text=None):
     expanded = os.path.expanduser(cwd.strip()) if isinstance(cwd, str) and cwd.strip() else ""
     work_dir = expanded if (expanded and os.path.isdir(expanded)) else None
@@ -2437,6 +2458,7 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                         "input_tokens": res.get("input_tokens", 0),
                         "output_tokens": res.get("output_tokens", 0),
                         "model": res.get("model", ""),
+                        "session_id": res.get("session_id", ""),
                     })
                 except Exception as e:
                     err_msg = str(e)
@@ -2530,10 +2552,6 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if self.path == "/agy":
-            if prompt_too_big_for_argv(prompt):
-                # agy 는 프롬프트를 인자로만 받으므로 OS 한도를 넘는 글은 실행 전에 알림 (예전에는 실행 실패로 연결이 끊김)
-                self._send_json(413, {"error": f"프롬프트가 너무 커서 agy 로 보낼 수 없습니다 ({len(prompt.encode('utf-8')):,} 바이트, 한도 {ARG_PROMPT_LIMIT:,}). 컨텍스트를 압축한 뒤 다시 보내 주세요."})
-                return
             key = f"agy:{mbta_session_id}" if mbta_session_id else ""
             cwd = (data.get("cwd") or "").strip()
             model = normalize_agy_model(data.get("model") or "")
@@ -2541,6 +2559,13 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             agy_sys = (data.get("system_prompt") or "").strip()
             if agy_sys:
                 prompt = agy_sys + "\n\n" + prompt
+            if prompt_too_big_for_argv(prompt):
+                # agy 는 프롬프트를 인자로만 받으므로 OS 한도를 넘는 글은 txt 파일로 저장해 경로만 넘김
+                try:
+                    prompt, _ = build_spilled_prompt(prompt, prefix="agy_prompt")
+                except Exception as e:
+                    self._send_json(500, {"error": f"긴 프롬프트를 txt 파일로 저장하지 못했습니다: {e}"})
+                    return
             cmd = ["agy", "-p", prompt, "--output-format", "stream-json"]
             if data.get("skip_permissions") or permission_mode == "auto":
                 cmd.extend(["--mode", "auto", "--dangerously-skip-permissions"])
@@ -2585,7 +2610,8 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(200, {
                     "response": resp_text,
                     "input_tokens": usage.get("input_tokens", 0),
-                    "output_tokens": usage.get("output_tokens", 0)
+                    "output_tokens": usage.get("output_tokens", 0),
+                    "session_id": new_sid,
                 })
             else:
                 lines = [l for l in proc.stdout.splitlines() if not l.startswith("ERROR: logging before google.Init")]

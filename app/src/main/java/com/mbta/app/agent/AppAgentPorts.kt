@@ -97,7 +97,8 @@ class AppDirectPort : DirectPort {
             outputTokens = reply.outputTokens,
             servedModel = reply.servedModel,
             quotaPercent = reply.quotaPercent,
-            quotaLabel = reply.quotaLabel
+            quotaLabel = reply.quotaLabel,
+            cliSessionId = reply.cliSessionId
         )
     }
 

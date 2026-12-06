@@ -6,11 +6,11 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
-## 현재 상태 (2026-12-03)
+## 현재 상태 (2026-12-06)
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
-- 폰: 0.8.71-test46 설치됨 (2026-12-03, adb), 가상 화면에서 실행·파일 카드·사용량(`96%`)·탭 이름(`세션 7`)·브릿지 v4 확인 완료
-- 최신 시험판 0.8.71-test53 (`versionCode` 180): `restructure-3-2` 에서 빌드 (로컬 지식 DB FTS5·연결관계 Mermaid 다이어그램·설정 모델 선택 포함)
+- 폰: `0.8.71-test139` (`versionCode` 266) 설치됨 (2026-12-06, ADB 확인), 로컬 브리지 v26 실행 중
+- 최신 시험판: `0.8.71-test140` (`versionCode` 267, 브리지 v27 코드 포함) — `restructure-3-2`에서 로컬 빌드 완료 (`~/mbta-serve/MbtA-0.8.71-test140.apk`)
 - 로컬 작업 브랜치: `restructure-3-2` (v0.8.70은 [PR #24](https://github.com/mbt030809-debug/multi-agent/pull/24)로 `main`에 병합됨)
 
 ## 앞으로 할 일
@@ -42,6 +42,15 @@
 - [ ] 보고 있지 않은 세션이나 다른 앱에 30초 넘게 다녀오면 웹이 닫혀 다시 불러올 수 있음 (유지 시 메모리·배터리 증가와 트레이드오프)
 
 ## 작업 기록
+
+### 2026-12-06: 인수인계 요약 txt 전환·브리지 /agy 자동 txt 우회·cliSessionId 저장 (브리지 v27, 0.8.71-test140, 267)
+- P0 (긴 프롬프트·요약 60,000바이트 한도 해소):
+  - `scripts/mbta-bridge.py` (v27): `/agy` 프롬프트가 60,000바이트를 넘으면 HTTP 413 대신 `~/mbta-uploads/agy_prompt_*.txt`로 저장하고 경로 안내 프롬프트만 `argv`로 전달(`build_spilled_prompt`). `sync_vault` 622행 미닫힘 파일 핸들도 `with open`으로 정리
+  - `chat/HandoffRunner.kt`·`HandoffText.kt`: 다른 AI로 인수인계 요약 시 대화 원문이 `6,000자`를 넘으면 웹 연결은 `.txt` 첨부, 브리지 연결은 `.txt` 업로드 경로(`summaryFilePrompt`)로 전달
+- P1 (브리지 세션 복귀 시 자동 새로고침 누락 해소):
+  - `scripts/mbta-bridge.py`: `/agy` 응답과 `/start_job`의 `finish_job`에 `session_id` 포함
+  - `network/AiApiClient.kt`·`agent/AgentTypes.kt`·`AppAgentPorts.kt`·`chat/ChatRunner.kt`: 브리지가 반환한 `session_id`를 `AgentSession.cliSessionId`에 저장해 앱 복귀 시 전체 새로고침이 동작하게 수정
+- 시험: 브리지 단위 테스트 57건(`test_agy_spill.py` 추가), 경계 테스트 9건, Gradle `testDebugUnitTest`(`HandoffRunnerTest` +2, `ChatRunnerTest` +1), `assembleRelease` 로컬 빌드 통과. 폰 설치·브리지 v27 재시작 후 실기기 확인 전
 
 ### 2026-12-06: 세션 전달 본문이 6,000자를 넘으면 .txt 파일로 전달 (0.8.71-test139, 266)
 - 요청(사용자): 세션 전달 시 6,000자가 넘으면 전달이 안 되므로, 긴 텍스트는 `.txt` 문서로 전달하는 기능 추가

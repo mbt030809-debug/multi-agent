@@ -609,4 +609,15 @@ class ChatRunnerTest {
         assertEquals(listOf("1", "2", "3"), f.direct.requests.map { it.prompt })
         assertEquals(listOf("1", "a1", "2", "a2", "3", "a3"), f.texts)
     }
+
+    @Test
+    fun bridgeReplySavesCliSessionIdOnSession() = runBlocking {
+        val f = Fixture(this, bridge)
+        assertEquals("", f.session.cliSessionId)
+        f.runner.send(f.session, bridge, "안녕")
+        until { f.direct.replies.size == 1 }
+        f.direct.replies[0].complete(AgentReply("답변", cliSessionId = "cli-conv-123"))
+        until { f.state.sendingMap["s"] == false }
+        assertEquals("cli-conv-123", f.session.cliSessionId)
+    }
 }

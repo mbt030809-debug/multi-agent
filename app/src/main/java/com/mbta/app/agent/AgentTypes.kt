@@ -63,7 +63,9 @@ data class AgentReply(
     /** 웹 모델·effort 전환 실패 등 답 앞에 붙일 경고 */
     val warnings: List<String> = emptyList(),
     /** 질문 카드가 떠 있어 보내지 않았음 */
-    val heldForQuestion: Boolean = false
+    val heldForQuestion: Boolean = false,
+    /** 브리지가 알려준 CLI 대화 ID (새로고침·재개용) */
+    val cliSessionId: String = ""
 ) {
     fun withWarnings(body: String): String =
         if (warnings.isEmpty()) body else warnings.joinToString("\n") + "\n\n" + body

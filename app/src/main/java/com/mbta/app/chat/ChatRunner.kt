@@ -364,7 +364,11 @@ class ChatRunner(
                         } else {
                             it.messages + assistantMsg
                         }
-                        it.copy(messages = updated, pendingRequestId = if (deferError) it.pendingRequestId else "")
+                        it.copy(
+                            messages = updated,
+                            pendingRequestId = if (deferError) it.pendingRequestId else "",
+                            cliSessionId = reply.cliSessionId.ifBlank { it.cliSessionId }
+                        )
                     } else it
                 }
             }
@@ -501,6 +505,7 @@ class ChatRunner(
                 list.map { s ->
                     if (s.id != session.id) s else s.copy(
                         pendingRequestId = "",
+                        cliSessionId = reply.cliSessionId.ifBlank { s.cliSessionId },
                         messages = s.messages.map { m ->
                             if (m.id != placeholderId) m
                             else m.copy(content = shown, isError = error != null, inputTokens = reply.inputTokens, outputTokens = reply.outputTokens)

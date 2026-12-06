@@ -243,9 +243,39 @@ class HandoffRunner(
         val effective = if (useOldConversation && !isWeb && session.selectedModel.isNotBlank()) {
             conn.copy(model = modelWithEffort(session.selectedModel, session.selectedEffort, availableModelsFor(conn)))
         } else conn
+        val rawTranscript = if (needsTranscript) HandoffText.transcript(messages) else ""
+        val isBridgeSummarizer = !isWeb && conn.kind == ConnectionKind.REMOTE_CONTROL
+        val summaryPromptText = if (rawTranscript.length > HandoffText.TXT_THRESHOLD && (isWeb || isBridgeSummarizer)) {
+            val filename = HandoffText.txtFilename("${session.title}_summary")
+            val bytes = rawTranscript.toByteArray(Charsets.UTF_8)
+            if (isWeb) {
+                val attached = gateway.attachWebFile(
+                    key = webKey,
+                    url = conn.endpointUrl,
+                    conversationUrl = if (useOldConversation) session.webConversationUrl else "",
+                    filename = filename,
+                    mimeType = "text/plain",
+                    bytes = bytes
+                )
+                if (!attached) {
+                    if (!useOldConversation) env.releaseWeb(webKey)
+                    return Summary.Failed(conn, "요약용 대화 원문 txt 파일 웹 첨부에 실패했습니다.")
+                }
+                if (env.webAttachDelayMs > 0L) delay(env.webAttachDelayMs)
+                HandoffText.summaryFilePrompt(filename = filename, charCount = rawTranscript.length)
+            } else {
+                val savedPath = gateway.uploadBridgeFile(filename, bytes)
+                if (savedPath.isNullOrBlank()) {
+                    return Summary.Failed(conn, "요약용 대화 원문 txt 파일 브리지 업로드에 실패했습니다.")
+                }
+                HandoffText.summaryFilePrompt(filename = filename, charCount = rawTranscript.length, filePath = savedPath)
+            }
+        } else {
+            HandoffText.summaryPrompt(rawTranscript)
+        }
         val agentRequest = AgentRequest(
             connection = effective,
-            prompt = HandoffText.summaryPrompt(if (needsTranscript) HandoffText.transcript(messages) else ""),
+            prompt = summaryPromptText,
             webKey = webKey,
             conversationUrl = if (useOldConversation) session.webConversationUrl else "",
             webModel = if (useOldConversation) session.selectedModel else "",

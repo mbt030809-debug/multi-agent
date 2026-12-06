@@ -123,6 +123,24 @@ object HandoffText {
         if (transcript.isNotBlank()) append("\n\n[대화 기록]\n").append(transcript)
     }
 
+    /** 대화 원문이 길어 .txt 파일로 넘겨 요약을 요청할 때 쓰는 프롬프트 */
+    fun summaryFilePrompt(filename: String, charCount: Int, filePath: String? = null): String = buildString {
+        append(REQUEST_TAG).append('\n')
+        append("이 작업을 다른 세션의 AI가 이어받습니다. 이어받는 AI는 지금까지의 대화를 볼 수 없습니다.\n")
+        if (!filePath.isNullOrBlank()) {
+            append("대화 기록이 길어(${charCount}자) 아래 경로의 txt 파일로 전달합니다. 먼저 해당 파일을 읽어 내용을 요약해 주세요.\n")
+            append("[📎 첨부: $filename]\n경로: $filePath\n")
+            append("- 파일을 고치거나 명령을 실행하지 말고, 위 파일만 읽어 요약 글만 답하세요.\n")
+        } else {
+            append("대화 기록이 길어(${charCount}자) 첨부된 `$filename` 파일로 전달합니다. 첨부 파일을 읽어 내용을 요약해 주세요.\n")
+            append("- 도구를 실행하거나 파일을 고치지 말고 요약 글만 답하세요.\n")
+        }
+        append("- 아래 항목 이름을 그대로 쓰고, 해당 내용이 없으면 '없음'이라고 적으세요.\n")
+        sections.forEach { append("  · ").append(it).append('\n') }
+        append("- 파일 경로, 폴더, 저장소, 브랜치, 커밋, 명령어, 오류 문구, 버전은 줄이지 말고 정확히 적으세요.\n")
+        append("- 확인되지 않은 내용은 지어내지 말고, 확인하지 않은 것은 '미확인'이라고 적으세요.")
+    }
+
     /** 사용 한도 안내처럼 요약이 아닌 답으로 대화를 바꾸지 않도록 확인 */
     fun isUsableSummary(text: String): Boolean =
         !text.contains(REQUEST_TAG) && text.contains("파일 경로") && text.contains("남은 일")
