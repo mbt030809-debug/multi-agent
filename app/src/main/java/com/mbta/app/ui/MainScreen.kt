@@ -1321,7 +1321,15 @@ fun MainScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
-                                            Text(if (isExpanded) "📂" else "📁", fontSize = 12.sp)
+                                            Icon(
+                                                painter = androidx.compose.ui.res.painterResource(
+                                                    id = if (isExpanded) com.mbta.app.R.drawable.ic_folder_open_navy
+                                                    else com.mbta.app.R.drawable.ic_folder_navy
+                                                ),
+                                                contentDescription = null,
+                                                tint = androidx.compose.ui.graphics.Color.Unspecified,
+                                                modifier = Modifier.size(16.dp)
+                                            )
                                             Text(
                                                 text = "${entry.label} (${entry.sessions.size})",
                                                 fontSize = 12.sp,

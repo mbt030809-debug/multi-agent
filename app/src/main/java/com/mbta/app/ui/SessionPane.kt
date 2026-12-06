@@ -988,29 +988,7 @@ fun SessionPane(
                 }
             }
 
-            val sessionFolderDir = session.effectiveWorkDir(project.workDir)
-            if (sessionFolderDir.isNotBlank()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface)
-                        .padding(horizontal = 10.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (useProjectContext) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.clickable { onToggleProjectContext() }
-                    ) {
-                        Text(
-                            text = "📁 $sessionFolderDir${if (useProjectContext) " ON" else " OFF"}",
-                            fontSize = 10.sp,
-                            color = if (useProjectContext) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
-                }
-            }
+            // 작업 폴더 컨텍스트는 항상 자동 적용 (입력창 위 ON/OFF 칩 제거)
 
             if (connection.kind == ConnectionKind.REMOTE_CONTROL || connection.kind == ConnectionKind.TERMUX_CLI) {
                 BridgeBar(sessionKey = session.id)

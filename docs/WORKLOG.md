@@ -10,7 +10,7 @@
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
 - 폰: `0.8.71-test141` (`versionCode` 268) 설치됨 (2026-12-06, ADB 확인), 로컬 브리지 v27 실행 중
-- 최신 시험판: `0.8.71-test158` (`versionCode` 285) — `restructure-3-2` GitHub Actions 빌드 (`~/storage/downloads/MbtA-0.8.71-test158.apk`)
+- 최신 시험판: `0.8.71-test159` (`versionCode` 286) — `restructure-3-2` GitHub Actions 빌드 (`~/storage/downloads/MbtA-0.8.71-test159.apk`)
 - 로컬 작업 브랜치: `restructure-3-2` (v0.8.70은 [PR #24](https://github.com/mbt030809-debug/multi-agent/pull/24)로 `main`에 병합됨)
 
 ## 앞으로 할 일
@@ -42,6 +42,10 @@
 - [ ] 보고 있지 않은 세션이나 다른 앱에 30초 넘게 다녀오면 웹이 닫혀 다시 불러올 수 있음 (유지 시 메모리·배터리 증가와 트레이드오프)
 
 ## 작업 기록
+
+### 2026-12-07: 입력창 위 폴더 ON/OFF 칩 제거(항상 ON) 및 톤다운 네이비 폴더 벡터 아이콘 적용 (0.8.71-test159, 286)
+- `ui/SessionPane.kt`: 입력창 위 `📁 경로 ON/OFF` 칩 제거(작업 폴더 컨텍스트 항상 자동 주입 유지)
+- `res/drawable/ic_folder_navy.xml`·`ic_folder_open_navy.xml`, `ui/MainScreen.kt`·`ui/LandscapeSidebar.kt`: 노란 이모지(`📁`/`📂`)를 직접 제작한 톤다운 네이비 2톤 벡터 아이콘으로 교체
 
 ### 2026-12-07: 프로젝트 개념 제거·상단 1줄 통합·같은 폴더 자동 묶음·동시 비교 삭제 (0.8.71-test158, 285)
 - `model/ProjectSession.kt`: `AgentSession` 에 `workDir` 추가 및 같은 폴더(2개 이상) 자동 묶음(`groupSessionsByFolder`, 1개 또는 폴더 미지정은 최상단 단독 유지) 구현 + `FolderGroupTest` 단위 테스트 추가

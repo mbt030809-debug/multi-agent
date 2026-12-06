@@ -183,9 +183,14 @@ internal fun LandscapeSidebar(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
-                                    Text(
-                                        text = if (isExpanded) "📂" else "📁",
-                                        fontSize = 13.sp
+                                    Icon(
+                                        painter = androidx.compose.ui.res.painterResource(
+                                            id = if (isExpanded) com.mbta.app.R.drawable.ic_folder_open_navy
+                                            else com.mbta.app.R.drawable.ic_folder_navy
+                                        ),
+                                        contentDescription = null,
+                                        tint = Color.Unspecified,
+                                        modifier = Modifier.size(16.dp)
                                     )
                                     Text(
                                         text = "${entry.label} (${entry.sessions.size})",
