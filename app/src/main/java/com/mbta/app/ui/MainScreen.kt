@@ -1252,46 +1252,53 @@ fun MainScreen(
                                         Surface(
                                             modifier = Modifier
                                                 .padding(bottom = if (expandedGroup != null) 3.dp else 0.dp)
-                                                .reorderItem(tabReorder, entry.key, Orientation.Horizontal)
-                                                .alpha(if (isSelected) 1f else 0.52f),
+                                                .reorderItem(tabReorder, entry.key, Orientation.Horizontal),
                                             onClick = { selectSessionFromTab(sess, collapseFolder = true) },
                                             shape = RoundedCornerShape(9.dp),
                                             color = if (isSelected) {
                                                 MaterialTheme.colorScheme.primaryContainer
                                             } else {
-                                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
+                                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.22f)
                                             },
                                             border = BorderStroke(
                                                 1.dp,
                                                 if (isSelected) MaterialTheme.colorScheme.primary
-                                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
+                                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.18f)
                                             )
                                         ) {
+                                            val contentAlpha = if (isSelected) 1f else 0.52f
                                             Row(
                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                                             ) {
+                                                // 상태 배지(?, !, 작업중, 완료)는 비선택 탭에서도 어두워지지 않게 100% 유지
                                                 SessionStatusBadge(sess, conn, sendingMap[sess.id] == true, unreadDoneSessions[sess.id] == true, sess.id in webQuestionMap)
-                                                ProviderMarkIcon(connection = conn, size = 16.dp)
-                                                Text(
-                                                    text = sess.title.trim().ifBlank { "세션" },
-                                                    fontSize = 11.5.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
-                                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.widthIn(max = 100.dp)
-                                                )
-                                                Icon(
-                                                    Icons.Default.Close,
-                                                    contentDescription = "세션 삭제",
-                                                    modifier = Modifier
-                                                        .size(14.dp)
-                                                        .clickable { sessionPendingDelete = sess },
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
-                                                )
+                                                Row(
+                                                    modifier = Modifier.alpha(contentAlpha),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                ) {
+                                                    ProviderMarkIcon(connection = conn, size = 16.dp)
+                                                    Text(
+                                                        text = sess.title.trim().ifBlank { "세션" },
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
+                                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.widthIn(max = 100.dp)
+                                                    )
+                                                    Icon(
+                                                        Icons.Default.Close,
+                                                        contentDescription = "세션 삭제",
+                                                        modifier = Modifier
+                                                            .size(14.dp)
+                                                            .clickable { sessionPendingDelete = sess },
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -1307,7 +1314,6 @@ fun MainScreen(
                                             modifier = Modifier
                                                 .padding(bottom = if (expandedGroup != null && !isExpanded) 3.dp else 0.dp)
                                                 .reorderItem(tabReorder, entry.key, Orientation.Horizontal)
-                                                .alpha(if (containsSelected || isExpanded) 1f else 0.52f)
                                                 .then(
                                                     if (isExpanded) {
                                                         Modifier
@@ -1355,6 +1361,7 @@ fun MainScreen(
                                                 else MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
                                             )
                                         ) {
+                                            val folderContentAlpha = if (containsSelected || isExpanded) 1f else 0.52f
                                             Row(
                                                 modifier = Modifier.padding(
                                                     start = 8.dp,
@@ -1366,30 +1373,36 @@ fun MainScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                                             ) {
                                                 FolderStatusBadge(entry.sessions, sendingMap, unreadDoneSessions, webQuestionMap)
-                                                Icon(
-                                                    painter = androidx.compose.ui.res.painterResource(
-                                                        id = if (isExpanded) com.mbta.app.R.drawable.ic_folder_open_navy
-                                                        else com.mbta.app.R.drawable.ic_folder_navy
-                                                    ),
-                                                    contentDescription = null,
-                                                    tint = androidx.compose.ui.graphics.Color.Unspecified,
-                                                    modifier = Modifier.size(15.dp)
-                                                )
-                                                Text(
-                                                    text = "${entry.label} (${entry.sessions.size})",
-                                                    fontSize = 11.5.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = if (containsSelected || isExpanded) MaterialTheme.colorScheme.onPrimaryContainer
-                                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.widthIn(max = 100.dp)
-                                                )
-                                                Icon(
-                                                    Icons.Default.ArrowDropDown,
-                                                    contentDescription = "폴더 세션 보기",
-                                                    modifier = Modifier.size(14.dp)
-                                                )
+                                                Row(
+                                                    modifier = Modifier.alpha(folderContentAlpha),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Icon(
+                                                        painter = androidx.compose.ui.res.painterResource(
+                                                            id = if (isExpanded) com.mbta.app.R.drawable.ic_folder_open_navy
+                                                            else com.mbta.app.R.drawable.ic_folder_navy
+                                                        ),
+                                                        contentDescription = null,
+                                                        tint = androidx.compose.ui.graphics.Color.Unspecified,
+                                                        modifier = Modifier.size(15.dp)
+                                                    )
+                                                    Text(
+                                                        text = "${entry.label} (${entry.sessions.size})",
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = if (containsSelected || isExpanded) MaterialTheme.colorScheme.onPrimaryContainer
+                                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.widthIn(max = 100.dp)
+                                                    )
+                                                    Icon(
+                                                        Icons.Default.ArrowDropDown,
+                                                        contentDescription = "폴더 세션 보기",
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -1490,44 +1503,49 @@ fun MainScreen(
                                 val conn = enabledConnections.find { it.id == sess.connectionId }
                                 val isSelected = sess.id == primarySession?.id
                                 Surface(
-                                    modifier = Modifier
-                                        .reorderItem(subReorder, sess.id, Orientation.Horizontal)
-                                        .alpha(if (isSelected) 1f else 0.52f),
+                                    modifier = Modifier.reorderItem(subReorder, sess.id, Orientation.Horizontal),
                                     onClick = { selectSessionFromTab(sess, collapseFolder = false) },
                                     shape = RoundedCornerShape(9.dp),
                                     color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
-                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
+                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.22f),
                                     border = BorderStroke(
                                         1.dp,
                                         if (isSelected) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
+                                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.18f)
                                     )
                                 ) {
+                                    val subAlpha = if (isSelected) 1f else 0.52f
                                     Row(
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
                                         SessionStatusBadge(sess, conn, sendingMap[sess.id] == true, unreadDoneSessions[sess.id] == true, sess.id in webQuestionMap)
-                                        ProviderMarkIcon(connection = conn, size = 16.dp)
-                                        Text(
-                                            text = sess.title.trim().ifBlank { "세션" },
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
-                                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.widthIn(max = 100.dp)
-                                        )
-                                        Icon(
-                                            Icons.Default.Close,
-                                            contentDescription = "세션 삭제",
-                                            modifier = Modifier
-                                                .size(14.dp)
-                                                .clickable { sessionPendingDelete = sess },
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
-                                        )
+                                        Row(
+                                            modifier = Modifier.alpha(subAlpha),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            ProviderMarkIcon(connection = conn, size = 16.dp)
+                                            Text(
+                                                text = sess.title.trim().ifBlank { "세션" },
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
+                                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.widthIn(max = 100.dp)
+                                            )
+                                            Icon(
+                                                Icons.Default.Close,
+                                                contentDescription = "세션 삭제",
+                                                modifier = Modifier
+                                                    .size(14.dp)
+                                                    .clickable { sessionPendingDelete = sess },
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
+                                            )
+                                        }
                                     }
                                 }
                             }

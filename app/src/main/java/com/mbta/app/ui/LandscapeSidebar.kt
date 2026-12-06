@@ -152,13 +152,13 @@ internal fun LandscapeSidebar(
                                 onClick = { onToggleFolder(entry.folderKey) },
                                 shape = RoundedCornerShape(9.dp),
                                 color = if (hasActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
-                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.22f),
                                 border = BorderStroke(
                                     1.dp,
                                     if (hasActive) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
+                                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.18f)
                                 ),
-                                modifier = Modifier.fillMaxWidth().alpha(if (hasActive) 1f else 0.52f)
+                                modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
@@ -166,30 +166,36 @@ internal fun LandscapeSidebar(
                                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
                                     FolderStatusBadge(entry.sessions, sendingMap, unreadDoneSessions, webQuestionMap)
-                                    Icon(
-                                        painter = androidx.compose.ui.res.painterResource(
-                                            id = if (isExpanded) com.mbta.app.R.drawable.ic_folder_open_navy
-                                            else com.mbta.app.R.drawable.ic_folder_navy
-                                        ),
-                                        contentDescription = null,
-                                        tint = Color.Unspecified,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = "${entry.label} (${entry.sessions.size})",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (hasActive) MaterialTheme.colorScheme.onPrimaryContainer
-                                        else MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Icon(
-                                        Icons.Default.ArrowDropDown,
-                                        contentDescription = if (isExpanded) "폴더 접기" else "폴더 펼치기",
-                                        modifier = Modifier.size(16.dp)
-                                    )
+                                    Row(
+                                        modifier = Modifier.weight(1f).alpha(if (hasActive) 1f else 0.52f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            painter = androidx.compose.ui.res.painterResource(
+                                                id = if (isExpanded) com.mbta.app.R.drawable.ic_folder_open_navy
+                                                else com.mbta.app.R.drawable.ic_folder_navy
+                                            ),
+                                            contentDescription = null,
+                                            tint = Color.Unspecified,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "${entry.label} (${entry.sessions.size})",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (hasActive) MaterialTheme.colorScheme.onPrimaryContainer
+                                            else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Icon(
+                                            Icons.Default.ArrowDropDown,
+                                            contentDescription = if (isExpanded) "폴더 접기" else "폴더 펼치기",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -262,13 +268,13 @@ private fun SidebarSessionRow(
         onClick = onSelect,
         shape = RoundedCornerShape(9.dp),
         color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
-        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
+        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.22f),
         border = BorderStroke(
             1.dp,
             if (isSelected) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
+            else MaterialTheme.colorScheme.outline.copy(alpha = 0.18f)
         ),
-        modifier = modifier.alpha(if (isSelected) 1f else 0.52f)
+        modifier = modifier
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
@@ -276,23 +282,29 @@ private fun SidebarSessionRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             SessionStatusBadge(sess, conn, sending, unreadDone, hasQuestion)
-            ProviderMarkIcon(connection = conn, size = 19.dp)
-            Text(
-                text = sess.title.trim().ifBlank { "세션" },
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
-                else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Icon(
-                Icons.Default.Close,
-                contentDescription = "세션 삭제",
-                modifier = Modifier.size(15.dp).clickable { onDelete() },
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
-            )
+            Row(
+                modifier = Modifier.weight(1f).alpha(if (isSelected) 1f else 0.52f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ProviderMarkIcon(connection = conn, size = 19.dp)
+                Text(
+                    text = sess.title.trim().ifBlank { "세션" },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    Icons.Default.Close,
+                    contentDescription = "세션 삭제",
+                    modifier = Modifier.size(15.dp).clickable { onDelete() },
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
+                )
+            }
         }
     }
 }
