@@ -207,3 +207,7 @@ fun reorderSessionsByNavKey(sessions: List<AgentSession>, fromKey: String, toKey
         }
     }
 }
+
+val attMarkerRegex = Regex("<<ATT>>([\\s\\S]*?)<</ATT>>")
+
+fun stripAttMarker(text: String): String = text.replace(attMarkerRegex, "").trim()

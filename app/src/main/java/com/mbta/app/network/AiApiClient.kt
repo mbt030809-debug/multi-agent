@@ -56,7 +56,7 @@ object AiApiClient {
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    private fun stripAtt(text: String): String = com.mbta.app.chat.stripAttMarker(text)
+    private fun stripAtt(text: String): String = com.mbta.app.model.stripAttMarker(text)
 
     private val json = Json { ignoreUnknownKeys = true }
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
