@@ -149,6 +149,8 @@ import com.mbta.app.model.usesHiddenWebBridge
 import com.mbta.app.network.GitBridgeClient
 import com.mbta.app.model.WebQueries
 import com.mbta.app.webview.WebHost
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.IntOffset
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -1198,31 +1200,44 @@ fun SessionPane(
                     }
                 }
             }
-            // 답변 창을 열었으면 같은 질문을 알리는 줄은 숨김 (접으면 다시 보임)
-            if (detectedQuestion != null && expandedQuestionMsgId != questionKey) {
-                // 손잡이: 위로 끌면 손가락을 따라 올라오고, 일정 거리 넘으면 질문창이 열림. 탭해도 열림
-                val openDrag = remember(questionKey) { Animatable(0f) }
-                val openScope = rememberCoroutineScope()
-                Column(modifier = Modifier.offset { IntOffset(0, openDrag.value.roundToInt()) }) {
+            // 질문창 손잡이: 끄는 만큼 질문창 높이가 바뀜(위로 끌면 열리고 아래로 끌면 접힘). 탭해도 여닫음
+            val sheetOpen = expandedQuestionMsgId == questionKey
+            val sheetFrac = remember(questionKey) { Animatable(if (sheetOpen) 1f else 0f) }
+            val sheetScope = rememberCoroutineScope()
+            val sheetHeightPx = remember { floatArrayOf(520f) }
+            androidx.compose.runtime.LaunchedEffect(questionKey, sheetOpen) {
+                sheetFrac.animateTo(if (sheetOpen) 1f else 0f)
+            }
+            if (detectedQuestion != null) {
+                Surface(
+                    shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(22.dp)
-                            .clickable { expandedQuestionMsgId = questionKey }
+                            .height(24.dp)
+                            .clickable { expandedQuestionMsgId = if (expandedQuestionMsgId == questionKey) null else questionKey }
                             .pointerInput(questionKey) {
                                 detectVerticalDragGestures(
                                     onDragEnd = {
-                                        openScope.launch {
-                                            if (openDrag.value < -60f) {
-                                                expandedQuestionMsgId = questionKey
-                                                openDrag.snapTo(0f)
-                                            } else openDrag.animateTo(0f)
+                                        sheetScope.launch {
+                                            val wasOpen = expandedQuestionMsgId == questionKey
+                                            val open = if (wasOpen) sheetFrac.value > 0.65f else sheetFrac.value > 0.35f
+                                            expandedQuestionMsgId = if (open) questionKey else null
+                                            sheetFrac.animateTo(if (open) 1f else 0f)
                                         }
                                     },
-                                    onDragCancel = { openScope.launch { openDrag.animateTo(0f) } },
+                                    onDragCancel = {
+                                        sheetScope.launch { sheetFrac.animateTo(if (expandedQuestionMsgId == questionKey) 1f else 0f) }
+                                    },
                                     onVerticalDrag = { change, dy ->
                                         change.consume()
-                                        openScope.launch { openDrag.snapTo((openDrag.value + dy).coerceAtMost(0f)) }
+                                        sheetScope.launch {
+                                            sheetFrac.snapTo((sheetFrac.value - dy / sheetHeightPx[0]).coerceIn(0f, 1f))
+                                        }
                                     }
                                 )
                             },
@@ -1235,6 +1250,10 @@ fun SessionPane(
                                 .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f), RoundedCornerShape(3.dp))
                         )
                     }
+                }
+            }
+            // 답변 창이 보이는 동안(열림·끄는 중)은 같은 질문을 알리는 줄을 숨김
+            if (detectedQuestion != null && expandedQuestionMsgId != questionKey && sheetFrac.value <= 0.01f) {
                 NoticeBar(
                     text = if (detectedQuestion.isPermission) "권한 확인" else "AI 질문 · 선택지 ${detectedQuestion.options.size}",
                     alert = detectedQuestion.isPermission,
@@ -1256,12 +1275,11 @@ fun SessionPane(
                         )
                     }
                 }
-                }
             }
 
             // 질문창이 떠 있는 동안에는 아래의 채팅 입력창을 가림
             val questionPanelOpen = detectedQuestion != null && expandedQuestionMsgId == questionKey
-            if (detectedQuestion != null && expandedQuestionMsgId == questionKey) {
+            if (detectedQuestion != null && (expandedQuestionMsgId == questionKey || sheetFrac.value > 0.01f)) {
                 var selectedOpts by remember(questionKey) { mutableStateOf<Set<Int>>(emptySet()) }
                 var customAnswer by remember(questionKey) { mutableStateOf("") }
                 // 위의 대화를 볼 수 있게 가운데 창이 아니라 입력창 위에 붙여 보여줌. 키보드는 '기타' 를 고를 때만 엶
@@ -1269,8 +1287,6 @@ fun SessionPane(
                 val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
                 val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
                 val otherFocus = remember(questionKey) { androidx.compose.ui.focus.FocusRequester() }
-                val closeDrag = remember(questionKey) { Animatable(0f) }
-                val closeScope = rememberCoroutineScope()
                 androidx.compose.runtime.LaunchedEffect(questionKey) {
                     keyboard?.hide()
                     focusManager.clearFocus()
@@ -1280,13 +1296,17 @@ fun SessionPane(
                 }
                 run {
                     Surface(
-                        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
                         color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 300.dp)
-                            .offset { IntOffset(0, closeDrag.value.roundToInt()) }
+                            .clipToBounds()
+                            .layout { measurable, constraints ->
+                                val placeable = measurable.measure(constraints)
+                                sheetHeightPx[0] = placeable.height.toFloat()
+                                val h = (placeable.height * sheetFrac.value).roundToInt()
+                                layout(placeable.width, h) { placeable.placeRelative(0, 0) }
+                            }
                     ) {
                         Column(
                             modifier = Modifier
@@ -1294,41 +1314,6 @@ fun SessionPane(
                                 .padding(horizontal = 14.dp, vertical = 6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            // 손잡이: 탭하거나 아래로 끌면 접음 (답하지 않고 알림 줄로 남음)
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(22.dp)
-                                    .clickable { expandedQuestionMsgId = null }
-                                    .pointerInput(questionKey) {
-                                        detectVerticalDragGestures(
-                                            onDragEnd = {
-                                                closeScope.launch {
-                                                    if (closeDrag.value > 80f) {
-                                                        expandedQuestionMsgId = null
-                                                        closeDrag.snapTo(0f)
-                                                    } else closeDrag.animateTo(0f)
-                                                }
-                                            },
-                                            onDragCancel = { closeScope.launch { closeDrag.animateTo(0f) } },
-                                            onVerticalDrag = { change, dy ->
-                                                change.consume()
-                                                closeScope.launch { closeDrag.snapTo((closeDrag.value + dy).coerceAtLeast(0f)) }
-                                            }
-                                        )
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(44.dp)
-                                        .height(5.dp)
-                                        .background(
-                                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                                            RoundedCornerShape(3.dp)
-                                        )
-                                )
-                            }
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
