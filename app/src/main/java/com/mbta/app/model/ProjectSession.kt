@@ -97,11 +97,13 @@ data class SubAgentConfig(
 @Serializable
 data class AgentSession(
     val id: String,
-    val projectId: String,
+    val projectId: String = "default",
     val title: String,
     val connectionId: String? = null,
     val selectedModel: String = "",
     val selectedEffort: String = "",
+    /** 세션이 직접 소유하는 작업 폴더 경로 (같은 폴더를 쓰는 세션끼리 자동으로 묶임) */
+    val workDir: String = "",
     val worktreePath: String = "",
     val webConversationUrl: String = "",
     val cliSessionId: String = "",
@@ -121,10 +123,66 @@ data class AgentSession(
     /** 응답 중 쌓인 대기열 명령. 앱을 꺼도 유지되도록 세션과 함께 디스크에 저장 */
     val queuedPrompts: List<String> = emptyList()
 ) {
+    /** 실제 작업 경로 (워크트리가 있으면 워크트리, 없으면 세션 작업 폴더) */
+    fun effectiveWorkDir(fallback: String = ""): String =
+        worktreePath.ifBlank { workDir.ifBlank { fallback } }.trim()
+
+    /** 같은 폴더 묶음 기준 경로 (워크트리가 아닌 기본 작업 폴더 우선) */
+    fun groupFolderKey(): String =
+        normalizedFolderKey(workDir.ifBlank { worktreePath })
+
     /** 서브 목록. 예전(서브 연결 하나) 세션은 서브 1개로 옮겨서 사용 */
     fun effectiveSubAgents(): List<SubAgentConfig> {
         if (subAgents.isNotEmpty()) return subAgents
         val conn = subConnectionId ?: connectionId ?: return emptyList()
         return listOf(SubAgentConfig(id = "s1", uid = "legacy-$id", connectionId = conn, model = subModel, effort = subEffort))
     }
+}
+
+/** 같은 폴더로 묶기 위한 정규화 키 (끝 슬래시 제거, 빈 값이면 "") */
+fun normalizedFolderKey(path: String): String =
+    path.trim().trimEnd('/')
+
+/** 폴더 경로에서 짧은 표시 이름 추출 (예: ~/MbtA -> MbtA) */
+fun folderDisplayName(path: String): String {
+    val norm = normalizedFolderKey(path)
+    if (norm.isBlank()) return ""
+    return norm.substringAfterLast('/').ifBlank { norm }
+}
+
+/** 최상단 탭·사이드바 표시 단위: 단독 세션 또는 같은 폴더(2개 이상) 묶음 */
+sealed class SessionNavEntry {
+    abstract val key: String
+    data class Single(val session: AgentSession) : SessionNavEntry() {
+        override val key: String = "s:${session.id}"
+    }
+    data class FolderGroup(val folderKey: String, val label: String, val sessions: List<AgentSession>) : SessionNavEntry() {
+        override val key: String = "f:$folderKey"
+    }
+}
+
+/**
+ * 같은 작업 폴더를 쓰는 세션이 2개 이상이면 하나의 폴더 그룹으로 묶고,
+ * 1개이거나 폴더가 비어 있으면 최상단에 단독 세션 그대로 둔다.
+ */
+fun groupSessionsByFolder(sessions: List<AgentSession>): List<SessionNavEntry> {
+    val byFolder = LinkedHashMap<String, MutableList<AgentSession>>()
+    sessions.forEach { s ->
+        val fk = s.groupFolderKey()
+        if (fk.isNotBlank()) byFolder.getOrPut(fk) { mutableListOf() }.add(s)
+    }
+    val emittedFolders = mutableSetOf<String>()
+    val result = mutableListOf<SessionNavEntry>()
+    sessions.forEach { s ->
+        val fk = s.groupFolderKey()
+        val group = if (fk.isNotBlank()) byFolder[fk] else null
+        if (group != null && group.size >= 2) {
+            if (emittedFolders.add(fk)) {
+                result.add(SessionNavEntry.FolderGroup(fk, folderDisplayName(fk), group.toList()))
+            }
+        } else {
+            result.add(SessionNavEntry.Single(s))
+        }
+    }
+    return result
 }

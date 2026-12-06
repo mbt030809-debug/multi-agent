@@ -10,7 +10,7 @@
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
 - 폰: `0.8.71-test141` (`versionCode` 268) 설치됨 (2026-12-06, ADB 확인), 로컬 브리지 v27 실행 중
-- 최신 시험판: `0.8.71-test157` (`versionCode` 284) — `restructure-3-2` GitHub Actions 빌드 (`~/storage/downloads/MbtA-0.8.71-test157.apk`)
+- 최신 시험판: `0.8.71-test158` (`versionCode` 285) — `restructure-3-2` GitHub Actions 빌드 (`~/storage/downloads/MbtA-0.8.71-test158.apk`)
 - 로컬 작업 브랜치: `restructure-3-2` (v0.8.70은 [PR #24](https://github.com/mbt030809-debug/multi-agent/pull/24)로 `main`에 병합됨)
 
 ## 앞으로 할 일
@@ -42,6 +42,11 @@
 - [ ] 보고 있지 않은 세션이나 다른 앱에 30초 넘게 다녀오면 웹이 닫혀 다시 불러올 수 있음 (유지 시 메모리·배터리 증가와 트레이드오프)
 
 ## 작업 기록
+
+### 2026-12-07: 프로젝트 개념 제거·상단 1줄 통합·같은 폴더 자동 묶음·동시 비교 삭제 (0.8.71-test158, 285)
+- `model/ProjectSession.kt`: `AgentSession` 에 `workDir` 추가 및 같은 폴더(2개 이상) 자동 묶음(`groupSessionsByFolder`, 1개 또는 폴더 미지정은 최상단 단독 유지) 구현 + `FolderGroupTest` 단위 테스트 추가
+- `ui/MainScreen.kt`·`ui/LandscapeSidebar.kt`: 프로젝트 드롭다운·`ProjectEditorDialog`·동시 비교(`FanOutDialog.kt` 삭제) 제거, 세로 상단 바를 세션 탭 1줄로 올리고 폴더 그룹 칩(`📁 MbtA (N)`) 탭 시에만 아래 줄에 해당 폴더 세션 표시 (기존 프로젝트 세션 `workDir` 자동 이관)
+- `ui/GlobalSearchDialog.kt`·`ui/SessionPane.kt`: 프로젝트 필터·공용 메모리 문구를 폴더 기준으로 정리
 
 ### 2026-12-07: 세션 상단 바에 사용자–AI 대화 기록 토큰 추정치(`대화 <토큰수>`) 표시 (0.8.71-test157, 284)
 - `ui/SessionPane.kt`: API/CLI 사용 토큰 대신 이 세션의 사용자·AI 대화 기록 본문 기준 토큰 추정치(`대화 <토큰수>`)를 한도 배지 옆에 표시 (100K↑ 주황, 160K↑ 빨강, 탭 시 토큰 대시보드 열림)

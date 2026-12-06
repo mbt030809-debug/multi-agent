@@ -988,7 +988,8 @@ fun SessionPane(
                 }
             }
 
-            if (project.workDir.isNotBlank() || project.memoryText.isNotBlank()) {
+            val sessionFolderDir = session.effectiveWorkDir(project.workDir)
+            if (sessionFolderDir.isNotBlank()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1001,14 +1002,8 @@ fun SessionPane(
                         color = if (useProjectContext) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
                         modifier = Modifier.clickable { onToggleProjectContext() }
                     ) {
-                        val label = buildString {
-                            if (project.workDir.isNotBlank()) append("📁 ${project.workDir}")
-                            if (project.workDir.isNotBlank() && project.memoryText.isNotBlank()) append(" · ")
-                            if (project.memoryText.isNotBlank()) append("공용 메모리")
-                            append(if (useProjectContext) " ON" else " OFF")
-                        }
                         Text(
-                            text = label,
+                            text = "📁 $sessionFolderDir${if (useProjectContext) " ON" else " OFF"}",
                             fontSize = 10.sp,
                             color = if (useProjectContext) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)

@@ -53,7 +53,6 @@ import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -132,6 +131,7 @@ import com.mbta.app.model.ChatMessage
 import com.mbta.app.model.ConnectionKind
 import com.mbta.app.model.MessageRole
 import com.mbta.app.model.Project
+import com.mbta.app.model.SessionNavEntry
 import com.mbta.app.model.SplitMode
 import com.mbta.app.model.SubAgentConfig
 import com.mbta.app.model.SubagentRun
@@ -140,9 +140,12 @@ import com.mbta.app.model.availableModelsFor
 import com.mbta.app.model.bridgeKind
 import com.mbta.app.model.groupedByBrand
 import com.mbta.app.model.defaultModelFor
+import com.mbta.app.model.folderDisplayName
 import com.mbta.app.model.formatTokens
+import com.mbta.app.model.groupSessionsByFolder
 import com.mbta.app.model.kindBadge
 import com.mbta.app.model.labelIn
+import com.mbta.app.model.normalizedFolderKey
 import com.mbta.app.model.shortLabel
 import com.mbta.app.model.usesHiddenWebBridge
 import com.mbta.app.network.AiApiClient
@@ -186,16 +189,19 @@ fun MainScreen(
 
     var connections by remember { mutableStateOf(store.loadConnections()) }
     var customSkills by remember { mutableStateOf(store.loadCustomSkills()) }
-    var projects by remember { mutableStateOf(store.loadProjects()) }
+    val legacyProjects = remember { store.loadProjects() }
     var useProjectContext by remember { mutableStateOf(true) }
     // 세션 상태와 저장은 SessionRepository 가 맡음 (화면을 새로 만든 시점의 중단 표시 복구 포함)
     val sessionRepo = remember { SessionRepository(store) }
     val sessions by sessionRepo.state
-    var activeProjectId by remember { mutableStateOf(store.loadActiveProjectId()) }
     var activeSessionId by remember { mutableStateOf(store.loadActiveSessionId()) }
     var secondarySessionId by remember { mutableStateOf(store.loadSecondarySessionId()) }
     var splitMode by remember { mutableStateOf(store.loadSplitMode()) }
     var focusedPane by remember { mutableIntStateOf(0) }
+    /** 세로·가로에서 현재 펼쳐진 폴더 그룹 키 (null 이면 1줄 유지) */
+    var expandedFolderKey by remember { mutableStateOf<String?>(null) }
+    /** 특정 폴더 그룹의 '+' 버튼으로 새 세션을 열 때 미리 채울 폴더 경로 */
+    var newSessionDefaultFolder by remember { mutableStateOf<String?>(null) }
 
     var showSettings by remember { mutableStateOf(false) }
     androidx.activity.compose.BackHandler {
@@ -215,14 +221,10 @@ fun MainScreen(
     // 일반 대화 실행 상태 (ChatRunner 와 화면이 같은 인스턴스를 씀)
     val chatState = remember { ChatRunState() }
     var showGitDialog by remember { mutableStateOf(false) }
-    var showFanOutDialog by remember { mutableStateOf(false) }
-    var showProjectMenu by remember { mutableStateOf(false) }
     var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
     var updateDownloading by remember { mutableStateOf(false) }
     var updateProgress by remember { mutableStateOf(0f) }
     var updateStatusMsg by remember { mutableStateOf<String?>(null) }
-    var showNewProjectDialog by remember { mutableStateOf(false) }
-    var editingProject by remember { mutableStateOf<Project?>(null) }
     var showNewSessionDialog by remember { mutableStateOf(false) }
     var showExistingSessionDialog by remember { mutableStateOf(false) }
     var existingPickerConnId by remember { mutableStateOf<String?>(null) }
@@ -300,14 +302,27 @@ fun MainScreen(
     }
 
     LaunchedEffect(Unit) {
+        // 기존 프로젝트에 묶여 있던 세션들의 workDir 을 세션 자체로 1회 자동 이관
+        val projMap = legacyProjects.associateBy { it.id }
+        val needsMigrate = sessionRepo.sessions.any { s ->
+            s.workDir.isBlank() && s.worktreePath.isBlank() && (projMap[s.projectId]?.workDir?.isNotBlank() == true)
+        }
+        if (needsMigrate) {
+            sessionRepo.update { list ->
+                list.map { s ->
+                    if (s.workDir.isBlank() && s.worktreePath.isBlank()) {
+                        val dir = projMap[s.projectId]?.workDir.orEmpty().trim()
+                        if (dir.isNotBlank()) s.copy(workDir = dir) else s
+                    } else s
+                }
+            }
+        }
         availableUpdate = AppUpdater.checkLatestRelease(context)
     }
 
     val enabledConnections = connections.filter { it.enabled }
-    val activeProject = projects.find { it.id == activeProjectId } ?: projects.first()
     val validProjectSessions = sessions.filter { sess ->
-        sess.projectId == activeProject.id &&
-            sess.connectionId != null &&
+        sess.connectionId != null &&
             enabledConnections.any { c -> c.id == sess.connectionId }
     }
     val primarySession: AgentSession? =
@@ -317,6 +332,7 @@ fun MainScreen(
         validProjectSessions.find { it.id == secondarySessionId }
             ?: validProjectSessions.firstOrNull { it.id != primarySession?.id }
             ?: primarySession
+    val activeWorkDir = primarySession?.effectiveWorkDir().orEmpty()
 
     val totalTokensAll = tokenUsageMap.values.sumOf { it.totalTokens }
 
@@ -444,9 +460,16 @@ fun MainScreen(
         }
     }
 
-    /** 세션이 속한 프로젝트 (없으면 선택된 프로젝트). 대기열·재시도 전송도 원래 프로젝트 기준 */
-    fun projectOf(session: AgentSession): Project =
-        projects.find { it.id == session.projectId } ?: projects.find { it.id == activeProjectId } ?: projects.first()
+    /** 세션 자체의 작업 폴더 기반 경량 컨텍스트 객체 (프로젝트 개념 제거 후 호환 유지) */
+    fun projectOf(session: AgentSession): Project {
+        val dir = session.effectiveWorkDir()
+        return Project(
+            id = session.projectId,
+            name = folderDisplayName(dir).ifBlank { "세션" },
+            workDir = dir,
+            memoryText = ""
+        )
+    }
 
     // 오케스트레이션과 일반 대화 러너는 서로를 부르므로, 러너는 아래 chatEnv 뒤에 대입
     lateinit var chatRunner: ChatRunner
@@ -755,10 +778,6 @@ fun MainScreen(
     /** 알림을 눌렀을 때: 그 세션을 열고, 알림 버튼 답이 있으면 바로 보냄 */
     fun applyNotificationAction(targetSid: String, replyText: String?) {
         val targetSess = sessions.find { it.id == targetSid } ?: return
-        if (targetSess.projectId != activeProjectId) {
-            activeProjectId = targetSess.projectId
-            store.saveActiveProjectId(targetSess.projectId)
-        }
         activeSessionId = targetSess.id
         store.saveActiveSessionId(targetSess.id)
         unreadDoneSessions.remove(targetSess.id)
@@ -1181,188 +1200,259 @@ fun MainScreen(
                 Scaffold(
         topBar = {
             if (!isLandscape) Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .height(34.dp)
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .clickable { showProjectMenu = true }
-                                .padding(vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = activeProject.name,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Icon(
-                                Icons.Default.ArrowDropDown,
-                                contentDescription = "프로젝트 선택",
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = showProjectMenu,
-                            onDismissRequest = { showProjectMenu = false }
-                        ) {
-                            projects.forEach { proj ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            proj.name,
-                                            fontWeight = if (proj.id == activeProject.id) FontWeight.Bold else FontWeight.Normal
-                                        )
-                                    },
-                                    onClick = {
-                                        activeProjectId = proj.id
-                                        store.saveActiveProjectId(proj.id)
-                                        val firstSess = sessions.firstOrNull { it.projectId == proj.id }
-                                        if (firstSess != null) {
-                                            activeSessionId = firstSess.id
-                                            store.saveActiveSessionId(firstSess.id)
-                                        }
-                                        showProjectMenu = false
-                                    }
-                                )
-                            }
-                            HorizontalDivider()
-                            DropdownMenuItem(
-                                text = { Text("+ 새 프로젝트") },
-                                onClick = {
-                                    showProjectMenu = false
-                                    showNewProjectDialog = true
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("현재 프로젝트 편집") },
-                                onClick = {
-                                    showProjectMenu = false
-                                    editingProject = activeProject
-                                }
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.weight(1f))
-                    IconButton(onClick = { showGlobalSearch = true }, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Search, contentDescription = "통합 검색", modifier = Modifier.size(18.dp))
-                    }
-                    if (activeProject.workDir.isNotBlank()) {
-                        IconButton(onClick = { showGitDialog = true }, modifier = Modifier.size(32.dp)) {
-                            Icon(Icons.Default.Code, contentDescription = "Git · Diff · CI", modifier = Modifier.size(18.dp))
-                        }
-                    }
-                    if (enabledConnections.size >= 2) {
-                        IconButton(onClick = { showFanOutDialog = true }, modifier = Modifier.size(32.dp)) {
-                            Icon(Icons.Default.CompareArrows, contentDescription = "동시 비교", modifier = Modifier.size(18.dp))
-                        }
-                    }
-                    IconButton(onClick = { cycleSplitMode() }, modifier = Modifier.size(32.dp)) {
-                        val icon = when (splitMode) {
-                            SplitMode.SINGLE -> Icons.Default.ViewAgenda
-                            SplitMode.SPLIT_VERTICAL -> Icons.Default.ViewStream
-                            SplitMode.SPLIT_HORIZONTAL -> Icons.Default.ViewColumn
-                        }
-                        Icon(icon, contentDescription = "화면 분할", modifier = Modifier.size(18.dp))
-                    }
-                    IconButton(onClick = { showSettings = true }, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Settings, contentDescription = "설정", modifier = Modifier.size(18.dp))
-                    }
-                }
-
+                val navEntries = remember(validProjectSessions) { groupSessionsByFolder(validProjectSessions) }
+                val expandedGroup = navEntries.filterIsInstance<SessionNavEntry.FolderGroup>()
+                    .find { it.folderKey == expandedFolderKey }
                 val tabListState = rememberLazyListState()
                 val tabReorder = rememberDragReorderState(
                     listState = tabListState,
                     canMove = { key -> validProjectSessions.any { it.id == key } },
                     onMove = { from, to -> sessionRepo.updateUnsaved { list -> list.moved(from, to) } }
                 )
-                LazyRow(
-                    state = tabListState,
+                fun selectSessionFromTab(sess: AgentSession, collapseFolder: Boolean) {
+                    unreadDoneSessions.remove(sess.id)
+                    if (splitMode == SplitMode.SINGLE || focusedPane == 0) {
+                        activeSessionId = sess.id
+                        store.saveActiveSessionId(sess.id)
+                    } else {
+                        secondarySessionId = sess.id
+                        store.saveSecondarySessionId(sess.id)
+                    }
+                    if (collapseFolder) expandedFolderKey = null
+                    refreshSessionFromRemote(sess)
+                }
+
+                // 최상단 1줄: [단독 세션 / 📁 폴더 그룹 (N) / +] + 우측 액션 아이콘 (검색·Git·분할·설정)
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 0.dp, bottom = 2.dp)
-                        .reorderContainer(tabReorder, Orientation.Horizontal) { sessionRepo.save() },
-                    contentPadding = PaddingValues(horizontal = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        .statusBarsPadding()
+                        .padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    items(validProjectSessions, key = { it.id }) { sess ->
-                        val conn = enabledConnections.find { it.id == sess.connectionId }
-                        val isSelected = if (splitMode == SplitMode.SINGLE) {
-                            sess.id == primarySession?.id
-                        } else {
-                            sess.id == primarySession?.id || sess.id == secondarySession?.id
-                        }
-                        Surface(
-                            modifier = Modifier.reorderItem(tabReorder, sess.id, Orientation.Horizontal),
-                            onClick = {
-                                unreadDoneSessions.remove(sess.id)
-                                if (splitMode == SplitMode.SINGLE || focusedPane == 0) {
-                                    activeSessionId = sess.id
-                                    store.saveActiveSessionId(sess.id)
-                                } else {
-                                    secondarySessionId = sess.id
-                                    store.saveSecondarySessionId(sess.id)
-                                }
-                                refreshSessionFromRemote(sess)
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (isSelected) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                            },
-                            border = BorderStroke(
-                                1.dp,
-                                if (isSelected) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-                            )
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                SessionStatusBadge(sess, conn, sendingMap[sess.id] == true, unreadDoneSessions[sess.id] == true, sess.id in webQuestionMap)
-                                ProviderMarkIcon(connection = conn, size = 19.dp)
-                                // 이름은 만들 때(또는 바꿀 때) 한 번 정해지면 탭 순서가 바뀌어도 그대로 보여줌
-                                Text(
-                                    text = sess.title.trim().ifBlank { "세션" },
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (isSelected) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
+                    LazyRow(
+                        state = tabListState,
+                        modifier = Modifier
+                            .weight(1f)
+                            .reorderContainer(tabReorder, Orientation.Horizontal) { sessionRepo.save() },
+                        contentPadding = PaddingValues(horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        items(navEntries, key = { it.key }) { entry ->
+                            when (entry) {
+                                is SessionNavEntry.Single -> {
+                                    val sess = entry.session
+                                    val conn = enabledConnections.find { it.id == sess.connectionId }
+                                    val isSelected = if (splitMode == SplitMode.SINGLE) {
+                                        sess.id == primarySession?.id
                                     } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 100.dp)
-                                )
-                                Icon(
-                                    Icons.Default.Close,
-                                    contentDescription = "세션 삭제",
-                                    modifier = Modifier
-                                        .size(15.dp)
-                                        .clickable { sessionPendingDelete = sess },
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
-                                )
+                                        sess.id == primarySession?.id || sess.id == secondarySession?.id
+                                    }
+                                    Surface(
+                                        modifier = Modifier.reorderItem(tabReorder, sess.id, Orientation.Horizontal),
+                                        onClick = { selectSessionFromTab(sess, collapseFolder = true) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (isSelected) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                        },
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (isSelected) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                                        )
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            SessionStatusBadge(sess, conn, sendingMap[sess.id] == true, unreadDoneSessions[sess.id] == true, sess.id in webQuestionMap)
+                                            ProviderMarkIcon(connection = conn, size = 18.dp)
+                                            Text(
+                                                text = sess.title.trim().ifBlank { "세션" },
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
+                                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.widthIn(max = 96.dp)
+                                            )
+                                            Icon(
+                                                Icons.Default.Close,
+                                                contentDescription = "세션 삭제",
+                                                modifier = Modifier
+                                                    .size(14.dp)
+                                                    .clickable { sessionPendingDelete = sess },
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
+                                            )
+                                        }
+                                    }
+                                }
+                                is SessionNavEntry.FolderGroup -> {
+                                    val isExpanded = expandedFolderKey == entry.folderKey
+                                    val containsSelected = entry.sessions.any { s ->
+                                        s.id == primarySession?.id || (splitMode != SplitMode.SINGLE && s.id == secondarySession?.id)
+                                    }
+                                    val anySending = entry.sessions.any { sendingMap[it.id] == true }
+                                    val anyUnread = entry.sessions.any { unreadDoneSessions[it.id] == true }
+                                    val anyQuestion = entry.sessions.any { it.id in webQuestionMap }
+                                    Surface(
+                                        onClick = {
+                                            expandedFolderKey = if (isExpanded) null else entry.folderKey
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (containsSelected || isExpanded) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                        },
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (containsSelected || isExpanded) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                                        )
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text(if (isExpanded) "📂" else "📁", fontSize = 12.sp)
+                                            Text(
+                                                text = "${entry.label} (${entry.sessions.size})",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (containsSelected || isExpanded) MaterialTheme.colorScheme.onPrimaryContainer
+                                                else MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.widthIn(max = 104.dp)
+                                            )
+                                            if (anySending || anyQuestion || anyUnread) {
+                                                Text(
+                                                    text = if (anyQuestion) "❓" else "●",
+                                                    fontSize = 8.sp,
+                                                    color = when {
+                                                        anyQuestion -> MaterialTheme.colorScheme.error
+                                                        anySending -> MaterialTheme.colorScheme.primary
+                                                        else -> androidx.compose.ui.graphics.Color(0xFF22C55E)
+                                                    }
+                                                )
+                                            }
+                                            Icon(
+                                                Icons.Default.ArrowDropDown,
+                                                contentDescription = "폴더 세션 보기",
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        item {
+                            IconButton(
+                                onClick = {
+                                    newSessionDefaultFolder = null
+                                    showNewSessionDialog = true
+                                },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = "새 세션", modifier = Modifier.size(18.dp))
                             }
                         }
                     }
-                    item {
-                        IconButton(
-                            onClick = { showNewSessionDialog = true },
-                            modifier = Modifier.size(31.dp)
-                        ) {
-                            Icon(Icons.Default.Add, contentDescription = "새 하위 세션", modifier = Modifier.size(19.dp))
+                    IconButton(onClick = { showGlobalSearch = true }, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.Search, contentDescription = "통합 검색", modifier = Modifier.size(17.dp))
+                    }
+                    if (activeWorkDir.isNotBlank()) {
+                        IconButton(onClick = { showGitDialog = true }, modifier = Modifier.size(30.dp)) {
+                            Icon(Icons.Default.Code, contentDescription = "Git · Diff · CI", modifier = Modifier.size(17.dp))
+                        }
+                    }
+                    IconButton(onClick = { cycleSplitMode() }, modifier = Modifier.size(30.dp)) {
+                        val icon = when (splitMode) {
+                            SplitMode.SINGLE -> Icons.Default.ViewAgenda
+                            SplitMode.SPLIT_VERTICAL -> Icons.Default.ViewStream
+                            SplitMode.SPLIT_HORIZONTAL -> Icons.Default.ViewColumn
+                        }
+                        Icon(icon, contentDescription = "화면 분할", modifier = Modifier.size(17.dp))
+                    }
+                    IconButton(onClick = { showSettings = true }, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.Settings, contentDescription = "설정", modifier = Modifier.size(17.dp))
+                    }
+                }
+
+                // 폴더 그룹을 눌렀을 때만 바로 아래에 같은 폴더의 세션들 표시
+                if (expandedGroup != null) {
+                    LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f))
+                            .padding(vertical = 3.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        items(expandedGroup.sessions, key = { it.id }) { sess ->
+                            val conn = enabledConnections.find { it.id == sess.connectionId }
+                            val isSelected = if (splitMode == SplitMode.SINGLE) {
+                                sess.id == primarySession?.id
+                            } else {
+                                sess.id == primarySession?.id || sess.id == secondarySession?.id
+                            }
+                            Surface(
+                                onClick = { selectSessionFromTab(sess, collapseFolder = false) },
+                                shape = RoundedCornerShape(9.dp),
+                                color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
+                                else MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    SessionStatusBadge(sess, conn, sendingMap[sess.id] == true, unreadDoneSessions[sess.id] == true, sess.id in webQuestionMap)
+                                    ProviderMarkIcon(connection = conn, size = 16.dp)
+                                    Text(
+                                        text = sess.title.trim().ifBlank { "세션" },
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 100.dp)
+                                    )
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "세션 삭제",
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .clickable { sessionPendingDelete = sess },
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
+                                    )
+                                }
+                            }
+                        }
+                        item {
+                            IconButton(
+                                onClick = {
+                                    newSessionDefaultFolder = expandedGroup.folderKey
+                                    showNewSessionDialog = true
+                                },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = "이 폴더에 새 세션", modifier = Modifier.size(17.dp))
+                            }
                         }
                     }
                 }
@@ -1378,9 +1468,10 @@ fun MainScreen(
         ) {
         if (isLandscape) {
             LandscapeSidebar(
-                projects = projects,
-                activeProject = activeProject,
                 sessions = validProjectSessions,
+                expandedFolderKey = expandedFolderKey,
+                onToggleFolder = { fk -> expandedFolderKey = if (expandedFolderKey == fk) null else fk },
+                hasGitWorkDir = activeWorkDir.isNotBlank(),
                 onMoveSession = { from, to -> sessionRepo.updateUnsaved { list -> list.moved(from, to) } },
                 onMoveSessionEnd = { sessionRepo.save() },
                 enabledConnections = enabledConnections,
@@ -1390,20 +1481,8 @@ fun MainScreen(
                 sendingMap = sendingMap,
                 unreadDoneSessions = unreadDoneSessions,
                 webQuestionMap = webQuestionMap,
-                onSelectProject = { proj ->
-                    activeProjectId = proj.id
-                    store.saveActiveProjectId(proj.id)
-                    val firstSess = sessions.firstOrNull { it.projectId == proj.id }
-                    if (firstSess != null) {
-                        activeSessionId = firstSess.id
-                        store.saveActiveSessionId(firstSess.id)
-                    }
-                },
-                onNewProject = { showNewProjectDialog = true },
-                onEditProject = { editingProject = activeProject },
                 onSearch = { showGlobalSearch = true },
                 onGit = { showGitDialog = true },
-                onFanOut = { showFanOutDialog = true },
                 onCycleSplit = { cycleSplitMode() },
                 onSettings = { showSettings = true },
                 onSelectSession = { sess ->
@@ -1418,7 +1497,10 @@ fun MainScreen(
                     refreshSessionFromRemote(sess)
                 },
                 onDeleteSession = { sessionPendingDelete = it },
-                onNewSession = { showNewSessionDialog = true },
+                onNewSession = {
+                    newSessionDefaultFolder = null
+                    showNewSessionDialog = true
+                },
                 onSelectModel = { sess, conn, m -> selectModelForSession(sess, conn, m) },
                 onSelectEffort = { sess, conn, ef -> selectEffortForSession(sess, conn, ef) }
             )
@@ -1489,7 +1571,7 @@ fun MainScreen(
                 SessionPane(
                     drafts = sessionDrafts,
                     showModelControls = !isLandscape,
-                    project = activeProject,
+                    project = projectOf(targetSess),
                     session = targetSess,
                     connection = targetConn,
                     enabledConnections = enabledConnections,
@@ -1512,7 +1594,7 @@ fun MainScreen(
                         if (targetConn != null) retryLastInSession(targetSess, targetConn)
                     },
                     onClearSession = { clearSessionMessages(targetSess) },
-                    onShareMarkdown = { shareSessionAsMarkdown(context, activeProject, targetSess) },
+                    onShareMarkdown = { shareSessionAsMarkdown(context, projectOf(targetSess), targetSess) },
                     onSelectModel = { model ->
                         if (targetConn != null) selectModelForSession(targetSess, targetConn, model)
                     },
@@ -1665,61 +1747,14 @@ fun MainScreen(
 
     if (showGlobalSearch) {
         GlobalSearchDialog(
-            projects = projects,
-            activeProjectId = activeProject.id,
+            activeFolderKey = primarySession?.groupFolderKey().orEmpty(),
             sessions = sessions,
-            onSelectHit = { projId, sessId ->
-                if (projId != activeProjectId) {
-                    activeProjectId = projId
-                    store.saveActiveProjectId(projId)
-                }
+            onSelectHit = { sessId ->
                 activeSessionId = sessId
                 store.saveActiveSessionId(sessId)
                 unreadDoneSessions.remove(sessId)
             },
             onDismiss = { showGlobalSearch = false }
-        )
-    }
-
-    if (showNewProjectDialog || editingProject != null) {
-        ProjectEditorDialog(
-            initial = editingProject,
-            canDelete = editingProject != null && projects.size > 1,
-            onDismiss = {
-                showNewProjectDialog = false
-                editingProject = null
-            },
-            onSave = { name, workDir, memoryText ->
-                val target = editingProject
-                if (target == null) {
-                    val newProj = Project(
-                        id = "proj_${UUID.randomUUID()}",
-                        name = name,
-                        workDir = workDir,
-                        memoryText = memoryText
-                    )
-                    projects = projects + newProj
-                    store.saveProjects(projects)
-                    activeProjectId = newProj.id
-                    store.saveActiveProjectId(newProj.id)
-                } else {
-                    projects = projects.map {
-                        if (it.id == target.id) it.copy(name = name, workDir = workDir, memoryText = memoryText) else it
-                    }
-                    store.saveProjects(projects)
-                }
-                showNewProjectDialog = false
-                editingProject = null
-            },
-            onDelete = { proj ->
-                projects = projects.filterNot { it.id == proj.id }
-                sessionRepo.updateUnsaved { list -> list.filterNot { it.projectId == proj.id } }
-                store.saveProjects(projects)
-                sessionRepo.save()
-                activeProjectId = projects.first().id
-                store.saveActiveProjectId(activeProjectId)
-                editingProject = null
-            }
         )
     }
 
@@ -1795,9 +1830,9 @@ fun MainScreen(
         )
     }
 
-    if (showGitDialog && activeProject.workDir.isNotBlank()) {
+    if (showGitDialog && activeWorkDir.isNotBlank()) {
         GitWorkspaceDialog(
-            workDir = primarySession?.worktreePath?.ifBlank { activeProject.workDir } ?: activeProject.workDir,
+            workDir = activeWorkDir,
             onDismiss = { showGitDialog = false },
             onSendDiffFeedback = { diffPrompt ->
                 showGitDialog = false
@@ -1805,40 +1840,6 @@ fun MainScreen(
                 val conn = sess?.let { s -> enabledConnections.find { it.id == s.connectionId } }
                 if (sess != null && conn != null) {
                     chatRunner.send(sess, conn, diffPrompt)
-                }
-            }
-        )
-    }
-
-    if (showFanOutDialog) {
-        FanOutDialog(
-            enabledConnections = enabledConnections,
-            gateway = gateway,
-            onDismiss = { showFanOutDialog = false },
-            onAdopt = { prompt, winner ->
-                showFanOutDialog = false
-                val newSess = AgentSession(
-                    id = "sess_${UUID.randomUUID()}",
-                    projectId = activeProject.id,
-                    title = "${winner.connection.labelIn(connections)} 채택",
-                    connectionId = winner.connection.id,
-                    messages = listOf(
-                        ChatMessage(id = "msg_${UUID.randomUUID()}", role = MessageRole.USER, content = prompt),
-                        ChatMessage(
-                            id = "msg_${UUID.randomUUID()}",
-                            role = MessageRole.ASSISTANT,
-                            content = winner.text,
-                            inputTokens = winner.inTok,
-                            outputTokens = winner.outTok,
-                            agentName = winner.connection.labelIn(connections)
-                        )
-                    )
-                )
-                sessionRepo.update { list -> list + newSess }
-                activeSessionId = newSess.id
-                store.saveActiveSessionId(newSess.id)
-                if (winner.inTok > 0L || winner.outTok > 0L) {
-                    onRecordTokens(winner.connection.id, winner.connection.kind, winner.inTok, winner.outTok)
                 }
             }
         )
@@ -1858,9 +1859,9 @@ fun MainScreen(
         )
         val newSess = AgentSession(
             id = sessId,
-            projectId = activeProject.id,
             title = item.title.take(30),
             connectionId = conn.id,
+            workDir = normalizedFolderKey(newSessionDefaultFolder ?: activeWorkDir),
             webConversationUrl = item.url,
             cliSessionId = if (item.url.isBlank()) item.id else "",
             messages = listOf(loadingMsg)
@@ -1925,20 +1926,21 @@ fun MainScreen(
     }
 
     if (showNewSessionDialog) {
+        val defaultDirForNew = newSessionDefaultFolder
+            ?: pendingTransfer?.let { p -> sessions.find { it.id == p.sourceId }?.effectiveWorkDir() }
+            ?: activeWorkDir
         NewSessionDialog(
             webQueries = webQueries,
             webDiagnostics = webDiagnostics,
             onPickExisting = handlePickExisting,
             enabledConnections = enabledConnections,
-            hasWorkDir = activeProject.workDir.isNotBlank(),
-            defaultWorkDir = pendingTransfer?.let { p ->
-                sessions.find { it.id == p.sourceId }?.let { src -> src.worktreePath.ifBlank { projectOf(src).workDir } }
-            } ?: activeProject.workDir,
+            hasWorkDir = defaultDirForNew.isNotBlank(),
+            defaultWorkDir = defaultDirForNew,
             defaultIndex = validProjectSessions.size + 1,
             transfer = pendingTransfer?.let { pending ->
                 TransferUi(
                     state = pending,
-                    hasWorkDir = activeProject.workDir.isNotBlank(),
+                    hasWorkDir = defaultDirForNew.isNotBlank(),
                     openTargets = validProjectSessions.mapNotNull { s ->
                         val conn = enabledConnections.find { it.id == s.connectionId }
                         if (s.id == pending.sourceId || conn == null) null
@@ -1975,9 +1977,9 @@ fun MainScreen(
                                 onSuccess = { url ->
                                     val newSess = AgentSession(
                                         id = "sess_${UUID.randomUUID()}",
-                                        projectId = activeProject.id,
                                         title = title,
                                         connectionId = conn.id,
+                                        workDir = normalizedFolderKey(phone.dir),
                                         webConversationUrl = url
                                     )
                                     sessionRepo.update { list -> list + newSess }
@@ -2002,16 +2004,15 @@ fun MainScreen(
                 }
                 showNewSessionDialog = false
                 scope.launch {
-                    val trimmedDir = customWorkDir.trim()
-                    val baseDir = trimmedDir.ifBlank { activeProject.workDir }
+                    val baseDir = normalizedFolderKey(customWorkDir)
                     val wtPath = if (useWorktree && baseDir.isNotBlank()) {
-                        GitBridgeClient.createWorktree(baseDir, title) ?: trimmedDir
-                    } else trimmedDir
+                        GitBridgeClient.createWorktree(baseDir, title) ?: ""
+                    } else ""
                     val newSess = AgentSession(
                         id = "sess_${UUID.randomUUID()}",
-                        projectId = activeProject.id,
                         title = title,
                         connectionId = conn.id,
+                        workDir = baseDir,
                         worktreePath = wtPath
                     )
                     if (geminiTask) com.mbta.app.data.AppPrefs.setGeminiTaskSession(context, newSess.id, true)
@@ -2027,16 +2028,17 @@ fun MainScreen(
                 val transfer = pendingTransfer
                 showNewSessionDialog = false
                 scope.launch {
-                    val wtPath = if (useWorktree && activeProject.workDir.isNotBlank()) {
-                        GitBridgeClient.createWorktree(activeProject.workDir, title) ?: ""
+                    val baseDir = normalizedFolderKey(defaultDirForNew)
+                    val wtPath = if (useWorktree && baseDir.isNotBlank()) {
+                        GitBridgeClient.createWorktree(baseDir, title) ?: ""
                     } else ""
                     val newSess = AgentSession(
                         id = "sess_${UUID.randomUUID()}",
-                        projectId = activeProject.id,
                         title = title,
                         connectionId = mainConn.id,
                         selectedModel = mainModel,
                         selectedEffort = mainEffort,
+                        workDir = baseDir,
                         worktreePath = wtPath,
                         isOrchestration = true,
                         subConnectionId = subs.firstOrNull()?.connectionId,
@@ -2086,70 +2088,6 @@ fun MainScreen(
         )
     }
 }
-
-@Composable
-private fun ProjectEditorDialog(
-    initial: Project?,
-    canDelete: Boolean,
-    onDismiss: () -> Unit,
-    onSave: (name: String, workDir: String, memoryText: String) -> Unit,
-    onDelete: (Project) -> Unit
-) {
-    var name by remember { mutableStateOf(initial?.name ?: "") }
-    var workDir by remember { mutableStateOf(initial?.workDir ?: "") }
-    var memoryText by remember { mutableStateOf(initial?.memoryText ?: "") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "새 프로젝트" else "프로젝트 편집") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("프로젝트 이름") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                WorkDirField(
-                    value = workDir,
-                    onValueChange = { workDir = it },
-                    placeholder = "비우면 홈(~) 사용"
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TextButton(onClick = { workDir = "~/multi-agent" }) { Text("~/multi-agent", fontSize = 11.sp) }
-                    TextButton(onClick = { workDir = "~" }) { Text("~ (홈)", fontSize = 11.sp) }
-                }
-                OutlinedTextField(
-                    value = memoryText,
-                    onValueChange = { memoryText = it },
-                    label = { Text("프로젝트 공용 메모리 / 지침 (선택)") },
-                    maxLines = 4,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            Button(onClick = {
-                onSave(name.trim().ifEmpty { "새 프로젝트" }, workDir.trim(), memoryText.trim())
-            }) {
-                Text("저장")
-            }
-        },
-        dismissButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (canDelete && initial != null) {
-                    TextButton(onClick = { onDelete(initial) }) {
-                        Text("삭제", color = MaterialTheme.colorScheme.error)
-                    }
-                }
-                TextButton(onClick = onDismiss) {
-                    Text("취소")
-                }
-            }
-        }
-    )
-}
-
 
 private fun shareSessionAsMarkdown(context: Context, project: Project, session: AgentSession) {
     val md = buildString {
