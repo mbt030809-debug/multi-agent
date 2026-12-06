@@ -493,6 +493,19 @@ class ChatRunnerTest {
     }
 
     @Test
+    fun reattachOfOrchestrationShowsMainsAnswerWithoutBlockAndExplainsTheStop() = runBlocking {
+        val f = Fixture(this, bridge, initial = interruptedBridgeSession("req_o").copy(isOrchestration = true))
+        f.runner.reattach(f.session, bridge)
+        until { f.direct.replies.size == 1 }
+        f.direct.replies[0].complete(AgentReply("먼저 조사하겠습니다.\n[[SUBAGENTS]]\n[{\"id\":\"s1\",\"task\":\"조사\"}]\n[[/SUBAGENTS]]"))
+        until { f.state.sendingMap["s"] == false }
+        val shown = f.texts.last()
+        assertTrue(shown.startsWith("먼저 조사하겠습니다."))
+        assertTrue(!shown.contains("SUBAGENTS") && shown.contains("'계속'"))
+        assertEquals("", f.session.pendingRequestId)
+    }
+
+    @Test
     fun reattachWithoutPendingRequestDoesNothing() = runBlocking {
         val f = Fixture(this, bridge, initial = interruptedBridgeSession(""))
         f.runner.reattach(f.session, bridge)

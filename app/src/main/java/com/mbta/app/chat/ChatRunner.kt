@@ -513,6 +513,11 @@ class ChatRunner(
                 return@launch
             }
             val shown = when {
+                error == null && session.isOrchestration -> {
+                    // 지휘 중 앱이 닫혀 되받은 메인의 답: 지침 블록은 숨기고, 지휘는 멈춘 것을 알림
+                    val visible = com.mbta.app.orch.ConductorProtocol.hideBlock(reply.text).ifBlank { "(응답 없음)" }
+                    visible + "\n\n⚠️ 앱이 중간에 닫혀 지휘가 멈췄습니다. 위는 메인이 그때까지 쓴 답입니다. 이어서 하려면 '계속'이라고 보내세요."
+                }
                 error == null -> reply.text.ifBlank { "(응답 없음)" }
                 // 브릿지가 작업을 잃은 경우(브릿지 재시작 등)에는 다시 보내도록 안내
                 else -> "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요."

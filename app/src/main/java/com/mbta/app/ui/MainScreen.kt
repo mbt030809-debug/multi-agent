@@ -693,9 +693,13 @@ fun MainScreen(
                     val isWebMain = effectiveMainConn.usesHiddenWebBridge()
                     fun live(extra: String): String = listOf(shownSoFar, extra).filter { it.isNotBlank() }.joinToString("\n\n")
                     val mainUrl = sessions.find { it.id == session.id }?.webConversationUrl.orEmpty()
+                    // 메신저처럼: 번호를 붙여 보내 두면 앱이 닫혀도 브릿지가 작업을 이어 가고, 다시 열 때 그 답을 받아 옴(사용자가 누른 중지만 작업을 멈춤)
+                    val mainRequestId = if (!isWebMain && effectiveMainConn.kind == ConnectionKind.REMOTE_CONTROL) "req_${UUID.randomUUID()}" else ""
+                    if (mainRequestId.isNotBlank()) sessionRepo.updateSession(session.id) { it.copy(pendingRequestId = mainRequestId) }
                     val reply = gateway.ask(
                         AgentRequest(
                             connection = effectiveMainConn,
+                            requestId = mainRequestId,
                             prompt = currentPrompt,
                             webKey = com.mbta.app.model.webSessionKey(effectiveMainConn.id, session.id),
                             conversationUrl = mainUrl,
@@ -730,6 +734,8 @@ fun MainScreen(
                             override fun onNotice(message: String, long: Boolean) = showToast(message, long)
                         }
                     )
+                    // 답이 정상적으로 돌아왔으면 되받을 번호는 비움 (취소·앱 종료로 여기까지 못 오면 남아서 다시 열 때 이어받음)
+                    if (mainRequestId.isNotBlank()) sessionRepo.updateSession(session.id) { it.copy(pendingRequestId = "") }
                     recordUsage(effectiveMainConn, reply)
                     totalInTok += reply.inputTokens
                     totalOutTok += reply.outputTokens
