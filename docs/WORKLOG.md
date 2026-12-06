@@ -10,7 +10,7 @@
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
 - 폰: `0.8.71-test141` (`versionCode` 268) 설치됨 (2026-12-06, ADB 확인), 로컬 브리지 v27 실행 중
-- 최신 시험판: `0.8.71-test145` (`versionCode` 272, 브리지 v30 포함) — `restructure-3-2`에서 로컬 빌드 완료 (`~/mbta-serve/MbtA-0.8.71-test145.apk`)
+- 최신 시험판: `0.8.71-test146` (`versionCode` 273, 브리지 v30 포함) — `restructure-3-2`에서 로컬 빌드 완료 (`~/mbta-serve/MbtA-0.8.71-test146.apk`)
 - 로컬 작업 브랜치: `restructure-3-2` (v0.8.70은 [PR #24](https://github.com/mbt030809-debug/multi-agent/pull/24)로 `main`에 병합됨)
 
 ## 앞으로 할 일
@@ -43,7 +43,7 @@
 
 ## 작업 기록
 
-### 2026-12-06: 전역 지침 통합(CLAUDE.md·GEMINI.md) 및 모든 AI 자동 적용·설정 편집기 (브리지 v30, 0.8.71-test145, 272)
+### 2026-12-06: 전역 지침 통합(CLAUDE.md·GEMINI.md) 및 모든 AI 자동 적용·설정 편집기 (브리지 v30, 0.8.71-test146, 273)
 - 로컬 파일 통합: `~/.claude/CLAUDE.md` 와 `~/.gemini/GEMINI.md` (`~/.gemini/config/rules/global.md` 심볼릭 링크)를 1~14번 통합 규칙으로 동기화 (`GEMINI.md` 는 `trigger: always_on` frontmatter 유지)
 - 브리지(`scripts/mbta-bridge.py`, v30): `GET /global/rules` (두 파일 중 최신 수정본 읽기 → AI 가 파일을 수정해도 즉시 반영), `POST /global/rules` (양쪽 파일 동시 동기화 저장) 추가
 - 모든 AI 적용:
@@ -51,7 +51,7 @@
   - 웹 AI(`chat/ChatRunner.kt`): 세션 첫 일반 턴에 `[전역 지침]` 1회 주입 (슬래시 명령·이후 턴 제외), CLI 는 로컬 파일 자동 로드로 중복 생략
   - 오케스트레이션(`orch/OrchRunner.kt`): API 메인·서브 호출에도 전역 지침 `systemPrompt` 적용
 - 설정 UI(`ui/SettingsScreen.kt`, `data/AppPrefs.kt`): `전역 지침 (모든 AI 공통)` 켜기/끄기 스위치 + `보기·편집` 실시간 동기화 다이얼로그 추가 (브리지 미연결 시 로컬 캐시 폴백)
-- 시험: 브리지 단위 테스트 60건(`test_agy_spill.py` +1), 경계 테스트 9건, Gradle `testDebugUnitTest`(`ChatRunnerTest` +1)·`assembleRelease` 로컬 빌드 통과. `test145` 설치·브리지 v30 재시작 후 실기기 확인 전
+- 시험: 브리지 단위 테스트 63건(`test_agy_spill.py` +1), 경계 테스트 9건, Gradle `testDebugUnitTest`(`ChatRunnerTest` +1)·`assembleRelease` 로컬 빌드 통과. `test146` 설치·브리지 v30 재시작 후 실기기 확인 전
 
 ### 2026-12-06: `HeadlessWebBridge.kt` 2차 역할별 분할 완료 (동작 변경 없음, APK 미빌드)
 - `webview/HeadlessWebBridge.kt` 에서 3개 역할을 확장 함수 파일로 분리:
