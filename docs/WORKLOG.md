@@ -10,7 +10,7 @@
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
 - 폰: `0.8.71-test141` (`versionCode` 268) 설치됨 (2026-12-06, ADB 확인), 로컬 브리지 v27 실행 중
-- 최신 시험판: `0.8.71-test159` (`versionCode` 286) — `restructure-3-2` GitHub Actions 빌드 (`~/storage/downloads/MbtA-0.8.71-test159.apk`)
+- 최신 시험판: `0.8.71-test160` (`versionCode` 287) — `restructure-3-2` GitHub Actions 빌드 (`~/storage/downloads/MbtA-0.8.71-test160.apk`)
 - 로컬 작업 브랜치: `restructure-3-2` (v0.8.70은 [PR #24](https://github.com/mbt030809-debug/multi-agent/pull/24)로 `main`에 병합됨)
 
 ## 앞으로 할 일
@@ -42,6 +42,10 @@
 - [ ] 보고 있지 않은 세션이나 다른 앱에 30초 넘게 다녀오면 웹이 닫혀 다시 불러올 수 있음 (유지 시 메모리·배터리 증가와 트레이드오프)
 
 ## 작업 기록
+
+### 2026-12-07: 폴더 선택 시 중복 강조 버그 수정 및 하위 세션 바 여백 8dp 축소 (0.8.71-test160, 287)
+- `ui/MainScreen.kt`·`ui/LandscapeSidebar.kt`: 폴더 그룹 선택 시 내부 첫 세션으로 전환하고 `containsSelected` 기준으로만 강조해 단독 세션·폴더 2개 동시 선택 버그 수정
+- `ui/MainScreen.kt`: 폴더 하위 세션 줄에서 Material3 최소 48dp 터치 여백을 제거하고 위아래 `4dp`씩(총 `8dp`)으로 슬림하게 축소
 
 ### 2026-12-07: 입력창 위 폴더 ON/OFF 칩 제거(항상 ON) 및 톤다운 네이비 폴더 벡터 아이콘 적용 (0.8.71-test159, 286)
 - `ui/SessionPane.kt`: 입력창 위 `📁 경로 ON/OFF` 칩 제거(작업 폴더 컨텍스트 항상 자동 주입 유지)

@@ -169,11 +169,11 @@ internal fun LandscapeSidebar(
                             Surface(
                                 onClick = { onToggleFolder(entry.folderKey) },
                                 shape = RoundedCornerShape(10.dp),
-                                color = if (hasActive || isExpanded) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                                color = if (hasActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
                                 else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                                 border = BorderStroke(
                                     1.dp,
-                                    if (hasActive || isExpanded) MaterialTheme.colorScheme.primary
+                                    if (hasActive) MaterialTheme.colorScheme.primary
                                     else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
                                 ),
                                 modifier = Modifier.fillMaxWidth()

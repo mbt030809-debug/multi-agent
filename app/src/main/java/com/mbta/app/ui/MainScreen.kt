@@ -1302,17 +1302,26 @@ fun MainScreen(
                                     val anyQuestion = entry.sessions.any { it.id in webQuestionMap }
                                     Surface(
                                         onClick = {
-                                            expandedFolderKey = if (isExpanded) null else entry.folderKey
+                                            if (isExpanded) {
+                                                expandedFolderKey = null
+                                            } else {
+                                                expandedFolderKey = entry.folderKey
+                                                if (!containsSelected) {
+                                                    entry.sessions.firstOrNull()?.let { first ->
+                                                        selectSessionFromTab(first, collapseFolder = false)
+                                                    }
+                                                }
+                                            }
                                         },
                                         shape = RoundedCornerShape(10.dp),
-                                        color = if (containsSelected || isExpanded) {
+                                        color = if (containsSelected) {
                                             MaterialTheme.colorScheme.primaryContainer
                                         } else {
                                             MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
                                         },
                                         border = BorderStroke(
                                             1.dp,
-                                            if (containsSelected || isExpanded) MaterialTheme.colorScheme.primary
+                                            if (containsSelected) MaterialTheme.colorScheme.primary
                                             else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
                                         )
                                     ) {
@@ -1334,7 +1343,7 @@ fun MainScreen(
                                                 text = "${entry.label} (${entry.sessions.size})",
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.Bold,
-                                                color = if (containsSelected || isExpanded) MaterialTheme.colorScheme.onPrimaryContainer
+                                                color = if (containsSelected) MaterialTheme.colorScheme.onPrimaryContainer
                                                 else MaterialTheme.colorScheme.onSurface,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
@@ -1394,72 +1403,76 @@ fun MainScreen(
                     }
                 }
 
-                // 폴더 그룹을 눌렀을 때만 바로 아래에 같은 폴더의 세션들 표시
+                // 폴더 그룹을 눌렀을 때만 바로 아래에 같은 폴더의 세션들 표시 (Material3 최소 48dp 터치 여백 제거, 위아래 4dp씩 총 8dp)
                 if (expandedGroup != null) {
-                    LazyRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f))
-                            .padding(vertical = 3.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        androidx.compose.material3.LocalMinimumInteractiveComponentSize provides androidx.compose.ui.unit.Dp.Unspecified
                     ) {
-                        items(expandedGroup.sessions, key = { it.id }) { sess ->
-                            val conn = enabledConnections.find { it.id == sess.connectionId }
-                            val isSelected = if (splitMode == SplitMode.SINGLE) {
-                                sess.id == primarySession?.id
-                            } else {
-                                sess.id == primarySession?.id || sess.id == secondarySession?.id
-                            }
-                            Surface(
-                                onClick = { selectSessionFromTab(sess, collapseFolder = false) },
-                                shape = RoundedCornerShape(9.dp),
-                                color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
-                                else MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isSelected) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-                                )
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        LazyRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f))
+                                .padding(vertical = 4.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            items(expandedGroup.sessions, key = { it.id }) { sess ->
+                                val conn = enabledConnections.find { it.id == sess.connectionId }
+                                val isSelected = if (splitMode == SplitMode.SINGLE) {
+                                    sess.id == primarySession?.id
+                                } else {
+                                    sess.id == primarySession?.id || sess.id == secondarySession?.id
+                                }
+                                Surface(
+                                    onClick = { selectSessionFromTab(sess, collapseFolder = false) },
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isSelected) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                                    )
                                 ) {
-                                    SessionStatusBadge(sess, conn, sendingMap[sess.id] == true, unreadDoneSessions[sess.id] == true, sess.id in webQuestionMap)
-                                    ProviderMarkIcon(connection = conn, size = 16.dp)
-                                    Text(
-                                        text = sess.title.trim().ifBlank { "세션" },
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
-                                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.widthIn(max = 100.dp)
-                                    )
-                                    Icon(
-                                        Icons.Default.Close,
-                                        contentDescription = "세션 삭제",
-                                        modifier = Modifier
-                                            .size(14.dp)
-                                            .clickable { sessionPendingDelete = sess },
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        SessionStatusBadge(sess, conn, sendingMap[sess.id] == true, unreadDoneSessions[sess.id] == true, sess.id in webQuestionMap)
+                                        ProviderMarkIcon(connection = conn, size = 16.dp)
+                                        Text(
+                                            text = sess.title.trim().ifBlank { "세션" },
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
+                                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(max = 100.dp)
+                                        )
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = "세션 삭제",
+                                            modifier = Modifier
+                                                .size(14.dp)
+                                                .clickable { sessionPendingDelete = sess },
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
+                                        )
+                                    }
                                 }
                             }
-                        }
-                        item {
-                            IconButton(
-                                onClick = {
-                                    newSessionDefaultFolder = expandedGroup.folderKey
-                                    showNewSessionDialog = true
-                                },
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Icon(Icons.Default.Add, contentDescription = "이 폴더에 새 세션", modifier = Modifier.size(17.dp))
+                            item {
+                                IconButton(
+                                    onClick = {
+                                        newSessionDefaultFolder = expandedGroup.folderKey
+                                        showNewSessionDialog = true
+                                    },
+                                    modifier = Modifier.size(26.dp)
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = "이 폴더에 새 세션", modifier = Modifier.size(16.dp))
+                                }
                             }
                         }
                     }
