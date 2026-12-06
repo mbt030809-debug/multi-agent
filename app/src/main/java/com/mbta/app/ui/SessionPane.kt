@@ -299,9 +299,6 @@ fun SessionPane(
     onRetryStalled: () -> Unit = {},
     onRemoveQueued: (Int) -> Unit = {},
     onSendQueuedNow: (Int) -> Unit = {},
-    onRenameSession: (String) -> Unit = {},
-    availableFolders: List<String> = emptyList(),
-    onUpdateSessionFolder: (String) -> Unit = {},
     drafts: SessionDraftStore? = null,
     onStopSubagent: (String) -> Unit = {},
     onRetrySubagent: (String) -> Unit = {},
@@ -343,7 +340,6 @@ fun SessionPane(
     var showAttachOrchDialog by remember { mutableStateOf(false) }
     var showModelMenu by remember { mutableStateOf(false) }
     var showCustomModelDialog by remember { mutableStateOf(false) }
-    var showRenameDialog by remember { mutableStateOf(false) }
     var inspectingSubagentId by remember(session.id) { mutableStateOf<String?>(null) }
     var dismissedQuestionMsgId by remember(session.id) { mutableStateOf("") }
     var showQuotaDetail by remember { mutableStateOf(false) }
@@ -429,23 +425,6 @@ fun SessionPane(
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .clickable { showRenameDialog = true }
-                    .padding(end = 2.dp)
-            ) {
-                ProviderMarkIcon(connection = connection, size = 14.dp)
-                Spacer(modifier = Modifier.size(4.dp))
-                Text(
-                    text = session.title.ifBlank { connection?.labelIn(enabledConnections) ?: "연결 없음" },
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 120.dp)
-                )
-            }
             if (connection != null) {
                 val dyn = rememberDynamicModels(connection, session.id, showModelMenu)
                 val models = dyn.models.ifEmpty { availableModelsFor(connection) }
@@ -464,7 +443,6 @@ fun SessionPane(
                             com.mbta.app.model.webSessionKey(connection.id, session.id), activeModel
                         )
                     }
-                    Spacer(modifier = Modifier.size(6.dp))
                     Box {
                         Surface(
                             shape = RoundedCornerShape(4.dp),
@@ -1887,63 +1865,6 @@ fun SessionPane(
                     }
                     TextButton(onClick = { inspectingSubagentId = null }) { Text("닫기") }
                 }
-            }
-        )
-    }
-
-    if (showRenameDialog) {
-        var newTitle by remember(session.id, session.title) { mutableStateOf(session.title) }
-        var newWorkDir by remember(session.id, session.workDir) { mutableStateOf(session.workDir) }
-        AlertDialog(
-            onDismissRequest = { showRenameDialog = false },
-            title = { Text("세션 이름 · 폴더 변경") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = newTitle,
-                        onValueChange = { newTitle = it },
-                        label = { Text("세션 이름") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    WorkDirField(
-                        value = newWorkDir,
-                        onValueChange = { newWorkDir = it },
-                        placeholder = "비우면 폴더 묶음 해제"
-                    )
-                    val quickDirs = (availableFolders + listOf("")).distinct()
-                    if (quickDirs.size > 1) {
-                        androidx.compose.foundation.lazy.LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            items(quickDirs.size) { idx ->
-                                val dir = quickDirs[idx]
-                                val label = if (dir.isBlank()) "폴더 없음" else com.mbta.app.model.folderDisplayName(dir)
-                                val selected = com.mbta.app.model.normalizedFolderKey(newWorkDir) == dir
-                                androidx.compose.material3.FilterChip(
-                                    selected = selected,
-                                    onClick = { newWorkDir = dir },
-                                    label = { Text(label, fontSize = 11.sp) }
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = newTitle.isNotBlank(),
-                    onClick = {
-                        onRenameSession(newTitle.trim())
-                        if (com.mbta.app.model.normalizedFolderKey(newWorkDir) != com.mbta.app.model.normalizedFolderKey(session.workDir)) {
-                            onUpdateSessionFolder(newWorkDir)
-                        }
-                        showRenameDialog = false
-                    }
-                ) { Text("변경") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRenameDialog = false }) { Text("취소") }
             }
         )
     }

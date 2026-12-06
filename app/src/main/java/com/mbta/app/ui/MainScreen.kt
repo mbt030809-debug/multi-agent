@@ -223,6 +223,7 @@ fun MainScreen(
     var updateStatusMsg by remember { mutableStateOf<String?>(null) }
     var showNewSessionDialog by remember { mutableStateOf(false) }
     var sessionPendingDelete by remember { mutableStateOf<AgentSession?>(null) }
+    var sessionPendingRename by remember { mutableStateOf<AgentSession?>(null) }
 
     val sendingMap = chatState.sendingMap
     // AI 컨텍스트 압축이 진행 중인 세션 → 시작 시각(ms). 알림 줄 표시에 씀
@@ -1204,7 +1205,17 @@ fun MainScreen(
                             state = tabListState,
                             modifier = Modifier
                                 .weight(1f)
-                                .reorderContainer(tabReorder, Orientation.Horizontal) { sessionRepo.save() },
+                                .reorderContainer(
+                                    state = tabReorder,
+                                    orientation = Orientation.Horizontal,
+                                    onEnd = { sessionRepo.save() },
+                                    onLongClick = { key ->
+                                        if (key.startsWith("s:")) {
+                                            val sid = key.removePrefix("s:")
+                                            sessionPendingRename = validProjectSessions.find { it.id == sid }
+                                        }
+                                    }
+                                ),
                             contentPadding = PaddingValues(horizontal = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                             verticalAlignment = Alignment.Bottom
@@ -1460,7 +1471,14 @@ fun MainScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(vertical = 4.dp)
-                                    .reorderContainer(subReorder, Orientation.Horizontal) { sessionRepo.save() },
+                                    .reorderContainer(
+                                        state = subReorder,
+                                        orientation = Orientation.Horizontal,
+                                        onEnd = { sessionRepo.save() },
+                                        onLongClick = { sid ->
+                                            sessionPendingRename = expandedGroup.sessions.find { it.id == sid }
+                                        }
+                                    ),
                                 contentPadding = PaddingValues(horizontal = 6.dp),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -1560,6 +1578,7 @@ fun MainScreen(
                     store.saveActiveSessionId(sess.id)
                     refreshSessionFromRemote(sess)
                 },
+                onLongClickSession = { sessionPendingRename = it },
                 onDeleteSession = { sessionPendingDelete = it },
                 onNewSession = {
                     newSessionDefaultFolder = null
@@ -1667,24 +1686,6 @@ fun MainScreen(
                     onRemoveQueued = { idx -> chatRunner.removeQueued(targetSess.id, idx) },
                     onSendQueuedNow = { idx ->
                         if (targetConn != null) chatRunner.sendQueuedNow(targetSess, targetConn, idx)
-                    },
-                    onRenameSession = { newTitle -> renameSession(targetSess, newTitle) },
-                    availableFolders = validProjectSessions.map { it.groupFolderKey() }.filter { it.isNotBlank() }.distinct(),
-                    onUpdateSessionFolder = { newDir ->
-                        val norm = normalizedFolderKey(newDir)
-                        sessionRepo.update { list ->
-                            list.map { s ->
-                                if (s.id == targetSess.id) {
-                                    s.copy(
-                                        workDir = norm,
-                                        worktreePath = if (norm != normalizedFolderKey(s.workDir)) "" else s.worktreePath
-                                    )
-                                } else s
-                            }
-                        }
-                        // 변경 후 새 폴더가 2개 이상 묶였으면 펼치고, 1개 이하면 접음
-                        val newCount = if (norm.isBlank()) 0 else sessionRepo.sessions.count { it.groupFolderKey() == norm }
-                        expandedFolderKey = if (newCount >= 2) norm else null
                     },
                     onStopSubagent = { runId -> stopSubagentRun(targetSess.id, runId) },
                     onResetSubagents = { resetSubConversations(targetSess.id) },
@@ -1889,6 +1890,75 @@ fun MainScreen(
             text = { Text(updateStatusMsg.orEmpty()) },
             confirmButton = {
                 TextButton(onClick = { updateStatusMsg = null }) { Text("확인") }
+            }
+        )
+    }
+
+    val renamingSession = sessionPendingRename
+    if (renamingSession != null) {
+        var newTitle by remember(renamingSession.id, renamingSession.title) { mutableStateOf(renamingSession.title) }
+        var newWorkDir by remember(renamingSession.id, renamingSession.workDir) { mutableStateOf(renamingSession.workDir) }
+        val availableFolders = validProjectSessions.map { it.groupFolderKey() }.filter { it.isNotBlank() }.distinct()
+        AlertDialog(
+            onDismissRequest = { sessionPendingRename = null },
+            title = { Text("세션 이름 · 폴더 변경") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newTitle,
+                        onValueChange = { newTitle = it },
+                        label = { Text("세션 이름") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    WorkDirField(
+                        value = newWorkDir,
+                        onValueChange = { newWorkDir = it },
+                        placeholder = "비우면 폴더 묶음 해제"
+                    )
+                    val quickDirs = (availableFolders + listOf("")).distinct()
+                    if (quickDirs.size > 1) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(quickDirs.size) { idx ->
+                                val dir = quickDirs[idx]
+                                val label = if (dir.isBlank()) "폴더 없음" else folderDisplayName(dir)
+                                val selected = normalizedFolderKey(newWorkDir) == dir
+                                androidx.compose.material3.FilterChip(
+                                    selected = selected,
+                                    onClick = { newWorkDir = dir },
+                                    label = { Text(label, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = newTitle.isNotBlank(),
+                    onClick = {
+                        renameSession(renamingSession, newTitle.trim())
+                        val norm = normalizedFolderKey(newWorkDir)
+                        if (norm != normalizedFolderKey(renamingSession.workDir)) {
+                            sessionRepo.update { list ->
+                                list.map { s ->
+                                    if (s.id == renamingSession.id) {
+                                        s.copy(
+                                            workDir = norm,
+                                            worktreePath = if (norm != normalizedFolderKey(s.workDir)) "" else s.worktreePath
+                                        )
+                                    } else s
+                                }
+                            }
+                            val newCount = if (norm.isBlank()) 0 else sessionRepo.sessions.count { it.groupFolderKey() == norm }
+                            expandedFolderKey = if (newCount >= 2) norm else null
+                        }
+                        sessionPendingRename = null
+                    }
+                ) { Text("변경") }
+            },
+            dismissButton = {
+                TextButton(onClick = { sessionPendingRename = null }) { Text("취소") }
             }
         )
     }
