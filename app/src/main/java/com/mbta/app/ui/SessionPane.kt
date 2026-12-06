@@ -543,13 +543,9 @@ fun SessionPane(
 
             if (connection != null) {
                 val customLim = tokenUsage?.customLimit
-                val lastTracked = session.messages.lastOrNull { it.inputTokens > 0L || it.outputTokens > 0L }
-                val sessionCtxTokens = if (lastTracked != null) {
-                    lastTracked.inputTokens + lastTracked.outputTokens
-                } else {
-                    session.messages.sumOf { (it.content.length / 3L).coerceAtLeast(0L) }
-                }
-                val totalTok = tokenUsage?.totalTokens ?: sessionCtxTokens
+                // 이 세션의 사용자·AI 대화 기록 본문 기준 컨텍스트 토큰 추정치
+                val historyCtxTokens = session.messages.sumOf { (it.content.length / 3L).coerceAtLeast(0L) }
+                val totalTok = tokenUsage?.totalTokens ?: historyCtxTokens
                 // 5시간 한도의 초기화 시각이 지났으면 새 창이 열린 것이므로 100%
                 val remPct = tokenUsage?.let { u ->
                     u.quotaPercent?.let { p -> if (u.quotaResetFiveHourMs > 0L && System.currentTimeMillis() >= u.quotaResetFiveHourMs) 100 else p }
@@ -562,8 +558,8 @@ fun SessionPane(
                     else -> null
                 }
                 val ctxColor = when {
-                    sessionCtxTokens >= 160_000L -> MaterialTheme.colorScheme.error
-                    sessionCtxTokens >= 100_000L -> androidx.compose.ui.graphics.Color(0xFFFF9800)
+                    historyCtxTokens >= 160_000L -> MaterialTheme.colorScheme.error
+                    historyCtxTokens >= 100_000L -> androidx.compose.ui.graphics.Color(0xFFFF9800)
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 }
                 Surface(
@@ -574,7 +570,7 @@ fun SessionPane(
                         .clickable { onOpenTokenDashboard() }
                 ) {
                     Text(
-                        text = "ctx ${formatTokens(sessionCtxTokens)}",
+                        text = "대화 ${formatTokens(historyCtxTokens)}",
                         fontSize = 9.5.sp,
                         color = ctxColor,
                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)

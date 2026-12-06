@@ -10,7 +10,7 @@
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
 - 폰: `0.8.71-test141` (`versionCode` 268) 설치됨 (2026-12-06, ADB 확인), 로컬 브리지 v27 실행 중
-- 최신 시험판: `0.8.71-test156` (`versionCode` 283) — `restructure-3-2` GitHub Actions 빌드 (`~/storage/downloads/MbtA-0.8.71-test156.apk`)
+- 최신 시험판: `0.8.71-test157` (`versionCode` 284) — `restructure-3-2` GitHub Actions 빌드 (`~/storage/downloads/MbtA-0.8.71-test157.apk`)
 - 로컬 작업 브랜치: `restructure-3-2` (v0.8.70은 [PR #24](https://github.com/mbt030809-debug/multi-agent/pull/24)로 `main`에 병합됨)
 
 ## 앞으로 할 일
@@ -42,6 +42,9 @@
 - [ ] 보고 있지 않은 세션이나 다른 앱에 30초 넘게 다녀오면 웹이 닫혀 다시 불러올 수 있음 (유지 시 메모리·배터리 증가와 트레이드오프)
 
 ## 작업 기록
+
+### 2026-12-07: 세션 상단 바에 사용자–AI 대화 기록 토큰 추정치(`대화 <토큰수>`) 표시 (0.8.71-test157, 284)
+- `ui/SessionPane.kt`: API/CLI 사용 토큰 대신 이 세션의 사용자·AI 대화 기록 본문 기준 토큰 추정치(`대화 <토큰수>`)를 한도 배지 옆에 표시 (100K↑ 주황, 160K↑ 빨강, 탭 시 토큰 대시보드 열림)
 
 ### 2026-12-07: 세션 상단 바에 현재 컨텍스트 토큰 수(`ctx`) 상시 표시 (0.8.71-test156, 283)
 - `ui/SessionPane.kt`: 기존에 한도 `%` 가 있으면 가려지던 현재 세션 컨텍스트 사용량(`sessionCtxTokens`)을 한도 배지 옆에 `ctx <토큰수>` 칩으로 항상 표시 (100K↑ 주황, 160K↑ 빨강, 탭 시 토큰 대시보드 열림)
