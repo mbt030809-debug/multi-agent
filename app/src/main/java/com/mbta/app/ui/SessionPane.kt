@@ -559,27 +559,48 @@ fun SessionPane(
                 val badgeText = when {
                     remPct != null -> "$remPct%"
                     customRemPct != null -> "남음 ${customRemPct.roundToInt()}%"
-                    else -> formatTokens(totalTok)
+                    else -> null
                 }
-                val badgeColor = when {
-                    effectiveRemPct != null && effectiveRemPct <= 15.0 -> MaterialTheme.colorScheme.error
-                    effectiveRemPct != null && effectiveRemPct <= 35.0 -> androidx.compose.ui.graphics.Color(0xFFFF9800)
-                    else -> MaterialTheme.colorScheme.primary
+                val ctxColor = when {
+                    sessionCtxTokens >= 160_000L -> MaterialTheme.colorScheme.error
+                    sessionCtxTokens >= 100_000L -> androidx.compose.ui.graphics.Color(0xFFFF9800)
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
                 }
                 Surface(
                     shape = RoundedCornerShape(6.dp),
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
                     modifier = Modifier
                         .padding(end = 4.dp)
-                        // 실제 한도 정보가 있으면 상세(5시간·주간 남은 양과 초기화 시각)를, 없으면 토큰 대시보드를 염
-                        .clickable { if (remPct != null) showQuotaDetail = true else onOpenTokenDashboard() }
+                        .clickable { onOpenTokenDashboard() }
                 ) {
                     Text(
-                        text = badgeText,
+                        text = "ctx ${formatTokens(sessionCtxTokens)}",
                         fontSize = 9.5.sp,
-                        color = badgeColor,
+                        color = ctxColor,
                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                     )
+                }
+                if (badgeText != null) {
+                    val badgeColor = when {
+                        effectiveRemPct != null && effectiveRemPct <= 15.0 -> MaterialTheme.colorScheme.error
+                        effectiveRemPct != null && effectiveRemPct <= 35.0 -> androidx.compose.ui.graphics.Color(0xFFFF9800)
+                        else -> MaterialTheme.colorScheme.primary
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
+                        modifier = Modifier
+                            .padding(end = 4.dp)
+                            // 실제 한도 정보가 있으면 상세(5시간·주간 남은 양과 초기화 시각)를, 없으면 토큰 대시보드를 염
+                            .clickable { if (remPct != null) showQuotaDetail = true else onOpenTokenDashboard() }
+                    ) {
+                        Text(
+                            text = badgeText,
+                            fontSize = 9.5.sp,
+                            color = badgeColor,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
                 }
             }
 

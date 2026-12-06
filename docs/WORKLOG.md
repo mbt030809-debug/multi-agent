@@ -10,7 +10,7 @@
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
 - 폰: `0.8.71-test141` (`versionCode` 268) 설치됨 (2026-12-06, ADB 확인), 로컬 브리지 v27 실행 중
-- 최신 시험판: `0.8.71-test148` (`versionCode` 275, 브리지 v32 포함) — `restructure-3-2`에서 로컬 빌드 완료 (`~/mbta-serve/MbtA-0.8.71-test148.apk`)
+- 최신 시험판: `0.8.71-test156` (`versionCode` 283) — `restructure-3-2` GitHub Actions 빌드 (`~/storage/downloads/MbtA-0.8.71-test156.apk`)
 - 로컬 작업 브랜치: `restructure-3-2` (v0.8.70은 [PR #24](https://github.com/mbt030809-debug/multi-agent/pull/24)로 `main`에 병합됨)
 
 ## 앞으로 할 일
@@ -42,6 +42,9 @@
 - [ ] 보고 있지 않은 세션이나 다른 앱에 30초 넘게 다녀오면 웹이 닫혀 다시 불러올 수 있음 (유지 시 메모리·배터리 증가와 트레이드오프)
 
 ## 작업 기록
+
+### 2026-12-07: 세션 상단 바에 현재 컨텍스트 토큰 수(`ctx`) 상시 표시 (0.8.71-test156, 283)
+- `ui/SessionPane.kt`: 기존에 한도 `%` 가 있으면 가려지던 현재 세션 컨텍스트 사용량(`sessionCtxTokens`)을 한도 배지 옆에 `ctx <토큰수>` 칩으로 항상 표시 (100K↑ 주황, 160K↑ 빨강, 탭 시 토큰 대시보드 열림)
 
 ### 2026-12-06: 통합 스킬 관리·중복 병합 및 모든 AI 스킬 자동 확장 (브리지 v32, 0.8.71-test148, 275)
 - 중복 스킬 정리: `~/.gemini/config/skills/` 의 별도 복사본 `seed-design`(추가 자료 `assets·references·rules` 합침)·`impeccable` 을 `~/.trash/` 로 백업 이동하고 `~/.claude/skills/` 단일 원본으로 심볼릭 링크 통일
