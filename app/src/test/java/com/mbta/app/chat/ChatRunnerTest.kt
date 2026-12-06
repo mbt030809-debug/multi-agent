@@ -638,4 +638,16 @@ class ChatRunnerTest {
         f.direct.replies[1].complete(AgentReply("답2"))
         until { restartedState.sendingMap["s"] == false }
     }
+
+    @Test
+    fun slashCommandSkipsProjectContextAndWikiHint() = runBlocking {
+        val f = Fixture(this, agy)
+        f.env.contextOn = true
+        f.env.wikiOn = true
+        f.runner.send(f.session, agy, "/compact")
+        until { f.direct.replies.size == 1 }
+        assertEquals("/compact", f.direct.requests[0].prompt)
+        f.direct.replies[0].complete(AgentReply("압축됨"))
+        until { f.state.sendingMap["s"] == false }
+    }
 }

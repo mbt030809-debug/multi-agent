@@ -52,7 +52,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AccountTree
@@ -857,7 +859,7 @@ fun SessionPane(
             }
 
             // Claude 웹은 입력한 글자를 그 세션 웹의 / 메뉴에 넣어 명령·스킬을 실시간으로 검색. null 은 읽는 중
-            val slashOpen = inputText.startsWith("/") && !inputText.contains("\n")
+            val slashOpen = inputText.startsWith("/") && !inputText.contains(" ") && !inputText.contains("\n")
             // 웹에 넣어 검색할 수 있는 글자일 때만 (띄어쓰기 뒤는 명령의 인자)
             val webQuery = if (slashOpen) inputText.drop(1).takeIf { q ->
                 q.all { it.code < 128 && (it.isLetterOrDigit() || it in "_:.-") }
@@ -1618,9 +1620,23 @@ fun SessionPane(
                                 maxLines = 1
                             )
                         }
+                        var inputFieldValue by remember(session.id) {
+                            mutableStateOf(TextFieldValue(inputText, TextRange(inputText.length)))
+                        }
+                        if (inputFieldValue.text != inputText) {
+                            // 스킬 선택·인용·전송 초기화 등 코드로 글자를 바꿀 때 IME 조합 버퍼를 비워 중복 입력(/compact/compact)을 방지
+                            inputFieldValue = TextFieldValue(
+                                text = inputText,
+                                selection = TextRange(inputText.length),
+                                composition = null
+                            )
+                        }
                         BasicTextField(
-                            value = inputText,
-                            onValueChange = { inputText = it },
+                            value = inputFieldValue,
+                            onValueChange = { next ->
+                                inputFieldValue = next
+                                if (inputText != next.text) inputText = next.text
+                            },
                             maxLines = 4,
                             textStyle = TextStyle(
                                 fontSize = 12.sp,

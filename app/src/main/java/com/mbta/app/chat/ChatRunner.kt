@@ -158,8 +158,9 @@ class ChatRunner(
         } else {
             text
         }
+        val isSlashCommand = cleanPrompt.startsWith("/")
         val effectiveDir = session.worktreePath.ifBlank { project.workDir }
-        val effectivePrompt = if (env.projectContextOn() && (effectiveDir.isNotBlank() || project.memoryText.isNotBlank())) {
+        val effectivePrompt = if (!isSlashCommand && env.projectContextOn() && (effectiveDir.isNotBlank() || project.memoryText.isNotBlank())) {
             if (targetConn.kind == ConnectionKind.TERMUX_CLI && effectiveDir.isNotBlank()) {
                 "cd $effectiveDir && $cleanPrompt"
             } else {
@@ -422,7 +423,7 @@ class ChatRunner(
             // 그 밖의 연결(웹·agy)에는 [[WIKI]] 표식 안내를 붙임. 웹·브릿지 세션은 한 번이면 되고, 웹 아닌 API 는 매번 대화를 다시 보냄
             val wikiOn = env.wikiRagOn() && targetConn.kind != ConnectionKind.TERMUX_CLI
             val native = wikiOn && !isWeb && WikiLookup.hasNativeTools(effectiveConn)
-            val hint = if (!wikiOn || native) ""
+            val hint = if (!wikiOn || native || isSlashCommand) ""
             else if ((isWeb || isBridgeKind) && !state.wikiHinted.add(session.id)) ""
             else WikiLookup.HINT
             val ragPrompt = if (hint.isBlank()) finalPrompt else "$hint\n\n$finalPrompt"

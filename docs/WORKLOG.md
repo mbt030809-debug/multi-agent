@@ -10,7 +10,7 @@
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
 - 폰: `0.8.71-test141` (`versionCode` 268) 설치됨 (2026-12-06, ADB 확인), 로컬 브리지 v27 실행 중
-- 최신 시험판: `0.8.71-test142` (`versionCode` 269, 브리지 v28 포함) — `restructure-3-2`에서 로컬 빌드 완료 (`~/mbta-serve/MbtA-0.8.71-test142.apk`)
+- 최신 시험판: `0.8.71-test143` (`versionCode` 270, 브리지 v28 포함) — `restructure-3-2`에서 로컬 빌드 완료 (`~/mbta-serve/MbtA-0.8.71-test143.apk`)
 - 로컬 작업 브랜치: `restructure-3-2` (v0.8.70은 [PR #24](https://github.com/mbt030809-debug/multi-agent/pull/24)로 `main`에 병합됨)
 
 ## 앞으로 할 일
@@ -42,6 +42,13 @@
 - [ ] 보고 있지 않은 세션이나 다른 앱에 30초 넘게 다녀오면 웹이 닫혀 다시 불러올 수 있음 (유지 시 메모리·배터리 증가와 트레이드오프)
 
 ## 작업 기록
+
+### 2026-12-06: 슬래시 스킬 중복 입력(`/compact/compact`) 및 접두사 오염 수정 (0.8.71-test143, 270)
+- 증상(사용자): 스킬 선택 시 `/compact/compact`처럼 두 번 붙어 슬래시 명령으로 인식되지 않음
+- 수정:
+  - `ui/SessionPane.kt`: `BasicTextField` 를 `TextFieldValue` 로 전환해 코드로 입력값을 바꿀 때(스킬 선택·인용·초기화) IME 조합 버퍼(`composition = null`)를 비우고 커서를 끝으로 이동. `slashOpen` 에 `!inputText.contains(" ")` 추가
+  - `chat/ChatRunner.kt`: `/` 로 시작하는 슬래시 명령은 `[프로젝트 컨텍스트]` 와 `[작업 위키 안내]` 접두사를 생략해 CLI·웹이 슬래시 명령을 그대로 인식하게 수정
+- 시험: `ChatRunnerTest` 1건 추가(`slashCommandSkipsProjectContextAndWikiHint`), 경계 테스트 9건·Gradle `testDebugUnitTest`·`assembleRelease` 로컬 빌드 통과. 폰 확인 전
 
 ### 2026-12-06: 실기기 로그 점검 및 기존 브리지 세션 새로고침 보강 (브리지 v28, 0.8.71-test142, 269)
 - 실기기 확인(ADB, `test141` + 브리지 `v27`):
