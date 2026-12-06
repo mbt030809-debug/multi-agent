@@ -253,6 +253,15 @@ fun MainScreen(
     val activeJobs = chatState.activeJobs
     val subagentJobsMap = chatState.subagentJobsMap
     val queuedPromptsMap = chatState.queuedPromptsMap
+    // 앱을 다시 켰을 때 디스크에 저장해 둔 세션별 대기열을 메모리 상태로 복원
+    remember {
+        sessions.forEach { s ->
+            if (s.queuedPrompts.isNotEmpty() && queuedPromptsMap[s.id] == null) {
+                queuedPromptsMap[s.id] = s.queuedPrompts
+            }
+        }
+        Unit
+    }
     val unreadDoneSessions = chatState.unreadDoneSessions
     val loginStatusMap = remember {
         mutableStateMapOf<String, Boolean>().apply {
@@ -1502,10 +1511,7 @@ fun MainScreen(
                     onWebUrlChanged = { url -> sessionRepo.update { list -> list.map { if (it.id == targetSess.id) it.copy(webConversationUrl = url) else it } } },
                     onCancelSending = { if (targetConn != null) chatRunner.cancelSessionTask(targetSess, targetConn) },
                     onRetryStalled = { if (targetConn != null) retryStalledSession(targetSess, targetConn) },
-                    onRemoveQueued = { idx ->
-                        val cur = queuedPromptsMap[targetSess.id].orEmpty()
-                        queuedPromptsMap[targetSess.id] = cur.filterIndexed { i, _ -> i != idx }
-                    },
+                    onRemoveQueued = { idx -> chatRunner.removeQueued(targetSess.id, idx) },
                     onSendQueuedNow = { idx ->
                         if (targetConn != null) chatRunner.sendQueuedNow(targetSess, targetConn, idx)
                     },

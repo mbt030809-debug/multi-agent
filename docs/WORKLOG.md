@@ -9,8 +9,8 @@
 ## 현재 상태 (2026-12-06)
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
-- 폰: `0.8.71-test139` (`versionCode` 266) 설치됨 (2026-12-06, ADB 확인), 로컬 브리지 v26 실행 중
-- 최신 시험판: `0.8.71-test140` (`versionCode` 267, 브리지 v27 코드 포함) — `restructure-3-2`에서 로컬 빌드 완료 (`~/mbta-serve/MbtA-0.8.71-test140.apk`)
+- 폰: `0.8.71-test140` (`versionCode` 267) 설치됨 (2026-12-06, ADB 확인), 로컬 브리지 v27 실행 중
+- 최신 시험판: `0.8.71-test141` (`versionCode` 268) — `restructure-3-2`에서 로컬 빌드 완료 (`~/mbta-serve/MbtA-0.8.71-test141.apk`)
 - 로컬 작업 브랜치: `restructure-3-2` (v0.8.70은 [PR #24](https://github.com/mbt030809-debug/multi-agent/pull/24)로 `main`에 병합됨)
 
 ## 앞으로 할 일
@@ -42,6 +42,11 @@
 - [ ] 보고 있지 않은 세션이나 다른 앱에 30초 넘게 다녀오면 웹이 닫혀 다시 불러올 수 있음 (유지 시 메모리·배터리 증가와 트레이드오프)
 
 ## 작업 기록
+
+### 2026-12-06: 명령 바로보내기 즉시 중단·전송 복원 및 대기열 디스크 영속화 (0.8.71-test141, 268)
+- 버그 1(`chat/ChatRunner.kt`): `sendNow`·`sendQueuedNow` 가 실행 중인 요청을 `replaced = true` 로 중단한 뒤 즉시 새 명령을 전송하도록 복원 (대기열 최우선 배치만 하던 `test138` 동작 되돌림)
+- 버그 2(`model/ProjectSession.kt`, `chat/ChatRunner.kt`, `orch/OrchRunner.kt`, `ui/MainScreen.kt`): `AgentSession.queuedPrompts` 필드 추가, 대기열 추가·삭제·전송 시 `SessionRepository` 로 디스크에 영속화하고 앱 시작 시 `ChatRunState.queuedPromptsMap` 으로 복원
+- 시험: `ChatRunnerTest` 갱신 및 재시작 영속화 테스트 1건 추가, 경계 테스트 9건·Gradle `testDebugUnitTest`·`assembleRelease` 로컬 빌드 통과. 폰 확인 전
 
 ### 2026-12-06: `HeadlessWebBridge.kt` 에서 JS 주입 스크립트를 `webview/WebScripts.kt` 로 분리 (동작 변경 없음, APK 미빌드)
 - `webview/HeadlessWebBridge.kt` 의 `buildInsertJs`, `buildAutomationJs` 및 `companion object` JS 주입 상수(1,621줄)를 `webview/WebScripts.kt` 로 분리 (`HeadlessWebBridge.kt` 4,293줄 → 2,676줄)

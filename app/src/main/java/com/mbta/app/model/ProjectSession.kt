@@ -117,7 +117,9 @@ data class AgentSession(
     val subagentRuns: List<SubagentRun> = emptyList(),
     val subAgents: List<SubAgentConfig> = emptyList(),
     /** 로컬 브릿지에서 돌고 있는 작업의 요청 ID. 앱을 다시 켜면 이 값으로 브릿지에 물어 이어받음 (끝나면 비움) */
-    val pendingRequestId: String = ""
+    val pendingRequestId: String = "",
+    /** 응답 중 쌓인 대기열 명령. 앱을 꺼도 유지되도록 세션과 함께 디스크에 저장 */
+    val queuedPrompts: List<String> = emptyList()
 ) {
     /** 서브 목록. 예전(서브 연결 하나) 세션은 서브 1개로 옮겨서 사용 */
     fun effectiveSubAgents(): List<SubAgentConfig> {

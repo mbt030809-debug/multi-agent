@@ -127,20 +127,16 @@ class ChatRunnerTest {
     private suspend fun until(condition: () -> Boolean) = withTimeout(5000L) { while (!condition()) yield() }
 
     @Test
-    fun sendNowDoesNotCutTheRunningRequestAndGoesFirstRightAfterIt() = runBlocking {
+    fun sendNowStopsAndSendsAheadOfQueueWhenInsertIsNotPossible() = runBlocking {
         val f = Fixture(this, api)
         f.runner.send(f.session, api, "하나")
         f.runner.send(f.session, api, "대기")
         until { f.direct.replies.size == 1 }
         f.runner.sendNow(f.session, api, "Keep going")
-        repeat(100) { yield() }
-        // 진행 중인 요청은 그대로 전달된 상태, 새 글은 맨 앞에서 기다림
-        assertEquals(1, f.direct.requests.size)
-        assertEquals(listOf("Keep going", "대기"), f.state.queuedPromptsMap["s"])
-        assertFalse(f.texts.contains(InterruptedMessages.CANCELLED) || f.texts.contains(InterruptedMessages.REPLACED))
-        f.direct.replies[0].complete(AgentReply("답1"))
         until { f.direct.replies.size == 2 }
         assertEquals("Keep going", f.direct.requests[1].prompt)
+        assertEquals(listOf("대기"), f.state.queuedPromptsMap["s"])
+        assertTrue(f.texts.contains(InterruptedMessages.REPLACED))
         f.direct.replies[1].complete(AgentReply("답2"))
         until { f.direct.replies.size == 3 }
         f.direct.replies[2].complete(AgentReply("답3"))
@@ -255,20 +251,18 @@ class ChatRunnerTest {
     }
 
     @Test
-    fun sendQueuedNowMovesThatItemFirstWithoutCuttingTheRunningRequest() = runBlocking {
+    fun sendQueuedNowStopsCurrentAndSendsThatItem() = runBlocking {
         val f = Fixture(this, api)
         f.runner.send(f.session, api, "하나")
         f.runner.send(f.session, api, "둘")
         f.runner.send(f.session, api, "셋")
         until { f.direct.replies.size == 1 }
         f.runner.sendQueuedNow(f.session, api, 1)
-        repeat(100) { yield() }
-        assertEquals(1, f.direct.requests.size)
-        assertEquals(listOf("셋", "둘"), f.state.queuedPromptsMap["s"])
-        assertFalse(f.texts.contains(InterruptedMessages.REPLACED))
-        f.direct.replies[0].complete(AgentReply("답1"))
         until { f.direct.replies.size == 2 }
         assertEquals("셋", f.direct.requests[1].prompt)
+        assertEquals(listOf("둘"), f.state.queuedPromptsMap["s"])
+        assertTrue(f.texts.contains(InterruptedMessages.REPLACED))
+        assertFalse(f.texts.contains(InterruptedMessages.CANCELLED))
         f.direct.replies[1].complete(AgentReply("답3"))
         until { f.direct.replies.size == 3 }
         f.direct.replies[2].complete(AgentReply("답2"))
@@ -619,5 +613,29 @@ class ChatRunnerTest {
         f.direct.replies[0].complete(AgentReply("답변", cliSessionId = "cli-conv-123"))
         until { f.state.sendingMap["s"] == false }
         assertEquals("cli-conv-123", f.session.cliSessionId)
+    }
+
+    @Test
+    fun queuedPromptsPersistInSessionAndSurviveFreshRunState() = runBlocking {
+        val f = Fixture(this, api)
+        f.runner.send(f.session, api, "하나")
+        f.runner.send(f.session, api, "대기1")
+        f.runner.send(f.session, api, "대기2")
+        until { f.direct.replies.size == 1 }
+        assertEquals(listOf("대기1", "대기2"), f.session.queuedPrompts)
+        f.runner.removeQueued("s", 0)
+        assertEquals(listOf("대기2"), f.session.queuedPrompts)
+
+        // 앱 강제 종료처럼 기존 실행 코루틴이 사라진 뒤 새 ChatRunState 로 생성해도 세션에 저장된 대기열을 읽어 전송할 수 있음
+        f.state.activeJobs.remove("s")?.cancel()
+        val restartedState = ChatRunState()
+        val restartedRunner = ChatRunner(f.repo, restartedState, AgentGateway(ManualWeb(), f.direct), this, f.env)
+        assertEquals(listOf("대기2"), restartedRunner.queueOf("s"))
+        restartedRunner.sendNextInQueue("s", api)
+        until { f.direct.replies.size == 2 }
+        assertEquals("대기2", f.direct.requests[1].prompt)
+        assertEquals(emptyList<String>(), f.session.queuedPrompts)
+        f.direct.replies[1].complete(AgentReply("답2"))
+        until { restartedState.sendingMap["s"] == false }
     }
 }

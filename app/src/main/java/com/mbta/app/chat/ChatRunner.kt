@@ -65,12 +65,22 @@ class ChatRunner(
                 else env.toast("글은 웹에 전달됐지만 답을 이어받지 못했습니다. 웹 화면을 확인해 주세요.", true)
                 return
             }
-            if (state.sendingMap[sessionId] == true) env.toast("작업이 끝나면 바로 보냅니다", false)
+            if (state.sendingMap[sessionId] == true) env.toast("작업 중에는 받지 않아, 멈추고 보냅니다", false)
         }
         if (state.sendingMap[sessionId] == true) {
-            // 진행 중인 요청은 끊지 않음: 이미 전달된 채로 두고, 끝나는 즉시 이 글을 대기열 맨 앞에서 보냄
-            state.queuedPromptsMap[sessionId] = listOf(textRaw.trim()) + state.queuedPromptsMap[sessionId].orEmpty()
-            return
+            val job = state.activeJobs[sessionId]
+            val bridgeCancel = cancelSessionTask(session, conn, drainQueue = false, replaced = true)
+            // 중지가 끝나기 전에는 다른 전송이 끼어들지 않게 함 (늦게 도착한 중지가 새 글까지 끊지 않도록)
+            state.sendingMap[sessionId] = true
+            job?.join()
+            bridgeCancel?.join()
+            if (conn.usesHiddenWebBridge()) delay(env.webCancelDelayMs)
+            if (state.sendingMap[sessionId] != true) {
+                // 기다리는 사이에 사용자가 중지를 누르면 보내지 않고 대기열 맨 앞에 남김
+                setQueue(sessionId, listOf(textRaw.trim()) + queueOf(sessionId))
+                return
+            }
+            state.sendingMap[sessionId] = false
         }
         val latest = repo.sessions.find { it.id == sessionId } ?: return
         send(latest, conn, textRaw)
@@ -93,8 +103,22 @@ class ChatRunner(
         sendGeneral(session, conn, textRaw, text)
     }
 
+    fun queueOf(sessionId: String): List<String> =
+        state.queuedPromptsMap[sessionId] ?: repo.sessions.find { it.id == sessionId }?.queuedPrompts.orEmpty()
+
+    fun setQueue(sessionId: String, items: List<String>) {
+        if (items.isEmpty()) state.queuedPromptsMap.remove(sessionId) else state.queuedPromptsMap[sessionId] = items
+        repo.updateSession(sessionId) { if (it.queuedPrompts == items) it else it.copy(queuedPrompts = items) }
+    }
+
+    fun removeQueued(sessionId: String, idx: Int) {
+        val cur = queueOf(sessionId)
+        if (idx !in cur.indices) return
+        setQueue(sessionId, cur.filterIndexed { i, _ -> i != idx })
+    }
+
     private fun hold(sessionId: String, textRaw: String) {
-        state.queuedPromptsMap[sessionId] = state.queuedPromptsMap[sessionId].orEmpty() + textRaw.trim()
+        setQueue(sessionId, queueOf(sessionId) + textRaw.trim())
     }
 
     /** 보내는 중이 아닐 때 읽은 질문 카드를 반영. 질문이 끝나면 보관한 글을 보냄 */
@@ -106,11 +130,11 @@ class ChatRunner(
             return
         }
         state.webQuestionMap.remove(sessionId)
-        val queued = state.queuedPromptsMap[sessionId].orEmpty()
+        val queued = queueOf(sessionId)
         val session = repo.sessions.find { it.id == sessionId } ?: return
         val conn = env.enabledConnections().find { it.id == session.connectionId } ?: return
         if (queued.isEmpty() || state.sendingMap[sessionId] == true) return
-        state.queuedPromptsMap[sessionId] = queued.drop(1)
+        setQueue(sessionId, queued.drop(1))
         send(session, conn, queued.first())
     }
 
@@ -284,11 +308,11 @@ class ChatRunner(
         }
 
         fun sendNextQueued() {
-            val queued = state.queuedPromptsMap[session.id].orEmpty()
+            val queued = queueOf(session.id)
             // 질문이 떠 있으면 보관한 순서 그대로 두고 질문이 끝난 뒤에 보냄
             if (queued.isEmpty() || state.webQuestionMap[session.id] != null) return
             val nextPrompt = queued.first()
-            state.queuedPromptsMap[session.id] = queued.drop(1)
+            setQueue(session.id, queued.drop(1))
             val latestSess = repo.sessions.find { it.id == session.id }
             if (latestSess != null) send(latestSess, conn, nextPrompt)
         }
@@ -410,7 +434,7 @@ class ChatRunner(
                 // 보내지 않았으므로 방금 넣은 말풍선을 빼고 글은 대기열 맨 앞에 둠
                 val added = setOf(userMsg.id, placeholderId)
                 repo.update { list -> list.map { s -> if (s.id != session.id) s else s.copy(messages = s.messages.filterNot { it.id in added }) } }
-                state.queuedPromptsMap[session.id] = listOf(textRaw.trim()) + state.queuedPromptsMap[session.id].orEmpty()
+                setQueue(session.id, listOf(textRaw.trim()) + queueOf(session.id))
                 state.sendingMap[session.id] = false
                 return@launch
             }
@@ -528,9 +552,9 @@ class ChatRunner(
     /** 취소·세션 전달 뒤 대기열의 다음 항목을 이어서 보냄 (이미 다른 전송이 시작됐으면 그 전송이 끝날 때 처리) */
     fun sendNextInQueue(sessionId: String, conn: AiConnection) {
         if (state.sendingMap[sessionId] == true) return
-        val q = state.queuedPromptsMap[sessionId].orEmpty()
+        val q = queueOf(sessionId)
         val next = q.firstOrNull() ?: return
-        state.queuedPromptsMap[sessionId] = q.drop(1)
+        setQueue(sessionId, q.drop(1))
         val latest = repo.sessions.find { it.id == sessionId } ?: return
         send(latest, conn, next)
     }
@@ -576,16 +600,34 @@ class ChatRunner(
         return bridgeCancel
     }
 
-    /** 대기열의 idx 번째 항목을 가장 먼저 보냄. 진행 중인 작업은 끊지 않고, 끝나는 즉시 이어서 보냄 */
+    /** 대기열의 idx 번째 항목을 지금 바로 보냄. 실행 중이던 작업은 '취소됨'이 아니라 '대체됨'으로 남김 */
     fun sendQueuedNow(session: AgentSession, conn: AiConnection, idx: Int) {
-        val cur = state.queuedPromptsMap[session.id].orEmpty()
+        val cur = queueOf(session.id)
         val msg = cur.getOrNull(idx) ?: return
-        val rest = cur.filterIndexed { i, _ -> i != idx }
+        setQueue(session.id, cur.filterIndexed { i, _ -> i != idx })
         if (state.sendingMap[session.id] != true) {
-            state.queuedPromptsMap[session.id] = rest
             send(repo.sessions.find { it.id == session.id } ?: session, conn, msg)
             return
         }
-        state.queuedPromptsMap[session.id] = listOf(msg) + rest
+        val lock = state.sendNowLocks.getOrPut(session.id) { Mutex() }
+        scope.launch {
+            lock.withLock {
+                val job = state.activeJobs[session.id]
+                // 바로 보낼 항목을 이어서 보내므로 대기열 자동 처리는 하지 않음
+                val bridgeCancel = cancelSessionTask(session, conn, drainQueue = false, replaced = true)
+                // 끊기가 끝나기 전에는 다른 전송이 끼어들지 않게 하고, 늦게 도착한 중지가 새 글을 끊지 않게 기다림
+                state.sendingMap[session.id] = true
+                job?.join()
+                bridgeCancel?.join()
+                if (conn.usesHiddenWebBridge()) delay(env.webCancelDelayMs)
+                if (state.sendingMap[session.id] != true) {
+                    // 기다리는 사이에 사용자가 중지를 누르면 보내지 않고 대기열 맨 앞에 남김
+                    setQueue(session.id, listOf(msg) + queueOf(session.id))
+                    return@withLock
+                }
+                state.sendingMap[session.id] = false
+                send(repo.sessions.find { it.id == session.id } ?: session, conn, msg)
+            }
+        }
     }
 }

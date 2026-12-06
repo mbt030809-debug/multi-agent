@@ -461,10 +461,12 @@ class OrchRunner(
                 } else {
                     env.notifyEvent(session.id, "❌ ${conn.labelIn(connections)} 오케스트레이션 오류", outcomeError.take(140), true, listOf("Keep going"))
                 }
-                val q = state.queuedPromptsMap[session.id].orEmpty()
+                val q = state.queuedPromptsMap[session.id] ?: repo.sessions.find { it.id == session.id }?.queuedPrompts.orEmpty()
                 if (q.isNotEmpty()) {
                     val nextPrompt = q.first()
-                    state.queuedPromptsMap[session.id] = q.drop(1)
+                    val rest = q.drop(1)
+                    if (rest.isEmpty()) state.queuedPromptsMap.remove(session.id) else state.queuedPromptsMap[session.id] = rest
+                    repo.updateSession(session.id) { it.copy(queuedPrompts = rest) }
                     val latest = repo.sessions.find { it.id == session.id }
                     if (latest != null) env.sendNextQueued(latest, conn, nextPrompt)
                 }
