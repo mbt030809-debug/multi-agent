@@ -979,12 +979,18 @@ fun MainScreen(
     val handoffRunner = HandoffRunner(sessionRepo, chatState, gateway, scope, chatRunner, chatEnv, handoffEnv)
 
     // 앱을 다시 켰을 때 브릿지에서 돌고 있던(또는 끝난) 작업에 다시 붙음. 새로 보내지 않으므로 같은 글이 두 번 실행되지 않음
-    LaunchedEffect(Unit) {
+    // 앱을 켜거나 백그라운드에서 돌아올 때마다 올라가는 횟수 (아래 되받기·새로고침이 이 값으로 다시 돎)
+    var returnCount by remember { mutableIntStateOf(0) }
+    // 연결 목록이 늦게 준비되는 경우가 있어 처음 한 번만이 아니라 연결이 준비될 때와 앱이 앞으로 돌아올 때마다 다시 시도함
+    // (이미 붙었거나 전송 중인 세션은 reattach 가 알아서 건너뜀). 예전에는 세션을 눌러야 붙었음
+    LaunchedEffect(returnCount, connections.size) {
         val pending = sessions.filter { it.pendingRequestId.isNotBlank() }
+        var attached = 0
         for (sess in pending) {
             val conn = connections.find { it.id == sess.connectionId && it.enabled }
-            if (conn != null) chatRunner.reattach(sess, conn)
+            if (conn != null) { chatRunner.reattach(sess, conn); attached++ }
         }
+        android.util.Log.i("MbtARefresh", "되받기: 대기 ${pending.size}개 중 ${attached}개 시도 (연결 ${connections.size}개, 복귀 $returnCount)")
     }
 
     // 재접속이 일시 실패해 요청 ID 가 남은 세션은 열 때마다 다시 붙음 (이미 붙는 중이면 무시)
@@ -1153,13 +1159,15 @@ fun MainScreen(
 
     val lastRefreshAtMap = remember { mutableStateMapOf<String, Long>() }
     fun refreshSessionFromRemote(sess: AgentSession) {
-        if (sendingMap[sess.id] == true) return
+        fun skip(why: String) { android.util.Log.i("MbtARefresh", "건너뜀 ${sess.title.take(12)}(${sess.id.takeLast(6)}): $why") }
+        if (sendingMap[sess.id] == true) return skip("전송 중")
         val now = System.currentTimeMillis()
         val prev = lastRefreshAtMap[sess.id] ?: 0L
-        if (now - prev < 3000L) return
+        if (now - prev < 3000L) return skip("3초 안에 이미 함")
         lastRefreshAtMap[sess.id] = now
 
-        val conn = connections.find { it.id == sess.connectionId } ?: return
+        val conn = connections.find { it.id == sess.connectionId } ?: return skip("연결 없음")
+        android.util.Log.i("MbtARefresh", "새로고침 ${sess.title.take(12)}(${sess.id.takeLast(6)}) ${if (conn.usesHiddenWebBridge()) "웹" else "브릿지"} cli=${sess.cliSessionId.isNotBlank()} url=${sess.webConversationUrl.isNotBlank()}")
         val mergeFetched: (List<ChatMessage>) -> Unit = { applyFetched(sess.id, it) }
         if (conn.usesHiddenWebBridge()) {
             val liveUrl = headlessWebBridge.queries.currentUrl(com.mbta.app.model.webSessionKey(conn.id, sess.id)).orEmpty()
@@ -1188,7 +1196,6 @@ fun MainScreen(
     }
 
     // 앱을 켜거나 백그라운드에서 돌아오면 종료되지 않은 모든 열려 있는 세션을 바로 리프레시
-    var returnCount by remember { mutableIntStateOf(0) }
     val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         var stoppedAt = 0L
@@ -1216,7 +1223,12 @@ fun MainScreen(
         val priority = listOfNotNull(primarySession, secondarySession.takeIf { splitMode != SplitMode.SINGLE })
         val allOpen = (priority + sessions).distinctBy { it.id }
             .filter { sendingMap[it.id] != true }
-        allOpen.forEach { refreshSessionFromRemote(it) }
+        android.util.Log.i("MbtARefresh", "앱 켬/복귀: 세션 ${sessions.size}개 중 ${allOpen.size}개 새로고침 시작")
+        // 웹 세션은 새로고침마다 숨은 창을 만들므로 한꺼번에 열지 않고 하나씩 간격을 두고 함 (보고 있는 세션이 먼저)
+        allOpen.forEach {
+            refreshSessionFromRemote(it)
+            kotlinx.coroutines.delay(400L)
+        }
     }
 
     // 알림 등으로 세션에 들어왔을 때 답이 아직 안 와 있으면(답 이어받는 중이거나 내 글이 마지막) 기다리지 않고 바로 다시 읽음
