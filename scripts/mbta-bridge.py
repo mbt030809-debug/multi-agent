@@ -24,7 +24,7 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 25
+BRIDGE_VERSION = 26
 
 
 
@@ -1300,12 +1300,34 @@ def register_job(request_id, session_id):
         return 200, {"job_id": job_id, "request_id": request_id, "duplicate": False}
 
 
+def dispatch_note(text):
+    """요청 기록(dispatch 로그)에 작업의 끝·취소 같은 사건을 한 줄 남김. 진단용이라 실패해도 무시"""
+    try:
+        os.makedirs(os.path.dirname(DISPATCH_LOG), exist_ok=True)
+        with open(DISPATCH_LOG, "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%m-%d %H:%M:%S')} {text}\n")
+    except Exception:
+        pass
+
+
+def _job_tag(cur):
+    return f"sess={(cur.get('session_id') or '')[:12]} req={(cur.get('request_id') or '')[:12]}"
+
+
 def finish_job(job_id, result):
     """작업 결과 기록. 이미 취소된 작업은 덮어쓰지 않음"""
     with JOBS_LOCK:
         cur = JOBS_MAP.get(job_id)
-        if cur is None or cur.get("cancelled"):
+        if cur is None:
             return
+        dur = int(time.time() - (cur.get("started_at") or time.time()))
+        if cur.get("cancelled"):
+            dispatch_note(f"END {_job_tag(cur)} 취소된 작업이 뒤늦게 끝남 dur={dur}s")
+            return
+        text = result.get("response") or ""
+        dispatch_note(f"END {_job_tag(cur)} status={result.get('status')} dur={dur}s resp_len={len(text)}"
+                      f"{' BLANK' if result.get('status') == 'done' and not text.strip() else ''}"
+                      f"{' err=' + repr(str(result.get('error'))[:80]) if result.get('error') else ''}")
         JOBS_MAP[job_id] = {**result, "request_id": cur.get("request_id", ""), "session_id": cur.get("session_id", ""),
                             "started_at": cur.get("started_at", 0), "finished_at": time.time()}
         _jobs_save_locked()
@@ -1318,6 +1340,7 @@ def cancel_session_jobs(session_id):
     with JOBS_LOCK:
         for jid, job in JOBS_MAP.items():
             if job.get("status") == "running" and job.get("session_id") == session_id:
+                dispatch_note(f"CANCEL {_job_tag(job)} 실행 {int(time.time() - (job.get('started_at') or time.time()))}초 만에 취소됨")
                 JOBS_MAP[jid] = {**job, "status": "error", "error": "작업이 취소되었습니다 (cancelled)",
                                  "cancelled": True, "finished_at": time.time()}
 ASK_CAPTURE = {}

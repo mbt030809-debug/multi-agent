@@ -40,6 +40,24 @@ class DispatchLog(unittest.TestCase):
         self.assertFalse(any("DUP-SUSPECT" in l for l in self.lines()))
         self.assertIn("duplicate", self.lines()[1])
 
+    def test_작업이_끝나면_END_줄에_시간과_빈_응답_표시가_남는다(self):
+        code, info = bridge.register_job("req_end_1", "sess_end")
+        bridge.finish_job(info["job_id"], {"status": "done", "response": ""})
+        code, info2 = bridge.register_job("req_end_2", "sess_end2")
+        bridge.finish_job(info2["job_id"], {"status": "error", "error": "claude failed"})
+        ls = [l for l in self.lines() if " END " in l]
+        self.assertIn("status=done", ls[0]); self.assertIn("BLANK", ls[0]); self.assertIn("req=req_end_1", ls[0])
+        self.assertIn("status=error", ls[1]); self.assertIn("claude failed", ls[1]); self.assertNotIn("BLANK", ls[1])
+
+    def test_취소하면_CANCEL_줄이_남고_뒤늦게_끝나도_결과를_덮지_않는다(self):
+        code, info = bridge.register_job("req_c_1", "sess_c")
+        bridge.cancel_session_jobs("sess_c")
+        bridge.finish_job(info["job_id"], {"status": "done", "response": "늦은 답"})
+        text = "\n".join(self.lines())
+        self.assertIn("CANCEL sess=sess_c", text)
+        self.assertIn("취소된 작업이 뒤늦게 끝남", text)
+        self.assertEqual(bridge.JOBS_MAP[info["job_id"]]["status"], "error")
+
 
 if __name__ == "__main__":
     unittest.main()
