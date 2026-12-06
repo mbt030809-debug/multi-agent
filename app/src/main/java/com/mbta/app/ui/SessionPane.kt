@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.StartOffset
 import androidx.compose.animation.core.animateFloat
@@ -148,6 +149,7 @@ import com.mbta.app.model.usesHiddenWebBridge
 import com.mbta.app.network.GitBridgeClient
 import com.mbta.app.model.WebQueries
 import com.mbta.app.webview.WebHost
+import androidx.compose.ui.unit.IntOffset
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -1198,6 +1200,41 @@ fun SessionPane(
             }
             // 답변 창을 열었으면 같은 질문을 알리는 줄은 숨김 (접으면 다시 보임)
             if (detectedQuestion != null && expandedQuestionMsgId != questionKey) {
+                // 손잡이: 위로 끌면 손가락을 따라 올라오고, 일정 거리 넘으면 질문창이 열림. 탭해도 열림
+                val openDrag = remember(questionKey) { Animatable(0f) }
+                val openScope = rememberCoroutineScope()
+                Column(modifier = Modifier.offset { IntOffset(0, openDrag.value.roundToInt()) }) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(22.dp)
+                            .clickable { expandedQuestionMsgId = questionKey }
+                            .pointerInput(questionKey) {
+                                detectVerticalDragGestures(
+                                    onDragEnd = {
+                                        openScope.launch {
+                                            if (openDrag.value < -60f) {
+                                                expandedQuestionMsgId = questionKey
+                                                openDrag.snapTo(0f)
+                                            } else openDrag.animateTo(0f)
+                                        }
+                                    },
+                                    onDragCancel = { openScope.launch { openDrag.animateTo(0f) } },
+                                    onVerticalDrag = { change, dy ->
+                                        change.consume()
+                                        openScope.launch { openDrag.snapTo((openDrag.value + dy).coerceAtMost(0f)) }
+                                    }
+                                )
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(44.dp)
+                                .height(5.dp)
+                                .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f), RoundedCornerShape(3.dp))
+                        )
+                    }
                 NoticeBar(
                     text = if (detectedQuestion.isPermission) "권한 확인" else "AI 질문 · 선택지 ${detectedQuestion.options.size}",
                     alert = detectedQuestion.isPermission,
@@ -1219,6 +1256,7 @@ fun SessionPane(
                         )
                     }
                 }
+                }
             }
 
             // 질문창이 떠 있는 동안에는 아래의 채팅 입력창을 가림
@@ -1231,6 +1269,8 @@ fun SessionPane(
                 val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
                 val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
                 val otherFocus = remember(questionKey) { androidx.compose.ui.focus.FocusRequester() }
+                val closeDrag = remember(questionKey) { Animatable(0f) }
+                val closeScope = rememberCoroutineScope()
                 androidx.compose.runtime.LaunchedEffect(questionKey) {
                     keyboard?.hide()
                     focusManager.clearFocus()
@@ -1246,15 +1286,7 @@ fun SessionPane(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 300.dp)
-                            .pointerInput(questionKey) {
-                                var dragged = 0f
-                                detectVerticalDragGestures(
-                                    onDragStart = { dragged = 0f },
-                                    onDragEnd = { if (dragged > 120f) expandedQuestionMsgId = null },
-                                    onDragCancel = { dragged = 0f },
-                                    onVerticalDrag = { _, dy -> dragged += dy }
-                                )
-                            }
+                            .offset { IntOffset(0, closeDrag.value.roundToInt()) }
                     ) {
                         Column(
                             modifier = Modifier
@@ -1267,7 +1299,24 @@ fun SessionPane(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(22.dp)
-                                    .clickable { expandedQuestionMsgId = null },
+                                    .clickable { expandedQuestionMsgId = null }
+                                    .pointerInput(questionKey) {
+                                        detectVerticalDragGestures(
+                                            onDragEnd = {
+                                                closeScope.launch {
+                                                    if (closeDrag.value > 80f) {
+                                                        expandedQuestionMsgId = null
+                                                        closeDrag.snapTo(0f)
+                                                    } else closeDrag.animateTo(0f)
+                                                }
+                                            },
+                                            onDragCancel = { closeScope.launch { closeDrag.animateTo(0f) } },
+                                            onVerticalDrag = { change, dy ->
+                                                change.consume()
+                                                closeScope.launch { closeDrag.snapTo((closeDrag.value + dy).coerceAtLeast(0f)) }
+                                            }
+                                        )
+                                    },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Box(
