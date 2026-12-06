@@ -224,6 +224,8 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         isAppInForeground = true
+        // 다른 메신저처럼 앱을 켜면 쌓인 알림을 모두 지움 (실행 중 서비스 알림은 시스템이 지우지 않음)
+        runCatching { androidx.core.app.NotificationManagerCompat.from(this).cancelAll() }
         // 오류 화면만 띄운 경우에는 앱 본체(웹 브리지)가 만들어지지 않았음
         if (::headlessWebBridge.isInitialized) {
             headlessWebBridge.resumeAll()
