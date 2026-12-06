@@ -514,6 +514,20 @@ object GitBridgeClient {
             }
         }.getOrDefault("")
     }
+    /** AI 가 위키에 노트를 씀 (브릿지 v24~). 저장한 노트의 id 를 돌려주고, 실패하면 예외 */
+    suspend fun writeWikiNote(title: String, body: String, project: String, tags: String): String = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("title", JsonPrimitive(title)); put("body", JsonPrimitive(body))
+            put("project", JsonPrimitive(project)); put("tags", JsonPrimitive(tags))
+        }.toString()
+        val req = Request.Builder().url("$BASE/knowledge/write").post(payload.toRequestBody(jsonMedia)).build()
+        client.newCall(req).execute().use { resp ->
+            val o = runCatching { json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject }.getOrNull()
+            if (!resp.isSuccessful) error(o?.get("error")?.jsonPrimitive?.contentOrNull ?: "브릿지를 v24 이상으로 다시 시작해야 합니다")
+            o?.get("id")?.jsonPrimitive?.contentOrNull.orEmpty()
+        }
+    }
+
     suspend fun refineKnowledge(
         model: String,
         apiKey: String = "",

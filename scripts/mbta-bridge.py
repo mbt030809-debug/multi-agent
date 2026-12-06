@@ -7,6 +7,7 @@ Usage: python3 ~/MbtA/scripts/mbta-bridge.py
 """
 import datetime
 import glob
+import hashlib
 import base64
 import http.server
 import time
@@ -23,7 +24,7 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 23
+BRIDGE_VERSION = 24
 
 SESSION_FILE = os.path.expanduser("~/.cache/mbta-bridge-sessions.json")
 # .cache 는 캐시 정리에 지워지므로 위키 DB 는 .local/share 에 둠 (예전 위치에 있으면 처음 한 번 복사만, 지우지 않음)
@@ -451,6 +452,7 @@ def _related(conn, note_id, limit=8):
 
 def get_wiki_note(note_id):
     """노트 한 건 + 이력 + 나가는 링크 + 백링크. 없으면 None."""
+    sync_vault_if_changed()  # 볼트 md 를 직접 고친 것을 반영
     with KNOWLEDGE_LOCK:
         conn = _knowledge_conn()
         try:
@@ -519,7 +521,7 @@ def export_wiki_note(note_id):
             "---", f"id: {note_id}", f"project: {json.dumps(note['project'] or '', ensure_ascii=False)}",
             f"tags: {fm_list(_split_tags(note['tags']))}", f"files: {fm_list([f.strip() for f in note['files'].split(',') if f.strip()])}",
             f"commit: {json.dumps(note['commit'] or '', ensure_ascii=False)}", f"updated: {stamp(note['updated_at'])}", "---",
-            f"# {note['title']}", "", note["summary"], "",
+            "# " + re.sub(r"\s+", " ", note["title"]).strip(), "", note["summary"], "",
             "## 링크", *([link(r) for r in note["links"]] or ["- 없음"]), "",
             "## 백링크", *([link(r) for r in note["backlinks"]] or ["- 없음"]), "",
             "## 관련 노트", *([f"- [[{_wiki_stem(r['title'], r['id'])}]] ({r['score']}점: {', '.join(r['reasons'])})" for r in note["related"]] or ["- 없음"]), "",
@@ -551,45 +553,144 @@ def export_all_wiki():
     return {"count": done, "total": len(ids), "path": _vault_dir()}
 
 
-def import_vault():
-    """볼트의 .md 를 DB 노트로 되살림 (이미 있는 id 는 건드리지 않음). DB 가 사라졌을 때 복구용."""
+def _md_list(text, fallback):
+    """앞머리의 목록 값: JSON(["a","b"]) 이나 옵시디언식([a, b] / a, b) 모두 읽음"""
+    try:
+        v = json.loads(text)
+        if isinstance(v, list):
+            return [str(x).strip() for x in v if str(x).strip()]
+    except ValueError:
+        pass
+    return [x.strip().strip("\"'") for x in text.strip("[]").split(",") if x.strip().strip("\"'")] if text.strip() else fallback
+
+
+def _md_parse(text, path, base):
+    """볼트 md 한 장 → 노트 값. 앞머리(---)가 없는 글(옵시디언에서 직접 만든 노트)도 읽음."""
+    fm, body = {}, text
+    m = re.match(r"---\n(.*?)\n---\n?(.*)", text, re.S)
+    if m:
+        for line in m.group(1).splitlines():
+            k, _, v = line.partition(":")
+            fm[k.strip()] = v.strip()
+        body = m.group(2)
+    t = re.match(r"\s*# (.*?)\n", body + "\n")
+    title = t.group(1).strip() if t else os.path.splitext(os.path.basename(path))[0]
+    rest = body[t.end():] if t else body
+    summary = re.split(r"\n## 링크\n", rest, 1)[0].strip()
+    rel = os.path.relpath(path, base)
+    folder = os.path.dirname(rel)
+    def one(key, default=""):
+        v = fm.get(key, "")
+        try:
+            return json.loads(v) if v else default
+        except ValueError:
+            return v.strip("\"'")
+    return {
+        "id": fm.get("id") or "md_" + hashlib.sha1(rel.encode("utf-8")).hexdigest()[:12],
+        "project": one("project", "") or ("" if folder in ("", "_기타") else folder),
+        "title": title[:120], "summary": summary,
+        "tags": ",".join(_md_list(fm.get("tags", ""), [])), "files": ",".join(_md_list(fm.get("files", ""), [])),
+        "commit": one("commit", ""), "mtime": int(os.path.getmtime(path) * 1000),
+    }
+
+
+_VAULT_SIG = None
+
+
+def sync_vault():
+    """볼트의 .md 가 원본. 새 글은 노트로 넣고, 바뀐 글은 갱신(이력 남김)하며, 모든 글의 [[링크]] 를 다시 이음. DB 가 사라져도 볼트로 복구됨."""
     base = _vault_dir()
-    added = 0
+    added = updated = 0
+    notes = []
+    for path in glob.glob(os.path.join(base, "*", "*.md")):
+        try:
+            notes.append(_md_parse(open(path, encoding="utf-8").read(), path, base))
+        except Exception:
+            continue
     with KNOWLEDGE_LOCK:
         conn = _knowledge_conn()
         try:
-            for path in glob.glob(os.path.join(base, "*", "*.md")):
-                try:
-                    text = open(path, encoding="utf-8").read()
-                    m = re.match(r"---\n(.*?)\n---\n# (.*?)\n\n(.*?)\n\n## 링크", text, re.S)
-                    if not m:
-                        continue
-                    fm = {}
-                    for line in m.group(1).splitlines():
-                        k, _, v = line.partition(":")
-                        fm[k.strip()] = v.strip()
-                    nid = fm.get("id", "")
-                    if not nid or conn.execute("SELECT 1 FROM notes WHERE id=?", (nid,)).fetchone():
-                        continue
-                    project = json.loads(fm.get("project") or '""')
-                    tags = ",".join(json.loads(fm.get("tags") or "[]"))
-                    files = ",".join(json.loads(fm.get("files") or "[]"))
-                    commit = json.loads(fm.get("commit") or '""')
-                    try:
-                        ts = int(datetime.datetime.strptime(fm.get("updated", ""), "%Y-%m-%d %H:%M").timestamp() * 1000)
-                    except ValueError:
-                        ts = int(os.path.getmtime(path) * 1000)
-                    title, summary = m.group(2), m.group(3)
-                    conn.execute("INSERT INTO notes(id, session_id, project, title, summary, tags, files, commit_hash, updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                                 (nid, nid if nid.startswith("sess_") else "", project, title, summary, tags, files, commit, ts))
-                    _index_note(conn, nid, project, title, summary, tags, files, commit)
-                    added += 1
-                except Exception:
+            for n in notes:
+                row = conn.execute("SELECT title, summary, tags, project, updated_at FROM notes WHERE id=?", (n["id"],)).fetchone()
+                if row and (re.sub(r"\s+", " ", row[0] or "").strip(), (row[1] or "").strip(), row[2] or "", row[3] or "") == (n["title"], n["summary"], n["tags"], n["project"]):
                     continue
+                if row and n["mtime"] <= (row[4] or 0):  # DB 가 더 새 것이면(파일을 쓰는 중인 글) 옛 파일로 덮지 않음
+                    continue
+                if row:
+                    conn.execute("UPDATE notes SET title=?, summary=?, tags=?, project=?, files=?, updated_at=?, refined=0 WHERE id=?",
+                                 (n["title"], n["summary"], n["tags"], n["project"], n["files"], n["mtime"], n["id"]))
+                    updated += 1
+                else:
+                    conn.execute("INSERT INTO notes(id, session_id, project, title, summary, tags, files, commit_hash, updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                                 (n["id"], n["id"] if n["id"].startswith("sess_") else "", n["project"], n["title"], n["summary"], n["tags"], n["files"], n["commit"], n["mtime"]))
+                    added += 1
+                conn.execute("INSERT INTO note_revisions(note_id, ts, title, summary, tags, files, commit_hash) VALUES(?,?,?,?,?,?,?)",
+                             (n["id"], n["mtime"], n["title"], n["summary"], n["tags"], n["files"], n["commit"]))
+                _index_note(conn, n["id"], n["project"], n["title"], n["summary"], n["tags"], n["files"], n["commit"])
+            names = {}
+            for nid, title in conn.execute("SELECT id, title FROM notes").fetchall():
+                for key in (nid, title, _wiki_stem(title, nid)):
+                    names.setdefault(key, nid)
+            for n in notes:
+                conn.execute("DELETE FROM edges WHERE src=? AND rel='링크'", (n["id"],))
+                for raw in dict.fromkeys(re.findall(r"\[\[([^\]\n]{1,120})\]\]", n["summary"])):
+                    name = re.split(r"[|#]", raw, 1)[0].strip()
+                    dst = names.get(name, name)
+                    if name and dst != n["id"]:
+                        conn.execute("INSERT OR IGNORE INTO edges(src, rel, dst) VALUES(?,?,?)", (n["id"], "링크", dst))
             conn.commit()
         finally:
             conn.close()
-    return added
+    return added + updated
+
+
+def sync_vault_if_changed():
+    """볼트 글의 개수·수정 시각이 바뀐 때만 동기화 (AI·사용자가 md 를 직접 고친 것을 곧바로 반영)"""
+    global _VAULT_SIG
+    base = _vault_dir()
+    try:
+        sig = tuple(sorted((f, os.path.getmtime(f)) for f in glob.glob(os.path.join(base, "*", "*.md"))))
+    except OSError:
+        return 0
+    if sig == _VAULT_SIG:
+        return 0
+    _VAULT_SIG = sig
+    return sync_vault()
+
+
+import_vault = sync_vault  # 예전 이름
+
+
+def write_wiki_note(title, body, project="", tags=""):
+    """AI 가 위키에 글을 씀: 볼트에 md 로 저장하고 동기화. 같은 프로젝트의 같은 제목이면 그 글을 덮어씀(이전 내용은 이력에 남음). 삭제는 하지 않음."""
+    title, body = re.sub(r"\s+", " ", str(title or "")).strip()[:120], str(body or "").strip()[:20000]
+    project, tags = str(project or "").strip(), str(tags or "").strip()
+    if not title or not body:
+        raise ValueError("제목과 본문이 필요합니다")
+    sync_vault_if_changed()
+    with KNOWLEDGE_LOCK:
+        conn = _knowledge_conn()
+        try:
+            row = conn.execute("SELECT id FROM notes WHERE title=? AND project=?", (title, project)).fetchone()
+        finally:
+            conn.close()
+    nid = row[0] if row else uuid.uuid4().hex[:12]
+    folder = os.path.join(_vault_dir(), re.sub(r'[\\/:*?"<>|\r\n\t]+', " ", project).strip() or "_기타")
+    os.makedirs(folder, exist_ok=True)
+    for old in glob.glob(os.path.join(_vault_dir(), "*", f"*--{nid[:8]}.md")):  # 같은 글의 예전 파일 위치
+        os.replace(old, os.path.join(folder, os.path.basename(old))) if os.path.dirname(old) != folder else None
+    path = os.path.join(folder, _wiki_stem(title, nid) + ".md")
+    tag_list = [t.strip() for t in re.split(r"[,\s]+", tags) if t.strip()]
+    stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    lines = ["---", f"id: {nid}", f"project: {json.dumps(project, ensure_ascii=False)}",
+             "tags: [" + ", ".join(json.dumps(t, ensure_ascii=False) for t in tag_list) + "]", "files: []", 'commit: ""', f"updated: {stamp}", "---",
+             f"# {title}", "", body, ""]
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines))
+    os.replace(tmp, path)
+    sync_vault()
+    return nid, path
 
 
 def backup_vault():
@@ -617,13 +718,16 @@ def backup_vault():
 
 
 def _vault_backup_loop():
+    last_backup = 0.0
     while True:
         try:
-            import_vault()
-            backup_vault()
+            sync_vault_if_changed()
+            if time.time() - last_backup >= 6 * 3600:
+                backup_vault()
+                last_backup = time.time()
         except Exception:
             pass
-        time.sleep(6 * 3600)
+        time.sleep(60)
 
 
 def _query_tokens(query):
@@ -639,6 +743,7 @@ def _query_tokens(query):
 def search_knowledge(query, limit=3, tag="", project="", exclude="", min_score=0, prefer=""):
     """부분 문자열 검색(한국어 조사 때문에 단어 일치로는 못 찾음). '#태그' 로 시작하면 태그 필터.
     min_score>0 이면 RAG 용: 노트 대부분에 나오는 흔한 단어는 빼고, 점수가 모자란 노트는 돌려주지 않음."""
+    sync_vault_if_changed()  # 볼트 md 를 직접 고친 것을 반영
     query = (query or "").strip()
     if query.startswith("#") and not tag:
         head, _, query = query[1:].partition(" ")
@@ -743,6 +848,7 @@ def _graph_links(conn, titles, limit, center=""):
 
 def build_knowledge_graph(limit=40, center=""):
     """그래프 뷰용 데이터: 노드(id·제목·프로젝트·연결 수)와 링크(점수·이름). 앱이 힘 기반 배치로 그림."""
+    sync_vault_if_changed()  # 볼트 md 를 직접 고친 것을 반영
     with KNOWLEDGE_LOCK:
         conn = _knowledge_conn()
         try:
@@ -784,6 +890,20 @@ WIKI_MCP_TOOLS = [
         "description": "위키 노트 한 건의 전문(요약·링크·백링크·관련 노트·최근 이력)을 읽는다. wiki_search 결과의 id 를 쓴다.",
         "inputSchema": {"type": "object", "properties": {"id": {"type": "string", "description": "노트 id"}}, "required": ["id"]},
         "annotations": {"readOnlyHint": True},
+    },
+    {
+        "name": "wiki_write",
+        "description": "위키(옵시디언 볼트)에 노트를 쓴다. 배운 것·결정·요약을 남길 때 쓰고, 다른 노트와 이어질 때는 본문에 [[노트 제목]] 으로 링크한다. 같은 프로젝트에 같은 제목이 있으면 그 노트를 덮어쓰고 이전 내용은 이력에 남는다. 삭제는 못 한다.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "노트 제목"},
+                "body": {"type": "string", "description": "본문 (마크다운, [[링크]] 가능)"},
+                "project": {"type": "string", "description": "프로젝트(폴더) 이름. 모르면 비움"},
+                "tags": {"type": "string", "description": "태그, 쉼표로 구분 (선택)"},
+            },
+            "required": ["title", "body"],
+        },
     },
 ]
 
@@ -829,6 +949,9 @@ def _wiki_mcp_call(name, args):
         return format_wiki_search(search_knowledge(query, limit=5, project=str(args.get("project") or "").strip()))
     if name == "wiki_read":
         return format_wiki_note(get_wiki_note(str(args.get("id") or "").strip()))
+    if name == "wiki_write":
+        nid, path = write_wiki_note(args.get("title"), args.get("body"), args.get("project"), args.get("tags"))
+        return f"저장했습니다. id: {nid} · 파일: {path}"
     raise KeyError(name)
 
 
@@ -872,6 +995,12 @@ def wiki_mcp_main():
         if resp is not None:
             sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
             sys.stdout.flush()
+
+
+def wiki_guide():
+    """AI 에게 위키(볼트) 위치와 쓰는 법을 알려 주는 짧은 안내. '이 앱의 위키' 라고만 해도 어디인지 알게 함"""
+    return (f"[위키 안내] 이 사용자의 위키는 옵시디언 볼트 `{_vault_dir()}` 이다 (폴더=프로젝트, 노트=.md, 연결은 [[노트 제목]]). "
+            "이 앱·이전 작업·결정이 궁금하면 wiki_search → wiki_read 로 찾고, 남길 만한 것은 wiki_write 로 쓴다. 노트를 지우거나 볼트 밖을 건드리지 마라.")
 
 
 def wiki_mcp_config():
@@ -2219,6 +2348,14 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True})
             return
 
+        if self.path == "/knowledge/write":
+            try:
+                nid, path = write_wiki_note(data.get("title"), data.get("body"), data.get("project"), data.get("tags"))
+                self._send_json(200, {"ok": True, "id": nid, "path": path})
+            except ValueError as e:
+                self._send_json(400, {"ok": False, "error": str(e)})
+            return
+
         if self.path == "/knowledge/export":
             self._send_json(200, export_all_wiki())
             return
@@ -2302,7 +2439,8 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             if data.get("wiki_mcp"):
                 # 위키를 도구로 줌: 필요할 때만 AI 가 직접 부름 (읽기 전용이라 허용 목록에 넣어 권한 질문이 뜨지 않게 함)
                 cmd.extend(["--mcp-config", wiki_mcp_config(),
-                            "--allowedTools", f"mcp__{WIKI_MCP_SERVER}__wiki_search", f"mcp__{WIKI_MCP_SERVER}__wiki_read"])
+                            "--allowedTools", f"mcp__{WIKI_MCP_SERVER}__wiki_search", f"mcp__{WIKI_MCP_SERVER}__wiki_read", f"mcp__{WIKI_MCP_SERVER}__wiki_write"])
+                sys_prompt += "\n\n" + wiki_guide()
             if data.get("skip_permissions"):
                 cmd.append("--dangerously-skip-permissions")
             elif permission_mode in ("plan", "acceptEdits", "auto", "default", "bypassPermissions", "dontAsk"):

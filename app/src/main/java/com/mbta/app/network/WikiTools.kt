@@ -20,9 +20,11 @@ object WikiTools {
     const val MAX_ROUNDS = 3
     const val SEARCH = "wiki_search"
     const val READ = "wiki_read"
+    const val WRITE = "wiki_write"
     private const val MIN_BRIDGE_VERSION = 14
     private const val CACHE_MS = 30_000L
     private const val SEARCH_DESC = "작업 위키(이 사용자의 과거 작업 기록·결정·파일 이력)에서 검색한다. 과거 작업 맥락이 필요할 때만 쓴다. 결과는 [id] 제목과 요약."
+    private const val WRITE_DESC = "작업 위키에 노트를 쓴다. 배운 것·결정을 남길 때만 쓰고, 다른 노트와 이어질 때는 본문에 [[노트 제목]] 으로 링크한다. 같은 프로젝트에 같은 제목이 있으면 덮어쓰고 이전 내용은 이력에 남는다."
     private const val READ_DESC = "wiki_search 결과의 id 로 노트 전문(요약·링크·백링크·관련 노트)을 읽는다."
 
     data class Call(val id: String, val name: String, val args: JsonObject)
@@ -56,6 +58,14 @@ object WikiTools {
                 put("type", t("object"))
                 put("properties", buildJsonObject { put("id", str("노트 id")) })
                 put("required", buildJsonArray { add(JsonPrimitive("id")) })
+            }),
+            Triple(WRITE, WRITE_DESC, buildJsonObject {
+                put("type", t("object"))
+                put("properties", buildJsonObject {
+                    put("title", str("노트 제목")); put("body", str("본문(마크다운, [[링크]] 가능)"))
+                    put("project", str("프로젝트(폴더) 이름, 모르면 비움")); put("tags", str("태그, 쉼표로 구분(선택)"))
+                })
+                put("required", buildJsonArray { add(JsonPrimitive("title")); add(JsonPrimitive("body")) })
             })
         )
     }
@@ -143,6 +153,11 @@ object WikiTools {
                 else formatItems(GitBridgeClient.searchKnowledge(q, 5, call.args["project"]?.jsonPrimitive?.contentOrNull.orEmpty()))
             }
             READ -> formatNote(GitBridgeClient.fetchWikiNote(call.args["id"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()))
+            WRITE -> {
+                fun arg(k: String) = call.args[k]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+                if (arg("title").isEmpty() || arg("body").isEmpty()) "제목과 본문이 필요합니다."
+                else "저장했습니다. id: " + GitBridgeClient.writeWikiNote(arg("title"), arg("body"), arg("project"), arg("tags"))
+            }
             else -> "알 수 없는 도구: ${call.name}"
         }
     } catch (e: Exception) {

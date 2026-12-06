@@ -223,6 +223,41 @@ class WikiTest(unittest.TestCase):
         self.assertIn("comic", bridge.wiki_context(long_q, project="MbtA", strict=False))  # AI 가 직접 조회하면 전체
         self.assertEqual(bridge.wiki_context("푸시", project="MbtA", strict=True), "")      # 짧은 요청에는 붙이지 않음
 
+    def test_볼트의_md가_원본이라_DB가_없어도_복구되고_링크도_다시_이어진다(self):
+        bridge.record_knowledge("a", "핸드오프", "내용 A", project="p")
+        bridge.record_knowledge("b", "배터리", "참고 [[핸드오프]]", project="p")
+        os.remove(bridge.KNOWLEDGE_DB)
+        bridge._VAULT_SIG = None
+        self.assertEqual(bridge.get_wiki_note("b")["links"][0]["id"], "a")
+        self.assertEqual(bridge.get_wiki_note("a")["backlinks"][0]["id"], "b")
+
+    def test_옵시디언에서_직접_만들고_고친_md가_반영된다(self):
+        vault = os.environ["MBTA_VAULT"]
+        os.makedirs(os.path.join(vault, "메모"))
+        path = os.path.join(vault, "메모", "손으로 쓴 글.md")
+        open(path, "w", encoding="utf-8").write("# 손으로 쓴 글\n\n첫 줄 [[없는 글]]\n")
+        bridge._VAULT_SIG = None
+        found = bridge.search_knowledge("손으로")
+        self.assertEqual([r["project"] for r in found], ["메모"])
+        nid = found[0]["session_id"]
+        open(path, "w", encoding="utf-8").write("# 손으로 쓴 글\n\n고친 줄\n")
+        os.utime(path, (1, 2_000_000_000))
+        self.assertEqual(bridge.get_wiki_note(nid)["summary"], "고친 줄")
+        self.assertEqual(len(bridge.get_wiki_note(nid)["revisions"]), 2)
+
+    def test_AI가_wiki_write로_쓰면_md가_생기고_같은_제목은_덮어쓴다(self):
+        nid, path = bridge.write_wiki_note("결정", "첫 본문", "p", "a, b")
+        self.assertTrue(path.startswith(os.environ["MBTA_VAULT"]) and os.path.exists(path))
+        bridge.write_wiki_note("연결", "위 결정 [[결정]] 참고", "p")
+        nid2, _ = bridge.write_wiki_note("결정", "둘째 본문", "p")
+        self.assertEqual(nid, nid2)
+        note = bridge.get_wiki_note(nid)
+        self.assertEqual(note["summary"], "둘째 본문")
+        self.assertEqual(len(note["revisions"]), 2)
+        self.assertEqual(len(note["backlinks"]), 1)
+        with self.assertRaises(ValueError):
+            bridge.write_wiki_note("", "본문")
+
 
 if __name__ == "__main__":
     unittest.main()

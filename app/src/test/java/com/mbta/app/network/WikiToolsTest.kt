@@ -21,7 +21,7 @@ class WikiToolsTest {
     @Test
     fun toolSchemasFollowEachApisShape() {
         val claude = WikiTools.claudeTools()
-        assertEquals(listOf("wiki_search", "wiki_read"), claude.map { it.jsonObject["name"]!!.jsonPrimitive.content })
+        assertEquals(listOf("wiki_search", "wiki_read", "wiki_write"), claude.map { it.jsonObject["name"]!!.jsonPrimitive.content })
         assertEquals("object", claude[0].jsonObject["input_schema"]!!.jsonObject["type"]!!.jsonPrimitive.content)
         val oa = WikiTools.openAiTools()[0].jsonObject
         assertEquals("function", oa["type"]!!.jsonPrimitive.content)

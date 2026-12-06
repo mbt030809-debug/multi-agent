@@ -53,10 +53,11 @@ class WikiMcpServer(unittest.TestCase):
         # 알림에는 응답하지 않으므로 바로 다음 요청의 응답이 와야 함
         self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
         tools = self.rpc("tools/list", mid=2)["result"]["tools"]
-        self.assertEqual([t["name"] for t in tools], ["wiki_search", "wiki_read"])
+        self.assertEqual([t["name"] for t in tools], ["wiki_search", "wiki_read", "wiki_write"])
         self.assertEqual(tools[0]["inputSchema"]["required"], ["query"])
         # plan 권한 모드에서도 쓰이려면 읽기 전용 표시가 있어야 함 (없으면 Claude Code 가 도구를 막음)
-        self.assertTrue(all(t["annotations"]["readOnlyHint"] for t in tools))
+        self.assertTrue(all(t["annotations"]["readOnlyHint"] for t in tools[:2]))
+        self.assertNotIn("annotations", tools[2])  # 쓰기 도구는 읽기 전용 표시를 달지 않음
         self.assertEqual(self.rpc("ping", mid=3)["result"], {})
 
     def test_검색은_id와_요약을_주고_읽기는_링크와_관련_노트를_준다(self):
@@ -124,8 +125,8 @@ class ClaudeCommand(unittest.TestCase):
         self.assertEqual(server["command"], sys.executable)
         self.assertEqual(server["args"], [SCRIPT, "--wiki-mcp"])
         i = cmd.index("--allowedTools")
-        self.assertEqual(cmd[i + 1:i + 3], ["mcp__mbta_wiki__wiki_search", "mcp__mbta_wiki__wiki_read"])
-        self.assertTrue(cmd[i + 3].startswith("--"), "가변 인자 뒤에는 옵션이 와야 프롬프트가 도구 이름으로 먹히지 않음")
+        self.assertEqual(cmd[i + 1:i + 4], ["mcp__mbta_wiki__wiki_search", "mcp__mbta_wiki__wiki_read", "mcp__mbta_wiki__wiki_write"])
+        self.assertTrue(cmd[i + 4].startswith("--"), "가변 인자 뒤에는 옵션이 와야 프롬프트가 도구 이름으로 먹히지 않음")
         self.assertEqual(cmd[2], "안녕")  # 프롬프트는 맨 앞 위치 그대로
 
     def test_없으면_붙이지_않는다(self):
