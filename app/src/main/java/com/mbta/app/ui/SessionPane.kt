@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -1200,7 +1201,7 @@ fun SessionPane(
                     if (!detectedQuestion.webCard) {
                         Icon(
                             Icons.Default.Close,
-                            contentDescription = "질문창 닫기",
+                            contentDescription = "질문 무시",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f),
                             modifier = Modifier
                                 .size(17.dp)
@@ -1254,6 +1255,24 @@ fun SessionPane(
                                 .padding(horizontal = 14.dp, vertical = 6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            // 손잡이: 탭하거나 아래로 끌면 접음 (답하지 않고 알림 줄로 남음)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(22.dp)
+                                    .clickable { expandedQuestionMsgId = null },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(44.dp)
+                                        .height(5.dp)
+                                        .background(
+                                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                            RoundedCornerShape(3.dp)
+                                        )
+                                )
+                            }
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -1447,7 +1466,7 @@ fun SessionPane(
                                             if (!detectedQuestion.webCard) dismissedQuestionMsgId = questionKey
                                             else skipWebCard(context, gateway, connection, session.id, onWebQuestionClosed)
                                         }
-                                    ) { Text(if (detectedQuestion.webCard) "건너뛰기" else "닫기", fontSize = 13.sp) }
+                                    ) { Text(if (detectedQuestion.webCard) "건너뛰기" else "무시", fontSize = 13.sp) }
                                     Spacer(modifier = Modifier.size(6.dp))
                                     Button(
                                         modifier = Modifier.height(34.dp),
