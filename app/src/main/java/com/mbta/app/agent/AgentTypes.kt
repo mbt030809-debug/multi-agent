@@ -71,6 +71,13 @@ data class AgentReply(
         if (warnings.isEmpty()) body else warnings.joinToString("\n") + "\n\n" + body
 }
 
+/** 숨은 웹 창의 진단(로그·DOM·사이드바 덤프) 창구 */
+interface WebDiagnostics {
+    fun getLogsText(): String = ""
+    fun dumpDom(key: String, onResult: (String) -> Unit) = onResult("")
+    fun dumpSidebar(key: String, onResult: (String) -> Unit) = onResult("")
+}
+
 /** 숨은 웹 창을 다루는 부분 (앱에서는 HeadlessWebBridge) */
 interface WebPort {
     /** 전송을 준비해서 답을 받을 때까지 이 창을 새로고침하지 않게 함 */
@@ -90,8 +97,12 @@ interface WebPort {
     suspend fun insertWhileAnswering(key: String, kindName: String, text: String): Boolean = false
     /** 웹 질문 카드에 선택/직접 입력으로 답함 */
     fun answerQuestion(key: String, title: String, indices: List<Int>, customText: String, onResult: (Boolean) -> Unit) = onResult(false)
+    /** 웹 질문 카드를 '건너뛰기'로 닫음 */
+    fun skipQuestion(key: String, onResult: (Boolean) -> Unit) = onResult(false)
     /** 웹 화면의 권한·동작 버튼을 이름으로 클릭 */
     fun clickActionButton(key: String, label: String, onResult: (Boolean) -> Unit) = onResult(false)
+    /** 웹 진단(로그·DOM·사이드바 덤프) 창구 */
+    fun diagnostics(): WebDiagnostics = object : WebDiagnostics {}
     /** 웹 입력창에 파일을 첨부. 성공 여부 반환 */
     suspend fun attachFile(
         key: String,

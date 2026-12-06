@@ -44,9 +44,11 @@ import kotlin.math.ceil
 class HeadlessWebBridge(
     private val context: Context,
     private val onFileChooserRequested: (Intent, ValueCallback<Array<Uri>>) -> Unit
-) : com.mbta.app.model.WebQueries {
+) : com.mbta.app.model.WebQueries, WebHost {
     /** 화면이 읽기 조회에 쓰는 창구 (웹 브리지 경계 정리 1단계) */
     val queries: com.mbta.app.model.WebQueries get() = this
+    /** 화면이 웹 창 수명·표시 제어에 쓰는 창구 (웹 브리지 경계 정리 3단계) */
+    val host: WebHost get() = this
 
     private val pool = mutableMapOf<String, WebView>()
     private val loadedUrls = mutableMapOf<String, Boolean>()
@@ -169,9 +171,9 @@ class HeadlessWebBridge(
     }
 
     /** 렌더러 종료 등으로 WebView 가 풀에서 사라졌을 때 호출 (세션 키). 외부 캐시 무효화용 */
-    var onWebViewDropped: ((String) -> Unit)? = null
+    override var onWebViewDropped: ((String) -> Unit)? = null
     /** 웹 자동화가 로그인 필요(NEED_LOGIN)를 보고했을 때 호출 (세션 키) */
-    var onNeedLogin: ((String) -> Unit)? = null
+    override var onNeedLogin: ((String) -> Unit)? = null
 
     fun cancelActiveRequest(key: String) {
         pendingSendRunnables.remove(key)?.let { mainHandler.removeCallbacks(it) }
@@ -254,7 +256,7 @@ class HeadlessWebBridge(
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    fun getOrCreateWebView(key: String, requestedUrl: String): WebView {
+    override fun getOrCreateWebView(key: String, requestedUrl: String): WebView {
         touch(key)
         pool[key]?.let { return it }
         // 휴면했던 창은 마지막 주소로 복원. 호출자가 대화 주소를 따로 주면 navigateIfNeeded 가 이어서 이동시킴
@@ -673,7 +675,7 @@ class HeadlessWebBridge(
     private fun isBusy(key: String): Boolean =
         pendingSendRunnables.containsKey(key) || activeReqByKey[key]?.let { pending.containsKey(it) } == true
 
-    fun setViewState(viewed: Set<String>, keepAlive: Set<String>) {
+    override fun setViewState(viewed: Set<String>, keepAlive: Set<String>) {
         // 목록에서 빠지는 창은 이 순간부터 유휴 시간을 잼
         (keepAliveKeys - keepAlive).forEach { touch(it) }
         keepAliveKeys = keepAlive
@@ -691,7 +693,7 @@ class HeadlessWebBridge(
     /** 앱이 화면에 없어도 답이 끝나자마자 다음 글을 보내야 하는 창 (대기열이 있는 세션) */
     private val fastKeys = mutableSetOf<String>()
 
-    fun setFastCheck(key: String, fast: Boolean) {
+    override fun setFastCheck(key: String, fast: Boolean) {
         val changed = if (fast) fastKeys.add(key) else fastKeys.remove(key)
         if (changed) applyCheckIntervals()
     }
@@ -708,7 +710,7 @@ class HeadlessWebBridge(
     }
 
     /** 팬딩으로 닫힌 창을 입력을 시작할 때 미리 열어 둠 */
-    fun prewake(key: String, url: String) {
+    override fun prewake(key: String, url: String) {
         getOrCreateWebView(key, url)
     }
 
@@ -725,7 +727,7 @@ class HeadlessWebBridge(
     }
 
     /** 앱이 화면에 없던 시간은 답이 멈춘 시간으로 세지 않음. 돌아온 때부터 다시 잼 */
-    fun restartStallClocks() {
+    override fun restartStallClocks() {
         val now = System.currentTimeMillis()
         lastProgressAt.keys.toList().forEach { lastProgressAt[it] = now }
     }
@@ -808,7 +810,7 @@ class HeadlessWebBridge(
         pool[connKey] ?: pool.entries.firstOrNull { it.key.startsWith("$connKey#") && loadedUrls[it.key] == true }?.value
 
     /** 숨은 호스트를 등록하고 이미 열려 있는 창을 모두 붙임 (여기서는 새 창을 만들지 않음) */
-    fun bindHiddenHost(host: FrameLayout) {
+    override fun bindHiddenHost(host: FrameLayout) {
         hiddenHost = host
         pool.values.forEach { wv ->
             if (wv.parent !== host) {
@@ -818,7 +820,7 @@ class HeadlessWebBridge(
         }
     }
 
-    fun attachToHiddenHost(host: FrameLayout, key: String, url: String) {
+    override fun attachToHiddenHost(host: FrameLayout, key: String, url: String) {
         val wv = getOrCreateWebView(key, url)
         if (wv.parent !== host) {
             (wv.parent as? ViewGroup)?.removeView(wv)
@@ -826,7 +828,7 @@ class HeadlessWebBridge(
         }
     }
 
-    fun navigateIfNeeded(key: String, desiredUrl: String): Boolean {
+    override fun navigateIfNeeded(key: String, desiredUrl: String): Boolean {
         val wv = pool[key] ?: return false
         if (desiredUrl.isBlank()) return false
         val cur = wv.url.orEmpty().trimEnd('/')
@@ -1100,15 +1102,15 @@ class HeadlessWebBridge(
         )
     }
 
-    fun reload(key: String) {
+    override fun reload(key: String) {
         pool[key]?.reload()
     }
 
-    fun goBack(key: String) {
+    override fun goBack(key: String) {
         pool[key]?.let { if (it.canGoBack()) it.goBack() }
     }
 
-    fun flushCookies() {
+    override fun flushCookies() {
         CookieManager.getInstance().flush()
     }
 
@@ -1603,7 +1605,7 @@ class HeadlessWebBridge(
     override fun currentUrl(key: String): String? = pool[key]?.url
 
     /** 세션 삭제 시 해당 세션 전용 WebView 해제 */
-    fun releaseWebView(key: String) {
+    override fun releaseWebView(key: String) {
         pendingSendRunnables.remove(key)?.let { mainHandler.removeCallbacks(it) }
         activeReqByKey.remove(key)?.let { pending.remove(it); lastProgressAt.remove(it) }
         sleptUrls.remove(key)
@@ -1857,7 +1859,7 @@ class HeadlessWebBridge(
     }
 
     /** 이 창의 Claude Code 세션이 컴퓨터(Termux)와 끊겼는지. 창이 없거나 읽지 못하면 null */
-    fun fetchCodeSessionOffline(key: String, sessionId: String, onResult: (Boolean?) -> Unit) {
+    override fun fetchCodeSessionOffline(key: String, sessionId: String, onResult: (Boolean?) -> Unit) {
         val wv = pool[key] ?: return onResult(null)
         val token = UUID.randomUUID().toString()
         codeLogWaiters[token] = { answer -> onResult(answer.toBooleanStrictOrNull()) }

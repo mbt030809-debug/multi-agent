@@ -43,6 +43,12 @@
 
 ## 작업 기록
 
+### 2026-12-06: 웹 브리지 경계 정리 3·4단계 완료 (동작 변경 없음, APK 미빌드) — `WebHost`·`WebDiagnostics` 분리로 `ui` 직접 호출 0곳 달성
+- 4단계(`agent/AgentTypes.kt`, `AppAgentPorts.kt`, `AgentGateway.kt`): 진단 3종(`getLogsText`, `dumpDom`, `dumpSidebar`)을 `WebDiagnostics` 인터페이스로 묶고 `AgentGateway.diagnostics()` 로 노출. `skipWebQuestion` 도 `AgentGateway` 로, `fetchCodeSessionOffline` 은 `WebQueries` 로 이전
+- 3단계(`webview/WebHost.kt`, `HeadlessWebBridge.kt`): 창 수명·표시 14종을 `WebHost` 인터페이스로 분리. `SessionPane`, `ReconnectBar`, `ExistingSessionDialog`, `NewSessionDialog` 에서 `HeadlessWebBridge` 의존을 완전히 제거하고 `WebQueries`·`WebHost`·`WebDiagnostics`·`AgentGateway` 만 받도록 정리
+- 경계 시험(`tests/architecture/boundaries.test.js`) 기준 `23 → 0` 으로 하향, `docs/ARCHITECTURE.md` 1~4단계 완료 반영
+- 시험: `AgentGatewayTest` 진단·skip 검증 추가, Gradle `testDebugUnitTest` 및 `tests/architecture` 9건 통과
+
 ### 2026-12-06: 웹 브리지 경계 정리 2단계 (동작 변경 없음, APK 미빌드) — 진행 중 요청 조작을 `AgentGateway` 로 이동
 - `agent/AgentTypes.kt` (`WebPort`), `AppAgentPorts.kt` (`HiddenWebPort`), `AgentGateway.kt` 에 진행 중 웹 조작 5종(`cancelWebRequest`, `insertWhileAnswering`, `answerWebQuestion`, `clickWebActionButton`, `attachWebFile` + `contentUri` 지원) 이전
 - `ui/MainScreen.kt` (3곳)·`ui/SessionPane.kt` (4곳)의 `headlessWebBridge` 직접 호출 7곳을 `gateway.*` 로 교체하고, `SessionPane` 에 `gateway: AgentGateway` 전달

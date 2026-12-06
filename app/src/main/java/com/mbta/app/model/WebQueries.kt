@@ -31,4 +31,5 @@ interface WebQueries {
     suspend fun listWebCommands(key: String, url: String, query: String): List<String>
     fun modelDisplayName(key: String, name: String): String
     fun stalledSeconds(sessionId: String): Long
+    fun fetchCodeSessionOffline(key: String, sessionId: String, onResult: (Boolean?) -> Unit)
 }

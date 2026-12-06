@@ -55,8 +55,17 @@ class HiddenWebPort(private val bridge: HeadlessWebBridge) : WebPort {
         onResult: (Boolean) -> Unit
     ) = bridge.answerWebQuestion(key, title, indices, customText, onResult)
 
+    override fun skipQuestion(key: String, onResult: (Boolean) -> Unit) =
+        bridge.skipWebQuestion(key, onResult)
+
     override fun clickActionButton(key: String, label: String, onResult: (Boolean) -> Unit) =
         bridge.clickWebActionButton(key, label, onResult)
+
+    override fun diagnostics(): WebDiagnostics = object : WebDiagnostics {
+        override fun getLogsText(): String = bridge.getLogsText()
+        override fun dumpDom(key: String, onResult: (String) -> Unit) = bridge.dumpDomDiagnostics(key, onResult)
+        override fun dumpSidebar(key: String, onResult: (String) -> Unit) = bridge.dumpSidebarDiagnostics(key, onResult)
+    }
 
     override suspend fun attachFile(
         key: String,

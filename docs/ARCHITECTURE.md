@@ -48,16 +48,16 @@
 - `ui` 는 전송·전환·진행 확인 함수를 직접 부르지 않고 `AgentGateway` 를 씁니다. `tests/architecture/` 가 CI에서 검사합니다.
 - `model` 은 `data`·`network` 이하 어디도, `data`·`network`·`webview` 는 `agent`·`chat`·`orch`·`ui` 를 참조하지 않습니다(같은 시험이 검사). `InterruptedMessages` 는 `data` 가 쓰므로 `model` 에 있습니다.
 
-## 웹 브리지 경계 정리 계획 (화면이 `HeadlessWebBridge` 를 직접 부르는 곳: 48 → 23)
+## 웹 브리지 경계 정리 계획 (화면이 `HeadlessWebBridge` 를 직접 부르는 곳: 48 → 0, 완료)
 
-현재 `ui`(주로 `MainScreen.kt`, `SessionPane.kt`)가 웹 브리지 메서드를 직접 부르는 곳을 `tests/architecture/boundaries.test.js` 가 23 이하로 묶어 늘지 않게 하고, 줄이면 숫자도 같이 낮춥니다. 단계마다 동작은 바꾸지 않고, 옮긴 단계에서 예전 호출을 지웁니다.
+화면(`ui`)은 `HeadlessWebBridge` 메서드를 직접 부르지 않고 `WebQueries`(읽기 조회), `WebHost`(창 수명·표시), `AgentGateway`(전송·조작·진단)만 사용합니다. `tests/architecture/boundaries.test.js` 가 직접 호출 0곳을 강제합니다.
 
 | 단계 | 대상 | 옮길 곳 |
 |---|---|---|
-| 1 (완료) | 읽기 전용 조회는 `model/WebQueries` 인터페이스(`HeadlessWebBridge.queries`)로 모음. 화면은 `headlessWebBridge.queries.x()` 로만 부름. `ExternalSessionItem` 도 `model` 로 옮김. 아래는 옮긴 목록: `currentUrl`, `fetchWebSessionMessages`, `refreshAndFetchSessions`, `readWebActivity`, `fetch*UsagePercent`, `fetchWebAccountName`, `listWebCommands`, `modelDisplayName`, `stalledSeconds`, `checkLoginStatus` | `model/WebQueries` (3단계에서 화면 인자 타입을 `WebQueries` + `WebHost` 로 바꿈) |
-| 2 (완료) | 진행 중 요청 조작 5종(`cancelActiveRequest`, `insertWhileAnswering`, `answerWebQuestion`, `clickWebActionButton`, `attachFileToWebInputSuspend`)을 `WebPort` → `AgentGateway` 로 옮기고 화면 호출 7곳을 `gateway.*` 로 교체 | `AgentGateway` (화면은 `gateway` 를 거침) |
-| 3 | 창 수명: `getOrCreateWebView`, `attachToHiddenHost`, `bindHiddenHost`, `releaseWebView`, `onWebViewDropped`, `setViewState`, `prewake`, `navigateIfNeeded`, `goBack`, `reload`, `flushCookies`, `restartStallClocks`, `setFastCheck`, `onNeedLogin` | `web/pool` 로 옮긴 뒤 화면은 `WebHost` 한 곳만 앎 (화면 쪽 `AndroidView` 연결은 남음) |
-| 4 | 진단: `dumpDomDiagnostics`, `dumpSidebarDiagnostics`, `getLogsText` | `AgentGateway.diagnostics()` |
+| 1 (완료) | 읽기 전용 조회는 `model/WebQueries` 인터페이스(`HeadlessWebBridge.queries`)로 모음. `ExternalSessionItem` 도 `model` 로 옮김. `fetchCodeSessionOffline` 포함 | `model/WebQueries` |
+| 2 (완료) | 진행 중 요청 조작(`cancelActiveRequest`, `insertWhileAnswering`, `answerWebQuestion`, `skipWebQuestion`, `clickWebActionButton`, `attachFileToWebInputSuspend`)을 `WebPort` → `AgentGateway` 로 옮김 | `AgentGateway` |
+| 3 (완료) | 창 수명 14종(`getOrCreateWebView`, `attachToHiddenHost`, `bindHiddenHost`, `releaseWebView`, `onWebViewDropped`, `setViewState`, `prewake`, `navigateIfNeeded`, `goBack`, `reload`, `flushCookies`, `restartStallClocks`, `setFastCheck`, `onNeedLogin`)을 `webview/WebHost` 인터페이스로 분리하고 하위 화면 인자에서 `HeadlessWebBridge` 제거 | `webview/WebHost` |
+| 4 (완료) | 진단 3종(`dumpDomDiagnostics`, `dumpSidebarDiagnostics`, `getLogsText`)을 `WebDiagnostics` 인터페이스로 묶고 `AgentGateway.diagnostics()` 로 노출 | `AgentGateway.diagnostics()` |
 
 - 순서는 1 → 2 → 3 입니다. 4 는 아무 때나 해도 됩니다.
 - `GitBridgeClient`·`AiApiClient` 를 화면이 직접 부르는 곳(위키·워크트리·모델 목록·사용량)은 전송 경로가 아니므로 이번 계획에서 제외하고, 단계 1~3 이 끝난 뒤 `ui` 용 얇은 창구를 따로 정합니다.

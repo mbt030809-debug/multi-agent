@@ -122,9 +122,16 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
         onResult: (Boolean) -> Unit
     ) = web.answerQuestion(key, title, indices, customText, onResult)
 
+    /** 웹 질문 카드를 '건너뛰기'로 닫음 */
+    fun skipWebQuestion(key: String, onResult: (Boolean) -> Unit) =
+        web.skipQuestion(key, onResult)
+
     /** 웹 화면의 권한·동작 버튼을 이름으로 클릭 */
     fun clickWebActionButton(key: String, label: String, onResult: (Boolean) -> Unit) =
         web.clickActionButton(key, label, onResult)
+
+    /** 웹 진단(로그·DOM·사이드바 덤프) 창구 */
+    fun diagnostics(): WebDiagnostics = web.diagnostics()
 
     /** 웹 입력창에 파일을 첨부. 성공 여부 반환 */
     suspend fun attachWebFile(

@@ -20,7 +20,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.mbta.app.network.GitBridgeClient
 import com.mbta.app.util.TermuxRemote
-import com.mbta.app.webview.HeadlessWebBridge
+import com.mbta.app.model.WebQueries
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -51,7 +51,7 @@ internal fun shouldAutoReconnect(
  */
 @Composable
 internal fun ReconnectBar(
-    bridge: HeadlessWebBridge,
+    webQueries: WebQueries,
     key: String,
     conversationUrl: String,
     onUrlChanged: (String) -> Unit = {}
@@ -111,7 +111,7 @@ internal fun ReconnectBar(
                     if (TermuxRemote.hasPermission(context)) TermuxRemote.isAgyAlive(context, remoteKey)?.not() else null
                 } else {
                     suspendCancellableCoroutine<Boolean?> { cont ->
-                        bridge.fetchCodeSessionOffline(key, remoteKey) { if (cont.isActive) cont.resume(it) }
+                        webQueries.fetchCodeSessionOffline(key, remoteKey) { if (cont.isActive) cont.resume(it) }
                     }
                 }
                 // 읽지 못한 때는 보이던 상태를 유지

@@ -140,7 +140,8 @@ import com.mbta.app.model.readsWebEffort
 import com.mbta.app.model.stripParenEffort
 import com.mbta.app.model.usesHiddenWebBridge
 import com.mbta.app.network.GitBridgeClient
-import com.mbta.app.webview.HeadlessWebBridge
+import com.mbta.app.model.WebQueries
+import com.mbta.app.webview.WebHost
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -199,13 +200,13 @@ private fun FileRefCards(refs: List<FileRef>, fromWeb: Boolean) {
 /** 앱에서 질문을 '무시/닫기' 하면 웹 화면의 질문 카드도 '건너뛰기'로 닫음 */
 private fun skipWebCard(
     context: android.content.Context,
-    bridge: HeadlessWebBridge?,
+    gateway: AgentGateway,
     connection: AiConnection?,
     sessionId: String,
     onClosed: () -> Unit
 ) {
-    if (bridge == null || connection == null || !connection.usesHiddenWebBridge()) return
-    bridge.skipWebQuestion(com.mbta.app.model.webSessionKey(connection.id, sessionId)) { ok ->
+    if (connection == null || !connection.usesHiddenWebBridge()) return
+    gateway.skipWebQuestion(com.mbta.app.model.webSessionKey(connection.id, sessionId)) { ok ->
         if (ok) onClosed()
         else android.widget.Toast.makeText(context, "건너뛰지 못함 · 다시 시도", android.widget.Toast.LENGTH_SHORT).show()
     }
@@ -278,7 +279,8 @@ fun SessionPane(
     onOpenSettings: () -> Unit,
     onLoginConnection: (AiConnection) -> Unit,
     onViewWeb: (AiConnection) -> Unit,
-    headlessWebBridge: HeadlessWebBridge,
+    webQueries: WebQueries,
+    webHost: WebHost,
     gateway: AgentGateway,
     queuedMessages: List<String> = emptyList(),
     /** 웹에 지금 떠 있는 AI 질문 카드(JSON). 없으면 null */
@@ -314,7 +316,7 @@ fun SessionPane(
     // 팬딩으로 닫힌 웹 창은 글을 쓰기 시작하면 미리 열어 전송 대기를 줄임 (입력 중에는 닫히지 않음)
     LaunchedEffect(session.id, inputText, isFocused) {
         if (isFocused && inputText.isNotBlank() && connection != null && connection.kind.isHiddenWebBridge()) {
-            headlessWebBridge.prewake(
+            webHost.prewake(
                 com.mbta.app.model.webSessionKey(connection.id, session.id),
                 session.webConversationUrl.ifBlank { connection.endpointUrl }
             )
@@ -323,7 +325,7 @@ fun SessionPane(
     // 세션을 열면 웹 창을 미리 열어 모델 메뉴·첫 전송 대기를 줄임 (쓰지 않으면 잠시 뒤 다시 닫힘)
     LaunchedEffect(session.id, connection?.id) {
         if (connection != null && connection.kind.isHiddenWebBridge()) {
-            headlessWebBridge.prewake(
+            webHost.prewake(
                 com.mbta.app.model.webSessionKey(connection.id, session.id),
                 session.webConversationUrl.ifBlank { connection.endpointUrl }
             )
@@ -482,7 +484,7 @@ fun SessionPane(
                         // 세션에 지정한 모델이 없으면 웹 화면 현재 설정을 그대로 쓰므로, 실제와 다른 기본 모델명을 보이지 않음
                         session.selectedModel.isBlank() && connection.usesHiddenWebBridge() -> "웹 기본"
                         parenEffort.isNotBlank() && efforts.isNotEmpty() -> stripParenEffort(activeModel)
-                        else -> headlessWebBridge.queries.modelDisplayName(
+                        else -> webQueries.modelDisplayName(
                             com.mbta.app.model.webSessionKey(connection.id, session.id), activeModel
                         )
                     }
@@ -964,7 +966,7 @@ fun SessionPane(
                 if (query != null && connection != null && readsCommands) {
                     // 글자를 치는 동안에는 읽지 않고 잠시 멈추면 읽음
                     kotlinx.coroutines.delay(400L)
-                    webCommands = headlessWebBridge.queries.listWebCommands(
+                    webCommands = webQueries.listWebCommands(
                         com.mbta.app.model.webSessionKey(connection.id, session.id),
                         session.webConversationUrl.ifBlank { connection.endpointUrl },
                         query
@@ -1092,7 +1094,7 @@ fun SessionPane(
             }
             if (connection.usesHiddenWebBridge()) {
                 ReconnectBar(
-                    headlessWebBridge, com.mbta.app.model.webSessionKey(connection.id, session.id), session.webConversationUrl,
+                    webQueries, com.mbta.app.model.webSessionKey(connection.id, session.id), session.webConversationUrl,
                     onUrlChanged = onWebUrlChanged
                 )
             }
@@ -1106,7 +1108,7 @@ fun SessionPane(
                     stalledSec = 0L
                     while (isSending) {
                         kotlinx.coroutines.delay(5000L)
-                        stalledSec = headlessWebBridge.queries.stalledSeconds(session.id)
+                        stalledSec = webQueries.stalledSeconds(session.id)
                     }
                 }
             }
@@ -1380,7 +1382,7 @@ fun SessionPane(
                                         onClick = {
                                             expandedQuestionMsgId = null
                                             if (!detectedQuestion.webCard) dismissedQuestionMsgId = questionKey
-                                            else skipWebCard(context, headlessWebBridge, connection, session.id, onWebQuestionClosed)
+                                            else skipWebCard(context, gateway, connection, session.id, onWebQuestionClosed)
                                         }
                                     ) { Text(if (detectedQuestion.webCard) "건너뛰기" else "닫기", fontSize = 13.sp) }
                                     Spacer(modifier = Modifier.size(6.dp))
@@ -1406,7 +1408,7 @@ fun SessionPane(
                                             }.trim()
                                             if (!detectedQuestion.webCard) dismissedQuestionMsgId = questionKey
                                             expandedQuestionMsgId = null
-                                            if (detectedQuestion.webCard && connection != null && headlessWebBridge != null) {
+                                            if (detectedQuestion.webCard && connection != null) {
                                                 // 웹 화면의 질문 카드에서 직접 선택/입력 (원본이 답을 기다리며 멈춰 있음)
                                                 val webKey = com.mbta.app.model.webSessionKey(connection.id, session.id)
                                                 val idxs = selectedOpts.sorted()

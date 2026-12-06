@@ -149,7 +149,10 @@ import com.mbta.app.network.AiApiClient
 import com.mbta.app.network.GitBridgeClient
 import com.mbta.app.util.AppUpdater
 import com.mbta.app.util.UpdateInfo
+import com.mbta.app.agent.WebDiagnostics
+import com.mbta.app.model.WebQueries
 import com.mbta.app.webview.HeadlessWebBridge
+import com.mbta.app.webview.WebHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -229,6 +232,9 @@ fun MainScreen(
     val sessionDrafts = remember { SessionDraftStore() }
     // 모든 AI 요청이 지나는 통로
     val gateway = remember { AgentGateway(HiddenWebPort(headlessWebBridge), AppDirectPort()) }
+    val webQueries: WebQueries = headlessWebBridge.queries
+    val webHost: WebHost = headlessWebBridge
+    val webDiagnostics: WebDiagnostics = gateway.diagnostics()
     // WebView 해제·대화 이동/초기화 시 적용 캐시를 비워, 다음 전송 때 실제 화면 상태 기준으로 다시 맞추게 함
     fun forgetWebApplied(key: String) = gateway.forgetWebSettings(key)
 
@@ -359,8 +365,8 @@ fun MainScreen(
 
     // 웹 WebView 가 죽어 풀에서 사라지거나, 웹 자동화가 로그인 만료를 보고했을 때 상태를 맞춤
     LaunchedEffect(Unit) {
-        headlessWebBridge.onWebViewDropped = { key -> forgetWebApplied(key) }
-        headlessWebBridge.onNeedLogin = { key ->
+        webHost.onWebViewDropped = { key -> forgetWebApplied(key) }
+        webHost.onNeedLogin = { key ->
             val connId = key.substringBefore('#')
             loginStatusMap[connId] = false
             persistConfirmedLogins()
@@ -373,7 +379,7 @@ fun MainScreen(
         if (conn.usesHiddenWebBridge() && sess.webConversationUrl.isNotBlank()) {
             val wk = com.mbta.app.model.webSessionKey(conn.id, sess.id)
             // 실제로 다른 대화 URL 로 이동한 경우에만 적용 캐시를 비움
-            if (headlessWebBridge.navigateIfNeeded(wk, sess.webConversationUrl)) forgetWebApplied(wk)
+            if (webHost.navigateIfNeeded(wk, sess.webConversationUrl)) forgetWebApplied(wk)
         }
         refreshQuotaForConnection(conn, force = false)
     }
@@ -422,7 +428,7 @@ fun MainScreen(
     fun releaseSubViews(session: AgentSession) {
         session.effectiveSubAgents().forEach { cfg ->
             val key = subWebKey(session.id, cfg)
-            headlessWebBridge.releaseWebView(key)
+            webHost.releaseWebView(key)
             forgetWebApplied(key)
         }
     }
@@ -959,7 +965,7 @@ fun MainScreen(
             }
         }
         override fun releaseWeb(key: String) {
-            headlessWebBridge.releaseWebView(key)
+            webHost.releaseWebView(key)
             forgetWebApplied(key)
         }
         override fun onDelivering(sourceId: String, targetId: String) {
@@ -1022,7 +1028,7 @@ fun MainScreen(
 
     fun deleteSession(session: AgentSession) {
         val releasedKey = com.mbta.app.model.webSessionKey(session.connectionId.orEmpty(), session.id)
-        headlessWebBridge.releaseWebView(releasedKey)
+        webHost.releaseWebView(releasedKey)
         forgetWebApplied(releasedKey)
         releaseSubViews(session)
         val remainingInProject = validProjectSessions.filterNot { it.id == session.id }
@@ -1089,7 +1095,7 @@ fun MainScreen(
         }
         existing.filter { old -> !enabled || merged.none { it.uid == old.uid } }.forEach { old ->
             val key = subWebKey(session.id, old)
-            headlessWebBridge.releaseWebView(key)
+            webHost.releaseWebView(key)
             forgetWebApplied(key)
         }
         sessionRepo.update { list ->
@@ -1205,7 +1211,7 @@ fun MainScreen(
             }
             if (event == Lifecycle.Event.ON_RESUME) {
                 isAppForegroundState = true
-                headlessWebBridge.restartStallClocks()
+                webHost.restartStallClocks()
                 if (first || stoppedAt > 0L) returnCount++
                 first = false
                 stoppedAt = 0L
@@ -1338,7 +1344,7 @@ fun MainScreen(
                 val conn = connections.find { it.id == s.connectionId } ?: return@forEach
                 if (conn.usesHiddenWebBridge()) {
                     val key = com.mbta.app.model.webSessionKey(conn.id, s.id)
-                    headlessWebBridge.setFastCheck(key, key in fastKeys)
+                    webHost.setFastCheck(key, key in fastKeys)
                 }
             }
         }
@@ -1420,7 +1426,7 @@ fun MainScreen(
         }.toSet()
     }
     SideEffect {
-        headlessWebBridge.setViewState(viewedWebKeys, setOfNotNull(loginConnection?.let { c ->
+        webHost.setViewState(viewedWebKeys, setOfNotNull(loginConnection?.let { c ->
             viewWebSession?.let { com.mbta.app.model.webSessionKey(c.id, it.id) } ?: c.id
         }))
     }
@@ -1439,7 +1445,7 @@ fun MainScreen(
             },
             update = { host ->
                 // 여기서는 창을 만들지 않음 (팬딩으로 닫은 창이 화면을 다시 그릴 때마다 되살아나지 않게)
-                if (loginConnection == null) headlessWebBridge.bindHiddenHost(host)
+                if (loginConnection == null) webHost.bindHiddenHost(host)
             }
         )
 
@@ -1470,7 +1476,7 @@ fun MainScreen(
                         }
                         store.saveConnections(connections)
                         if (saved.usesHiddenWebBridge() && saved.endpointUrl.isNotBlank()) {
-                            headlessWebBridge.navigateIfNeeded(saved.id, saved.endpointUrl)
+                            webHost.navigateIfNeeded(saved.id, saved.endpointUrl)
                         }
                     },
                     onDeleteConnection = { connId ->
@@ -1496,7 +1502,7 @@ fun MainScreen(
                     totalTokens = totalTokensAll,
                     onOpenTokenDashboard = { showTokenDashboard = true },
                     onCopyDiagnostics = {
-                        val baseLogs = headlessWebBridge.getLogsText()
+                        val baseLogs = webDiagnostics.getLogsText()
                         val activeWebKey = primarySession?.takeIf { ps ->
                             connections.find { it.id == ps.connectionId }?.usesHiddenWebBridge() == true
                         }?.let { ps -> com.mbta.app.model.webSessionKey(ps.connectionId.orEmpty(), ps.id) }
@@ -1506,7 +1512,7 @@ fun MainScreen(
                             android.widget.Toast.makeText(context, "진단 로그가 클립보드에 복사되었습니다.", android.widget.Toast.LENGTH_SHORT).show()
                         }
                         if (activeWebKey != null) {
-                            headlessWebBridge.dumpDomDiagnostics(activeWebKey) { domDump ->
+                            webDiagnostics.dumpDom(activeWebKey) { domDump ->
                                 copyToClip("$baseLogs\n\nDOM Dump ($activeWebKey):\n$domDump")
                             }
                         } else {
@@ -1867,7 +1873,8 @@ fun MainScreen(
                         onOpenSettings = { showSettings = true },
                         onLoginConnection = { conn -> loginConnection = conn },
                         onViewWeb = { conn -> viewWebSession = primarySession; loginConnection = conn },
-                        headlessWebBridge = headlessWebBridge,
+                        webQueries = webQueries,
+                        webHost = webHost,
                         gateway = gateway,
                         queuedMessages = queuedPromptsMap[primarySession.id].orEmpty(),
                         webQuestion = webQuestionMap[primarySession.id],
@@ -1939,7 +1946,8 @@ fun MainScreen(
                             onOpenSettings = { showSettings = true },
                             onLoginConnection = { conn -> loginConnection = conn },
                             onViewWeb = { conn -> viewWebSession = primarySession; loginConnection = conn },
-                            headlessWebBridge = headlessWebBridge,
+                            webQueries = webQueries,
+                            webHost = webHost,
                             gateway = gateway,
                             queuedMessages = queuedPromptsMap[primarySession.id].orEmpty(),
                             webQuestion = webQuestionMap[primarySession.id],
@@ -2016,7 +2024,8 @@ fun MainScreen(
                             onOpenSettings = { showSettings = true },
                             onLoginConnection = { conn -> loginConnection = conn },
                             onViewWeb = { conn -> viewWebSession = (secondarySession ?: primarySession); loginConnection = conn },
-                            headlessWebBridge = headlessWebBridge,
+                            webQueries = webQueries,
+                            webHost = webHost,
                             gateway = gateway,
                             queuedMessages = queuedPromptsMap[(secondarySession ?: primarySession).id].orEmpty(),
                             webQuestion = webQuestionMap[(secondarySession ?: primarySession).id],
@@ -2091,7 +2100,8 @@ fun MainScreen(
                             onOpenSettings = { showSettings = true },
                             onLoginConnection = { conn -> loginConnection = conn },
                             onViewWeb = { conn -> viewWebSession = primarySession; loginConnection = conn },
-                            headlessWebBridge = headlessWebBridge,
+                            webQueries = webQueries,
+                            webHost = webHost,
                             gateway = gateway,
                             queuedMessages = queuedPromptsMap[primarySession.id].orEmpty(),
                             webQuestion = webQuestionMap[primarySession.id],
@@ -2168,7 +2178,8 @@ fun MainScreen(
                             onOpenSettings = { showSettings = true },
                             onLoginConnection = { conn -> loginConnection = conn },
                             onViewWeb = { conn -> viewWebSession = (secondarySession ?: primarySession); loginConnection = conn },
-                            headlessWebBridge = headlessWebBridge,
+                            webQueries = webQueries,
+                            webHost = webHost,
                             gateway = gateway,
                             queuedMessages = queuedPromptsMap[(secondarySession ?: primarySession).id].orEmpty(),
                             webQuestion = webQuestionMap[(secondarySession ?: primarySession).id],
@@ -2226,14 +2237,14 @@ fun MainScreen(
                             Text(viewing?.title ?: "${activeLoginConn.labelIn(connections)} 로그인", fontWeight = FontWeight.Bold)
                         },
                         actions = {
-                            IconButton(onClick = { headlessWebBridge.goBack(loginKey) }) {
+                            IconButton(onClick = { webHost.goBack(loginKey) }) {
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "뒤로")
                             }
-                            IconButton(onClick = { headlessWebBridge.reload(loginKey) }) {
+                            IconButton(onClick = { webHost.reload(loginKey) }) {
                                 Icon(Icons.Default.Refresh, contentDescription = "새로고침")
                             }
                             TextButton(onClick = {
-                                headlessWebBridge.flushCookies()
+                                webHost.flushCookies()
                                 val curUrl = headlessWebBridge.queries.currentUrl(loginKey).orEmpty().lowercase()
                                 if (!curUrl.contains("accounts.google.com") &&
                                     !curUrl.contains("/login") &&
@@ -2262,7 +2273,7 @@ fun MainScreen(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT
                             )
-                            headlessWebBridge.attachToHiddenHost(this, loginKey, loginUrl)
+                            webHost.attachToHiddenHost(this, loginKey, loginUrl)
                         }
                     }
                 )
@@ -2575,7 +2586,8 @@ fun MainScreen(
 
     if (showNewSessionDialog) {
         NewSessionDialog(
-            headlessWebBridge = headlessWebBridge,
+            webQueries = webQueries,
+            webDiagnostics = webDiagnostics,
             onPickExisting = handlePickExisting,
             enabledConnections = enabledConnections,
             hasWorkDir = activeProject.workDir.isNotBlank(),
@@ -2664,7 +2676,7 @@ fun MainScreen(
                     )
                     if (geminiTask) com.mbta.app.data.AppPrefs.setGeminiTaskSession(context, newSess.id, true)
                     if (conn.usesHiddenWebBridge()) {
-                        headlessWebBridge.getOrCreateWebView(conn.id, conn.endpointUrl)
+                        webHost.getOrCreateWebView(conn.id, conn.endpointUrl)
                     }
                     sessionRepo.update { list -> list + newSess }
                     openCreated(newSess, transfer)
@@ -2693,7 +2705,7 @@ fun MainScreen(
                         subagentSensitivity = sensitivity.ifBlank { "medium" }
                     )
                     if (mainConn.usesHiddenWebBridge()) {
-                        headlessWebBridge.getOrCreateWebView(mainConn.id, mainConn.endpointUrl)
+                        webHost.getOrCreateWebView(mainConn.id, mainConn.endpointUrl)
                     }
                     sessionRepo.update { list -> list + newSess }
                     openCreated(newSess, transfer)
@@ -2727,7 +2739,8 @@ fun MainScreen(
     if (showExistingSessionDialog) {
         ExistingSessionPickerDialog(
             enabledConnections = enabledConnections.filter { existingPickerConnId == null || it.id == existingPickerConnId },
-            headlessWebBridge = headlessWebBridge,
+            webQueries = webQueries,
+            webDiagnostics = webDiagnostics,
             onDismiss = { showExistingSessionDialog = false; existingPickerConnId = null },
             onPick = handlePickExisting
         )
@@ -2807,7 +2820,8 @@ private fun NewSessionDialog(
     onDismiss: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenExisting: (AiConnection) -> Unit = {},
-    headlessWebBridge: HeadlessWebBridge? = null,
+    webQueries: WebQueries? = null,
+    webDiagnostics: WebDiagnostics? = null,
     onPickExisting: (AiConnection, com.mbta.app.model.ExternalSessionItem) -> Unit = { _, _ -> },
     /** 세션 전달로 열면 열린 세션 / 새 세션 탭과 전달 방식이 붙음 */
     transfer: TransferUi? = null,
@@ -2951,7 +2965,7 @@ private fun NewSessionDialog(
                                             val isPickerOpen = pickerConn?.id == selectedInBrand.id
                                             TextButton(
                                                 onClick = {
-                                                    if (headlessWebBridge == null) onOpenExisting(selectedInBrand)
+                                                    if (webQueries == null || webDiagnostics == null) onOpenExisting(selectedInBrand)
                                                     else {
                                                         val next = if (isPickerOpen) null else selectedInBrand
                                                         pickerConn = next
@@ -3011,7 +3025,7 @@ private fun NewSessionDialog(
                                             }
                                         }
                                     }
-                                    if (headlessWebBridge != null && selectedInBrand != null) {
+                                    if (webQueries != null && webDiagnostics != null && selectedInBrand != null) {
                                         androidx.compose.animation.AnimatedVisibility(
                                             visible = pickerConn?.id == selectedInBrand.id,
                                             enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(220)) +
@@ -3021,7 +3035,8 @@ private fun NewSessionDialog(
                                         ) {
                                             ExistingSessionList(
                                                 conn = selectedInBrand,
-                                                headlessWebBridge = headlessWebBridge,
+                                                webQueries = webQueries,
+                                                webDiagnostics = webDiagnostics,
                                                 selectedItemId = selectedExisting?.takeIf { it.first.id == selectedInBrand.id }?.second?.id,
                                                 onSelect = { c, item -> selectedExisting = item?.let { c to it } }
                                             )

@@ -52,16 +52,17 @@ import com.mbta.app.model.ConnectionKind
 import com.mbta.app.model.MessageRole
 import com.mbta.app.model.bridgeKind
 import com.mbta.app.model.labelIn
+import com.mbta.app.agent.WebDiagnostics
+import com.mbta.app.model.WebQueries
 import com.mbta.app.model.usesHiddenWebBridge
 import com.mbta.app.network.GitBridgeClient
-import com.mbta.app.webview.HeadlessWebBridge
 
 /** 기존 세션 대화 내역 미리보기 (CLI·웹 공통) */
 @Composable
 private fun ExistingSessionPreview(
     conn: AiConnection,
     item: com.mbta.app.model.ExternalSessionItem,
-    headlessWebBridge: HeadlessWebBridge
+    webQueries: WebQueries
 ) {
     var loading by remember(conn.id, item.id) { mutableStateOf(true) }
     var messages by remember(conn.id, item.id) { mutableStateOf<List<ChatMessage>>(emptyList()) }
@@ -70,7 +71,7 @@ private fun ExistingSessionPreview(
         loading = true
         messages = emptyList()
         if (conn.usesHiddenWebBridge() && item.url.isNotBlank()) {
-            headlessWebBridge.queries.fetchWebSessionMessages(conn.id, conn.kind, item.url, conn.name) { fetched ->
+            webQueries.fetchWebSessionMessages(conn.id, conn.kind, item.url, conn.name) { fetched ->
                 messages = fetched
                 loading = false
             }
@@ -220,7 +221,8 @@ private fun ExistingSessionPreview(
 @Composable
 internal fun ExistingSessionList(
     conn: AiConnection,
-    headlessWebBridge: HeadlessWebBridge,
+    webQueries: WebQueries,
+    webDiagnostics: WebDiagnostics,
     selectedItemId: String?,
     onSelect: (AiConnection, com.mbta.app.model.ExternalSessionItem?) -> Unit
 ) {
@@ -232,7 +234,7 @@ internal fun ExistingSessionList(
 
     LaunchedEffect(conn.id, reloadNonce) {
         if (conn.usesHiddenWebBridge()) {
-            val read = headlessWebBridge.queries.refreshAndFetchSessions(conn.id, conn.kind, conn.endpointUrl) { items = it }
+            val read = webQueries.refreshAndFetchSessions(conn.id, conn.kind, conn.endpointUrl) { items = it }
             stale = read.isEmpty() && items.isNotEmpty()
             if (!stale) items = read
             loading = false
@@ -273,7 +275,7 @@ internal fun ExistingSessionList(
                         val diagCtx = androidx.compose.ui.platform.LocalContext.current
                         if (conn.usesHiddenWebBridge()) {
                             TextButton(onClick = {
-                                headlessWebBridge.dumpSidebarDiagnostics(conn.id) { dump ->
+                                webDiagnostics.dumpSidebar(conn.id) { dump ->
                                     val cm = diagCtx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                                     cm.setPrimaryClip(android.content.ClipData.newPlainText("MbtA Sidebar", dump))
                                     android.widget.Toast.makeText(diagCtx, "진단 정보 복사됨", android.widget.Toast.LENGTH_LONG).show()
@@ -329,7 +331,7 @@ internal fun ExistingSessionList(
                                             )
                                         }
                                         if (isSelected) {
-                                            ExistingSessionPreview(conn, item, headlessWebBridge)
+                                            ExistingSessionPreview(conn, item, webQueries)
                                         }
                                     }
                                 }
@@ -347,7 +349,8 @@ internal fun ExistingSessionList(
 @Composable
 internal fun ExistingSessionPickerDialog(
     enabledConnections: List<AiConnection>,
-    headlessWebBridge: HeadlessWebBridge,
+    webQueries: WebQueries,
+    webDiagnostics: WebDiagnostics,
     onDismiss: () -> Unit,
     onPick: (AiConnection, com.mbta.app.model.ExternalSessionItem) -> Unit
 ) {
@@ -380,7 +383,8 @@ internal fun ExistingSessionPickerDialog(
                     selectedConn?.let { c ->
                         ExistingSessionList(
                             conn = c,
-                            headlessWebBridge = headlessWebBridge,
+                            webQueries = webQueries,
+                            webDiagnostics = webDiagnostics,
                             selectedItemId = selectedItem?.id,
                             onSelect = { _, item -> selectedItem = item }
                         )

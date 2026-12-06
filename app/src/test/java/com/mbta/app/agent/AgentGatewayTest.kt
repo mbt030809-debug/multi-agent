@@ -55,9 +55,18 @@ class AgentGatewayTest {
             calls.add("answer $key $title $indices $customText")
             onResult(true)
         }
+        override fun skipQuestion(key: String, onResult: (Boolean) -> Unit) {
+            calls.add("skip $key")
+            onResult(true)
+        }
         override fun clickActionButton(key: String, label: String, onResult: (Boolean) -> Unit) {
             calls.add("click $key $label")
             onResult(true)
+        }
+        override fun diagnostics(): WebDiagnostics = object : WebDiagnostics {
+            override fun getLogsText(): String { calls.add("diag logs"); return "LOG" }
+            override fun dumpDom(key: String, onResult: (String) -> Unit) { calls.add("diag dom $key"); onResult("DOM") }
+            override fun dumpSidebar(key: String, onResult: (String) -> Unit) { calls.add("diag sidebar $key"); onResult("SIDE") }
         }
         override suspend fun attachFile(
             key: String,
@@ -322,18 +331,33 @@ class AgentGatewayTest {
         assertTrue(gateway.insertWhileAnswering("g#1", ConnectionKind.GEMINI_WEB, "추가"))
         var answered = false
         gateway.answerWebQuestion("g#1", "질문", listOf(0), "직접") { answered = it }
+        var skipped = false
+        gateway.skipWebQuestion("g#1") { skipped = it }
         var clicked = false
         gateway.clickWebActionButton("g#1", "허용") { clicked = it }
         assertTrue(gateway.attachWebFile("g#1", "https://gemini.google.com/app", "", "a.txt", "text/plain", "hi".toByteArray(), "content://x"))
+        val diag = gateway.diagnostics()
+        assertEquals("LOG", diag.getLogsText())
+        var dom = ""
+        diag.dumpDom("g#1") { dom = it }
+        var side = ""
+        diag.dumpSidebar("g#1") { side = it }
         assertTrue(answered)
+        assertTrue(skipped)
         assertTrue(clicked)
+        assertEquals("DOM", dom)
+        assertEquals("SIDE", side)
         assertEquals(
             listOf(
                 "cancel g#1",
                 "insert g#1 GEMINI_WEB 추가",
                 "answer g#1 질문 [0] 직접",
+                "skip g#1",
                 "click g#1 허용",
-                "attach g#1 a.txt text/plain content://x"
+                "attach g#1 a.txt text/plain content://x",
+                "diag logs",
+                "diag dom g#1",
+                "diag sidebar g#1"
             ),
             web.calls
         )
