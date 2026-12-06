@@ -108,6 +108,17 @@ class BridgeJobs(unittest.TestCase):
         self.assertEqual(get(self.port, "/job_status?request_id=req_2")["status"], "done")
         self.assertEqual(len(self.runs), 1)
 
+    def test_FETCHED_줄은_앱이_끝난_답을_처음_가져갈_때_한_번만_남는다(self):
+        self.gate.set()
+        self.start("req_f")
+        self.wait_status("request_id=req_f", "done")
+        get(self.port, "/job_status?request_id=req_f")
+        get(self.port, "/job_status?request_id=req_f")
+        with open(bridge.DISPATCH_LOG, encoding="utf-8") as f:
+            lines = [l for l in f.read().splitlines() if " FETCHED " in l and "req=req_f" in l]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("END 후", lines[0])
+
     def test_other_request_in_running_session_is_busy(self):
         _, a = self.start("req_3")
         code, b = self.start("req_4")
@@ -177,6 +188,14 @@ class BridgeJobs(unittest.TestCase):
         bridge.release_run_state(key, object())
         self.assertNotIn(key, bridge.ACTIVE_STARTED)
         self.assertNotIn(key, bridge.PROGRESS_MAP)
+
+
+class BlankDoneTest(unittest.TestCase):
+    def test_글_없이_끝난_작업은_완료_표시로_바뀐다(self):
+        bridge.JOBS_MAP["job_blank"] = {"started_at": time.time(), "request_id": "r", "session_id": "s"}
+        bridge.finish_job("job_blank", {"status": "done", "response": ""})
+        self.assertEqual(bridge.JOBS_MAP["job_blank"]["response"], "✅ 완료")
+        bridge.JOBS_MAP.pop("job_blank", None)
 
 
 if __name__ == "__main__":

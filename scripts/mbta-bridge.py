@@ -24,7 +24,7 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 30
+BRIDGE_VERSION = 31
 
 
 
@@ -1329,6 +1329,8 @@ def finish_job(job_id, result):
         dispatch_note(f"END {_job_tag(cur)} status={result.get('status')} dur={dur}s resp_len={len(text)}"
                       f"{' BLANK' if result.get('status') == 'done' and not text.strip() else ''}"
                       f"{' err=' + repr(str(result.get('error'))[:80]) if result.get('error') else ''}")
+        if result.get("status") == "done" and not text.strip():
+            result = {**result, "response": "✅ 완료"}  # /compact 같은 로컬 명령은 글 없이 끝남 — 앱의 '(응답 없음)' 대신 완료 표시
         JOBS_MAP[job_id] = {**result, "request_id": cur.get("request_id", ""), "session_id": cur.get("session_id", ""),
                             "started_at": cur.get("started_at", 0), "finished_at": time.time()}
         _jobs_save_locked()
