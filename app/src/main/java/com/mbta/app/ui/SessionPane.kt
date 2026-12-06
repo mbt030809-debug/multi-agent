@@ -81,6 +81,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -348,6 +349,9 @@ fun SessionPane(
         }
     }
     var expandedQuestionMsgId by remember(session.id) { mutableStateOf<String?>(null) }
+    // 질문이 여러 개일 때: 지금 몇 번째 질문인지와 앞에서 모은 답 (마지막 질문에서 한 번에 보냄). 새 메시지가 오면 처음부터
+    var askStep by remember(session.id, session.messages.lastOrNull()?.id) { mutableStateOf(0) }
+    val askAnswers = remember(session.id, session.messages.lastOrNull()?.id) { mutableStateListOf<String>() }
     var autoOpenedQuestionMsgId by remember(session.id) { mutableStateOf("") }
     var autoApprovedMsgId by remember(session.id) { mutableStateOf("") }
     val listState = remember(session.id) {
@@ -1260,13 +1264,13 @@ fun SessionPane(
             }
 
             val lastMsg = session.messages.lastOrNull()
-            val detectedQuestion = remember(webQuestion, lastMsg?.id, lastMsg?.content, isSending, dismissedQuestionMsgId) {
+            val detectedQuestion = remember(webQuestion, lastMsg?.id, lastMsg?.content, isSending, dismissedQuestionMsgId, askStep) {
                 if (webQuestion != null) {
                     parseAskMarker(withAskMarker("", webQuestion))
                 } else if (lastMsg == null || lastMsg.role != MessageRole.ASSISTANT || lastMsg.isError) {
                     null
                 } else {
-                    val q = detectQuestionPrompt(lastMsg.content, structuredOnly = true)
+                    val q = detectQuestionPrompt(lastMsg.content, structuredOnly = true, askStep = askStep)
                     // 웹 카드는 webQuestion 으로만 보여줌 (예전에 대화에 저장된 카드는 무시)
                     if (q != null && !q.webCard && (!isSending || q.isPermission) && q.dismissKey(lastMsg.id) != dismissedQuestionMsgId) q else null
                 }
@@ -1420,7 +1424,19 @@ fun SessionPane(
                                                         onWebQuestionClosed()
                                                     }
                                                 }
-                                            } else if (replyBody.isNotEmpty()) onSendMessage(replyBody)
+                                            } else if (replyBody.isNotEmpty() && detectedQuestion.step < detectedQuestion.total - 1) {
+                                                // 아직 남은 질문이 있음: 이 답을 모아 두고 다음 질문을 같은 창에 띄움 (아직 보내지 않음)
+                                                askAnswers.add("▪ ${detectedQuestion.title}\n→ $replyBody")
+                                                dismissedQuestionMsgId = ""
+                                                askStep = detectedQuestion.step + 1
+                                                expandedQuestionMsgId = "${lastMsg?.id.orEmpty()}#${detectedQuestion.step + 1}"
+                                            } else if (replyBody.isNotEmpty()) {
+                                                val all = if (detectedQuestion.total > 1) {
+                                                    (askAnswers + "▪ ${detectedQuestion.title}\n→ $replyBody").joinToString("\n\n")
+                                                } else replyBody
+                                                askAnswers.clear()
+                                                onSendMessage(all)
+                                            }
                                         }
                                     ) {
                                         Text("답변 전송")

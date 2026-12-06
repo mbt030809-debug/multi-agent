@@ -33,7 +33,10 @@ internal data class DetectedQuestion(
     val isPermission: Boolean = false,
     val webCard: Boolean = false,
     /** false 면 하나만 고름 */
-    val multiSelect: Boolean = true
+    val multiSelect: Boolean = true,
+    /** 질문이 여러 개일 때(AskUserQuestion) 지금이 몇 번째인지(0부터)와 전체 개수. 하나뿐이면 0/1 */
+    val step: Int = 0,
+    val total: Int = 1
 )
 
 /**
@@ -41,7 +44,7 @@ internal data class DetectedQuestion(
  * 질문 내용까지 구분함. 그 밖의 질문은 글이 늘면 제목이 달라질 수 있어 메시지로만 구분.
  */
 internal fun DetectedQuestion.dismissKey(messageId: String): String =
-    if (webCard) "$messageId\n$title\n${options.joinToString("\n")}" else messageId
+    if (webCard) "$messageId\n$title\n${options.joinToString("\n")}" else if (total > 1) "$messageId#$step" else messageId
 
 /** 선택지를 눌렀을 때의 새 선택. 단일 선택은 하나만 남고, 선택된 것을 다시 누르면 해제 */
 internal fun toggleChoice(selected: Set<Int>, index: Int, multiSelect: Boolean): Set<Int> = when {
@@ -54,12 +57,16 @@ private val askMarkerRegex = Regex("<<ASK>>([\\s\\S]*?)<</ASK>>")
 
 
 /** AI가 보낸 구조화 질문(<<ASK>>{json}<</ASK>>)을 그대로 파싱 — AskUserQuestion 입력 형식과 단순 형식 모두 지원 */
-internal fun parseAskMarker(raw: String): DetectedQuestion? {
+internal fun parseAskMarker(raw: String, index: Int = 0): DetectedQuestion? {
     val body = askMarkerRegex.find(raw)?.groupValues?.getOrNull(1)?.trim() ?: return null
     return runCatching {
         val obj = org.json.JSONObject(body)
         val qs = obj.optJSONArray("questions")
-        val first = if (qs != null && qs.length() > 0) qs.getJSONObject(0) else obj
+        val web = obj.optBoolean("web")
+        // 웹 질문 카드는 같은 메시지에서 다음 질문으로 바뀌므로 한 개씩만 다룸. 그 밖의 여러 질문은 앱이 차례로 묻고 답을 모아 한 번에 보냄
+        val total = if (qs != null && !web) qs.length().coerceAtLeast(1) else 1
+        val step = index.coerceIn(0, total - 1)
+        val first = if (qs != null && qs.length() > 0) qs.getJSONObject(if (web) 0 else step) else obj
         val question = first.optString("question").ifBlank { first.optString("header") }
         val arr = first.optJSONArray("options") ?: return@runCatching null
         val opts = (0 until arr.length()).mapNotNull { i ->
@@ -72,13 +79,13 @@ internal fun parseAskMarker(raw: String): DetectedQuestion? {
             label.trim().takeIf { it.isNotEmpty() }
         }
         if (question.isBlank() || opts.size < 2) return@runCatching null
-        val extra = if (qs != null && qs.length() > 1) {
+        val extra = if (qs != null && web && qs.length() > 1) {
             "\n(추가 질문 ${qs.length() - 1}개는 세부 답변란에 함께 답해 주세요: " +
                 (1 until qs.length()).joinToString(" / ") { qs.getJSONObject(it).optString("question") } + ")"
         } else ""
         DetectedQuestion(
-            title = question + extra, options = opts, isPermission = false, webCard = obj.optBoolean("web"),
-            multiSelect = first.optBoolean("multiSelect", true)
+            title = (if (total > 1) "(${step + 1}/$total) " else "") + question + extra, options = opts, isPermission = false, webCard = web,
+            multiSelect = first.optBoolean("multiSelect", true), step = step, total = total
         )
     }.getOrNull()
 }
@@ -86,9 +93,9 @@ internal fun parseAskMarker(raw: String): DetectedQuestion? {
 internal fun detectQuickReplies(rawContent: String, structuredOnly: Boolean = false): List<String> =
     detectQuestionPrompt(rawContent, structuredOnly)?.options ?: emptyList()
 
-internal fun detectQuestionPrompt(rawContent: String, structuredOnly: Boolean = false): DetectedQuestion? {
+internal fun detectQuestionPrompt(rawContent: String, structuredOnly: Boolean = false, askStep: Int = 0): DetectedQuestion? {
     if (rawContent.isBlank()) return null
-    parseAskMarker(rawContent)?.let { return it }
+    parseAskMarker(rawContent, askStep)?.let { return it }
     val cleaned = rawContent
         .replace(codeFenceRegex, "")
         .replace(mdLinkRegex, "$1")
