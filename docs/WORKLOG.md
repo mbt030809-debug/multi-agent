@@ -43,6 +43,10 @@
 
 ## 작업 기록
 
+### 2026-12-06: 오케스트레이션 실행기를 `orch/OrchRunner.kt` 로 분리 (동작 변경 없음, APK 미빌드)
+- `ui/MainScreen.kt` 의 `runOrchestration` 및 서브에이전트 실행·중지·재시도·워크트리 병합/삭제 로직(약 420줄)을 `orch/OrchRunner.kt` (`OrchEnv` + `OrchRunner`)로 분리 (`MainScreen.kt` -388줄)
+- `docs/ARCHITECTURE.md` 표 갱신(`orch/OrchRunner` 3단계 완료), 경계 테스트 9건 및 Gradle `testDebugUnitTest` 통과
+
 ### 2026-12-06: 웹 브리지 경계 정리 3·4단계 완료 (동작 변경 없음, APK 미빌드) — `WebHost`·`WebDiagnostics` 분리로 `ui` 직접 호출 0곳 달성
 - 4단계(`agent/AgentTypes.kt`, `AppAgentPorts.kt`, `AgentGateway.kt`): 진단 3종(`getLogsText`, `dumpDom`, `dumpSidebar`)을 `WebDiagnostics` 인터페이스로 묶고 `AgentGateway.diagnostics()` 로 노출. `skipWebQuestion` 도 `AgentGateway` 로, `fetchCodeSessionOffline` 은 `WebQueries` 로 이전
 - 3단계(`webview/WebHost.kt`, `HeadlessWebBridge.kt`): 창 수명·표시 14종을 `WebHost` 인터페이스로 분리. `SessionPane`, `ReconnectBar`, `ExistingSessionDialog`, `NewSessionDialog` 에서 `HeadlessWebBridge` 의존을 완전히 제거하고 `WebQueries`·`WebHost`·`WebDiagnostics`·`AgentGateway` 만 받도록 정리

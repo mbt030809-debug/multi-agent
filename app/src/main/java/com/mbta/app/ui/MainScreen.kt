@@ -149,6 +149,9 @@ import com.mbta.app.network.AiApiClient
 import com.mbta.app.network.GitBridgeClient
 import com.mbta.app.util.AppUpdater
 import com.mbta.app.util.UpdateInfo
+import com.mbta.app.orch.OrchEnv
+import com.mbta.app.orch.OrchRunner
+import com.mbta.app.orch.OrchWorktree
 import com.mbta.app.agent.WebDiagnostics
 import com.mbta.app.model.WebQueries
 import com.mbta.app.webview.HeadlessWebBridge
@@ -404,24 +407,6 @@ fun MainScreen(
         android.widget.Toast.makeText(context, message, if (long) android.widget.Toast.LENGTH_LONG else android.widget.Toast.LENGTH_SHORT).show()
     }
 
-    fun updateSubagentRun(sessionId: String, runId: String, transform: (SubagentRun) -> SubagentRun) {
-        sessionRepo.update { list ->
-            list.map { s ->
-                if (s.id == sessionId) {
-                    s.copy(subagentRuns = s.subagentRuns.map { r -> if (r.id == runId) transform(r) else r })
-                } else s
-            }
-        }
-    }
-
-    fun updateSubConfig(sessionId: String, uid: String, transform: (SubAgentConfig) -> SubAgentConfig) {
-        sessionRepo.update { list ->
-            list.map { s ->
-                if (s.id == sessionId) s.copy(subAgents = s.subAgents.map { c -> if (c.uid == uid) transform(c) else c }) else s
-            }
-        }
-    }
-
     fun subWebKey(sessionId: String, cfg: SubAgentConfig): String =
         com.mbta.app.model.webSessionKey(cfg.connectionId, "$sessionId~${cfg.uid}")
 
@@ -449,171 +434,6 @@ fun MainScreen(
         }
     }
 
-    /** 서브의 이어지는 대화에 작업 하나를 보냄 */
-    suspend fun runSingleSubagent(
-        session: AgentSession,
-        subId: String,
-        effectiveDir: String,
-        run: SubagentRun
-    ): SubagentRun {
-        fun finish(status: String, output: String): SubagentRun {
-            val finished = run.copy(status = status, output = output, finishedAt = System.currentTimeMillis())
-            updateSubagentRun(session.id, run.id) { finished }
-            return finished
-        }
-        return try {
-            val latest = sessions.find { it.id == session.id } ?: session
-            val cfg = latest.subAgents.find { it.id == subId } ?: return finish("error", "서브 설정을 찾을 수 없습니다: $subId")
-            val subConn = enabledConnections.find { it.id == cfg.connectionId }
-                ?: return finish("error", "서브 $subId 의 AI 연결이 없거나 꺼져 있습니다. 서브 설정을 확인해 주세요.")
-            // effort가 모델 이름 변형으로 표현되는 연결(Antigravity 등)은 effort를 모델에 반영
-            val modelFinal = com.mbta.app.model.modelWithEffort(cfg.model, cfg.effort, availableModelsFor(subConn))
-            val effectiveSubConn = if (modelFinal.isNotBlank()) subConn.copy(model = modelFinal) else subConn
-            // 오케스트레이션 CLI 서브에이전트는 Git 워크트리로 자동 격리
-            var subCwd = effectiveDir
-            var subWtPath = cfg.worktreePath
-            var subWtBranch = cfg.worktreeBranch
-            var subWtBase = cfg.worktreeBaseDir.ifBlank { effectiveDir }
-            if (!effectiveSubConn.usesHiddenWebBridge() && effectiveDir.isNotBlank()) {
-                if (subWtPath.isBlank()) {
-                    val created = GitBridgeClient.createWorktreeInfo(effectiveDir, "${session.id.take(6)}-${cfg.id}")
-                    if (created != null) {
-                        subWtPath = created.worktreePath
-                        subWtBranch = created.branch
-                        subWtBase = created.baseCwd.ifBlank { effectiveDir }
-                        updateSubConfig(session.id, cfg.uid) { c ->
-                            c.copy(worktreePath = subWtPath, worktreeBranch = subWtBranch, worktreeBaseDir = subWtBase)
-                        }
-                    }
-                }
-                if (subWtPath.isNotBlank()) {
-                    subCwd = subWtPath
-                    updateSubagentRun(session.id, run.id) {
-                        it.copy(worktreePath = subWtPath, worktreeBranch = subWtBranch, worktreeBaseDir = subWtBase)
-                    }
-                }
-            }
-            val reply = gateway.ask(
-                AgentRequest(
-                    connection = effectiveSubConn,
-                    prompt = run.prompt,
-                    webKey = subWebKey(session.id, cfg),
-                    conversationUrl = cfg.conversationUrl,
-                    webModel = modelFinal,
-                    webEffort = cfg.effort,
-                    history = cfg.history,
-                    sessionId = "${session.id}_sub_${cfg.uid}",
-                    cwd = subCwd,
-                    effort = cfg.effort,
-                    skipPermissions = session.skipPermissions
-                ),
-                object : AgentListener {
-                    override fun onNotice(message: String, long: Boolean) = showToast(message, long)
-                }
-            )
-            recordUsage(effectiveSubConn, reply)
-            val errText = reply.error?.let { reply.withWarnings(it) }
-            val outText = reply.withWarnings(reply.text.ifBlank { "(응답 없음)" })
-            val newUrl = reply.conversationUrl ?: cfg.conversationUrl
-            if (errText == null) {
-                val turn = listOf(
-                    ChatMessage(id = "sh_u_${run.id}", role = MessageRole.USER, content = run.prompt),
-                    ChatMessage(id = "sh_a_${run.id}", role = MessageRole.ASSISTANT, content = outText)
-                )
-                updateSubConfig(session.id, cfg.uid) { c ->
-                    c.copy(
-                        started = true,
-                        conversationUrl = newUrl,
-                        history = if (effectiveSubConn.usesHiddenWebBridge()) emptyList() else (c.history + turn).takeLast(12)
-                    )
-                }
-                finish("done", outText)
-            } else {
-                finish("error", errText)
-            }
-        } catch (ce: CancellationException) {
-            finish("cancelled", "중단했습니다(사용자 중단 또는 시간 초과).")
-        } catch (e: Exception) {
-            finish("error", e.message ?: "서브에이전트 오류")
-        } finally {
-            subagentJobsMap.remove(run.id)
-        }
-    }
-
-    fun stopSubagentRun(sessionId: String, runId: String) {
-        subagentJobsMap.remove(runId)?.cancel()
-        updateSubagentRun(sessionId, runId) {
-            if (it.status == "running") {
-                it.copy(status = "cancelled", output = it.output.ifBlank { "사용자가 중단했습니다." }, finishedAt = System.currentTimeMillis())
-            } else it
-        }
-    }
-
-    fun retrySubagentRun(sessionId: String, runId: String) {
-        val sess = sessions.find { it.id == sessionId } ?: return
-        val run = sess.subagentRuns.find { it.id == runId } ?: return
-        if (sendingMap[sessionId] == true || run.subId.isBlank()) return
-        val effectiveDir = sess.worktreePath.ifBlank { activeProject.workDir }
-        val restarted = run.copy(status = "running", output = "", startedAt = System.currentTimeMillis(), finishedAt = 0L)
-        updateSubagentRun(sessionId, runId) { restarted }
-        val job = scope.launch {
-            runSingleSubagent(sess, run.subId, effectiveDir, restarted)
-        }
-        subagentJobsMap[runId] = job
-    }
-
-    fun mergeSubagentWorktree(sessionId: String, runId: String) {
-        val sess = sessions.find { it.id == sessionId } ?: return
-        val run = sess.subagentRuns.find { it.id == runId } ?: return
-        if (run.worktreePath.isBlank() || run.worktreeBranch.isBlank()) return
-        val baseDir = run.worktreeBaseDir.ifBlank { sess.worktreePath.ifBlank { (projects.find { it.id == sess.projectId } ?: activeProject).workDir } }
-        scope.launch {
-            val (ok, msg) = GitBridgeClient.mergeWorktree(baseDir, run.worktreePath, run.worktreeBranch, removeAfter = true)
-            showToast(if (ok) "워크트리 병합 완료: ${run.worktreeBranch}" else "병합 실패: $msg", long = !ok)
-            if (ok) {
-                val targetPath = run.worktreePath
-                sessionRepo.update { list ->
-                    list.map { s ->
-                        if (s.id != sessionId) s else s.copy(
-                            subAgents = s.subAgents.map { c ->
-                                if (c.worktreePath == targetPath) c.copy(worktreePath = "", worktreeBranch = "", worktreeBaseDir = "") else c
-                            },
-                            subagentRuns = s.subagentRuns.map { r ->
-                                if (r.worktreePath == targetPath) r.copy(worktreePath = "", worktreeBranch = "", worktreeBaseDir = "") else r
-                            }
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    fun removeSubagentWorktree(sessionId: String, runId: String) {
-        val sess = sessions.find { it.id == sessionId } ?: return
-        val run = sess.subagentRuns.find { it.id == runId } ?: return
-        if (run.worktreePath.isBlank()) return
-        val baseDir = run.worktreeBaseDir.ifBlank { sess.worktreePath.ifBlank { (projects.find { it.id == sess.projectId } ?: activeProject).workDir } }
-        scope.launch {
-            val (ok, msg) = GitBridgeClient.removeWorktree(baseDir, run.worktreePath, run.worktreeBranch)
-            showToast(if (ok) "워크트리 삭제 완료" else "삭제 실패: $msg", long = !ok)
-            if (ok) {
-                val targetPath = run.worktreePath
-                sessionRepo.update { list ->
-                    list.map { s ->
-                        if (s.id != sessionId) s else s.copy(
-                            subAgents = s.subAgents.map { c ->
-                                if (c.worktreePath == targetPath) c.copy(worktreePath = "", worktreeBranch = "", worktreeBaseDir = "") else c
-                            },
-                            subagentRuns = s.subagentRuns.map { r ->
-                                if (r.worktreePath == targetPath) r.copy(worktreePath = "", worktreeBranch = "", worktreeBaseDir = "") else r
-                            }
-                        )
-                    }
-                }
-            }
-        }
-    }
-
     /** 세션이 속한 프로젝트 (없으면 선택된 프로젝트). 대기열·재시도 전송도 원래 프로젝트 기준 */
     fun projectOf(session: AgentSession): Project =
         projects.find { it.id == session.projectId } ?: projects.find { it.id == activeProjectId } ?: projects.first()
@@ -621,243 +441,35 @@ fun MainScreen(
     // 오케스트레이션과 일반 대화 러너는 서로를 부르므로, 러너는 아래 chatEnv 뒤에 대입
     lateinit var chatRunner: ChatRunner
 
-    /** 오케스트레이션(지휘 메인 + 서브) 실행. 일반 대화는 chatRunner 가 맡음 */
-    fun runOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String) {
-        val sessionProject = projectOf(session)
-        val mainModelFinal = com.mbta.app.model.modelWithEffort(session.selectedModel, session.selectedEffort, availableModelsFor(conn))
-        val effectiveMainConn = if (mainModelFinal.isNotBlank()) conn.copy(model = mainModelFinal) else conn
-        val effectiveDir = session.worktreePath.ifBlank { sessionProject.workDir }
-        val maxRounds = session.maxDelegationRounds.coerceIn(1, 6)
-        val subConfigs = session.effectiveSubAgents()
-
-        val userMsg = ChatMessage(
-            id = "msg_${UUID.randomUUID()}",
-            role = MessageRole.USER,
-            content = textRaw
-        )
-        val placeholderId = "msg_${UUID.randomUUID()}"
-        val agentLabel = "${conn.labelIn(connections)} (지휘)"
-        val placeholder = ChatMessage(
-            id = placeholderId,
-            role = MessageRole.ASSISTANT,
-            content = "⏳ 메인이 작업을 판단하는 중...",
-            agentName = agentLabel
-        )
-        val baseHistory = session.messages
-        sessionRepo.update { list ->
-            list.map {
-                if (it.id == session.id) {
-                    it.copy(
-                        messages = it.messages + userMsg + placeholder,
-                        subAgents = subConfigs,
-                        subagentRuns = it.subagentRuns.filter { r -> r.status == "running" }
-                    )
-                } else it
-            }
-        }
-        sendingMap[session.id] = true
-
-        fun setPlaceholder(msg: String) {
-            sessionRepo.updateUnsaved { list ->
-                list.map { s ->
-                    if (s.id == session.id) {
-                        s.copy(messages = s.messages.map { m -> if (m.id == placeholderId) m.copy(content = msg) else m })
-                    } else s
-                }
-            }
-        }
-
-        val orchJob = scope.launch {
-            var modelWarning = ""
-            var totalInTok = 0L
-            var totalOutTok = 0L
-            // 웹 메인의 모델/effort 전환 실패 경고 (첫 전송에서만 전환하므로 최종 응답 앞에 한 번 붙음)
-            val orchSwitchWarns = mutableListOf<String>()
-            try {
-                val subDefs = subConfigs.map { c ->
-                    val sc = enabledConnections.find { it.id == c.connectionId }
-                    val ai = sc?.labelIn(connections) ?: "연결 없음"
-                    com.mbta.app.orch.SubDef(c.id, if (c.model.isBlank()) ai else "$ai (${c.model})", c.role)
-                }
-                val instructions = com.mbta.app.orch.ConductorProtocol.conductorInstructions(subDefs, session.subagentSensitivity)
-                val projectContext = if (useProjectContext && (effectiveDir.isNotBlank() || sessionProject.memoryText.isNotBlank())) {
-                    buildString {
-                        append("[프로젝트 컨텍스트]\n")
-                        if (effectiveDir.isNotBlank()) append("- 작업 경로: $effectiveDir\n")
-                        if (sessionProject.memoryText.isNotBlank()) append("- 공용 지침: ${sessionProject.memoryText}\n")
-                    }
-                } else ""
-                // 지휘 지시문은 매번 사용자 명령 앞에 붙임. Claude CLI 는 시스템 프롬프트를 세션을 만들 때 한 번만 적용해서,
-                // 오케스트레이션을 중간에 켠 세션이나 서브·기준을 바꾼 뒤에는 시스템 프롬프트로 보내도 메인이 받지 못함
-                // 위키는 요청에 자동으로 붙이지 않음(짧은 명령·다른 프로젝트 노트가 섞였음). 도구를 지원하는 메인은 필요할 때 직접 조회
-                val firstPrompt = com.mbta.app.orch.ConductorProtocol.userPrompt(instructions, projectContext.trim(), text)
-                val mainHistory = baseHistory.toMutableList()
-                var mainTurns = 0
-
-                suspend fun askMainConn(currentPrompt: String, shownSoFar: String): Pair<String, String?> {
-                    val turn = ++mainTurns
-                    val isWebMain = effectiveMainConn.usesHiddenWebBridge()
-                    fun live(extra: String): String = listOf(shownSoFar, extra).filter { it.isNotBlank() }.joinToString("\n\n")
-                    val mainUrl = sessions.find { it.id == session.id }?.webConversationUrl.orEmpty()
-                    // 메신저처럼: 번호를 붙여 보내 두면 앱이 닫혀도 브릿지가 작업을 이어 가고, 다시 열 때 그 답을 받아 옴(사용자가 누른 중지만 작업을 멈춤)
-                    val mainRequestId = if (!isWebMain && effectiveMainConn.kind == ConnectionKind.REMOTE_CONTROL) "req_${UUID.randomUUID()}" else ""
-                    if (mainRequestId.isNotBlank()) sessionRepo.updateSession(session.id) { it.copy(pendingRequestId = mainRequestId) }
-                    val reply = gateway.ask(
-                        AgentRequest(
-                            connection = effectiveMainConn,
-                            requestId = mainRequestId,
-                            prompt = currentPrompt,
-                            webKey = com.mbta.app.model.webSessionKey(effectiveMainConn.id, session.id),
-                            conversationUrl = mainUrl,
-                            webModel = session.selectedModel,
-                            webEffort = session.selectedEffort,
-                            // 모델 전환은 한 명령의 첫 전송에서만
-                            applyWebSettings = turn == 1,
-                            history = mainHistory.toList(),
-                            sessionId = session.id,
-                            cwd = effectiveDir,
-                            cliSessionId = session.cliSessionId,
-                            effort = session.selectedEffort,
-                            skipPermissions = session.skipPermissions,
-                            wikiTools = !isWebMain && com.mbta.app.data.AppPrefs.isWikiRagEnabled(context) &&
-                                com.mbta.app.chat.WikiLookup.hasNativeTools(effectiveMainConn),
-                        ),
-                        object : AgentListener {
-                            override fun onPartial(text: String) {
-                                // 메인이 쓰는 중인 답변을 실시간으로 대답창에 표시 (지침 블록은 숨김)
-                                val shown = live(com.mbta.app.orch.ConductorProtocol.hideBlock(text)).ifBlank { "⏳ 메인이 작업을 판단하는 중..." }
-                                setPlaceholder(shown)
-                            }
-
-                            override fun onQuestion(json: String?) {
-                                if (json == null) webQuestionMap.remove(session.id) else webQuestionMap[session.id] = json
-                            }
-
-                            override fun onProgress(lines: List<String>) {
-                                if (lines.isNotEmpty()) setPlaceholder(live("⏳ 작업 진행 로그:\n" + lines.joinToString("\n")))
-                            }
-
-                            override fun onNotice(message: String, long: Boolean) = showToast(message, long)
-                        }
-                    )
-                    // 답이 정상적으로 돌아왔으면 되받을 번호는 비움 (취소·앱 종료로 여기까지 못 오면 남아서 다시 열 때 이어받음)
-                    if (mainRequestId.isNotBlank()) sessionRepo.updateSession(session.id) { it.copy(pendingRequestId = "") }
-                    recordUsage(effectiveMainConn, reply)
-                    totalInTok += reply.inputTokens
-                    totalOutTok += reply.outputTokens
-                    orchSwitchWarns.addAll(reply.warnings)
-                    if (isWebMain) {
-                        // 앱을 다시 켜도 메인 대화를 이어가도록 대화 주소 저장
-                        reply.conversationUrl?.let { url ->
-                            sessionRepo.update { list -> list.map { sx -> if (sx.id == session.id) sx.copy(webConversationUrl = url) else sx } }
-                        }
-                    } else {
-                        if (com.mbta.app.orch.ConductorProtocol.modelMismatch(effectiveMainConn.model, reply.servedModel)) {
-                            modelWarning = "\n\n⚠️ 모델 불일치: 선택 ${effectiveMainConn.model} → 실제 ${reply.servedModel}"
-                        }
-                        mainHistory.add(ChatMessage(id = "rh_u_$turn", role = MessageRole.USER, content = currentPrompt))
-                        mainHistory.add(ChatMessage(id = "rh_a_$turn", role = MessageRole.ASSISTANT, content = reply.text))
-                    }
-                    return reply.text to reply.error
-                }
-
-                val port = object : com.mbta.app.orch.ConductorPort {
-                    override suspend fun askMain(prompt: String, shownSoFar: String) = askMainConn(prompt, shownSoFar)
-
-                    override fun canRunConcurrently(subId: String): Boolean {
-                        val cfg = subConfigs.find { it.id == subId } ?: return false
-                        // 웹 서브는 안정성 확인 전까지 하나씩 실행
-                        return enabledConnections.find { it.id == cfg.connectionId }?.usesHiddenWebBridge() == false
-                    }
-
-                    override fun showProgress(text: String) = setPlaceholder(text)
-
-                    override suspend fun runSub(
-                        task: com.mbta.app.orch.SubTask,
-                        dependencies: List<com.mbta.app.orch.SubResult>,
-                        round: Int
-                    ): com.mbta.app.orch.SubResult {
-                        val now = sessions.find { it.id == session.id } ?: session
-                        val cfg = now.subAgents.find { it.id == task.id }
-                            ?: return com.mbta.app.orch.SubResult(task.id, false, "서브 설정이 없습니다.")
-                        val def = subDefs.first { it.id == task.id }
-                        val subConn = enabledConnections.find { it.id == cfg.connectionId }
-                        val prompt = com.mbta.app.orch.ConductorProtocol.subPrompt(def, task, dependencies, !cfg.started, projectContext)
-                        val aiName = subConn?.labelIn(connections) ?: "연결 없음"
-                        val run = SubagentRun(
-                            id = "sub_${UUID.randomUUID().toString().take(8)}",
-                            label = "${task.id} ${cfg.role.ifBlank { aiName }} #$round",
-                            prompt = prompt,
-                            model = cfg.model.ifBlank { aiName },
-                            status = "running",
-                            startedAt = System.currentTimeMillis(),
-                            subId = task.id
-                        )
-                        sessionRepo.update { list ->
-                            list.map { s ->
-                                if (s.id == session.id) s.copy(subagentRuns = s.subagentRuns + run) else s
-                            }
-                        }
-                        val finished = coroutineScope {
-                            // 상단 표시에서 이 서브만 중단할 수 있게 개별 작업으로 실행
-                            val d = async { runSingleSubagent(now, task.id, effectiveDir, run) }
-                            subagentJobsMap[run.id] = d
-                            try {
-                                d.await()
-                            } catch (ce: CancellationException) {
-                                kotlin.coroutines.coroutineContext.ensureActive()
-                                run.copy(status = "cancelled", output = "중단했습니다(사용자 중단 또는 시간 초과).")
-                            }
-                        }
-                        return com.mbta.app.orch.SubResult(task.id, finished.status == "done", finished.output)
-                    }
-                }
-
-                val outcome = com.mbta.app.orch.Conductor(subConfigs.map { it.id }.toSet(), maxRounds, port, subTimeoutMs = 20 * 60_000L, subRetries = 1, totalBudgetMs = 90 * 60_000L).run(firstPrompt)
-
-                activeJobs.remove(session.id)
-                val footer = if (outcome.subRunCount == 0) "— 메인 직접 처리 (앱 서브 실행 0개)" else "— 앱 서브 실행 ${outcome.subRunCount}개"
-                val body = if (outcome.error != null) {
-                    listOf(outcome.transcript, "❌ ${outcome.error}").filter { it.isNotBlank() }.joinToString("\n\n")
-                } else outcome.transcript + modelWarning + "\n\n" + footer
-                val finalMsg = ChatMessage(
-                    id = placeholderId,
-                    role = MessageRole.ASSISTANT,
-                    content = (if (orchSwitchWarns.isEmpty()) "" else orchSwitchWarns.joinToString("\n") + "\n\n") + body,
-                    inputTokens = totalInTok,
-                    outputTokens = totalOutTok,
-                    agentName = agentLabel,
-                    isError = outcome.error != null
-                )
-                sessionRepo.update { list ->
-                    list.map { s ->
-                        if (s.id == session.id) {
-                            s.copy(messages = s.messages.map { m -> if (m.id == placeholderId) finalMsg else m })
-                        } else s
-                    }
-                }
-                sendingMap[session.id] = false
-                if (activeSessionId != session.id) unreadDoneSessions[session.id] = true
-                val outcomeError = outcome.error
-                if (outcomeError == null) {
-                    onNotifyEvent(session.id, "✅ ${conn.labelIn(connections)} 오케스트레이션 완료", finalMsg.content.take(140), false, emptyList())
-                } else {
-                    onNotifyEvent(session.id, "❌ ${conn.labelIn(connections)} 오케스트레이션 오류", outcomeError.take(140), true, listOf("Keep going"))
-                }
-                val q = queuedPromptsMap[session.id].orEmpty()
-                if (q.isNotEmpty()) {
-                    val nextPrompt = q.first()
-                    queuedPromptsMap[session.id] = q.drop(1)
-                    val latest = sessions.find { it.id == session.id }
-                    if (latest != null) chatRunner.send(latest, conn, nextPrompt)
-                }
-            } catch (_: CancellationException) {
-                activeJobs.remove(session.id)
-                sendingMap[session.id] = false
-            }
-        }
-        activeJobs[session.id] = orchJob
+    val orchEnv = object : OrchEnv {
+        override fun connectionList(): List<AiConnection> = connections
+        override fun enabledConnections(): List<AiConnection> = connections.filter { it.enabled }
+        override fun projectFor(session: AgentSession): Project = projectOf(session)
+        override fun projectContextOn(): Boolean = useProjectContext
+        override fun wikiRagOn(): Boolean = com.mbta.app.data.AppPrefs.isWikiRagEnabled(context)
+        override fun currentActiveSessionId(): String = activeSessionId
+        override fun toast(message: String, long: Boolean) = showToast(message, long)
+        override fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) =
+            onNotifyEvent(sessionId, title, body, isUrgent, actions)
+        override fun recordReplyUsage(conn: AiConnection, reply: AgentReply) = recordUsage(conn, reply)
+        override fun sendNextQueued(session: AgentSession, conn: AiConnection, prompt: String) =
+            chatRunner.send(session, conn, prompt)
+        override suspend fun createWorktree(baseDir: String, name: String): OrchWorktree? =
+            GitBridgeClient.createWorktreeInfo(baseDir, name)?.let { OrchWorktree(it.worktreePath, it.branch, it.baseCwd) }
+        override suspend fun mergeWorktree(baseDir: String, wtPath: String, branch: String): Pair<Boolean, String> =
+            GitBridgeClient.mergeWorktree(baseDir, wtPath, branch, removeAfter = true)
+        override suspend fun removeWorktree(baseDir: String, wtPath: String, branch: String): Pair<Boolean, String> =
+            GitBridgeClient.removeWorktree(baseDir, wtPath, branch)
     }
+    val orchRunner = OrchRunner(sessionRepo, chatState, gateway, scope, orchEnv)
+
+    fun runOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String) =
+        orchRunner.run(session, conn, textRaw, text)
+
+    fun stopSubagentRun(sessionId: String, runId: String) = orchRunner.stopSubagentRun(sessionId, runId)
+    fun retrySubagentRun(sessionId: String, runId: String) = orchRunner.retrySubagentRun(sessionId, runId)
+    fun mergeSubagentWorktree(sessionId: String, runId: String) = orchRunner.mergeSubagentWorktree(sessionId, runId)
+    fun removeSubagentWorktree(sessionId: String, runId: String) = orchRunner.removeSubagentWorktree(sessionId, runId)
 
     var isAppForegroundState by remember { mutableStateOf(true) }
 
