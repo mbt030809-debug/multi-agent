@@ -587,6 +587,26 @@ object GitBridgeClient {
         }.getOrDefault("")
     }
 
+    /** 로컬 전역 지침(CLAUDE.md·GEMINI.md 중 최신) 읽기. 브리지 연결 실패 시 null */
+    suspend fun fetchGlobalRules(): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("$BASE/global/rules").get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["rules"]?.jsonPrimitive?.contentOrNull
+            }
+        }.getOrNull()
+    }
+
+    /** 전역 지침을 CLAUDE.md·GEMINI.md 양쪽에 동기화 저장 */
+    suspend fun saveGlobalRules(rules: String): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = buildJsonObject { put("rules", JsonPrimitive(rules)) }.toString()
+            val req = Request.Builder().url("$BASE/global/rules").post(body.toRequestBody(jsonMedia)).build()
+            client.newCall(req).execute().use { it.isSuccessful }
+        }.getOrDefault(false)
+    }
+
     suspend fun fetchQuota(kind: String, force: Boolean = false): QuotaInfo = withContext(Dispatchers.IO) {
         runCatching {
             val f = if (force) "1" else "0"

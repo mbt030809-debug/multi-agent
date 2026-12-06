@@ -412,13 +412,22 @@ class ChatRunner(
         val liveRun = if (isWeb) LiveWebRun(request.webKey, request.connection.kind, ::split) else null
         if (liveRun != null) state.liveWebRuns[session.id] = liveRun else state.liveWebRuns.remove(session.id)
         state.activeJobs[session.id] = scope.launch {
+            // CLI(claude·agy)는 ~/.claude/CLAUDE.md · ~/.gemini/GEMINI.md 를 직접 읽으므로 중복 주입하지 않음.
+            // API 3종은 systemPrompt 필드로, 웹 AI는 세션 첫 일반 턴에 1회 [전역 지침]으로 주입.
+            val globalRules = if (!isBridgeKind && !isSlashCommand) {
+                runCatching { env.fetchGlobalRules() }.getOrDefault("").trim()
+            } else ""
+            val webGlobalPrefix = if (isWeb && globalRules.isNotBlank() &&
+                historyBefore.none { it.role == MessageRole.USER } &&
+                state.globalRulesSent.add(session.id)
+            ) "[전역 지침]\n$globalRules\n\n" else ""
+            val apiSystemPrompt = if (!isWeb && !isBridgeKind && globalRules.isNotBlank()) globalRules else ""
             // 웹·API 세션 첫 턴에는 작업 폴더의 프로젝트 규칙(CLAUDE.md/GEMINI.md 등)을 자동 주입
-            val finalPrompt = if (historyBefore.isEmpty() && !isBridgeKind && effectiveDir.isNotBlank() && env.projectContextOn()) {
+            val projectRulesPrefix = if (!isSlashCommand && historyBefore.isEmpty() && !isBridgeKind && effectiveDir.isNotBlank() && env.projectContextOn()) {
                 val rules = runCatching { env.fetchProjectRules(effectiveDir) }.getOrDefault("")
-                if (rules.isNotBlank()) "[프로젝트 규칙]\n$rules\n\n$effectivePrompt" else effectivePrompt
-            } else {
-                effectivePrompt
-            }
+                if (rules.isNotBlank()) "[프로젝트 규칙]\n$rules\n\n" else ""
+            } else ""
+            val finalPrompt = webGlobalPrefix + projectRulesPrefix + effectivePrompt
             // 셸 명령(TERMUX_CLI)에는 글을 덧붙이면 안 됨. 도구를 직접 지원하는 연결(API·Claude Code)은 도구로 조회하고,
             // 그 밖의 연결(웹·agy)에는 [[WIKI]] 표식 안내를 붙임. 웹·브릿지 세션은 한 번이면 되고, 웹 아닌 API 는 매번 대화를 다시 보냄
             val wikiOn = env.wikiRagOn() && targetConn.kind != ConnectionKind.TERMUX_CLI
@@ -427,7 +436,11 @@ class ChatRunner(
             else if ((isWeb || isBridgeKind) && !state.wikiHinted.add(session.id)) ""
             else WikiLookup.HINT
             val ragPrompt = if (hint.isBlank()) finalPrompt else "$hint\n\n$finalPrompt"
-            val finalRequest = request.copy(prompt = ragPrompt, wikiTools = native)
+            val finalRequest = request.copy(
+                prompt = ragPrompt,
+                systemPrompt = apiSystemPrompt.ifBlank { request.systemPrompt },
+                wikiTools = native
+            )
             val reply = gateway.ask(finalRequest, listener)
             listener.replyArrived = true
             if (liveRun != null) state.liveWebRuns.remove(session.id, liveRun)

@@ -506,6 +506,108 @@ fun SettingsScreen(
                                 }
                             }
                         }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+                        var globalRulesOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isGlobalRulesEnabled(context)) }
+                        var showGlobalRulesDialog by remember { mutableStateOf(false) }
+                        var globalRulesDraft by remember { mutableStateOf("") }
+                        var globalRulesLoading by remember { mutableStateOf(false) }
+                        var globalRulesSaving by remember { mutableStateOf(false) }
+                        var globalRulesStatus by remember { mutableStateOf("") }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("전역 지침 (모든 AI 공통)", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                Text("CLAUDE.md · GEMINI.md 통합 동기화", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        showGlobalRulesDialog = true
+                                        globalRulesLoading = true
+                                        globalRulesStatus = ""
+                                        bridgeScope.launch {
+                                            val fresh = GitBridgeClient.fetchGlobalRules()
+                                            if (fresh != null) {
+                                                com.mbta.app.data.AppPrefs.setCachedGlobalRules(context, fresh)
+                                                globalRulesDraft = fresh
+                                                globalRulesStatus = "로컬 파일 최신본 불러옴 (${fresh.length}자)"
+                                            } else {
+                                                globalRulesDraft = com.mbta.app.data.AppPrefs.getCachedGlobalRules(context)
+                                                globalRulesStatus = "브릿지 미연결 — 앱 캐시 표시 중"
+                                            }
+                                            globalRulesLoading = false
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text("보기·편집", fontSize = 11.sp)
+                                }
+                                Switch(
+                                    checked = globalRulesOn,
+                                    onCheckedChange = { enabled ->
+                                        globalRulesOn = enabled
+                                        com.mbta.app.data.AppPrefs.setGlobalRulesEnabled(context, enabled)
+                                    }
+                                )
+                            }
+                        }
+
+                        if (showGlobalRulesDialog) {
+                            AlertDialog(
+                                onDismissRequest = { if (!globalRulesSaving) showGlobalRulesDialog = false },
+                                title = { Text("전역 지침 편집", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+                                text = {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            if (globalRulesLoading) "로컬 파일에서 불러오는 중..." else globalRulesStatus,
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        OutlinedTextField(
+                                            value = globalRulesDraft,
+                                            onValueChange = { globalRulesDraft = it },
+                                            enabled = !globalRulesLoading && !globalRulesSaving,
+                                            placeholder = { Text("모든 AI에게 공통으로 적용할 전역 규칙을 입력하세요", fontSize = 12.sp) },
+                                            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 12.sp),
+                                            modifier = Modifier.fillMaxWidth().height(320.dp)
+                                        )
+                                    }
+                                },
+                                confirmButton = {
+                                    Button(
+                                        enabled = !globalRulesLoading && !globalRulesSaving,
+                                        onClick = {
+                                            globalRulesSaving = true
+                                            bridgeScope.launch {
+                                                com.mbta.app.data.AppPrefs.setCachedGlobalRules(context, globalRulesDraft)
+                                                val ok = GitBridgeClient.saveGlobalRules(globalRulesDraft)
+                                                globalRulesSaving = false
+                                                android.widget.Toast.makeText(
+                                                    context,
+                                                    if (ok) "전역 지침 저장됨 (CLAUDE.md · GEMINI.md 동기화)" else "앱 캐시에만 저장됨 (브릿지 미연결)",
+                                                    android.widget.Toast.LENGTH_SHORT
+                                                ).show()
+                                                if (ok) showGlobalRulesDialog = false
+                                            }
+                                        }
+                                    ) {
+                                        Text(if (globalRulesSaving) "저장 중..." else "저장")
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(
+                                        enabled = !globalRulesSaving,
+                                        onClick = { showGlobalRulesDialog = false }
+                                    ) { Text("닫기") }
+                                }
+                            )
+                        }
                     }
                 }
             }

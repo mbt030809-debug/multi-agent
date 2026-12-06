@@ -65,8 +65,10 @@ class ChatRunnerTest {
         var wiki = ""
         var wikiOn = false
         val wikiQueries = mutableListOf<String>()
+        var globalRules = ""
         override fun wikiRagOn() = wikiOn
         override suspend fun wikiContext(query: String, workDir: String, sessionId: String, explicit: Boolean): String { wikiQueries.add(query); return wiki }
+        override suspend fun fetchGlobalRules(): String = globalRules
         override fun connectionList() = listOf(conn)
         override fun enabledConnections() = listOf(conn)
         override fun projectFor(session: AgentSession) = projects.getValue(session.projectId)
@@ -649,5 +651,48 @@ class ChatRunnerTest {
         assertEquals("/compact", f.direct.requests[0].prompt)
         f.direct.replies[0].complete(AgentReply("압축됨"))
         until { f.state.sendingMap["s"] == false }
+    }
+
+    @Test
+    fun globalRulesApplyToApiSystemPromptAndWebFirstTurnOnlyNotCli() = runBlocking {
+        val rules = "# 전역 규칙\n짧게 답해라"
+
+        // 1) API 연결: systemPrompt 에 실림
+        val apiF = Fixture(this, api)
+        apiF.env.globalRules = rules
+        apiF.runner.send(apiF.session, api, "안녕")
+        until { apiF.direct.replies.size == 1 }
+        assertEquals(rules, apiF.direct.requests[0].systemPrompt)
+        assertEquals("안녕", apiF.direct.requests[0].prompt)
+        apiF.direct.replies[0].complete(AgentReply("응"))
+        until { apiF.state.sendingMap["s"] == false }
+
+        // 2) 웹 AI 연결: 첫 턴에만 [전역 지침] 이 붙고 두 번째 턴에는 안 붙음
+        val webConn = AiConnection(id = "w", name = "웹", kind = ConnectionKind.CLAUDE_WEB)
+        val web = ManualWeb()
+        val webF = Fixture(this, webConn, web = web)
+        webF.env.globalRules = rules
+        webF.runner.send(webF.session, webConn, "첫 질문")
+        until { web.prompts.size == 1 }
+        assertTrue(web.prompts[0].startsWith("[전역 지침]\n$rules"))
+        assertTrue(web.prompts[0].endsWith("첫 질문"))
+        web.reply.complete(AgentReply("첫 답"))
+        until { webF.state.sendingMap["s"] == false }
+
+        webF.runner.send(webF.session, webConn, "둘째 질문")
+        until { web.prompts.size == 2 }
+        assertEquals("둘째 질문", web.prompts[1])
+        web.reply.complete(AgentReply("둘째 답"))
+        until { webF.state.sendingMap["s"] == false }
+
+        // 3) CLI(agy) 연결: 자체 파일로 읽으므로 중복 주입하지 않음
+        val cliF = Fixture(this, agy)
+        cliF.env.globalRules = rules
+        cliF.runner.send(cliF.session, agy, "안녕")
+        until { cliF.direct.replies.size == 1 }
+        assertEquals("", cliF.direct.requests[0].systemPrompt)
+        assertEquals("안녕", cliF.direct.requests[0].prompt)
+        cliF.direct.replies[0].complete(AgentReply("응"))
+        until { cliF.state.sendingMap["s"] == false }
     }
 }

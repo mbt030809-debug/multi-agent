@@ -24,7 +24,7 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 29
+BRIDGE_VERSION = 30
 
 
 
@@ -1490,6 +1490,54 @@ def _scan_skill_dirs(dirs):
     return items
 
 
+_GLOBAL_RULE_FRONTMATTER = "---\ntrigger: always_on\ndescription: 전역 작업 규칙 (CLAUDE.md·GEMINI.md 통합)\n---\n\n"
+
+
+def _strip_rule_frontmatter(text):
+    m = re.match(r"^---\r?\n[\s\S]*?\r?\n---\r?\n*", text or "")
+    return text[m.end():] if m else (text or "")
+
+
+def _default_global_rule_paths():
+    return [
+        os.path.expanduser("~/.claude/CLAUDE.md"),
+        os.path.expanduser("~/.gemini/GEMINI.md"),
+    ]
+
+
+def read_global_rules(paths=None):
+    """CLAUDE.md·GEMINI.md 중 가장 최근에 수정된 파일에서 전역 지침을 읽음 (AI 가 파일 수정 시 즉시 반영)."""
+    cands = [p for p in (paths or _default_global_rule_paths()) if p and os.path.isfile(p)]
+    if not cands:
+        return {"ok": True, "rules": "", "updated_at": 0, "source": ""}
+    newest = max(cands, key=lambda p: os.path.getmtime(p))
+    try:
+        with open(newest, "r", encoding="utf-8", errors="ignore") as f:
+            raw = f.read()
+        body = _strip_rule_frontmatter(raw).strip()
+        return {"ok": True, "rules": body, "updated_at": int(os.path.getmtime(newest)), "source": newest}
+    except Exception as e:
+        return {"ok": False, "rules": "", "error": str(e)}
+
+
+def write_global_rules(content, paths=None):
+    """전역 지침을 CLAUDE.md(본문)와 GEMINI.md(frontmatter+본문) 양쪽에 동시에 동기화 저장."""
+    body = _strip_rule_frontmatter(content or "").strip()
+    targets = paths or _default_global_rule_paths()
+    try:
+        for idx, p in enumerate(targets):
+            if not p:
+                continue
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            is_gemini = p.endswith("GEMINI.md") or (len(targets) > 1 and idx == 1)
+            text = (_GLOBAL_RULE_FRONTMATTER + body + "\n") if (is_gemini and body) else ((body + "\n") if body else "")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(text)
+        return {"ok": True, "updated_at": int(time.time()), "chars": len(body)}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
 def fetch_commands(kind, cwd=""):
     """앱의 / 목록에 보여줄 CLI 의 명령과 스킬: [{command, description, type}] (서브프로세스 없이 즉시 스캔)"""
     items = []
@@ -2022,6 +2070,9 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             return
         if self.path == "/health":
             self._send_json(200, {"status": "ok", "version": BRIDGE_VERSION, "pid": os.getpid(), "endpoints": ["/claude", "/agy", "/exec", "/sessions", "/progress", "/commands", "/project/rules"]})
+        elif self.path.startswith("/global/rules"):
+            self._send_json(200, read_global_rules())
+            return
         elif self.path.startswith("/project/rules"):
             from urllib.parse import urlparse, parse_qs
             qs = parse_qs(urlparse(self.path).query)
@@ -2208,6 +2259,12 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                 job = dict(JOBS_MAP.get(jid, {"status": "error", "error": "job not found"}))
                 if jid in JOBS_MAP:
                     job["job_id"] = jid
+                    cur = JOBS_MAP[jid]
+                    # 앱이 끝난 답을 처음 가져간 시각을 남겨 'AI 가 끝낸 시각 → 앱이 받은 시각' 지연을 잴 수 있게 함
+                    if cur.get("status") in ("done", "error") and not cur.get("cancelled") and not cur.get("fetched_at"):
+                        cur["fetched_at"] = time.time()
+                        lag = int(cur["fetched_at"] - (cur.get("finished_at") or cur["fetched_at"]))
+                        dispatch_note(f"FETCHED {_job_tag(cur)} 앱이 답을 가져감 (END 후 {lag}초)")
             self._send_json(200, job)
         elif self.path.startswith("/sessions"):
             kind = "claude" if "kind=claude" in self.path else ("agy" if "kind=agy" in self.path else "all")
@@ -2278,6 +2335,11 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": True, "path": disp, "abs_path": real})
             except Exception as e:
                 self._send_json(500, {"error": str(e)})
+            return
+
+        if self.path == "/global/rules":
+            res = write_global_rules(str(data.get("rules") or ""))
+            self._send_json(200 if res.get("ok") else 500, res)
             return
 
         if self.path == "/upload":

@@ -65,6 +65,27 @@ class AgySpillTests(unittest.TestCase):
             self.assertIn("/compact", claude_names)
             self.assertIn("/my-custom-skill", claude_names)
 
+    def test_global_rules_read_picks_newest_and_write_syncs_both(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            claude_md = os.path.join(tmp, "CLAUDE.md")
+            gemini_md = os.path.join(tmp, "GEMINI.md")
+            paths = [claude_md, gemini_md]
+            w = bridge.write_global_rules("# 공통 규칙\n- 규칙 A", paths=paths)
+            self.assertTrue(w["ok"])
+            with open(claude_md, encoding="utf-8") as f:
+                c_txt = f.read()
+            with open(gemini_md, encoding="utf-8") as f:
+                g_txt = f.read()
+            self.assertTrue(c_txt.startswith("# 공통 규칙"))
+            self.assertTrue(g_txt.startswith("---\ntrigger: always_on"))
+            self.assertIn("# 공통 규칙", g_txt)
+            # AI 가 CLAUDE.md 를 직접 수정하면 최신 수정본을 읽어 반환
+            with open(claude_md, "w", encoding="utf-8") as f:
+                f.write("# 공통 규칙\n- 규칙 B (AI 수정)\n")
+            os.utime(claude_md, (os.path.getmtime(gemini_md) + 10, os.path.getmtime(gemini_md) + 10))
+            r = bridge.read_global_rules(paths=paths)
+            self.assertIn("규칙 B (AI 수정)", r["rules"])
+
 
 if __name__ == "__main__":
     unittest.main()

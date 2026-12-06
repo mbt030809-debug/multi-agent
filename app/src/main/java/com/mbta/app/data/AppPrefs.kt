@@ -9,6 +9,8 @@ object AppPrefs {
 
     private const val KEY_GEMINI_TASK_SESSIONS = "gemini_task_sessions"
     private const val KEY_WIKI_RAG = "wiki_rag_enabled"
+    private const val KEY_GLOBAL_RULES_ENABLED = "global_rules_enabled"
+    private const val KEY_GLOBAL_RULES_CACHE = "global_rules_cache"
     private const val KEY_REFINE_MODEL = "refine_model"
     const val DEFAULT_REFINE_MODEL = "Gemini 4 Hydrogen (Low)"
 
@@ -75,5 +77,17 @@ object AppPrefs {
         context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_WIKI_RAG, true)
     fun setWikiRagEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_WIKI_RAG, enabled).apply()
+    }
+    /** 모든 AI(API·웹·오케스트레이션)에 전역 지침을 자동 적용할지 (기본 켜짐) */
+    fun isGlobalRulesEnabled(context: Context): Boolean =
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_GLOBAL_RULES_ENABLED, true)
+    fun setGlobalRulesEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_GLOBAL_RULES_ENABLED, enabled).apply()
+    }
+    /** 브리지가 꺼져 있을 때 대비한 전역 지침 로컬 캐시 */
+    fun getCachedGlobalRules(context: Context): String =
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getString(KEY_GLOBAL_RULES_CACHE, "").orEmpty()
+    fun setCachedGlobalRules(context: Context, rules: String) {
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putString(KEY_GLOBAL_RULES_CACHE, rules).apply()
     }
 }

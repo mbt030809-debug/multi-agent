@@ -50,6 +50,7 @@ interface OrchEnv {
     suspend fun createWorktree(baseDir: String, name: String): OrchWorktree? = null
     suspend fun mergeWorktree(baseDir: String, wtPath: String, branch: String): Pair<Boolean, String> = false to "미지원"
     suspend fun removeWorktree(baseDir: String, wtPath: String, branch: String): Pair<Boolean, String> = false to "미지원"
+    suspend fun fetchGlobalRules(): String = ""
 }
 
 /**
@@ -131,6 +132,10 @@ class OrchRunner(
                     }
                 }
             }
+            val isSubApi = !effectiveSubConn.usesHiddenWebBridge() &&
+                effectiveSubConn.kind != ConnectionKind.REMOTE_CONTROL &&
+                effectiveSubConn.kind != ConnectionKind.TERMUX_CLI
+            val subGlobalRules = if (isSubApi) runCatching { env.fetchGlobalRules() }.getOrDefault("").trim() else ""
             val reply = gateway.ask(
                 AgentRequest(
                     connection = effectiveSubConn,
@@ -143,7 +148,8 @@ class OrchRunner(
                     sessionId = "${session.id}_sub_${cfg.uid}",
                     cwd = subCwd,
                     effort = cfg.effort,
-                    skipPermissions = session.skipPermissions
+                    skipPermissions = session.skipPermissions,
+                    systemPrompt = subGlobalRules
                 ),
                 object : AgentListener {
                     override fun onNotice(message: String, long: Boolean) = env.toast(message, long)
@@ -316,6 +322,10 @@ class OrchRunner(
                     val mainUrl = repo.sessions.find { it.id == session.id }?.webConversationUrl.orEmpty()
                     val mainRequestId = if (!isWebMain && effectiveMainConn.kind == ConnectionKind.REMOTE_CONTROL) "req_${UUID.randomUUID()}" else ""
                     if (mainRequestId.isNotBlank()) repo.updateSession(session.id) { it.copy(pendingRequestId = mainRequestId) }
+                    val isMainApi = !isWebMain &&
+                        effectiveMainConn.kind != ConnectionKind.REMOTE_CONTROL &&
+                        effectiveMainConn.kind != ConnectionKind.TERMUX_CLI
+                    val mainGlobalRules = if (isMainApi) runCatching { env.fetchGlobalRules() }.getOrDefault("").trim() else ""
                     val reply = gateway.ask(
                         AgentRequest(
                             connection = effectiveMainConn,
@@ -332,6 +342,7 @@ class OrchRunner(
                             cliSessionId = session.cliSessionId,
                             effort = session.selectedEffort,
                             skipPermissions = session.skipPermissions,
+                            systemPrompt = mainGlobalRules,
                             wikiTools = !isWebMain && env.wikiRagOn() && WikiLookup.hasNativeTools(effectiveMainConn),
                         ),
                         object : AgentListener {

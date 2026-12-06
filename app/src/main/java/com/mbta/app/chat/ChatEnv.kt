@@ -49,4 +49,6 @@ interface ChatEnv {
     val webCancelDelayMs: Long get() = 1200L
     /** 작업 폴더의 프로젝트 규칙 파일(CLAUDE.md/GEMINI.md 등) 읽기 */
     suspend fun fetchProjectRules(cwd: String): String = ""
+    /** 전역 지침(CLAUDE.md·GEMINI.md 통합본) 읽기. 꺼져 있거나 없으면 빈 글 */
+    suspend fun fetchGlobalRules(): String = ""
 }

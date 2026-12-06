@@ -278,9 +278,9 @@ object AiApiClient {
 
         try {
             when (connection.kind) {
-                ConnectionKind.CLAUDE_API -> sendClaude(connection, history, userMessage, effort, wikiTools && WikiTools.available())
-                ConnectionKind.OPENAI_API -> sendOpenAi(connection, history, userMessage, effort, wikiTools && WikiTools.available())
-                ConnectionKind.GEMINI_API -> sendGemini(connection, history, userMessage, effort, wikiTools && WikiTools.available())
+                ConnectionKind.CLAUDE_API -> sendClaude(connection, history, userMessage, effort, wikiTools && WikiTools.available(), systemPrompt)
+                ConnectionKind.OPENAI_API -> sendOpenAi(connection, history, userMessage, effort, wikiTools && WikiTools.available(), systemPrompt)
+                ConnectionKind.GEMINI_API -> sendGemini(connection, history, userMessage, effort, wikiTools && WikiTools.available(), systemPrompt)
                 ConnectionKind.TERMUX_CLI -> sendTermuxCli(connection, userMessage)
                 ConnectionKind.REMOTE_CONTROL -> sendRemoteControl(connection, history, userMessage, sessionId, cwd, cliSessionId, effort, skipPermissions, systemPrompt, requestId, reattach, wikiTools)
                 else -> AiReply(text = "", error = "지원하지 않는 연결 형식입니다.")
@@ -297,12 +297,17 @@ object AiApiClient {
         history: List<ChatMessage>,
         userMessage: String,
         effort: String = "",
-        wikiTools: Boolean = false
+        wikiTools: Boolean = false,
+        systemPrompt: String = ""
     ): AiReply {
         val url = connection.endpointUrl.ifBlank { defaultEndpointFor(ConnectionKind.CLAUDE_API) }
         val model = connection.model.ifBlank { defaultModelFor(ConnectionKind.CLAUDE_API) }
-        val systemText = history.filter { it.role == MessageRole.SYSTEM }
-            .joinToString("\n\n") { stripAtt(it.content) }
+        val systemText = listOfNotNull(
+            systemPrompt.trim().takeIf { it.isNotBlank() },
+            history.filter { it.role == MessageRole.SYSTEM }
+                .joinToString("\n\n") { stripAtt(it.content) }
+                .takeIf { it.isNotBlank() }
+        ).joinToString("\n\n")
 
         val msgs = mutableListOf<JsonElement>()
         history.filter { it.role != MessageRole.SYSTEM }.forEach { msg ->
@@ -393,12 +398,19 @@ object AiApiClient {
         history: List<ChatMessage>,
         userMessage: String,
         effort: String = "",
-        wikiTools: Boolean = false
+        wikiTools: Boolean = false,
+        systemPrompt: String = ""
     ): AiReply {
         val url = connection.endpointUrl.ifBlank { defaultEndpointFor(ConnectionKind.OPENAI_API) }
         val model = connection.model.ifBlank { defaultModelFor(ConnectionKind.OPENAI_API) }
 
         val msgs = mutableListOf<JsonElement>()
+        if (systemPrompt.isNotBlank()) {
+            msgs.add(buildJsonObject {
+                put("role", JsonPrimitive("system"))
+                put("content", JsonPrimitive(systemPrompt.trim()))
+            })
+        }
         history.forEach { msg ->
             val roleStr = when (msg.role) {
                 MessageRole.SYSTEM -> "system"
@@ -478,14 +490,19 @@ object AiApiClient {
         history: List<ChatMessage>,
         userMessage: String,
         effort: String = "",
-        wikiTools: Boolean = false
+        wikiTools: Boolean = false,
+        systemPrompt: String = ""
     ): AiReply {
         val baseUrl = connection.endpointUrl.ifBlank { defaultEndpointFor(ConnectionKind.GEMINI_API) }.trimEnd('/')
         val model = connection.model.ifBlank { defaultModelFor(ConnectionKind.GEMINI_API) }
         val url = "$baseUrl/models/$model:generateContent?key=${connection.apiKey.trim()}"
 
-        val systemText = history.filter { it.role == MessageRole.SYSTEM }
-            .joinToString("\n\n") { stripAtt(it.content) }
+        val systemText = listOfNotNull(
+            systemPrompt.trim().takeIf { it.isNotBlank() },
+            history.filter { it.role == MessageRole.SYSTEM }
+                .joinToString("\n\n") { stripAtt(it.content) }
+                .takeIf { it.isNotBlank() }
+        ).joinToString("\n\n")
 
         val contents = mutableListOf<JsonElement>()
         history.filter { it.role != MessageRole.SYSTEM }.forEach { msg ->

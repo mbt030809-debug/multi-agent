@@ -451,6 +451,17 @@ fun MainScreen(
     // 오케스트레이션과 일반 대화 러너는 서로를 부르므로, 러너는 아래 chatEnv 뒤에 대입
     lateinit var chatRunner: ChatRunner
 
+    suspend fun loadGlobalRulesForSend(): String {
+        if (!com.mbta.app.data.AppPrefs.isGlobalRulesEnabled(context)) return ""
+        val fresh = GitBridgeClient.fetchGlobalRules()
+        return if (fresh != null) {
+            com.mbta.app.data.AppPrefs.setCachedGlobalRules(context, fresh)
+            fresh
+        } else {
+            com.mbta.app.data.AppPrefs.getCachedGlobalRules(context)
+        }
+    }
+
     val orchEnv = object : OrchEnv {
         override fun connectionList(): List<AiConnection> = connections
         override fun enabledConnections(): List<AiConnection> = connections.filter { it.enabled }
@@ -470,6 +481,7 @@ fun MainScreen(
             GitBridgeClient.mergeWorktree(baseDir, wtPath, branch, removeAfter = true)
         override suspend fun removeWorktree(baseDir: String, wtPath: String, branch: String): Pair<Boolean, String> =
             GitBridgeClient.removeWorktree(baseDir, wtPath, branch)
+        override suspend fun fetchGlobalRules(): String = loadGlobalRulesForSend()
     }
     val orchRunner = OrchRunner(sessionRepo, chatState, gateway, scope, orchEnv)
 
@@ -505,6 +517,7 @@ fun MainScreen(
             runOrchestration(session, conn, textRaw, text)
         override suspend fun fetchProjectRules(cwd: String): String =
             GitBridgeClient.fetchProjectRules(cwd)
+        override suspend fun fetchGlobalRules(): String = loadGlobalRulesForSend()
         override fun wikiRagOn(): Boolean = com.mbta.app.data.AppPrefs.isWikiRagEnabled(context)
         override suspend fun wikiContext(query: String, workDir: String, sessionId: String, explicit: Boolean): String =
             if (wikiRagOn()) GitBridgeClient.fetchWikiContext(query, workDir.trimEnd('/').substringAfterLast('/'), sessionId, explicit) else ""
