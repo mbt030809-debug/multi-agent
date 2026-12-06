@@ -351,8 +351,6 @@ fun SettingsScreen(
                     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
                 }
 
-                var autoResume by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isAutoResumeEnabled(context)) }
-
                 var bridgeVersion by remember { mutableStateOf<Int?>(null) }
                 var bridgeChecked by remember { mutableStateOf(false) }
                 val bridgeScope = rememberCoroutineScope()
@@ -465,23 +463,6 @@ fun SettingsScreen(
                             ) {
                                 Text(if (adbWifiEnabled) "설정" else "켜기", fontSize = 11.sp)
                             }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("멈춤 감지 & 자동 재개", fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                            Switch(
-                                checked = autoResume,
-                                onCheckedChange = { enabled ->
-                                    autoResume = enabled
-                                    com.mbta.app.data.AppPrefs.setAutoResumeEnabled(context, enabled)
-                                }
-                            )
                         }
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))

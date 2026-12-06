@@ -41,12 +41,10 @@ interface ChatEnv {
     /** 브리지(CLI·원격) 쪽 세션 취소 */
     suspend fun cancelBridgeSession(sessionId: String)
     /** 일시 오류 자동 재시도 설정 */
-    fun autoResumeEnabled(): Boolean
     /** 오케스트레이션(지휘 메인 + 서브) 실행. text 는 '@' 처리 전 정리된 글 */
     fun startOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String)
 
     /** 자동 재시도 전 대기 시간(ms) */
-    val autoRetryDelayMs: Long get() = 5000L
     /** 웹 중지 뒤 대기열 전송 전 대기 시간(ms) */
     val webCancelDelayMs: Long get() = 1200L
     /** 작업 폴더의 프로젝트 규칙 파일(CLAUDE.md/GEMINI.md 등) 읽기 */

@@ -873,8 +873,6 @@ fun MainScreen(
         override suspend fun cancelBridgeSession(sessionId: String) {
             GitBridgeClient.cancelSession(sessionId)
         }
-        override fun autoResumeEnabled(): Boolean =
-            com.mbta.app.data.AppPrefs.isAutoResumeEnabled(context)
         override fun startOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String) =
             runOrchestration(session, conn, textRaw, text)
         override suspend fun fetchProjectRules(cwd: String): String =

@@ -43,6 +43,12 @@
 
 ## 작업 기록
 
+### 2026-12-06: 자동 재전송 제거·진행 중 요청 끊지 않고 대기열 최우선 배치 (0.8.71-test138, 265)
+- 변경(`chat/ChatRunner.kt`, `ChatEnv.kt`, `ChatRunState.kt`, `data/AppPrefs.kt`, `ui/MainScreen.kt`, `ui/SettingsScreen.kt`, `ui/SessionPane.kt`):
+  - 일시 오류 시 자동으로 `"Keep going"` 을 재전송하던 로직과 설정의 `멈춤 감지 & 자동 재개` 스위치, 오류 세션 진입 시 1회 자동 재가동(`onRetryLast`)을 제거
+  - `sendNow`·`sendQueuedNow` 가 실행 중인 요청을 취소(`cancelSessionTask`)하지 않고 대기열 맨 앞에 넣어 현재 작업이 끝난 직후 바로 이어 보내도록 변경
+- 시험: `ChatRunnerTest`·`HandoffRunnerTest` 갱신, Gradle `testDebugUnitTest` 통과, JS·경계 126건 통과, `assembleRelease` 로컬 빌드 완료. 폰 확인 전
+
 ### 2026-12-06: 앱을 켜도 세션을 눌러야 이어받던 문제 (0.8.71-test136, 263)
 - 증상(사용자): 앱을 켜면 완료 세션 말고는 전체 세션이 바로 새로고침돼야 하는데 세션을 눌러야 함
 - 확인(폰 logcat `MbtARefresh`, 설치한 test135 로그): 앱을 켜면 세션 10개 중 9개를 새로고침한다고 하나 2개는 '연결 없음'으로 건너뛰고, 브릿지 세션 6개는 `cliSessionId` 가 비어(앱에서 새로 만든 세션은 이 번호가 채워지지 않음, '이전 세션 불러오기' 세션만 채워짐) 새로고침이 할 일이 없음. 앱을 닫은 사이 온 답은 되받기(`reattach`, `pendingRequestId`)로만 채워지는데, 시작 때 한 번만 시도했고 클릭해야 `activeSessionId` 효과가 다시 시도함

@@ -65,22 +65,12 @@ class ChatRunner(
                 else env.toast("글은 웹에 전달됐지만 답을 이어받지 못했습니다. 웹 화면을 확인해 주세요.", true)
                 return
             }
-            if (state.sendingMap[sessionId] == true) env.toast("작업 중에는 받지 않아, 멈추고 보냅니다", false)
+            if (state.sendingMap[sessionId] == true) env.toast("작업이 끝나면 바로 보냅니다", false)
         }
         if (state.sendingMap[sessionId] == true) {
-            val job = state.activeJobs[sessionId]
-            val bridgeCancel = cancelSessionTask(session, conn, drainQueue = false, replaced = true)
-            // 중지가 끝나기 전에는 다른 전송이 끼어들지 않게 함 (늦게 도착한 중지가 새 글까지 끊지 않도록)
-            state.sendingMap[sessionId] = true
-            job?.join()
-            bridgeCancel?.join()
-            if (conn.usesHiddenWebBridge()) delay(env.webCancelDelayMs)
-            if (state.sendingMap[sessionId] != true) {
-                // 기다리는 사이에 사용자가 중지를 누르면 보내지 않고 대기열 맨 앞에 남김
-                state.queuedPromptsMap[sessionId] = listOf(textRaw.trim()) + state.queuedPromptsMap[sessionId].orEmpty()
-                return
-            }
-            state.sendingMap[sessionId] = false
+            // 진행 중인 요청은 끊지 않음: 이미 전달된 채로 두고, 끝나는 즉시 이 글을 대기열 맨 앞에서 보냄
+            state.queuedPromptsMap[sessionId] = listOf(textRaw.trim()) + state.queuedPromptsMap[sessionId].orEmpty()
+            return
         }
         val latest = repo.sessions.find { it.id == sessionId } ?: return
         send(latest, conn, textRaw)
@@ -382,25 +372,10 @@ class ChatRunner(
             state.sendingMap[session.id] = false
             if (env.currentActiveSessionId() != session.id && !deferError) state.unreadDoneSessions[session.id] = true
             if (error == null) {
-                state.autoRetryCountMap[session.id] = 0
                 if (startWikiLookup(assistantMsg.content)) return
                 notifyAnswered(assistantMsg.content, quickRepliesOf(assistantMsg.content))
             } else if (!deferError) {
                 env.notifyEvent(session.id, "❌ ${targetConn.labelIn(env.connectionList())} 작업 오류", error.take(140), true, listOf("Keep going"))
-                val autoResumeOn = env.autoResumeEnabled()
-                val isTransient = Regex("(timeout|timed out|rate.?limit|429|502|503|overloaded|connection|reset|broken pipe|eof|job not found)", RegexOption.IGNORE_CASE)
-                    .containsMatchIn(error)
-                val retries = state.autoRetryCountMap[session.id] ?: 0
-                if (autoResumeOn && isTransient && retries < 2) {
-                    state.autoRetryCountMap[session.id] = retries + 1
-                    scope.launch {
-                        delay(env.autoRetryDelayMs)
-                        val latestSess = repo.sessions.find { it.id == session.id }
-                        if (latestSess != null && state.sendingMap[session.id] != true) {
-                            send(latestSess, conn, "Keep going")
-                        }
-                    }
-                }
             }
             sendNextQueued()
         }
@@ -596,34 +571,16 @@ class ChatRunner(
         return bridgeCancel
     }
 
-    /** 대기열의 idx 번째 항목을 지금 바로 보냄. 실행 중이던 작업은 '취소됨'이 아니라 '대체됨'으로 남김 */
+    /** 대기열의 idx 번째 항목을 가장 먼저 보냄. 진행 중인 작업은 끊지 않고, 끝나는 즉시 이어서 보냄 */
     fun sendQueuedNow(session: AgentSession, conn: AiConnection, idx: Int) {
         val cur = state.queuedPromptsMap[session.id].orEmpty()
         val msg = cur.getOrNull(idx) ?: return
-        state.queuedPromptsMap[session.id] = cur.filterIndexed { i, _ -> i != idx }
+        val rest = cur.filterIndexed { i, _ -> i != idx }
         if (state.sendingMap[session.id] != true) {
+            state.queuedPromptsMap[session.id] = rest
             send(repo.sessions.find { it.id == session.id } ?: session, conn, msg)
             return
         }
-        val lock = state.sendNowLocks.getOrPut(session.id) { Mutex() }
-        scope.launch {
-            lock.withLock {
-                val job = state.activeJobs[session.id]
-                // 바로 보낼 항목을 이어서 보내므로 대기열 자동 처리는 하지 않음
-                val bridgeCancel = cancelSessionTask(session, conn, drainQueue = false, replaced = true)
-                // 끊기가 끝나기 전에는 다른 전송이 끼어들지 않게 하고, 늦게 도착한 중지가 새 글을 끊지 않게 기다림
-                state.sendingMap[session.id] = true
-                job?.join()
-                bridgeCancel?.join()
-                if (conn.usesHiddenWebBridge()) delay(env.webCancelDelayMs)
-                if (state.sendingMap[session.id] != true) {
-                    // 기다리는 사이 사용자가 중지를 누르면 보내지 않고 대기열 맨 앞에 남김
-                    state.queuedPromptsMap[session.id] = listOf(msg) + state.queuedPromptsMap[session.id].orEmpty()
-                    return@withLock
-                }
-                state.sendingMap[session.id] = false
-                send(repo.sessions.find { it.id == session.id } ?: session, conn, msg)
-            }
-        }
+        state.queuedPromptsMap[session.id] = listOf(msg) + rest
     }
 }

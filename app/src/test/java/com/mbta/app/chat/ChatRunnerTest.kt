@@ -60,7 +60,6 @@ class ChatRunnerTest {
         val notices = mutableListOf<String>()
         val usage = mutableListOf<AgentReply>()
         val orchestrated = mutableListOf<String>()
-        var autoResume = true
         var projects = mapOf("p" to Project(id = "p", name = "내 프로젝트", memoryText = "세션 프로젝트 지침"))
         var contextOn = false
         var wiki = ""
@@ -84,9 +83,7 @@ class ChatRunnerTest {
             return acceptInsert
         }
         override suspend fun cancelBridgeSession(sessionId: String) {}
-        override fun autoResumeEnabled() = autoResume
         override fun startOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String) { orchestrated.add(text) }
-        override val autoRetryDelayMs = 0L
         override val webCancelDelayMs = 0L
     }
 
@@ -130,15 +127,20 @@ class ChatRunnerTest {
     private suspend fun until(condition: () -> Boolean) = withTimeout(5000L) { while (!condition()) yield() }
 
     @Test
-    fun sendNowStopsAndSendsAheadOfQueueWhenInsertIsNotPossible() = runBlocking {
+    fun sendNowDoesNotCutTheRunningRequestAndGoesFirstRightAfterIt() = runBlocking {
         val f = Fixture(this, api)
         f.runner.send(f.session, api, "하나")
         f.runner.send(f.session, api, "대기")
         until { f.direct.replies.size == 1 }
         f.runner.sendNow(f.session, api, "Keep going")
+        repeat(100) { yield() }
+        // 진행 중인 요청은 그대로 전달된 상태, 새 글은 맨 앞에서 기다림
+        assertEquals(1, f.direct.requests.size)
+        assertEquals(listOf("Keep going", "대기"), f.state.queuedPromptsMap["s"])
+        assertFalse(f.texts.contains(InterruptedMessages.CANCELLED) || f.texts.contains(InterruptedMessages.REPLACED))
+        f.direct.replies[0].complete(AgentReply("답1"))
         until { f.direct.replies.size == 2 }
         assertEquals("Keep going", f.direct.requests[1].prompt)
-        assertEquals(listOf("대기"), f.state.queuedPromptsMap["s"])
         f.direct.replies[1].complete(AgentReply("답2"))
         until { f.direct.replies.size == 3 }
         f.direct.replies[2].complete(AgentReply("답3"))
@@ -253,19 +255,20 @@ class ChatRunnerTest {
     }
 
     @Test
-    fun sendQueuedNowStopsCurrentAndSendsThatItem() = runBlocking {
+    fun sendQueuedNowMovesThatItemFirstWithoutCuttingTheRunningRequest() = runBlocking {
         val f = Fixture(this, api)
         f.runner.send(f.session, api, "하나")
         f.runner.send(f.session, api, "둘")
         f.runner.send(f.session, api, "셋")
         until { f.direct.replies.size == 1 }
         f.runner.sendQueuedNow(f.session, api, 1)
+        repeat(100) { yield() }
+        assertEquals(1, f.direct.requests.size)
+        assertEquals(listOf("셋", "둘"), f.state.queuedPromptsMap["s"])
+        assertFalse(f.texts.contains(InterruptedMessages.REPLACED))
+        f.direct.replies[0].complete(AgentReply("답1"))
         until { f.direct.replies.size == 2 }
         assertEquals("셋", f.direct.requests[1].prompt)
-        assertEquals(listOf("둘"), f.state.queuedPromptsMap["s"])
-        // 사용자가 누른 중지가 아니므로 '취소됨'이 아니라 '대체됨'으로 남음
-        assertTrue(f.texts.contains(InterruptedMessages.REPLACED))
-        assertFalse(f.texts.contains(InterruptedMessages.CANCELLED))
         f.direct.replies[1].complete(AgentReply("답3"))
         until { f.direct.replies.size == 3 }
         f.direct.replies[2].complete(AgentReply("답2"))
@@ -273,16 +276,14 @@ class ChatRunnerTest {
     }
 
     @Test
-    fun transientErrorRetriesTwiceOnly() = runBlocking {
+    fun deliveredRequestIsNeverResentAutomaticallyEvenIfTheAnswerFails() = runBlocking {
         val f = Fixture(this, api)
         f.runner.send(f.session, api, "질문")
-        for (i in 0..2) {
-            until { f.direct.replies.size == i + 1 }
-            f.direct.replies[i].complete(AgentReply("", error = "429 rate limit"))
-            until { f.state.sendingMap["s"] != true || f.direct.replies.size > i + 1 }
-        }
+        until { f.direct.replies.size == 1 }
+        f.direct.replies[0].complete(AgentReply("", error = "429 rate limit"))
+        until { f.state.sendingMap["s"] == false }
         repeat(200) { yield() }
-        assertEquals(listOf("질문", "Keep going", "Keep going"), f.direct.requests.map { it.prompt })
+        assertEquals(listOf("질문"), f.direct.requests.map { it.prompt })
         assertTrue(f.session.messages.last().isError)
     }
 

@@ -1088,13 +1088,6 @@ fun SessionPane(
             if (connection.kind == ConnectionKind.REMOTE_CONTROL || connection.kind == ConnectionKind.TERMUX_CLI) {
                 BridgeBar(sessionKey = session.id)
             }
-            // 세션에 처음 들어왔을 때 실제 오류(isError = true: Job not found, 재시작 중단 등)면 1회 자동 재가동 (정지 취소는 isError = false)
-            LaunchedEffect(session.id) {
-                val lastMessage = session.messages.lastOrNull()
-                if (!isSending && lastMessage?.isError == true) {
-                    onRetryLast()
-                }
-            }
             if (connection.usesHiddenWebBridge()) {
                 ReconnectBar(
                     headlessWebBridge, com.mbta.app.model.webSessionKey(connection.id, session.id), session.webConversationUrl,

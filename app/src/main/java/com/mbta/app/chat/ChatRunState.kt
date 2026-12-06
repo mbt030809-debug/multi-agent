@@ -33,5 +33,4 @@ class ChatRunState {
     /** 답이 끝났지만 화면에서 보지 않은 세션 */
     val unreadDoneSessions = mutableStateMapOf<String, Boolean>()
     /** 일시 오류로 자동 재시도한 횟수 (세션별, 성공하면 0) */
-    val autoRetryCountMap = mutableStateMapOf<String, Int>()
 }
