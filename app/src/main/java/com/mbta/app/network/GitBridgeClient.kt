@@ -136,20 +136,41 @@ object GitBridgeClient {
         }
     }
 
+    data class FetchedBridgeSession(
+        val messages: List<com.mbta.app.model.ChatMessage>,
+        val cliSessionId: String = ""
+    )
+
     suspend fun fetchSessionMessages(
         kind: String,
         sessionId: String,
         agentName: String
-    ): List<com.mbta.app.model.ChatMessage> = withContext(Dispatchers.IO) {
-        if (sessionId.isBlank()) return@withContext emptyList()
+    ): List<com.mbta.app.model.ChatMessage> =
+        fetchSessionMessagesWithId(kind, sessionId, agentName).messages
+
+    suspend fun fetchSessionMessagesWithId(
+        kind: String,
+        sessionId: String,
+        agentName: String,
+        mbtaSessionId: String = ""
+    ): FetchedBridgeSession = withContext(Dispatchers.IO) {
+        if (sessionId.isBlank() && mbtaSessionId.isBlank()) return@withContext FetchedBridgeSession(emptyList())
         try {
             val encoded = java.net.URLEncoder.encode(sessionId, "UTF-8")
-            val req = Request.Builder().url("$BASE/session_messages?kind=$kind&id=$encoded").get().build()
+            val encodedMbta = java.net.URLEncoder.encode(mbtaSessionId, "UTF-8")
+            val url = if (mbtaSessionId.isNotBlank()) {
+                "$BASE/session_messages?kind=$kind&id=$encoded&mbta_session_id=$encodedMbta"
+            } else {
+                "$BASE/session_messages?kind=$kind&id=$encoded"
+            }
+            val req = Request.Builder().url(url).get().build()
             client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@withContext emptyList()
+                if (!resp.isSuccessful) return@withContext FetchedBridgeSession(emptyList())
                 val raw = resp.body?.string().orEmpty()
-                val arr = json.parseToJsonElement(raw).jsonObject["messages"]?.jsonArray ?: return@withContext emptyList()
-                arr.mapNotNull { el ->
+                val root = json.parseToJsonElement(raw).jsonObject
+                val resolvedSid = root["cli_session_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val arr = root["messages"]?.jsonArray ?: return@withContext FetchedBridgeSession(emptyList(), resolvedSid)
+                val msgs = arr.mapNotNull { el ->
                     val obj = el.jsonObject
                     val roleStr = obj["role"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
                     val content = obj["content"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
@@ -162,9 +183,10 @@ object GitBridgeClient {
                         agentName = if (role == com.mbta.app.model.MessageRole.ASSISTANT) agentName else ""
                     )
                 }
+                FetchedBridgeSession(msgs, resolvedSid)
             }
         } catch (_: Exception) {
-            emptyList()
+            FetchedBridgeSession(emptyList())
         }
     }
 

@@ -1,7 +1,11 @@
 import importlib.util
+import json
 import os
 import tempfile
+import threading
 import unittest
+import urllib.request
+from http.server import ThreadingHTTPServer
 
 BRIDGE_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../scripts/mbta-bridge.py"))
 _spec = importlib.util.spec_from_file_location("mbta_bridge_spill_test", BRIDGE_PATH)
@@ -21,6 +25,30 @@ class AgySpillTests(unittest.TestCase):
             self.assertIn(fpath, short_prompt)
             with open(fpath, encoding="utf-8") as f:
                 self.assertEqual(f.read(), big)
+
+    def test_session_messages_resolves_cli_sid_from_mbta_session_id(self):
+        orig_load_sessions = bridge.load_sessions
+        orig_load_claude = bridge.load_claude_messages
+        try:
+            bridge.load_sessions = lambda: {"claude:sess_old": "cli-mapped-42"}
+            bridge.load_claude_messages = lambda sid: [{"role": "assistant", "content": f"loaded:{sid}"}]
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), bridge.BridgeHandler)
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}/session_messages?kind=claude&id=&mbta_session_id=sess_old"
+                ) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(body["cli_session_id"], "cli-mapped-42")
+                self.assertEqual(body["messages"], [{"role": "assistant", "content": "loaded:cli-mapped-42"}])
+            finally:
+                srv.shutdown()
+                srv.server_close()
+        finally:
+            bridge.load_sessions = orig_load_sessions
+            bridge.load_claude_messages = orig_load_claude
 
 
 if __name__ == "__main__":

@@ -813,10 +813,19 @@ fun MainScreen(
                     onResult = mergeFetched
                 )
             }
-        } else if (!conn.usesHiddenWebBridge() && sess.cliSessionId.isNotBlank()) {
+        } else if (!conn.usesHiddenWebBridge() && conn.kind == ConnectionKind.REMOTE_CONTROL) {
             val bridgeKind = conn.bridgeKind()
             scope.launch {
-                mergeFetched(GitBridgeClient.fetchSessionMessages(bridgeKind, sess.cliSessionId, conn.name))
+                val fetched = GitBridgeClient.fetchSessionMessagesWithId(
+                    kind = bridgeKind,
+                    sessionId = sess.cliSessionId,
+                    agentName = conn.name,
+                    mbtaSessionId = sess.id
+                )
+                if (sess.cliSessionId.isBlank() && fetched.cliSessionId.isNotBlank()) {
+                    sessionRepo.updateSession(sess.id) { it.copy(cliSessionId = fetched.cliSessionId) }
+                }
+                mergeFetched(fetched.messages)
             }
         }
     }

@@ -24,7 +24,7 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 27
+BRIDGE_VERSION = 28
 
 
 
@@ -2086,8 +2086,12 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             qs = parse_qs(urlparse(self.path).query)
             kind = (qs.get("kind") or ["agy"])[0]
             sid = (qs.get("id") or [""])[0]
-            msgs = load_agy_messages(sid) if kind == "agy" else load_claude_messages(sid)
-            self._send_json(200, {"messages": msgs})
+            mbta_sid = (qs.get("mbta_session_id") or [""])[0]
+            if not sid and mbta_sid:
+                with SESSION_LOCK:
+                    sid = load_sessions().get(f"{kind}:{mbta_sid}", "")
+            msgs = (load_agy_messages(sid) if kind == "agy" else load_claude_messages(sid)) if sid else []
+            self._send_json(200, {"messages": msgs, "cli_session_id": sid})
         elif self.path.startswith("/knowledge/search"):
             from urllib.parse import urlparse, parse_qs
             qs = parse_qs(urlparse(self.path).query)

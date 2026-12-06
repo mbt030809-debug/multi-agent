@@ -9,8 +9,8 @@
 ## 현재 상태 (2026-12-06)
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
-- 폰: `0.8.71-test140` (`versionCode` 267) 설치됨 (2026-12-06, ADB 확인), 로컬 브리지 v27 실행 중
-- 최신 시험판: `0.8.71-test141` (`versionCode` 268) — `restructure-3-2`에서 로컬 빌드 완료 (`~/mbta-serve/MbtA-0.8.71-test141.apk`)
+- 폰: `0.8.71-test141` (`versionCode` 268) 설치됨 (2026-12-06, ADB 확인), 로컬 브리지 v27 실행 중
+- 최신 시험판: `0.8.71-test142` (`versionCode` 269, 브리지 v28 포함) — `restructure-3-2`에서 로컬 빌드 완료 (`~/mbta-serve/MbtA-0.8.71-test142.apk`)
 - 로컬 작업 브랜치: `restructure-3-2` (v0.8.70은 [PR #24](https://github.com/mbt030809-debug/multi-agent/pull/24)로 `main`에 병합됨)
 
 ## 앞으로 할 일
@@ -42,6 +42,15 @@
 - [ ] 보고 있지 않은 세션이나 다른 앱에 30초 넘게 다녀오면 웹이 닫혀 다시 불러올 수 있음 (유지 시 메모리·배터리 증가와 트레이드오프)
 
 ## 작업 기록
+
+### 2026-12-06: 실기기 로그 점검 및 기존 브리지 세션 새로고침 보강 (브리지 v28, 0.8.71-test142, 269)
+- 실기기 확인(ADB, `test141` + 브리지 `v27`):
+  - `MbtARefresh`: 새 응답을 받은 브리지 세션(`MbtA(1696eb)`, `키보드(79ef23)`)은 `cli=true` 로 자동 저장 확인
+  - `WikiGraph`: 캔버스 터치(`touchstart`/`touchend`) 및 렌더 루프(`프레임=236`, `터치=2`) 정상 동작 확인
+- 보강(기존 `cliSessionId` 가 비어 있는 과거 브리지 세션 새로고침):
+  - `scripts/mbta-bridge.py` (v28): `/session_messages` 가 `mbta_session_id` 로 `bridge-sessions.json` 매핑을 찾아 조회하고 `cli_session_id` 를 함께 반환
+  - `network/GitBridgeClient.kt`·`ui/MainScreen.kt`: `cliSessionId` 가 비어 있는 브리지 세션도 `mbta_session_id` 로 새로고침하고 반환된 `cli_session_id` 를 세션에 자동 저장
+- 시험: 브리지 단위 테스트 58건(`test_agy_spill.py` +1), 경계 테스트 9건, Gradle `testDebugUnitTest`·`assembleRelease` 로컬 빌드 통과. `test142` 설치·브리지 v28 재시작 후 실기기 확인 전
 
 ### 2026-12-06: 명령 바로보내기 즉시 중단·전송 복원 및 대기열 디스크 영속화 (0.8.71-test141, 268)
 - 버그 1(`chat/ChatRunner.kt`): `sendNow`·`sendQueuedNow` 가 실행 중인 요청을 `replaced = true` 로 중단한 뒤 즉시 새 명령을 전송하도록 복원 (대기열 최우선 배치만 하던 `test138` 동작 되돌림)
