@@ -10,7 +10,7 @@
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
 - 폰: `0.8.71-test141` (`versionCode` 268) 설치됨 (2026-12-06, ADB 확인), 로컬 브리지 v27 실행 중
-- 최신 시험판: `0.8.71-test144` (`versionCode` 271, 브리지 v29 포함) — `restructure-3-2`에서 로컬 빌드 완료 (`~/mbta-serve/MbtA-0.8.71-test144.apk`)
+- 최신 시험판: `0.8.71-test145` (`versionCode` 272, 브리지 v30 포함) — `restructure-3-2`에서 로컬 빌드 완료 (`~/mbta-serve/MbtA-0.8.71-test145.apk`)
 - 로컬 작업 브랜치: `restructure-3-2` (v0.8.70은 [PR #24](https://github.com/mbt030809-debug/multi-agent/pull/24)로 `main`에 병합됨)
 
 ## 앞으로 할 일
@@ -43,6 +43,16 @@
 
 ## 작업 기록
 
+### 2026-12-06: 전역 지침 통합(CLAUDE.md·GEMINI.md) 및 모든 AI 자동 적용·설정 편집기 (브리지 v30, 0.8.71-test145, 272)
+- 로컬 파일 통합: `~/.claude/CLAUDE.md` 와 `~/.gemini/GEMINI.md` (`~/.gemini/config/rules/global.md` 심볼릭 링크)를 1~14번 통합 규칙으로 동기화 (`GEMINI.md` 는 `trigger: always_on` frontmatter 유지)
+- 브리지(`scripts/mbta-bridge.py`, v30): `GET /global/rules` (두 파일 중 최신 수정본 읽기 → AI 가 파일을 수정해도 즉시 반영), `POST /global/rules` (양쪽 파일 동시 동기화 저장) 추가
+- 모든 AI 적용:
+  - API 3종(`network/AiApiClient.kt`): `sendClaude`(`system`), `sendOpenAi`(`role: system`), `sendGemini`(`systemInstruction`)에 `systemPrompt` 전달
+  - 웹 AI(`chat/ChatRunner.kt`): 세션 첫 일반 턴에 `[전역 지침]` 1회 주입 (슬래시 명령·이후 턴 제외), CLI 는 로컬 파일 자동 로드로 중복 생략
+  - 오케스트레이션(`orch/OrchRunner.kt`): API 메인·서브 호출에도 전역 지침 `systemPrompt` 적용
+- 설정 UI(`ui/SettingsScreen.kt`, `data/AppPrefs.kt`): `전역 지침 (모든 AI 공통)` 켜기/끄기 스위치 + `보기·편집` 실시간 동기화 다이얼로그 추가 (브리지 미연결 시 로컬 캐시 폴백)
+- 시험: 브리지 단위 테스트 60건(`test_agy_spill.py` +1), 경계 테스트 9건, Gradle `testDebugUnitTest`(`ChatRunnerTest` +1)·`assembleRelease` 로컬 빌드 통과. `test145` 설치·브리지 v30 재시작 후 실기기 확인 전
+
 ### 2026-12-06: `HeadlessWebBridge.kt` 2차 역할별 분할 완료 (동작 변경 없음, APK 미빌드)
 - `webview/HeadlessWebBridge.kt` 에서 3개 역할을 확장 함수 파일로 분리:
   - `webview/WebHistoryQueries.kt` (591줄): 대화·세션 목록·사이드바 진단·오프라인 상태
@@ -50,6 +60,12 @@
   - `webview/WebQuestionActions.kt` (205줄): 질문 카드 읽기/답변/건너뛰기·동작 버튼 클릭
 - `HeadlessWebBridge.kt`: 최초 4,293줄 → 1차 2,676줄 → **1,755줄** (총 -2,538줄, -59%)
 - `docs/ARCHITECTURE.md` 표 갱신(4단계 완료), JS·경계 126건 및 Gradle `testDebugUnitTest` 통과
+
+### 2026-12-07: 질문창이 뜨면 채팅 입력창 숨김, 질문창의 제목·닫기·답변 전송을 아래로 (0.8.71-test145, 272)
+- 요청(사용자): 질문창이 오면 채팅 입력창은 가리고, 상단의 `AI 질문`·`보내기` 줄은 질문창 하단에 위치
+- `ui/SessionPane.kt`: `questionPanelOpen`(질문창이 열려 있음)일 때 입력창 `Row`(첨부·입력·전송)를 그리지 않음. 질문창 안의 제목 줄(`📋 AI 질문 답변`, `닫기`, `답변 전송`)을 `Column` 맨 아래로 이동(권한 확인 패널도 같은 위치)
+- 시험: Gradle `compileDebugKotlin`·`assembleRelease` 로컬 빌드 통과. 단위 테스트는 이번에 돌리지 않음. 폰 확인 전
+- 참고: 다른 에이전트의 미커밋 변경(`ChatRunner`·`MainScreen` 등)이 작업 폴더에 있는 상태에서 빌드함. 이 APK 에는 그 변경도 들어감
 
 ### 2026-12-06: 슬래시 스킬 로딩 단순화·즉시 스캔 및 WebView 간섭 제거 (브리지 v29, 0.8.71-test144, 271)
 - 증상(사용자): 스킬이 있는데도 목록에 안 뜨고, 스킬 전송이 꼬이거나 강제되는 느낌

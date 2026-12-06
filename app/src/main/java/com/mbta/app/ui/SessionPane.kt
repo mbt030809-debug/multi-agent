@@ -1213,6 +1213,8 @@ fun SessionPane(
                 }
             }
 
+            // 질문창이 떠 있는 동안에는 아래의 채팅 입력창을 가림
+            val questionPanelOpen = detectedQuestion != null && expandedQuestionMsgId == questionKey
             if (detectedQuestion != null && expandedQuestionMsgId == questionKey) {
                 var selectedOpts by remember(questionKey) { mutableStateOf<Set<Int>>(emptySet()) }
                 var customAnswer by remember(questionKey) { mutableStateOf("") }
@@ -1252,92 +1254,6 @@ fun SessionPane(
                                 .padding(horizontal = 14.dp, vertical = 6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = if (detectedQuestion.isPermission) "⚠️ 권한 · 실행 확인" else "📋 AI 질문 답변",
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (detectedQuestion.isPermission) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                                )
-                                if (!detectedQuestion.isPermission) {
-                                androidx.compose.runtime.CompositionLocalProvider(
-                                    androidx.compose.material3.LocalMinimumInteractiveComponentSize provides androidx.compose.ui.unit.Dp.Unspecified
-                                ) {
-                                Row(
-                                    horizontalArrangement = Arrangement.End,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    TextButton(
-                                        modifier = Modifier.height(34.dp),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                        onClick = {
-                                            expandedQuestionMsgId = null
-                                            if (!detectedQuestion.webCard) dismissedQuestionMsgId = questionKey
-                                            else skipWebCard(context, gateway, connection, session.id, onWebQuestionClosed)
-                                        }
-                                    ) { Text(if (detectedQuestion.webCard) "건너뛰기" else "닫기", fontSize = 13.sp) }
-                                    Spacer(modifier = Modifier.size(6.dp))
-                                    Button(
-                                        modifier = Modifier.height(34.dp),
-                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                                        enabled = selectedOpts.isNotEmpty() || customAnswer.isNotBlank(),
-                                        onClick = {
-                                            val chosenText = selectedOpts.sorted().mapNotNull { detectedQuestion.options.getOrNull(it) }
-                                            val replyBody = buildString {
-                                                if (chosenText.isNotEmpty()) {
-                                                    if (chosenText.size == 1) {
-                                                        append(chosenText.first())
-                                                    } else {
-                                                        append("선택:\n")
-                                                        chosenText.forEachIndexed { i, c -> append("${i + 1}. $c\n") }
-                                                    }
-                                                }
-                                                if (customAnswer.isNotBlank()) {
-                                                    if (isNotEmpty()) append("\n\n")
-                                                    append(customAnswer.trim())
-                                                }
-                                            }.trim()
-                                            if (!detectedQuestion.webCard) dismissedQuestionMsgId = questionKey
-                                            expandedQuestionMsgId = null
-                                            if (detectedQuestion.webCard && connection != null) {
-                                                // 웹 화면의 질문 카드에서 직접 선택/입력 (원본이 답을 기다리며 멈춰 있음)
-                                                val webKey = com.mbta.app.model.webSessionKey(connection.id, session.id)
-                                                val idxs = selectedOpts.sorted()
-                                                gateway.answerWebQuestion(webKey, detectedQuestion.title, idxs, customAnswer.trim()) { ok ->
-                                                    if (!ok) {
-                                                        // 실패하면 질문창을 다시 살려 재시도/수동 선택이 가능하게 함
-                                                        expandedQuestionMsgId = questionKey
-                                                        android.widget.Toast.makeText(context, "답하지 못함 · 다시 시도", android.widget.Toast.LENGTH_LONG).show()
-                                                    } else {
-                                                        onWebQuestionClosed()
-                                                    }
-                                                }
-                                            } else if (replyBody.isNotEmpty() && detectedQuestion.step < detectedQuestion.total - 1) {
-                                                // 아직 남은 질문이 있음: 이 답을 모아 두고 다음 질문을 같은 창에 띄움 (아직 보내지 않음)
-                                                askAnswers.add("▪ ${detectedQuestion.title}\n→ $replyBody")
-                                                dismissedQuestionMsgId = ""
-                                                askStep = detectedQuestion.step + 1
-                                                expandedQuestionMsgId = "${lastMsg?.id.orEmpty()}#${detectedQuestion.step + 1}"
-                                            } else if (replyBody.isNotEmpty()) {
-                                                val all = if (detectedQuestion.total > 1) {
-                                                    (askAnswers + "▪ ${detectedQuestion.title}\n→ $replyBody").joinToString("\n\n")
-                                                } else replyBody
-                                                askAnswers.clear()
-                                                onSendMessage(all)
-                                            }
-                                        }
-                                    ) {
-                                        Text("답변 전송")
-                                    }
-                                }
-                                }
-                                }
-                            }
-
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -1503,6 +1419,92 @@ fun SessionPane(
                                 }
 
                             }
+                            // 제목 줄과 닫기·답변 전송은 질문창 맨 아래
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = if (detectedQuestion.isPermission) "⚠️ 권한 · 실행 확인" else "📋 AI 질문 답변",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (detectedQuestion.isPermission) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                                )
+                                if (!detectedQuestion.isPermission) {
+                                androidx.compose.runtime.CompositionLocalProvider(
+                                    androidx.compose.material3.LocalMinimumInteractiveComponentSize provides androidx.compose.ui.unit.Dp.Unspecified
+                                ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    TextButton(
+                                        modifier = Modifier.height(34.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                        onClick = {
+                                            expandedQuestionMsgId = null
+                                            if (!detectedQuestion.webCard) dismissedQuestionMsgId = questionKey
+                                            else skipWebCard(context, gateway, connection, session.id, onWebQuestionClosed)
+                                        }
+                                    ) { Text(if (detectedQuestion.webCard) "건너뛰기" else "닫기", fontSize = 13.sp) }
+                                    Spacer(modifier = Modifier.size(6.dp))
+                                    Button(
+                                        modifier = Modifier.height(34.dp),
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                                        enabled = selectedOpts.isNotEmpty() || customAnswer.isNotBlank(),
+                                        onClick = {
+                                            val chosenText = selectedOpts.sorted().mapNotNull { detectedQuestion.options.getOrNull(it) }
+                                            val replyBody = buildString {
+                                                if (chosenText.isNotEmpty()) {
+                                                    if (chosenText.size == 1) {
+                                                        append(chosenText.first())
+                                                    } else {
+                                                        append("선택:\n")
+                                                        chosenText.forEachIndexed { i, c -> append("${i + 1}. $c\n") }
+                                                    }
+                                                }
+                                                if (customAnswer.isNotBlank()) {
+                                                    if (isNotEmpty()) append("\n\n")
+                                                    append(customAnswer.trim())
+                                                }
+                                            }.trim()
+                                            if (!detectedQuestion.webCard) dismissedQuestionMsgId = questionKey
+                                            expandedQuestionMsgId = null
+                                            if (detectedQuestion.webCard && connection != null) {
+                                                // 웹 화면의 질문 카드에서 직접 선택/입력 (원본이 답을 기다리며 멈춰 있음)
+                                                val webKey = com.mbta.app.model.webSessionKey(connection.id, session.id)
+                                                val idxs = selectedOpts.sorted()
+                                                gateway.answerWebQuestion(webKey, detectedQuestion.title, idxs, customAnswer.trim()) { ok ->
+                                                    if (!ok) {
+                                                        // 실패하면 질문창을 다시 살려 재시도/수동 선택이 가능하게 함
+                                                        expandedQuestionMsgId = questionKey
+                                                        android.widget.Toast.makeText(context, "답하지 못함 · 다시 시도", android.widget.Toast.LENGTH_LONG).show()
+                                                    } else {
+                                                        onWebQuestionClosed()
+                                                    }
+                                                }
+                                            } else if (replyBody.isNotEmpty() && detectedQuestion.step < detectedQuestion.total - 1) {
+                                                // 아직 남은 질문이 있음: 이 답을 모아 두고 다음 질문을 같은 창에 띄움 (아직 보내지 않음)
+                                                askAnswers.add("▪ ${detectedQuestion.title}\n→ $replyBody")
+                                                dismissedQuestionMsgId = ""
+                                                askStep = detectedQuestion.step + 1
+                                                expandedQuestionMsgId = "${lastMsg?.id.orEmpty()}#${detectedQuestion.step + 1}"
+                                            } else if (replyBody.isNotEmpty()) {
+                                                val all = if (detectedQuestion.total > 1) {
+                                                    (askAnswers + "▪ ${detectedQuestion.title}\n→ $replyBody").joinToString("\n\n")
+                                                } else replyBody
+                                                askAnswers.clear()
+                                                onSendMessage(all)
+                                            }
+                                        }
+                                    ) {
+                                        Text("답변 전송")
+                                    }
+                                }
+                                }
+                                }
+                            }
                         }
                     }
                 }
@@ -1562,6 +1564,7 @@ fun SessionPane(
                     }
                 }
             }
+            if (!questionPanelOpen) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1663,6 +1666,7 @@ fun SessionPane(
                         )
                     }
                 }
+            }
             }
         }
     }
