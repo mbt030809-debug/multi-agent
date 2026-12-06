@@ -6,9 +6,13 @@ import org.json.JSONArray
 data class SubDef(val id: String, val aiName: String, val role: String)
 
 /** 메인이 서브에게 내린 작업 지침 하나. after 의 서브가 먼저 끝나야 하고 그 결과를 받음 */
-data class SubTask(val id: String, val task: String, val output: String = "", val after: List<String> = emptyList())
+data class SubTask(val id: String, val task: String, val output: String = "", val after: List<String> = emptyList(), val title: String = "")
 
-data class SubResult(val id: String, val ok: Boolean, val output: String)
+/** 서브 작업 하나의 진행 상태 (체크리스트 표시용) */
+enum class SubStatus { WAITING, RUNNING, DONE, FAILED, SKIPPED }
+
+/** verdict: 서브가 마지막 줄에 쓴 판정(완료·막힘·실패)과 한 줄 요약. 쓰지 않았으면 빈 글 */
+data class SubResult(val id: String, val ok: Boolean, val output: String, val verdict: String = "", val summary: String = "")
 
 sealed class MainReply {
     /** 지침 블록 없음 → 직접 답변 또는 최종 보고 */
@@ -56,7 +60,7 @@ object ConductorProtocol {
             (0 until arr.length()).map { i ->
                 val o = arr.getJSONObject(i)
                 val after = o.optJSONArray("after")?.let { a -> (0 until a.length()).map { a.getString(it).trim() } }.orEmpty()
-                SubTask(o.optString("id").trim(), o.optString("task").trim(), o.optString("output").trim(), after.filter { it.isNotEmpty() }.distinct())
+                SubTask(o.optString("id").trim(), o.optString("task").trim(), o.optString("output").trim(), after.filter { it.isNotEmpty() }.distinct(), o.optString("title").trim())
             }
         } catch (e: Exception) {
             return MainReply.Invalid(preface, "JSON 형식 오류: ${e.message?.take(120) ?: "해석 실패"}")
@@ -116,6 +120,26 @@ object ConductorProtocol {
         return !s.contains(family)
     }
 
+    private val verdictLine = Regex("(?m)^\\s*\\[결과]\\s*(완료|막힘|실패)\\s*[—:\\-]*\\s*(.*)$")
+
+    /** 서브 보고의 마지막 `[결과] 완료|막힘|실패 — 요약` 줄을 읽어 판정을 덧붙임. 막힘·실패면 ok=false (뒤따르는 작업은 보내지 않음) */
+    fun interpret(r: SubResult): SubResult {
+        val m = verdictLine.findAll(r.output).lastOrNull() ?: return r
+        val verdict = m.groupValues[1]
+        return r.copy(ok = r.ok && verdict == "완료", verdict = verdict, summary = m.groupValues[2].trim())
+    }
+
+    /** 체크리스트에 보일 짧은 이름: 메인이 쓴 title, 없으면 task 첫 줄 */
+    fun label(t: SubTask): String = t.title.ifBlank { t.task.lineSequence().first().trim().let { if (it.length > 40) it.take(40) + "…" else it } }
+
+    /** 서브 작업 진행 체크리스트. 순서는 메인이 쓴 순서 */
+    fun checklist(tasks: List<SubTask>, status: Map<String, SubStatus>): String = tasks.joinToString("\n") { t ->
+        val mark = when (status[t.id]) {
+            SubStatus.RUNNING -> "⏳"; SubStatus.DONE -> "✅"; SubStatus.FAILED -> "❌"; SubStatus.SKIPPED -> "⛔"; else -> "⬜"
+        }
+        "$mark ${t.id}: ${label(t)}" + if (t.after.isEmpty()) "" else " (${t.after.joinToString(", ")} 이후)"
+    }
+
     fun clip(text: String, limit: Int): String =
         if (text.length <= limit) text else text.take(limit) + "\n…(길어서 ${text.length - limit}자 생략됨)"
 
@@ -138,8 +162,8 @@ object ConductorProtocol {
         )
         append("A와 B 모두 네가 가진 자체 서브에이전트 기능은 쓰지 않는다.\n")
         append("서브는 너의 대화를 볼 수 없으므로 task 에 필요한 맥락을 모두 담는다.\n\n")
-        append("지침 블록 형식 (첫 줄과 마지막 줄의 표시는 코드 블록 바깥에 그대로 쓴다. after 는 먼저 끝나야 하는 서브 id):\n")
-        append("$OPEN\n```json\n[{\"id\":\"${subs.firstOrNull()?.id ?: "s1"}\",\"task\":\"할 일\",\"output\":\"보고 형식\",\"after\":[]}]\n```\n$CLOSE")
+        append("지침 블록 형식 (첫 줄과 마지막 줄의 표시는 코드 블록 바깥에 그대로 쓴다. title 은 화면 체크리스트에 보일 짧은 이름, after 는 먼저 끝나야 하는 서브 id):\n")
+        append("$OPEN\n```json\n[{\"id\":\"${subs.firstOrNull()?.id ?: "s1"}\",\"title\":\"짧은 이름\",\"task\":\"할 일\",\"output\":\"보고 형식\",\"after\":[]}]\n```\n$CLOSE")
     }
 
     fun userPrompt(instructions: String, context: String, request: String): String =
@@ -150,7 +174,7 @@ object ConductorProtocol {
         val perResult = minOf(REPORT_LIMIT, REPORT_TOTAL_LIMIT / maxOf(1, results.size))
         results.forEach { r ->
             val task = tasks.firstOrNull { it.id == r.id }
-            append("\n### ${r.id} (${if (r.ok) "완료" else "실패"})\n")
+            append("\n### ${r.id} (${r.verdict.ifBlank { if (r.ok) "완료" else "실패" }})\n")
             if (task != null) append("맡긴 일: ${clip(task.task, 300)}\n")
             append(clip(r.output, perResult)).append("\n")
         }
@@ -177,6 +201,7 @@ object ConductorProtocol {
         }
         append("■ 작업: ").append(task.task).append("\n")
         if (task.output.isNotBlank()) append("■ 보고 형식: ").append(task.output).append("\n")
+        append("■ 마지막 줄에 `[결과] 완료|막힘|실패 — 한 줄 요약` 을 쓴다. 다 못 했거나 확인하지 못한 것이 있으면 완료라고 쓰지 않는다.\n")
         dependencies.forEach { d ->
             append("\n■ 먼저 끝난 ${d.id} 의 결과:\n").append(clip(d.output, REPORT_LIMIT)).append("\n")
         }

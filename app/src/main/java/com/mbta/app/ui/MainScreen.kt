@@ -801,7 +801,7 @@ fun MainScreen(
                     }
                 }
 
-                val outcome = com.mbta.app.orch.Conductor(subConfigs.map { it.id }.toSet(), maxRounds, port).run(firstPrompt)
+                val outcome = com.mbta.app.orch.Conductor(subConfigs.map { it.id }.toSet(), maxRounds, port, subTimeoutMs = 20 * 60_000L, subRetries = 1, totalBudgetMs = 90 * 60_000L).run(firstPrompt)
 
                 activeJobs.remove(session.id)
                 val footer = if (outcome.subRunCount == 0) "— 메인 직접 처리 (앱 서브 실행 0개)" else "— 앱 서브 실행 ${outcome.subRunCount}개"

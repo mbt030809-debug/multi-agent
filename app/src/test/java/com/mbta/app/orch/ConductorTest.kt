@@ -76,19 +76,20 @@ class ConductorTest {
         assertEquals("앞", ConductorProtocol.hideBlock("앞\n" + block(two)))
     }
 
-    private class FakePort(val mainReplies: List<String>, val failing: Set<String> = emptySet()) : ConductorPort {
+    private class FakePort(val mainReplies: List<String>, val failing: Set<String> = emptySet(), val outputs: Map<String, String> = emptyMap()) : ConductorPort {
         val mainPrompts = mutableListOf<String>()
         val subCalls = mutableListOf<Pair<String, List<String>>>()
+        val progress = mutableListOf<String>()
         override suspend fun askMain(prompt: String, shownSoFar: String): Pair<String, String?> {
             mainPrompts.add(prompt)
             return mainReplies[mainPrompts.size - 1] to null
         }
         override suspend fun runSub(task: SubTask, dependencies: List<SubResult>, round: Int): SubResult {
             subCalls.add(task.id to dependencies.map { it.output })
-            return SubResult(task.id, task.id !in failing, "결과-${task.id}-$round")
+            return SubResult(task.id, task.id !in failing, outputs[task.id] ?: "결과-${task.id}-$round")
         }
         override fun canRunConcurrently(subId: String) = false
-        override fun showProgress(text: String) {}
+        override fun showProgress(text: String) { progress.add(text) }
     }
 
     @Test
@@ -139,5 +140,110 @@ class ConductorTest {
         assertEquals(listOf("s1"), port.subCalls.map { it.first })
         assertEquals(1, out.subRunCount)
         assertTrue(port.mainPrompts[1].contains("실행하지 않았습니다"))
+    }
+
+    @Test
+    fun checklistShowsStatusPerTaskWithTitleOrFirstLine() {
+        val tasks = (ConductorProtocol.parse(block("""[{"id":"s1","title":"자료 조사","task":"긴 설명\n둘째 줄"},{"id":"s2","task":"작성","after":["s1"]}]"""), ids) as MainReply.Delegate).tasks
+        assertEquals("자료 조사", tasks[0].title)
+        assertEquals("⏳ s1: 자료 조사\n⬜ s2: 작성 (s1 이후)", ConductorProtocol.checklist(tasks, mapOf("s1" to SubStatus.RUNNING)))
+        assertEquals("✅ s1: 자료 조사\n⛔ s2: 작성 (s1 이후)", ConductorProtocol.checklist(tasks, mapOf("s1" to SubStatus.DONE, "s2" to SubStatus.SKIPPED)))
+        assertEquals("긴 설명", ConductorProtocol.label(tasks[0].copy(title = "")))
+    }
+
+    @Test
+    fun progressShowsChecklistChangingAsSubsRunAndTranscriptKeepsFinalMarks() = runBlocking {
+        val port = FakePort(listOf(block(two), "보고"), failing = setOf("s1"))
+        val out = Conductor(ids, 3, port).run("x")
+        assertTrue(port.progress.any { it.contains("⏳ s1: 조사") })
+        assertTrue(port.progress.any { it.contains("❌ s1: 조사") })
+        assertTrue(out.transcript.contains("❌ s1: 조사") && out.transcript.contains("⛔ s2: 작성"))
+    }
+
+    @Test
+    fun successfulRunEndsWithAllDoneMarks() = runBlocking {
+        val port = FakePort(listOf(block(two), "보고"))
+        val out = Conductor(ids, 3, port).run("x")
+        assertTrue(out.transcript.contains("✅ s1: 조사\n✅ s2: 작성 (s1 이후)"))
+    }
+
+    @Test
+    fun interpretReadsLastVerdictLineAndNonDoneCountsAsNotOk() {
+        val done = ConductorProtocol.interpret(SubResult("s1", true, "본문\n[결과] 완료 — 파일 3개 수정"))
+        assertEquals(Triple(true, "완료", "파일 3개 수정"), Triple(done.ok, done.verdict, done.summary))
+        val stuck = ConductorProtocol.interpret(SubResult("s1", true, "[결과] 완료 — 처음\n더 해 보니\n[결과] 막힘 - 권한 없음"))
+        assertEquals(Triple(false, "막힘", "권한 없음"), Triple(stuck.ok, stuck.verdict, stuck.summary))
+        val none = SubResult("s1", true, "줄 없음")
+        assertEquals(none, ConductorProtocol.interpret(none))
+        // 이미 실패한 결과는 완료라고 써도 성공이 되지 않음
+        assertTrue(!ConductorProtocol.interpret(SubResult("s1", false, "[결과] 완료 — 거짓")).ok)
+    }
+
+    @Test
+    fun stuckSubSkipsDependentAndReportShowsVerdict() = runBlocking {
+        val port = FakePort(listOf(block(two), "보고"), outputs = mapOf("s1" to "시도함\n[결과] 막힘 — 테스트 서버 없음"))
+        val out = Conductor(ids, 3, port).run("x")
+        assertEquals(listOf("s1"), port.subCalls.map { it.first })
+        assertTrue(port.mainPrompts[1].contains("### s1 (막힘)"))
+        assertTrue(out.transcript.contains("❌ s1: 조사") && out.transcript.contains("⛔ s2: 작성"))
+    }
+
+    @Test
+    fun subPromptAsksForVerdictLineEveryTime() {
+        val def = SubDef("s1", "AI", "")
+        listOf(true, false).forEach { first ->
+            assertTrue(ConductorProtocol.subPrompt(def, SubTask("s1", "할 일"), emptyList(), first, "").contains("[결과] 완료|막힘|실패"))
+        }
+    }
+
+    private class SlowOrFlakyPort(val mainReplies: List<String>, val hangs: Set<String> = emptySet(), val failFirst: Set<String> = emptySet()) : ConductorPort {
+        val prompts = mutableListOf<String>()
+        val calls = mutableListOf<String>()
+        override suspend fun askMain(prompt: String, shownSoFar: String): Pair<String, String?> { prompts.add(prompt); return mainReplies[prompts.size - 1] to null }
+        override suspend fun runSub(task: SubTask, dependencies: List<SubResult>, round: Int): SubResult {
+            calls.add(task.id)
+            if (task.id in hangs) kotlinx.coroutines.delay(60_000)
+            if (task.id in failFirst && calls.count { it == task.id } == 1) return SubResult(task.id, false, "연결 오류")
+            return SubResult(task.id, true, "성공\n[결과] 완료 — 끝")
+        }
+        override fun canRunConcurrently(subId: String) = false
+        override fun showProgress(text: String) {}
+    }
+
+    @Test
+    fun timedOutSubIsFailedNotRetriedAndSkipsDependents() = runBlocking {
+        val port = SlowOrFlakyPort(listOf(block(two), "보고"), hangs = setOf("s1"))
+        val out = Conductor(ids, 3, port, subTimeoutMs = 50, subRetries = 2).run("x")
+        assertEquals(listOf("s1"), port.calls)
+        assertTrue(port.prompts[1].contains("시간 초과") && port.prompts[1].contains("### s1 (실패)"))
+        assertTrue(out.transcript.contains("⛔ s2: 작성"))
+    }
+
+    @Test
+    fun communicationFailureIsRetriedOnceThenSucceeds() = runBlocking {
+        val port = SlowOrFlakyPort(listOf(block(two), "보고"), failFirst = setOf("s1"))
+        val out = Conductor(ids, 3, port, subRetries = 1).run("x")
+        assertEquals(listOf("s1", "s1", "s2"), port.calls)
+        assertTrue(out.transcript.contains("✅ s1: 조사\n✅ s2: 작성"))
+    }
+
+    @Test
+    fun retriesDoNotApplyWhenSubReportedStuck() = runBlocking {
+        val port = FakePort(listOf(block(two), "보고"), outputs = mapOf("s1" to "[결과] 막힘 — 불가"))
+        Conductor(ids, 3, port, subRetries = 3).run("x")
+        assertEquals(listOf("s1"), port.subCalls.map { it.first })
+    }
+
+    @Test
+    fun totalBudgetStopsNewDelegation() = runBlocking {
+        var now = 0L
+        val port = FakePort(listOf(block("""[{"id":"s1","task":"a"}]"""), block("""[{"id":"s2","task":"b"}]""")))
+        val clockPort = object : ConductorPort by port {
+            override suspend fun runSub(task: SubTask, dependencies: List<SubResult>, round: Int): SubResult { now += 40 * 60_000L; return port.runSub(task, dependencies, round) }
+        }
+        val out = Conductor(ids, 5, clockPort, totalBudgetMs = 30 * 60_000L, clock = { now }).run("x")
+        assertTrue(out.hitLimit)
+        assertEquals(1, out.subRunCount)
+        assertTrue(out.transcript.contains("시간 예산(30분)"))
     }
 }
