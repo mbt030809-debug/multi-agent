@@ -146,6 +146,7 @@ import com.mbta.app.model.groupSessionsByFolder
 import com.mbta.app.model.kindBadge
 import com.mbta.app.model.labelIn
 import com.mbta.app.model.normalizedFolderKey
+import com.mbta.app.model.reorderSessionsByNavKey
 import com.mbta.app.model.shortLabel
 import com.mbta.app.model.usesHiddenWebBridge
 import com.mbta.app.network.AiApiClient
@@ -1206,8 +1207,10 @@ fun MainScreen(
                 val tabListState = rememberLazyListState()
                 val tabReorder = rememberDragReorderState(
                     listState = tabListState,
-                    canMove = { key -> validProjectSessions.any { it.id == key } },
-                    onMove = { from, to -> sessionRepo.updateUnsaved { list -> list.moved(from, to) } }
+                    canMove = { key -> navEntries.any { it.key == key } },
+                    onMove = { fromKey, toKey ->
+                        sessionRepo.updateUnsaved { list -> reorderSessionsByNavKey(list, fromKey, toKey) }
+                    }
                 )
                 fun selectSessionFromTab(sess: AgentSession, collapseFolder: Boolean) {
                     unreadDoneSessions.remove(sess.id)
@@ -1250,7 +1253,7 @@ fun MainScreen(
                                         sess.id == primarySession?.id || sess.id == secondarySession?.id
                                     }
                                     Surface(
-                                        modifier = Modifier.reorderItem(tabReorder, sess.id, Orientation.Horizontal),
+                                        modifier = Modifier.reorderItem(tabReorder, entry.key, Orientation.Horizontal),
                                         onClick = { selectSessionFromTab(sess, collapseFolder = true) },
                                         shape = RoundedCornerShape(10.dp),
                                         color = if (isSelected) {
@@ -1298,6 +1301,7 @@ fun MainScreen(
                                         s.id == primarySession?.id || (splitMode != SplitMode.SINGLE && s.id == secondarySession?.id)
                                     }
                                     Surface(
+                                        modifier = Modifier.reorderItem(tabReorder, entry.key, Orientation.Horizontal),
                                         onClick = {
                                             if (isExpanded) {
                                                 expandedFolderKey = null
@@ -1379,14 +1383,22 @@ fun MainScreen(
 
                 // 폴더 그룹을 눌렀을 때만 바로 아래에 같은 폴더의 세션들 표시 (Material3 최소 48dp 터치 여백 제거, 위아래 4dp씩 총 8dp)
                 if (expandedGroup != null) {
+                    val subListState = rememberLazyListState()
+                    val subReorder = rememberDragReorderState(
+                        listState = subListState,
+                        canMove = { key -> expandedGroup.sessions.any { it.id == key } },
+                        onMove = { from, to -> sessionRepo.updateUnsaved { list -> list.moved(from, to) } }
+                    )
                     androidx.compose.runtime.CompositionLocalProvider(
                         androidx.compose.material3.LocalMinimumInteractiveComponentSize provides androidx.compose.ui.unit.Dp.Unspecified
                     ) {
                         LazyRow(
+                            state = subListState,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f))
-                                .padding(vertical = 4.dp),
+                                .padding(vertical = 4.dp)
+                                .reorderContainer(subReorder, Orientation.Horizontal) { sessionRepo.save() },
                             contentPadding = PaddingValues(horizontal = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -1399,6 +1411,7 @@ fun MainScreen(
                                     sess.id == primarySession?.id || sess.id == secondarySession?.id
                                 }
                                 Surface(
+                                    modifier = Modifier.reorderItem(subReorder, sess.id, Orientation.Horizontal),
                                     onClick = { selectSessionFromTab(sess, collapseFolder = false) },
                                     shape = RoundedCornerShape(9.dp),
                                     color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
@@ -1616,6 +1629,23 @@ fun MainScreen(
                         if (targetConn != null) chatRunner.sendQueuedNow(targetSess, targetConn, idx)
                     },
                     onRenameSession = { newTitle -> renameSession(targetSess, newTitle) },
+                    availableFolders = validProjectSessions.map { it.groupFolderKey() }.filter { it.isNotBlank() }.distinct(),
+                    onUpdateSessionFolder = { newDir ->
+                        val norm = normalizedFolderKey(newDir)
+                        sessionRepo.update { list ->
+                            list.map { s ->
+                                if (s.id == targetSess.id) {
+                                    s.copy(
+                                        workDir = norm,
+                                        worktreePath = if (norm != normalizedFolderKey(s.workDir)) "" else s.worktreePath
+                                    )
+                                } else s
+                            }
+                        }
+                        // 변경 후 새 폴더가 2개 이상 묶였으면 펼치고, 1개 이하면 접음
+                        val newCount = if (norm.isBlank()) 0 else sessionRepo.sessions.count { it.groupFolderKey() == norm }
+                        expandedFolderKey = if (newCount >= 2) norm else null
+                    },
                     onStopSubagent = { runId -> stopSubagentRun(targetSess.id, runId) },
                     onResetSubagents = { resetSubConversations(targetSess.id) },
                     onRetrySubagent = { runId -> retrySubagentRun(targetSess.id, runId) },

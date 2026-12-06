@@ -186,3 +186,24 @@ fun groupSessionsByFolder(sessions: List<AgentSession>): List<SessionNavEntry> {
     }
     return result
 }
+
+/**
+ * 상단 탭/사이드바의 navEntry 키("s:<id>" 또는 "f:<folderKey>") 기준으로 드래그 순서 변경.
+ * 폴더 그룹을 옮길 때는 같은 폴더에 속한 모든 세션을 함께 이동해 양방향 드래그가 자연스럽게 동작한다.
+ */
+fun reorderSessionsByNavKey(sessions: List<AgentSession>, fromKey: String, toKey: String): List<AgentSession> {
+    if (fromKey == toKey) return sessions
+    val entries = groupSessionsByFolder(sessions)
+    val fromIdx = entries.indexOfFirst { it.key == fromKey }
+    val toIdx = entries.indexOfFirst { it.key == toKey }
+    if (fromIdx < 0 || toIdx < 0) return sessions
+    val mutable = entries.toMutableList()
+    val moved = mutable.removeAt(fromIdx)
+    mutable.add(toIdx, moved)
+    return mutable.flatMap { e ->
+        when (e) {
+            is SessionNavEntry.Single -> listOf(e.session)
+            is SessionNavEntry.FolderGroup -> e.sessions
+        }
+    }
+}

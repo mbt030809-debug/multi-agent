@@ -10,7 +10,7 @@
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
 - 폰: `0.8.71-test141` (`versionCode` 268) 설치됨 (2026-12-06, ADB 확인), 로컬 브리지 v27 실행 중
-- 최신 시험판: `0.8.71-test161` (`versionCode` 288) — `restructure-3-2` GitHub Actions 빌드 (`~/storage/downloads/MbtA-0.8.71-test161.apk`)
+- 최신 시험판: `0.8.71-test162` (`versionCode` 289) — `restructure-3-2` GitHub Actions 빌드 (`~/storage/downloads/MbtA-0.8.71-test162.apk`)
 - 로컬 작업 브랜치: `restructure-3-2` (v0.8.70은 [PR #24](https://github.com/mbt030809-debug/multi-agent/pull/24)로 `main`에 병합됨)
 
 ## 앞으로 할 일
@@ -42,6 +42,10 @@
 - [ ] 보고 있지 않은 세션이나 다른 앱에 30초 넘게 다녀오면 웹이 닫혀 다시 불러올 수 있음 (유지 시 메모리·배터리 증가와 트레이드오프)
 
 ## 작업 기록
+
+### 2026-12-07: 탭 드래그앤드롭 복구(단독·폴더·하위 세션) 및 세션 이름·폴더 변경 기능 추가 (0.8.71-test162, 289)
+- `model/ProjectSession.kt`·`ui/MainScreen.kt`: `navEntry.key` 기반 드래그 순서 변경(`reorderSessionsByNavKey`)으로 상단 단독 세션·폴더 그룹 및 폴더 하위 세션 드래그앤드롭 이동 복구 (+ `FolderGroupTest` 단위 테스트)
+- `ui/SessionPane.kt`·`ui/MainScreen.kt`: 세션 이름 변경 다이얼로그에 작업 폴더 변경(`WorkDirField` + 기존 폴더 빠른 선택·`폴더 없음`) 추가, 변경 즉시 폴더 묶음 자동 재구성(해제·합류)
 
 ### 2026-12-07: 폴더 왼쪽 멀티컬러 분할 원 상태 배지·상단 `<>` 제거·화면분할 버튼 세션 상태바로 이동 (0.8.71-test161, 288)
 - `ui/SessionStatusBadge.kt`: `FolderStatusBadge` 추가 — 대기(달)를 제외한 하위 세션 활성 상태 색상(파랑 작업중·노랑 `?`·빨강 `!`·초록 완료)을 1색 원 / 2색 반반원 / 3색 3등분원으로 폴더 왼쪽에 표시, 오른쪽 점 제거

@@ -310,6 +310,8 @@ fun SessionPane(
     onRemoveQueued: (Int) -> Unit = {},
     onSendQueuedNow: (Int) -> Unit = {},
     onRenameSession: (String) -> Unit = {},
+    availableFolders: List<String> = emptyList(),
+    onUpdateSessionFolder: (String) -> Unit = {},
     drafts: SessionDraftStore? = null,
     onStopSubagent: (String) -> Unit = {},
     onRetrySubagent: (String) -> Unit = {},
@@ -1941,23 +1943,51 @@ fun SessionPane(
 
     if (showRenameDialog) {
         var newTitle by remember(session.id, session.title) { mutableStateOf(session.title) }
+        var newWorkDir by remember(session.id, session.workDir) { mutableStateOf(session.workDir) }
         AlertDialog(
             onDismissRequest = { showRenameDialog = false },
-            title = { Text("세션 이름 변경") },
+            title = { Text("세션 이름 · 폴더 변경") },
             text = {
-                OutlinedTextField(
-                    value = newTitle,
-                    onValueChange = { newTitle = it },
-                    label = { Text("세션 이름") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newTitle,
+                        onValueChange = { newTitle = it },
+                        label = { Text("세션 이름") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    WorkDirField(
+                        value = newWorkDir,
+                        onValueChange = { newWorkDir = it },
+                        placeholder = "비우면 폴더 묶음 해제"
+                    )
+                    val quickDirs = (availableFolders + listOf("")).distinct()
+                    if (quickDirs.size > 1) {
+                        androidx.compose.foundation.lazy.LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(quickDirs.size) { idx ->
+                                val dir = quickDirs[idx]
+                                val label = if (dir.isBlank()) "폴더 없음" else com.mbta.app.model.folderDisplayName(dir)
+                                val selected = com.mbta.app.model.normalizedFolderKey(newWorkDir) == dir
+                                androidx.compose.material3.FilterChip(
+                                    selected = selected,
+                                    onClick = { newWorkDir = dir },
+                                    label = { Text(label, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                    }
+                }
             },
             confirmButton = {
                 Button(
                     enabled = newTitle.isNotBlank(),
                     onClick = {
                         onRenameSession(newTitle.trim())
+                        if (com.mbta.app.model.normalizedFolderKey(newWorkDir) != com.mbta.app.model.normalizedFolderKey(session.workDir)) {
+                            onUpdateSessionFolder(newWorkDir)
+                        }
                         showRenameDialog = false
                     }
                 ) { Text("변경") }

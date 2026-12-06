@@ -27,4 +27,21 @@ class FolderGroupTest {
         assertTrue(entries[2] is SessionNavEntry.Single)
         assertEquals("3", (entries[2] as SessionNavEntry.Single).session.id)
     }
+
+    @Test
+    fun reorderByNavKeyMovesSingleAndFolderGroupBothDirections() {
+        val s1 = AgentSession(id = "1", title = "단독1", workDir = "~/a")
+        val s2 = AgentSession(id = "2", title = "폴더1", workDir = "~/MbtA")
+        val s3 = AgentSession(id = "3", title = "폴더2", workDir = "~/MbtA")
+        val s4 = AgentSession(id = "4", title = "단독2", workDir = "")
+
+        val list = listOf(s1, s2, s3, s4)
+        // 폴더 그룹을 맨 끝(s:4 뒤)으로 드래그
+        val movedRight = reorderSessionsByNavKey(list, "f:~/MbtA", "s:4")
+        assertEquals(listOf("s:1", "s:4", "f:~/MbtA"), groupSessionsByFolder(movedRight).map { it.key })
+
+        // 단독 세션을 맨 앞으로 드래그
+        val movedLeft = reorderSessionsByNavKey(movedRight, "s:4", "s:1")
+        assertEquals(listOf("s:4", "s:1", "f:~/MbtA"), groupSessionsByFolder(movedLeft).map { it.key })
+    }
 }
