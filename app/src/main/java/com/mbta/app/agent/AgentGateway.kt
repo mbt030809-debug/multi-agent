@@ -106,6 +106,26 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
     /** 웹에 지금 떠 있는 질문 카드. 질문 카드는 보낸 요청이 아니라 웹 대화의 상태라 언제든 읽을 수 있음. 없으면 null */
     suspend fun pendingQuestion(key: String): String? = web.readQuestion(key)
 
+    /** 진행 중인 웹 요청을 취소 */
+    fun cancelWebRequest(key: String) = web.cancelRequest(key)
+
+    /** 웹이 응답 중일 때 추가 메시지를 바로 끼워 넣기 */
+    suspend fun insertWhileAnswering(key: String, kind: ConnectionKind, text: String): Boolean =
+        web.insertWhileAnswering(key, kind.name, text)
+
+    /** 웹 질문 카드에 선택/직접 입력으로 답함 */
+    fun answerWebQuestion(
+        key: String,
+        title: String,
+        indices: List<Int>,
+        customText: String,
+        onResult: (Boolean) -> Unit
+    ) = web.answerQuestion(key, title, indices, customText, onResult)
+
+    /** 웹 화면의 권한·동작 버튼을 이름으로 클릭 */
+    fun clickWebActionButton(key: String, label: String, onResult: (Boolean) -> Unit) =
+        web.clickActionButton(key, label, onResult)
+
     /** 웹 입력창에 파일을 첨부. 성공 여부 반환 */
     suspend fun attachWebFile(
         key: String,
@@ -113,8 +133,9 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
         conversationUrl: String,
         filename: String,
         mimeType: String,
-        bytes: ByteArray
-    ): Boolean = web.attachFile(key, url, conversationUrl, filename, mimeType, bytes)
+        bytes: ByteArray,
+        contentUri: String? = null
+    ): Boolean = web.attachFile(key, url, conversationUrl, filename, mimeType, bytes, contentUri)
 
     /** 로컬 브리지에 파일을 저장하고 경로 반환. 실패 시 null */
     suspend fun uploadBridgeFile(filename: String, bytes: ByteArray): String? =

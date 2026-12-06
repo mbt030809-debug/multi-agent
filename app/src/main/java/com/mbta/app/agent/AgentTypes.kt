@@ -84,6 +84,14 @@ interface WebPort {
     suspend fun showsModel(key: String, model: String): Boolean?
     /** 보내고 끝날 때까지 기다림. 코루틴이 취소되면 웹 생성도 중지 */
     suspend fun send(request: AgentRequest, onChunk: (String) -> Unit): AgentReply
+    /** 진행 중인 웹 요청을 취소 */
+    fun cancelRequest(key: String) {}
+    /** 웹이 응답 중일 때 추가 메시지를 바로 끼워 넣기 */
+    suspend fun insertWhileAnswering(key: String, kindName: String, text: String): Boolean = false
+    /** 웹 질문 카드에 선택/직접 입력으로 답함 */
+    fun answerQuestion(key: String, title: String, indices: List<Int>, customText: String, onResult: (Boolean) -> Unit) = onResult(false)
+    /** 웹 화면의 권한·동작 버튼을 이름으로 클릭 */
+    fun clickActionButton(key: String, label: String, onResult: (Boolean) -> Unit) = onResult(false)
     /** 웹 입력창에 파일을 첨부. 성공 여부 반환 */
     suspend fun attachFile(
         key: String,
@@ -91,7 +99,8 @@ interface WebPort {
         conversationUrl: String,
         filename: String,
         mimeType: String,
-        bytes: ByteArray
+        bytes: ByteArray,
+        contentUri: String? = null
     ): Boolean = false
     fun currentUrl(key: String): String
     fun checkIntervalMs(key: String): Long

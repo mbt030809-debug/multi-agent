@@ -46,6 +46,31 @@ class AgentGatewayTest {
         var interval = 5L
         var questionReads = 0
         override fun checkIntervalMs(key: String) = interval
+        override fun cancelRequest(key: String) { calls.add("cancel $key") }
+        override suspend fun insertWhileAnswering(key: String, kindName: String, text: String): Boolean {
+            calls.add("insert $key $kindName $text")
+            return true
+        }
+        override fun answerQuestion(key: String, title: String, indices: List<Int>, customText: String, onResult: (Boolean) -> Unit) {
+            calls.add("answer $key $title $indices $customText")
+            onResult(true)
+        }
+        override fun clickActionButton(key: String, label: String, onResult: (Boolean) -> Unit) {
+            calls.add("click $key $label")
+            onResult(true)
+        }
+        override suspend fun attachFile(
+            key: String,
+            url: String,
+            conversationUrl: String,
+            filename: String,
+            mimeType: String,
+            bytes: ByteArray,
+            contentUri: String?
+        ): Boolean {
+            calls.add("attach $key $filename $mimeType ${contentUri.orEmpty()}")
+            return true
+        }
     }
 
     private class FakeDirect : DirectPort {
@@ -287,5 +312,30 @@ class AgentGatewayTest {
         val web = FakeWeb()
         AgentGateway(web, FakeDirect()).ask(AgentRequest(chatGpt, "p", "o#1", webEffort = "높음"))
         assertTrue(web.calls.none { it.startsWith("switch") })
+    }
+
+    @Test
+    fun delegatesInFlightWebActionsToWebPort() = runBlocking {
+        val web = FakeWeb()
+        val gateway = AgentGateway(web, FakeDirect())
+        gateway.cancelWebRequest("g#1")
+        assertTrue(gateway.insertWhileAnswering("g#1", ConnectionKind.GEMINI_WEB, "추가"))
+        var answered = false
+        gateway.answerWebQuestion("g#1", "질문", listOf(0), "직접") { answered = it }
+        var clicked = false
+        gateway.clickWebActionButton("g#1", "허용") { clicked = it }
+        assertTrue(gateway.attachWebFile("g#1", "https://gemini.google.com/app", "", "a.txt", "text/plain", "hi".toByteArray(), "content://x"))
+        assertTrue(answered)
+        assertTrue(clicked)
+        assertEquals(
+            listOf(
+                "cancel g#1",
+                "insert g#1 GEMINI_WEB 추가",
+                "answer g#1 질문 [0] 직접",
+                "click g#1 허용",
+                "attach g#1 a.txt text/plain content://x"
+            ),
+            web.calls
+        )
     }
 }

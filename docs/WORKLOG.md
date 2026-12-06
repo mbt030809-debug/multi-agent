@@ -43,6 +43,12 @@
 
 ## 작업 기록
 
+### 2026-12-06: 웹 브리지 경계 정리 2단계 (동작 변경 없음, APK 미빌드) — 진행 중 요청 조작을 `AgentGateway` 로 이동
+- `agent/AgentTypes.kt` (`WebPort`), `AppAgentPorts.kt` (`HiddenWebPort`), `AgentGateway.kt` 에 진행 중 웹 조작 5종(`cancelWebRequest`, `insertWhileAnswering`, `answerWebQuestion`, `clickWebActionButton`, `attachWebFile` + `contentUri` 지원) 이전
+- `ui/MainScreen.kt` (3곳)·`ui/SessionPane.kt` (4곳)의 `headlessWebBridge` 직접 호출 7곳을 `gateway.*` 로 교체하고, `SessionPane` 에 `gateway: AgentGateway` 전달
+- 경계 시험(`tests/architecture/boundaries.test.js`) 기준 `30 → 23` 으로 하향, `docs/ARCHITECTURE.md` 표 갱신
+- 시험: `AgentGatewayTest` 1건 추가, Gradle `testDebugUnitTest` 및 `tests/architecture` 9건 통과. 리팩터링 전용 커밋이라 실기기 확인·APK 빌드는 다음 기능 빌드와 함께 진행
+
 ### 2026-12-06: 인수인계 요약 txt 전환·브리지 /agy 자동 txt 우회·cliSessionId 저장 (브리지 v27, 0.8.71-test140, 267)
 - P0 (긴 프롬프트·요약 60,000바이트 한도 해소):
   - `scripts/mbta-bridge.py` (v27): `/agy` 프롬프트가 60,000바이트를 넘으면 HTTP 413 대신 `~/mbta-uploads/agy_prompt_*.txt`로 저장하고 경로 안내 프롬프트만 `argv`로 전달(`build_spilled_prompt`). `sync_vault` 622행 미닫힘 파일 핸들도 `with open`으로 정리

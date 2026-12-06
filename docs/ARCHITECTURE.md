@@ -48,14 +48,14 @@
 - `ui` 는 전송·전환·진행 확인 함수를 직접 부르지 않고 `AgentGateway` 를 씁니다. `tests/architecture/` 가 CI에서 검사합니다.
 - `model` 은 `data`·`network` 이하 어디도, `data`·`network`·`webview` 는 `agent`·`chat`·`orch`·`ui` 를 참조하지 않습니다(같은 시험이 검사). `InterruptedMessages` 는 `data` 가 쓰므로 `model` 에 있습니다.
 
-## 웹 브리지 경계 정리 계획 (화면이 `HeadlessWebBridge` 를 직접 부르는 곳: 48 → 30)
+## 웹 브리지 경계 정리 계획 (화면이 `HeadlessWebBridge` 를 직접 부르는 곳: 48 → 23)
 
-현재 `ui`(주로 `MainScreen.kt`, `SessionPane.kt`)가 웹 브리지 메서드 34종을 직접 부릅니다. `tests/architecture/boundaries.test.js` 가 숫자를 30 이하로 묶어 늘지 않게 하고, 줄이면 숫자도 같이 낮춥니다. 단계마다 동작은 바꾸지 않고, 옮긴 단계에서 예전 호출을 지웁니다.
+현재 `ui`(주로 `MainScreen.kt`, `SessionPane.kt`)가 웹 브리지 메서드를 직접 부르는 곳을 `tests/architecture/boundaries.test.js` 가 23 이하로 묶어 늘지 않게 하고, 줄이면 숫자도 같이 낮춥니다. 단계마다 동작은 바꾸지 않고, 옮긴 단계에서 예전 호출을 지웁니다.
 
 | 단계 | 대상 | 옮길 곳 |
 |---|---|---|
 | 1 (완료) | 읽기 전용 조회는 `model/WebQueries` 인터페이스(`HeadlessWebBridge.queries`)로 모음. 화면은 `headlessWebBridge.queries.x()` 로만 부름. `ExternalSessionItem` 도 `model` 로 옮김. 아래는 옮긴 목록: `currentUrl`, `fetchWebSessionMessages`, `refreshAndFetchSessions`, `readWebActivity`, `fetch*UsagePercent`, `fetchWebAccountName`, `listWebCommands`, `modelDisplayName`, `stalledSeconds`, `checkLoginStatus` | `model/WebQueries` (3단계에서 화면 인자 타입을 `WebQueries` + `WebHost` 로 바꿈) |
-| 2 | 진행 중 요청 조작: `cancelActiveRequest`, `insertWhileAnswering`, `answerWebQuestion`, `clickWebActionButton`, `attachFileToWebInputSuspend` | `ChatEnv` 또는 `AgentGateway` (`ChatRunner` 가 부름) |
+| 2 (완료) | 진행 중 요청 조작 5종(`cancelActiveRequest`, `insertWhileAnswering`, `answerWebQuestion`, `clickWebActionButton`, `attachFileToWebInputSuspend`)을 `WebPort` → `AgentGateway` 로 옮기고 화면 호출 7곳을 `gateway.*` 로 교체 | `AgentGateway` (화면은 `gateway` 를 거침) |
 | 3 | 창 수명: `getOrCreateWebView`, `attachToHiddenHost`, `bindHiddenHost`, `releaseWebView`, `onWebViewDropped`, `setViewState`, `prewake`, `navigateIfNeeded`, `goBack`, `reload`, `flushCookies`, `restartStallClocks`, `setFastCheck`, `onNeedLogin` | `web/pool` 로 옮긴 뒤 화면은 `WebHost` 한 곳만 앎 (화면 쪽 `AndroidView` 연결은 남음) |
 | 4 | 진단: `dumpDomDiagnostics`, `dumpSidebarDiagnostics`, `getLogsText` | `AgentGateway.diagnostics()` |
 

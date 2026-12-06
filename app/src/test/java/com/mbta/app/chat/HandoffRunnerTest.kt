@@ -67,7 +67,8 @@ class HandoffRunnerTest {
             conversationUrl: String,
             filename: String,
             mimeType: String,
-            bytes: ByteArray
+            bytes: ByteArray,
+            contentUri: String?
         ): Boolean {
             attachedFiles.add(filename to bytes.toString(Charsets.UTF_8))
             return attachOk

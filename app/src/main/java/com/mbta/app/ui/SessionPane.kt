@@ -110,6 +110,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.repeatOnLifecycle
+import com.mbta.app.agent.AgentGateway
 import com.mbta.app.agent.stripAskMarker
 import com.mbta.app.model.InterruptedMessages
 import com.mbta.app.agent.withAskMarker
@@ -278,6 +279,7 @@ fun SessionPane(
     onLoginConnection: (AiConnection) -> Unit,
     onViewWeb: (AiConnection) -> Unit,
     headlessWebBridge: HeadlessWebBridge,
+    gateway: AgentGateway,
     queuedMessages: List<String> = emptyList(),
     /** 웹에 지금 떠 있는 AI 질문 카드(JSON). 없으면 null */
     webQuestion: String? = null,
@@ -1276,7 +1278,7 @@ fun SessionPane(
                     ) {
                         // 권한 질문인지는 글을 보고 추측하므로, 웹에 실제 승인 버튼이 있을 때만 누름. 글을 대신 보내지 않음
                         autoApprovedMsgId = questionKey
-                        headlessWebBridge.clickWebActionButton(com.mbta.app.model.webSessionKey(connection.id, session.id), "허용") { clicked ->
+                        gateway.clickWebActionButton(com.mbta.app.model.webSessionKey(connection.id, session.id), "허용") { clicked ->
                             if (clicked) {
                                 dismissedQuestionMsgId = questionKey
                                 expandedQuestionMsgId = null
@@ -1408,7 +1410,7 @@ fun SessionPane(
                                                 // 웹 화면의 질문 카드에서 직접 선택/입력 (원본이 답을 기다리며 멈춰 있음)
                                                 val webKey = com.mbta.app.model.webSessionKey(connection.id, session.id)
                                                 val idxs = selectedOpts.sorted()
-                                                headlessWebBridge.answerWebQuestion(webKey, detectedQuestion.title, idxs, customAnswer.trim()) { ok ->
+                                                gateway.answerWebQuestion(webKey, detectedQuestion.title, idxs, customAnswer.trim()) { ok ->
                                                     if (!ok) {
                                                         // 실패하면 질문창을 다시 살려 재시도/수동 선택이 가능하게 함
                                                         expandedQuestionMsgId = questionKey
@@ -1472,8 +1474,8 @@ fun SessionPane(
                                             onClick = {
                                                 dismissedQuestionMsgId = questionKey
                                                 expandedQuestionMsgId = null
-                                                if ((isApprove || isDeny) && connection != null && connection.usesHiddenWebBridge() && headlessWebBridge != null) {
-                                                    headlessWebBridge.clickWebActionButton(com.mbta.app.model.webSessionKey(connection.id, session.id), choice) { clicked ->
+                                                if ((isApprove || isDeny) && connection != null && connection.usesHiddenWebBridge()) {
+                                                    gateway.clickWebActionButton(com.mbta.app.model.webSessionKey(connection.id, session.id), choice) { clicked ->
                                                         if (clicked) {
                                                             android.widget.Toast.makeText(context, "'$choice' 버튼을 클릭했습니다.", android.widget.Toast.LENGTH_SHORT).show()
                                                         } else {
@@ -1627,15 +1629,14 @@ fun SessionPane(
                             if ((att.mimeType.startsWith("text/") || ext in textExts) && att.bytes.size <= 65536) {
                                 extra.append("\n\n[📎 첨부: ${att.name}]\n```\n${att.bytes.toString(Charsets.UTF_8)}\n```")
                             } else if (connection.usesHiddenWebBridge()) {
-                                val b64 = android.util.Base64.encodeToString(att.bytes, android.util.Base64.NO_WRAP)
-                                val attached = headlessWebBridge.attachFileToWebInputSuspend(
+                                val attached = gateway.attachWebFile(
                                     key = com.mbta.app.model.webSessionKey(connection.id, session.id),
                                     url = connection.endpointUrl,
                                     conversationUrl = session.webConversationUrl,
                                     filename = att.name,
                                     mimeType = att.mimeType,
-                                    base64Data = b64,
-                                    contentUri = att.uri
+                                    bytes = att.bytes,
+                                    contentUri = att.uri?.toString()
                                 )
                                 if (attached) {
                                     webAttached = true

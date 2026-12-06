@@ -42,13 +42,30 @@ class HiddenWebPort(private val bridge: HeadlessWebBridge) : WebPort {
 
     override fun checkIntervalMs(key: String): Long = bridge.checkIntervalFor(key)
 
+    override fun cancelRequest(key: String) = bridge.cancelActiveRequest(key)
+
+    override suspend fun insertWhileAnswering(key: String, kindName: String, text: String): Boolean =
+        bridge.insertWhileAnswering(key, kindName, text)
+
+    override fun answerQuestion(
+        key: String,
+        title: String,
+        indices: List<Int>,
+        customText: String,
+        onResult: (Boolean) -> Unit
+    ) = bridge.answerWebQuestion(key, title, indices, customText, onResult)
+
+    override fun clickActionButton(key: String, label: String, onResult: (Boolean) -> Unit) =
+        bridge.clickWebActionButton(key, label, onResult)
+
     override suspend fun attachFile(
         key: String,
         url: String,
         conversationUrl: String,
         filename: String,
         mimeType: String,
-        bytes: ByteArray
+        bytes: ByteArray,
+        contentUri: String?
     ): Boolean {
         val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
         return bridge.attachFileToWebInputSuspend(
@@ -58,7 +75,7 @@ class HiddenWebPort(private val bridge: HeadlessWebBridge) : WebPort {
             filename = filename,
             mimeType = mimeType,
             base64Data = b64,
-            contentUri = null
+            contentUri = contentUri?.let(android.net.Uri::parse)
         )
     }
 

@@ -867,9 +867,9 @@ fun MainScreen(
         override fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) =
             onNotifyEvent(sessionId, title, body, isUrgent, actions)
         override fun recordReplyUsage(conn: AiConnection, reply: AgentReply) = recordUsage(conn, reply)
-        override fun cancelWebRequest(key: String) = headlessWebBridge.cancelActiveRequest(key)
+        override fun cancelWebRequest(key: String) = gateway.cancelWebRequest(key)
         override suspend fun insertWhileAnswering(key: String, kind: ConnectionKind, text: String): Boolean =
-            headlessWebBridge.insertWhileAnswering(key, kind.name, text)
+            gateway.insertWhileAnswering(key, kind, text)
         override suspend fun cancelBridgeSession(sessionId: String) {
             GitBridgeClient.cancelSession(sessionId)
         }
@@ -1123,7 +1123,7 @@ fun MainScreen(
         val targetConn = connections.find { it.id == targetSess.connectionId } ?: return
         val isPermChoice = replyText in setOf("허용", "허용 안 함", "항상 허용", "거부")
         if (isPermChoice && targetConn.usesHiddenWebBridge()) {
-            headlessWebBridge.clickWebActionButton(com.mbta.app.model.webSessionKey(targetConn.id, targetSess.id), replyText) { clicked ->
+            gateway.clickWebActionButton(com.mbta.app.model.webSessionKey(targetConn.id, targetSess.id), replyText) { clicked ->
                 if (!clicked) chatRunner.send(targetSess, targetConn, replyText)
             }
         } else {
@@ -1868,6 +1868,7 @@ fun MainScreen(
                         onLoginConnection = { conn -> loginConnection = conn },
                         onViewWeb = { conn -> viewWebSession = primarySession; loginConnection = conn },
                         headlessWebBridge = headlessWebBridge,
+                        gateway = gateway,
                         queuedMessages = queuedPromptsMap[primarySession.id].orEmpty(),
                         webQuestion = webQuestionMap[primarySession.id],
                         webActivity = webActivityMap[primarySession.id],
@@ -1939,6 +1940,7 @@ fun MainScreen(
                             onLoginConnection = { conn -> loginConnection = conn },
                             onViewWeb = { conn -> viewWebSession = primarySession; loginConnection = conn },
                             headlessWebBridge = headlessWebBridge,
+                            gateway = gateway,
                             queuedMessages = queuedPromptsMap[primarySession.id].orEmpty(),
                             webQuestion = webQuestionMap[primarySession.id],
                             webActivity = webActivityMap[primarySession.id],
@@ -2015,6 +2017,7 @@ fun MainScreen(
                             onLoginConnection = { conn -> loginConnection = conn },
                             onViewWeb = { conn -> viewWebSession = (secondarySession ?: primarySession); loginConnection = conn },
                             headlessWebBridge = headlessWebBridge,
+                            gateway = gateway,
                             queuedMessages = queuedPromptsMap[(secondarySession ?: primarySession).id].orEmpty(),
                             webQuestion = webQuestionMap[(secondarySession ?: primarySession).id],
                             webActivity = webActivityMap[(secondarySession ?: primarySession).id],
@@ -2089,6 +2092,7 @@ fun MainScreen(
                             onLoginConnection = { conn -> loginConnection = conn },
                             onViewWeb = { conn -> viewWebSession = primarySession; loginConnection = conn },
                             headlessWebBridge = headlessWebBridge,
+                            gateway = gateway,
                             queuedMessages = queuedPromptsMap[primarySession.id].orEmpty(),
                             webQuestion = webQuestionMap[primarySession.id],
                             webActivity = webActivityMap[primarySession.id],
@@ -2165,6 +2169,7 @@ fun MainScreen(
                             onLoginConnection = { conn -> loginConnection = conn },
                             onViewWeb = { conn -> viewWebSession = (secondarySession ?: primarySession); loginConnection = conn },
                             headlessWebBridge = headlessWebBridge,
+                            gateway = gateway,
                             queuedMessages = queuedPromptsMap[(secondarySession ?: primarySession).id].orEmpty(),
                             webQuestion = webQuestionMap[(secondarySession ?: primarySession).id],
                             webActivity = webActivityMap[(secondarySession ?: primarySession).id],
