@@ -29,7 +29,7 @@
 | 웹 대화 불러오기·계정·사용량·질문 카드 | `webview/HeadlessWebBridge.kt` (Claude Code 웹 대화는 `CODE_LOG_JS` 가 기록 API 로 읽음) | `web/history`, `web/account`, `web/question` | 4 |
 | 웹 글자 정리·추출 | `webview/WebTextCleaner.kt`, `HeadlessWebBridge.kt` 의 `ROW_TEXT_JS` (Claude·Claude Code 웹) | `web` | 4 |
 | 연결·모델·effort 규칙 | `model/Connections.kt` | 유지 | - |
-| 모델·effort 선택 화면 | `SessionPane`, `LandscapeSidebar`, `NewSessionDialog`, `SubAgentEditor` — **중복** | `ui/common/ModelPicker` | 5 |
+| 모델·effort 선택 화면 | `ui/common/ModelPicker.kt` (`SessionPane`·`LandscapeSidebar` 공통화, `NewSessionDialog.kt` 분리) | 유지 | 5 일부 완료 |
 | 대화 화면 배치 | `ui/common/PaneHost.kt` (`MainScreen` 의 `SessionPane` 5곳 중복 통합) | 유지 | 5 완료 |
 | 새 리모트 세션의 폰 서버 켜기 (Termux `RUN_COMMAND`) | `util/TermuxRemote.kt`, 실행 스크립트 `assets/mbta-rc.sh`, 설정 화면 `ui/PhoneRemoteOption.kt` | 유지 | - |
 | 웹의 작업 중 상태 표시 | 읽기 `HeadlessWebBridge` 의 `ACTIVITY_JS`, 표시 `ui/WebActivityBar.kt`, 상태 `ChatRunState.webActivityMap` | 유지 | - |

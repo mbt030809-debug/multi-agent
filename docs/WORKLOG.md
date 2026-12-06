@@ -43,6 +43,11 @@
 
 ## 작업 기록
 
+### 2026-12-06: `NewSessionDialog.kt` 분리 및 `ui/common/ModelPicker.kt` 공통화 (동작 변경 없음, APK 미빌드)
+- `ui/MainScreen.kt` 하단의 `NewSessionDialog` (480줄)를 `ui/NewSessionDialog.kt` 로 분리 (`MainScreen.kt` 3,311줄 → 2,141줄, 총 -1,170줄)
+- `ui/common/ModelPicker.kt` 신설(`rememberDynamicModels`, `ModelDropdownMenu`, `EffortDropdownChip`)로 `SessionPane.kt`·`LandscapeSidebar.kt` 의 중복 모델·effort 선택 UI 통합
+- `docs/ARCHITECTURE.md` 표 갱신, 경계 테스트 9건 및 Gradle `testDebugUnitTest` 통과
+
 ### 2026-12-06: `SessionPane` 5곳 중복 호출을 `ui/common/PaneHost.kt` 로 통합 (동작 변경 없음, APK 미빌드)
 - `ui/common/PaneHost.kt` 신설: `SplitMode`(단일·세로 분할·가로 분할) 배치를 한 곳에서 처리하고 `MainScreen.kt` 의 `SessionPane(...)` 5곳 중복을 1곳으로 축소 (`MainScreen.kt` -308줄)
 - `docs/ARCHITECTURE.md` 표 갱신(`ui/common/PaneHost` 5단계 완료), 경계 테스트 9건 및 Gradle `testDebugUnitTest` 통과

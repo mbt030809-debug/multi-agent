@@ -127,6 +127,9 @@ import com.mbta.app.model.ConnectionKind
 import com.mbta.app.model.CustomSkill
 import com.mbta.app.model.MessageRole
 import com.mbta.app.model.Project
+import com.mbta.app.ui.common.EffortDropdownChip
+import com.mbta.app.ui.common.ModelDropdownMenu
+import com.mbta.app.ui.common.rememberDynamicModels
 import com.mbta.app.model.availableEffortsFor
 import com.mbta.app.model.availableModelsFor
 import com.mbta.app.model.bridgeKind
@@ -454,25 +457,8 @@ fun SessionPane(
                 )
             }
             if (connection != null) {
-                var dynamicModels by remember(connection.id, connection.endpointUrl) { mutableStateOf<List<String>>(emptyList()) }
-                var loadingModels by remember(connection.id) { mutableStateOf(false) }
-                var staleModels by remember(connection.id) { mutableStateOf(false) }
-                LaunchedEffect(showModelMenu, connection.id) {
-                    if (showModelMenu) {
-                        loadingModels = true
-                        // 웹은 이 세션의 창에서 읽음. 이전에 읽은 목록은 남기지 않고 새로 받음
-                        if (connection.usesHiddenWebBridge()) dynamicModels = emptyList()
-                        staleModels = false
-                        val read = com.mbta.app.network.AiApiClient.fetchAvailableModels(
-                            connection, com.mbta.app.model.webSessionKey(connection.id, session.id)
-                        ) { dynamicModels = it }
-                        // 갱신에 실패하면 먼저 보여준 목록을 남기고 알림
-                        staleModels = read.isEmpty() && dynamicModels.isNotEmpty() && connection.usesHiddenWebBridge()
-                        if (!staleModels) dynamicModels = read
-                        loadingModels = false
-                    }
-                }
-                val models = dynamicModels.ifEmpty { availableModelsFor(connection) }
+                val dyn = rememberDynamicModels(connection, session.id, showModelMenu)
+                val models = dyn.models.ifEmpty { availableModelsFor(connection) }
                 // 웹 연결은 목록을 메뉴를 열 때 읽으므로 항상 보여줌
                 if ((models.isNotEmpty() || session.selectedModel.isNotBlank() || connection.usesHiddenWebBridge()) && showModelControls) {
                     val activeModel = session.selectedModel.ifBlank {
@@ -504,60 +490,19 @@ fun SessionPane(
                                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                             )
                         }
-                        DropdownMenu(
+                        ModelDropdownMenu(
                             expanded = showModelMenu,
-                            onDismissRequest = { showModelMenu = false }
-                        ) {
-                            if (connection.usesHiddenWebBridge()) {
-                                // 앱이 모델을 바꾸지 않고 웹 화면의 설정을 그대로 쓰는 상태로 되돌림
-                                DropdownMenuItem(
-                                    text = { Text("웹 기본", fontSize = 13.sp) },
-                                    onClick = {
-                                        showModelMenu = false
-                                        onSelectModel("")
-                                    }
-                                )
-                            }
-                            if (connection.usesHiddenWebBridge() && models.isEmpty()) {
-                                DropdownMenuItem(
-                                    text = { Text(
-                                            com.mbta.app.network.AiApiClient.webListNotice(
-                                                com.mbta.app.model.webSessionKey(connection.id, session.id), loadingModels, "웹에서 모델 목록을 읽지 못함"
-                                            ),
-                                            fontSize = 12.sp
-                                        ) },
-                                    enabled = false,
-                                    onClick = {}
-                                )
-                            }
-                            val listStatus = com.mbta.app.network.AiApiClient.webListStatus(loadingModels, staleModels)
-                            if (connection.usesHiddenWebBridge() && models.isNotEmpty() && listStatus != null) {
-                                DropdownMenuItem(text = { Text(listStatus, fontSize = 11.sp) }, enabled = false, onClick = {})
-                            }
-                            models.forEach { m ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            m,
-                                            fontWeight = if (m == activeModel || m == modelBadgeLabel) FontWeight.Bold else FontWeight.Normal,
-                                            fontSize = 13.sp
-                                        )
-                                    },
-                                    onClick = {
-                                        showModelMenu = false
-                                        onSelectModel(m)
-                                    }
-                                )
-                            }
-                            HorizontalDivider()
-                            DropdownMenuItem(
-                                text = { Text("직접 입력...", fontSize = 13.sp) },
-                                onClick = {
-                                    showModelMenu = false
-                                    showCustomModelDialog = true
-                                }
-                            )
-                        }
+                            onDismiss = { showModelMenu = false },
+                            connection = connection,
+                            sessionId = session.id,
+                            models = models,
+                            activeModel = activeModel,
+                            activeBadgeLabel = modelBadgeLabel,
+                            loading = dyn.loading,
+                            stale = dyn.stale,
+                            onSelectModel = onSelectModel,
+                            onCustomInput = { showCustomModelDialog = true }
+                        )
                     }
                     if (connection.readsWebEffort()) {
                         Spacer(modifier = Modifier.size(4.dp))
@@ -571,41 +516,15 @@ fun SessionPane(
                             else -> efforts.first()
                         }
                         Spacer(modifier = Modifier.size(4.dp))
-                        Box {
-                            Surface(
-                                shape = RoundedCornerShape(4.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
-                                modifier = Modifier.clickable { showEffortMenu = true }
-                            ) {
-                                Text(
-                                    text = "$activeEffort ▾",
-                                    fontSize = 9.5.sp,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    maxLines = 1,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = showEffortMenu,
-                                onDismissRequest = { showEffortMenu = false }
-                            ) {
-                                efforts.forEach { ef ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                ef,
-                                                fontWeight = if (ef.equals(activeEffort, ignoreCase = true)) FontWeight.Bold else FontWeight.Normal,
-                                                fontSize = 13.sp
-                                            )
-                                        },
-                                        onClick = {
-                                            showEffortMenu = false
-                                            onSelectEffort(ef)
-                                        }
-                                    )
-                                }
-                            }
-                        }
+                        EffortDropdownChip(
+                            efforts = efforts,
+                            activeEffort = activeEffort,
+                            fontSize = 9.5.sp,
+                            cornerRadius = 4.dp,
+                            horizontalPadding = 5.dp,
+                            verticalPadding = 1.dp,
+                            onSelectEffort = onSelectEffort
+                        )
                     }
                 }
             }

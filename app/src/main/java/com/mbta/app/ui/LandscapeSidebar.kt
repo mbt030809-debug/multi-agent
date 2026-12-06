@@ -56,6 +56,9 @@ import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AiConnection
 import com.mbta.app.model.Project
 import com.mbta.app.model.SplitMode
+import com.mbta.app.ui.common.EffortDropdownChip
+import com.mbta.app.ui.common.ModelDropdownMenu
+import com.mbta.app.ui.common.rememberDynamicModels
 import com.mbta.app.model.availableEffortsFor
 import com.mbta.app.model.availableModelsFor
 import com.mbta.app.model.defaultModelFor
@@ -264,26 +267,10 @@ private fun SidebarModelPicker(
     onSelectModel: (AgentSession, AiConnection, String) -> Unit,
     onSelectEffort: (AgentSession, AiConnection, String) -> Unit
 ) {
-    var dynamicModels by remember(connection.id) { mutableStateOf<List<String>>(emptyList()) }
     var showModel by remember { mutableStateOf(false) }
-    var loadingModels by remember(connection.id) { mutableStateOf(false) }
-    var staleModels by remember(connection.id) { mutableStateOf(false) }
     val isWeb = connection.usesHiddenWebBridge()
-    // 웹은 메뉴를 열 때마다 읽음 (그리기만 해도 웹 메뉴가 열리지 않게)
-    LaunchedEffect(connection.id, showModel) {
-        if (!isWeb || showModel) {
-            if (isWeb) dynamicModels = emptyList()
-            loadingModels = true
-            staleModels = false
-            val read = com.mbta.app.network.AiApiClient.fetchAvailableModels(
-                connection, com.mbta.app.model.webSessionKey(connection.id, session.id)
-            ) { dynamicModels = it }
-            staleModels = read.isEmpty() && dynamicModels.isNotEmpty() && isWeb
-            if (!staleModels) dynamicModels = read
-            loadingModels = false
-        }
-    }
-    val models = dynamicModels.ifEmpty { availableModelsFor(connection) }
+    val dyn = rememberDynamicModels(connection, session.id, showModel)
+    val models = dyn.models.ifEmpty { availableModelsFor(connection) }
     if (models.isEmpty() && !isWeb) return
     val activeModel = session.selectedModel.ifBlank { connection.model.ifBlank { defaultModelFor(connection) } }
     val efforts = availableEffortsFor(connection, activeModel, models)
@@ -292,7 +279,6 @@ private fun SidebarModelPicker(
         efforts.any { it.equals("medium", ignoreCase = true) } -> "medium"
         else -> efforts.firstOrNull().orEmpty()
     }
-    var showEffort by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -313,73 +299,32 @@ private fun SidebarModelPicker(
                     modifier = Modifier.widthIn(max = 130.dp).padding(horizontal = 7.dp, vertical = 3.dp)
                 )
             }
-            DropdownMenu(expanded = showModel, onDismissRequest = { showModel = false }) {
-                if (isWeb) {
-                    DropdownMenuItem(
-                        text = { Text("웹 기본", fontSize = 13.sp) },
-                        onClick = { showModel = false; onSelectModel(session, connection, "") }
-                    )
-                    if (models.isEmpty()) {
-                        DropdownMenuItem(text = { Text(
-                            com.mbta.app.network.AiApiClient.webListNotice(
-                                com.mbta.app.model.webSessionKey(connection.id, session.id), loadingModels, "웹에서 모델 목록을 읽지 못함"
-                            ),
-                            fontSize = 12.sp
-                        ) }, enabled = false, onClick = {})
-                    }
-                }
-                val listStatus = com.mbta.app.network.AiApiClient.webListStatus(loadingModels, staleModels)
-                if (isWeb && models.isNotEmpty() && listStatus != null) {
-                    DropdownMenuItem(text = { Text(listStatus, fontSize = 11.sp) }, enabled = false, onClick = {})
-                }
-                models.forEach { m ->
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                m,
-                                fontWeight = if (m == activeModel) FontWeight.Bold else FontWeight.Normal,
-                                fontSize = 13.sp
-                            )
-                        },
-                        onClick = { showModel = false; onSelectModel(session, connection, m) }
-                    )
-                }
-            }
+            ModelDropdownMenu(
+                expanded = showModel,
+                onDismiss = { showModel = false },
+                connection = connection,
+                sessionId = session.id,
+                models = models,
+                activeModel = activeModel,
+                loading = dyn.loading,
+                stale = dyn.stale,
+                onSelectModel = { onSelectModel(session, connection, it) }
+            )
         }
         if (connection.readsWebEffort()) {
             WebEffortChip(connection, com.mbta.app.model.webSessionKey(connection.id, session.id), session.selectedEffort, 11.sp) {
                 onSelectEffort(session, connection, it)
             }
         } else if (efforts.isNotEmpty()) {
-            Box {
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
-                    modifier = Modifier.clickable { showEffort = true }
-                ) {
-                    Text(
-                        text = "$activeEffort ▾",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                    )
-                }
-                DropdownMenu(expanded = showEffort, onDismissRequest = { showEffort = false }) {
-                    efforts.forEach { ef ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    ef,
-                                    fontWeight = if (ef.equals(activeEffort, ignoreCase = true)) FontWeight.Bold else FontWeight.Normal,
-                                    fontSize = 13.sp
-                                )
-                            },
-                            onClick = { showEffort = false; onSelectEffort(session, connection, ef) }
-                        )
-                    }
-                }
-            }
+            EffortDropdownChip(
+                efforts = efforts,
+                activeEffort = activeEffort,
+                fontSize = 11.sp,
+                cornerRadius = 6.dp,
+                horizontalPadding = 7.dp,
+                verticalPadding = 3.dp,
+                onSelectEffort = { onSelectEffort(session, connection, it) }
+            )
         }
     }
 }
