@@ -50,6 +50,21 @@ class AgySpillTests(unittest.TestCase):
             bridge.load_sessions = orig_load_sessions
             bridge.load_claude_messages = orig_load_claude
 
+    def test_fetch_commands_scans_project_skills_instantly_with_builtins(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sdir = os.path.join(tmp, ".claude", "skills", "my-custom-skill")
+            os.makedirs(sdir, exist_ok=True)
+            with open(os.path.join(sdir, "SKILL.md"), "w", encoding="utf-8") as f:
+                f.write("---\nname: my-custom-skill\ndescription: 프로젝트 스킬\n---\n")
+            agy_cmds = bridge.fetch_commands("agy", cwd=tmp)
+            claude_cmds = bridge.fetch_commands("claude", cwd=tmp)
+            agy_names = {c["command"] for c in agy_cmds}
+            claude_names = {c["command"] for c in claude_cmds}
+            self.assertIn("/compact", agy_names)
+            self.assertIn("/my-custom-skill", agy_names)
+            self.assertIn("/compact", claude_names)
+            self.assertIn("/my-custom-skill", claude_names)
+
 
 if __name__ == "__main__":
     unittest.main()

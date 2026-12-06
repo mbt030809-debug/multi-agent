@@ -24,7 +24,7 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 28
+BRIDGE_VERSION = 29
 
 
 
@@ -1449,31 +1449,81 @@ def _front_matter(path):
     return meta
 
 
-def fetch_commands(kind):
-    """앱의 / 목록에 보여줄 CLI 의 명령과 스킬: [{command, description, type}]"""
+_AGY_BUILTIN_COMMANDS = [
+    ("/compact", "대화 컨텍스트 압축"),
+    ("/usage", "모델 쿼터 사용량 확인"),
+    ("/plan", "단계별 구현 계획 수립"),
+    ("/goal", "장기 목표 자율 수행"),
+    ("/schedule", "타이머·반복 스케줄 설정"),
+    ("/grill-me", "인터뷰로 설계 결정 정리"),
+    ("/teamwork", "멀티 에이전트 협업 실행"),
+    ("/learn", "작업 규칙·설정 영구 학습"),
+    ("/boost", "심층 분석·검증 모드"),
+    ("/model", "모델 변경"),
+    ("/effort", "추론 강도 설정"),
+    ("/skills", "사용 가능한 스킬 목록"),
+    ("/agents", "에이전트 목록"),
+    ("/help", "도움말"),
+]
+
+_CLAUDE_BUILTIN_COMMANDS = [
+    ("/compact", "대화 컨텍스트 압축"),
+    ("/clear", "대화 초기화"),
+    ("/model", "모델 변경"),
+    ("/cost", "토큰·비용 확인"),
+    ("/status", "세션 상태 확인"),
+    ("/review", "코드 리뷰"),
+    ("/help", "도움말"),
+]
+
+
+def _scan_skill_dirs(dirs):
     items = []
+    for sdir in dirs:
+        if not sdir or not os.path.isdir(sdir):
+            continue
+        for path in sorted(glob.glob(os.path.join(sdir, "*", "SKILL.md"))):
+            meta = _front_matter(path)
+            name = (meta.get("name") or os.path.basename(os.path.dirname(path))).strip()
+            if name:
+                items.append({"command": "/" + name.lstrip("/"), "description": meta.get("description", ""), "type": "skill"})
+    return items
+
+
+def fetch_commands(kind, cwd=""):
+    """앱의 / 목록에 보여줄 CLI 의 명령과 스킬: [{command, description, type}] (서브프로세스 없이 즉시 스캔)"""
+    items = []
+    norm_cwd = os.path.expanduser(cwd.strip()) if cwd else ""
     if kind == "agy":
-        for name, desc in _tab_lines(["/help"]):
-            items.append({"command": name.split()[0], "description": desc, "type": "command"})
+        for cmd, desc in _AGY_BUILTIN_COMMANDS:
+            items.append({"command": cmd, "description": desc, "type": "command"})
         skill_dirs = [
             os.path.expanduser("~/.gemini/config/skills"),
             os.path.expanduser("~/.gemini/antigravity-cli/builtin/skills"),
         ]
-        for sdir in skill_dirs:
-            for path in sorted(glob.glob(os.path.join(sdir, "*", "SKILL.md"))):
-                meta = _front_matter(path)
-                name = meta.get("name") or os.path.basename(os.path.dirname(path))
-                items.append({"command": "/" + name, "description": meta.get("description", ""), "type": "skill"})
+        if norm_cwd and os.path.isdir(norm_cwd):
+            skill_dirs.extend([
+                os.path.join(norm_cwd, ".gemini", "skills"),
+                os.path.join(norm_cwd, ".claude", "skills"),
+            ])
+        items.extend(_scan_skill_dirs(skill_dirs))
     else:
+        for cmd, desc in _CLAUDE_BUILTIN_COMMANDS:
+            items.append({"command": cmd, "description": desc, "type": "command"})
         base = os.path.expanduser("~/.claude")
-        for path in sorted(glob.glob(os.path.join(base, "skills", "*", "SKILL.md"))):
-            meta = _front_matter(path)
-            name = meta.get("name") or os.path.basename(os.path.dirname(path))
-            items.append({"command": "/" + name, "description": meta.get("description", ""), "type": "skill"})
-        for path in sorted(glob.glob(os.path.join(base, "commands", "**", "*.md"), recursive=True)):
-            meta = _front_matter(path)
-            name = os.path.splitext(os.path.relpath(path, os.path.join(base, "commands")))[0].replace(os.sep, ":")
-            items.append({"command": "/" + name, "description": meta.get("description", ""), "type": "command"})
+        skill_dirs = [os.path.join(base, "skills")]
+        cmd_dirs = [os.path.join(base, "commands")]
+        if norm_cwd and os.path.isdir(norm_cwd):
+            skill_dirs.append(os.path.join(norm_cwd, ".claude", "skills"))
+            cmd_dirs.append(os.path.join(norm_cwd, ".claude", "commands"))
+        items.extend(_scan_skill_dirs(skill_dirs))
+        for cdir in cmd_dirs:
+            if not os.path.isdir(cdir):
+                continue
+            for path in sorted(glob.glob(os.path.join(cdir, "**", "*.md"), recursive=True)):
+                meta = _front_matter(path)
+                name = os.path.splitext(os.path.relpath(path, cdir))[0].replace(os.sep, ":")
+                items.append({"command": "/" + name.lstrip("/"), "description": meta.get("description", ""), "type": "command"})
     seen, out = set(), []
     for it in items:
         if it["command"] not in seen:
@@ -2125,14 +2175,8 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             from urllib.parse import urlparse, parse_qs
             qs = parse_qs(urlparse(self.path).query)
             kind = (qs.get("kind") or ["agy"])[0]
-            now = time.time()
-            cached = COMMANDS_CACHE.get(kind)
-            if cached and now - cached[0] < 600:
-                commands = cached[1]
-            else:
-                commands = fetch_commands("agy" if kind == "agy" else "claude")
-                if commands:
-                    COMMANDS_CACHE[kind] = (now, commands)
+            cwd = (qs.get("cwd") or [""])[0]
+            commands = fetch_commands("agy" if kind == "agy" else "claude", cwd=cwd)
             self._send_json(200, {"commands": commands})
         elif self.path.startswith("/models"):
             from urllib.parse import urlparse, parse_qs

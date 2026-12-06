@@ -376,9 +376,14 @@ object GitBridgeClient {
     /** CLI 의 슬래시 명령·스킬 (브릿지가 agy 의 /help·/skills, Claude Code 의 스킬·명령 파일에서 읽음) */
     data class CliCommand(val command: String, val description: String, val isSkill: Boolean)
 
-    suspend fun fetchCommands(kind: String): List<CliCommand> = withContext(Dispatchers.IO) {
+    suspend fun fetchCommands(kind: String, cwd: String = ""): List<CliCommand> = withContext(Dispatchers.IO) {
         runCatching {
-            val req = Request.Builder().url("$BASE/commands?kind=$kind").get().build()
+            val url = if (cwd.isNotBlank()) {
+                "$BASE/commands?kind=$kind&cwd=${java.net.URLEncoder.encode(cwd, "UTF-8")}"
+            } else {
+                "$BASE/commands?kind=$kind"
+            }
+            val req = Request.Builder().url(url).get().build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@runCatching emptyList()
                 json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["commands"]?.jsonArray.orEmpty().mapNotNull { el ->

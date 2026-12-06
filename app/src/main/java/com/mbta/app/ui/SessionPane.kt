@@ -858,65 +858,49 @@ fun SessionPane(
                 }
             }
 
-            // Claude 웹은 입력한 글자를 그 세션 웹의 / 메뉴에 넣어 명령·스킬을 실시간으로 검색. null 은 읽는 중
+            // 단순화된 슬래시 메뉴: 로컬 브리지(/commands)에서 즉시 스캔하고, 숨은 WebView 입력창은 건드리지 않음
             val slashOpen = inputText.startsWith("/") && !inputText.contains(" ") && !inputText.contains("\n")
-            // 웹에 넣어 검색할 수 있는 글자일 때만 (띄어쓰기 뒤는 명령의 인자)
-            val webQuery = if (slashOpen) inputText.drop(1).takeIf { q ->
-                q.all { it.code < 128 && (it.isLetterOrDigit() || it in "_:.-") }
-            } else null
-            val readsCommands = webQuery != null && connection != null && connection.readsWebEffort() &&
-                connection.kind != ConnectionKind.GEMINI_WEB
-            // 로컬 브릿지 및 Antigravity Remote 연결은 CLI(agy·Claude Code)의 명령·스킬을 브릿지에서 미리 읽음
             val bridgeCliKind = connection?.let { conn ->
                 when {
-                    conn.kind == ConnectionKind.REMOTE_CONTROL ->
-                        conn.bridgeKind()
+                    conn.kind == ConnectionKind.REMOTE_CONTROL -> conn.bridgeKind()
                     conn.kind == ConnectionKind.REMOTE_WEB &&
                         (conn.endpointUrl.lowercase().contains("antigravity.google.com") ||
                             session.webConversationUrl.lowercase().contains("antigravity.google.com")) -> "agy"
+                    conn.kind == ConnectionKind.REMOTE_WEB || conn.kind == ConnectionKind.CLAUDE_WEB -> "claude"
                     else -> null
                 }
             }
-            var cliCommands by remember(connection?.id, bridgeCliKind) { mutableStateOf<List<GitBridgeClient.CliCommand>>(emptyList()) }
-            LaunchedEffect(connection?.id, bridgeCliKind, slashOpen) {
-                if (bridgeCliKind != null && cliCommands.isEmpty()) cliCommands = GitBridgeClient.fetchCommands(bridgeCliKind)
+            val effectiveSkillCwd = session.worktreePath.ifBlank { project.workDir }
+            var cliCommands by remember(connection?.id, bridgeCliKind, effectiveSkillCwd) {
+                mutableStateOf<List<GitBridgeClient.CliCommand>>(emptyList())
             }
-            var webCommands by remember(session.id, connection?.id, webQuery) { mutableStateOf<List<String>?>(null) }
-            LaunchedEffect(session.id, connection?.id, webQuery) {
-                val query = webQuery
-                if (query != null && connection != null && readsCommands) {
-                    // 글자를 치는 동안에는 읽지 않고 잠시 멈추면 읽음
-                    kotlinx.coroutines.delay(400L)
-                    webCommands = webQueries.listWebCommands(
-                        com.mbta.app.model.webSessionKey(connection.id, session.id),
-                        session.webConversationUrl.ifBlank { connection.endpointUrl },
-                        query
-                    )
+            LaunchedEffect(connection?.id, bridgeCliKind, effectiveSkillCwd, slashOpen) {
+                if (bridgeCliKind != null && (cliCommands.isEmpty() || slashOpen)) {
+                    val fetched = GitBridgeClient.fetchCommands(bridgeCliKind, effectiveSkillCwd)
+                    if (fetched.isNotEmpty()) cliCommands = fetched
                 }
             }
             if (slashOpen) {
                 val query = inputText.lowercase()
+                val actionSkills = builtInSkills.filter { it.isAction }
+                val userSkills = customSkills.map {
+                    SlashSkill(it.command, it.title, it.description, it.promptTemplate)
+                }
                 val cliSkills = cliCommands.map {
                     SlashSkill(it.command, if (it.isSkill) "스킬" else "명령", it.description, "${it.command} ")
                 }
-                val appSkills = builtInSkills + customSkills.map {
-                    SlashSkill(it.command, it.title, it.description, it.promptTemplate)
-                } + cliSkills.filter { c -> builtInSkills.none { it.command == c.command } && customSkills.none { it.command == c.command } }
-                // 웹 항목은 웹이 검색한 결과 그대로 위에 둠. 이름이 겹치면 앱 항목만 씀
-                val appCommands = appSkills.map { it.command }.toSet()
-                val webSkills = webCommands.orEmpty().map { "/$it" }.filter { it !in appCommands }
-                    .map { SlashSkill(it, "웹", "", "$it ") }
-                val matched = webSkills + appSkills.filter {
-                    it.command.lowercase().contains(query) || it.title.lowercase().contains(query.removePrefix("/"))
+                val templateSkills = builtInSkills.filterNot { it.isAction }
+                // 우선순위: 앱 액션(/clear·/orchestrate) → 사용자 스킬 → 실제 CLI 명령·스킬 → 앱 기본 템플릿
+                val merged = LinkedHashMap<String, SlashSkill>()
+                (actionSkills + userSkills + cliSkills + templateSkills).forEach { s ->
+                    merged.putIfAbsent(s.command, s)
                 }
-                val webNotice = when {
-                    !readsCommands -> null
-                    webCommands == null -> "웹에서 명령·스킬을 찾는 중…"
-                    webCommands.orEmpty().isEmpty() -> "웹에서 찾지 못함"
-                    webQuery.isNullOrEmpty() -> "스킬은 이름을 이어서 입력하면 웹에서 검색"
-                    else -> null
+                val matched = merged.values.filter {
+                    it.command.lowercase().contains(query) ||
+                        it.title.lowercase().contains(query.removePrefix("/")) ||
+                        it.description.lowercase().contains(query.removePrefix("/"))
                 }
-                if (matched.isNotEmpty() || webNotice != null) {
+                if (matched.isNotEmpty()) {
                     Surface(
                         shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -927,16 +911,6 @@ fun SessionPane(
                             .heightIn(max = 260.dp)
                     ) {
                         LazyColumn(contentPadding = PaddingValues(6.dp)) {
-                            if (webNotice != null) {
-                                item(key = "web-notice") {
-                                    Text(
-                                        webNotice,
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                    )
-                                }
-                            }
                             items(matched, key = { it.command }) { skill ->
                                 Row(
                                     modifier = Modifier

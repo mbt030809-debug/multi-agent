@@ -10,7 +10,7 @@
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
 - 폰: `0.8.71-test141` (`versionCode` 268) 설치됨 (2026-12-06, ADB 확인), 로컬 브리지 v27 실행 중
-- 최신 시험판: `0.8.71-test143` (`versionCode` 270, 브리지 v28 포함) — `restructure-3-2`에서 로컬 빌드 완료 (`~/mbta-serve/MbtA-0.8.71-test143.apk`)
+- 최신 시험판: `0.8.71-test144` (`versionCode` 271, 브리지 v29 포함) — `restructure-3-2`에서 로컬 빌드 완료 (`~/mbta-serve/MbtA-0.8.71-test144.apk`)
 - 로컬 작업 브랜치: `restructure-3-2` (v0.8.70은 [PR #24](https://github.com/mbt030809-debug/multi-agent/pull/24)로 `main`에 병합됨)
 
 ## 앞으로 할 일
@@ -42,6 +42,13 @@
 - [ ] 보고 있지 않은 세션이나 다른 앱에 30초 넘게 다녀오면 웹이 닫혀 다시 불러올 수 있음 (유지 시 메모리·배터리 증가와 트레이드오프)
 
 ## 작업 기록
+
+### 2026-12-06: 슬래시 스킬 로딩 단순화·즉시 스캔 및 WebView 간섭 제거 (브리지 v29, 0.8.71-test144, 271)
+- 증상(사용자): 스킬이 있는데도 목록에 안 뜨고, 스킬 전송이 꼬이거나 강제되는 느낌
+- 수정:
+  - `scripts/mbta-bridge.py` (v29): `fetch_commands` 에서 10초 걸리던 `agy` 서브프로세스(`_tab_lines`)를 제거하고 순수 파일 시스템 스캔(<10ms) + 기본 CLI 명령(`/compact`, `/usage`, `/plan` 등) 즉시 반환, 프로젝트 `cwd` 하위 `.gemini/skills`·`.claude/skills`·`.claude/commands` 포함, 600초 캐시 제거
+  - `network/GitBridgeClient.kt`·`ui/SessionPane.kt`: `/` 입력 중 숨은 WebView 입력창을 건드리던 `listWebCommands` 호출 제거, `cwd` 포함 브리지 조회로 통일, 실제 CLI 명령·스킬이 앱 내장 문장 템플릿(`/plan` 등)보다 우선하도록 정렬
+- 시험: 브리지 단위 테스트 59건(`test_agy_spill.py` +1), 경계 테스트 9건, Gradle `testDebugUnitTest`·`assembleRelease` 로컬 빌드 통과. `test144` 설치·브리지 v29 재시작 후 실기기 확인 전
 
 ### 2026-12-06: 슬래시 스킬 중복 입력(`/compact/compact`) 및 접두사 오염 수정 (0.8.71-test143, 270)
 - 증상(사용자): 스킬 선택 시 `/compact/compact`처럼 두 번 붙어 슬래시 명령으로 인식되지 않음
