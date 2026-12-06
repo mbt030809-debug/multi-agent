@@ -383,6 +383,10 @@ fun SessionPane(
         uiPrefs.edit().putFloat("chat_zoom_scale", clamped).apply()
     }
     val paneScope = rememberCoroutineScope()
+    // 질문창 손잡이를 끄는 동안: 질문창이 대화창 위를 덮어 그리고, 대화창은 같은 자리를 유지(아래 여백만큼 비워 둠)
+    val sheetStartPx = remember { floatArrayOf(0f) }
+    var sheetDragging by remember { mutableStateOf(false) }
+    val sheetDensity = androidx.compose.ui.platform.LocalDensity.current
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         val added = mutableListOf<PendingAttachment>()
@@ -793,7 +797,7 @@ fun SessionPane(
                             } while (event.changes.any { it.pressed })
                         }
                     },
-                contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 3.dp, bottom = 6.dp),
+                contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 3.dp, bottom = 6.dp + (if (sheetDragging) with(sheetDensity) { sheetStartPx[0].toDp() } else 0.dp)),
                 verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 itemsIndexed(session.messages, key = { _, m -> m.id }) { idx, msg ->
@@ -1206,8 +1210,6 @@ fun SessionPane(
             val sheetScope = rememberCoroutineScope()
             val sheetHeightPx = remember { floatArrayOf(520f) }
             val sheetDrawnPx = remember { floatArrayOf(0f) }
-            val sheetStartPx = remember { floatArrayOf(0f) }
-            var sheetDragging by remember { mutableStateOf(false) }
             androidx.compose.runtime.LaunchedEffect(questionKey, sheetOpen) {
                 sheetFrac.animateTo(if (sheetOpen) 1f else 0f)
             }
@@ -1235,8 +1237,8 @@ fun SessionPane(
                         .layout { measurable, constraints ->
                             val placeable = measurable.measure(constraints)
                             sheetDrawnPx[0] = placeable.height.toFloat()
-                            // 끄는 동안은 시작할 때의 높이만 차지해 대화창이 따라 움직이지 않음
-                            val reported = if (sheetDragging) sheetStartPx[0].roundToInt() else placeable.height
+                            // 끄는 동안은 자리를 차지하지 않고 대화창 위를 덮음(대화창은 그만큼 아래 여백을 두어 그대로 있음)
+                            val reported = if (sheetDragging) 0 else placeable.height
                             layout(placeable.width, reported) { placeable.placeRelative(0, reported - placeable.height) }
                         }
                 ) {
