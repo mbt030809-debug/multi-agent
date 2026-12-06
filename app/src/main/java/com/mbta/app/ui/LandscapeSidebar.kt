@@ -80,7 +80,6 @@ internal fun LandscapeSidebar(
     onSearch: () -> Unit,
     onSettings: () -> Unit,
     onSelectSession: (AgentSession) -> Unit,
-    onLongClickSession: (AgentSession) -> Unit = {},
     onDeleteSession: (AgentSession) -> Unit,
     onNewSession: () -> Unit,
     onSelectModel: (AgentSession, AiConnection, String) -> Unit,
@@ -117,12 +116,7 @@ internal fun LandscapeSidebar(
         )
         LazyColumn(
             state = listState,
-            modifier = Modifier.weight(1f).reorderContainer(
-                state = reorder,
-                orientation = Orientation.Vertical,
-                onEnd = onMoveSessionEnd,
-                onLongClick = { sid -> sessions.find { it.id == sid }?.let(onLongClickSession) }
-            ),
+            modifier = Modifier.weight(1f).reorderContainer(reorder, Orientation.Vertical, onMoveSessionEnd),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {

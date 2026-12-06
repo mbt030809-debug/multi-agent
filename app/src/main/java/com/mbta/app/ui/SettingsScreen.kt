@@ -168,6 +168,7 @@ fun SettingsScreen(
             )
         }
     ) { innerPadding ->
+        var showConnections by remember { mutableStateOf(connections.isEmpty()) }
         var showManualAdd by remember { mutableStateOf(false) }
         var showSkillsList by remember { mutableStateOf(false) }
         var showWikiRefineOptions by remember { mutableStateOf(false) }
@@ -180,7 +181,7 @@ fun SettingsScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 1. 최상단: 가장 자주 쓰는 AI 연결 관리 (등록된 연결 바로 표시 + 추가 메뉴는 토글)
+            // 1. 최상단: AI 연결 관리 (한 번 연결하면 기본 접힘, 탭하면 목록 펼침)
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -188,10 +189,13 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "AI 연결 (${connections.size}개)",
+                        text = "AI 연결 (${connections.size}개) ${if (showConnections) "▴" else "▾"}",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clickable { showConnections = !showConnections }
+                            .padding(vertical = 4.dp)
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Button(
@@ -289,7 +293,7 @@ fun SettingsScreen(
                         )
                     }
                 }
-            } else {
+            } else if (showConnections) {
                 connections.groupedByBrand().forEach { (brand, conns) ->
                     item(key = "brand_card_$brand") {
                         val activeConn = conns.find { it.id == expandedConnId }

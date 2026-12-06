@@ -35,8 +35,6 @@ internal class DragReorderState(
         private set
     private var startOffset = 0
     private var dragged by mutableFloatStateOf(0f)
-    private var totalDistance = 0f
-    private var didMove = false
     /** 자리를 바꾼 뒤 화면에 반영되기 전의 배치로 다시 바꾸지 않게 함 */
     private var movedLayout: LazyListLayoutInfo? = null
 
@@ -58,25 +56,18 @@ internal class DragReorderState(
         draggingKey = item.key
         startOffset = item.offset
         dragged = 0f
-        totalDistance = 0f
-        didMove = false
         movedLayout = null
     }
 
     fun drag(delta: Float) {
         if (draggingKey == null) return
         dragged += delta
-        totalDistance += kotlin.math.abs(delta)
         swapIfPassed()
     }
-
-    fun wasLongTapWithoutDrag(): Boolean = !didMove && totalDistance < 16f
 
     fun end() {
         draggingKey = null
         dragged = 0f
-        totalDistance = 0f
-        didMove = false
     }
 
     private fun swapIfPassed() {
@@ -97,7 +88,6 @@ internal class DragReorderState(
             listState.requestScrollToItem(first, listState.firstVisibleItemScrollOffset)
         }
         movedLayout = info
-        didMove = true
         onMove(current.key as String, target.key as String)
     }
 
@@ -133,19 +123,23 @@ internal fun rememberDragReorderState(
     return state
 }
 
-/** onEnd: 손을 떼거나 취소됐을 때 (순서 저장). onLongClick: 끌지 않고 길게 눌렀다 뗐을 때 */
+/** onEnd: 손을 떼거나 취소됐을 때 (순서 저장) */
 @Composable
 internal fun Modifier.reorderContainer(
     state: DragReorderState,
     orientation: Orientation,
-    onEnd: () -> Unit,
-    onLongClick: ((String) -> Unit)? = null
+    onEnd: () -> Unit
 ): Modifier {
     val haptic = LocalHapticFeedback.current
     val latestOnEnd by rememberUpdatedState(onEnd)
-    val latestOnLongClick by rememberUpdatedState(onLongClick)
     return pointerInput(state, orientation) {
         val horizontal = orientation == Orientation.Horizontal
+        val finish = {
+            if (state.draggingKey != null) {
+                state.end()
+                latestOnEnd()
+            }
+        }
         detectDragGesturesAfterLongPress(
             onDragStart = { position ->
                 state.start(if (horizontal) position.x else position.y)
@@ -155,24 +149,8 @@ internal fun Modifier.reorderContainer(
                 change.consume()
                 state.drag(if (horizontal) amount.x else amount.y)
             },
-            onDragEnd = {
-                val key = state.draggingKey as? String
-                val isTap = state.wasLongTapWithoutDrag()
-                if (key != null) {
-                    state.end()
-                    if (isTap && latestOnLongClick != null) {
-                        latestOnLongClick?.invoke(key)
-                    } else {
-                        latestOnEnd()
-                    }
-                }
-            },
-            onDragCancel = {
-                if (state.draggingKey != null) {
-                    state.end()
-                    latestOnEnd()
-                }
-            }
+            onDragEnd = finish,
+            onDragCancel = finish
         )
     }
 }
