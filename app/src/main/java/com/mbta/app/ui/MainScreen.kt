@@ -126,7 +126,6 @@ import com.mbta.app.chat.HandoffText
 import com.mbta.app.data.SessionRepository
 import com.mbta.app.data.moved
 import com.mbta.app.data.WorkspaceStore
-import com.mbta.app.service.AgentKeepAliveService
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AgentTokenUsage
 import com.mbta.app.model.AiConnection
@@ -239,14 +238,6 @@ fun MainScreen(
     // WebView 해제·대화 이동/초기화 시 적용 캐시를 비워, 다음 전송 때 실제 화면 상태 기준으로 다시 맞추게 함
     fun forgetWebApplied(key: String) = gateway.forgetWebSettings(key)
 
-    val activeSendingCount = sendingMap.values.count { it }
-    LaunchedEffect(activeSendingCount) {
-        if (activeSendingCount > 0) {
-            AgentKeepAliveService.start(context, "AI 작업 진행 중 (${activeSendingCount}개 세션)")
-        } else {
-            AgentKeepAliveService.stop(context)
-        }
-    }
     val activeJobs = chatState.activeJobs
     val subagentJobsMap = chatState.subagentJobsMap
     val queuedPromptsMap = chatState.queuedPromptsMap
