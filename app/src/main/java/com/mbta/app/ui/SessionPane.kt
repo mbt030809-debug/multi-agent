@@ -362,8 +362,8 @@ fun SessionPane(
     var autoApprovedMsgId by remember(session.id) { mutableStateOf("") }
     val listState = remember(session.id) {
         androidx.compose.foundation.lazy.LazyListState(
-            firstVisibleItemIndex = (session.messages.size - 1).coerceAtLeast(0),
-            firstVisibleItemScrollOffset = 100000
+            firstVisibleItemIndex = 0,
+            firstVisibleItemScrollOffset = 0
         )
     }
     val context = LocalContext.current
@@ -409,7 +409,7 @@ fun SessionPane(
 
     LaunchedEffect(session.id, session.messages.size) {
         if (session.messages.isNotEmpty()) {
-            listState.scrollToItem(session.messages.lastIndex, 100000)
+            listState.scrollToItem(0)
         }
     }
 
@@ -754,6 +754,7 @@ fun SessionPane(
         } else {
             LazyColumn(
                 state = listState,
+                reverseLayout = true,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
@@ -772,20 +773,8 @@ fun SessionPane(
                         }
                     },
                 contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 3.dp, bottom = 6.dp + (if (sheetDragging) with(sheetDensity) { sheetStartPx[0].toDp() } else 0.dp)),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
+                verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.Top)
             ) {
-                itemsIndexed(session.messages, key = { _, m -> m.id }) { idx, msg ->
-                    ChatBubble(
-                        message = msg,
-                        isCli = connection.kind == ConnectionKind.TERMUX_CLI,
-                        fontScale = zoomScale,
-                        isStreaming = isSending && idx == session.messages.lastIndex && msg.role == MessageRole.ASSISTANT,
-                        onRetryLast = onRetryLast,
-                        onQuoteToInput = { quoted ->
-                            inputText = if (inputText.isBlank()) quoted else "$inputText\n$quoted"
-                        }
-                    )
-                }
                 if (isSending && !isSummarizing && session.messages.lastOrNull()?.role != MessageRole.ASSISTANT) {
                     item(key = "waiting_spinner") {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
@@ -804,6 +793,19 @@ fun SessionPane(
                             }
                         }
                     }
+                }
+                val lastMsgId = session.messages.lastOrNull()?.id
+                items(session.messages.asReversed(), key = { it.id }) { msg ->
+                    ChatBubble(
+                        message = msg,
+                        isCli = connection.kind == ConnectionKind.TERMUX_CLI,
+                        fontScale = zoomScale,
+                        isStreaming = isSending && msg.id == lastMsgId && msg.role == MessageRole.ASSISTANT,
+                        onRetryLast = onRetryLast,
+                        onQuoteToInput = { quoted ->
+                            inputText = if (inputText.isBlank()) quoted else "$inputText\n$quoted"
+                        }
+                    )
                 }
             }
 
