@@ -20,6 +20,9 @@ object HandoffText {
     /** 새 AI에게 요약과 함께 원문으로 넘기는 마지막 메시지 수 */
     const val RECENT_COUNT = 4
 
+    /** 웹·CLI 연결에서 이 길이를 넘기면 본문 대신 .txt 파일로 전달 */
+    const val TXT_THRESHOLD = 6000
+
     private const val TRAILING_INSTRUCTION =
         "위 인수인계 맥락을 정확히 숙지했다면 핵심만 2~3줄로 확인 응답해 주세요. 바로 이어서 작업하겠습니다."
 
@@ -147,6 +150,40 @@ object HandoffText {
             append("\n### 이전 대화 원문\n").append(transcript(messages)).append('\n')
         }
         if (gitSnapshot.isNotBlank()) append('\n').append(gitSnapshot)
+        append('\n').append(TRAILING_INSTRUCTION)
+    }
+
+    /** 인수인계 내용을 담을 .txt 파일 이름 생성 */
+    fun txtFilename(sessionTitle: String): String {
+        val safe = sessionTitle.trim()
+            .replace(Regex("[^\\p{L}\\p{N}_-]+"), "_")
+            .trim('_')
+            .take(32)
+            .ifBlank { "session" }
+        return "handoff_${safe}.txt"
+    }
+
+    /** 본문이 길어 .txt 파일로 넘길 때 함께 보내는 짧은 안내 프롬프트 */
+    fun fileContext(
+        sessionTitle: String,
+        fromName: String,
+        toName: String,
+        projectName: String,
+        workDir: String,
+        filename: String,
+        charCount: Int,
+        filePath: String? = null
+    ): String = buildString {
+        append("$CONTEXT_PREFIX 기존 세션 '$sessionTitle' ($fromName → $toName)]\n")
+        append("[현재 프로젝트] $projectName")
+        if (workDir.isNotBlank()) append(" · 작업 경로: $workDir")
+        append('\n')
+        if (!filePath.isNullOrBlank()) {
+            append("[📎 첨부: $filename]\n경로: $filePath\n")
+            append("\n인수인계 본문이 길어(${charCount}자) 위 경로의 txt 파일로 전달합니다. 해당 파일을 먼저 읽어 전체 맥락을 파악해 주세요.\n")
+        } else {
+            append("\n인수인계 본문이 길어(${charCount}자) 첨부된 `$filename` 파일로 전달합니다. 첨부 파일을 먼저 읽어 전체 맥락을 파악해 주세요.\n")
+        }
         append('\n').append(TRAILING_INSTRUCTION)
     }
 }

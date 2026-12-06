@@ -82,6 +82,15 @@ interface WebPort {
     suspend fun showsModel(key: String, model: String): Boolean?
     /** 보내고 끝날 때까지 기다림. 코루틴이 취소되면 웹 생성도 중지 */
     suspend fun send(request: AgentRequest, onChunk: (String) -> Unit): AgentReply
+    /** 웹 입력창에 파일을 첨부. 성공 여부 반환 */
+    suspend fun attachFile(
+        key: String,
+        url: String,
+        conversationUrl: String,
+        filename: String,
+        mimeType: String,
+        bytes: ByteArray
+    ): Boolean = false
     fun currentUrl(key: String): String
     fun checkIntervalMs(key: String): Long
 }
@@ -90,4 +99,6 @@ interface WebPort {
 interface DirectPort {
     suspend fun send(request: AgentRequest): AgentReply
     suspend fun progress(sessionId: String): List<String>
+    /** 브리지 서버에 파일을 저장하고 경로 반환. 실패 시 null */
+    suspend fun uploadFile(filename: String, bytes: ByteArray): String? = null
 }

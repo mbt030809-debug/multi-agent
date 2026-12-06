@@ -106,6 +106,20 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
     /** 웹에 지금 떠 있는 질문 카드. 질문 카드는 보낸 요청이 아니라 웹 대화의 상태라 언제든 읽을 수 있음. 없으면 null */
     suspend fun pendingQuestion(key: String): String? = web.readQuestion(key)
 
+    /** 웹 입력창에 파일을 첨부. 성공 여부 반환 */
+    suspend fun attachWebFile(
+        key: String,
+        url: String,
+        conversationUrl: String,
+        filename: String,
+        mimeType: String,
+        bytes: ByteArray
+    ): Boolean = web.attachFile(key, url, conversationUrl, filename, mimeType, bytes)
+
+    /** 로컬 브리지에 파일을 저장하고 경로 반환. 실패 시 null */
+    suspend fun uploadBridgeFile(filename: String, bytes: ByteArray): String? =
+        direct.uploadFile(filename, bytes)
+
     /** 다음 확인까지 기다림. 그사이 보기 시작해 간격이 짧아지면 바로 끝냄 */
     private suspend fun waitNextCheck(key: String) {
         val interval = web.checkIntervalMs(key)

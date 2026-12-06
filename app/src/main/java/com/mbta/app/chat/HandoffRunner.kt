@@ -46,6 +46,8 @@ interface HandoffEnv {
     fun onDelivering(sourceId: String, targetId: String)
     /** 요약 실패. 아무것도 전달하지 않았음 */
     fun onSummaryFailed(request: HandoffRequest, failed: AiConnection?, reason: String)
+    /** 웹 파일 첨부 후 전송 전 대기 시간(ms) */
+    val webAttachDelayMs: Long get() = 500L
 }
 
 /**
@@ -114,8 +116,8 @@ class HandoffRunner(
         val current = find(request.sessionId) ?: return finish(request.sessionId)
         val receiving = find(request.targetSessionId)
         val target = chatEnv.enabledConnections().find { it.id == receiving?.connectionId }
-        finish(current.id)
         if (receiving == null || target == null) {
+            finish(current.id)
             chatEnv.toast("받을 세션이 닫혔거나 AI 연결이 없어 인수인계를 보내지 않았습니다", true)
             return
         }
@@ -131,7 +133,72 @@ class HandoffRunner(
             summaryAuthor = summary?.author.orEmpty(),
             gitSnapshot = git
         )
-        val modeLabel = if (request.smartSummary) "스마트 압축" else "전체 원문"
+        val isWebTarget = target.usesHiddenWebBridge()
+        val isBridgeTarget = !isWebTarget && (target.kind == ConnectionKind.REMOTE_CONTROL || target.kind == ConnectionKind.TERMUX_CLI)
+        var promptToSend = body
+        var deliveredAsTxt = false
+        if (request.autoSend && body.length > HandoffText.TXT_THRESHOLD && (isWebTarget || isBridgeTarget)) {
+            val filename = HandoffText.txtFilename(current.title)
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            if (isWebTarget) {
+                if (state.sendingMap[receiving.id] == true) {
+                    finish(current.id)
+                    chatEnv.toast("받는 웹 세션이 응답 중이라 txt 파일 첨부 전달을 할 수 없습니다. 응답이 끝난 뒤 다시 시도해 주세요", true)
+                    if (previous != null) chat.sendNextInQueue(current.id, previous)
+                    return
+                }
+                val targetWebKey = webSessionKey(target.id, receiving.id)
+                val attached = gateway.attachWebFile(
+                    key = targetWebKey,
+                    url = target.endpointUrl,
+                    conversationUrl = receiving.webConversationUrl,
+                    filename = filename,
+                    mimeType = "text/plain",
+                    bytes = bytes
+                )
+                if (!attached) {
+                    finish(current.id)
+                    chatEnv.toast("인수인계 txt 파일 웹 첨부에 실패해 전달을 중단했습니다", true)
+                    if (previous != null) chat.sendNextInQueue(current.id, previous)
+                    return
+                }
+                if (env.webAttachDelayMs > 0L) delay(env.webAttachDelayMs)
+                promptToSend = HandoffText.fileContext(
+                    sessionTitle = current.title,
+                    fromName = previous?.name ?: "이전 AI",
+                    toName = target.name,
+                    projectName = project.name,
+                    workDir = dir,
+                    filename = filename,
+                    charCount = body.length
+                )
+                deliveredAsTxt = true
+            } else {
+                val savedPath = gateway.uploadBridgeFile(filename, bytes)
+                if (savedPath.isNullOrBlank()) {
+                    finish(current.id)
+                    chatEnv.toast("인수인계 txt 파일 브리지 업로드에 실패해 전달을 중단했습니다", true)
+                    if (previous != null) chat.sendNextInQueue(current.id, previous)
+                    return
+                }
+                promptToSend = HandoffText.fileContext(
+                    sessionTitle = current.title,
+                    fromName = previous?.name ?: "이전 AI",
+                    toName = target.name,
+                    projectName = project.name,
+                    workDir = dir,
+                    filename = filename,
+                    charCount = body.length,
+                    filePath = savedPath
+                )
+                deliveredAsTxt = true
+            }
+        }
+        finish(current.id)
+        val modeLabel = buildString {
+            append(if (request.smartSummary) "스마트 압축" else "전체 원문")
+            if (deliveredAsTxt) append(" · txt 첨부")
+        }
         val title = "🔄 '${current.title}' (${previous?.labelIn(connections) ?: "이전 AI"}) → " +
             "${target.labelIn(connections)} 세션 전달 ($modeLabel)"
         val banner = ChatMessage(
@@ -147,7 +214,7 @@ class HandoffRunner(
         // 받는 세션 이름은 원래 세션 이름과 똑같이 맞춤
         repo.update { list -> list.map { if (it.id == receiving.id) it.copy(title = current.title, messages = it.messages + banner + copies) else it } }
         // 받는 세션이 응답 중이면 대기열에 들어감
-        if (request.autoSend) find(receiving.id)?.let { chat.send(it, target, body) }
+        if (request.autoSend) find(receiving.id)?.let { chat.send(it, target, promptToSend) }
         // 요약하는 동안 원래 세션에 쌓인 대기열은 이어서 보냄
         if (previous != null) chat.sendNextInQueue(current.id, previous)
     }

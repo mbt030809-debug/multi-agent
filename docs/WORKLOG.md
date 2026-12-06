@@ -43,6 +43,14 @@
 
 ## 작업 기록
 
+### 2026-12-06: 세션 전달 본문이 6,000자를 넘으면 .txt 파일로 전달 (0.8.71-test139, 266)
+- 요청(사용자): 세션 전달 시 6,000자가 넘으면 전달이 안 되므로, 긴 텍스트는 `.txt` 문서로 전달하는 기능 추가
+- 변경(`agent/AgentTypes.kt`, `AppAgentPorts.kt`, `AgentGateway.kt`, `chat/HandoffText.kt`, `HandoffRunner.kt`):
+  - `WebPort.attachFile` / `DirectPort.uploadFile` → `AgentGateway.attachWebFile` / `uploadBridgeFile` 경로 추가(화면의 웹 브리지 직접 호출을 늘리지 않음)
+  - `HandoffRunner`: `바로 전송` 상태에서 본문이 `6,000자`(`HandoffText.TXT_THRESHOLD`)를 넘으면 웹 연결은 `handoff_*.txt` 파일 첨부 + 짧은 안내 프롬프트 전송, CLI·원격 브리지 연결은 `~/mbta-uploads/`에 업로드 후 파일 경로를 프롬프트로 전달. API 연결은 기존 텍스트 전송 유지
+  - 웹 세션이 응답 중이거나 첨부·업로드에 실패하면 토스트 안내 후 전달 중단(받는 세션 변경 없음), 배너에 `txt 첨부` 표시
+- 시험: `HandoffRunnerTest` 7건 추가, Gradle `testDebugUnitTest` 통과, 경계 테스트 9건 통과, `assembleRelease` 로컬 빌드 완료. 폰 확인 전
+
 ### 2026-12-06: 자동 재전송 제거·진행 중 요청 끊지 않고 대기열 최우선 배치 (0.8.71-test138, 265)
 - 변경(`chat/ChatRunner.kt`, `ChatEnv.kt`, `ChatRunState.kt`, `data/AppPrefs.kt`, `ui/MainScreen.kt`, `ui/SettingsScreen.kt`, `ui/SessionPane.kt`):
   - 일시 오류 시 자동으로 `"Keep going"` 을 재전송하던 로직과 설정의 `멈춤 감지 & 자동 재개` 스위치, 오류 세션 진입 시 1회 자동 재가동(`onRetryLast`)을 제거

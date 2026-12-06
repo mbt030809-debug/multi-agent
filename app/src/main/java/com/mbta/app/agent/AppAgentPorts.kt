@@ -42,6 +42,26 @@ class HiddenWebPort(private val bridge: HeadlessWebBridge) : WebPort {
 
     override fun checkIntervalMs(key: String): Long = bridge.checkIntervalFor(key)
 
+    override suspend fun attachFile(
+        key: String,
+        url: String,
+        conversationUrl: String,
+        filename: String,
+        mimeType: String,
+        bytes: ByteArray
+    ): Boolean {
+        val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+        return bridge.attachFileToWebInputSuspend(
+            key = key,
+            url = url,
+            conversationUrl = conversationUrl,
+            filename = filename,
+            mimeType = mimeType,
+            base64Data = b64,
+            contentUri = null
+        )
+    }
+
     /** 창이 닫혔거나 페이지가 응답하지 않으면 콜백이 오지 않을 수 있어 기다리는 시간을 제한 */
     private suspend fun <T> await(call: ((T?) -> Unit) -> Unit): T? {
         val result = CompletableDeferred<T?>()
@@ -82,4 +102,7 @@ class AppDirectPort : DirectPort {
     }
 
     override suspend fun progress(sessionId: String): List<String> = GitBridgeClient.fetchProgress(sessionId)
+
+    override suspend fun uploadFile(filename: String, bytes: ByteArray): String? =
+        GitBridgeClient.uploadFile(filename, bytes)
 }

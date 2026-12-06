@@ -30,6 +30,8 @@ class HandoffRunnerTest {
     private val next = AiConnection(id = "new", name = "NEW", kind = ConnectionKind.OPENAI_API)
     private val helper = AiConnection(id = "help", name = "HELP", kind = ConnectionKind.GEMINI_API)
     private val cli = AiConnection(id = "cli", name = "CLI", kind = ConnectionKind.TERMUX_CLI)
+    private val webConn = AiConnection(id = "web", name = "CLAUDE_WEB", kind = ConnectionKind.CLAUDE_WEB, endpointUrl = "https://claude.ai/new")
+    private val bridgeConn = AiConnection(id = "rc", name = "CLAUDE_RC", kind = ConnectionKind.REMOTE_CONTROL)
 
     private val summary = "목표: 앱 수정\n파일 경로: /home/a/Main.kt\n남은 일: 빌드"
 
@@ -44,17 +46,39 @@ class HandoffRunnerTest {
         override fun saveSessions(sessions: List<AgentSession>) { stored = sessions }
     }
 
-    private class NoWeb : WebPort {
-        override suspend fun ensureLoaded(key: String, url: String) = error("web")
-        override suspend fun readQuestion(key: String): String? = error("web")
-        override suspend fun switchSetting(isModel: Boolean, key: String, value: String): String = error("web")
-        override suspend fun showsModel(key: String, model: String): Boolean? = error("web")
-        override suspend fun send(request: AgentRequest, onChunk: (String) -> Unit): AgentReply = error("web")
+    private class FakeWeb : WebPort {
+        var attachOk = true
+        val attachedFiles = mutableListOf<Pair<String, String>>()
+        val requests = mutableListOf<AgentRequest>()
+        val replies = mutableListOf<CompletableDeferred<AgentReply>>()
+        override suspend fun ensureLoaded(key: String, url: String) {}
+        override suspend fun readQuestion(key: String): String? = null
+        override suspend fun switchSetting(isModel: Boolean, key: String, value: String): String = "{}"
+        override suspend fun showsModel(key: String, model: String): Boolean? = null
+        override suspend fun send(request: AgentRequest, onChunk: (String) -> Unit): AgentReply {
+            val reply = CompletableDeferred<AgentReply>()
+            requests.add(request)
+            replies.add(reply)
+            return reply.await()
+        }
+        override suspend fun attachFile(
+            key: String,
+            url: String,
+            conversationUrl: String,
+            filename: String,
+            mimeType: String,
+            bytes: ByteArray
+        ): Boolean {
+            attachedFiles.add(filename to bytes.toString(Charsets.UTF_8))
+            return attachOk
+        }
         override fun currentUrl(key: String) = ""
         override fun checkIntervalMs(key: String) = 5L
     }
 
     private class ManualDirect : DirectPort {
+        var uploadPath: String? = "/home/mbta-uploads/handoff_t.txt"
+        val uploadedFiles = mutableListOf<Pair<String, String>>()
         val requests = mutableListOf<AgentRequest>()
         val replies = mutableListOf<CompletableDeferred<AgentReply>>()
         override suspend fun send(request: AgentRequest): AgentReply {
@@ -64,23 +88,29 @@ class HandoffRunnerTest {
             return reply.await()
         }
         override suspend fun progress(sessionId: String): List<String> = emptyList()
+        override suspend fun uploadFile(filename: String, bytes: ByteArray): String? {
+            uploadedFiles.add(filename to bytes.toString(Charsets.UTF_8))
+            return uploadPath
+        }
     }
 
     private class FakeEnv(private val all: List<AiConnection>) : ChatEnv, HandoffEnv {
         var failure: Triple<HandoffRequest, AiConnection?, String>? = null
         var deliveredTo: String? = null
+        val toasts = mutableListOf<String>()
         override fun connectionList() = all
         override fun enabledConnections() = all
         override fun projectFor(session: AgentSession) = Project(id = "p", name = "프로젝트")
         override fun projectContextOn() = false
         override fun currentActiveSessionId() = "s"
-        override fun toast(message: String, long: Boolean) {}
+        override fun toast(message: String, long: Boolean) { toasts.add(message) }
         override fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) {}
         override fun recordReplyUsage(conn: AiConnection, reply: AgentReply) {}
         override fun cancelWebRequest(key: String) {}
         override suspend fun cancelBridgeSession(sessionId: String) {}
         override fun startOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String) {}
         override val webCancelDelayMs = 0L
+        override val webAttachDelayMs = 0L
         override suspend fun gitSnapshot(dir: String) = ""
         override fun releaseWeb(key: String) {}
         override fun onDelivering(sourceId: String, targetId: String) { deliveredTo = targetId }
@@ -89,19 +119,25 @@ class HandoffRunnerTest {
         }
     }
 
-    private inner class Fixture(scope: CoroutineScope, from: AiConnection = old) {
+    private inner class Fixture(
+        scope: CoroutineScope,
+        from: AiConnection = old,
+        to: AiConnection = next,
+        sourceMessages: List<ChatMessage> = talk
+    ) {
         val repo = SessionRepository(
             FakeStorage(
                 listOf(
-                    AgentSession(id = "s", projectId = "p", title = "t", connectionId = from.id, messages = talk),
-                    AgentSession(id = "r", projectId = "p", title = "받는 세션", connectionId = next.id, messages = earlier)
+                    AgentSession(id = "s", projectId = "p", title = "t", connectionId = from.id, messages = sourceMessages),
+                    AgentSession(id = "r", projectId = "p", title = "받는 세션", connectionId = to.id, messages = earlier)
                 )
             )
         )
         val state = ChatRunState()
+        val web = FakeWeb()
         val direct = ManualDirect()
-        val env = FakeEnv(listOf(old, next, helper, cli))
-        private val gateway = AgentGateway(NoWeb(), direct)
+        val env = FakeEnv(listOf(old, next, helper, cli, webConn, bridgeConn))
+        private val gateway = AgentGateway(web, direct)
         val chat = ChatRunner(repo, state, gateway, scope, env)
         val runner = HandoffRunner(repo, state, gateway, scope, chat, env, env)
         val session get() = repo.sessions.single { it.id == "s" }
@@ -341,5 +377,94 @@ class HandoffRunnerTest {
         assertTrue(outer.contains("[User]: 글1"))
         assertTrue(outer.contains("[Assistant]: 글2"))
         assertTrue(outer.contains("[User]: 후속 질문"))
+    }
+
+    private val longTalk = listOf(
+        ChatMessage(id = "l1", role = MessageRole.USER, content = "긴본문".repeat(2200)),
+        ChatMessage(id = "l2", role = MessageRole.ASSISTANT, content = "긴답변")
+    )
+
+    @Test
+    fun longHandoffToWebAttachesTxtFileAndSendsShortPrompt() = runBlocking {
+        val f = Fixture(this, from = old, to = webConn, sourceMessages = longTalk)
+        f.runner.start(f.request(smart = false))
+        until { f.web.replies.size == 1 }
+        assertEquals(1, f.web.attachedFiles.size)
+        val (filename, content) = f.web.attachedFiles[0]
+        assertTrue(filename.startsWith("handoff_") && filename.endsWith(".txt"))
+        assertTrue(content.length > HandoffText.TXT_THRESHOLD)
+        val sentPrompt = f.web.requests[0].prompt
+        assertTrue(sentPrompt.length < 1000)
+        assertTrue(sentPrompt.contains(filename))
+        assertTrue(f.receiver.messages[earlier.size].content.contains("txt 첨부"))
+        f.web.replies[0].complete(AgentReply("확인"))
+        until { f.state.sendingMap["r"] == false }
+    }
+
+    @Test
+    fun longHandoffToWebAbortsWhenAttachFails() = runBlocking {
+        val f = Fixture(this, from = old, to = webConn, sourceMessages = longTalk)
+        f.web.attachOk = false
+        f.runner.start(f.request(smart = false))
+        until { f.state.sendingMap["s"] == false && f.env.toasts.isNotEmpty() }
+        assertEquals(null, f.env.deliveredTo)
+        assertTrue(f.web.requests.isEmpty())
+        assertEquals(earlier, f.receiver.messages)
+        assertTrue(f.env.toasts.any { it.contains("첨부에 실패") })
+    }
+
+    @Test
+    fun longHandoffToBusyWebAbortsWithoutSending() = runBlocking {
+        val f = Fixture(this, from = old, to = webConn, sourceMessages = longTalk)
+        f.state.sendingMap["r"] = true
+        f.runner.start(f.request(smart = false))
+        until { f.state.sendingMap["s"] == false && f.env.toasts.isNotEmpty() }
+        assertEquals(null, f.env.deliveredTo)
+        assertTrue(f.web.attachedFiles.isEmpty())
+        assertTrue(f.env.toasts.any { it.contains("응답 중") })
+    }
+
+    @Test
+    fun longHandoffToBridgeUploadsTxtAndSendsPathPrompt() = runBlocking {
+        val f = Fixture(this, from = old, to = bridgeConn, sourceMessages = longTalk)
+        f.runner.start(f.request(smart = false))
+        until { f.direct.replies.size == 1 }
+        assertEquals(1, f.direct.uploadedFiles.size)
+        val sentPrompt = f.direct.requests[0].prompt
+        assertTrue(sentPrompt.length < 1000)
+        assertTrue(sentPrompt.contains("/home/mbta-uploads/handoff_t.txt"))
+        assertTrue(f.receiver.messages[earlier.size].content.contains("txt 첨부"))
+        f.direct.replies[0].complete(AgentReply("확인"))
+        until { f.state.sendingMap["r"] == false }
+    }
+
+    @Test
+    fun longHandoffToBridgeAbortsWhenUploadFails() = runBlocking {
+        val f = Fixture(this, from = old, to = bridgeConn, sourceMessages = longTalk)
+        f.direct.uploadPath = null
+        f.runner.start(f.request(smart = false))
+        until { f.state.sendingMap["s"] == false && f.env.toasts.isNotEmpty() }
+        assertEquals(null, f.env.deliveredTo)
+        assertTrue(f.direct.requests.isEmpty())
+        assertEquals(earlier, f.receiver.messages)
+        assertTrue(f.env.toasts.any { it.contains("업로드에 실패") })
+    }
+
+    @Test
+    fun longHandoffToApiStillSendsFullTextDirectly() = runBlocking {
+        val f = Fixture(this, from = old, to = next, sourceMessages = longTalk)
+        f.runner.start(f.request(smart = false))
+        until { f.direct.replies.size == 1 }
+        assertTrue(f.direct.uploadedFiles.isEmpty())
+        assertTrue(f.web.attachedFiles.isEmpty())
+        assertTrue(f.direct.requests[0].prompt.length > HandoffText.TXT_THRESHOLD)
+        f.direct.replies[0].complete(AgentReply("확인"))
+        until { f.state.sendingMap["r"] == false }
+    }
+
+    @Test
+    fun txtFilenameSanitizesSpecialCharacters() {
+        assertEquals("handoff_세션_1_테스트.txt", HandoffText.txtFilename("세션 1 / 테스트!"))
+        assertEquals("handoff_session.txt", HandoffText.txtFilename("   ///   "))
     }
 }
