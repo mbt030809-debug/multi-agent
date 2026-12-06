@@ -117,8 +117,40 @@ fun SettingsScreen(
     var expandedConnId by remember { mutableStateOf<String?>(null) }
     var addingKind by remember { mutableStateOf<ConnectionKind?>(null) }
     var showSmartAdd by remember { mutableStateOf(false) }
-    var editingSkill by remember { mutableStateOf<CustomSkill?>(null) }
+    var localSkills by remember { mutableStateOf<List<GitBridgeClient.LocalSkill>>(emptyList()) }
+    var localSkillsLoading by remember { mutableStateOf(false) }
+    var localSkillsOffline by remember { mutableStateOf(false) }
+    var editingLocalSkill by remember { mutableStateOf<GitBridgeClient.LocalSkill?>(null) }
+    var deletingLocalSkill by remember { mutableStateOf<GitBridgeClient.LocalSkill?>(null) }
     var showAddSkill by remember { mutableStateOf(false) }
+    val skillsScope = rememberCoroutineScope()
+    fun reloadLocalSkills() {
+        skillsScope.launch {
+            localSkillsLoading = true
+            val fetched = GitBridgeClient.fetchGlobalSkills()
+            if (fetched != null) {
+                localSkillsOffline = false
+                // 기존 앱 전용 커스텀 스킬이 남아 있으면 통합 로컬 스킬(SKILL.md)로 자동 이관
+                if (customSkills.isNotEmpty()) {
+                    var migratedAny = false
+                    customSkills.forEach { cs ->
+                        val slug = cs.command.removePrefix("/").trim()
+                        if (slug.isNotBlank() && GitBridgeClient.saveGlobalSkill(slug, cs.description.ifBlank { cs.title }, cs.promptTemplate)) {
+                            onDeleteSkill(cs.id)
+                            migratedAny = true
+                        }
+                    }
+                    localSkills = if (migratedAny) GitBridgeClient.fetchGlobalSkills() ?: fetched else fetched
+                } else {
+                    localSkills = fetched
+                }
+            } else {
+                localSkillsOffline = true
+            }
+            localSkillsLoading = false
+        }
+    }
+    LaunchedEffect(Unit) { reloadLocalSkills() }
     var copiedBanner by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
 
@@ -830,16 +862,33 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("커스텀 / 스킬 (${customSkills.size}개)", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    OutlinedButton(onClick = { showAddSkill = true }) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.size(4.dp))
-                        Text("스킬 추가", fontSize = 12.sp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "통합 스킬 (${localSkills.size}개)",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp
+                        )
+                        Text(
+                            if (localSkillsOffline) "브릿지 미연결 (재실행 후 조회 가능)"
+                            else "Claude · agy · API · 웹 AI 공통 적용",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { reloadLocalSkills() }, enabled = !localSkillsLoading) {
+                            Icon(Icons.Default.Refresh, contentDescription = "새로고침", modifier = Modifier.size(18.dp))
+                        }
+                        OutlinedButton(onClick = { showAddSkill = true }, enabled = !localSkillsOffline) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.size(4.dp))
+                            Text("스킬 추가", fontSize = 12.sp)
+                        }
                     }
                 }
             }
 
-            items(customSkills, key = { it.id }) { skill ->
+            items(localSkills, key = { it.name }) { skill ->
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
@@ -850,15 +899,21 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("${skill.command} · ${skill.title}", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Text("/${skill.name}", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                             if (skill.description.isNotBlank()) {
-                                Text(skill.description, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    skill.description,
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
-                        IconButton(onClick = { editingSkill = skill }) {
+                        IconButton(onClick = { editingLocalSkill = skill }) {
                             Icon(Icons.Default.Edit, contentDescription = "편집", modifier = Modifier.size(18.dp))
                         }
-                        IconButton(onClick = { onDeleteSkill(skill.id) }) {
+                        IconButton(onClick = { deletingLocalSkill = skill }) {
                             Icon(Icons.Default.Delete, contentDescription = "삭제", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
                         }
                     }
@@ -907,83 +962,107 @@ fun SettingsScreen(
             }
         )
     }
-    if (showAddSkill || editingSkill != null) {
-        SkillEditorDialog(
-            initial = editingSkill,
+    if (showAddSkill || editingLocalSkill != null) {
+        LocalSkillEditorDialog(
+            initial = editingLocalSkill,
             onDismiss = {
                 showAddSkill = false
-                editingSkill = null
+                editingLocalSkill = null
             },
-            onSave = { saved ->
-                onSaveSkill(saved)
-                showAddSkill = false
-                editingSkill = null
+            onSave = { name, desc, body ->
+                skillsScope.launch {
+                    val ok = GitBridgeClient.saveGlobalSkill(name, desc, body)
+                    android.widget.Toast.makeText(
+                        context,
+                        if (ok) "스킬 저장 완료 (모든 AI 동기화)" else "스킬 저장 실패 (브릿지 확인 필요)",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                    if (ok) {
+                        showAddSkill = false
+                        editingLocalSkill = null
+                        reloadLocalSkills()
+                    }
+                }
+            }
+        )
+    }
+    deletingLocalSkill?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deletingLocalSkill = null },
+            title = { Text("스킬 삭제") },
+            text = { Text("'/${target.name}' 스킬을 삭제할까요?\n원본은 ~/.trash/ 로 안전 이동되고 모든 AI 링크가 해제됩니다.") },
+            confirmButton = {
+                Button(
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        val name = target.name
+                        deletingLocalSkill = null
+                        skillsScope.launch {
+                            val ok = GitBridgeClient.deleteGlobalSkill(name)
+                            android.widget.Toast.makeText(
+                                context,
+                                if (ok) "'/$name' 삭제 완료 (~/.trash 이동)" else "삭제 실패 (브릿지 확인 필요)",
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                            if (ok) reloadLocalSkills()
+                        }
+                    }
+                ) { Text("삭제") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deletingLocalSkill = null }) { Text("취소") }
             }
         )
     }
 }
 
 @Composable
-private fun SkillEditorDialog(
-    initial: CustomSkill?,
+private fun LocalSkillEditorDialog(
+    initial: GitBridgeClient.LocalSkill?,
     onDismiss: () -> Unit,
-    onSave: (CustomSkill) -> Unit
+    onSave: (name: String, description: String, content: String) -> Unit
 ) {
-    var command by remember { mutableStateOf(initial?.command ?: "/") }
-    var title by remember { mutableStateOf(initial?.title ?: "") }
-    var description by remember { mutableStateOf(initial?.description ?: "") }
-    var promptTemplate by remember { mutableStateOf(initial?.promptTemplate ?: "") }
+    var name by remember(initial) { mutableStateOf(initial?.name ?: "") }
+    var description by remember(initial) { mutableStateOf(initial?.description ?: "") }
+    var content by remember(initial) { mutableStateOf(initial?.content ?: "") }
+    val isNew = initial == null
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "커스텀 / 스킬 추가" else "스킬 편집") },
+        title = { Text(if (isNew) "통합 스킬 추가" else "/${initial?.name} 편집") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (isNew) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("스킬 이름 (예: my-blog)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = description,
+                        onValueChange = { description = it },
+                        label = { Text("짧은 설명 (선택)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
                 OutlinedTextField(
-                    value = command,
-                    onValueChange = { command = it },
-                    label = { Text("명령어 (예: /blog)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("제목") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = description,
-                    onValueChange = { description = it },
-                    label = { Text("짧은 설명 (선택)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = promptTemplate,
-                    onValueChange = { promptTemplate = it },
-                    label = { Text("자동 입력될 프롬프트") },
-                    maxLines = 4,
+                    value = content,
+                    onValueChange = { content = it },
+                    label = { Text("SKILL.md 지침 본문") },
+                    minLines = 6,
+                    maxLines = 14,
+                    textStyle = androidx.compose.material3.LocalTextStyle.current.copy(fontSize = 12.sp),
                     modifier = Modifier.fillMaxWidth()
                 )
             }
         },
         confirmButton = {
             Button(
-                enabled = command.isNotBlank() && title.isNotBlank() && promptTemplate.isNotBlank(),
-                onClick = {
-                    val cmd = command.trim().let { if (it.startsWith("/")) it else "/$it" }
-                    onSave(
-                        CustomSkill(
-                            id = initial?.id ?: "skill_${UUID.randomUUID()}",
-                            command = cmd,
-                            title = title.trim(),
-                            description = description.trim(),
-                            promptTemplate = promptTemplate
-                        )
-                    )
-                }
+                enabled = name.trim().removePrefix("/").isNotBlank() && content.isNotBlank(),
+                onClick = { onSave(name.trim().removePrefix("/"), description.trim(), content) }
             ) {
                 Text("저장")
             }

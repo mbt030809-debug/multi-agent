@@ -24,7 +24,7 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 31
+BRIDGE_VERSION = 32
 
 
 
@@ -1540,6 +1540,123 @@ def write_global_rules(content, paths=None):
         return {"ok": False, "error": str(e)}
 
 
+def _default_skill_dirs():
+    return (
+        os.path.expanduser("~/.claude/skills"),
+        os.path.expanduser("~/.gemini/config/skills"),
+    )
+
+
+def _sanitize_skill_name(raw):
+    s = (raw or "").strip().lstrip("/")
+    if not s or ".." in s or "/" in s or "\\" in s:
+        return ""
+    s = re.sub(r"[^a-zA-Z0-9가-힣_-]+", "-", s).strip("-")
+    return "" if s in ("", ".", "..", ".trash", "synced") else s
+
+
+def list_global_skills(primary_dir=None, link_dir=None):
+    """통합 스킬 목록 조회 (~/.claude/skills 원본 + ~/.gemini/config/skills 링크 중복 제거)."""
+    pdir, ldir = primary_dir or _default_skill_dirs()[0], link_dir or _default_skill_dirs()[1]
+    seen = {}
+    for base in (pdir, ldir):
+        if not base or not os.path.isdir(base):
+            continue
+        for entry in sorted(os.listdir(base)):
+            if entry.startswith(".") or entry == "synced" or entry in seen:
+                continue
+            sdir = os.path.join(base, entry)
+            md = os.path.join(sdir, "SKILL.md")
+            if not os.path.isfile(md):
+                continue
+            meta = _front_matter(md)
+            try:
+                with open(md, "r", encoding="utf-8", errors="ignore") as f:
+                    content = f.read()
+            except Exception:
+                content = ""
+            seen[entry] = {
+                "name": entry,
+                "description": meta.get("description", ""),
+                "content": content,
+                "synced": os.path.exists(os.path.join(ldir, entry)) if ldir else False,
+            }
+    return {"ok": True, "skills": [seen[k] for k in sorted(seen.keys())]}
+
+
+def get_global_skill(name, primary_dir=None, link_dir=None):
+    safe = _sanitize_skill_name(name)
+    if not safe:
+        return {"ok": False, "error": "Invalid skill name"}
+    pdir, ldir = primary_dir or _default_skill_dirs()[0], link_dir or _default_skill_dirs()[1]
+    for base in (pdir, ldir):
+        md = os.path.join(base, safe, "SKILL.md")
+        if os.path.isfile(md):
+            meta = _front_matter(md)
+            with open(md, "r", encoding="utf-8", errors="ignore") as f:
+                content = f.read()
+            return {"ok": True, "skill": {"name": safe, "description": meta.get("description", ""), "content": content}}
+    return {"ok": False, "error": "Skill not found"}
+
+
+def save_global_skill(name, content, description="", primary_dir=None, link_dir=None):
+    """스킬을 ~/.claude/skills/<name>/SKILL.md 에 저장하고 ~/.gemini/config/skills/<name> 심볼릭 링크를 동기화."""
+    safe = _sanitize_skill_name(name)
+    if not safe:
+        return {"ok": False, "error": "스킬 이름이 올바르지 않습니다 (영문·숫자·한글·-·_)"}
+    pdir, ldir = primary_dir or _default_skill_dirs()[0], link_dir or _default_skill_dirs()[1]
+    body = (content or "").strip()
+    if not body.startswith("---"):
+        desc = (description or "").replace('"', "'").replace("\n", " ").strip()
+        body = f'---\nname: {safe}\ndescription: "{desc}"\n---\n\n{body}'
+    try:
+        target_dir = os.path.join(pdir, safe)
+        os.makedirs(target_dir, exist_ok=True)
+        with open(os.path.join(target_dir, "SKILL.md"), "w", encoding="utf-8") as f:
+            f.write(body + "\n")
+        if ldir:
+            os.makedirs(ldir, exist_ok=True)
+            link_path = os.path.join(ldir, safe)
+            if not os.path.lexists(link_path):
+                os.symlink(target_dir, link_path)
+        return {"ok": True, "name": safe}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def delete_global_skill(name, primary_dir=None, link_dir=None, trash_dir=None):
+    """스킬 삭제 시 영구 삭제 대신 ~/.trash 로 이동하고 심볼릭 링크만 해제."""
+    safe = _sanitize_skill_name(name)
+    if not safe:
+        return {"ok": False, "error": "Invalid skill name"}
+    pdir, ldir = primary_dir or _default_skill_dirs()[0], link_dir or _default_skill_dirs()[1]
+    tdir = trash_dir or os.path.expanduser("~/.trash")
+    ts = time.strftime("%Y%m%d_%H%M%S")
+    moved = False
+    try:
+        os.makedirs(tdir, exist_ok=True)
+        if ldir:
+            lpath = os.path.join(ldir, safe)
+            if os.path.islink(lpath):
+                os.unlink(lpath)
+                moved = True
+            elif os.path.exists(lpath):
+                shutil.move(lpath, os.path.join(tdir, f"skill-gemini-{safe}-{ts}"))
+                moved = True
+        ppath = os.path.join(pdir, safe)
+        if os.path.islink(ppath):
+            os.unlink(ppath)
+            moved = True
+        elif os.path.exists(ppath):
+            shutil.move(ppath, os.path.join(tdir, f"skill-{safe}-{ts}"))
+            moved = True
+        if not moved:
+            return {"ok": False, "error": "Skill not found"}
+        return {"ok": True, "name": safe, "trashed": True}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
 def fetch_commands(kind, cwd=""):
     """앱의 / 목록에 보여줄 CLI 의 명령과 스킬: [{command, description, type}] (서브프로세스 없이 즉시 스캔)"""
     items = []
@@ -2075,6 +2192,16 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
         elif self.path.startswith("/global/rules"):
             self._send_json(200, read_global_rules())
             return
+        elif self.path.startswith("/global/skills"):
+            from urllib.parse import urlparse, parse_qs
+            qs = parse_qs(urlparse(self.path).query)
+            sname = (qs.get("name") or [""])[0].strip()
+            if sname:
+                res = get_global_skill(sname)
+                self._send_json(200 if res.get("ok") else 404, res)
+            else:
+                self._send_json(200, list_global_skills())
+            return
         elif self.path.startswith("/project/rules"):
             from urllib.parse import urlparse, parse_qs
             qs = parse_qs(urlparse(self.path).query)
@@ -2342,6 +2469,20 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
         if self.path == "/global/rules":
             res = write_global_rules(str(data.get("rules") or ""))
             self._send_json(200 if res.get("ok") else 500, res)
+            return
+
+        if self.path == "/global/skills":
+            res = save_global_skill(
+                str(data.get("name") or ""),
+                str(data.get("content") or ""),
+                str(data.get("description") or ""),
+            )
+            self._send_json(200 if res.get("ok") else 400, res)
+            return
+
+        if self.path == "/global/skills/delete":
+            res = delete_global_skill(str(data.get("name") or ""))
+            self._send_json(200 if res.get("ok") else 400, res)
             return
 
         if self.path == "/upload":

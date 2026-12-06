@@ -607,6 +607,60 @@ object GitBridgeClient {
         }.getOrDefault(false)
     }
 
+    /** 모든 AI가 공통으로 쓰는 로컬 스킬 (~/.claude/skills 원본 + ~/.gemini/config/skills 링크) */
+    data class LocalSkill(val name: String, val description: String, val content: String)
+
+    suspend fun fetchGlobalSkills(): List<LocalSkill>? = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("$BASE/global/skills").get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["skills"]?.jsonArray.orEmpty().mapNotNull { el ->
+                    val o = el.jsonObject
+                    val name = o["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    LocalSkill(
+                        name = name,
+                        description = o["description"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        content = o["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    )
+                }
+            }
+        }.getOrNull()
+    }
+
+    suspend fun fetchGlobalSkill(name: String): LocalSkill? = withContext(Dispatchers.IO) {
+        runCatching {
+            val enc = java.net.URLEncoder.encode(name.removePrefix("/").trim(), "UTF-8")
+            val req = Request.Builder().url("$BASE/global/skills?name=$enc").get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val o = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["skill"]?.jsonObject ?: return@runCatching null
+                val n = o["name"]?.jsonPrimitive?.contentOrNull ?: return@runCatching null
+                LocalSkill(n, o["description"]?.jsonPrimitive?.contentOrNull.orEmpty(), o["content"]?.jsonPrimitive?.contentOrNull.orEmpty())
+            }
+        }.getOrNull()
+    }
+
+    suspend fun saveGlobalSkill(name: String, description: String, content: String): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = buildJsonObject {
+                put("name", JsonPrimitive(name.removePrefix("/").trim()))
+                put("description", JsonPrimitive(description))
+                put("content", JsonPrimitive(content))
+            }.toString()
+            val req = Request.Builder().url("$BASE/global/skills").post(body.toRequestBody(jsonMedia)).build()
+            client.newCall(req).execute().use { it.isSuccessful }
+        }.getOrDefault(false)
+    }
+
+    suspend fun deleteGlobalSkill(name: String): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = buildJsonObject { put("name", JsonPrimitive(name.removePrefix("/").trim())) }.toString()
+            val req = Request.Builder().url("$BASE/global/skills/delete").post(body.toRequestBody(jsonMedia)).build()
+            client.newCall(req).execute().use { it.isSuccessful }
+        }.getOrDefault(false)
+    }
+
     suspend fun fetchQuota(kind: String, force: Boolean = false): QuotaInfo = withContext(Dispatchers.IO) {
         runCatching {
             val f = if (force) "1" else "0"

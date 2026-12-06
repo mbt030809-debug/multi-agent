@@ -51,4 +51,6 @@ interface ChatEnv {
     suspend fun fetchProjectRules(cwd: String): String = ""
     /** 전역 지침(CLAUDE.md·GEMINI.md 통합본) 읽기. 꺼져 있거나 없으면 빈 글 */
     suspend fun fetchGlobalRules(): String = ""
+    /** 통합 스킬(SKILL.md) 본문 조회 (API·웹 AI 에서 /스킬명 호출 시 자동 확장용) */
+    suspend fun fetchSkillContent(name: String): String = ""
 }

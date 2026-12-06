@@ -10,7 +10,7 @@
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
 - 폰: `0.8.71-test141` (`versionCode` 268) 설치됨 (2026-12-06, ADB 확인), 로컬 브리지 v27 실행 중
-- 최신 시험판: `0.8.71-test146` (`versionCode` 273, 브리지 v30 포함) — `restructure-3-2`에서 로컬 빌드 완료 (`~/mbta-serve/MbtA-0.8.71-test146.apk`)
+- 최신 시험판: `0.8.71-test148` (`versionCode` 275, 브리지 v32 포함) — `restructure-3-2`에서 로컬 빌드 완료 (`~/mbta-serve/MbtA-0.8.71-test148.apk`)
 - 로컬 작업 브랜치: `restructure-3-2` (v0.8.70은 [PR #24](https://github.com/mbt030809-debug/multi-agent/pull/24)로 `main`에 병합됨)
 
 ## 앞으로 할 일
@@ -42,6 +42,13 @@
 - [ ] 보고 있지 않은 세션이나 다른 앱에 30초 넘게 다녀오면 웹이 닫혀 다시 불러올 수 있음 (유지 시 메모리·배터리 증가와 트레이드오프)
 
 ## 작업 기록
+
+### 2026-12-06: 통합 스킬 관리·중복 병합 및 모든 AI 스킬 자동 확장 (브리지 v32, 0.8.71-test148, 275)
+- 중복 스킬 정리: `~/.gemini/config/skills/` 의 별도 복사본 `seed-design`(추가 자료 `assets·references·rules` 합침)·`impeccable` 을 `~/.trash/` 로 백업 이동하고 `~/.claude/skills/` 단일 원본으로 심볼릭 링크 통일
+- 브리지(`scripts/mbta-bridge.py`, v32): `GET /global/skills` (전체·단건 조회), `POST /global/skills` (`~/.claude/skills/<name>/SKILL.md` 저장 + `~/.gemini/config/skills/<name>` 심볼릭 링크 동기화), `POST /global/skills/delete` (`~/.trash/` 안전 이동 + 링크 해제) 추가
+- 설정 UI(`ui/SettingsScreen.kt`): 하단 기존 `커스텀 / 스킬` 섹션을 **통합 스킬 (모든 AI 공통)** 관리로 대체 (기존 앱 전용 커스텀 스킬 자동 이관, 목록·추가·편집·삭제 확인 다이얼로그 포함)
+- 모든 AI 공통 적용(`ui/SessionPane.kt`, `chat/ChatRunner.kt`): API 3종·웹 AI 에서도 `/` 팝업에 통합 스킬 표시, `/<스킬명>` 전송 시 `SKILL.md` 본문 자동 확장 (CLI 는 네이티브 로더 유지)
+- 시험: 브리지 단위 테스트(`test_agy_spill.py` +1), 경계 테스트 9건, Gradle `testDebugUnitTest`(`ChatRunnerTest` +1)·`assembleRelease` 로컬 빌드 통과. `test148` 설치·브리지 v32 재시작 후 실기기 확인 전
 
 ### 2026-12-06: 전역 지침 통합(CLAUDE.md·GEMINI.md) 및 모든 AI 자동 적용·설정 편집기 (브리지 v30, 0.8.71-test146, 273)
 - 로컬 파일 통합: `~/.claude/CLAUDE.md` 와 `~/.gemini/GEMINI.md` (`~/.gemini/config/rules/global.md` 심볼릭 링크)를 1~14번 통합 규칙으로 동기화 (`GEMINI.md` 는 `trigger: always_on` frontmatter 유지)

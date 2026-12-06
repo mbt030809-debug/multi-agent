@@ -66,9 +66,11 @@ class ChatRunnerTest {
         var wikiOn = false
         val wikiQueries = mutableListOf<String>()
         var globalRules = ""
+        var skills = mapOf<String, String>()
         override fun wikiRagOn() = wikiOn
         override suspend fun wikiContext(query: String, workDir: String, sessionId: String, explicit: Boolean): String { wikiQueries.add(query); return wiki }
         override suspend fun fetchGlobalRules(): String = globalRules
+        override suspend fun fetchSkillContent(name: String): String = skills[name].orEmpty()
         override fun connectionList() = listOf(conn)
         override fun enabledConnections() = listOf(conn)
         override fun projectFor(session: AgentSession) = projects.getValue(session.projectId)
@@ -693,6 +695,27 @@ class ChatRunnerTest {
         assertEquals("", cliF.direct.requests[0].systemPrompt)
         assertEquals("안녕", cliF.direct.requests[0].prompt)
         cliF.direct.replies[0].complete(AgentReply("응"))
+        until { cliF.state.sendingMap["s"] == false }
+    }
+
+    @Test
+    fun localSkillExpandsOnApiAndWebButStaysRawOnCli() = runBlocking {
+        // 1) API 연결: /my-blog 가 SKILL.md 본문으로 확장됨
+        val apiF = Fixture(this, api)
+        apiF.env.skills = mapOf("my-blog" to "블로그 작성 지침")
+        apiF.runner.send(apiF.session, api, "/my-blog 커피 리뷰 써줘")
+        until { apiF.direct.replies.size == 1 }
+        assertEquals("[스킬: my-blog]\n블로그 작성 지침\n\n커피 리뷰 써줘", apiF.direct.requests[0].prompt)
+        apiF.direct.replies[0].complete(AgentReply("완료"))
+        until { apiF.state.sendingMap["s"] == false }
+
+        // 2) CLI(agy) 연결: 자체 스킬 로더가 있으므로 /my-blog 그대로 전달
+        val cliF = Fixture(this, agy)
+        cliF.env.skills = mapOf("my-blog" to "블로그 작성 지침")
+        cliF.runner.send(cliF.session, agy, "/my-blog 커피 리뷰 써줘")
+        until { cliF.direct.replies.size == 1 }
+        assertEquals("/my-blog 커피 리뷰 써줘", cliF.direct.requests[0].prompt)
+        cliF.direct.replies[0].complete(AgentReply("완료"))
         until { cliF.state.sendingMap["s"] == false }
     }
 }

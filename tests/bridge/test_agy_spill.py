@@ -86,6 +86,31 @@ class AgySpillTests(unittest.TestCase):
             r = bridge.read_global_rules(paths=paths)
             self.assertIn("규칙 B (AI 수정)", r["rules"])
 
+    def test_global_skills_crud_syncs_symlink_and_trashes_on_delete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = os.path.join(tmp, "claude_skills")
+            ldir = os.path.join(tmp, "gemini_skills")
+            tdir = os.path.join(tmp, "trash")
+            # 생성 + 양쪽 동기화
+            s = bridge.save_global_skill("my-tool", "도구 지침 본문", "테스트 설명", primary_dir=pdir, link_dir=ldir)
+            self.assertTrue(s["ok"])
+            self.assertTrue(os.path.isfile(os.path.join(pdir, "my-tool", "SKILL.md")))
+            self.assertTrue(os.path.islink(os.path.join(ldir, "my-tool")))
+            # 목록 조회 시 중복 없이 1건만 반환
+            listed = bridge.list_global_skills(primary_dir=pdir, link_dir=ldir)
+            self.assertEqual([x["name"] for x in listed["skills"]], ["my-tool"])
+            self.assertEqual(listed["skills"][0]["description"], "테스트 설명")
+            # 단건 조회
+            got = bridge.get_global_skill("my-tool", primary_dir=pdir, link_dir=ldir)
+            self.assertTrue(got["ok"])
+            self.assertIn("도구 지침 본문", got["skill"]["content"])
+            # 삭제 시 휴지통으로 이동 + 심볼릭 링크 해제
+            d = bridge.delete_global_skill("my-tool", primary_dir=pdir, link_dir=ldir, trash_dir=tdir)
+            self.assertTrue(d["ok"])
+            self.assertFalse(os.path.exists(os.path.join(pdir, "my-tool")))
+            self.assertFalse(os.path.lexists(os.path.join(ldir, "my-tool")))
+            self.assertTrue(any(x.startswith("skill-my-tool-") for x in os.listdir(tdir)))
+
 
 if __name__ == "__main__":
     unittest.main()

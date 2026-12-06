@@ -412,9 +412,21 @@ class ChatRunner(
         val liveRun = if (isWeb) LiveWebRun(request.webKey, request.connection.kind, ::split) else null
         if (liveRun != null) state.liveWebRuns[session.id] = liveRun else state.liveWebRuns.remove(session.id)
         state.activeJobs[session.id] = scope.launch {
+            // API·웹 AI 에서 /<스킬명> 으로 호출하면 통합 스킬(SKILL.md) 본문을 자동 확장해 모든 AI 가 동일하게 사용
+            val expandedPrompt = if (!isBridgeKind && isSlashCommand) {
+                val trimmed = effectivePrompt.trim()
+                val firstSpace = trimmed.indexOfFirst { it.isWhitespace() }
+                val skillName = (if (firstSpace < 0) trimmed else trimmed.substring(0, firstSpace)).removePrefix("/")
+                val rest = if (firstSpace < 0) "" else trimmed.substring(firstSpace).trim()
+                val skillBody = if (skillName.isNotBlank()) runCatching { env.fetchSkillContent(skillName) }.getOrDefault("").trim() else ""
+                if (skillBody.isNotBlank()) {
+                    if (rest.isNotBlank()) "[스킬: $skillName]\n$skillBody\n\n$rest" else "[스킬: $skillName]\n$skillBody"
+                } else effectivePrompt
+            } else effectivePrompt
+            val isUnexpandedSlash = isSlashCommand && expandedPrompt == effectivePrompt
             // CLI(claude·agy)는 ~/.claude/CLAUDE.md · ~/.gemini/GEMINI.md 를 직접 읽으므로 중복 주입하지 않음.
             // API 3종은 systemPrompt 필드로, 웹 AI는 세션 첫 일반 턴에 1회 [전역 지침]으로 주입.
-            val globalRules = if (!isBridgeKind && !isSlashCommand) {
+            val globalRules = if (!isBridgeKind && !isUnexpandedSlash) {
                 runCatching { env.fetchGlobalRules() }.getOrDefault("").trim()
             } else ""
             val webGlobalPrefix = if (isWeb && globalRules.isNotBlank() &&
@@ -423,11 +435,11 @@ class ChatRunner(
             ) "[전역 지침]\n$globalRules\n\n" else ""
             val apiSystemPrompt = if (!isWeb && !isBridgeKind && globalRules.isNotBlank()) globalRules else ""
             // 웹·API 세션 첫 턴에는 작업 폴더의 프로젝트 규칙(CLAUDE.md/GEMINI.md 등)을 자동 주입
-            val projectRulesPrefix = if (!isSlashCommand && historyBefore.isEmpty() && !isBridgeKind && effectiveDir.isNotBlank() && env.projectContextOn()) {
+            val projectRulesPrefix = if (!isUnexpandedSlash && historyBefore.isEmpty() && !isBridgeKind && effectiveDir.isNotBlank() && env.projectContextOn()) {
                 val rules = runCatching { env.fetchProjectRules(effectiveDir) }.getOrDefault("")
                 if (rules.isNotBlank()) "[프로젝트 규칙]\n$rules\n\n" else ""
             } else ""
-            val finalPrompt = webGlobalPrefix + projectRulesPrefix + effectivePrompt
+            val finalPrompt = webGlobalPrefix + projectRulesPrefix + expandedPrompt
             // 셸 명령(TERMUX_CLI)에는 글을 덧붙이면 안 됨. 도구를 직접 지원하는 연결(API·Claude Code)은 도구로 조회하고,
             // 그 밖의 연결(웹·agy)에는 [[WIKI]] 표식 안내를 붙임. 웹·브릿지 세션은 한 번이면 되고, 웹 아닌 API 는 매번 대화를 다시 보냄
             val wikiOn = env.wikiRagOn() && targetConn.kind != ConnectionKind.TERMUX_CLI

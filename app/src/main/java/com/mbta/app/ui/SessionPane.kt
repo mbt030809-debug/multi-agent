@@ -876,8 +876,15 @@ fun SessionPane(
                 mutableStateOf<List<GitBridgeClient.CliCommand>>(emptyList())
             }
             LaunchedEffect(connection?.id, bridgeCliKind, effectiveSkillCwd, slashOpen) {
-                if (bridgeCliKind != null && (cliCommands.isEmpty() || slashOpen)) {
-                    val fetched = GitBridgeClient.fetchCommands(bridgeCliKind, effectiveSkillCwd)
+                if (cliCommands.isEmpty() || slashOpen) {
+                    val fetched = if (bridgeCliKind != null) {
+                        GitBridgeClient.fetchCommands(bridgeCliKind, effectiveSkillCwd)
+                    } else {
+                        // API·웹 AI 에서도 통합 스킬 목록을 / 팝업에 표시 (전송 시 ChatRunner 가 SKILL.md 본문으로 확장)
+                        GitBridgeClient.fetchGlobalSkills().orEmpty().map {
+                            GitBridgeClient.CliCommand("/${it.name}", it.description, true)
+                        }
+                    }
                     if (fetched.isNotEmpty()) cliCommands = fetched
                 }
             }
