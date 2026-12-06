@@ -43,6 +43,14 @@
 
 ## 작업 기록
 
+### 2026-12-06: `HeadlessWebBridge.kt` 2차 역할별 분할 완료 (동작 변경 없음, APK 미빌드)
+- `webview/HeadlessWebBridge.kt` 에서 3개 역할을 확장 함수 파일로 분리:
+  - `webview/WebHistoryQueries.kt` (591줄): 대화·세션 목록·사이드바 진단·오프라인 상태
+  - `webview/WebAccountUsage.kt` (324줄): 사용량 3종·계정명·로그인 상태
+  - `webview/WebQuestionActions.kt` (205줄): 질문 카드 읽기/답변/건너뛰기·동작 버튼 클릭
+- `HeadlessWebBridge.kt`: 최초 4,293줄 → 1차 2,676줄 → **1,755줄** (총 -2,538줄, -59%)
+- `docs/ARCHITECTURE.md` 표 갱신(4단계 완료), JS·경계 126건 및 Gradle `testDebugUnitTest` 통과
+
 ### 2026-12-06: 슬래시 스킬 로딩 단순화·즉시 스캔 및 WebView 간섭 제거 (브리지 v29, 0.8.71-test144, 271)
 - 증상(사용자): 스킬이 있는데도 목록에 안 뜨고, 스킬 전송이 꼬이거나 강제되는 느낌
 - 수정:

@@ -42,7 +42,7 @@ import kotlin.coroutines.resume
 import kotlin.math.ceil
 
 class HeadlessWebBridge(
-    private val context: Context,
+    internal val context: Context,
     private val onFileChooserRequested: (Intent, ValueCallback<Array<Uri>>) -> Unit
 ) : com.mbta.app.model.WebQueries, WebHost {
     /** 화면이 읽기 조회에 쓰는 창구 (웹 브리지 경계 정리 1단계) */
@@ -50,13 +50,13 @@ class HeadlessWebBridge(
     /** 화면이 웹 창 수명·표시 제어에 쓰는 창구 (웹 브리지 경계 정리 3단계) */
     val host: WebHost get() = this
 
-    private val pool = mutableMapOf<String, WebView>()
-    private val loadedUrls = mutableMapOf<String, Boolean>()
+    internal val pool = mutableMapOf<String, WebView>()
+    internal val loadedUrls = mutableMapOf<String, Boolean>()
     private val loadedAtMs = mutableMapOf<String, Long>()
     /** 마지막으로 사용한 시각 — 유휴 WebView 휴면 판정용 */
     private val lastUsedAt = mutableMapOf<String, Long>()
     /** 휴면시킨 WebView 의 마지막 주소 — 다시 만들 때 같은 대화를 연다 */
-    private val sleptUrls = mutableMapOf<String, String>()
+    internal val sleptUrls = mutableMapOf<String, String>()
     /** 웹 화면 직접 보기·로그인처럼 작업이 없어도 닫으면 안 되는 key */
     private var keepAliveKeys: Set<String> = emptySet()
     /** 지금 화면에서 보고 있는 세션의 key */
@@ -75,13 +75,13 @@ class HeadlessWebBridge(
     /** 선택창을 열어 새로 불러오기 시작한 시각 — 속도 진단 로그용 */
     private val refreshStartedAt = mutableMapOf<String, Long>()
     /** 마지막으로 읽은 목록. 선택창을 열면 바로 보여주고 웹에서 다시 읽어 바꿈 */
-    private val listStore = WebListStore(java.io.File(context.noBackupFilesDir, "web-lists.json"))
+    internal val listStore = WebListStore(java.io.File(context.noBackupFilesDir, "web-lists.json"))
     /** 창별 마지막 전송의 연결 종류·주소 — 답변 뒤 목록을 읽을 때 사용 */
     private val sendTargets = mutableMapOf<String, Pair<ConnectionKind, String>>()
     /** 목록별로 마지막에 읽은 시각 — 답변마다 메뉴를 열지 않게 함 */
     private val listReadAtMs = mutableMapOf<String, Long>()
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    internal val mainHandler = Handler(Looper.getMainLooper())
+    internal val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val logs = ArrayDeque<String>()
 
     init {
@@ -89,7 +89,7 @@ class HeadlessWebBridge(
         runCatching { WebView.setWebContentsDebuggingEnabled(true) }
     }
 
-    private fun log(msg: String) {
+    internal fun log(msg: String) {
         val ts = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
         synchronized(logs) {
             if (logs.size >= 60) logs.removeFirst()
@@ -136,21 +136,21 @@ class HeadlessWebBridge(
         }
     }
 
-    private data class PendingRequest(
+    internal data class PendingRequest(
         val inputTokens: Long,
         val onChunk: (String) -> Unit,
         val onDone: (String, Long, Long) -> Unit,
         val onError: (String) -> Unit
     )
 
-    private val pending = mutableMapOf<String, PendingRequest>()
+    internal val pending = mutableMapOf<String, PendingRequest>()
     /** Claude Code 웹 대화 기록을 받을 곳 (페이지의 비동기 결과가 onCodeLog 로 돌아옴) */
-    private val codeLogWaiters = java.util.concurrent.ConcurrentHashMap<String, (String) -> Unit>()
+    internal val codeLogWaiters = java.util.concurrent.ConcurrentHashMap<String, (String) -> Unit>()
     private val activeReqByKey = mutableMapOf<String, String>()
     /** 진단용: 화면에 뜬 질문 카드의 구조. 모양이 달라질 때마다 저장 (진단 로그에 함께 복사) */
     private val cardDumps = ArrayDeque<String>()
 
-    private fun captureQuestionCard(wv: WebView) {
+    internal fun captureQuestionCard(wv: WebView) {
         wv.evaluateJavascript("(function() { try {\n$DEEP_QUERY_JS\n$CARD_DUMP_JS\nreturn dumpQuestionCard(); } catch(e) { return 'err:' + e; } })();") { raw ->
             val dump = runCatching { org.json.JSONTokener(raw.orEmpty()).nextValue() as? String }.getOrNull().orEmpty()
             if (dump.isNotBlank() && dump !in cardDumps) {
@@ -164,7 +164,7 @@ class HeadlessWebBridge(
     /** 지연 전송(postDelayed) 중인 프롬프트 주입 작업 — 중지/해제 시 제거하려고 key별로 보관 */
     private val pendingSendRunnables = mutableMapOf<String, Runnable>()
     /** 메인 프레임 로드 실패가 난 key — 이후 onPageFinished 가 loaded=true 로 덮어쓰지 않게 함 */
-    private val loadFailedKeys = mutableSetOf<String>()
+    internal val loadFailedKeys = mutableSetOf<String>()
 
     init {
         mainHandler.postDelayed({ idleSweep.run() }, IdleWebViewPolicy.SWEEP_MS)
@@ -423,7 +423,7 @@ class HeadlessWebBridge(
         return webView
     }
 
-    private fun lockFor(key: String): Mutex = actionLocks.getOrPut(key) { Mutex() }
+    internal fun lockFor(key: String): Mutex = actionLocks.getOrPut(key) { Mutex() }
 
     fun holdForSend(key: String) {
         sendHolds[key] = (sendHolds[key] ?: 0) + 1
@@ -548,7 +548,7 @@ class HeadlessWebBridge(
      * 사용자가 누른 버튼의 동작: 창을 활성화하고, 할 수 있으면 새로 불러온 뒤 block 을 실행.
      * block 의 인자는 이번에 화면을 새로 불러왔는지 여부.
      */
-    private suspend fun <T> userAction(
+    internal suspend fun <T> userAction(
         key: String,
         url: String,
         label: String,
@@ -668,7 +668,7 @@ class HeadlessWebBridge(
         }, 500L)
     }
 
-    private fun touch(key: String) {
+    internal fun touch(key: String) {
         lastUsedAt[key] = System.currentTimeMillis()
     }
 
@@ -715,7 +715,7 @@ class HeadlessWebBridge(
     }
 
     /** AI 웹마다 다른 읽기·작업 중·중지 규칙 */
-    private val siteJs: String by lazy { context.assets.open("web-sites.js").bufferedReader().use { it.readText() } }
+    internal val siteJs: String by lazy { context.assets.open("web-sites.js").bufferedReader().use { it.readText() } }
 
     /** 웹이 지금 작업 중이면 {tasks, name, elapsed} JSON, 아니면 null. 누가 시작한 작업이든 웹 화면의 상태를 읽음 */
     override fun readWebActivity(key: String, onResult: (String?) -> Unit) {
@@ -806,7 +806,7 @@ class HeadlessWebBridge(
     }
 
     /** 같은 연결(같은 로그인 쿠키·출처)의 열려 있는 창 — 사용량·계정 조회는 아무 창이나 쓰면 됨 */
-    private fun anyViewOf(connKey: String): WebView? =
+    internal fun anyViewOf(connKey: String): WebView? =
         pool[connKey] ?: pool.entries.firstOrNull { it.key.startsWith("$connKey#") && loadedUrls[it.key] == true }?.value
 
     /** 숨은 호스트를 등록하고 이미 열려 있는 창을 모두 붙임 (여기서는 새 창을 만들지 않음) */
@@ -1619,284 +1619,20 @@ class HeadlessWebBridge(
         wv.destroy()
     }
 
-    fun clickWebActionButton(key: String, label: String, onResult: (Boolean) -> Unit = {}) {
-        val slept = sleptUrls[key]
-        if (pool[key] == null && slept != null) {
-            getOrCreateWebView(key, slept)
-            mainHandler.postDelayed({ clickWebActionButton(key, label, onResult) }, 6000L)
-            return
-        }
-        touch(key)
-        val wv = pool[key]
-        if (wv == null) {
-            onResult(false)
-            return
-        }
-        val norm = label.trim().lowercase()
-        val candidates = when (norm) {
-            "허용" -> listOf("허용", "allow", "allow once", "approve", "run")
-            "허용 안 함", "거부" -> listOf("허용 안 함", "거부", "deny", "don't allow", "do not allow", "reject")
-            "항상 허용" -> listOf("항상 허용", "always allow", "allow always")
-            else -> listOf(norm)
-        }
-        val candJson = org.json.JSONArray(candidates).toString()
-        val js = """
-            (function() {
-                try {
-                    $DEEP_QUERY_JS
-                    var cands = $candJson;
-                    var btns = queryAllDeep('button, [role="button"]');
-                    // 승인은 되돌릴 수 없어 이름이 정확히 같은 버튼만 누름
-                    for (var i = btns.length - 1; i >= 0; i--) {
-                        var b = btns[i];
-                        if (b.disabled || b.getAttribute('aria-disabled') === 'true') continue;
-                        var r = b.getBoundingClientRect();
-                        if (r.width <= 0 || r.height <= 0) continue;
-                        var t = ((b.innerText || b.textContent || b.getAttribute('aria-label') || '') + '').replace(/\s+/g, ' ').trim().toLowerCase();
-                        if (!t || t.length > 40) continue;
-                        for (var j = 0; j < cands.length; j++) {
-                            var c = cands[j];
-                            if (t === c) {
-                                b.scrollIntoView({block: 'center'});
-                                b.click();
-                                return '1';
-                            }
-                        }
-                    }
-                    return '0';
-                } catch(e) { return '0'; }
-            })();
-        """.trimIndent()
-        wv.evaluateJavascript(js) { res ->
-            val ok = res?.contains("1") == true
-            log("clickWebActionButton($key, '$label') -> $ok")
-            onResult(ok)
-        }
-    }
+    fun clickWebActionButton(key: String, label: String, onResult: (Boolean) -> Unit = {}) =
+        clickWebActionButtonImpl(key, label, onResult)
 
-    override fun fetchClaudeWebUsagePercent(key: String, onResult: (Int?, String, Long, Long) -> Unit) {
-        val wv = anyViewOf(key)
-        if (wv == null) {
-            onResult(null, "", 0L, 0L)
-            return
-        }
-        val js = """
-            (function() {
-                try {
-                    fetch('/api/organizations', { credentials: 'include' })
-                        .then(function(r) { return r.ok ? r.json() : null; })
-                        .then(function(orgs) {
-                            if (!orgs || !orgs.length) return null;
-                            var orgId = orgs[0].uuid || orgs[0].id;
-                            if (!orgId) return null;
-                            return fetch('/api/organizations/' + orgId + '/usage', { credentials: 'include' })
-                                .then(function(r2) { return r2.ok ? r2.json() : null; });
-                        })
-                        .then(function(data) {
-                            if (!data) return;
-                            var h5 = data.five_hour && typeof data.five_hour.utilization === 'number' ? Math.max(0, Math.min(100, Math.round(100 - data.five_hour.utilization))) : null;
-                            var d7 = data.seven_day && typeof data.seven_day.utilization === 'number' ? Math.max(0, Math.min(100, Math.round(100 - data.seven_day.utilization))) : null;
-                            if (h5 === null && d7 === null) return;
-                            var primary = h5 !== null ? h5 : d7;
-                            var parts = [];
-                            if (h5 !== null) parts.push('5시간 ' + h5 + '%');
-                            if (d7 !== null) parts.push('주간 ' + d7 + '%');
-                            var r5 = data.five_hour && data.five_hour.resets_at ? (new Date(data.five_hour.resets_at).getTime() || 0) : 0;
-                            var r7 = data.seven_day && data.seven_day.resets_at ? (new Date(data.seven_day.resets_at).getTime() || 0) : 0;
-                            var payload = primary + '|' + parts.join(' · ') + '|' + r5 + '|' + r7;
-                            window.MbtABridge && window.MbtABridge.onChunk('__usage_' + '$key', payload);
-                        })
-                        .catch(function(){});
-                } catch(e) {}
-            })();
-        """.trimIndent()
-        val usageReqId = "__usage_$key"
-        pending[usageReqId] = PendingRequest(
-            inputTokens = 0L,
-            onChunk = { payload ->
-                pending.remove(usageReqId)
-                val parts = payload.split("|")
-                val remPct = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 100)
-                val lbl = parts.getOrNull(1).orEmpty().ifBlank { "Claude 계정" }
-                val r5 = parts.getOrNull(2)?.toLongOrNull() ?: 0L
-                val r7 = parts.getOrNull(3)?.toLongOrNull() ?: 0L
-                onResult(remPct, lbl, r5, r7)
-            },
-            onDone = { _, _, _ -> },
-            onError = { _ -> }
-        )
-        wv.evaluateJavascript(js, null)
-    }
+    override fun fetchClaudeWebUsagePercent(key: String, onResult: (Int?, String, Long, Long) -> Unit) =
+        fetchClaudeWebUsagePercentImpl(key, onResult)
 
-    override fun fetchChatGptWebUsagePercent(key: String, onResult: (Int?, String) -> Unit) {
-        val wv = anyViewOf(key)
-        if (wv == null) {
-            onResult(null, "")
-            return
-        }
-        val js = """
-            (function() {
-                try {
-                    fetch('/backend-api/wham/usage', { credentials: 'include' })
-                        .then(function(r) { return r.ok ? r.json() : null; })
-                        .then(function(data) {
-                            if (data && data.rate_limit) {
-                                var rl = data.rate_limit;
-                                var p = rl.primary_window && typeof rl.primary_window.used_percent === 'number' ? Math.max(0, Math.min(100, Math.round(100 - rl.primary_window.used_percent))) : null;
-                                var s = rl.secondary_window && typeof rl.secondary_window.used_percent === 'number' ? Math.max(0, Math.min(100, Math.round(100 - rl.secondary_window.used_percent))) : null;
-                                if (p !== null || s !== null) {
-                                    var primary = p !== null ? p : s;
-                                    var parts = [];
-                                    if (p !== null) parts.push('5시간 ' + p + '%');
-                                    if (s !== null) parts.push('주간 ' + s + '%');
-                                    window.MbtABridge && window.MbtABridge.onChunk('__usage_' + '$key', primary + '|' + parts.join(' · '));
-                                    return;
-                                }
-                            }
-                            return fetch('/backend-api/conversation_limit', { credentials: 'include' })
-                                .then(function(r2) { return r2.ok ? r2.json() : null; })
-                                .then(function(d2) {
-                                    if (d2 && typeof d2.remaining === 'number' && typeof d2.limit === 'number' && d2.limit > 0) {
-                                        var pct = Math.max(0, Math.min(100, Math.round((d2.remaining / d2.limit) * 100)));
-                                        window.MbtABridge && window.MbtABridge.onChunk('__usage_' + '$key', pct + '|' + d2.remaining + '/' + d2.limit + ' 남음');
-                                    }
-                                });
-                        })
-                        .catch(function(){});
-                } catch(e) {}
-            })();
-        """.trimIndent()
-        val usageReqId = "__usage_$key"
-        pending[usageReqId] = PendingRequest(
-            inputTokens = 0L,
-            onChunk = { payload ->
-                pending.remove(usageReqId)
-                val parts = payload.split("|", limit = 2)
-                val remPct = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 100)
-                val lbl = parts.getOrNull(1).orEmpty().ifBlank { "ChatGPT 계정" }
-                onResult(remPct, lbl)
-            },
-            onDone = { _, _, _ -> },
-            onError = { _ -> }
-        )
-        wv.evaluateJavascript(js, null)
-    }
+    override fun fetchChatGptWebUsagePercent(key: String, onResult: (Int?, String) -> Unit) =
+        fetchChatGptWebUsagePercentImpl(key, onResult)
 
-    /**
-     * Gemini 웹(gemini.google.com/usage) 페이지를 백그라운드 WebView 로 열어
-     * 현재 사용량(5시간)·주간 한도(%) 및 초기화 시각을 읽는다.
-     */
-    override fun fetchGeminiWebUsagePercent(key: String, onResult: (Int?, String, Long, Long) -> Unit) {
-        mainHandler.post {
-            val wv = WebView(context).apply {
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                anyViewOf(key)?.settings?.userAgentString?.let { settings.userAgentString = it }
-                CookieManager.getInstance().setAcceptCookie(true)
-                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-            }
-            var finished = false
-            fun finish(pct: Int?, lbl: String, r5: Long, r7: Long) {
-                if (finished) return
-                finished = true
-                runCatching { wv.stopLoading(); wv.destroy() }
-                onResult(pct, lbl, r5, r7)
-            }
-            mainHandler.postDelayed({ finish(null, "", 0L, 0L) }, 18_000L)
+    override fun fetchGeminiWebUsagePercent(key: String, onResult: (Int?, String, Long, Long) -> Unit) =
+        fetchGeminiWebUsagePercentImpl(key, onResult)
 
-            fun pollUsageText(attempt: Int) {
-                if (finished) return
-                val js = "(function(){ return document.body ? document.body.innerText : ''; })()"
-                wv.evaluateJavascript(js) { raw ->
-                    if (finished) return@evaluateJavascript
-                    val text = runCatching {
-                        org.json.JSONTokener(raw).nextValue()?.toString().orEmpty()
-                    }.getOrDefault("")
-                    val parsed = parseGeminiUsageText(text)
-                    if (parsed != null) {
-                        finish(parsed.first, parsed.second, parsed.third, parsed.fourth)
-                    } else if (attempt < 8) {
-                        mainHandler.postDelayed({ pollUsageText(attempt + 1) }, 1000L)
-                    } else {
-                        finish(null, "", 0L, 0L)
-                    }
-                }
-            }
-
-            wv.webViewClient = object : WebViewClient() {
-                override fun onPageFinished(view: WebView?, url: String?) {
-                    if (!finished) mainHandler.postDelayed({ pollUsageText(0) }, 800L)
-                }
-            }
-            wv.loadUrl("https://gemini.google.com/usage")
-        }
-    }
-
-    /**
-     * Claude Code 웹 세션의 대화 전체를 기록 API 로 읽음. 읽지 못하면 null (화면 읽기로 대신함).
-     * onlyNew: 지난 확인 뒤 새 기록이 없으면 빈 목록
-     */
-    private fun readCodeLog(wv: WebView, sessionId: String, onlyNew: Boolean, agentName: String, onResult: (List<com.mbta.app.model.ChatMessage>?) -> Unit) {
-        val token = UUID.randomUUID().toString()
-        codeLogWaiters[token] = { json ->
-            if (json == "null") onResult(null) else onResult(parseFetchedMessages(json, agentName))
-        }
-        mainHandler.postDelayed({ codeLogWaiters.remove(token)?.invoke("null") }, 10_000L)
-        val js = """
-            (function() {
-                try {
-                    $CODE_LOG_JS
-                    codeLog('$sessionId', function(list, changed) {
-                        var log = window.__mbtaCodeLog;
-                        var fresh = !!log && log.polledId !== log.lastId;
-                        if (list && $onlyNew) log.polledId = log.lastId;
-                        window.MbtABridge.onCodeLog('$token', !list ? 'null' : JSON.stringify(($onlyNew && !fresh) ? [] : list.slice(-40)));
-                    });
-                } catch (e) { window.MbtABridge.onCodeLog('$token', 'null'); }
-            })();
-        """.trimIndent()
-        wv.evaluateJavascript(js, null)
-    }
-
-    /** 이 창의 Claude Code 세션이 컴퓨터(Termux)와 끊겼는지. 창이 없거나 읽지 못하면 null */
-    override fun fetchCodeSessionOffline(key: String, sessionId: String, onResult: (Boolean?) -> Unit) {
-        val wv = pool[key] ?: return onResult(null)
-        val token = UUID.randomUUID().toString()
-        codeLogWaiters[token] = { answer -> onResult(answer.toBooleanStrictOrNull()) }
-        mainHandler.postDelayed({ codeLogWaiters.remove(token)?.invoke("null") }, 10_000L)
-        val js = """
-            (function() {
-                try {
-                    $CODE_LOG_JS
-                    codeOffline('$sessionId', function(offline) { window.MbtABridge.onCodeLog('$token', String(offline)); });
-                } catch (e) { window.MbtABridge.onCodeLog('$token', 'null'); }
-            })();
-        """.trimIndent()
-        wv.evaluateJavascript(js, null)
-    }
-
-    /** 페이지가 돌려준 [{role, content}] JSON 을 대화 글로 */
-    private fun parseFetchedMessages(json: String, agentName: String): List<com.mbta.app.model.ChatMessage> {
-        val list = mutableListOf<com.mbta.app.model.ChatMessage>()
-        try {
-            val arr = org.json.JSONArray(json)
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                val content = obj.optString("content").trim()
-                if (content.isBlank()) continue
-                val role = if (obj.optString("role") == "user") com.mbta.app.model.MessageRole.USER else com.mbta.app.model.MessageRole.ASSISTANT
-                list.add(
-                    com.mbta.app.model.ChatMessage(
-                        id = "${com.mbta.app.model.FROM_LOG_ID_PREFIX}${UUID.randomUUID()}",
-                        role = role,
-                        content = content,
-                        agentName = if (role == com.mbta.app.model.MessageRole.ASSISTANT) agentName else ""
-                    )
-                )
-            }
-        } catch (_: Exception) {}
-        return list
-    }
+    override fun fetchCodeSessionOffline(key: String, sessionId: String, onResult: (Boolean?) -> Unit) =
+        fetchCodeSessionOfflineImpl(key, sessionId, onResult)
 
     override fun fetchWebSessionMessages(
         key: String,
@@ -1904,134 +1640,9 @@ class HeadlessWebBridge(
         url: String,
         agentName: String,
         forceReload: Boolean,
-        // 보고 있는 동안의 확인: 열려 있는 화면을 그대로 한 번 읽음 (창 만들기·이동·새로고침·재시도·로그 없음). 항상 onResult 를 부름
         passive: Boolean,
         onResult: (List<com.mbta.app.model.ChatMessage>) -> Unit
-    ) {
-        val expectedPath = runCatching { Uri.parse(url).path.orEmpty() }.getOrDefault("")
-        val wv = if (!passive) getOrCreateWebView(key, url) else {
-            val open = pool[key]
-            if (open == null || loadedUrls[key] != true || isAnswering(key) || lockFor(key).isLocked ||
-                !open.url.orEmpty().contains(expectedPath)
-            ) {
-                onResult(emptyList())
-                return
-            }
-            open
-        }
-        val navigated = !passive && navigateIfNeeded(key, url)
-        val reloaded = if (!passive && !navigated && forceReload) {
-            loadedUrls[key] = false
-            log("fetchWebSessionMessages reload key=$key url=$url")
-            mainHandler.post { wv.reload() }
-            true
-        } else false
-        val delayMs = if (passive) 0L else if (navigated || reloaded) 1800L else 300L
-        val codeWebFetch = kind == ConnectionKind.REMOTE_WEB && url.contains("claude.ai", ignoreCase = true)
-        val js = """
-            (function() {
-                try {
-                    // 반복 확인: 화면의 글이 지난번과 같으면 대화를 다시 읽지 않음
-                    if ($passive) {
-                        var size = ((document.body && document.body.textContent) || '').length;
-                        if (window.__mbtaPollSize === size) return '[]';
-                        window.__mbtaPollSize = size;
-                    }
-                    $DEEP_QUERY_JS
-                    var scrollers = queryAllDeep('infinite-scroller, .chat-history, main, [role="main"]');
-                    for (var s = 0; s < scrollers.length; s++) {
-                        try { scrollers[s].scrollTop = scrollers[s].scrollHeight; } catch(se) {}
-                    }
-                    $ROW_TEXT_JS
-                    $siteJs
-                    var out = mbtaSite('${kind.name}').messages();
-                    return JSON.stringify(out.slice(-40));
-                } catch(e) { return '[]'; }
-            })();
-        """.trimIndent()
-        var stableReads = 0
-        var lastCount = -1
-        var lastTail = ""
-        // Claude Code 웹은 대화 기록 API 를 먼저 씀 (화면은 보이는 곳 근처만 그려 긴 답이 빠짐)
-        val codeSessionId = if (codeWebFetch) Regex("/code/(session_[A-Za-z0-9]+)").find(url)?.groupValues?.get(1) else null
-        var codeLogTried = codeSessionId == null
-        fun attemptFetch(attempt: Int) {
-            val curWvUrl = wv.url.orEmpty()
-            // Wait for reload/navigation onPageFinished before reading DOM so we never read stale pre-reload DOM
-            if ((navigated || reloaded) && loadedUrls[key] != true && attempt < 18) {
-                mainHandler.postDelayed({ attemptFetch(attempt + 1) }, 500L)
-                return
-            }
-            if (expectedPath.isNotBlank() && !curWvUrl.contains(expectedPath) && attempt < 18) {
-                mainHandler.postDelayed({ attemptFetch(attempt + 1) }, 600L)
-                return
-            }
-            if (!codeLogTried && codeSessionId != null) {
-                readCodeLog(wv, codeSessionId, onlyNew = passive, agentName = agentName) { found ->
-                    if (found != null && (passive || found.isNotEmpty())) {
-                        if (!passive) log("fetchWebSessionMessages codeLog key=$key count=${found.size}")
-                        onResult(found)
-                    } else {
-                        codeLogTried = true
-                        attemptFetch(attempt)
-                    }
-                }
-                return
-            }
-            wv.evaluateJavascript(js) { raw ->
-                val list = mutableListOf<com.mbta.app.model.ChatMessage>()
-                try {
-                    val cleaned = raw?.trim()?.let {
-                        if (it.startsWith("\"") && it.endsWith("\"")) {
-                            org.json.JSONTokener(it).nextValue().toString()
-                        } else it
-                    } ?: "[]"
-                    val arr = org.json.JSONArray(cleaned)
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.getJSONObject(i)
-                        val roleStr = obj.optString("role")
-                        val content = obj.optString("content").trim()
-                        if (content.isBlank()) continue
-                        val role = if (roleStr == "user") com.mbta.app.model.MessageRole.USER else com.mbta.app.model.MessageRole.ASSISTANT
-                        list.add(
-                            com.mbta.app.model.ChatMessage(
-                                id = "msg_${UUID.randomUUID()}",
-                                role = role,
-                                content = content,
-                                agentName = if (role == com.mbta.app.model.MessageRole.ASSISTANT) agentName else ""
-                            )
-                        )
-                    }
-                } catch (_: Exception) {}
-                if (passive) {
-                    onResult(list)
-                    return@evaluateJavascript
-                }
-                val tailSig = list.lastOrNull()?.content.orEmpty()
-                // 새로 열었거나 새로고침한 화면은 내용이 다 뜨기 전일 수 있어 두 번 같게 읽힐 때까지 기다림
-                if (list.isNotEmpty() && (reloaded || navigated)) {
-                    if (list.size == lastCount && tailSig == lastTail) {
-                        stableReads++
-                    } else {
-                        lastCount = list.size
-                        lastTail = tailSig
-                        stableReads = 0
-                    }
-                    if (stableReads < 1 && attempt < 16) {
-                        mainHandler.postDelayed({ attemptFetch(attempt + 1) }, 700L)
-                        return@evaluateJavascript
-                    }
-                }
-                if (list.isNotEmpty() || attempt >= 18) {
-                    log("fetchWebSessionMessages key=$key url=$curWvUrl count=${list.size} attempt=$attempt reloaded=$reloaded")
-                    onResult(list)
-                } else {
-                    mainHandler.postDelayed({ attemptFetch(attempt + 1) }, 600L)
-                }
-            }
-        }
-        mainHandler.postDelayed({ attemptFetch(0) }, delayMs)
-    }
+    ) = fetchWebSessionMessagesImpl(key, kind, url, agentName, forceReload, passive, onResult)
 
     fun fetchWebSessions(
         key: String,
@@ -2041,568 +1652,36 @@ class HeadlessWebBridge(
         passive: Boolean = false,
         onPartial: (List<ExternalSessionItem>) -> Unit = {},
         onResult: (List<ExternalSessionItem>) -> Unit
-    ) {
-        val wv = pool[key] ?: if (url.isNotBlank()) getOrCreateWebView(key, url) else null
-        if (wv == null) {
-            onResult(emptyList())
-            return
-        }
+    ) = fetchWebSessionsImpl(key, kind, url, isWanted, passive, onPartial, onResult)
 
-        val scrapeJs = """
-            (function() {
-                try {
-                    $DEEP_QUERY_JS
-                    var seen = {};
-                    var out = [];
-                    var iconWords = /^(chat_bubble|chat_bubble_outline|more_vert|more_horiz|push_pin|keep|edit|delete|auto_awesome|spark|menu|close|add|search|history|chevron_right|expand_more|forum|chat|comment|star|pin|open_in_new|content_copy|share)$/i;
-
-                    function cleanTitle(raw) {
-                        if (!raw) return '';
-                        var lines = raw.split(/\r?\n/).map(function(l) { return l.trim(); }).filter(function(l) {
-                            if (!l) return false;
-                            if (iconWords.test(l)) return false;
-                            if (/^[\u200B-\u200D\uFEFF\uE000-\uF8FF]+$/.test(l)) return false;
-                            return true;
-                        });
-                        var joined = lines.join(' ').replace(/\s+/g, ' ').trim();
-                        if (/^[0-9a-f\-_]{14,}$/i.test(joined)) return '';
-                        return joined;
-                    }
-
-                    function findTimeLabel(el) {
-                        try {
-                            var tEl = el.querySelector && el.querySelector('time');
-                            if (tEl) {
-                                var txt = (tEl.innerText || tEl.getAttribute('datetime') || '').trim();
-                                if (txt) return txt;
-                            }
-                            var cur = el;
-                            for (var up = 0; up < 5 && cur; up++) {
-                                var prev = cur.previousElementSibling;
-                                var steps = 0;
-                                while (prev && steps < 6) {
-                                    var tag = (prev.tagName || '').toLowerCase();
-                                    var cls = (prev.className || '').toString().toLowerCase();
-                                    if (/^h[1-6]$/.test(tag) || prev.getAttribute('role') === 'heading' || /date|group|section|header|time|label|title/.test(cls)) {
-                                        var htxt = (prev.innerText || '').replace(/\s+/g, ' ').trim();
-                                        if (htxt && htxt.length <= 32 && /(오늘|어제|지난|최근|이번|전|년|월|일|today|yesterday|previous|last|recent|week|month|ago|202\d)/i.test(htxt)) {
-                                            return htxt;
-                                        }
-                                    }
-                                    prev = prev.previousElementSibling;
-                                    steps++;
-                                }
-                                cur = cur.parentElement;
-                            }
-                        } catch(e) {}
-                        return '';
-                    }
-
-                    function extractTitleFromEl(el) {
-                        var titleSelectors = ['.conversation-title', '[data-test-id="conversation-title"]', '.title', '.truncate', 'span[dir="auto"]', 'div[dir="auto"]'];
-                        for (var s = 0; s < titleSelectors.length; s++) {
-                            try {
-                                var sub = el.querySelector && el.querySelector(titleSelectors[s]);
-                                if (sub) {
-                                    var ct = cleanTitle(sub.innerText || sub.textContent || '');
-                                    if (ct) return ct;
-                                }
-                            } catch(e) {}
-                        }
-                        var direct = cleanTitle(el.innerText || '');
-                        if (direct) return direct;
-                        var aria = cleanTitle(el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('title')) || '');
-                        return aria;
-                    }
-
-                    var links = queryAllDeep('a[href]');
-                    // 아무것도 누르지 않고 읽을 때는 대화 본문의 링크가 섞이지 않게 사이드바 영역만 봄
-                    var navOnly = $passive;
-                    function inNav(el) {
-                        for (var cur = el; cur; cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host)) {
-                            if (cur.tagName === 'NAV' || cur.tagName === 'ASIDE' || (cur.getAttribute && cur.getAttribute('role') === 'navigation')) return true;
-                        }
-                        return false;
-                    }
-                    for (var i = 0; i < links.length; i++) {
-                        if (navOnly && !inNav(links[i])) continue;
-                        var href = links[i].href || '';
-                        if (!/(\/c\/[^\/?#]+|\/chat\/[^\/?#]+|\/app\/[^\/?#]+|\/r\/[^\/?#]+|\/gem\/[^\/?#]+\/[^\/?#]+|\/code\/(?:sessions?\/)?(?:session_)?[A-Za-z0-9_-]{8,})/.test(href)) continue;
-                        if (/\/(new|settings|pricing|login|signin|about|faq|updates|extensions|gems)(\/|$|\?)/i.test(href)) continue;
-                        if (seen[href]) continue;
-                        var title = extractTitleFromEl(links[i]);
-                        if (!title) continue;
-                        seen[href] = true;
-                        out.push({
-                            id: href,
-                            title: title.slice(0, 80),
-                            url: href,
-                            updatedLabel: findTimeLabel(links[i])
-                        });
-                        if (out.length >= 25) break;
-                    }
-                    return JSON.stringify(out);
-                } catch(e) { return '[]'; }
-            })();
-        """.trimIndent()
-
-        val openSidebarJs = """
-            (function() {
-                try {
-                    $DEEP_QUERY_JS
-                    function isVisible(el) {
-                        if (!el) return false;
-                        try {
-                            var st = window.getComputedStyle(el);
-                            if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
-                            var r = el.getBoundingClientRect();
-                            return r.width > 0 && r.height > 0;
-                        } catch(e) { return true; }
-                    }
-                    var selectors = [
-                        '[data-testid="sidebar-compact-trigger"]',
-                        'button[data-test-id="side-nav-menu-button"]',
-                        'side-nav-menu-button button',
-                        'button[data-testid="open-sidebar-button"]',
-                        'button[data-testid="sidebar-toggle"]',
-                        'button[data-testid="menu-button"]',
-                        'button[aria-label*="Main menu" i]',
-                        'button[aria-label*="기본 메뉴"]',
-                        'button[aria-label*="Open sidebar" i]',
-                        'button[aria-label*="사이드바 열기"]',
-                        'button[aria-label*="사이드바"]',
-                        'button[aria-label*="sidebar" i]',
-                        'button[aria-label*="내비게이션"]',
-                        'button[aria-label*="navigation" i]',
-                        'button[aria-label*="메뉴"]',
-                        'button[aria-label*="menu" i]'
-                    ];
-                    for (var i = 0; i < selectors.length; i++) {
-                        var els = queryAllDeep(selectors[i]);
-                        for (var j = 0; j < els.length; j++) {
-                            var el = els[j];
-                            if (!isVisible(el)) continue;
-                            var lbl = ((el.getAttribute('aria-label') || '') + ' ' + (el.innerText || '')).toLowerCase();
-                            if (/close|닫기|more|옵션|settings|설정|account|계정|profile|프로필/.test(lbl)) continue;
-                            var expanded = el.getAttribute('aria-expanded');
-                            if (expanded === 'true') return 'already_open';
-                            el.click();
-                            return 'clicked:' + selectors[i];
-                        }
-                    }
-                    var icons = queryAllDeep('mat-icon, span.google-symbols, span.material-symbols-outlined');
-                    for (var k = 0; k < icons.length; k++) {
-                        var txt = (icons[k].innerText || icons[k].textContent || '').trim().toLowerCase();
-                        if (txt === 'menu' || txt === 'side_navigation' || txt === 'dock_to_right') {
-                            var btn = icons[k].closest ? icons[k].closest('button, [role="button"]') : icons[k].parentElement;
-                            if (btn && isVisible(btn)) {
-                                btn.click();
-                                return 'clicked_icon:' + txt;
-                            }
-                        }
-                    }
-                    return 'not_found';
-                } catch(e) { return 'err:' + e; }
-            })();
-        """.trimIndent()
-
-        // Claude Code 웹은 /code/ 세션만 (일반 채팅 링크가 섞여 나오는 것 방지)
-        val codeOnly = kind == ConnectionKind.REMOTE_WEB && url.contains("claude.ai/code", ignoreCase = true)
-        fun parseResult(raw: String?): List<ExternalSessionItem> {
-            val list = mutableListOf<ExternalSessionItem>()
-            try {
-                val cleaned = raw?.trim()?.let {
-                    if (it.startsWith("\"") && it.endsWith("\"")) {
-                        org.json.JSONTokener(it).nextValue().toString()
-                    } else it
-                } ?: "[]"
-                val arr = org.json.JSONArray(cleaned)
-                for (i in 0 until arr.length()) {
-                    val obj = arr.getJSONObject(i)
-                    val title = obj.optString("title").trim()
-                    if (title.isBlank()) continue
-                    if (codeOnly && !obj.optString("url").contains("/code/")) continue
-                    list.add(
-                        ExternalSessionItem(
-                            id = obj.optString("id"),
-                            title = title,
-                            url = obj.optString("url"),
-                            updatedLabel = obj.optString("updatedLabel")
-                        )
-                    )
-                }
-            } catch (_: Exception) {}
-            return list
-        }
-
-        if (passive) {
-            wv.evaluateJavascript(scrapeJs) { raw -> onResult(parseResult(raw)) }
-            return
-        }
-
-        val startedAt = System.currentTimeMillis()
-        var loadedSeenAt: Long? = null
-        var sidebarDone = false
-        var sidebarTriedAt = 0L
-        var clickedBeforeLoad = false
-        var lastCount = -1
-
-        // 페이지가 열리기 전에는 포기하지 않고, 열린 뒤에도 목록이 그려질 때까지 더 기다림
-        fun pollScrape() {
-            if (!isWanted()) return
-            // 그사이 창이 닫혔거나 새로 만들어졌으면 이 창에서는 더 읽지 않음
-            if (pool[key] !== wv) {
-                log("fetchWebSessions key=$key 창이 바뀌어 중단")
-                onResult(emptyList())
-                return
-            }
-            touch(key) // 읽는 동안 휴면하지 않게
-            wv.evaluateJavascript(scrapeJs) { raw ->
-                val list = parseResult(raw)
-                val now = System.currentTimeMillis()
-                if (loadedSeenAt == null && loadedUrls[key] == true) loadedSeenAt = now
-                val afterLoad = loadedSeenAt?.let { now - it }
-                // 로딩 중인 화면은 목록이 그려지는 중일 수 있어 개수가 두 번 같을 때 받음
-                val ready = SessionListWait.isReady(list.size, lastCount, loadedUrls[key] == true)
-                lastCount = list.size
-                // 로딩 중에 누른 목록 버튼이 동작하지 않았을 수 있어, 로딩 뒤에도 비어 있으면 한 번만 다시 누름
-                if (clickedBeforeLoad && list.isEmpty() && afterLoad != null && afterLoad >= SessionListWait.REOPEN_AFTER_LOAD_MS) {
-                    clickedBeforeLoad = false
-                    sidebarDone = false
-                }
-                if (ready || SessionListWait.giveUp(now - startedAt, afterLoad, key in loadFailedKeys)) {
-                    log("fetchWebSessions key=$key kind=${kind.name} waited=${now - startedAt}ms afterLoad=$afterLoad found=${list.size}")
-                    onResult(list)
-                } else {
-                    if (list.isNotEmpty()) onPartial(list)
-                    val mayOpenSidebar = afterLoad != null || now - startedAt >= SessionListWait.SIDEBAR_BEFORE_LOAD_MS
-                    if (mayOpenSidebar && !sidebarDone && now - sidebarTriedAt >= SessionListWait.SIDEBAR_RETRY_MS) {
-                        sidebarTriedAt = now
-                        wv.evaluateJavascript(openSidebarJs) { openRes ->
-                            log("fetchWebSessions autoOpenSidebar key=$key res=$openRes")
-                            // 한 번 눌렀거나 이미 열려 있으면 다시 누르지 않음 (다시 누르면 닫힘)
-                            if (openRes != null && (openRes.contains("clicked") || openRes.contains("already_open"))) {
-                                sidebarDone = true
-                                if (loadedSeenAt == null && openRes.contains("clicked")) clickedBeforeLoad = true
-                            }
-                        }
-                    }
-                    mainHandler.postDelayed({ pollScrape() }, SessionListWait.STEP_MS)
-                }
-            }
-        }
-
-        mainHandler.postDelayed({ pollScrape() }, if (loadedUrls[key] == true) 50L else SessionListWait.STEP_MS)
-    }
-
-    /** 기존 세션 목록을 연 경우: 웹을 활성화·새로고침한 뒤 목록을 읽음 */
     override suspend fun refreshAndFetchSessions(
         key: String,
         kind: ConnectionKind,
         url: String,
         onEarly: (List<ExternalSessionItem>) -> Unit
-    ): List<ExternalSessionItem> = withContext(Dispatchers.Main) {
-        val remembered = listStore.sessions(key)
-        if (remembered != null) onEarly(remembered)
-        var shown = remembered.orEmpty()
-        // 읽히는 대로 전의 목록 위에 끼워 넣어 보여줌
-        val showPartial: (List<ExternalSessionItem>) -> Unit = { partial ->
-            val merged = SessionListMerge.merge(shown, partial)
-            if (merged != shown) {
-                shown = merged
-                onEarly(merged)
-            }
-        }
-        val readOpenPage: suspend () -> Unit = {
-            if (loadedUrls[key] == true) {
-                val early = withTimeoutOrNull(EARLY_SESSIONS_MS) { awaitSessions(key, kind, url, showPartial) }.orEmpty()
-                if (early.isNotEmpty()) showPartial(early)
-            }
-        }
-        userAction(key, url, "sessions", readOpenPage) {
-            val read = awaitSessions(key, kind, url, showPartial)
-            if (read.isEmpty()) return@userAction read
-            // 로딩이 끝난 화면에서 읽었으면 전체 목록으로 바꿔 삭제·이름 변경까지 반영
-            val result = if (loadedUrls[key] == true) read else SessionListMerge.merge(shown, read)
-            listStore.saveSessions(key, result)
-            result
-        }
-    }
+    ): List<ExternalSessionItem> = refreshAndFetchSessionsImpl(key, kind, url, onEarly)
 
-    private suspend fun awaitSessions(
-        key: String,
-        kind: ConnectionKind,
-        url: String,
-        onPartial: (List<ExternalSessionItem>) -> Unit
-    ): List<ExternalSessionItem> {
-        val result = CompletableDeferred<List<ExternalSessionItem>>()
-        try {
-            fetchWebSessions(key, kind, url, isWanted = { !result.isCancelled }, onPartial = onPartial) { result.complete(it) }
-            return result.await()
-        } finally {
-            // 목록을 닫으면 읽기도 멈춤
-            if (!result.isCompleted) result.cancel()
-        }
-    }
+    fun readWebQuestion(key: String, onResult: (String?) -> Unit) =
+        readWebQuestionImpl(key, onResult)
 
-    /** claude.ai/code 등 웹 화면에 떠 있는 AI 질문 카드(번호 선택지 + 건너뛰기)를 읽어 JSON으로 반환. 없으면 null */
-    fun readWebQuestion(key: String, onResult: (String?) -> Unit) {
-        val wv = pool[key]
-        if (wv == null) {
-            onResult(null)
-            return
-        }
-        captureQuestionCard(wv)
-        val js = """
-            (function() {
-                try {
-                    $DEEP_QUERY_JS
-                    $QUESTION_CARD_JS
-                    var card = questionCard();
-                    if (!card) return '';
-                    return JSON.stringify({
-                        web: true,
-                        question: card.question,
-                        multiSelect: card.multiSelect,
-                        options: card.options.map(function(o) { return { label: o.label, description: o.description }; })
-                    });
-                } catch(e) { return ''; }
-            })();
-        """.trimIndent()
-        wv.evaluateJavascript(js) { raw ->
-            val cleaned = runCatching { org.json.JSONTokener(raw.orEmpty()).nextValue() as? String }.getOrNull().orEmpty()
-            onResult(cleaned.ifBlank { null })
-        }
-    }
+    fun skipWebQuestion(key: String, onResult: (Boolean) -> Unit) =
+        skipWebQuestionImpl(key, onResult)
 
-    /** 웹 질문 카드의 '건너뛰기' 버튼을 눌러 질문을 건너뜀 (원본 AI가 건너뛴 것을 알 수 있도록) */
-    fun skipWebQuestion(key: String, onResult: (Boolean) -> Unit) {
-        val wv = pool[key]
-        if (wv == null) {
-            onResult(false)
-            return
-        }
-        val js = """
-            (function() {
-                try {
-                    $DEEP_QUERY_JS
-                    $FULL_CLICK_JS
-                    var btns = queryAllDeep('button, [role="button"]');
-                    for (var i = 0; i < btns.length; i++) {
-                        var t = (btns[i].innerText || '').trim();
-                        if (/^(건너뛰기|skip)$/i.test(t)) { fullClick(btns[i]); return 'clicked'; }
-                    }
-                    return 'nocard';
-                } catch(e) { return 'err'; }
-            })();
-        """.trimIndent()
-        wv.evaluateJavascript(js) { raw -> onResult(raw?.trim('"') == "clicked") }
-    }
+    fun answerWebQuestion(key: String, question: String, optionIndices: List<Int>, freeText: String, onResult: (Boolean) -> Unit) =
+        answerWebQuestionImpl(key, question, optionIndices, freeText, onResult)
 
-    /**
-     * 웹 질문 카드에 답함. question 은 사용자가 본 질문이며, 웹의 카드가 다른 질문이면 아무것도 누르지 않음.
-     * 카드가 사라지거나 다음 질문으로 바뀐 것을 확인해야 성공.
-     */
-    fun answerWebQuestion(key: String, question: String, optionIndices: List<Int>, freeText: String, onResult: (Boolean) -> Unit) {
-        val wv = pool[key]
-        if (wv == null) {
-            onResult(false)
-            return
-        }
-        val quotedQuestion = JSONObject.quote(question)
-        val quotedText = JSONObject.quote(freeText)
-        val idxArr = optionIndices.joinToString(",")
-        val reqId = "__ans_$key"
-        val quotedReq = JSONObject.quote(reqId)
-        val js = """
-            (function() {
-                try {
-                    $DEEP_QUERY_JS
-                    $FULL_CLICK_JS
-                    $QUESTION_CARD_JS
-                    function report(result) {
-                        try { window.MbtABridge.onChunk($quotedReq, JSON.stringify(result)); } catch(e) {}
-                    }
-                    $ANSWER_FLOW_JS
-                    runAnswer($quotedQuestion, [$idxArr], $quotedText);
-                    return 'started';
-                } catch(e) { return 'err:' + e; }
-            })();
-        """.trimIndent()
-        val result = CompletableDeferred<String>()
-        pending[reqId] = PendingRequest(
-            inputTokens = 0L,
-            onChunk = { payload -> result.complete(payload) },
-            onDone = { _, _, _ -> },
-            onError = { _ -> }
-        )
-        backgroundScope.launch {
-            wv.evaluateJavascript(js) { raw ->
-                if (raw?.trim('"') != "started") result.complete(JSONObject().put("status", raw.orEmpty()).toString())
-            }
-            val payload = withTimeoutOrNull(15_000L) { result.await() }
-            pending.remove(reqId)
-            val json = runCatching { JSONObject(payload.orEmpty()) }.getOrNull()
-            val status = json?.optString("status") ?: "timeout"
-            log("answerWebQuestion key=$key 선택=[$idxArr] 직접입력=${freeText.length}자 결과=$status 단계=${json?.optJSONArray("steps")}")
-            if (status != "ok") captureQuestionCard(wv)
-            onResult(status == "ok")
-        }
-    }
+    fun dumpSidebarDiagnostics(key: String, onResult: (String) -> Unit) =
+        dumpSidebarDiagnosticsImpl(key, onResult)
 
-    /** 세션 목록이 비었을 때 원인 파악용: 현재 페이지의 링크/사이드바 요소를 텍스트로 덤프 */
-    fun dumpSidebarDiagnostics(key: String, onResult: (String) -> Unit) {
-        val wv = pool[key]
-        if (wv == null) {
-            onResult("WebView 없음 (key=$key)")
-            return
-        }
-        val js = """
-            (function() {
-                try {
-                    $DEEP_QUERY_JS
-                    var out = [];
-                    out.push('url=' + location.href);
-                    var links = queryAllDeep('a[href]');
-                    out.push('links=' + links.length);
-                    for (var i = 0; i < links.length && i < 60; i++) {
-                        out.push('A ' + (links[i].getAttribute('href') || '') + ' | ' + ((links[i].innerText || '').trim().replace(/\s+/g, ' ').slice(0, 40)));
-                    }
-                    var cands = queryAllDeep('[data-session-id],[data-testid*="session" i],[role="link"],[role="listitem"],nav button');
-                    out.push('candidates=' + cands.length);
-                    for (var j = 0; j < cands.length && j < 30; j++) {
-                        var e = cands[j];
-                        out.push('E <' + e.tagName.toLowerCase() + ' testid=' + (e.getAttribute('data-testid') || '') + ' sid=' + (e.getAttribute('data-session-id') || '') + '> ' + ((e.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 40)));
-                    }
-                    return out.join('\n');
-                } catch(e) { return 'err:' + e; }
-            })();
-        """.trimIndent()
-        wv.evaluateJavascript(js) { raw ->
-            val text = raw?.trim()?.let {
-                if (it.startsWith("\"") && it.endsWith("\"")) org.json.JSONTokener(it).nextValue().toString() else it
-            } ?: ""
-            onResult(text)
-        }
-    }
-
-    /** 로그인된 웹 계정의 이메일/이름을 읽어옴 (Claude/ChatGPT는 계정 API, 그 외는 화면의 계정 아바타 라벨) */
-    override fun fetchWebAccountName(key: String, kind: ConnectionKind, url: String, onResult: (String) -> Unit) {
-        val wv = anyViewOf(key)
-        if (wv == null) {
-            onResult("")
-            return
-        }
-        val endpoint = when {
-            kind == ConnectionKind.CLAUDE_WEB -> "/api/account"
-            kind == ConnectionKind.CHATGPT_WEB -> "/api/auth/session"
-            kind == ConnectionKind.REMOTE_WEB && url.contains("claude.ai", ignoreCase = true) -> "/api/account"
-            else -> ""
-        }
-        val reqId = "__acct_$key"
-        val js = """
-            (function() {
-                $DEEP_QUERY_JS
-                function send(v) { try { window.MbtABridge && window.MbtABridge.onChunk('$reqId', v || ''); } catch(e) {} }
-                function domScan() {
-                    try {
-                        var els = queryAllDeep('[aria-label],[title]');
-                        for (var i = 0; i < els.length; i++) {
-                            var t = (els[i].getAttribute('aria-label') || els[i].getAttribute('title') || '');
-                            var m = t.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/);
-                            if (m) return m[0];
-                        }
-                    } catch(e) {}
-                    return '';
-                }
-                var ep = ${JSONObject.quote(endpoint)};
-                if (ep) {
-                    fetch(ep, { credentials: 'include' })
-                        .then(function(r) { return r.ok ? r.json() : null; })
-                        .then(function(d) {
-                            var v = '';
-                            if (d) v = d.email_address || d.email || (d.user && d.user.email) || d.full_name || d.name || '';
-                            send(v || domScan());
-                        })
-                        .catch(function() { send(domScan()); });
-                } else {
-                    send(domScan());
-                }
-            })();
-        """.trimIndent()
-        fun attempt(n: Int) {
-            val cur = pool[key] ?: run { onResult(""); return }
-            pending[reqId] = PendingRequest(
-                inputTokens = 0L,
-                onChunk = { payload ->
-                    pending.remove(reqId)
-                    val v = payload.trim()
-                    if (v.isNotEmpty()) onResult(v)
-                    else if (n < 4) mainHandler.postDelayed({ attempt(n + 1) }, 3000L)
-                    else onResult("")
-                },
-                onDone = { _, _, _ -> },
-                onError = { _ -> }
-            )
-            cur.evaluateJavascript(js, null)
-        }
-        attempt(0)
-    }
+    override fun fetchWebAccountName(key: String, kind: ConnectionKind, url: String, onResult: (String) -> Unit) =
+        fetchWebAccountNameImpl(key, kind, url, onResult)
 
     override fun checkLoginStatus(
         key: String,
         kind: ConnectionKind,
         url: String,
         onResult: (Boolean) -> Unit
-    ) {
-        val wv = pool[key]
-        val cookieMgr = CookieManager.getInstance()
-        val cookies = listOfNotNull(
-            cookieMgr.getCookie(url),
-            wv?.url?.let { cookieMgr.getCookie(it) },
-            if (kind == ConnectionKind.GEMINI_WEB || kind == ConnectionKind.REMOTE_WEB) {
-                cookieMgr.getCookie("https://google.com")
-            } else null,
-            if (kind == ConnectionKind.GEMINI_WEB || kind == ConnectionKind.REMOTE_WEB) {
-                cookieMgr.getCookie("https://accounts.google.com")
-            } else null
-        ).joinToString(";")
-
-        val hasAuthCookie = when (kind) {
-            ConnectionKind.CLAUDE_WEB -> cookies.contains("sessionKey") || cookies.contains("__cf_bm")
-            ConnectionKind.CHATGPT_WEB -> cookies.contains("__Secure-next-auth.session-token") || cookies.contains("oai-did")
-            ConnectionKind.GEMINI_WEB -> cookies.contains("SID=") || cookies.contains("__Secure-1PSID")
-            ConnectionKind.REMOTE_WEB -> cookies.isNotBlank()
-            else -> false
-        }
-
-        if (wv != null && loadedUrls[key] == true) {
-            val js = """
-                (function() {
-                    $DEEP_QUERY_JS
-                    var host = (location.hostname || '').toLowerCase();
-                    var path = (location.pathname || '').toLowerCase();
-                    if (host === 'accounts.google.com' || host === 'auth0.com' || /^\/(login|signin|oauth|account-chooser)/.test(path)) return 'false';
-                    var els = queryAllDeep('#prompt-textarea, div.ProseMirror, rich-textarea [contenteditable], [contenteditable]:not([contenteditable="false"]), textarea, [role="textbox"]');
-                    if (els.length > 0) return 'true';
-                    try {
-                        if (window.localStorage && window.localStorage.length > 0) return 'true';
-                    } catch(e) {}
-                    if (${if (hasAuthCookie) "true" else "false"}) return 'true';
-                    var bodyLen = (document.body && document.body.innerText) ? document.body.innerText.trim().length : 0;
-                    if (bodyLen > 40) return 'true';
-                    return 'false';
-                })();
-            """.trimIndent()
-            wv.evaluateJavascript(js) { res ->
-                val ok = res?.contains("true") == true
-                onResult(ok)
-            }
-            return
-        }
-
-        onResult(hasAuthCookie)
-    }
+    ) = checkLoginStatusImpl(key, kind, url, onResult)
 
     fun destroyAll() {
         mainHandler.removeCallbacks(idleSweep)
