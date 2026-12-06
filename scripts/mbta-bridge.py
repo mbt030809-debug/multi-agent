@@ -576,7 +576,7 @@ def _md_parse(text, path, base):
     t = re.match(r"\s*# (.*?)\n", body + "\n")
     title = t.group(1).strip() if t else os.path.splitext(os.path.basename(path))[0]
     rest = body[t.end():] if t else body
-    summary = re.split(r"\n## 링크\n", rest, 1)[0].strip()
+    summary = re.split(r"\n## 링크\n", rest, maxsplit=1)[0].strip()
     rel = os.path.relpath(path, base)
     folder = os.path.dirname(rel)
     def one(key, default=""):
@@ -634,7 +634,7 @@ def sync_vault():
             for n in notes:
                 conn.execute("DELETE FROM edges WHERE src=? AND rel='링크'", (n["id"],))
                 for raw in dict.fromkeys(re.findall(r"\[\[([^\]\n]{1,120})\]\]", n["summary"])):
-                    name = re.split(r"[|#]", raw, 1)[0].strip()
+                    name = re.split(r"[|#]", raw, maxsplit=1)[0].strip()
                     dst = names.get(name, name)
                     if name and dst != n["id"]:
                         conn.execute("INSERT OR IGNORE INTO edges(src, rel, dst) VALUES(?,?,?)", (n["id"], "링크", dst))
