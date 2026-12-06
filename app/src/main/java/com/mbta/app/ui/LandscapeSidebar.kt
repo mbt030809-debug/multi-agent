@@ -151,12 +151,12 @@ internal fun LandscapeSidebar(
                             Surface(
                                 onClick = { onToggleFolder(entry.folderKey) },
                                 shape = RoundedCornerShape(9.dp),
-                                color = if (hasActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
-                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.22f),
+                                color = if (hasActive) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.20f),
                                 border = BorderStroke(
                                     1.dp,
-                                    if (hasActive) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.18f)
+                                    if (hasActive) MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)
                                 ),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -267,12 +267,12 @@ private fun SidebarSessionRow(
     Surface(
         onClick = onSelect,
         shape = RoundedCornerShape(9.dp),
-        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
-        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.22f),
+        color = if (isSelected) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.92f)
+        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.20f),
         border = BorderStroke(
             1.dp,
-            if (isSelected) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.outline.copy(alpha = 0.18f)
+            if (isSelected) MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+            else MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)
         ),
         modifier = modifier
     ) {

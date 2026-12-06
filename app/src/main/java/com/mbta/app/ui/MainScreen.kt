@@ -1218,8 +1218,10 @@ fun MainScreen(
                     refreshSessionFromRemote(sess)
                 }
 
-                val folderTrayBg = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
-                val folderBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
+                val folderTrayBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)
+                val folderBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                val selectedCardBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.92f)
+                val selectedCardBorder = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
                 var expandedTabBounds by remember(expandedFolderKey) { mutableStateOf<Pair<Float, Float>?>(null) }
                 var trayLeftX by remember { mutableStateOf(0f) }
 
@@ -1256,14 +1258,14 @@ fun MainScreen(
                                             onClick = { selectSessionFromTab(sess, collapseFolder = true) },
                                             shape = RoundedCornerShape(9.dp),
                                             color = if (isSelected) {
-                                                MaterialTheme.colorScheme.primaryContainer
+                                                selectedCardBg
                                             } else {
-                                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.22f)
+                                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.20f)
                                             },
                                             border = BorderStroke(
                                                 1.dp,
-                                                if (isSelected) MaterialTheme.colorScheme.primary
-                                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.18f)
+                                                if (isSelected) selectedCardBorder
+                                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)
                                             )
                                         ) {
                                             val contentAlpha = if (isSelected) 1f else 0.52f
@@ -1284,7 +1286,7 @@ fun MainScreen(
                                                         text = sess.title.trim().ifBlank { "세션" },
                                                         fontSize = 11.5.sp,
                                                         fontWeight = FontWeight.SemiBold,
-                                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
+                                                        color = if (isSelected) MaterialTheme.colorScheme.onSurface
                                                         else MaterialTheme.colorScheme.onSurfaceVariant,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis,
@@ -1352,13 +1354,13 @@ fun MainScreen(
                                             shape = folderShape,
                                             color = when {
                                                 isExpanded -> folderTrayBg
-                                                containsSelected -> MaterialTheme.colorScheme.primaryContainer
-                                                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
+                                                containsSelected -> selectedCardBg
+                                                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.20f)
                                             },
                                             border = if (isExpanded) null else BorderStroke(
                                                 1.dp,
-                                                if (containsSelected) MaterialTheme.colorScheme.primary
-                                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
+                                                if (containsSelected) selectedCardBorder
+                                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)
                                             )
                                         ) {
                                             val folderContentAlpha = if (containsSelected || isExpanded) 1f else 0.52f
@@ -1391,7 +1393,7 @@ fun MainScreen(
                                                         text = "${entry.label} (${entry.sessions.size})",
                                                         fontSize = 11.5.sp,
                                                         fontWeight = FontWeight.SemiBold,
-                                                        color = if (containsSelected || isExpanded) MaterialTheme.colorScheme.onPrimaryContainer
+                                                        color = if (containsSelected || isExpanded) MaterialTheme.colorScheme.onSurface
                                                         else MaterialTheme.colorScheme.onSurfaceVariant,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis,
@@ -1506,12 +1508,12 @@ fun MainScreen(
                                     modifier = Modifier.reorderItem(subReorder, sess.id, Orientation.Horizontal),
                                     onClick = { selectSessionFromTab(sess, collapseFolder = false) },
                                     shape = RoundedCornerShape(9.dp),
-                                    color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
-                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.22f),
+                                    color = if (isSelected) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
+                                    else MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
                                     border = BorderStroke(
                                         1.dp,
-                                        if (isSelected) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.18f)
+                                        if (isSelected) MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)
                                     )
                                 ) {
                                     val subAlpha = if (isSelected) 1f else 0.52f
@@ -1531,7 +1533,7 @@ fun MainScreen(
                                                 text = sess.title.trim().ifBlank { "세션" },
                                                 fontSize = 11.5.sp,
                                                 fontWeight = FontWeight.SemiBold,
-                                                color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
+                                                color = if (isSelected) MaterialTheme.colorScheme.onSurface
                                                 else MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,

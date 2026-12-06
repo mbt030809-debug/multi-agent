@@ -10,7 +10,7 @@
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
 - 폰: `0.8.71-test141` (`versionCode` 268) 설치됨 (2026-12-06, ADB 확인), 로컬 브리지 v27 실행 중
-- 최신 시험판: `0.8.71-test165` (`versionCode` 292) — `restructure-3-2` GitHub Actions 빌드 (`~/storage/downloads/MbtA-0.8.71-test165.apk`)
+- 최신 시험판: `0.8.71-test166` (`versionCode` 293) — `restructure-3-2` GitHub Actions 빌드 (`~/storage/downloads/MbtA-0.8.71-test166.apk`)
 - 로컬 작업 브랜치: `restructure-3-2` (v0.8.70은 [PR #24](https://github.com/mbt030809-debug/multi-agent/pull/24)로 `main`에 병합됨)
 
 ## 앞으로 할 일
@@ -42,6 +42,9 @@
 - [ ] 보고 있지 않은 세션이나 다른 앱에 30초 넘게 다녀오면 웹이 닫혀 다시 불러올 수 있음 (유지 시 메모리·배터리 증가와 트레이드오프)
 
 ## 작업 기록
+
+### 2026-12-07: 세션·폴더 포커스를 파란 테두리 대신 밝은 면 대비로 전환 (0.8.71-test166, 293)
+- `ui/MainScreen.kt`·`ui/LandscapeSidebar.kt`: 선택된 세션·폴더 및 연결 폴더 프레임의 파란(`primary`) 테두리를 제거하고 차분한 뉴트럴 테두리 + 밝은 면(`surfaceVariant`/`onSurface` 톤 대비)으로 강조
 
 ### 2026-12-07: 비선택 탭에서도 상태 배지(`?`·`!`·작업중·완료·분할 원) 밝기 100% 유지 (0.8.71-test165, 292)
 - `ui/MainScreen.kt`·`ui/LandscapeSidebar.kt`: 카드 전체 `alpha` 대신 `SessionStatusBadge`·`FolderStatusBadge`를 제외한 아이콘·제목 영역만 어둡게(`0.52f`) 처리해 알림 상태가 뚜렷하게 보이도록 개선
