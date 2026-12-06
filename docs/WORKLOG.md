@@ -10,7 +10,7 @@
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
 - 폰: `0.8.71-test141` (`versionCode` 268) 설치됨 (2026-12-06, ADB 확인), 로컬 브리지 v27 실행 중
-- 최신 시험판: `0.8.71-test163` (`versionCode` 290) — `restructure-3-2` GitHub Actions 빌드 (`~/storage/downloads/MbtA-0.8.71-test163.apk`)
+- 최신 시험판: `0.8.71-test164` (`versionCode` 291) — `restructure-3-2` GitHub Actions 빌드 (`~/storage/downloads/MbtA-0.8.71-test164.apk`)
 - 로컬 작업 브랜치: `restructure-3-2` (v0.8.70은 [PR #24](https://github.com/mbt030809-debug/multi-agent/pull/24)로 `main`에 병합됨)
 
 ## 앞으로 할 일
@@ -42,6 +42,9 @@
 - [ ] 보고 있지 않은 세션이나 다른 앱에 30초 넘게 다녀오면 웹이 닫혀 다시 불러올 수 있음 (유지 시 메모리·배터리 증가와 트레이드오프)
 
 ## 작업 기록
+
+### 2026-12-07: 폴더 펼침 시 상단 폴더 탭과 하위 세션 트레이가 하나로 이어지는 연결 폴더 프레임 구현 (0.8.71-test164, 291)
+- `ui/MainScreen.kt`: 폴더 그룹을 펼쳤을 때 상단 폴더 탭의 하단 테두리를 열고, 바로 아래 하위 세션 영역을 같은 배경·테두리로 하나의 연속된 폴더 형태로 감싸 소속감 시각화
 
 ### 2026-12-07: 상단/하위 카드 크기 통일·비선택 탭 어둡게 처리·화면분할 기능 제거 (0.8.71-test163, 290)
 - `ui/MainScreen.kt`·`ui/LandscapeSidebar.kt`: 최상단 탭(단독 세션·폴더 그룹) 카드 크기를 폴더 하위 카드 크기(`9dp`, `padding 8x4dp`, `11.5sp`, 48dp 강제 터치 여백 제거)로 통일하고 비선택 세션·폴더는 어둡게(`alpha 0.52f`) 처리

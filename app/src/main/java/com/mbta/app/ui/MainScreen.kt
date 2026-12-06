@@ -99,6 +99,9 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -1215,7 +1218,12 @@ fun MainScreen(
                     refreshSessionFromRemote(sess)
                 }
 
-                // 최상단 1줄: [단독 세션 / 📁 폴더 그룹 (N) / +] + 우측 액션 아이콘 (검색·설정) — 폴더 하위 카드 크기와 동일하게 통일
+                val folderTrayBg = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+                val folderBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.72f)
+                var expandedTabBounds by remember(expandedFolderKey) { mutableStateOf<Pair<Float, Float>?>(null) }
+                var trayLeftX by remember { mutableStateOf(0f) }
+
+                // 최상단 1줄: [단독 세션 / 📁 폴더 그룹 (N) / +] + 우측 액션 아이콘 (검색·설정) — 폴더 펼침 시 아래 트레이와 하나로 연결
                 androidx.compose.runtime.CompositionLocalProvider(
                     androidx.compose.material3.LocalMinimumInteractiveComponentSize provides androidx.compose.ui.unit.Dp.Unspecified
                 ) {
@@ -1223,8 +1231,8 @@ fun MainScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .statusBarsPadding()
-                            .padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = if (expandedGroup != null) 0.dp else 4.dp),
+                        verticalAlignment = Alignment.Bottom
                     ) {
                         LazyRow(
                             state = tabListState,
@@ -1233,7 +1241,7 @@ fun MainScreen(
                                 .reorderContainer(tabReorder, Orientation.Horizontal) { sessionRepo.save() },
                             contentPadding = PaddingValues(horizontal = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.Bottom
                         ) {
                             items(navEntries, key = { it.key }) { entry ->
                                 when (entry) {
@@ -1243,6 +1251,7 @@ fun MainScreen(
                                         val isSelected = sess.id == primarySession?.id
                                         Surface(
                                             modifier = Modifier
+                                                .padding(bottom = if (expandedGroup != null) 3.dp else 0.dp)
                                                 .reorderItem(tabReorder, entry.key, Orientation.Horizontal)
                                                 .alpha(if (isSelected) 1f else 0.52f),
                                             onClick = { selectSessionFromTab(sess, collapseFolder = true) },
@@ -1289,10 +1298,39 @@ fun MainScreen(
                                     is SessionNavEntry.FolderGroup -> {
                                         val isExpanded = expandedFolderKey == entry.folderKey
                                         val containsSelected = entry.sessions.any { it.id == primarySession?.id }
+                                        val folderShape = if (isExpanded) {
+                                            RoundedCornerShape(topStart = 9.dp, topEnd = 9.dp, bottomStart = 0.dp, bottomEnd = 0.dp)
+                                        } else {
+                                            RoundedCornerShape(9.dp)
+                                        }
                                         Surface(
                                             modifier = Modifier
+                                                .padding(bottom = if (expandedGroup != null && !isExpanded) 3.dp else 0.dp)
                                                 .reorderItem(tabReorder, entry.key, Orientation.Horizontal)
-                                                .alpha(if (containsSelected) 1f else 0.52f),
+                                                .alpha(if (containsSelected || isExpanded) 1f else 0.52f)
+                                                .then(
+                                                    if (isExpanded) {
+                                                        Modifier
+                                                            .onGloballyPositioned { coords ->
+                                                                val x = coords.positionInWindow().x
+                                                                expandedTabBounds = x to (x + coords.size.width)
+                                                            }
+                                                            .drawBehind {
+                                                                val sw = 1.2.dp.toPx()
+                                                                val r = 9.dp.toPx()
+                                                                val half = sw / 2f
+                                                                val path = androidx.compose.ui.graphics.Path().apply {
+                                                                    moveTo(half, size.height)
+                                                                    lineTo(half, r)
+                                                                    arcTo(androidx.compose.ui.geometry.Rect(half, half, 2 * r - half, 2 * r - half), 180f, 90f, false)
+                                                                    lineTo(size.width - r, half)
+                                                                    arcTo(androidx.compose.ui.geometry.Rect(size.width - 2 * r + half, half, size.width - half, 2 * r - half), 270f, 90f, false)
+                                                                    lineTo(size.width - half, size.height)
+                                                                }
+                                                                drawPath(path, color = folderBorderColor, style = androidx.compose.ui.graphics.drawscope.Stroke(width = sw))
+                                                            }
+                                                    } else Modifier
+                                                ),
                                             onClick = {
                                                 if (isExpanded) {
                                                     expandedFolderKey = null
@@ -1305,20 +1343,25 @@ fun MainScreen(
                                                     }
                                                 }
                                             },
-                                            shape = RoundedCornerShape(9.dp),
-                                            color = if (containsSelected) {
-                                                MaterialTheme.colorScheme.primaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
+                                            shape = folderShape,
+                                            color = when {
+                                                isExpanded -> folderTrayBg
+                                                containsSelected -> MaterialTheme.colorScheme.primaryContainer
+                                                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
                                             },
-                                            border = BorderStroke(
+                                            border = if (isExpanded) null else BorderStroke(
                                                 1.dp,
                                                 if (containsSelected) MaterialTheme.colorScheme.primary
                                                 else MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
                                             )
                                         ) {
                                             Row(
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                modifier = Modifier.padding(
+                                                    start = 8.dp,
+                                                    end = 8.dp,
+                                                    top = 4.dp,
+                                                    bottom = if (isExpanded) 7.dp else 4.dp
+                                                ),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                                             ) {
@@ -1336,7 +1379,7 @@ fun MainScreen(
                                                     text = "${entry.label} (${entry.sessions.size})",
                                                     fontSize = 11.5.sp,
                                                     fontWeight = FontWeight.SemiBold,
-                                                    color = if (containsSelected) MaterialTheme.colorScheme.onPrimaryContainer
+                                                    color = if (containsSelected || isExpanded) MaterialTheme.colorScheme.onPrimaryContainer
                                                     else MaterialTheme.colorScheme.onSurfaceVariant,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
@@ -1358,22 +1401,30 @@ fun MainScreen(
                                         newSessionDefaultFolder = null
                                         showNewSessionDialog = true
                                     },
-                                    modifier = Modifier.size(26.dp)
+                                    modifier = Modifier
+                                        .padding(bottom = if (expandedGroup != null) 3.dp else 0.dp)
+                                        .size(26.dp)
                                 ) {
                                     Icon(Icons.Default.Add, contentDescription = "새 세션", modifier = Modifier.size(16.dp))
                                 }
                             }
                         }
-                        IconButton(onClick = { showGlobalSearch = true }, modifier = Modifier.size(28.dp)) {
+                        IconButton(
+                            onClick = { showGlobalSearch = true },
+                            modifier = Modifier.padding(bottom = if (expandedGroup != null) 3.dp else 0.dp).size(28.dp)
+                        ) {
                             Icon(Icons.Default.Search, contentDescription = "통합 검색", modifier = Modifier.size(17.dp))
                         }
-                        IconButton(onClick = { showSettings = true }, modifier = Modifier.size(28.dp)) {
+                        IconButton(
+                            onClick = { showSettings = true },
+                            modifier = Modifier.padding(bottom = if (expandedGroup != null) 3.dp else 0.dp).size(28.dp)
+                        ) {
                             Icon(Icons.Default.Settings, contentDescription = "설정", modifier = Modifier.size(17.dp))
                         }
                     }
                 }
 
-                // 폴더 그룹을 눌렀을 때만 바로 아래에 같은 폴더의 세션들 표시 (Material3 최소 48dp 터치 여백 제거, 위아래 4dp씩 총 8dp)
+                // 폴더 그룹을 눌렀을 때만 바로 아래에 같은 폴더의 세션들 표시 — 상단 폴더 탭과 하나로 이어지는 폴더 프레임
                 if (expandedGroup != null) {
                     val subListState = rememberLazyListState()
                     val subReorder = rememberDragReorderState(
@@ -1381,20 +1432,60 @@ fun MainScreen(
                         canMove = { key -> expandedGroup.sessions.any { it.id == key } },
                         onMove = { from, to -> sessionRepo.updateUnsaved { list -> list.moved(from, to) } }
                     )
+                    val gapL = ((expandedTabBounds?.first ?: trayLeftX) - trayLeftX).coerceAtLeast(0f)
+                    val gapR = ((expandedTabBounds?.second ?: trayLeftX) - trayLeftX).coerceAtLeast(gapL)
+                    val trayShape = RoundedCornerShape(
+                        topStart = if (gapL > 8f) 9.dp else 0.dp,
+                        topEnd = 9.dp,
+                        bottomStart = 9.dp,
+                        bottomEnd = 9.dp
+                    )
                     androidx.compose.runtime.CompositionLocalProvider(
                         androidx.compose.material3.LocalMinimumInteractiveComponentSize provides androidx.compose.ui.unit.Dp.Unspecified
                     ) {
-                        LazyRow(
-                            state = subListState,
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f))
-                                .padding(vertical = 4.dp)
-                                .reorderContainer(subReorder, Orientation.Horizontal) { sessionRepo.save() },
-                            contentPadding = PaddingValues(horizontal = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .padding(start = 8.dp, end = 8.dp, bottom = 4.dp)
+                                .onGloballyPositioned { coords -> trayLeftX = coords.positionInWindow().x }
+                                .background(folderTrayBg, trayShape)
+                                .drawBehind {
+                                    val sw = 1.2.dp.toPx()
+                                    val r = 9.dp.toPx()
+                                    val half = sw / 2f
+                                    val openL = gapL.coerceIn(0f, size.width)
+                                    val openR = gapR.coerceIn(openL, size.width)
+                                    val stroke = androidx.compose.ui.graphics.drawscope.Stroke(width = sw)
+                                    val path = androidx.compose.ui.graphics.Path().apply {
+                                        // 상단 열린 구간 오른쪽 끝에서 시작해 시계 방향으로 전체 테두리를 그림
+                                        moveTo(openR.coerceAtMost(size.width - r), half)
+                                        lineTo(size.width - r, half)
+                                        arcTo(androidx.compose.ui.geometry.Rect(size.width - 2 * r + half, half, size.width - half, 2 * r - half), 270f, 90f, false)
+                                        lineTo(size.width - half, size.height - r)
+                                        arcTo(androidx.compose.ui.geometry.Rect(size.width - 2 * r + half, size.height - 2 * r + half, size.width - half, size.height - half), 0f, 90f, false)
+                                        lineTo(r, size.height - half)
+                                        arcTo(androidx.compose.ui.geometry.Rect(half, size.height - 2 * r + half, 2 * r - half, size.height - half), 90f, 90f, false)
+                                        if (openL > 8f) {
+                                            lineTo(half, r)
+                                            arcTo(androidx.compose.ui.geometry.Rect(half, half, 2 * r - half, 2 * r - half), 180f, 90f, false)
+                                            lineTo(openL, half)
+                                        } else {
+                                            lineTo(half, 0f)
+                                        }
+                                    }
+                                    drawPath(path, color = folderBorderColor, style = stroke)
+                                }
                         ) {
+                            LazyRow(
+                                state = subListState,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp)
+                                    .reorderContainer(subReorder, Orientation.Horizontal) { sessionRepo.save() },
+                                contentPadding = PaddingValues(horizontal = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                             items(expandedGroup.sessions, key = { it.id }) { sess ->
                                 val conn = enabledConnections.find { it.id == sess.connectionId }
                                 val isSelected = sess.id == primarySession?.id
@@ -1450,6 +1541,7 @@ fun MainScreen(
                                 ) {
                                     Icon(Icons.Default.Add, contentDescription = "이 폴더에 새 세션", modifier = Modifier.size(16.dp))
                                 }
+                            }
                             }
                         }
                     }
