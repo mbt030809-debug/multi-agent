@@ -1781,7 +1781,8 @@ fun SessionPane(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("5시간 한도", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        Text("남음 ${tokenUsage.quotaPercent ?: "?"}%", fontSize = 13.sp)
+                        val fiveRem = if (tokenUsage.quotaResetFiveHourMs > 0L && nowMs >= tokenUsage.quotaResetFiveHourMs) 100 else tokenUsage.quotaPercent
+                        Text("남음 ${fiveRem ?: "?"}%", fontSize = 13.sp)
                         val r5 = formatResetSummary(tokenUsage.quotaResetFiveHourMs, nowMs)
                         Text(
                             if (r5.isNotBlank()) "초기화: $r5" else "초기화 시각 정보 없음",
