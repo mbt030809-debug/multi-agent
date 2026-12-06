@@ -2859,7 +2859,12 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                 return
             parsed = extract_json_payload(proc.stdout)
             if parsed:
-                text = parsed.get("result") or parsed.get("response") or parsed.get("text") or proc.stdout
+                text = (
+                    parsed.get("result")
+                    or parsed.get("response")
+                    or parsed.get("text")
+                    or ("" if any(parsed.get(k) is not None for k in ("result", "response", "text")) else proc.stdout)
+                )
                 new_sid = parsed.get("conversation_id") or parsed.get("session_id") or ""
                 if key and new_sid:
                     with SESSION_LOCK:
