@@ -198,8 +198,7 @@ internal fun LandscapeSidebar(
                                 SidebarSessionRow(
                                     sess = sess,
                                     enabledConnections = enabledConnections,
-                                    isSelected = if (splitMode == SplitMode.SINGLE) sess.id == primarySession?.id
-                                    else sess.id == primarySession?.id || sess.id == secondarySession?.id,
+                                    isSelected = sess.id == primarySession?.id,
                                     sending = sendingMap[sess.id] == true,
                                     unreadDone = unreadDoneSessions[sess.id] == true,
                                     hasQuestion = sess.id in webQuestionMap,

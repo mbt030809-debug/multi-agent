@@ -1897,8 +1897,6 @@ fun MainScreen(
         val transfer = pendingTransfer
         pendingTransfer = null
         showNewSessionDialog = false
-        showExistingSessionDialog = false
-        existingPickerConnId = null
         val sessId = "sess_${UUID.randomUUID()}"
         val loadingMsg = ChatMessage(
             id = "msg_${UUID.randomUUID()}",
