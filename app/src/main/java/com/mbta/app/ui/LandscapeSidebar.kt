@@ -70,7 +70,6 @@ internal fun LandscapeSidebar(
     sessions: List<AgentSession>,
     expandedFolderKey: String?,
     onToggleFolder: (String) -> Unit,
-    hasGitWorkDir: Boolean,
     onMoveSession: (String, String) -> Unit,
     onMoveSessionEnd: () -> Unit,
     enabledConnections: List<AiConnection>,
@@ -81,8 +80,6 @@ internal fun LandscapeSidebar(
     unreadDoneSessions: Map<String, Boolean>,
     webQuestionMap: Map<String, String>,
     onSearch: () -> Unit,
-    onGit: () -> Unit,
-    onCycleSplit: () -> Unit,
     onSettings: () -> Unit,
     onSelectSession: (AgentSession) -> Unit,
     onDeleteSession: (AgentSession) -> Unit,
@@ -98,26 +95,13 @@ internal fun LandscapeSidebar(
             .fillMaxHeight()
             .background(MaterialTheme.colorScheme.surface)
     ) {
-        // 도구 아이콘 (프로젝트 바 제거 → 바로 상단 배치)
+        // 도구 아이콘 (검색·설정만 유지, Git <> 제거 · 화면분할은 세션 상태바로 이동)
         Row(
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onSearch, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Default.Search, contentDescription = "통합 검색", modifier = Modifier.size(18.dp))
-            }
-            if (hasGitWorkDir) {
-                IconButton(onClick = onGit, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Default.Code, contentDescription = "Git · Diff · CI", modifier = Modifier.size(18.dp))
-                }
-            }
-            IconButton(onClick = onCycleSplit, modifier = Modifier.size(32.dp)) {
-                val icon = when (splitMode) {
-                    SplitMode.SINGLE -> Icons.Default.ViewAgenda
-                    SplitMode.SPLIT_VERTICAL -> Icons.Default.ViewStream
-                    SplitMode.SPLIT_HORIZONTAL -> Icons.Default.ViewColumn
-                }
-                Icon(icon, contentDescription = "화면 분할", modifier = Modifier.size(18.dp))
             }
             IconButton(onClick = onSettings, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Default.Settings, contentDescription = "설정", modifier = Modifier.size(18.dp))
@@ -162,9 +146,6 @@ internal fun LandscapeSidebar(
                         val hasActive = entry.sessions.any { s ->
                             s.id == primarySession?.id || (splitMode != SplitMode.SINGLE && s.id == secondarySession?.id)
                         }
-                        val anySending = entry.sessions.any { sendingMap[it.id] == true }
-                        val anyUnread = entry.sessions.any { unreadDoneSessions[it.id] == true }
-                        val anyQuestion = entry.sessions.any { it.id in webQuestionMap }
                         item(key = entry.key) {
                             Surface(
                                 onClick = { onToggleFolder(entry.folderKey) },
@@ -183,6 +164,7 @@ internal fun LandscapeSidebar(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
+                                    FolderStatusBadge(entry.sessions, sendingMap, unreadDoneSessions, webQuestionMap)
                                     Icon(
                                         painter = androidx.compose.ui.res.painterResource(
                                             id = if (isExpanded) com.mbta.app.R.drawable.ic_folder_open_navy
@@ -196,27 +178,12 @@ internal fun LandscapeSidebar(
                                         text = "${entry.label} (${entry.sessions.size})",
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (hasActive || isExpanded) MaterialTheme.colorScheme.onPrimaryContainer
+                                        color = if (hasActive) MaterialTheme.colorScheme.onPrimaryContainer
                                         else MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    if (anySending || anyQuestion || anyUnread) {
-                                        Text(
-                                            text = when {
-                                                anyQuestion -> "❓"
-                                                anySending -> "●"
-                                                else -> "●"
-                                            },
-                                            fontSize = 9.sp,
-                                            color = when {
-                                                anyQuestion -> MaterialTheme.colorScheme.error
-                                                anySending -> MaterialTheme.colorScheme.primary
-                                                else -> Color(0xFF22C55E)
-                                            }
-                                        )
-                                    }
                                     Icon(
                                         Icons.Default.ArrowDropDown,
                                         contentDescription = if (isExpanded) "폴더 접기" else "폴더 펼치기",

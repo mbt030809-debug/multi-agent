@@ -1297,9 +1297,6 @@ fun MainScreen(
                                     val containsSelected = entry.sessions.any { s ->
                                         s.id == primarySession?.id || (splitMode != SplitMode.SINGLE && s.id == secondarySession?.id)
                                     }
-                                    val anySending = entry.sessions.any { sendingMap[it.id] == true }
-                                    val anyUnread = entry.sessions.any { unreadDoneSessions[it.id] == true }
-                                    val anyQuestion = entry.sessions.any { it.id in webQuestionMap }
                                     Surface(
                                         onClick = {
                                             if (isExpanded) {
@@ -1330,6 +1327,7 @@ fun MainScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
+                                            FolderStatusBadge(entry.sessions, sendingMap, unreadDoneSessions, webQuestionMap)
                                             Icon(
                                                 painter = androidx.compose.ui.res.painterResource(
                                                     id = if (isExpanded) com.mbta.app.R.drawable.ic_folder_open_navy
@@ -1349,17 +1347,6 @@ fun MainScreen(
                                                 overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.widthIn(max = 104.dp)
                                             )
-                                            if (anySending || anyQuestion || anyUnread) {
-                                                Text(
-                                                    text = if (anyQuestion) "❓" else "●",
-                                                    fontSize = 8.sp,
-                                                    color = when {
-                                                        anyQuestion -> MaterialTheme.colorScheme.error
-                                                        anySending -> MaterialTheme.colorScheme.primary
-                                                        else -> androidx.compose.ui.graphics.Color(0xFF22C55E)
-                                                    }
-                                                )
-                                            }
                                             Icon(
                                                 Icons.Default.ArrowDropDown,
                                                 contentDescription = "폴더 세션 보기",
@@ -1384,19 +1371,6 @@ fun MainScreen(
                     }
                     IconButton(onClick = { showGlobalSearch = true }, modifier = Modifier.size(30.dp)) {
                         Icon(Icons.Default.Search, contentDescription = "통합 검색", modifier = Modifier.size(17.dp))
-                    }
-                    if (activeWorkDir.isNotBlank()) {
-                        IconButton(onClick = { showGitDialog = true }, modifier = Modifier.size(30.dp)) {
-                            Icon(Icons.Default.Code, contentDescription = "Git · Diff · CI", modifier = Modifier.size(17.dp))
-                        }
-                    }
-                    IconButton(onClick = { cycleSplitMode() }, modifier = Modifier.size(30.dp)) {
-                        val icon = when (splitMode) {
-                            SplitMode.SINGLE -> Icons.Default.ViewAgenda
-                            SplitMode.SPLIT_VERTICAL -> Icons.Default.ViewStream
-                            SplitMode.SPLIT_HORIZONTAL -> Icons.Default.ViewColumn
-                        }
-                        Icon(icon, contentDescription = "화면 분할", modifier = Modifier.size(17.dp))
                     }
                     IconButton(onClick = { showSettings = true }, modifier = Modifier.size(30.dp)) {
                         Icon(Icons.Default.Settings, contentDescription = "설정", modifier = Modifier.size(17.dp))
@@ -1492,7 +1466,6 @@ fun MainScreen(
                 sessions = validProjectSessions,
                 expandedFolderKey = expandedFolderKey,
                 onToggleFolder = { fk -> expandedFolderKey = if (expandedFolderKey == fk) null else fk },
-                hasGitWorkDir = activeWorkDir.isNotBlank(),
                 onMoveSession = { from, to -> sessionRepo.updateUnsaved { list -> list.moved(from, to) } },
                 onMoveSessionEnd = { sessionRepo.save() },
                 enabledConnections = enabledConnections,
@@ -1503,8 +1476,6 @@ fun MainScreen(
                 unreadDoneSessions = unreadDoneSessions,
                 webQuestionMap = webQuestionMap,
                 onSearch = { showGlobalSearch = true },
-                onGit = { showGitDialog = true },
-                onCycleSplit = { cycleSplitMode() },
                 onSettings = { showSettings = true },
                 onSelectSession = { sess ->
                     unreadDoneSessions.remove(sess.id)
@@ -1623,6 +1594,8 @@ fun MainScreen(
                         if (targetConn != null) selectEffortForSession(targetSess, targetConn, ef)
                     },
                     onHandoff = { openTransfer(targetSess) },
+                    splitMode = splitMode,
+                    onCycleSplit = { cycleSplitMode() },
                     onDeleteSession = { deleteSession(targetSess) },
                     onOpenTokenDashboard = { showTokenDashboard = true },
                     onOpenSettings = { showSettings = true },

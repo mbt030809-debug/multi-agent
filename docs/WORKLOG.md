@@ -10,7 +10,7 @@
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
 - 폰: `0.8.71-test141` (`versionCode` 268) 설치됨 (2026-12-06, ADB 확인), 로컬 브리지 v27 실행 중
-- 최신 시험판: `0.8.71-test160` (`versionCode` 287) — `restructure-3-2` GitHub Actions 빌드 (`~/storage/downloads/MbtA-0.8.71-test160.apk`)
+- 최신 시험판: `0.8.71-test161` (`versionCode` 288) — `restructure-3-2` GitHub Actions 빌드 (`~/storage/downloads/MbtA-0.8.71-test161.apk`)
 - 로컬 작업 브랜치: `restructure-3-2` (v0.8.70은 [PR #24](https://github.com/mbt030809-debug/multi-agent/pull/24)로 `main`에 병합됨)
 
 ## 앞으로 할 일
@@ -42,6 +42,10 @@
 - [ ] 보고 있지 않은 세션이나 다른 앱에 30초 넘게 다녀오면 웹이 닫혀 다시 불러올 수 있음 (유지 시 메모리·배터리 증가와 트레이드오프)
 
 ## 작업 기록
+
+### 2026-12-07: 폴더 왼쪽 멀티컬러 분할 원 상태 배지·상단 `<>` 제거·화면분할 버튼 세션 상태바로 이동 (0.8.71-test161, 288)
+- `ui/SessionStatusBadge.kt`: `FolderStatusBadge` 추가 — 대기(달)를 제외한 하위 세션 활성 상태 색상(파랑 작업중·노랑 `?`·빨강 `!`·초록 완료)을 1색 원 / 2색 반반원 / 3색 3등분원으로 폴더 왼쪽에 표시, 오른쪽 점 제거
+- `ui/MainScreen.kt`·`ui/LandscapeSidebar.kt`·`ui/SessionPane.kt`: 상단 `<>` (Git·Diff·CI) 버튼 제거, 화면 분할 버튼을 세션 상태바의 `세션 전달` 옆으로 이동
 
 ### 2026-12-07: 폴더 선택 시 중복 강조 버그 수정 및 하위 세션 바 여백 8dp 축소 (0.8.71-test160, 287)
 - `ui/MainScreen.kt`·`ui/LandscapeSidebar.kt`: 폴더 그룹 선택 시 내부 첫 세션으로 전환하고 `containsSelected` 기준으로만 강조해 단독 세션·폴더 2개 동시 선택 버그 수정
