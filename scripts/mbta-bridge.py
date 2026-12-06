@@ -24,9 +24,24 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 24
+BRIDGE_VERSION = 25
 
-SESSION_FILE = os.path.expanduser("~/.cache/mbta-bridge-sessions.json")
+
+
+def _data_path(name, old_cache_name):
+    """.cache 는 캐시 정리에 지워지므로 지워지면 안 되는 파일은 ~/.local/share/mbta 에 둠. 예전 위치에 있으면 처음 한 번 복사만 함(지우지 않음)"""
+    path = os.path.expanduser(f"~/.local/share/mbta/{name}")
+    old = os.path.expanduser(f"~/.cache/{old_cache_name}")
+    if os.path.exists(old) and (not os.path.exists(path) or os.path.getmtime(old) > os.path.getmtime(path)):  # 옛 브릿지가 계속 쓰던 더 새 파일도 반영
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            shutil.copy2(old, path)
+        except OSError:
+            return old
+    return path
+
+
+SESSION_FILE = _data_path("bridge-sessions.json", "mbta-bridge-sessions.json")
 # .cache 는 캐시 정리에 지워지므로 위키 DB 는 .local/share 에 둠 (예전 위치에 있으면 처음 한 번 복사만, 지우지 않음)
 KNOWLEDGE_DB = os.environ.get("MBTA_KNOWLEDGE_DB") or os.path.expanduser("~/.local/share/mbta/knowledge.db")
 _OLD_KNOWLEDGE_DB = os.path.expanduser("~/.cache/mbta-knowledge.db")
@@ -1232,7 +1247,7 @@ def _jobs_load():
                     JOBS_BY_REQ[j["request_id"]] = jid
 
 
-DISPATCH_LOG = os.environ.get("MBTA_DISPATCH_LOG") or os.path.expanduser("~/.cache/mbta-dispatch.log")
+DISPATCH_LOG = os.environ.get("MBTA_DISPATCH_LOG") or _data_path("dispatch.log", "mbta-dispatch.log")
 _LAST_PROMPT = {}
 
 

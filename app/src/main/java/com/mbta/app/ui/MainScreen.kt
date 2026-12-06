@@ -526,7 +526,7 @@ fun MainScreen(
                 finish("error", errText)
             }
         } catch (ce: CancellationException) {
-            finish("cancelled", "사용자가 중단했습니다.")
+            finish("cancelled", "중단했습니다(사용자 중단 또는 시간 초과).")
         } catch (e: Exception) {
             finish("error", e.message ?: "서브에이전트 오류")
         } finally {
@@ -794,7 +794,7 @@ fun MainScreen(
                                 d.await()
                             } catch (ce: CancellationException) {
                                 kotlin.coroutines.coroutineContext.ensureActive()
-                                run.copy(status = "cancelled", output = "사용자가 중단했습니다.")
+                                run.copy(status = "cancelled", output = "중단했습니다(사용자 중단 또는 시간 초과).")
                             }
                         }
                         return com.mbta.app.orch.SubResult(task.id, finished.status == "done", finished.output)
