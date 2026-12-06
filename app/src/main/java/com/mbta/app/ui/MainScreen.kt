@@ -149,6 +149,7 @@ import com.mbta.app.network.AiApiClient
 import com.mbta.app.network.GitBridgeClient
 import com.mbta.app.util.AppUpdater
 import com.mbta.app.util.UpdateInfo
+import com.mbta.app.ui.common.PaneHost
 import com.mbta.app.orch.OrchEnv
 import com.mbta.app.orch.OrchRunner
 import com.mbta.app.orch.OrchWorktree
@@ -1444,387 +1445,84 @@ fun MainScreen(
             val primaryConn = enabledConnections.find { it.id == primarySession.connectionId }
             val secondaryConn = secondarySession?.let { s -> enabledConnections.find { it.id == s.connectionId } }
 
-            when (splitMode) {
-                SplitMode.SINGLE -> {
-                    SessionPane(
-                        drafts = sessionDrafts,
-                        showModelControls = !isLandscape,
-                        project = activeProject,
-                        session = primarySession,
-                        connection = primaryConn,
-                        enabledConnections = enabledConnections,
-                        customSkills = customSkills,
-                        useProjectContext = useProjectContext,
-                        tokenUsage = primaryConn?.let { tokenUsageMap[it.id] },
-                        isLoggedIn = primaryConn?.let { loginStatusMap[it.id] == true } ?: false,
-                        isSending = sendingMap[primarySession.id] == true,
-                        isFocused = true,
-                        showFocusBorder = false,
-                        onFocus = { focusedPane = 0 },
-                        onToggleProjectContext = { useProjectContext = !useProjectContext },
-                        onSendMessage = { text ->
-                            if (primaryConn != null) chatRunner.send(primarySession, primaryConn, text)
-                        },
-                        onSendNow = { text ->
-                            if (primaryConn != null) chatRunner.sendNow(primarySession, primaryConn, text)
-                        },
-                        onRetryLast = {
-                            if (primaryConn != null) retryLastInSession(primarySession, primaryConn)
-                        },
-                        onClearSession = { clearSessionMessages(primarySession) },
-                        onShareMarkdown = { shareSessionAsMarkdown(context, activeProject, primarySession) },
-                        onSelectModel = { model ->
-                            if (primaryConn != null) selectModelForSession(primarySession, primaryConn, model)
-                        },
-                        onSelectEffort = { ef ->
-                            if (primaryConn != null) selectEffortForSession(primarySession, primaryConn, ef)
-                        },
-                        onHandoff = { openTransfer(primarySession) },
-                        onDeleteSession = { deleteSession(primarySession) },
-                        onOpenTokenDashboard = { showTokenDashboard = true },
-                        onOpenSettings = { showSettings = true },
-                        onLoginConnection = { conn -> loginConnection = conn },
-                        onViewWeb = { conn -> viewWebSession = primarySession; loginConnection = conn },
-                        webQueries = webQueries,
-                        webHost = webHost,
-                        gateway = gateway,
-                        queuedMessages = queuedPromptsMap[primarySession.id].orEmpty(),
-                        webQuestion = webQuestionMap[primarySession.id],
-                        webActivity = webActivityMap[primarySession.id],
-                        onWebQuestionClosed = { chatRunner.onWebQuestion(primarySession.id, null) },
-                        onWebUrlChanged = { url -> sessionRepo.update { list -> list.map { if (it.id == primarySession.id) it.copy(webConversationUrl = url) else it } } },
-                        onCancelSending = { if (primaryConn != null) chatRunner.cancelSessionTask(primarySession, primaryConn) },
-                        onRetryStalled = { if (primaryConn != null) retryStalledSession(primarySession, primaryConn) },
-                        onRemoveQueued = { idx ->
-                            val cur = queuedPromptsMap[primarySession.id].orEmpty()
-                            queuedPromptsMap[primarySession.id] = cur.filterIndexed { i, _ -> i != idx }
-                        },
-                        onSendQueuedNow = { idx ->
-                            if (primaryConn != null) chatRunner.sendQueuedNow(primarySession, primaryConn, idx)
-                        },
-                        onRenameSession = { newTitle -> renameSession(primarySession, newTitle) },
-                        onStopSubagent = { runId -> stopSubagentRun(primarySession.id, runId) },
-                        onResetSubagents = { resetSubConversations((primarySession).id) },
-                        onRetrySubagent = { runId -> retrySubagentRun(primarySession.id, runId) },
-                        onMergeSubagentWorktree = { runId -> mergeSubagentWorktree(primarySession.id, runId) },
-                        onRemoveSubagentWorktree = { runId -> removeSubagentWorktree(primarySession.id, runId) },
-                        onCompactSession = { compactSession(primarySession.id) },
-                        compactingSince = compactingMap[primarySession.id] ?: 0L,
-                        onAttachOrchestration = { en, subs, maxR, sens ->
-                            attachOrchestrationToSession(primarySession, en, subs, maxR, sens)
-                        },
-                        onToggleSkipPermissions = { toggleSkipPermissions(primarySession) },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-                SplitMode.SPLIT_VERTICAL -> {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        SessionPane(
-                            drafts = sessionDrafts,
-                        showModelControls = !isLandscape,
-                            project = activeProject,
-                            session = primarySession,
-                            connection = primaryConn,
-                            enabledConnections = enabledConnections,
-                            customSkills = customSkills,
-                            useProjectContext = useProjectContext,
-                            tokenUsage = primaryConn?.let { tokenUsageMap[it.id] },
-                            isLoggedIn = primaryConn?.let { loginStatusMap[it.id] == true } ?: false,
-                            isSending = sendingMap[primarySession.id] == true,
-                            isFocused = focusedPane == 0,
-                            showFocusBorder = true,
-                            onFocus = { focusedPane = 0 },
-                            onToggleProjectContext = { useProjectContext = !useProjectContext },
-                            onSendMessage = { text ->
-                                if (primaryConn != null) chatRunner.send(primarySession, primaryConn, text)
-                            },
-                            onSendNow = { text ->
-                                if (primaryConn != null) chatRunner.sendNow(primarySession, primaryConn, text)
-                            },
-                            onRetryLast = {
-                                if (primaryConn != null) retryLastInSession(primarySession, primaryConn)
-                            },
-                            onClearSession = { clearSessionMessages(primarySession) },
-                                onShareMarkdown = { shareSessionAsMarkdown(context, activeProject, primarySession) },
-                            onSelectModel = { model ->
-                                if (primaryConn != null) selectModelForSession(primarySession, primaryConn, model)
-                            },
-                            onSelectEffort = { ef ->
-                                if (primaryConn != null) selectEffortForSession(primarySession, primaryConn, ef)
-                            },
-                            onHandoff = { openTransfer(primarySession) },
-                            onDeleteSession = { deleteSession(primarySession) },
-                            onOpenTokenDashboard = { showTokenDashboard = true },
-                            onOpenSettings = { showSettings = true },
-                            onLoginConnection = { conn -> loginConnection = conn },
-                            onViewWeb = { conn -> viewWebSession = primarySession; loginConnection = conn },
-                            webQueries = webQueries,
-                            webHost = webHost,
-                            gateway = gateway,
-                            queuedMessages = queuedPromptsMap[primarySession.id].orEmpty(),
-                            webQuestion = webQuestionMap[primarySession.id],
-                            webActivity = webActivityMap[primarySession.id],
-                            onWebQuestionClosed = { chatRunner.onWebQuestion(primarySession.id, null) },
-                            onWebUrlChanged = { url -> sessionRepo.update { list -> list.map { if (it.id == primarySession.id) it.copy(webConversationUrl = url) else it } } },
-                            onCancelSending = { if (primaryConn != null) chatRunner.cancelSessionTask(primarySession, primaryConn) },
-                            onRetryStalled = { if (primaryConn != null) retryStalledSession(primarySession, primaryConn) },
-                            onRemoveQueued = { idx ->
-                                val cur = queuedPromptsMap[primarySession.id].orEmpty()
-                                queuedPromptsMap[primarySession.id] = cur.filterIndexed { i, _ -> i != idx }
-                            },
-                            onSendQueuedNow = { idx ->
-                                if (primaryConn != null) chatRunner.sendQueuedNow(primarySession, primaryConn, idx)
-                            },
-                            onRenameSession = { newTitle -> renameSession(primarySession, newTitle) },
-                            onStopSubagent = { runId -> stopSubagentRun(primarySession.id, runId) },
-                            onResetSubagents = { resetSubConversations((primarySession).id) },
-                            onRetrySubagent = { runId -> retrySubagentRun(primarySession.id, runId) },
-                            onMergeSubagentWorktree = { runId -> mergeSubagentWorktree(primarySession.id, runId) },
-                            onRemoveSubagentWorktree = { runId -> removeSubagentWorktree(primarySession.id, runId) },
-                            onCompactSession = { compactSession(primarySession.id) },
-                            compactingSince = compactingMap[primarySession.id] ?: 0L,
-                            onAttachOrchestration = { en, subs, maxR, sens ->
-                                attachOrchestrationToSession(primarySession, en, subs, maxR, sens)
-                            },
-                            onToggleSkipPermissions = { toggleSkipPermissions(primarySession) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f)
-                        )
-                        HorizontalDivider(thickness = 2.dp, color = MaterialTheme.colorScheme.outline)
-                        SessionPane(
-                            drafts = sessionDrafts,
-                        showModelControls = !isLandscape,
-                            project = activeProject,
-                            session = secondarySession ?: primarySession,
-                            connection = secondaryConn,
-                            enabledConnections = enabledConnections,
-                            customSkills = customSkills,
-                            useProjectContext = useProjectContext,
-                            tokenUsage = secondaryConn?.let { tokenUsageMap[it.id] },
-                            isLoggedIn = secondaryConn?.let { loginStatusMap[it.id] == true } ?: false,
-                            isSending = sendingMap[(secondarySession ?: primarySession).id] == true,
-                            isFocused = focusedPane == 1,
-                            showFocusBorder = true,
-                            onFocus = { focusedPane = 1 },
-                            onToggleProjectContext = { useProjectContext = !useProjectContext },
-                            onSendMessage = { text ->
-                                val targetSess = secondarySession ?: primarySession
-                                if (secondaryConn != null) chatRunner.send(targetSess, secondaryConn, text)
-                            },
-                            onSendNow = { text ->
-                                val targetSess = secondarySession ?: primarySession
-                                if (secondaryConn != null) chatRunner.sendNow(targetSess, secondaryConn, text)
-                            },
-                            onRetryLast = {
-                                val targetSess = secondarySession ?: primarySession
-                                if (secondaryConn != null) retryLastInSession(targetSess, secondaryConn)
-                            },
-                            onClearSession = { clearSessionMessages(secondarySession ?: primarySession) },
-                                onShareMarkdown = { shareSessionAsMarkdown(context, activeProject, secondarySession ?: primarySession) },
-                            onSelectModel = { model ->
-                                val targetSess = secondarySession ?: primarySession
-                                if (secondaryConn != null) selectModelForSession(targetSess, secondaryConn, model)
-                            },
-                            onSelectEffort = { ef ->
-                                val targetSess = secondarySession ?: primarySession
-                                if (secondaryConn != null) selectEffortForSession(targetSess, secondaryConn, ef)
-                            },
-                            onHandoff = { openTransfer(secondarySession ?: primarySession) },
-                            onDeleteSession = { deleteSession(secondarySession ?: primarySession) },
-                            onOpenTokenDashboard = { showTokenDashboard = true },
-                            onOpenSettings = { showSettings = true },
-                            onLoginConnection = { conn -> loginConnection = conn },
-                            onViewWeb = { conn -> viewWebSession = (secondarySession ?: primarySession); loginConnection = conn },
-                            webQueries = webQueries,
-                            webHost = webHost,
-                            gateway = gateway,
-                            queuedMessages = queuedPromptsMap[(secondarySession ?: primarySession).id].orEmpty(),
-                            webQuestion = webQuestionMap[(secondarySession ?: primarySession).id],
-                            webActivity = webActivityMap[(secondarySession ?: primarySession).id],
-                            onWebQuestionClosed = { chatRunner.onWebQuestion((secondarySession ?: primarySession).id, null) },
-                            onWebUrlChanged = { url -> sessionRepo.update { list -> list.map { if (it.id == (secondarySession ?: primarySession).id) it.copy(webConversationUrl = url) else it } } },
-                            onCancelSending = { if (secondaryConn != null) chatRunner.cancelSessionTask((secondarySession ?: primarySession), secondaryConn) },
-                            onRetryStalled = { if (secondaryConn != null) retryStalledSession((secondarySession ?: primarySession), secondaryConn) },
-                            onRemoveQueued = { idx ->
-                                val cur = queuedPromptsMap[(secondarySession ?: primarySession).id].orEmpty()
-                                queuedPromptsMap[(secondarySession ?: primarySession).id] = cur.filterIndexed { i, _ -> i != idx }
-                            },
-                            onSendQueuedNow = { idx ->
-                                if (secondaryConn != null) chatRunner.sendQueuedNow((secondarySession ?: primarySession), secondaryConn, idx)
-                            },
-                            onRenameSession = { newTitle -> renameSession((secondarySession ?: primarySession), newTitle) },
-                            onStopSubagent = { runId -> stopSubagentRun((secondarySession ?: primarySession).id, runId) },
-                            onResetSubagents = { resetSubConversations((secondarySession ?: primarySession).id) },
-                            onRetrySubagent = { runId -> retrySubagentRun((secondarySession ?: primarySession).id, runId) },
-                            onMergeSubagentWorktree = { runId -> mergeSubagentWorktree((secondarySession ?: primarySession).id, runId) },
-                            onRemoveSubagentWorktree = { runId -> removeSubagentWorktree((secondarySession ?: primarySession).id, runId) },
-                            onCompactSession = { compactSession((secondarySession ?: primarySession).id) },
-                            compactingSince = compactingMap[(secondarySession ?: primarySession).id] ?: 0L,
-                            onAttachOrchestration = { en, subs, maxR, sens ->
-                                attachOrchestrationToSession(secondarySession ?: primarySession, en, subs, maxR, sens)
-                            },
-                            onToggleSkipPermissions = { toggleSkipPermissions(secondarySession ?: primarySession) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f)
-                        )
-                    }
-                }
-                SplitMode.SPLIT_HORIZONTAL -> {
-                    Row(modifier = Modifier.fillMaxSize()) {
-                        SessionPane(
-                            drafts = sessionDrafts,
-                        showModelControls = !isLandscape,
-                            project = activeProject,
-                            session = primarySession,
-                            connection = primaryConn,
-                            enabledConnections = enabledConnections,
-                            customSkills = customSkills,
-                            useProjectContext = useProjectContext,
-                            tokenUsage = primaryConn?.let { tokenUsageMap[it.id] },
-                            isLoggedIn = primaryConn?.let { loginStatusMap[it.id] == true } ?: false,
-                            isSending = sendingMap[primarySession.id] == true,
-                            isFocused = focusedPane == 0,
-                            showFocusBorder = true,
-                            onFocus = { focusedPane = 0 },
-                            onToggleProjectContext = { useProjectContext = !useProjectContext },
-                            onSendMessage = { text ->
-                                if (primaryConn != null) chatRunner.send(primarySession, primaryConn, text)
-                            },
-                            onSendNow = { text ->
-                                if (primaryConn != null) chatRunner.sendNow(primarySession, primaryConn, text)
-                            },
-                            onRetryLast = {
-                                if (primaryConn != null) retryLastInSession(primarySession, primaryConn)
-                            },
-                            onClearSession = { clearSessionMessages(primarySession) },
-                                onShareMarkdown = { shareSessionAsMarkdown(context, activeProject, primarySession) },
-                            onSelectModel = { model ->
-                                if (primaryConn != null) selectModelForSession(primarySession, primaryConn, model)
-                            },
-                            onSelectEffort = { ef ->
-                                if (primaryConn != null) selectEffortForSession(primarySession, primaryConn, ef)
-                            },
-                            onHandoff = { openTransfer(primarySession) },
-                            onDeleteSession = { deleteSession(primarySession) },
-                            onOpenTokenDashboard = { showTokenDashboard = true },
-                            onOpenSettings = { showSettings = true },
-                            onLoginConnection = { conn -> loginConnection = conn },
-                            onViewWeb = { conn -> viewWebSession = primarySession; loginConnection = conn },
-                            webQueries = webQueries,
-                            webHost = webHost,
-                            gateway = gateway,
-                            queuedMessages = queuedPromptsMap[primarySession.id].orEmpty(),
-                            webQuestion = webQuestionMap[primarySession.id],
-                            webActivity = webActivityMap[primarySession.id],
-                            onWebQuestionClosed = { chatRunner.onWebQuestion(primarySession.id, null) },
-                            onWebUrlChanged = { url -> sessionRepo.update { list -> list.map { if (it.id == primarySession.id) it.copy(webConversationUrl = url) else it } } },
-                            onCancelSending = { if (primaryConn != null) chatRunner.cancelSessionTask(primarySession, primaryConn) },
-                            onRetryStalled = { if (primaryConn != null) retryStalledSession(primarySession, primaryConn) },
-                            onRemoveQueued = { idx ->
-                                val cur = queuedPromptsMap[primarySession.id].orEmpty()
-                                queuedPromptsMap[primarySession.id] = cur.filterIndexed { i, _ -> i != idx }
-                            },
-                            onSendQueuedNow = { idx ->
-                                if (primaryConn != null) chatRunner.sendQueuedNow(primarySession, primaryConn, idx)
-                            },
-                            onRenameSession = { newTitle -> renameSession(primarySession, newTitle) },
-                            onStopSubagent = { runId -> stopSubagentRun(primarySession.id, runId) },
-                            onResetSubagents = { resetSubConversations((primarySession).id) },
-                            onRetrySubagent = { runId -> retrySubagentRun(primarySession.id, runId) },
-                            onMergeSubagentWorktree = { runId -> mergeSubagentWorktree(primarySession.id, runId) },
-                            onRemoveSubagentWorktree = { runId -> removeSubagentWorktree(primarySession.id, runId) },
-                            onCompactSession = { compactSession(primarySession.id) },
-                            compactingSince = compactingMap[primarySession.id] ?: 0L,
-                            onAttachOrchestration = { en, subs, maxR, sens ->
-                                attachOrchestrationToSession(primarySession, en, subs, maxR, sens)
-                            },
-                            onToggleSkipPermissions = { toggleSkipPermissions(primarySession) },
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .weight(1f)
-                        )
-                        VerticalDivider(thickness = 2.dp, color = MaterialTheme.colorScheme.outline)
-                        SessionPane(
-                            drafts = sessionDrafts,
-                        showModelControls = !isLandscape,
-                            project = activeProject,
-                            session = secondarySession ?: primarySession,
-                            connection = secondaryConn,
-                            enabledConnections = enabledConnections,
-                            customSkills = customSkills,
-                            useProjectContext = useProjectContext,
-                            tokenUsage = secondaryConn?.let { tokenUsageMap[it.id] },
-                            isLoggedIn = secondaryConn?.let { loginStatusMap[it.id] == true } ?: false,
-                            isSending = sendingMap[(secondarySession ?: primarySession).id] == true,
-                            isFocused = focusedPane == 1,
-                            showFocusBorder = true,
-                            onFocus = { focusedPane = 1 },
-                            onToggleProjectContext = { useProjectContext = !useProjectContext },
-                            onSendMessage = { text ->
-                                val targetSess = secondarySession ?: primarySession
-                                if (secondaryConn != null) chatRunner.send(targetSess, secondaryConn, text)
-                            },
-                            onSendNow = { text ->
-                                val targetSess = secondarySession ?: primarySession
-                                if (secondaryConn != null) chatRunner.sendNow(targetSess, secondaryConn, text)
-                            },
-                            onRetryLast = {
-                                val targetSess = secondarySession ?: primarySession
-                                if (secondaryConn != null) retryLastInSession(targetSess, secondaryConn)
-                            },
-                            onClearSession = { clearSessionMessages(secondarySession ?: primarySession) },
-                                onShareMarkdown = { shareSessionAsMarkdown(context, activeProject, secondarySession ?: primarySession) },
-                            onSelectModel = { model ->
-                                val targetSess = secondarySession ?: primarySession
-                                if (secondaryConn != null) selectModelForSession(targetSess, secondaryConn, model)
-                            },
-                            onSelectEffort = { ef ->
-                                val targetSess = secondarySession ?: primarySession
-                                if (secondaryConn != null) selectEffortForSession(targetSess, secondaryConn, ef)
-                            },
-                            onHandoff = { openTransfer(secondarySession ?: primarySession) },
-                            onDeleteSession = { deleteSession(secondarySession ?: primarySession) },
-                            onOpenTokenDashboard = { showTokenDashboard = true },
-                            onOpenSettings = { showSettings = true },
-                            onLoginConnection = { conn -> loginConnection = conn },
-                            onViewWeb = { conn -> viewWebSession = (secondarySession ?: primarySession); loginConnection = conn },
-                            webQueries = webQueries,
-                            webHost = webHost,
-                            gateway = gateway,
-                            queuedMessages = queuedPromptsMap[(secondarySession ?: primarySession).id].orEmpty(),
-                            webQuestion = webQuestionMap[(secondarySession ?: primarySession).id],
-                            webActivity = webActivityMap[(secondarySession ?: primarySession).id],
-                            onWebQuestionClosed = { chatRunner.onWebQuestion((secondarySession ?: primarySession).id, null) },
-                            onWebUrlChanged = { url -> sessionRepo.update { list -> list.map { if (it.id == (secondarySession ?: primarySession).id) it.copy(webConversationUrl = url) else it } } },
-                            onCancelSending = { if (secondaryConn != null) chatRunner.cancelSessionTask((secondarySession ?: primarySession), secondaryConn) },
-                            onRetryStalled = { if (secondaryConn != null) retryStalledSession((secondarySession ?: primarySession), secondaryConn) },
-                            onRemoveQueued = { idx ->
-                                val cur = queuedPromptsMap[(secondarySession ?: primarySession).id].orEmpty()
-                                queuedPromptsMap[(secondarySession ?: primarySession).id] = cur.filterIndexed { i, _ -> i != idx }
-                            },
-                            onSendQueuedNow = { idx ->
-                                if (secondaryConn != null) chatRunner.sendQueuedNow((secondarySession ?: primarySession), secondaryConn, idx)
-                            },
-                            onRenameSession = { newTitle -> renameSession((secondarySession ?: primarySession), newTitle) },
-                            onStopSubagent = { runId -> stopSubagentRun((secondarySession ?: primarySession).id, runId) },
-                            onResetSubagents = { resetSubConversations((secondarySession ?: primarySession).id) },
-                            onRetrySubagent = { runId -> retrySubagentRun((secondarySession ?: primarySession).id, runId) },
-                            onMergeSubagentWorktree = { runId -> mergeSubagentWorktree((secondarySession ?: primarySession).id, runId) },
-                            onRemoveSubagentWorktree = { runId -> removeSubagentWorktree((secondarySession ?: primarySession).id, runId) },
-                            onCompactSession = { compactSession((secondarySession ?: primarySession).id) },
-                            compactingSince = compactingMap[(secondarySession ?: primarySession).id] ?: 0L,
-                            onAttachOrchestration = { en, subs, maxR, sens ->
-                                attachOrchestrationToSession(secondarySession ?: primarySession, en, subs, maxR, sens)
-                            },
-                            onToggleSkipPermissions = { toggleSkipPermissions(secondarySession ?: primarySession) },
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .weight(1f)
-                        )
-                    }
-                }
+            PaneHost(
+                splitMode = splitMode,
+                primarySession = primarySession,
+                primaryConn = primaryConn,
+                secondarySession = secondarySession,
+                secondaryConn = secondaryConn,
+                focusedPane = focusedPane
+            ) { targetSess, targetConn, paneIdx, isFocused, showFocusBorder, paneModifier ->
+                SessionPane(
+                    drafts = sessionDrafts,
+                    showModelControls = !isLandscape,
+                    project = activeProject,
+                    session = targetSess,
+                    connection = targetConn,
+                    enabledConnections = enabledConnections,
+                    customSkills = customSkills,
+                    useProjectContext = useProjectContext,
+                    tokenUsage = targetConn?.let { tokenUsageMap[it.id] },
+                    isLoggedIn = targetConn?.let { loginStatusMap[it.id] == true } ?: false,
+                    isSending = sendingMap[targetSess.id] == true,
+                    isFocused = isFocused,
+                    showFocusBorder = showFocusBorder,
+                    onFocus = { focusedPane = paneIdx },
+                    onToggleProjectContext = { useProjectContext = !useProjectContext },
+                    onSendMessage = { text ->
+                        if (targetConn != null) chatRunner.send(targetSess, targetConn, text)
+                    },
+                    onSendNow = { text ->
+                        if (targetConn != null) chatRunner.sendNow(targetSess, targetConn, text)
+                    },
+                    onRetryLast = {
+                        if (targetConn != null) retryLastInSession(targetSess, targetConn)
+                    },
+                    onClearSession = { clearSessionMessages(targetSess) },
+                    onShareMarkdown = { shareSessionAsMarkdown(context, activeProject, targetSess) },
+                    onSelectModel = { model ->
+                        if (targetConn != null) selectModelForSession(targetSess, targetConn, model)
+                    },
+                    onSelectEffort = { ef ->
+                        if (targetConn != null) selectEffortForSession(targetSess, targetConn, ef)
+                    },
+                    onHandoff = { openTransfer(targetSess) },
+                    onDeleteSession = { deleteSession(targetSess) },
+                    onOpenTokenDashboard = { showTokenDashboard = true },
+                    onOpenSettings = { showSettings = true },
+                    onLoginConnection = { conn -> loginConnection = conn },
+                    onViewWeb = { conn -> viewWebSession = targetSess; loginConnection = conn },
+                    webQueries = webQueries,
+                    webHost = webHost,
+                    gateway = gateway,
+                    queuedMessages = queuedPromptsMap[targetSess.id].orEmpty(),
+                    webQuestion = webQuestionMap[targetSess.id],
+                    webActivity = webActivityMap[targetSess.id],
+                    onWebQuestionClosed = { chatRunner.onWebQuestion(targetSess.id, null) },
+                    onWebUrlChanged = { url -> sessionRepo.update { list -> list.map { if (it.id == targetSess.id) it.copy(webConversationUrl = url) else it } } },
+                    onCancelSending = { if (targetConn != null) chatRunner.cancelSessionTask(targetSess, targetConn) },
+                    onRetryStalled = { if (targetConn != null) retryStalledSession(targetSess, targetConn) },
+                    onRemoveQueued = { idx ->
+                        val cur = queuedPromptsMap[targetSess.id].orEmpty()
+                        queuedPromptsMap[targetSess.id] = cur.filterIndexed { i, _ -> i != idx }
+                    },
+                    onSendQueuedNow = { idx ->
+                        if (targetConn != null) chatRunner.sendQueuedNow(targetSess, targetConn, idx)
+                    },
+                    onRenameSession = { newTitle -> renameSession(targetSess, newTitle) },
+                    onStopSubagent = { runId -> stopSubagentRun(targetSess.id, runId) },
+                    onResetSubagents = { resetSubConversations(targetSess.id) },
+                    onRetrySubagent = { runId -> retrySubagentRun(targetSess.id, runId) },
+                    onMergeSubagentWorktree = { runId -> mergeSubagentWorktree(targetSess.id, runId) },
+                    onRemoveSubagentWorktree = { runId -> removeSubagentWorktree(targetSess.id, runId) },
+                    onCompactSession = { compactSession(targetSess.id) },
+                    compactingSince = compactingMap[targetSess.id] ?: 0L,
+                    onAttachOrchestration = { en, subs, maxR, sens ->
+                        attachOrchestrationToSession(targetSess, en, subs, maxR, sens)
+                    },
+                    onToggleSkipPermissions = { toggleSkipPermissions(targetSess) },
+                    modifier = paneModifier
+                )
             }
             }
         }

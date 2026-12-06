@@ -43,6 +43,10 @@
 
 ## 작업 기록
 
+### 2026-12-06: `SessionPane` 5곳 중복 호출을 `ui/common/PaneHost.kt` 로 통합 (동작 변경 없음, APK 미빌드)
+- `ui/common/PaneHost.kt` 신설: `SplitMode`(단일·세로 분할·가로 분할) 배치를 한 곳에서 처리하고 `MainScreen.kt` 의 `SessionPane(...)` 5곳 중복을 1곳으로 축소 (`MainScreen.kt` -308줄)
+- `docs/ARCHITECTURE.md` 표 갱신(`ui/common/PaneHost` 5단계 완료), 경계 테스트 9건 및 Gradle `testDebugUnitTest` 통과
+
 ### 2026-12-06: 오케스트레이션 실행기를 `orch/OrchRunner.kt` 로 분리 (동작 변경 없음, APK 미빌드)
 - `ui/MainScreen.kt` 의 `runOrchestration` 및 서브에이전트 실행·중지·재시도·워크트리 병합/삭제 로직(약 420줄)을 `orch/OrchRunner.kt` (`OrchEnv` + `OrchRunner`)로 분리 (`MainScreen.kt` -388줄)
 - `docs/ARCHITECTURE.md` 표 갱신(`orch/OrchRunner` 3단계 완료), 경계 테스트 9건 및 Gradle `testDebugUnitTest` 통과

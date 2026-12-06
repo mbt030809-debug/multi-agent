@@ -30,7 +30,7 @@
 | 웹 글자 정리·추출 | `webview/WebTextCleaner.kt`, `HeadlessWebBridge.kt` 의 `ROW_TEXT_JS` (Claude·Claude Code 웹) | `web` | 4 |
 | 연결·모델·effort 규칙 | `model/Connections.kt` | 유지 | - |
 | 모델·effort 선택 화면 | `SessionPane`, `LandscapeSidebar`, `NewSessionDialog`, `SubAgentEditor` — **중복** | `ui/common/ModelPicker` | 5 |
-| 대화 화면 배치 | `MainScreen` 의 `SessionPane(...)` 호출 5곳 — **중복** | `ui/common/PaneHost` | 5 |
+| 대화 화면 배치 | `ui/common/PaneHost.kt` (`MainScreen` 의 `SessionPane` 5곳 중복 통합) | 유지 | 5 완료 |
 | 새 리모트 세션의 폰 서버 켜기 (Termux `RUN_COMMAND`) | `util/TermuxRemote.kt`, 실행 스크립트 `assets/mbta-rc.sh`, 설정 화면 `ui/PhoneRemoteOption.kt` | 유지 | - |
 | 웹의 작업 중 상태 표시 | 읽기 `HeadlessWebBridge` 의 `ACTIVITY_JS`, 표시 `ui/WebActivityBar.kt`, 상태 `ChatRunState.webActivityMap` | 유지 | - |
 | 웹의 질문 카드 | 상태는 `ChatRunState.webQuestionMap` 하나 (대화 글에 저장하지 않음). 보내는 중에는 `agent/AgentGateway`, 그 밖에는 `ui/MainScreen.kt` 의 1초 확인이 읽음. 카드가 있으면 새 글은 `chat/ChatRunner` 가 대기열에 보관. 닫는 것은 사용자의 답·`건너뛰기`뿐 | 유지 | - |
