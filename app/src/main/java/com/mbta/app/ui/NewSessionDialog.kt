@@ -107,60 +107,20 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.mbta.app.util.TermuxRemote
 import com.mbta.app.agent.AgentGateway
 import com.mbta.app.agent.AgentListener
-import com.mbta.app.agent.AgentReply
-import com.mbta.app.agent.AgentRequest
-import com.mbta.app.agent.AppDirectPort
-import com.mbta.app.agent.HiddenWebPort
-import com.mbta.app.agent.isSavableConversationUrl
-import com.mbta.app.chat.ChatEnv
-import com.mbta.app.chat.ChatRunState
-import com.mbta.app.chat.ChatRunner
-import com.mbta.app.chat.HandoffEnv
-import com.mbta.app.chat.HandoffRequest
-import com.mbta.app.chat.HandoffRunner
-import com.mbta.app.chat.HandoffText
-import com.mbta.app.data.SessionRepository
-import com.mbta.app.data.moved
-import com.mbta.app.data.WorkspaceStore
-import com.mbta.app.service.AgentKeepAliveService
-import com.mbta.app.model.AgentSession
-import com.mbta.app.model.AgentTokenUsage
+import com.mbta.app.agent.WebDiagnostics
 import com.mbta.app.model.AiConnection
-import com.mbta.app.model.AppThemeMode
-import com.mbta.app.model.ChatMessage
 import com.mbta.app.model.ConnectionKind
-import com.mbta.app.model.MessageRole
-import com.mbta.app.model.Project
-import com.mbta.app.model.SplitMode
 import com.mbta.app.model.SubAgentConfig
-import com.mbta.app.model.SubagentRun
+import com.mbta.app.model.WebQueries
 import com.mbta.app.model.availableEffortsFor
 import com.mbta.app.model.availableModelsFor
 import com.mbta.app.model.bridgeKind
-import com.mbta.app.model.groupedByBrand
 import com.mbta.app.model.defaultModelFor
-import com.mbta.app.model.formatTokens
+import com.mbta.app.model.groupedByBrand
 import com.mbta.app.model.kindBadge
 import com.mbta.app.model.labelIn
 import com.mbta.app.model.shortLabel
 import com.mbta.app.model.usesHiddenWebBridge
-import com.mbta.app.network.AiApiClient
-import com.mbta.app.network.GitBridgeClient
-import com.mbta.app.util.AppUpdater
-import com.mbta.app.util.UpdateInfo
-import com.mbta.app.ui.common.PaneHost
-import com.mbta.app.orch.OrchEnv
-import com.mbta.app.orch.OrchRunner
-import com.mbta.app.orch.OrchWorktree
-import com.mbta.app.agent.WebDiagnostics
-import com.mbta.app.model.WebQueries
-import com.mbta.app.webview.HeadlessWebBridge
-import com.mbta.app.webview.WebHost
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
 import java.util.UUID
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -172,9 +132,8 @@ internal fun NewSessionDialog(
     defaultIndex: Int,
     onDismiss: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenExisting: (AiConnection) -> Unit = {},
-    webQueries: WebQueries? = null,
-    webDiagnostics: WebDiagnostics? = null,
+    webQueries: WebQueries,
+    webDiagnostics: WebDiagnostics,
     onPickExisting: (AiConnection, com.mbta.app.model.ExternalSessionItem) -> Unit = { _, _ -> },
     /** 세션 전달로 열면 열린 세션 / 새 세션 탭과 전달 방식이 붙음 */
     transfer: TransferUi? = null,
@@ -318,13 +277,10 @@ internal fun NewSessionDialog(
                                             val isPickerOpen = pickerConn?.id == selectedInBrand.id
                                             TextButton(
                                                 onClick = {
-                                                    if (webQueries == null || webDiagnostics == null) onOpenExisting(selectedInBrand)
-                                                    else {
-                                                        val next = if (isPickerOpen) null else selectedInBrand
-                                                        pickerConn = next
-                                                        if (next == null || selectedExisting?.first?.id != next.id) {
-                                                            selectedExisting = null
-                                                        }
+                                                    val next = if (isPickerOpen) null else selectedInBrand
+                                                    pickerConn = next
+                                                    if (next == null || selectedExisting?.first?.id != next.id) {
+                                                        selectedExisting = null
                                                     }
                                                 },
                                                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp),
@@ -378,7 +334,7 @@ internal fun NewSessionDialog(
                                             }
                                         }
                                     }
-                                    if (webQueries != null && webDiagnostics != null && selectedInBrand != null) {
+                                    if (selectedInBrand != null) {
                                         androidx.compose.animation.AnimatedVisibility(
                                             visible = pickerConn?.id == selectedInBrand.id,
                                             enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.tween(220)) +

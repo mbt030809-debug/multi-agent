@@ -158,10 +158,6 @@ fun stripParenEffort(model: String): String = model.replace(parenEffortRegex, ""
 fun extractParenEffort(model: String): String =
     parenEffortRegex.find(model)?.groupValues?.getOrNull(1)?.trim().orEmpty()
 
-/**
- * effort가 모델 이름의 "(Low/Medium/High)" 변형으로 표현되는 연결(Antigravity 등)에서,
- * 별도로 고른 effort를 모델 이름에 반영한다. 변형이 없으면 모델을 그대로 돌려준다.
- */
 /** 새 설정의 기본 모델. 웹 연결은 비워서 웹 화면에 설정된 모델을 그대로 사용 (앱의 모델 이름은 웹과 다를 수 있음) */
 fun initialModelFor(connection: AiConnection): String =
     if (connection.usesHiddenWebBridge()) "" else connection.model.ifBlank { defaultModelFor(connection) }
@@ -170,6 +166,10 @@ fun initialModelFor(connection: AiConnection): String =
 fun unsetModelLabel(connection: AiConnection): String =
     if (connection.usesHiddenWebBridge()) "웹 기본" else "기본"
 
+/**
+ * effort가 모델 이름의 "(Low/Medium/High)" 변형으로 표현되는 연결(Antigravity 등)에서,
+ * 별도로 고른 effort를 모델 이름에 반영한다. 변형이 없으면 모델을 그대로 돌려준다.
+ */
 fun modelWithEffort(model: String, effort: String, available: List<String>): String {
     if (model.isBlank() || effort.isBlank()) return model
     if (extractParenEffort(model).isNotBlank()) return model
@@ -213,7 +213,7 @@ fun availableEffortsFor(
             } else emptyList()
         }
         ConnectionKind.CLAUDE_API -> {
-            // 모든 Claude 모델이 thinking budget 을 지원한다고 가정 (AiApiClient.claudeThinkingBudget 와 일치)
+            // thinking budget 지원 모델만 칩을 표시 (AiApiClient.claudeThinkingBudget 와 일치)
             if (claudeSupportsThinking(mLower)) {
                 listOf("low", "medium", "high")
             } else emptyList()

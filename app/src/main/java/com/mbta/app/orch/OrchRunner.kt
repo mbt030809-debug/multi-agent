@@ -108,12 +108,14 @@ class OrchRunner(
             // effort가 모델 이름 변형으로 표현되는 연결(Antigravity 등)은 effort를 모델에 반영
             val modelFinal = modelWithEffort(cfg.model, cfg.effort, availableModelsFor(subConn))
             val effectiveSubConn = if (modelFinal.isNotBlank()) subConn.copy(model = modelFinal) else subConn
-            // 오케스트레이션 CLI 서브에이전트는 Git 워크트리로 자동 격리
+            // 오케스트레이션 CLI 서브에이전트만 Git 워크트리로 자동 격리 (순수 API 연결 제외)
+            val isLocalCliSub = effectiveSubConn.kind == ConnectionKind.REMOTE_CONTROL ||
+                effectiveSubConn.kind == ConnectionKind.TERMUX_CLI
             var subCwd = effectiveDir
             var subWtPath = cfg.worktreePath
             var subWtBranch = cfg.worktreeBranch
             var subWtBase = cfg.worktreeBaseDir.ifBlank { effectiveDir }
-            if (!effectiveSubConn.usesHiddenWebBridge() && effectiveDir.isNotBlank()) {
+            if (isLocalCliSub && effectiveDir.isNotBlank()) {
                 if (subWtPath.isBlank()) {
                     val created = env.createWorktree(effectiveDir, "${session.id.take(6)}-${cfg.id}")
                     if (created != null) {
@@ -319,7 +321,9 @@ class OrchRunner(
                     val turn = ++mainTurns
                     val isWebMain = effectiveMainConn.usesHiddenWebBridge()
                     fun live(extra: String): String = listOf(shownSoFar, extra).filter { it.isNotBlank() }.joinToString("\n\n")
-                    val mainUrl = repo.sessions.find { it.id == session.id }?.webConversationUrl.orEmpty()
+                    val liveMainSession = repo.sessions.find { it.id == session.id }
+                    val mainUrl = liveMainSession?.webConversationUrl.orEmpty()
+                    val mainCliSid = liveMainSession?.cliSessionId?.ifBlank { session.cliSessionId } ?: session.cliSessionId
                     val mainRequestId = if (!isWebMain && effectiveMainConn.kind == ConnectionKind.REMOTE_CONTROL) "req_${UUID.randomUUID()}" else ""
                     if (mainRequestId.isNotBlank()) repo.updateSession(session.id) { it.copy(pendingRequestId = mainRequestId) }
                     val isMainApi = !isWebMain &&
@@ -339,7 +343,7 @@ class OrchRunner(
                             history = mainHistory.toList(),
                             sessionId = session.id,
                             cwd = effectiveDir,
-                            cliSessionId = session.cliSessionId,
+                            cliSessionId = mainCliSid,
                             effort = session.selectedEffort,
                             skipPermissions = session.skipPermissions,
                             systemPrompt = mainGlobalRules,

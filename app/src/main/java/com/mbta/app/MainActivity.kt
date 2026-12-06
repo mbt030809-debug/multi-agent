@@ -194,11 +194,6 @@ class MainActivity : ComponentActivity() {
                         tokenUsageMap.clear()
                         store.saveTokenUsage(emptyMap())
                     },
-                    onNotifyIfBackground = { title, body ->
-                        if (!isAppInForeground) {
-                            NotificationHelper.notifyDone(this, title, body)
-                        }
-                    },
                     onNotifyEvent = { sessionId, title, body, isUrgent, actions ->
                         if (!isAppInForeground) {
                             NotificationHelper.notifyEvent(this, sessionId, title, body, isUrgent, actions)

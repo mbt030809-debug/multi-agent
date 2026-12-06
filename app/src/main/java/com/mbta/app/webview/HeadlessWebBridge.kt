@@ -199,8 +199,8 @@ class HeadlessWebBridge(
     }
 
     /** 웹 화면에서 긁어온 텍스트의 아이콘 폰트 글리프(사설 영역 문자)와 낱자 한자 줄을 제거 */
-    private fun cleanWebText(raw: String): String {
-        if (raw.startsWith("__")) return raw
+    private fun cleanWebText(requestId: String, raw: String): String {
+        if (requestId.startsWith("__")) return raw
         return WebTextCleaner.clean(raw)
     }
 
@@ -209,7 +209,7 @@ class HeadlessWebBridge(
         fun onChunk(requestId: String, text: String) {
             mainHandler.post {
                 lastProgressAt[requestId] = System.currentTimeMillis()
-                pending[requestId]?.onChunk?.invoke(cleanWebText(text))
+                pending[requestId]?.onChunk?.invoke(cleanWebText(requestId, text))
             }
         }
 
@@ -220,7 +220,7 @@ class HeadlessWebBridge(
                 lastProgressAt.remove(requestId)
                 activeReqByKey.entries.firstOrNull { it.value == requestId }?.let { touch(it.key) }
                 val req = pending.remove(requestId) ?: return@post
-                val cleaned = cleanWebText(finalText)
+                val cleaned = cleanWebText(requestId, finalText)
                 val outTokens = ceil(cleaned.length / 3.0).toLong().coerceAtLeast(1L)
                 req.onDone(cleaned, req.inputTokens, outTokens)
             }
@@ -868,8 +868,10 @@ class HeadlessWebBridge(
         contentUri: Uri? = null,
         conversationUrl: String = ""
     ): Boolean {
-        withContext(Dispatchers.Main) { awaitComposer(key, url, conversationUrl) }
-        val wv = getOrCreateWebView(key, url)
+        val wv = withContext(Dispatchers.Main) {
+            awaitComposer(key, url, conversationUrl)
+            getOrCreateWebView(key, url)
+        }
         if (contentUri != null) {
             pendingAutoUploadUris[key] = contentUri
         }
@@ -888,15 +890,6 @@ class HeadlessWebBridge(
                         var dt = new DataTransfer();
                         dt.items.add(file);
                         return dt;
-                    }
-                    function hasAttachmentPreview() {
-                        var sels = 'img[src^="blob:"], img[src^="data:image/"], [data-test-id*="image-preview"], [data-test-id*="file-preview"], .file-preview, [aria-label*="Remove attachment" i], [aria-label*="첨부" i][aria-label*="삭제"], [aria-label*="제거"]';
-                        var els = queryAllDeep(sels);
-                        for (var i = 0; i < els.length; i++) {
-                            var r = els[i].getBoundingClientRect();
-                            if (r.width > 12 && r.height > 12) return true;
-                        }
-                        return false;
                     }
                     // Tier 1: Direct <input type="file"> injection
                     var inputs = queryAllDeep('input[type="file"]');

@@ -88,9 +88,7 @@ private fun PhoneRemoteSetup(status: String) {
     val clipboard = LocalClipboardManager.current
     if (status == TermuxRemote.PERMISSION_DENIED) {
         OutlinedButton(onClick = {
-            context.startActivity(
-                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
-            )
+            com.mbta.app.util.SystemSettings.openAppDetails(context)
         }) { Text("앱 설정 열기", fontSize = 12.sp) }
     } else if (TermuxRemote.needsSetup(status)) {
         OutlinedButton(onClick = {

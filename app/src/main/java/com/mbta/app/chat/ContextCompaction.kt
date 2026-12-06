@@ -41,8 +41,9 @@ object ContextCompaction {
         val active = messages.filterNot { it.id.startsWith(IMPORTED_ID_PREFIX) }
         if (active.size < 4) return null
         val last = active.lastOrNull() ?: return null
-        // 이미 방금 압축한 직후라면 다시 제안하지 않음
-        if (last.id.startsWith(COMPACT_ID_PREFIX)) return null
+        // 이미 방금 압축한 직후라면 다시 제안하지 않음 (압축 요약 메시지는 맨 앞에 위치하고 최근 2개를 유지)
+        val lastCompactIdx = active.indexOfLast { it.id.startsWith(COMPACT_ID_PREFIX) }
+        if (lastCompactIdx >= 0 && active.size - 1 - lastCompactIdx < 4) return null
 
         val totalChars = active.sumOf { it.content.length }
         if (totalChars >= CHAR_THRESHOLD) {

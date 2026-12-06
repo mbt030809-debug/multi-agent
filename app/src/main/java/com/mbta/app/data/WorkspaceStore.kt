@@ -7,7 +7,6 @@ import com.mbta.app.model.AiConnection
 import com.mbta.app.model.AppThemeMode
 import com.mbta.app.model.CustomSkill
 import com.mbta.app.model.Project
-import com.mbta.app.model.SplitMode
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -32,10 +31,6 @@ class WorkspaceStore(context: Context) : SessionStorage {
             .ifEmpty { defaultProjects }
     }
 
-    fun saveProjects(projects: List<Project>) {
-        prefs.edit().putString(KEY_PROJECTS, json.encodeToString(projects)).apply()
-    }
-
     override fun loadSessions(): List<AgentSession> {
         val raw = prefs.getString(KEY_SESSIONS, null) ?: return emptyList()
         return runCatching { json.decodeFromString<List<AgentSession>>(raw) }
@@ -47,34 +42,11 @@ class WorkspaceStore(context: Context) : SessionStorage {
         prefs.edit().putString(KEY_SESSIONS, json.encodeToString(sessions)).commit()
     }
 
-    fun loadActiveProjectId(): String =
-        prefs.getString(KEY_ACTIVE_PROJECT, "proj_default") ?: "proj_default"
-
-    fun saveActiveProjectId(id: String) {
-        prefs.edit().putString(KEY_ACTIVE_PROJECT, id).apply()
-    }
-
     fun loadActiveSessionId(): String =
         prefs.getString(KEY_ACTIVE_SESSION, "") ?: ""
 
     fun saveActiveSessionId(id: String) {
         prefs.edit().putString(KEY_ACTIVE_SESSION, id).apply()
-    }
-
-    fun loadSecondarySessionId(): String? =
-        prefs.getString(KEY_SECONDARY_SESSION, null)
-
-    fun saveSecondarySessionId(id: String?) {
-        prefs.edit().putString(KEY_SECONDARY_SESSION, id).apply()
-    }
-
-    fun loadSplitMode(): SplitMode {
-        val raw = prefs.getString(KEY_SPLIT_MODE, SplitMode.SINGLE.name) ?: SplitMode.SINGLE.name
-        return runCatching { SplitMode.valueOf(raw) }.getOrElse { SplitMode.SINGLE }
-    }
-
-    fun saveSplitMode(mode: SplitMode) {
-        prefs.edit().putString(KEY_SPLIT_MODE, mode.name).apply()
     }
 
     fun loadTokenUsage(): Map<String, AgentTokenUsage> {
@@ -119,10 +91,7 @@ class WorkspaceStore(context: Context) : SessionStorage {
         private const val KEY_CONNECTIONS = "connections"
         private const val KEY_PROJECTS = "projects"
         private const val KEY_SESSIONS = "sessions"
-        private const val KEY_ACTIVE_PROJECT = "active_project_id"
         private const val KEY_ACTIVE_SESSION = "active_session_id"
-        private const val KEY_SECONDARY_SESSION = "secondary_session_id"
-        private const val KEY_SPLIT_MODE = "split_mode"
         private const val KEY_TOKEN_USAGE = "token_usage"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_CUSTOM_SKILLS = "custom_skills"

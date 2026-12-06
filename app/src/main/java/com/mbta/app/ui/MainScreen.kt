@@ -136,7 +136,6 @@ import com.mbta.app.model.ConnectionKind
 import com.mbta.app.model.MessageRole
 import com.mbta.app.model.Project
 import com.mbta.app.model.SessionNavEntry
-import com.mbta.app.model.SplitMode
 import com.mbta.app.model.SubAgentConfig
 import com.mbta.app.model.SubagentRun
 import com.mbta.app.model.availableEffortsFor
@@ -157,7 +156,6 @@ import com.mbta.app.network.AiApiClient
 import com.mbta.app.network.GitBridgeClient
 import com.mbta.app.util.AppUpdater
 import com.mbta.app.util.UpdateInfo
-import com.mbta.app.ui.common.PaneHost
 import com.mbta.app.orch.OrchEnv
 import com.mbta.app.orch.OrchRunner
 import com.mbta.app.orch.OrchWorktree
@@ -183,7 +181,6 @@ fun MainScreen(
     onRecordTokens: (connectionId: String, kind: ConnectionKind, inTok: Long, outTok: Long) -> Unit,
     onResetAgentTokens: (String) -> Unit,
     onResetAllTokens: () -> Unit,
-    onNotifyIfBackground: (String, String) -> Unit = { _, _ -> },
     onNotifyEvent: (sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) -> Unit = { _, _, _, _, _ -> },
     pendingNotifSessionId: String? = null,
     pendingNotifReply: Pair<String, String>? = null,
@@ -195,14 +192,10 @@ fun MainScreen(
     var connections by remember { mutableStateOf(store.loadConnections()) }
     var customSkills by remember { mutableStateOf(store.loadCustomSkills()) }
     val legacyProjects = remember { store.loadProjects() }
-    var useProjectContext by remember { mutableStateOf(true) }
     // 세션 상태와 저장은 SessionRepository 가 맡음 (화면을 새로 만든 시점의 중단 표시 복구 포함)
     val sessionRepo = remember { SessionRepository(store) }
     val sessions by sessionRepo.state
     var activeSessionId by remember { mutableStateOf(store.loadActiveSessionId()) }
-    var secondarySessionId by remember { mutableStateOf(store.loadSecondarySessionId()) }
-    val splitMode = SplitMode.SINGLE
-    var focusedPane by remember { mutableIntStateOf(0) }
     /** 세로·가로에서 현재 펼쳐진 폴더 그룹 키 (null 이면 1줄 유지) */
     var expandedFolderKey by remember { mutableStateOf<String?>(null) }
     /** 특정 폴더 그룹의 '+' 버튼으로 새 세션을 열 때 미리 채울 폴더 경로 */
@@ -225,14 +218,11 @@ fun MainScreen(
     var handoffFailure by remember { mutableStateOf<Triple<HandoffRequest, AiConnection?, String>?>(null) }
     // 일반 대화 실행 상태 (ChatRunner 와 화면이 같은 인스턴스를 씀)
     val chatState = remember { ChatRunState() }
-    var showGitDialog by remember { mutableStateOf(false) }
     var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
     var updateDownloading by remember { mutableStateOf(false) }
     var updateProgress by remember { mutableStateOf(0f) }
     var updateStatusMsg by remember { mutableStateOf<String?>(null) }
     var showNewSessionDialog by remember { mutableStateOf(false) }
-    var showExistingSessionDialog by remember { mutableStateOf(false) }
-    var existingPickerConnId by remember { mutableStateOf<String?>(null) }
     var sessionPendingDelete by remember { mutableStateOf<AgentSession?>(null) }
 
     val sendingMap = chatState.sendingMap
@@ -323,6 +313,7 @@ fun MainScreen(
             }
         }
         availableUpdate = AppUpdater.checkLatestRelease(context)
+        com.mbta.app.network.KnowledgeRefineScheduler.check(context, afterWork = false)
     }
 
     val enabledConnections = connections.filter { it.enabled }
@@ -332,11 +323,6 @@ fun MainScreen(
     }
     val primarySession: AgentSession? =
         validProjectSessions.find { it.id == activeSessionId } ?: validProjectSessions.firstOrNull()
-
-    val secondarySession: AgentSession? =
-        validProjectSessions.find { it.id == secondarySessionId }
-            ?: validProjectSessions.firstOrNull { it.id != primarySession?.id }
-            ?: primarySession
     val activeWorkDir = primarySession?.effectiveWorkDir().orEmpty()
 
     val totalTokensAll = tokenUsageMap.values.sumOf { it.totalTokens }
@@ -432,6 +418,7 @@ fun MainScreen(
             )
             store.saveTokenUsage(tokenUsageMap)
         }
+        com.mbta.app.network.KnowledgeRefineScheduler.check(context, afterWork = true)
     }
 
     fun showToast(message: String, long: Boolean) {
@@ -494,7 +481,7 @@ fun MainScreen(
         override fun connectionList(): List<AiConnection> = connections
         override fun enabledConnections(): List<AiConnection> = connections.filter { it.enabled }
         override fun projectFor(session: AgentSession): Project = projectOf(session)
-        override fun projectContextOn(): Boolean = useProjectContext
+        override fun projectContextOn(): Boolean = true
         override fun wikiRagOn(): Boolean = com.mbta.app.data.AppPrefs.isWikiRagEnabled(context)
         override fun currentActiveSessionId(): String = activeSessionId
         override fun toast(message: String, long: Boolean) = showToast(message, long)
@@ -528,7 +515,7 @@ fun MainScreen(
         override fun connectionList(): List<AiConnection> = connections
         override fun enabledConnections(): List<AiConnection> = connections.filter { it.enabled }
         override fun projectFor(session: AgentSession): Project = projectOf(session)
-        override fun projectContextOn(): Boolean = useProjectContext
+        override fun projectContextOn(): Boolean = true
         override fun currentActiveSessionId(): String = activeSessionId
         override fun isAppForeground(): Boolean = isAppForegroundState
         override fun toast(message: String, long: Boolean) = showToast(message, long)
@@ -696,6 +683,7 @@ fun MainScreen(
         webHost.releaseWebView(releasedKey)
         forgetWebApplied(releasedKey)
         releaseSubViews(session)
+        com.mbta.app.data.AppPrefs.setGeminiTaskSession(context, session.id, false)
         val remainingInProject = validProjectSessions.filterNot { it.id == session.id }
         sessionRepo.updateUnsaved { list -> list.filterNot { it.id == session.id } }
         if (activeSessionId == session.id) {
@@ -894,7 +882,7 @@ fun MainScreen(
         if (returnCount == 0) return@LaunchedEffect
         // 화면과 숨은 웹 창을 붙인 뒤에, 보고 있는 세션 우선 + 종료되지 않은 다른 모든 세션 바로 리프레시
         kotlinx.coroutines.delay(500L)
-        val priority = listOfNotNull(primarySession, secondarySession.takeIf { splitMode != SplitMode.SINGLE })
+        val priority = listOfNotNull(primarySession)
         val allOpen = (priority + sessions).distinctBy { it.id }
             .filter { sendingMap[it.id] != true }
         android.util.Log.i("MbtARefresh", "앱 켬/복귀: 세션 ${sessions.size}개 중 ${allOpen.size}개 새로고침 시작")
@@ -1034,8 +1022,7 @@ fun MainScreen(
     // 앱이 화면에 있고 세션이 보이는 동안 확인 (작업 중이면 1.5초, 유휴 시 4초로 배터리 절감)
     val pollViewed by rememberUpdatedState<suspend () -> Long> {
         val visible = if (!showSettings && loginConnection == null) {
-            listOfNotNull(primarySession, secondarySession.takeIf { splitMode != SplitMode.SINGLE })
-                .distinctBy { it.id }
+            listOfNotNull(primarySession)
         } else emptyList()
         visible.forEach { pollSession(it) }
         val active = visible.any { sendingMap[it.id] == true || webActivityMap.containsKey(it.id) }
@@ -1079,7 +1066,7 @@ fun MainScreen(
 
     // 지금 보고 있는 세션 (설정·웹 화면이 덮고 있으면 없음) — 답변 확인 간격을 정함
     val viewedWebKeys: Set<String> = if (showSettings || loginConnection != null) emptySet() else {
-        listOfNotNull(primarySession, secondarySession.takeIf { splitMode != SplitMode.SINGLE }).mapNotNull { s ->
+        listOfNotNull(primarySession).mapNotNull { s ->
             val c = connections.find { it.id == s.connectionId }
             if (c != null && c.enabled && c.usesHiddenWebBridge()) com.mbta.app.model.webSessionKey(c.id, s.id) else null
         }.toSet()
@@ -1144,15 +1131,6 @@ fun MainScreen(
                         store.saveConnections(connections)
                         sessionRepo.save()
                     },
-                    onSaveSkill = { saved ->
-                        val exists = customSkills.any { it.id == saved.id }
-                        customSkills = if (exists) {
-                            customSkills.map { if (it.id == saved.id) saved else it }
-                        } else {
-                            customSkills + saved
-                        }
-                        store.saveCustomSkills(customSkills)
-                    },
                     onDeleteSkill = { skillId ->
                         customSkills = customSkills.filterNot { it.id == skillId }
                         store.saveCustomSkills(customSkills)
@@ -1207,13 +1185,8 @@ fun MainScreen(
                 )
                 fun selectSessionFromTab(sess: AgentSession, collapseFolder: Boolean) {
                     unreadDoneSessions.remove(sess.id)
-                    if (splitMode == SplitMode.SINGLE || focusedPane == 0) {
-                        activeSessionId = sess.id
-                        store.saveActiveSessionId(sess.id)
-                    } else {
-                        secondarySessionId = sess.id
-                        store.saveSecondarySessionId(sess.id)
-                    }
+                    activeSessionId = sess.id
+                    store.saveActiveSessionId(sess.id)
                     if (collapseFolder) expandedFolderKey = null
                     refreshSessionFromRemote(sess)
                 }
@@ -1585,8 +1558,6 @@ fun MainScreen(
                 onMoveSessionEnd = { sessionRepo.save() },
                 enabledConnections = enabledConnections,
                 primarySession = primarySession,
-                secondarySession = secondarySession,
-                splitMode = splitMode,
                 sendingMap = sendingMap,
                 unreadDoneSessions = unreadDoneSessions,
                 webQuestionMap = webQuestionMap,
@@ -1594,13 +1565,8 @@ fun MainScreen(
                 onSettings = { showSettings = true },
                 onSelectSession = { sess ->
                     unreadDoneSessions.remove(sess.id)
-                    if (splitMode == SplitMode.SINGLE || focusedPane == 0) {
-                        activeSessionId = sess.id
-                        store.saveActiveSessionId(sess.id)
-                    } else {
-                        secondarySessionId = sess.id
-                        store.saveSecondarySessionId(sess.id)
-                    }
+                    activeSessionId = sess.id
+                    store.saveActiveSessionId(sess.id)
                     refreshSessionFromRemote(sess)
                 },
                 onDeleteSession = { sessionPendingDelete = it },
@@ -1664,33 +1630,18 @@ fun MainScreen(
                     }
                 }
             } else {
-            val primaryConn = enabledConnections.find { it.id == primarySession.connectionId }
-            val secondaryConn = secondarySession?.let { s -> enabledConnections.find { it.id == s.connectionId } }
-
-            PaneHost(
-                splitMode = splitMode,
-                primarySession = primarySession,
-                primaryConn = primaryConn,
-                secondarySession = secondarySession,
-                secondaryConn = secondaryConn,
-                focusedPane = focusedPane
-            ) { targetSess, targetConn, paneIdx, isFocused, showFocusBorder, paneModifier ->
+                val targetSess = primarySession
+                val targetConn = enabledConnections.find { it.id == targetSess.connectionId }
                 SessionPane(
                     drafts = sessionDrafts,
                     showModelControls = !isLandscape,
-                    project = projectOf(targetSess),
                     session = targetSess,
                     connection = targetConn,
                     enabledConnections = enabledConnections,
                     customSkills = customSkills,
-                    useProjectContext = useProjectContext,
                     tokenUsage = targetConn?.let { tokenUsageMap[it.id] },
                     isLoggedIn = targetConn?.let { loginStatusMap[it.id] == true } ?: false,
                     isSending = sendingMap[targetSess.id] == true,
-                    isFocused = isFocused,
-                    showFocusBorder = showFocusBorder,
-                    onFocus = { focusedPane = paneIdx },
-                    onToggleProjectContext = { useProjectContext = !useProjectContext },
                     onSendMessage = { text ->
                         if (targetConn != null) chatRunner.send(targetSess, targetConn, text)
                     },
@@ -1701,7 +1652,6 @@ fun MainScreen(
                         if (targetConn != null) retryLastInSession(targetSess, targetConn)
                     },
                     onClearSession = { clearSessionMessages(targetSess) },
-                    onShareMarkdown = { shareSessionAsMarkdown(context, projectOf(targetSess), targetSess) },
                     onSelectModel = { model ->
                         if (targetConn != null) selectModelForSession(targetSess, targetConn, model)
                     },
@@ -1709,7 +1659,6 @@ fun MainScreen(
                         if (targetConn != null) selectEffortForSession(targetSess, targetConn, ef)
                     },
                     onHandoff = { openTransfer(targetSess) },
-                    onDeleteSession = { deleteSession(targetSess) },
                     onOpenTokenDashboard = { showTokenDashboard = true },
                     onOpenSettings = { showSettings = true },
                     onLoginConnection = { conn -> loginConnection = conn },
@@ -1757,9 +1706,8 @@ fun MainScreen(
                         attachOrchestrationToSession(targetSess, en, subs, maxR, sens)
                     },
                     onToggleSkipPermissions = { toggleSkipPermissions(targetSess) },
-                    modifier = paneModifier
+                    modifier = Modifier.fillMaxSize()
                 )
-            }
             }
         }
         }
@@ -1954,21 +1902,6 @@ fun MainScreen(
         )
     }
 
-    if (showGitDialog && activeWorkDir.isNotBlank()) {
-        GitWorkspaceDialog(
-            workDir = activeWorkDir,
-            onDismiss = { showGitDialog = false },
-            onSendDiffFeedback = { diffPrompt ->
-                showGitDialog = false
-                val sess = primarySession
-                val conn = sess?.let { s -> enabledConnections.find { it.id == s.connectionId } }
-                if (sess != null && conn != null) {
-                    chatRunner.send(sess, conn, diffPrompt)
-                }
-            }
-        )
-    }
-
     val handlePickExisting: (AiConnection, com.mbta.app.model.ExternalSessionItem) -> Unit = { conn, item ->
         val transfer = pendingTransfer
         pendingTransfer = null
@@ -2081,11 +2014,6 @@ fun MainScreen(
             onOpenSettings = {
                 showNewSessionDialog = false
                 showSettings = true
-            },
-            onOpenExisting = { conn ->
-                showNewSessionDialog = false
-                existingPickerConnId = conn.id
-                showExistingSessionDialog = true
             },
             phoneBusy = phoneServerJob?.isActive == true,
             phoneStatus = phoneServerStatus,
@@ -2201,33 +2129,4 @@ fun MainScreen(
             }
         )
     }
-
-    if (showExistingSessionDialog) {
-        ExistingSessionPickerDialog(
-            enabledConnections = enabledConnections.filter { existingPickerConnId == null || it.id == existingPickerConnId },
-            webQueries = webQueries,
-            webDiagnostics = webDiagnostics,
-            onDismiss = { showExistingSessionDialog = false; existingPickerConnId = null },
-            onPick = handlePickExisting
-        )
-    }
-}
-
-private fun shareSessionAsMarkdown(context: Context, project: Project, session: AgentSession) {
-    val md = buildString {
-        append("# ${project.name} - ${session.title}\n\n")
-        session.messages.forEach { msg ->
-            when (msg.role) {
-                MessageRole.USER -> append("## User\n${msg.content}\n\n")
-                MessageRole.ASSISTANT -> append("## ${msg.agentName.ifBlank { "Assistant" }}\n${msg.content}\n\n")
-                MessageRole.SYSTEM -> append("> ${msg.content}\n\n")
-            }
-        }
-    }
-    val intent = Intent(Intent.ACTION_SEND).apply {
-        type = "text/markdown"
-        putExtra(Intent.EXTRA_SUBJECT, "${project.name} - ${session.title}")
-        putExtra(Intent.EXTRA_TEXT, md)
-    }
-    context.startActivity(Intent.createChooser(intent, "Markdown으로 공유"))
 }

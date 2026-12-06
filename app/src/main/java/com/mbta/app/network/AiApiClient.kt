@@ -56,16 +56,13 @@ object AiApiClient {
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    private val attMarker = Regex("<<ATT>>[\\s\\S]*?<</ATT>>")
-    private fun stripAtt(text: String): String = text.replace(attMarker, "").trim()
+    private fun stripAtt(text: String): String = com.mbta.app.chat.stripAttMarker(text)
 
     private val json = Json { ignoreUnknownKeys = true }
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     /** 로컬 브릿지 작업 최대 대기 시간 (초과 시 작업을 취소하고 오류로 종료) */
     private const val BRIDGE_MAX_WAIT_MS = 90L * 60L * 1000L
-    /** 브릿지 작업 취소 요청 전용 클라이언트 (짧은 타임아웃) */
-    private val cancelClient: OkHttpClient by lazy { client.newBuilder().callTimeout(5, TimeUnit.SECONDS).build() }
     private const val TRUNCATED_NOTE = "\n\n(⚠️ 최대 길이에 도달해 응답이 잘렸습니다)"
     private val GEMINI_BLOCKED_FINISH = setOf("SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "RECITATION", "IMAGE_SAFETY")
 
@@ -121,17 +118,7 @@ object AiApiClient {
 
     /** 로컬 브릿지 작업 취소 (best-effort). 코루틴 취소 중에도 실행되도록 NonCancellable 에서 호출한다. */
     private suspend fun cancelBridgeSession(sessionId: String) = withContext(NonCancellable + Dispatchers.IO) {
-        if (sessionId.isNotBlank()) {
-            runCatching {
-                val body = buildJsonObject { put("session_id", JsonPrimitive(sessionId)) }.toString()
-                val req = Request.Builder()
-                    .url("${GitBridgeClient.BASE_URL}/cancel")
-                    .addHeader("content-type", "application/json")
-                    .post(body.toRequestBody(jsonMediaType))
-                    .build()
-                cancelClient.newCall(req).execute().close()
-            }
-        }
+        if (sessionId.isNotBlank()) runCatching { GitBridgeClient.cancelSession(sessionId) }
         Unit
     }
 
@@ -905,7 +892,13 @@ object AiApiClient {
         return runCatching {
             val obj = json.parseToJsonElement(bodyStr)
             if (obj is JsonObject) {
-                obj["error"]?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
+                val errEl = obj["error"]
+                val errMsg = when (errEl) {
+                    is JsonObject -> errEl["message"]?.jsonPrimitive?.contentOrNull
+                    is JsonPrimitive -> errEl.contentOrNull
+                    else -> null
+                }
+                errMsg
                     ?: obj["message"]?.jsonPrimitive?.contentOrNull
                     ?: bodyStr.take(200)
             } else {

@@ -61,10 +61,16 @@ internal fun HeadlessWebBridge.fetchClaudeWebUsagePercentImpl(key: String, onRes
                             .then(function(r2) { return r2.ok ? r2.json() : null; });
                     })
                     .then(function(data) {
-                        if (!data) return;
+                        if (!data) {
+                            window.MbtABridge && window.MbtABridge.onChunk('__usage_' + '$key', '');
+                            return;
+                        }
                         var h5 = data.five_hour && typeof data.five_hour.utilization === 'number' ? Math.max(0, Math.min(100, Math.round(100 - data.five_hour.utilization))) : null;
                         var d7 = data.seven_day && typeof data.seven_day.utilization === 'number' ? Math.max(0, Math.min(100, Math.round(100 - data.seven_day.utilization))) : null;
-                        if (h5 === null && d7 === null) return;
+                        if (h5 === null && d7 === null) {
+                            window.MbtABridge && window.MbtABridge.onChunk('__usage_' + '$key', '');
+                            return;
+                        }
                         var primary = h5 !== null ? h5 : d7;
                         var parts = [];
                         if (h5 !== null) parts.push('5시간 ' + h5 + '%');
@@ -74,25 +80,36 @@ internal fun HeadlessWebBridge.fetchClaudeWebUsagePercentImpl(key: String, onRes
                         var payload = primary + '|' + parts.join(' · ') + '|' + r5 + '|' + r7;
                         window.MbtABridge && window.MbtABridge.onChunk('__usage_' + '$key', payload);
                     })
-                    .catch(function(){});
-            } catch(e) {}
+                    .catch(function(){ window.MbtABridge && window.MbtABridge.onChunk('__usage_' + '$key', ''); });
+            } catch(e) { window.MbtABridge && window.MbtABridge.onChunk('__usage_' + '$key', ''); }
         })();
     """.trimIndent()
     val usageReqId = "__usage_$key"
+    var settled = false
+    fun finish(remPct: Int?, lbl: String, r5: Long, r7: Long) {
+        if (settled) return
+        settled = true
+        pending.remove(usageReqId)
+        onResult(remPct, lbl, r5, r7)
+    }
     pending[usageReqId] = PendingRequest(
         inputTokens = 0L,
         onChunk = { payload ->
-            pending.remove(usageReqId)
-            val parts = payload.split("|")
-            val remPct = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 100)
-            val lbl = parts.getOrNull(1).orEmpty().ifBlank { "Claude 계정" }
-            val r5 = parts.getOrNull(2)?.toLongOrNull() ?: 0L
-            val r7 = parts.getOrNull(3)?.toLongOrNull() ?: 0L
-            onResult(remPct, lbl, r5, r7)
+            if (payload.isBlank()) {
+                finish(null, "", 0L, 0L)
+            } else {
+                val parts = payload.split("|")
+                val remPct = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 100)
+                val lbl = parts.getOrNull(1).orEmpty().ifBlank { "Claude 계정" }
+                val r5 = parts.getOrNull(2)?.toLongOrNull() ?: 0L
+                val r7 = parts.getOrNull(3)?.toLongOrNull() ?: 0L
+                finish(remPct, lbl, r5, r7)
+            }
         },
         onDone = { _, _, _ -> },
-        onError = { _ -> }
+        onError = { _ -> finish(null, "", 0L, 0L) }
     )
+    mainHandler.postDelayed({ finish(null, "", 0L, 0L) }, 12_000L)
     wv.evaluateJavascript(js, null)
 }
 
@@ -127,26 +144,39 @@ internal fun HeadlessWebBridge.fetchChatGptWebUsagePercentImpl(key: String, onRe
                                 if (d2 && typeof d2.remaining === 'number' && typeof d2.limit === 'number' && d2.limit > 0) {
                                     var pct = Math.max(0, Math.min(100, Math.round((d2.remaining / d2.limit) * 100)));
                                     window.MbtABridge && window.MbtABridge.onChunk('__usage_' + '$key', pct + '|' + d2.remaining + '/' + d2.limit + ' 남음');
+                                } else {
+                                    window.MbtABridge && window.MbtABridge.onChunk('__usage_' + '$key', '');
                                 }
                             });
                     })
-                    .catch(function(){});
-            } catch(e) {}
+                    .catch(function(){ window.MbtABridge && window.MbtABridge.onChunk('__usage_' + '$key', ''); });
+            } catch(e) { window.MbtABridge && window.MbtABridge.onChunk('__usage_' + '$key', ''); }
         })();
     """.trimIndent()
     val usageReqId = "__usage_$key"
+    var settled = false
+    fun finish(remPct: Int?, lbl: String) {
+        if (settled) return
+        settled = true
+        pending.remove(usageReqId)
+        onResult(remPct, lbl)
+    }
     pending[usageReqId] = PendingRequest(
         inputTokens = 0L,
         onChunk = { payload ->
-            pending.remove(usageReqId)
-            val parts = payload.split("|", limit = 2)
-            val remPct = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 100)
-            val lbl = parts.getOrNull(1).orEmpty().ifBlank { "ChatGPT 계정" }
-            onResult(remPct, lbl)
+            if (payload.isBlank()) {
+                finish(null, "")
+            } else {
+                val parts = payload.split("|", limit = 2)
+                val remPct = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 100)
+                val lbl = parts.getOrNull(1).orEmpty().ifBlank { "ChatGPT 계정" }
+                finish(remPct, lbl)
+            }
         },
         onDone = { _, _, _ -> },
-        onError = { _ -> }
+        onError = { _ -> finish(null, "") }
     )
+    mainHandler.postDelayed({ finish(null, "") }, 12_000L)
     wv.evaluateJavascript(js, null)
 }
 
@@ -249,7 +279,7 @@ internal fun HeadlessWebBridge.fetchWebAccountNameImpl(key: String, kind: Connec
         })();
     """.trimIndent()
     fun attempt(n: Int) {
-        val cur = pool[key] ?: run { onResult(""); return }
+        val cur = anyViewOf(key) ?: run { onResult(""); return }
         pending[reqId] = PendingRequest(
             inputTokens = 0L,
             onChunk = { payload ->

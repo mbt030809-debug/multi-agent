@@ -103,7 +103,6 @@ fun SettingsScreen(
     onThemeModeChanged: (AppThemeMode) -> Unit,
     onSaveConnection: (AiConnection) -> Unit,
     onDeleteConnection: (String) -> Unit,
-    onSaveSkill: (CustomSkill) -> Unit,
     onDeleteSkill: (String) -> Unit,
     onLoginConnection: (AiConnection) -> Unit,
     onCheckUpdate: () -> Unit,

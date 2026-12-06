@@ -55,7 +55,6 @@ import androidx.compose.ui.unit.sp
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AiConnection
 import com.mbta.app.model.SessionNavEntry
-import com.mbta.app.model.SplitMode
 import com.mbta.app.model.groupSessionsByFolder
 import com.mbta.app.ui.common.EffortDropdownChip
 import com.mbta.app.ui.common.ModelDropdownMenu
@@ -75,8 +74,6 @@ internal fun LandscapeSidebar(
     onMoveSessionEnd: () -> Unit,
     enabledConnections: List<AiConnection>,
     primarySession: AgentSession?,
-    secondarySession: AgentSession?,
-    splitMode: SplitMode,
     sendingMap: Map<String, Boolean>,
     unreadDoneSessions: Map<String, Boolean>,
     webQuestionMap: Map<String, String>,
@@ -96,7 +93,7 @@ internal fun LandscapeSidebar(
             .fillMaxHeight()
             .background(MaterialTheme.colorScheme.surface)
     ) {
-        // 도구 아이콘 (검색·설정만 유지, Git <> 제거 · 화면분할은 세션 상태바로 이동)
+        // 도구 아이콘 (검색·설정)
         Row(
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -131,8 +128,7 @@ internal fun LandscapeSidebar(
                             SidebarSessionRow(
                                 sess = sess,
                                 enabledConnections = enabledConnections,
-                                isSelected = if (splitMode == SplitMode.SINGLE) sess.id == primarySession?.id
-                                else sess.id == primarySession?.id || sess.id == secondarySession?.id,
+                                isSelected = sess.id == primarySession?.id,
                                 sending = sendingMap[sess.id] == true,
                                 unreadDone = unreadDoneSessions[sess.id] == true,
                                 hasQuestion = sess.id in webQuestionMap,
@@ -144,9 +140,7 @@ internal fun LandscapeSidebar(
                     }
                     is SessionNavEntry.FolderGroup -> {
                         val isExpanded = expandedFolderKey == entry.folderKey
-                        val hasActive = entry.sessions.any { s ->
-                            s.id == primarySession?.id || (splitMode != SplitMode.SINGLE && s.id == secondarySession?.id)
-                        }
+                        val hasActive = entry.sessions.any { it.id == primarySession?.id }
                         item(key = entry.key) {
                             Surface(
                                 onClick = { onToggleFolder(entry.folderKey) },
@@ -323,8 +317,16 @@ private fun SidebarModelPicker(
     if (models.isEmpty() && !isWeb) return
     val activeModel = session.selectedModel.ifBlank { connection.model.ifBlank { defaultModelFor(connection) } }
     val efforts = availableEffortsFor(connection, activeModel, models)
+    val displayModel = if (isWeb && session.selectedModel.isBlank()) {
+        "웹 기본"
+    } else if (efforts.isNotEmpty() && com.mbta.app.model.extractParenEffort(activeModel).isNotBlank()) {
+        com.mbta.app.model.stripParenEffort(activeModel)
+    } else {
+        activeModel
+    }
     val activeEffort = when {
         session.selectedEffort.isNotBlank() && efforts.any { it.equals(session.selectedEffort, ignoreCase = true) } -> session.selectedEffort
+        com.mbta.app.model.extractParenEffort(activeModel).isNotBlank() -> com.mbta.app.model.extractParenEffort(activeModel)
         efforts.any { it.equals("medium", ignoreCase = true) } -> "medium"
         else -> efforts.firstOrNull().orEmpty()
     }
@@ -340,7 +342,7 @@ private fun SidebarModelPicker(
                 modifier = Modifier.clickable { showModel = true }
             ) {
                 Text(
-                    text = "${if (isWeb && session.selectedModel.isBlank()) "웹 기본" else activeModel} ▾",
+                    text = "$displayModel ▾",
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.primary,
                     maxLines = 1,

@@ -87,6 +87,20 @@ private fun StatusIcon(description: String, color: Color, mark: Mark, rotation: 
     }
 }
 
+private fun isSessionWorking(sess: AgentSession, sending: Boolean): Boolean {
+    val last = sess.messages.lastOrNull()
+    return sending || (last != null && com.mbta.app.model.InterruptedMessages.isChecking(last))
+}
+
+private fun hasPendingQuestion(sess: AgentSession, isWorking: Boolean, webQuestion: Boolean): Boolean {
+    if (webQuestion) return true
+    if (isWorking) return false
+    val last = sess.messages.lastOrNull() ?: return false
+    if (QuestionDismissals.contains(last.id)) return false
+    return last.role == MessageRole.ASSISTANT && !last.isError &&
+        detectQuestionPrompt(last.content, structuredOnly = true)?.webCard == false
+}
+
 /** 세션 상태 마크(배경 없이 색을 마크에 넣음): 진행중(파랑 회전 화살표) / 오류(빨강 !) / 질문(주황 ?) / 완료 미확인(초록 체크) / 확인함(회색 초승달) */
 @Composable
 internal fun SessionStatusBadge(
@@ -97,16 +111,12 @@ internal fun SessionStatusBadge(
     webQuestion: Boolean = false
 ) {
     val last = sess.messages.lastOrNull()
-    val isWorking = sending || (last != null && com.mbta.app.model.InterruptedMessages.isChecking(last))
+    val isWorking = isSessionWorking(sess, sending)
     QuestionDismissals.load(androidx.compose.ui.platform.LocalContext.current)
     // '무시'한 질문은 ? 표시도 내림
     val ignored = last != null && QuestionDismissals.contains(last.id)
-    val hasQuestion = remember(last?.id, last?.content, isWorking, ignored) {
-        !isWorking && !ignored && last != null && last.role == MessageRole.ASSISTANT && !last.isError &&
-            detectQuestionPrompt(
-                last.content,
-                structuredOnly = true
-            )?.webCard == false
+    val hasQuestion = remember(last?.id, last?.content, isWorking, ignored, webQuestion) {
+        hasPendingQuestion(sess, isWorking, webQuestion)
     }
     when {
         isWorking -> {
@@ -120,7 +130,7 @@ internal fun SessionStatusBadge(
             StatusIcon("진행 중", Color(0xFF3B82F6), SpinnerMark, rotation = -rot)
         }
         last?.isError == true -> StatusIcon("오류", Color(0xFFEF4444), ExclaimMark)
-        webQuestion || hasQuestion -> StatusIcon("질문", Color(0xFFF59E0B), QuestionMark)
+        hasQuestion -> StatusIcon("질문", Color(0xFFF59E0B), QuestionMark)
         unreadDone -> StatusIcon("완료", Color(0xFF22C55E), CheckMark)
         else -> StatusIcon("대기", Color(0xFF8B90A5), MoonMark)
     }
@@ -146,13 +156,8 @@ internal fun FolderStatusBadge(
         var hasUnread = false
         sessions.forEach { sess ->
             val last = sess.messages.lastOrNull()
-            val isWorking = sendingMap[sess.id] == true ||
-                (last != null && com.mbta.app.model.InterruptedMessages.isChecking(last))
-            val ignored = last != null && QuestionDismissals.contains(last.id)
-            val hasQ = sess.id in webQuestionMap || (
-                !isWorking && !ignored && last != null && last.role == MessageRole.ASSISTANT && !last.isError &&
-                    detectQuestionPrompt(last.content, structuredOnly = true)?.webCard == false
-                )
+            val isWorking = isSessionWorking(sess, sendingMap[sess.id] == true)
+            val hasQ = hasPendingQuestion(sess, isWorking, sess.id in webQuestionMap)
             when {
                 isWorking -> hasWorking = true
                 last?.isError == true -> hasError = true

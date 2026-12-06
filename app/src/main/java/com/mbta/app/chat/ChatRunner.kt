@@ -253,9 +253,6 @@ class ChatRunner(
         )
 
         val listener = object : AgentListener {
-            var lastProgress = ""
-            var lastProgressAt = System.currentTimeMillis()
-            var stuckNotified = false
             @Volatile var replyArrived = false
 
             override fun onPartial(text: String) {
@@ -272,12 +269,6 @@ class ChatRunner(
 
             override fun onProgress(lines: List<String>) {
                 if (replyArrived) return
-                val signature = lines.filterNot { it.contains("프로세스 활성") }.joinToString("\n")
-                if (signature != lastProgress) {
-                    lastProgress = signature
-                    lastProgressAt = System.currentTimeMillis()
-                    stuckNotified = false
-                }
                 if (lines.isNotEmpty()) updatePlaceholder { "⏳ 작업 진행 로그:\n" + lines.joinToString("\n") }
             }
         }

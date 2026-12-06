@@ -264,30 +264,22 @@ private val builtInSkills = listOf(
 
 @Composable
 fun SessionPane(
-    project: Project,
     session: AgentSession,
     connection: AiConnection?,
     enabledConnections: List<AiConnection>,
     customSkills: List<CustomSkill>,
-    useProjectContext: Boolean,
     tokenUsage: AgentTokenUsage?,
     isLoggedIn: Boolean,
     isSending: Boolean,
-    isFocused: Boolean,
-    showFocusBorder: Boolean,
-    onFocus: () -> Unit,
-    onToggleProjectContext: () -> Unit,
     onSendMessage: (String) -> Unit,
     onSendNow: (String) -> Unit = onSendMessage,
     onRetryLast: () -> Unit,
     onClearSession: () -> Unit,
-    onShareMarkdown: () -> Unit,
     onSelectModel: (String) -> Unit,
     onSelectEffort: (String) -> Unit = {},
     showModelControls: Boolean = true,
     /** 이 세션을 다른 세션에 전달하는 창을 엶 */
     onHandoff: () -> Unit,
-    onDeleteSession: () -> Unit,
     onOpenTokenDashboard: () -> Unit,
     onOpenSettings: () -> Unit,
     onLoginConnection: (AiConnection) -> Unit,
@@ -350,7 +342,6 @@ fun SessionPane(
     val isSummarizing = session.messages.any { it.role == MessageRole.SYSTEM && it.content.startsWith(HandoffText.PROGRESS_PREFIX) }
     var showAttachOrchDialog by remember { mutableStateOf(false) }
     var showModelMenu by remember { mutableStateOf(false) }
-    var showEffortMenu by remember { mutableStateOf(false) }
     var showCustomModelDialog by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var inspectingSubagentId by remember(session.id) { mutableStateOf<String?>(null) }
@@ -426,32 +417,15 @@ fun SessionPane(
         }
     }
 
-    val borderColor = if (showFocusBorder && isFocused) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
-    }
-
     Column(
         modifier = modifier
-            .border(
-                width = if (showFocusBorder && isFocused) 1.5.dp else 0.dp,
-                color = borderColor
-            )
             .background(MaterialTheme.colorScheme.background)
-            .softTapEffect(MaterialTheme.colorScheme.onSurface, onFocus)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(30.dp)
-                .background(
-                    if (isFocused && showFocusBorder) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                    }
-                )
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -901,7 +875,7 @@ fun SessionPane(
                     else -> null
                 }
             }
-            val effectiveSkillCwd = session.worktreePath.ifBlank { project.workDir }
+            val effectiveSkillCwd = session.effectiveWorkDir()
             var cliCommands by remember(connection?.id, bridgeCliKind, effectiveSkillCwd) {
                 mutableStateOf<List<GitBridgeClient.CliCommand>>(emptyList())
             }
