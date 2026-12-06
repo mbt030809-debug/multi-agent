@@ -24,7 +24,7 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 32
+BRIDGE_VERSION = 33
 
 
 
@@ -1540,6 +1540,16 @@ def write_global_rules(content, paths=None):
         return {"ok": False, "error": str(e)}
 
 
+def _usage_input_tokens(usage):
+    """세션 실제 컨텍스트 크기 계산 (캐시 읽기·생성 토큰 포함)."""
+    if not isinstance(usage, dict):
+        return 0
+    base = int(usage.get("input_tokens") or usage.get("prompt_tokens") or 0)
+    cache_read = int(usage.get("cache_read_input_tokens") or usage.get("cached_tokens") or 0)
+    cache_create = int(usage.get("cache_creation_input_tokens") or 0)
+    return base + cache_read + cache_create
+
+
 def _default_skill_dirs():
     return (
         os.path.expanduser("~/.claude/skills"),
@@ -2795,7 +2805,7 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                     threading.Thread(target=_auto_record, args=(mbta_session_id, prompt, resp_text, cwd), daemon=True).start()
                 self._send_json(200, {
                     "response": resp_text,
-                    "input_tokens": usage.get("input_tokens", 0),
+                    "input_tokens": _usage_input_tokens(usage),
                     "output_tokens": usage.get("output_tokens", 0),
                     "session_id": new_sid,
                     "model": served
@@ -2862,7 +2872,7 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                     threading.Thread(target=_auto_record, args=(mbta_session_id, prompt, resp_text, cwd), daemon=True).start()
                 self._send_json(200, {
                     "response": resp_text,
-                    "input_tokens": usage.get("input_tokens", 0),
+                    "input_tokens": _usage_input_tokens(usage),
                     "output_tokens": usage.get("output_tokens", 0),
                     "session_id": new_sid,
                 })

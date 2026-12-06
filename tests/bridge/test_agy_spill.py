@@ -111,6 +111,17 @@ class AgySpillTests(unittest.TestCase):
             self.assertFalse(os.path.lexists(os.path.join(ldir, "my-tool")))
             self.assertTrue(any(x.startswith("skill-my-tool-") for x in os.listdir(tdir)))
 
+    def test_usage_input_tokens_includes_prompt_cache(self):
+        self.assertEqual(
+            bridge._usage_input_tokens({
+                "input_tokens": 12,
+                "cache_read_input_tokens": 48000,
+                "cache_creation_input_tokens": 1200,
+            }),
+            49212,
+        )
+        self.assertEqual(bridge._usage_input_tokens({"prompt_tokens": 300, "cached_tokens": 700}), 1000)
+
 
 if __name__ == "__main__":
     unittest.main()
