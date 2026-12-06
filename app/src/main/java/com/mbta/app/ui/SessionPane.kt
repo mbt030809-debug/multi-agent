@@ -612,7 +612,10 @@ fun SessionPane(
                     session.messages.sumOf { (it.content.length / 3L).coerceAtLeast(0L) }
                 }
                 val totalTok = tokenUsage?.totalTokens ?: sessionCtxTokens
-                val remPct = tokenUsage?.quotaPercent
+                // 5시간 한도의 초기화 시각이 지났으면 새 창이 열린 것이므로 100%
+                val remPct = tokenUsage?.let { u ->
+                    u.quotaPercent?.let { p -> if (u.quotaResetFiveHourMs > 0L && System.currentTimeMillis() >= u.quotaResetFiveHourMs) 100 else p }
+                }
                 val customRemPct = com.mbta.app.model.customRemainingPercent(customLim, totalTok)
                 val effectiveRemPct = remPct?.toDouble() ?: customRemPct
                 val badgeText = when {
@@ -1133,6 +1136,7 @@ fun SessionPane(
             var dismissedCompactAtCount by remember(session.id) { mutableStateOf(-1) }
             val compactReason = if (!isSending && !isSummarizing && webQuestion == null && session.messages.size != dismissedCompactAtCount) {
                 com.mbta.app.chat.ContextCompaction.shouldSuggest(session.messages)
+                    ?.takeIf { it !is com.mbta.app.chat.CompactionReason.FeatureDone }  // '작업 완료' 제안 줄은 숨김
             } else null
             if (compactReason != null) {
                 val compactLabel = when (compactReason) {
