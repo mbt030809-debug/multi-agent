@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -368,10 +369,11 @@ fun SettingsScreen(
                 if (confirmBridgeUpdate) {
                     AlertDialog(
                         onDismissRequest = { confirmBridgeUpdate = false },
-                        title = { Text("브릿지 업데이트") },
+                        title = { Text("브릿지 재실행") },
                         text = {
                             val v = bridgeVersions
-                            Text("브릿지를 v${v?.running ?: 0} → v${v?.disk ?: 0} 로 다시 시작합니다.\n지금 실행 중인 Claude Code·agy 작업은 끊깁니다. 작업이 없을 때 진행하세요.")
+                            val change = if (v != null && v.updatable) "v${v.running} → v${v.disk} 로 " else ""
+                            Text("브릿지를 ${change}다시 시작합니다.\n지금 실행 중인 Claude Code·agy 작업은 끊깁니다. 작업이 없을 때 진행하세요.")
                         },
                         confirmButton = {
                             TextButton(onClick = {
@@ -379,7 +381,7 @@ fun SettingsScreen(
                                 bridgeUpdating = true
                                 bridgeUpdateMessage = null
                                 bridgeScope.launch {
-                                    val failure = TermuxRemote.ensureBridge(context).exceptionOrNull()
+                                    val failure = TermuxRemote.restartBridge(context).exceptionOrNull()
                                     bridgeUpdateMessage = failure?.message ?: "브릿지를 다시 시작했습니다"
                                     android.widget.Toast.makeText(context, bridgeUpdateMessage, android.widget.Toast.LENGTH_LONG).show()
                                     refreshBridgeInfo()
@@ -486,22 +488,12 @@ fun SettingsScreen(
                                 SettingsStatusBadge(badgeText, ok = ok)
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (bridgeVersions?.updatable == true || bridgeUpdating) {
-                                    TextButton(
-                                        onClick = { confirmBridgeUpdate = true },
-                                        enabled = !bridgeUpdating,
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                        modifier = Modifier.height(30.dp)
-                                    ) { Text(if (bridgeUpdating) "재시작 중…" else "업데이트", fontSize = 11.sp) }
-                                }
                                 IconButton(
-                                    onClick = {
-                                        bridgeChecked = false
-                                        bridgeScope.launch { refreshBridgeInfo() }
-                                    },
+                                    onClick = { confirmBridgeUpdate = true },
+                                    enabled = !bridgeUpdating,
                                     modifier = Modifier.size(30.dp)
                                 ) {
-                                    Icon(Icons.Default.Refresh, contentDescription = "상태 새로고침", modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Default.RestartAlt, contentDescription = "브릿지 재실행", modifier = Modifier.size(18.dp))
                                 }
                                 IconButton(
                                     onClick = {

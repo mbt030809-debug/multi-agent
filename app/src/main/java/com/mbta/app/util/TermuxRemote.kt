@@ -109,6 +109,9 @@ object TermuxRemote {
     /** 로컬 브릿지가 꺼져 있거나 디스크 스크립트보다 낮은 버전이면 (다시) 켬. 진행 중인 작업은 끊김 */
     suspend fun ensureBridge(context: Context): Result<String> = runScript(context, "mbta-bridge.sh")
 
+    /** 최신이어도 브릿지를 끄고 다시 켬 (설정의 재실행 버튼). 진행 중인 작업은 끊김 */
+    suspend fun restartBridge(context: Context): Result<String> = runScript(context, "mbta-bridge.sh", "restart")
+
     /** 떠 있는 브릿지 버전과 디스크의 브릿지 스크립트 버전 (0 이면 없음) */
     data class BridgeVersions(val running: Int, val disk: Int) {
         /** 디스크 스크립트가 더 새로워 업데이트(재시작)할 수 있음 */

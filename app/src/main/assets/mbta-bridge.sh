@@ -3,6 +3,7 @@
 # 브릿지 스크립트는 MBTA_BRIDGE_PY, ~/multi-agent/scripts, ~/MbtA/scripts 순으로 찾음.
 # 켜져 있어도 앱이 쓰는 최소 버전보다 낮거나, 디스크의 스크립트(BRIDGE_VERSION)가 떠 있는 것보다 새로우면 끄고 다시 켬.
 # 인자 status: 아무것도 바꾸지 않고 "running=<떠 있는 버전> disk=<디스크 스크립트 버전>" 만 출력.
+# 인자 restart: 최신이어도 항상 끄고 다시 켬 (설정의 재실행 버튼).
 # 종료 코드: 11 브릿지 스크립트나 python3 를 찾지 못함, 12 바로 종료됨, 13 주소가 응답하지 않음
 export PATH="$HOME/.local/bin:${PREFIX:-/usr}/bin:$PATH"
 port=${MBTA_BRIDGE_PORT:-8765}
@@ -36,7 +37,7 @@ if [ "$1" = "status" ]; then
 fi
 
 # 떠 있는 버전이 충분하고 디스크 스크립트보다 낮지 않으면 그대로 둠 (진행 중인 작업을 끊지 않음)
-if healthy && [ "${version:-0}" -ge "$need" ] && { [ -z "$disk_version" ] || [ "${version:-0}" -ge "$disk_version" ]; }; then
+if [ "$1" != "restart" ] && healthy && [ "${version:-0}" -ge "$need" ] && { [ -z "$disk_version" ] || [ "${version:-0}" -ge "$disk_version" ]; }; then
     printf '%s\n' "$url"
     exit 0
 fi

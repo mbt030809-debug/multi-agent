@@ -122,6 +122,24 @@ class RestartScript(unittest.TestCase):
         self.assertNotEqual(h["pid"], old_pid)
         p.wait(timeout=5)  # 옛 프로세스는 끝남
 
+    def test_restart_argument_restarts_even_when_up_to_date(self):
+        # 설정의 재실행 버튼: 최신이어도 항상 끄고 다시 켬 (인자 없이 부르면 그대로 둠)
+        self.write_disk(11)
+        p = self.start_running(11)
+        old_pid = self.health_pid()
+        r = self.run_script("restart")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        h = self.health()
+        self.assertEqual(h["version"], 11)
+        self.assertNotEqual(h["pid"], old_pid)
+        p.wait(timeout=5)
+
+    def test_restart_argument_starts_a_stopped_bridge(self):
+        self.write_disk(11)
+        r = self.run_script("restart")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.health()["version"], 11)
+
 
 if __name__ == "__main__":
     unittest.main()
