@@ -98,8 +98,11 @@ internal fun SessionStatusBadge(
 ) {
     val last = sess.messages.lastOrNull()
     val isWorking = sending || (last != null && com.mbta.app.model.InterruptedMessages.isChecking(last))
-    val hasQuestion = remember(last?.id, last?.content, isWorking) {
-        !isWorking && last != null && last.role == MessageRole.ASSISTANT && !last.isError &&
+    QuestionDismissals.load(androidx.compose.ui.platform.LocalContext.current)
+    // '무시'한 질문은 ? 표시도 내림
+    val ignored = last != null && QuestionDismissals.contains(last.id)
+    val hasQuestion = remember(last?.id, last?.content, isWorking, ignored) {
+        !isWorking && !ignored && last != null && last.role == MessageRole.ASSISTANT && !last.isError &&
             detectQuestionPrompt(
                 last.content,
                 structuredOnly = true

@@ -1172,6 +1172,7 @@ fun SessionPane(
             }
 
             val lastMsg = session.messages.lastOrNull()
+            QuestionDismissals.load(context)
             val detectedQuestion = remember(webQuestion, lastMsg?.id, lastMsg?.content, isSending, dismissedQuestionMsgId, askStep) {
                 if (webQuestion != null) {
                     parseAskMarker(withAskMarker("", webQuestion))
@@ -1180,7 +1181,7 @@ fun SessionPane(
                 } else {
                     val q = detectQuestionPrompt(lastMsg.content, structuredOnly = true, askStep = askStep)
                     // 웹 카드는 webQuestion 으로만 보여줌 (예전에 대화에 저장된 카드는 무시)
-                    if (q != null && !q.webCard && (!isSending || q.isPermission) && q.dismissKey(lastMsg.id) != dismissedQuestionMsgId) q else null
+                    if (q != null && !q.webCard && (!isSending || q.isPermission) && q.dismissKey(lastMsg.id) != dismissedQuestionMsgId && !QuestionDismissals.contains(lastMsg.id)) q else null
                 }
             }
             val questionKey = detectedQuestion?.dismissKey(if (detectedQuestion.webCard) "web" else lastMsg?.id.orEmpty()).orEmpty()
@@ -1498,7 +1499,10 @@ fun SessionPane(
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                                         onClick = {
                                             expandedQuestionMsgId = null
-                                            if (!detectedQuestion.webCard) dismissedQuestionMsgId = questionKey
+                                            if (!detectedQuestion.webCard) {
+                                                dismissedQuestionMsgId = questionKey
+                                                QuestionDismissals.add(context, lastMsg?.id.orEmpty())
+                                            }
                                             else skipWebCard(context, gateway, connection, session.id, onWebQuestionClosed)
                                         }
                                     ) { Text(if (detectedQuestion.webCard) "건너뛰기" else "무시", fontSize = 13.sp) }
