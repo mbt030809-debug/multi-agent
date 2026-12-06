@@ -43,6 +43,11 @@
 
 ## 작업 기록
 
+### 2026-12-06: `HeadlessWebBridge.kt` 에서 JS 주입 스크립트를 `webview/WebScripts.kt` 로 분리 (동작 변경 없음, APK 미빌드)
+- `webview/HeadlessWebBridge.kt` 의 `buildInsertJs`, `buildAutomationJs` 및 `companion object` JS 주입 상수(1,621줄)를 `webview/WebScripts.kt` 로 분리 (`HeadlessWebBridge.kt` 4,293줄 → 2,676줄)
+- `tests/injected-js/extract.js` 가 `HeadlessWebBridge.kt` 와 `WebScripts.kt` 를 함께 읽도록 연동
+- `docs/ARCHITECTURE.md` 표 갱신, JS·경계 126건 및 Gradle `testDebugUnitTest` 통과
+
 ### 2026-12-06: `NewSessionDialog.kt` 분리 및 `ui/common/ModelPicker.kt` 공통화 (동작 변경 없음, APK 미빌드)
 - `ui/MainScreen.kt` 하단의 `NewSessionDialog` (480줄)를 `ui/NewSessionDialog.kt` 로 분리 (`MainScreen.kt` 3,311줄 → 2,141줄, 총 -1,170줄)
 - `ui/common/ModelPicker.kt` 신설(`rememberDynamicModels`, `ModelDropdownMenu`, `EffortDropdownChip`)로 `SessionPane.kt`·`LandscapeSidebar.kt` 의 중복 모델·effort 선택 UI 통합

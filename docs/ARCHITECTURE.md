@@ -23,7 +23,7 @@
 | 작업 지식 'AI 심화 정리' 자동 실행 주기 (수동·작업 끝날 때마다·N시간마다) | `network/KnowledgeRefineScheduler.kt` (설정은 `data/AppPrefs.kt`, 화면은 `ui/SettingsScreen.kt`, 호출은 `ui/MainScreen.kt`) | 유지 | - |
 | 세션 변경·저장 | `data/SessionRepository.kt` (화면은 이 저장소만 호출, 대입·저장 지점 이동 완료) | 유지 | 3-1 완료 |
 | 웹 창 생성·휴면·확인 간격 | `webview/HeadlessWebBridge.kt`, `webview/IdleWebViewPolicy.kt` | `web/pool` | 4 |
-| 웹 전송·답변 읽기 스크립트 | `webview/HeadlessWebBridge.kt` (`buildAutomationJs`) | `web/automation` + `assets/*.js` | 4 |
+| 웹 전송·답변 읽기 스크립트 | `webview/WebScripts.kt` (`buildAutomationJs`, `buildInsertJs`, 주입 상수) + `assets/web-sites.js` | 유지 | 4 일부 완료 |
 | AI 웹별 대화 읽기·작업 중 판정·중지 버튼 | `assets/web-sites.js` 한 곳 (보내는 중·다시 읽기·작업 표시·중지·새로고침 보류가 같이 씀). 간격·완료·합치기 같은 공통 규칙은 두지 않음 | 유지 | 4 일부 |
 | 그 밖의 사이트별 선택자 (입력창·보내기 버튼, ChatGPT·Claude 채팅의 보내는 중 답 칸) | 전송 스크립트 `buildAutomationJs` | `assets/web-sites.js` | 4 |
 | 웹 대화 불러오기·계정·사용량·질문 카드 | `webview/HeadlessWebBridge.kt` (Claude Code 웹 대화는 `CODE_LOG_JS` 가 기록 API 로 읽음) | `web/history`, `web/account`, `web/question` | 4 |
