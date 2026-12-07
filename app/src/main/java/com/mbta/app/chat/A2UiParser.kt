@@ -125,7 +125,13 @@ object A2UiParser {
             val arr = runCatching { JSONArray(trimmed) }.getOrNull() ?: return emptyList()
             return (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
         }
-        // 2. 단일 JSON 객체 또는 { "messages": [...] }
+        // 2. JSONL (여러 줄, 각 줄이 JSON 객체 1개 — org.json.JSONObject 가 첫 줄만 읽고 나머지를 무시하는 문제 방지)
+        val nonBlankLines = trimmed.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        if (nonBlankLines.size > 1 && nonBlankLines.all { it.startsWith("{") && it.endsWith("}") }) {
+            val parsedLines = nonBlankLines.mapNotNull { line -> runCatching { JSONObject(line) }.getOrNull() }
+            if (parsedLines.size == nonBlankLines.size) return parsedLines
+        }
+        // 3. 단일 JSON 객체 또는 { "messages": [...] }
         val singleObj = runCatching { JSONObject(trimmed) }.getOrNull()
         if (singleObj != null) {
             val inner = singleObj.optJSONArray("messages")
@@ -135,12 +141,7 @@ object A2UiParser {
                 listOf(singleObj)
             }
         }
-        // 3. JSONL (줄마다 JSON 객체 1개)
-        return trimmed.lineSequence()
-            .map { it.trim() }
-            .filter { it.startsWith("{") && it.endsWith("}") }
-            .mapNotNull { line -> runCatching { JSONObject(line) }.getOrNull() }
-            .toList()
+        return emptyList()
     }
 
     private fun parseComponent(obj: JSONObject): A2UiComponent? {
