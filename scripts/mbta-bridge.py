@@ -1253,7 +1253,7 @@ WIKI_MCP_SERVER = "mbta_wiki"
 WIKI_MCP_TOOLS = [
     {
         "name": "wiki_search",
-        "description": "이 앱에 저장된 이전 작업 기록(wiki-connect)을 검색한다. 과거 작업·결정·원인을 알아야 답할 수 있을 때만 쓰고, 아니면 쓰지 마라. 결과의 id 로 wiki_read 를 부를 수 있다.",
+        "description": "카파시 LLM Wiki(~/storage/shared/MbtA-Vault/llm-wiki/wiki/)를 검색한다. 과거 작업·결정·원인을 알아야 답할 수 있을 때만 쓰고, 아니면 쓰지 마라. 결과의 id 로 wiki_read 를 부를 수 있다.",
         "inputSchema": {
             "type": "object",
             "properties": {

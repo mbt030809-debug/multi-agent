@@ -13,7 +13,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 /**
- * API 연결(Claude·OpenAI·Gemini)용 wiki-connect 도구. 모델이 필요할 때만 wiki_search / wiki_read 를 부르고,
+ * API 연결(Claude·OpenAI·Gemini)용 LLM Wiki 도구. 모델이 필요할 때만 wiki_search / wiki_read 를 부르고,
  * 앱이 브릿지에서 읽어 결과를 돌려준다. (Claude Code 는 브릿지의 MCP 서버를 쓰므로 여기 해당 없음)
  */
 object WikiTools {

@@ -4,7 +4,7 @@ import com.mbta.app.model.AiConnection
 import com.mbta.app.model.ConnectionKind
 
 /**
- * AI 가 필요할 때만 wiki-connect 를 읽게 하는 약속.
+ * AI 가 필요할 때만 LLM Wiki 를 읽게 하는 약속.
  * 요청마다 짧은 안내만 붙이고, AI 가 답 전체를 `[[WIKI: 검색어]]` 한 줄로 쓰면 앱이 위키를 검색해 결과를 다음 글로 보냄.
  * 웹·API·CLI 어느 연결이든 글만 주고받으면 되므로 같은 방식으로 동작함.
  */

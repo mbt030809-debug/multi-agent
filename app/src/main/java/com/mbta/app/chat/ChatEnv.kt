@@ -19,9 +19,9 @@ interface ChatEnv {
     fun projectFor(session: AgentSession): Project
     /** 프로젝트 지침·작업 경로를 메시지에 붙일지 */
     fun projectContextOn(): Boolean
-    /** AI 가 필요할 때 wiki-connect 를 조회하게 할지 (설정). 기본은 꺼짐 */
+    /** AI 가 필요할 때 LLM Wiki 를 조회하게 할지 (설정). 기본은 꺼짐 */
     fun wikiRagOn(): Boolean = false
-    /** wiki-connect 에서 검색어와 맞는 이전 작업 기록을 글로 가져옴. explicit 은 AI 가 직접 조회한 경우. 없거나 꺼져 있으면 빈 글 */
+    /** LLM Wiki 에서 검색어와 맞는 문서를 글로 가져옴. explicit 은 AI 가 직접 조회한 경우. 없거나 꺼져 있으면 빈 글 */
     suspend fun wikiContext(query: String, workDir: String, sessionId: String, explicit: Boolean = false): String = ""
     /** 화면에서 지금 보고 있는 세션 id */
     fun currentActiveSessionId(): String
