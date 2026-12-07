@@ -53,4 +53,6 @@ interface ChatEnv {
     suspend fun fetchGlobalRules(): String = ""
     /** 통합 스킬(SKILL.md) 본문 조회 (API·웹 AI 에서 /스킬명 호출 시 자동 확장용) */
     suspend fun fetchSkillContent(name: String): String = ""
+    /** AI 요청 시 A2UI 우선 사용 안내를 자동으로 붙일지 */
+    fun a2uiAutoPromptOn(): Boolean = false
 }

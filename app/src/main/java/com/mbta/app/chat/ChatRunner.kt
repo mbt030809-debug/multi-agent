@@ -160,7 +160,7 @@ class ChatRunner(
         }
         val isSlashCommand = cleanPrompt.startsWith("/")
         val effectiveDir = session.worktreePath.ifBlank { project.workDir }
-        val effectivePrompt = if (!isSlashCommand && env.projectContextOn() && (effectiveDir.isNotBlank() || project.memoryText.isNotBlank())) {
+        val basePrompt = if (!isSlashCommand && env.projectContextOn() && (effectiveDir.isNotBlank() || project.memoryText.isNotBlank())) {
             if (targetConn.kind == ConnectionKind.TERMUX_CLI && effectiveDir.isNotBlank()) {
                 "cd $effectiveDir && $cleanPrompt"
             } else {
@@ -173,6 +173,11 @@ class ChatRunner(
             }
         } else {
             cleanPrompt
+        }
+        val effectivePrompt = if (!isSlashCommand && env.a2uiAutoPromptOn() && targetConn.kind != ConnectionKind.TERMUX_CLI) {
+            "[A2UI 안내] 폼·카드·비교·차트·설정이 유용할 때는 ```a2ui 코드 블록(v1.0 JSON: Column/Row/Card/Text/Button/TextField/CheckBox/Slider/ChoicePicker/Tabs/Image/Modal/VegaChart/AudioPlayer/Video 지원)으로 네이티브 UI를 제공하라.\n\n$basePrompt"
+        } else {
+            basePrompt
         }
         val displayAgentName = if (mentionedConn != null) "@${mentionedConn.labelIn(env.connectionList())}" else targetConn.labelIn(env.connectionList())
 

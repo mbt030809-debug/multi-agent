@@ -573,6 +573,45 @@ fun SettingsScreen(
                                 }
                             }
                         }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+                        var a2uiRenderOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isA2UiRenderEnabled(context)) }
+                        var a2uiAutoPromptOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isA2UiAutoPromptEnabled(context)) }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("A2UI 네이티브 UI 렌더링", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                Text("채팅의 a2ui 블록을 카드·폼·차트로 표시", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(
+                                checked = a2uiRenderOn,
+                                onCheckedChange = { enabled ->
+                                    a2uiRenderOn = enabled
+                                    com.mbta.app.data.AppPrefs.setA2UiRenderEnabled(context, enabled)
+                                }
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("AI에게 A2UI 자동 안내", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                Text("요청 시 폼·차트·카드에 A2UI 사용을 권장", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(
+                                checked = a2uiAutoPromptOn,
+                                onCheckedChange = { enabled ->
+                                    a2uiAutoPromptOn = enabled
+                                    com.mbta.app.data.AppPrefs.setA2UiAutoPromptEnabled(context, enabled)
+                                }
+                            )
+                        }
                     }
                 }
 

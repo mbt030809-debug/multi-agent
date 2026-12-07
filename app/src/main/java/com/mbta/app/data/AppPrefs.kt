@@ -11,6 +11,8 @@ object AppPrefs {
     private const val KEY_LLM_WIKI_MODEL = "llm_wiki_model"
     private const val KEY_GLOBAL_RULES_ENABLED = "global_rules_enabled"
     private const val KEY_GLOBAL_RULES_CACHE = "global_rules_cache"
+    private const val KEY_A2UI_RENDER = "a2ui_render_enabled"
+    private const val KEY_A2UI_AUTO_PROMPT = "a2ui_auto_prompt"
 
     /** 새 Gemini 세션을 만들 때 '태스크' 로 시작하기로 고른 세션 ID 들 */
     fun isGeminiTaskSession(context: Context, sessionId: String): Boolean =
@@ -46,5 +48,17 @@ object AppPrefs {
         context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getString(KEY_GLOBAL_RULES_CACHE, "").orEmpty()
     fun setCachedGlobalRules(context: Context, rules: String) {
         context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putString(KEY_GLOBAL_RULES_CACHE, rules).apply()
+    }
+    /** 채팅창에서 ```a2ui 블록을 네이티브 Compose UI 로 렌더링할지 (기본 켜짐) */
+    fun isA2UiRenderEnabled(context: Context): Boolean =
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_A2UI_RENDER, true)
+    fun setA2UiRenderEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_A2UI_RENDER, enabled).apply()
+    }
+    /** AI 요청 시 A2UI 활용 안내를 자동으로 붙일지 (기본 꺼짐) */
+    fun isA2UiAutoPromptEnabled(context: Context): Boolean =
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_A2UI_AUTO_PROMPT, false)
+    fun setA2UiAutoPromptEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_A2UI_AUTO_PROMPT, enabled).apply()
     }
 }

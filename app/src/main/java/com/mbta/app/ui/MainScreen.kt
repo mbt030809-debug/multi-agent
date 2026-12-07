@@ -505,6 +505,7 @@ fun MainScreen(
         override fun enabledConnections(): List<AiConnection> = connections.filter { it.enabled }
         override fun projectFor(session: AgentSession): Project = projectOf(session)
         override fun projectContextOn(): Boolean = true
+        override fun a2uiAutoPromptOn(): Boolean = com.mbta.app.data.AppPrefs.isA2UiAutoPromptEnabled(context)
         override fun currentActiveSessionId(): String = activeSessionId
         override fun isAppForeground(): Boolean = isAppForegroundState
         override fun toast(message: String, long: Boolean) = showToast(message, long)

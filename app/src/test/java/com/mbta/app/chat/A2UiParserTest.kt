@@ -79,4 +79,42 @@ class A2UiParserTest {
         assertNull(A2UiParser.parse("{ \"messages\": ["))
         assertNull(A2UiParser.parse("just plain text"))
     }
+
+    @Test
+    fun parsesImageModalChartAndMediaComponents() {
+        val raw = """
+            {
+              "messages": [
+                {"version": "1.0", "createSurface": {"surfaceId": "ext-1"}},
+                {"version": "1.0", "updateComponents": {"surfaceId": "ext-1", "components": [
+                  {"id": "root", "component": "Column", "children": ["img", "modal", "chart", "audio"]},
+                  {"id": "img", "component": "Image", "url": "https://example.com/a.png", "fit": "cover"},
+                  {"id": "modal", "component": "Modal", "entryPointChild": "m_btn", "contentChild": "m_body"},
+                  {"id": "m_btn", "component": "Text", "text": "상세 보기"},
+                  {"id": "m_body", "component": "Text", "text": "팝업 본문"},
+                  {"id": "chart", "component": "VegaChart", "spec": {
+                    "title": "주간 사용량",
+                    "mark": "bar",
+                    "data": {"values": [{"day": "월", "cnt": 10}, {"day": "화", "cnt": 25}]},
+                    "encoding": {"x": {"field": "day"}, "y": {"field": "cnt"}}
+                  }},
+                  {"id": "audio", "component": "AudioPlayer", "url": "https://example.com/a.mp3", "description": "음성 메모"}
+                ]}}
+              ]
+            }
+        """.trimIndent()
+
+        val s = A2UiParser.parse(raw)!!
+        assertEquals("https://example.com/a.png", A2UiParser.resolveString(s.components["img"]!!.url, s.initialData))
+        assertEquals("cover", s.components["img"]!!.fit)
+        assertEquals("m_btn", s.components["modal"]!!.entryPointChild)
+        assertEquals("m_body", s.components["modal"]!!.contentChild)
+        val ch = s.components["chart"]!!.chart!!
+        assertEquals("주간 사용량", ch.title)
+        assertEquals("bar", ch.chartType)
+        assertEquals(2, ch.points.size)
+        assertEquals("화", ch.points[1].label)
+        assertEquals(25f, ch.points[1].value, 0.01f)
+        assertEquals("음성 메모", A2UiParser.resolveString(s.components["audio"]!!.description, s.initialData))
+    }
 }

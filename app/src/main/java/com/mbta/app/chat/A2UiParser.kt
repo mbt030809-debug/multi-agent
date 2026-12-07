@@ -24,6 +24,17 @@ data class A2UiOption(
     val value: String
 )
 
+data class A2UiChartPoint(
+    val label: String,
+    val value: Float
+)
+
+data class A2UiChart(
+    val title: String = "",
+    val chartType: String = "bar",
+    val points: List<A2UiChartPoint> = emptyList()
+)
+
 data class A2UiComponent(
     val id: String,
     val type: String,
@@ -41,7 +52,13 @@ data class A2UiComponent(
     val tabs: List<A2UiTab> = emptyList(),
     val options: List<A2UiOption> = emptyList(),
     val action: A2UiAction? = null,
-    val axis: String = "horizontal"
+    val axis: String = "horizontal",
+    val url: A2UiValue? = null,
+    val fit: String = "contain",
+    val description: A2UiValue? = null,
+    val entryPointChild: String? = null,
+    val contentChild: String? = null,
+    val chart: A2UiChart? = null
 )
 
 data class A2UiSurface(
@@ -230,7 +247,66 @@ object A2UiParser {
             tabs = tabs,
             options = options,
             action = parseAction(props.optJSONObject("action")),
-            axis = props.optString("axis", "horizontal")
+            axis = props.optString("axis", "horizontal"),
+            url = parseValue(props.opt("url") ?: props.opt("src")),
+            fit = props.optString("fit", "contain"),
+            description = parseValue(props.opt("description") ?: props.opt("alt") ?: props.opt("title")),
+            entryPointChild = props.optString("entryPointChild").ifBlank { props.optString("trigger") }.takeIf { it.isNotBlank() },
+            contentChild = props.optString("contentChild").ifBlank { props.optString("content") }.takeIf { it.isNotBlank() },
+            chart = parseChart(props)
+        )
+    }
+
+    private fun parseChart(props: JSONObject): A2UiChart? {
+        val spec = props.optJSONObject("spec") ?: props.optJSONObject("vegaLiteSpec")
+        if (spec != null) {
+            val markRaw = spec.opt("mark")
+            val mark = when (markRaw) {
+                is String -> markRaw.lowercase()
+                is JSONObject -> markRaw.optString("type", "bar").lowercase()
+                else -> "bar"
+            }
+            val chartType = when {
+                mark.contains("line") || mark.contains("area") -> "line"
+                mark.contains("arc") || mark.contains("pie") -> "pie"
+                else -> "bar"
+            }
+            val titleRaw = spec.opt("title")
+            val title = when (titleRaw) {
+                is String -> titleRaw
+                is JSONObject -> titleRaw.optString("text")
+                else -> props.optString("title")
+            }
+            val enc = spec.optJSONObject("encoding")
+            val xField = enc?.optJSONObject("x")?.optString("field").orEmpty()
+                .ifBlank { enc?.optJSONObject("color")?.optString("field").orEmpty() }
+            val yField = enc?.optJSONObject("y")?.optString("field").orEmpty()
+                .ifBlank { enc?.optJSONObject("theta")?.optString("field").orEmpty() }
+            val values = spec.optJSONObject("data")?.optJSONArray("values")
+            if (values != null && values.length() > 0) {
+                val points = (0 until values.length()).mapNotNull { i ->
+                    val row = values.optJSONObject(i) ?: return@mapNotNull null
+                    val lblKey = xField.ifBlank { row.keys().asSequence().firstOrNull { row.opt(it) is String } ?: "label" }
+                    val valKey = yField.ifBlank { row.keys().asSequence().firstOrNull { row.opt(it) is Number } ?: "value" }
+                    val lbl = row.optString(lblKey).ifBlank { "#${i + 1}" }
+                    val v = row.optDouble(valKey, Double.NaN)
+                    if (v.isNaN()) null else A2UiChartPoint(lbl, v.toFloat())
+                }
+                if (points.isNotEmpty()) return A2UiChart(title = title, chartType = chartType, points = points)
+            }
+        }
+        val arr = props.optJSONArray("data") ?: return null
+        val points = (0 until arr.length()).mapNotNull { i ->
+            val row = arr.optJSONObject(i) ?: return@mapNotNull null
+            val lbl = row.optString("label").ifBlank { row.optString("name").ifBlank { row.optString("x") } }
+            val v = row.optDouble("value", row.optDouble("y", Double.NaN))
+            if (lbl.isBlank() || v.isNaN()) null else A2UiChartPoint(lbl, v.toFloat())
+        }
+        if (points.isEmpty()) return null
+        return A2UiChart(
+            title = props.optString("title"),
+            chartType = props.optString("chartType", "bar").lowercase(),
+            points = points
         )
     }
 
