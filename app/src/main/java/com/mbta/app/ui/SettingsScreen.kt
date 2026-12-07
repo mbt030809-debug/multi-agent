@@ -6,6 +6,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -781,6 +783,115 @@ fun SettingsScreen(
                                     }
                                 }
                             }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+                        // 카파시 LLM Wiki 상태 확인 및 즉시 정리
+                        var llmWikiStatus by remember { mutableStateOf<GitBridgeClient.LlmWikiStatus?>(null) }
+                        var llmWikiLoading by remember { mutableStateOf(false) }
+                        var showLlmWikiDialog by remember { mutableStateOf(false) }
+                        LaunchedEffect(Unit) {
+                            llmWikiStatus = GitBridgeClient.fetchLlmWikiStatus()
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("LLM Wiki (카파시 위키)", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            showLlmWikiDialog = true
+                                            bridgeScope.launch {
+                                                llmWikiStatus = GitBridgeClient.fetchLlmWikiStatus()
+                                            }
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.height(30.dp)
+                                    ) {
+                                        Text("로그 · 목차", fontSize = 11.sp)
+                                    }
+                                    OutlinedButton(
+                                        enabled = !llmWikiLoading && llmWikiStatus?.running != true,
+                                        onClick = {
+                                            llmWikiLoading = true
+                                            bridgeScope.launch {
+                                                GitBridgeClient.runLlmWikiNow()
+                                                llmWikiStatus = GitBridgeClient.fetchLlmWikiStatus()
+                                                llmWikiLoading = false
+                                            }
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.height(30.dp)
+                                    ) {
+                                        Text(
+                                            if (llmWikiLoading || llmWikiStatus?.running == true) "정리 중…" else "지금 정리",
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                            }
+                            val st = llmWikiStatus
+                            Text(
+                                text = when {
+                                    st == null -> "브릿지 재시작 후 상태 표시 (하루 1회 자동 정리)"
+                                    st.running -> "문서 ${st.docCount}개 · 정리 실행 중…"
+                                    else -> "문서 ${st.docCount}개 · 마지막 정리 ${st.lastRun} (하루 1회 자동)"
+                                },
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        if (showLlmWikiDialog) {
+                            val st = llmWikiStatus
+                            AlertDialog(
+                                onDismissRequest = { showLlmWikiDialog = false },
+                                title = { Text("LLM Wiki 정리 현황", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
+                                text = {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 420.dp)
+                                            .verticalScroll(rememberScrollState()),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        if (st == null) {
+                                            Text("브릿지 응답 없음. 브릿지를 재시작한 뒤 다시 확인해 주세요.", fontSize = 12.sp)
+                                        } else {
+                                            Text(
+                                                "문서 ${st.docCount}개 · 마지막 정리 ${st.lastRun}" + if (st.running) " (실행 중)" else "",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                            if (st.dailyLog.isNotBlank()) {
+                                                Text("최근 자동 실행 로그", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                                Text(st.dailyLog, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            if (st.logMd.isNotBlank()) {
+                                                Text("위키 변경 이력 (log.md)", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                                Text(st.logMd, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            if (st.indexMd.isNotBlank()) {
+                                                Text("문서 목차 (index.md)", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                                Text(st.indexMd, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                        }
+                                    }
+                                },
+                                confirmButton = {
+                                    TextButton(onClick = {
+                                        bridgeScope.launch { llmWikiStatus = GitBridgeClient.fetchLlmWikiStatus() }
+                                    }) { Text("새로고침") }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { showLlmWikiDialog = false }) { Text("닫기") }
+                                }
+                            )
                         }
                     }
                 }

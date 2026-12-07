@@ -799,37 +799,178 @@ def search_knowledge(query, limit=3, tag="", project="", exclude="", min_score=0
     ]
 
 
+LLM_WIKI_DIR = os.environ.get("MBTA_LLM_WIKI") or os.path.expanduser("~/storage/shared/MbtA-Vault/llm-wiki/wiki")
+_LLM_WIKI_ROOT = os.path.dirname(LLM_WIKI_DIR)
+_LLM_WIKI_RUN_LOCK = threading.Lock()
+_LLM_WIKI_RUNNING = False
+
+
+def llm_wiki_status():
+    """카파시 LLM Wiki 현재 상태(문서 수·마지막 정리 시각·index.md·log.md·실행 로그) 반환."""
+    doc_count = 0
+    latest_mtime = 0.0
+    if os.path.isdir(LLM_WIKI_DIR):
+        for root, _, files in os.walk(LLM_WIKI_DIR):
+            for fn in files:
+                if fn.endswith(".md"):
+                    full = os.path.join(root, fn)
+                    try:
+                        mt = os.path.getmtime(full)
+                        if mt > latest_mtime:
+                            latest_mtime = mt
+                    except Exception:
+                        pass
+                    if fn not in ("index.md", "log.md"):
+                        doc_count += 1
+    stamp = os.path.join(_LLM_WIKI_ROOT, ".last_daily_run")
+    last_ts = 0.0
+    if os.path.exists(stamp):
+        try:
+            last_ts = float(open(stamp).read().strip() or "0")
+        except Exception:
+            last_ts = 0.0
+    best_ts = max(last_ts, latest_mtime)
+    last_run = datetime.datetime.fromtimestamp(best_ts).strftime("%m-%d %H:%M") if best_ts > 0 else "기록 없음"
+
+    def _read_tail(path, max_chars=2500):
+        try:
+            with open(path, encoding="utf-8", errors="ignore") as f:
+                txt = f.read().strip()
+            return txt[-max_chars:] if len(txt) > max_chars else txt
+        except Exception:
+            return ""
+
+    index_md = _read_tail(os.path.join(LLM_WIKI_DIR, "index.md"), 2500)
+    log_md = _read_tail(os.path.join(LLM_WIKI_DIR, "log.md"), 2000)
+    daily_log_path = os.path.expanduser("~/tools/llm-wiki-daily.log")
+    daily_log = ""
+    try:
+        with open(daily_log_path, encoding="utf-8", errors="ignore") as f:
+            daily_log = "\n".join(f.read().splitlines()[-12:])
+    except Exception:
+        pass
+    return {
+        "ok": True,
+        "doc_count": doc_count,
+        "last_run": last_run,
+        "running": _LLM_WIKI_RUNNING,
+        "index_md": index_md,
+        "log_md": log_md,
+        "daily_log": daily_log,
+    }
+
+
+def trigger_llm_wiki_run():
+    """~/tools/llm-wiki-daily.sh를 백그라운드로 즉시 1회 실행."""
+    global _LLM_WIKI_RUNNING
+    script = os.path.expanduser("~/tools/llm-wiki-daily.sh")
+    if not os.path.isfile(script):
+        return {"ok": False, "error": "llm-wiki-daily.sh 없음"}
+    with _LLM_WIKI_RUN_LOCK:
+        if _LLM_WIKI_RUNNING:
+            return {"ok": True, "started": False, "running": True}
+        _LLM_WIKI_RUNNING = True
+
+    def _worker():
+        global _LLM_WIKI_RUNNING
+        try:
+            stamp = os.path.join(_LLM_WIKI_ROOT, ".last_daily_run")
+            with open(stamp, "w") as f:
+                f.write(str(int(time.time())))
+            subprocess.run(["bash", script], timeout=300, check=False)
+        except Exception as e:
+            sys.stderr.write(f"[MbtA-Bridge] llm-wiki manual run err: {e}\n")
+        finally:
+            with _LLM_WIKI_RUN_LOCK:
+                _LLM_WIKI_RUNNING = False
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return {"ok": True, "started": True, "running": True}
+
+
+def search_llm_wiki(query, project="", limit=3):
+    """카파시 LLM Wiki(~/storage/shared/MbtA-Vault/llm-wiki/wiki/) 우선 검색. 기존 knowledge.db보다 최신 컴파일 문서를 우선 반환."""
+    if not os.path.isdir(LLM_WIKI_DIR):
+        return []
+    toks = [t.lower() for t in re.findall(r"[0-9a-zA-Z가-힣_.-]{2,}", query or "") if t]
+    if not toks and not project:
+        return []
+    hits = []
+    try:
+        for root, _, files in os.walk(LLM_WIKI_DIR):
+            for fn in files:
+                if not fn.endswith(".md") or fn == "log.md":
+                    continue
+                full = os.path.join(root, fn)
+                rel = os.path.relpath(full, LLM_WIKI_DIR)
+                try:
+                    with open(full, encoding="utf-8", errors="ignore") as f:
+                        text = f.read()
+                except Exception:
+                    continue
+                low = text.lower()
+                stem = os.path.splitext(fn)[0].lower()
+                score = 0
+                if project and stem == project.lower():
+                    score += 3
+                for t in toks:
+                    if t in stem:
+                        score += 4
+                    elif t in low:
+                        score += 2
+                if fn == "index.md" and score > 0:
+                    score = max(1, score - 2)
+                if score < 2:
+                    continue
+                # Extract first matching lines or top summary
+                lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+                title = lines[0].lstrip("# ") if lines else stem
+                matched = [ln for ln in lines[1:] if any(t in ln.lower() for t in toks)]
+                snippet = " / ".join((matched or lines[1:])[:4])[:300]
+                hits.append((score, rel, title, snippet, full))
+    except Exception:
+        return []
+    hits.sort(key=lambda x: (-x[0], x[1]))
+    return [{"score": s, "rel": rel, "title": title, "snippet": snip, "path": full} for s, rel, title, snip, full in hits[:limit]]
+
+
 def wiki_context(query, project="", exclude="", limit=3, max_chars=1400, min_score=2, strict=False):
-    """AI 요청 앞에 붙일 위키 참고 글. 질문과 맞는 노트 + 그 노트와 이어진 노트 2개까지. 맞는 게 없으면 빈 글.
-    strict(앱이 자동으로 붙일 때): 짧은 요청(`푸시`)에는 붙이지 않고, 프로젝트를 알면 그 프로젝트(와 폴더 없는 노트)만 씀"""
+    """AI 요청 앞에 붙일 위키 참고 글. 카파시 LLM Wiki를 최우선으로 조회하고, 남는 범위에 기존 knowledge.db(백업) 노트를 보조로 붙임."""
     if strict and len(re.sub(r"\s+", "", query or "")) < 6:
         return ""
+    llm_hits = search_llm_wiki(query, project=project, limit=min(2, limit))
     found = search_knowledge(query, limit=limit + 6, exclude=exclude, min_score=min_score, prefer=project)
     if strict and project:
         found = [h for h in found if (h.get("project") or "-") in (project, "-")]
     hits = [h for h in found if not _is_noise_note(h["title"])][:limit]
-    if not hits:
+    if not llm_hits and not hits:
         return ""
-    seen = {h["session_id"] for h in hits} | {exclude}
-    with KNOWLEDGE_LOCK:
-        conn = _knowledge_conn()
-        try:
-            linked = []
-            for h in hits[:2]:
-                for r in _related(conn, h["session_id"], 2):
-                    if r["id"] not in seen and len(linked) < 2:
-                        seen.add(r["id"])
-                        row = conn.execute("SELECT id, project, title, summary, tags, files, updated_at FROM notes WHERE id=?", (r["id"],)).fetchone()
-                        if row and not _is_noise_note(row[2]) and not (strict and project and (row[1] or "-") not in (project, "-")):
-                            linked.append({"session_id": row[0], "project": row[1], "title": row[2], "summary": row[3], "tags": row[4], "files": row[5], "updated_at": row[6], "linked": True})
-        finally:
-            conn.close()
-    lines = ["[작업 위키: 이 앱에 저장된 이전 작업 기록 중 관련 있는 것. 오래됐을 수 있으니 참고만 하고 지금 지시가 우선]"]
-    for h in hits + linked:
-        day = datetime.datetime.fromtimestamp((h["updated_at"] or 0) / 1000).strftime("%m-%d")
-        summ = re.sub(r"\s+", " ", h["summary"]).strip()[:220]
-        files = f" (파일: {h['files'][:80]})" if h["files"] else ""
-        lines.append(f"- {'(연결) ' if h.get('linked') else ''}{h['title'][:60]} [{h['project'] or '-'} {day}]: {summ}{files}")
+    lines = []
+    if llm_hits:
+        lines.append("[카파시 LLM 위키 (최신 컴파일 문서 · 최우선 참고)]")
+        for lh in llm_hits:
+            lines.append(f"- {lh['title'][:60]} ({lh['rel']}): {lh['snippet']}")
+    if hits:
+        seen = {h["session_id"] for h in hits} | {exclude}
+        with KNOWLEDGE_LOCK:
+            conn = _knowledge_conn()
+            try:
+                linked = []
+                for h in hits[:2]:
+                    for r in _related(conn, h["session_id"], 2):
+                        if r["id"] not in seen and len(linked) < 2:
+                            seen.add(r["id"])
+                            row = conn.execute("SELECT id, project, title, summary, tags, files, updated_at FROM notes WHERE id=?", (r["id"],)).fetchone()
+                            if row and not _is_noise_note(row[2]) and not (strict and project and (row[1] or "-") not in (project, "-")):
+                                linked.append({"session_id": row[0], "project": row[1], "title": row[2], "summary": row[3], "tags": row[4], "files": row[5], "updated_at": row[6], "linked": True})
+            finally:
+                conn.close()
+        lines.append("[작업 위키 (기존 백업 기록 · 참고용)]")
+        for h in hits + linked:
+            day = datetime.datetime.fromtimestamp((h["updated_at"] or 0) / 1000).strftime("%m-%d")
+            summ = re.sub(r"\s+", " ", h["summary"]).strip()[:220]
+            files = f" (파일: {h['files'][:80]})" if h["files"] else ""
+            lines.append(f"- {'(연결) ' if h.get('linked') else ''}{h['title'][:60]} [{h['project'] or '-'} {day}]: {summ}{files}")
     return "\n".join(lines)[:max_chars]
 
 
@@ -962,7 +1103,15 @@ def _wiki_mcp_call(name, args):
         query = str(args.get("query") or "").strip()
         if not query:
             return "검색어가 비어 있습니다."
-        return format_wiki_search(search_knowledge(query, limit=5, project=str(args.get("project") or "").strip()))
+        proj = str(args.get("project") or "").strip()
+        llm_hits = search_llm_wiki(query, project=proj, limit=3)
+        parts = []
+        if llm_hits:
+            parts.append("[카파시 LLM 위키]\n" + "\n".join(f"- {h['title']} ({h['rel']}): {h['snippet']}" for h in llm_hits))
+        legacy = format_wiki_search(search_knowledge(query, limit=5, project=proj))
+        if legacy:
+            parts.append("[기존 백업 위키]\n" + legacy)
+        return "\n\n".join(parts) if parts else "관련 위키 기록이 없습니다."
     if name == "wiki_read":
         return format_wiki_note(get_wiki_note(str(args.get("id") or "").strip()))
     if name == "wiki_write":
@@ -2202,6 +2351,9 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
         elif self.path.startswith("/global/rules"):
             self._send_json(200, read_global_rules())
             return
+        elif self.path == "/llm-wiki/status":
+            self._send_json(200, llm_wiki_status())
+            return
         elif self.path.startswith("/global/skills"):
             from urllib.parse import urlparse, parse_qs
             qs = parse_qs(urlparse(self.path).query)
@@ -2478,6 +2630,11 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
 
         if self.path == "/global/rules":
             res = write_global_rules(str(data.get("rules") or ""))
+            self._send_json(200 if res.get("ok") else 500, res)
+            return
+
+        if self.path == "/llm-wiki/run":
+            res = trigger_llm_wiki_run()
             self._send_json(200 if res.get("ok") else 500, res)
             return
 
@@ -2892,6 +3049,29 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
         sys.stderr.write("[MbtA-Bridge] " + (format % args) + "\n")
 
 
+def _llm_wiki_daily_loop():
+    """하루 1회(24시간 경과 시) 카파시 LLM Wiki 자동 정리 스크립트 실행."""
+    script = os.path.expanduser("~/tools/llm-wiki-daily.sh")
+    stamp = os.path.expanduser("~/storage/shared/MbtA-Vault/llm-wiki/.last_daily_run")
+    time.sleep(600)
+    while True:
+        try:
+            now = time.time()
+            last = 0.0
+            if os.path.exists(stamp):
+                try:
+                    last = float(open(stamp).read().strip() or "0")
+                except Exception:
+                    last = 0.0
+            if os.path.isfile(script) and (now - last) >= 86400:
+                with open(stamp, "w") as f:
+                    f.write(str(int(now)))
+                subprocess.run(["bash", script], timeout=300, check=False)
+        except Exception as e:
+            sys.stderr.write(f"[MbtA-Bridge] llm-wiki daily err: {e}\n")
+        time.sleep(3600)
+
+
 if __name__ == "__main__" and "--wiki-mcp" in sys.argv:
     wiki_mcp_main()
 elif __name__ == "__main__" and "--import-vault" in sys.argv:
@@ -2900,6 +3080,7 @@ elif __name__ == "__main__":
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 8765), BridgeHandler)
     _jobs_load()
     threading.Thread(target=_vault_backup_loop, daemon=True).start()
+    threading.Thread(target=_llm_wiki_daily_loop, daemon=True).start()
     load_or_create_bridge_token()
     if BRIDGE_REQUIRE_TOKEN:
         print(f"MbtA Bridge: X-MbtA-Token 검사 강제 (토큰 파일: {BRIDGE_TOKEN_PATH})")

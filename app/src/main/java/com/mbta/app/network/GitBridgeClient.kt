@@ -607,6 +607,42 @@ object GitBridgeClient {
         }.getOrDefault(false)
     }
 
+    /** 카파시 LLM Wiki 상태(문서 수·마지막 정리 시각·실행 여부·목차·로그) */
+    data class LlmWikiStatus(
+        val docCount: Int,
+        val lastRun: String,
+        val running: Boolean,
+        val indexMd: String,
+        val logMd: String,
+        val dailyLog: String
+    )
+
+    suspend fun fetchLlmWikiStatus(): LlmWikiStatus? = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("$BASE/llm-wiki/status").get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val o = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                LlmWikiStatus(
+                    docCount = o["doc_count"]?.jsonPrimitive?.intOrNull ?: 0,
+                    lastRun = o["last_run"]?.jsonPrimitive?.contentOrNull ?: "기록 없음",
+                    running = o["running"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    indexMd = o["index_md"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    logMd = o["log_md"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    dailyLog = o["daily_log"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                )
+            }
+        }.getOrNull()
+    }
+
+    /** 카파시 LLM Wiki 수동 정리(llm-wiki-daily.sh) 즉시 1회 트리거 */
+    suspend fun runLlmWikiNow(): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("$BASE/llm-wiki/run").post("{}".toRequestBody(jsonMedia)).build()
+            client.newCall(req).execute().use { it.isSuccessful }
+        }.getOrDefault(false)
+    }
+
     /** 모든 AI가 공통으로 쓰는 로컬 스킬 (~/.claude/skills 원본 + ~/.gemini/config/skills 링크) */
     data class LocalSkill(val name: String, val description: String, val content: String)
 
