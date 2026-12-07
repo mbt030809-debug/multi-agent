@@ -3309,6 +3309,11 @@ elif __name__ == "__main__" and "--import-vault" in sys.argv:
 elif __name__ == "__main__":
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 8765), BridgeHandler)
     _jobs_load()
+    try:
+        with open(DISPATCH_LOG, "a", encoding="utf-8") as _f:
+            _f.write(time.strftime("%Y-%m-%d %H:%M:%S") + f" BRIDGE-START v{BRIDGE_VERSION} pid={os.getpid()}\n")
+    except Exception:
+        pass
     threading.Thread(target=_llm_wiki_daily_loop, daemon=True).start()
     load_or_create_bridge_token()
     if BRIDGE_REQUIRE_TOKEN:

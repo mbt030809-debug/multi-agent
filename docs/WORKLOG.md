@@ -43,6 +43,13 @@
 
 ## 작업 기록
 
+### 2026-12-07: 질문창 손잡이·무시 저장·여러 질문 합치기·알림 정리·브리지 시작 로그
+- `ui/SessionPane.kt`: 질문창 맨 위 손잡이(드래그·탭으로 접기/열기), 높이가 손가락을 따라가고 채팅 위를 덮음(채팅은 안 움직임). `닫기`→`무시`
+- `ui/QuestionDismissals.kt`(새): `무시`한 AI 메시지 id 를 저장해 탭 이동·재시작 후에도 질문창과 `?` 배지(`SessionStatusBadge`)가 다시 뜨지 않음(0.8.71-test155에서 폰 확인). 무시는 메시지 전체 단위
+- `MainActivity.onResume`: 앱을 켜면 쌓인 알림 모두 지움
+- `scripts/mbta-bridge.py`: `AskUserQuestion` 을 여러 번 부르면 질문을 합쳐 한 창에서 차례로 묻고 마지막에 한 번에 전송(폰 확인: 3개 질문 정상). 브리지 시작 시 `dispatch.log` 에 `BRIDGE-START` 한 줄(재시작 필요)
+- 빌드는 GitHub CI(`~/.claude/CLAUDE.md` 5-1). 손잡이 드래그 느낌·알림 정리는 와이파이 연결 때 화면 확인 필요
+
 ### 2026-12-07: 세션·폴더 포커스를 파란 테두리 대신 밝은 면 대비로 전환 (0.8.71-test166, 293)
 - `ui/MainScreen.kt`·`ui/LandscapeSidebar.kt`: 선택된 세션·폴더 및 연결 폴더 프레임의 파란(`primary`) 테두리를 제거하고 차분한 뉴트럴 테두리 + 밝은 면(`surfaceVariant`/`onSurface` 톤 대비)으로 강조
 
