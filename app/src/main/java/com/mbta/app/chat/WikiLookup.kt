@@ -9,8 +9,10 @@ import com.mbta.app.model.ConnectionKind
  * 웹·API·CLI 어느 연결이든 글만 주고받으면 되므로 같은 방식으로 동작함.
  */
 object WikiLookup {
-    const val HINT = "[작업 위키 안내] 이 앱에는 이전 작업 기록 위키가 있다. 과거 작업·결정·원인을 알아야 답할 수 있을 때만 조회하고, 아니면 조회 없이 바로 답해라. " +
-        "조회하려면 답 전체를 `[[WIKI: 검색어]]` 한 줄로만 써라. 앱이 결과를 보내 준다."
+    const val HINT = "[LLM 위키 안내] 이 앱은 카파시 LLM Wiki(~/storage/shared/MbtA-Vault/llm-wiki/wiki/)를 사용한다. " +
+        "과거 결정·수치·원인·금지사항이 필요할 때만 참고하라: " +
+        "로컬 파일 도구가 있으면 `wiki/index.md`를 먼저 읽고 관련 문서·`[[링크]]`를 직접 확인하며, 중요한 결정이 확정되면 `SCHEMA.md` 규칙대로 위키와 `index.md`·`log.md`를 갱신하라. " +
+        "파일 도구가 없는 연결이면 답 전체를 `[[WIKI: 검색어]]` 한 줄로만 써서 조회하라."
     const val RESULT_TAG = "[위키 조회 결과"
     private val MARKER = Regex("""^\[\[WIKI:\s*(.{1,120}?)\s*]]$""", RegexOption.IGNORE_CASE)
 
