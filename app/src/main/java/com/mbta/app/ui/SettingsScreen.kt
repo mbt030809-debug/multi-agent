@@ -639,12 +639,34 @@ fun SettingsScreen(
                 var llmWikiQuery by remember { mutableStateOf("") }
                 var llmWikiResults by remember { mutableStateOf<List<GitBridgeClient.KnowledgeItem>>(emptyList()) }
                 var llmWikiLoading by remember { mutableStateOf(false) }
-                var llmWikiModel by remember { mutableStateOf("claude-haiku") }
+                var llmWikiModel by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getLlmWikiModel(context)) }
                 var showLlmWikiDialog by remember { mutableStateOf(false) }
                 LaunchedEffect(Unit) {
                     val fetched = GitBridgeClient.fetchLlmWikiStatus()
                     llmWikiStatus = fetched
-                    if (fetched != null) llmWikiModel = fetched.model
+                    if (fetched != null && fetched.model.isNotBlank() && fetched.model != llmWikiModel) {
+                        val oa = connections.firstOrNull {
+                            it.kind == com.mbta.app.model.ConnectionKind.OPENAI_API && it.apiKey.isNotBlank()
+                        }
+                        GitBridgeClient.saveLlmWikiConfig(
+                            model = llmWikiModel,
+                            openaiApiKey = oa?.apiKey.orEmpty(),
+                            openaiEndpoint = oa?.endpointUrl.orEmpty(),
+                            openaiModel = oa?.model.orEmpty()
+                        )
+                    }
+                }
+                // 정리 실행 중일 때 2초마다 상태를 자동 폴링해 설정창 안에서도 완료 즉시 반영
+                LaunchedEffect(llmWikiStatus?.running) {
+                    while (llmWikiStatus?.running == true) {
+                        kotlinx.coroutines.delay(2000)
+                        val updated = GitBridgeClient.fetchLlmWikiStatus()
+                        llmWikiStatus = updated
+                        if (updated?.running != true) {
+                            llmWikiGraph = GitBridgeClient.fetchLlmWikiGraph()
+                            break
+                        }
+                    }
                 }
 
                 Surface(
@@ -700,10 +722,18 @@ fun SettingsScreen(
                                         enabled = !llmWikiLoading && llmWikiStatus?.running != true,
                                         onClick = {
                                             llmWikiLoading = true
+                                            val oa = connections.firstOrNull {
+                                                it.kind == com.mbta.app.model.ConnectionKind.OPENAI_API && it.apiKey.isNotBlank()
+                                            }
                                             bridgeScope.launch {
-                                                GitBridgeClient.runLlmWikiNow()
+                                                GitBridgeClient.saveLlmWikiConfig(
+                                                    model = llmWikiModel,
+                                                    openaiApiKey = oa?.apiKey.orEmpty(),
+                                                    openaiEndpoint = oa?.endpointUrl.orEmpty(),
+                                                    openaiModel = oa?.model.orEmpty()
+                                                )
+                                                GitBridgeClient.runLlmWikiNow(force = true)
                                                 llmWikiStatus = GitBridgeClient.fetchLlmWikiStatus()
-                                                llmWikiGraph = GitBridgeClient.fetchLlmWikiGraph()
                                                 llmWikiLoading = false
                                             }
                                         },
@@ -741,6 +771,7 @@ fun SettingsScreen(
                                         selected = llmWikiModel == key,
                                         onClick = {
                                             llmWikiModel = key
+                                            com.mbta.app.data.AppPrefs.setLlmWikiModel(context, key)
                                             val oa = connections.firstOrNull {
                                                 it.kind == com.mbta.app.model.ConnectionKind.OPENAI_API && it.apiKey.isNotBlank()
                                             }
