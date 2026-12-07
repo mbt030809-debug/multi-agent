@@ -2331,7 +2331,13 @@ def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, ses
                         if isinstance(blk, dict):
                             if blk.get("type") == "tool_use":
                                 if blk.get("name") == "AskUserQuestion" and isinstance(blk.get("input"), dict):
-                                    ASK_CAPTURE[progress_key] = blk["input"]
+                                    # 질문 도구를 여러 번 부르면 마지막 것만 남지 않게 질문을 모아 한 창에서 차례로 묻게 함
+                                    prev = ASK_CAPTURE.get(progress_key)
+                                    cur = blk["input"]
+                                    if isinstance(prev, dict) and isinstance(prev.get("questions"), list) and isinstance(cur.get("questions"), list):
+                                        seen = {str(q.get("question")) for q in prev["questions"] if isinstance(q, dict)}
+                                        cur = {**prev, "questions": prev["questions"] + [q for q in cur["questions"] if not (isinstance(q, dict) and str(q.get("question")) in seen)]}
+                                    ASK_CAPTURE[progress_key] = cur
                                 append_progress(progress_key, f"🔧 도구 실행: {blk.get('name', '')}")
                             elif blk.get("type") == "text" and blk.get("text"):
                                 append_progress(progress_key, f"💬 {blk['text'][:100].replace(chr(10), ' ')}")
