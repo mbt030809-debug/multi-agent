@@ -805,8 +805,41 @@ _LLM_WIKI_RUN_LOCK = threading.Lock()
 _LLM_WIKI_RUNNING = False
 
 
+def _llm_wiki_config():
+    cfg_path = os.path.join(_LLM_WIKI_ROOT, ".wiki_config.json")
+    cfg = {"model": "claude-haiku"}
+    if os.path.exists(cfg_path):
+        try:
+            d = json.load(open(cfg_path, encoding="utf-8"))
+            if isinstance(d, dict):
+                cfg.update(d)
+        except Exception:
+            pass
+    if cfg.get("model") not in ("claude-haiku", "gemini-hydrogen", "chatgpt-default"):
+        cfg["model"] = "claude-haiku"
+    return cfg
+
+
+def save_llm_wiki_config(model="claude-haiku", openai_api_key="", openai_endpoint="", openai_model=""):
+    if model not in ("claude-haiku", "gemini-hydrogen", "chatgpt-default"):
+        model = "claude-haiku"
+    cfg = _llm_wiki_config()
+    cfg["model"] = model
+    if openai_api_key:
+        cfg["openai_api_key"] = openai_api_key
+    if openai_endpoint:
+        cfg["openai_endpoint"] = openai_endpoint
+    if openai_model:
+        cfg["openai_model"] = openai_model
+    os.makedirs(_LLM_WIKI_ROOT, exist_ok=True)
+    cfg_path = os.path.join(_LLM_WIKI_ROOT, ".wiki_config.json")
+    with open(cfg_path, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    return {"ok": True, "model": model}
+
+
 def llm_wiki_status():
-    """카파시 LLM Wiki 현재 상태(문서 수·마지막 정리 시각·index.md·log.md·실행 로그) 반환."""
+    """카파시 LLM Wiki 현재 상태(문서 수·마지막 정리 시각·모델·index.md·log.md·실행 로그) 반환."""
     doc_count = 0
     latest_mtime = 0.0
     if os.path.isdir(LLM_WIKI_DIR):
@@ -854,13 +887,14 @@ def llm_wiki_status():
         "doc_count": doc_count,
         "last_run": last_run,
         "running": _LLM_WIKI_RUNNING,
+        "model": _llm_wiki_config().get("model", "claude-haiku"),
         "index_md": index_md,
         "log_md": log_md,
         "daily_log": daily_log,
     }
 
 
-def trigger_llm_wiki_run():
+def trigger_llm_wiki_run(force=False):
     """~/tools/llm-wiki-daily.sh를 백그라운드로 즉시 1회 실행."""
     global _LLM_WIKI_RUNNING
     script = os.path.expanduser("~/tools/llm-wiki-daily.sh")
@@ -877,7 +911,8 @@ def trigger_llm_wiki_run():
             stamp = os.path.join(_LLM_WIKI_ROOT, ".last_daily_run")
             with open(stamp, "w") as f:
                 f.write(str(int(time.time())))
-            subprocess.run(["bash", script], timeout=300, check=False)
+            cmd = ["bash", script, "--force"] if force else ["bash", script]
+            subprocess.run(cmd, timeout=300, check=False)
         except Exception as e:
             sys.stderr.write(f"[MbtA-Bridge] llm-wiki manual run err: {e}\n")
         finally:
@@ -2820,7 +2855,17 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if self.path == "/llm-wiki/run":
-            res = trigger_llm_wiki_run()
+            res = trigger_llm_wiki_run(force=bool(data.get("force", True)))
+            self._send_json(200 if res.get("ok") else 500, res)
+            return
+
+        if self.path == "/llm-wiki/config":
+            res = save_llm_wiki_config(
+                model=str(data.get("model") or "claude-haiku").strip(),
+                openai_api_key=str(data.get("openai_api_key") or "").strip(),
+                openai_endpoint=str(data.get("openai_endpoint") or "").strip(),
+                openai_model=str(data.get("openai_model") or "").strip(),
+            )
             self._send_json(200 if res.get("ok") else 500, res)
             return
 

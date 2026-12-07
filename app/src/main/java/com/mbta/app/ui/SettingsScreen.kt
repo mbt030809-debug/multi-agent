@@ -639,9 +639,12 @@ fun SettingsScreen(
                 var llmWikiQuery by remember { mutableStateOf("") }
                 var llmWikiResults by remember { mutableStateOf<List<GitBridgeClient.KnowledgeItem>>(emptyList()) }
                 var llmWikiLoading by remember { mutableStateOf(false) }
+                var llmWikiModel by remember { mutableStateOf("claude-haiku") }
                 var showLlmWikiDialog by remember { mutableStateOf(false) }
                 LaunchedEffect(Unit) {
-                    llmWikiStatus = GitBridgeClient.fetchLlmWikiStatus()
+                    val fetched = GitBridgeClient.fetchLlmWikiStatus()
+                    llmWikiStatus = fetched
+                    if (fetched != null) llmWikiModel = fetched.model
                 }
 
                 Surface(
@@ -708,7 +711,7 @@ fun SettingsScreen(
                                         modifier = Modifier.height(30.dp)
                                     ) {
                                         Text(
-                                            if (llmWikiLoading || llmWikiStatus?.running == true) "정리 중…" else "지금 정리",
+                                            if (llmWikiLoading || llmWikiStatus?.running == true) "정리 중…" else "수동 정리",
                                             fontSize = 11.sp
                                         )
                                     }
@@ -724,6 +727,37 @@ fun SettingsScreen(
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            Text("정리 모델", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(
+                                    "claude-haiku" to "Claude Haiku",
+                                    "gemini-hydrogen" to "Gemini Hydrogen",
+                                    "chatgpt-default" to "ChatGPT 기본"
+                                ).forEach { (key, label) ->
+                                    FilterChip(
+                                        selected = llmWikiModel == key,
+                                        onClick = {
+                                            llmWikiModel = key
+                                            val oa = connections.firstOrNull {
+                                                it.kind == com.mbta.app.model.ConnectionKind.OPENAI_API && it.apiKey.isNotBlank()
+                                            }
+                                            bridgeScope.launch {
+                                                GitBridgeClient.saveLlmWikiConfig(
+                                                    model = key,
+                                                    openaiApiKey = oa?.apiKey.orEmpty(),
+                                                    openaiEndpoint = oa?.endpointUrl.orEmpty(),
+                                                    openaiModel = oa?.model.orEmpty()
+                                                )
+                                                llmWikiStatus = GitBridgeClient.fetchLlmWikiStatus()
+                                            }
+                                        },
+                                        label = { Text(label, fontSize = 11.sp) }
+                                    )
+                                }
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,

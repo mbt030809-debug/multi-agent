@@ -607,11 +607,12 @@ object GitBridgeClient {
         }.getOrDefault(false)
     }
 
-    /** 카파시 LLM Wiki 상태(문서 수·마지막 정리 시각·실행 여부·목차·로그) */
+    /** 카파시 LLM Wiki 상태(문서 수·마지막 정리 시각·실행 여부·정리 모델·목차·로그) */
     data class LlmWikiStatus(
         val docCount: Int,
         val lastRun: String,
         val running: Boolean,
+        val model: String = "claude-haiku",
         val indexMd: String,
         val logMd: String,
         val dailyLog: String
@@ -627,6 +628,7 @@ object GitBridgeClient {
                     docCount = o["doc_count"]?.jsonPrimitive?.intOrNull ?: 0,
                     lastRun = o["last_run"]?.jsonPrimitive?.contentOrNull ?: "기록 없음",
                     running = o["running"]?.jsonPrimitive?.booleanOrNull ?: false,
+                    model = o["model"]?.jsonPrimitive?.contentOrNull ?: "claude-haiku",
                     indexMd = o["index_md"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                     logMd = o["log_md"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                     dailyLog = o["daily_log"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -635,10 +637,30 @@ object GitBridgeClient {
         }.getOrNull()
     }
 
-    /** 카파시 LLM Wiki 수동 정리(llm-wiki-daily.sh) 즉시 1회 트리거 */
-    suspend fun runLlmWikiNow(): Boolean = withContext(Dispatchers.IO) {
+    /** 카파시 LLM Wiki 정리 모델 저장 (claude-haiku | gemini-hydrogen | chatgpt-default) */
+    suspend fun saveLlmWikiConfig(
+        model: String,
+        openaiApiKey: String = "",
+        openaiEndpoint: String = "",
+        openaiModel: String = ""
+    ): Boolean = withContext(Dispatchers.IO) {
         runCatching {
-            val req = Request.Builder().url("$BASE/llm-wiki/run").post("{}".toRequestBody(jsonMedia)).build()
+            val body = buildJsonObject {
+                put("model", JsonPrimitive(model))
+                if (openaiApiKey.isNotBlank()) put("openai_api_key", JsonPrimitive(openaiApiKey))
+                if (openaiEndpoint.isNotBlank()) put("openai_endpoint", JsonPrimitive(openaiEndpoint))
+                if (openaiModel.isNotBlank()) put("openai_model", JsonPrimitive(openaiModel))
+            }.toString()
+            val req = Request.Builder().url("$BASE/llm-wiki/config").post(body.toRequestBody(jsonMedia)).build()
+            client.newCall(req).execute().use { it.isSuccessful }
+        }.getOrDefault(false)
+    }
+
+    /** 카파시 LLM Wiki 수동 정리(llm-wiki-daily.sh --force) 즉시 1회 트리거 */
+    suspend fun runLlmWikiNow(force: Boolean = true): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = buildJsonObject { put("force", JsonPrimitive(force)) }.toString()
+            val req = Request.Builder().url("$BASE/llm-wiki/run").post(body.toRequestBody(jsonMedia)).build()
             client.newCall(req).execute().use { it.isSuccessful }
         }.getOrDefault(false)
     }
