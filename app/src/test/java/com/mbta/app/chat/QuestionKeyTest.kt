@@ -1,6 +1,7 @@
 package com.mbta.app.chat
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNotEquals
 import org.junit.Test
@@ -100,5 +101,18 @@ class QuestionKeyTest {
         val web = parseAskMarker(three.replace("{\"questions\"", "{\"web\":true,\"questions\""))!!
         assertEquals(1, web.total)
         assertTrue(web.title.contains("추가 질문 2개"))
+    }
+
+    @Test
+    fun proseMentioningAskTagDoesNotSwallowReplyOrBreakQuestionCard() {
+        val msg = "설명입니다. (현재 앱의 `<<ASK>>` 선택지 카드를 확장합니다.)\n\n어떤 형태로 할까요?\n\n" +
+            "<<ASK>>{\"question\":\"선택\",\"multiSelect\":false,\"options\":[\"옵션1\",\"옵션2\"]}<</ASK>>"
+        val stripped = com.mbta.app.agent.stripAskMarker(msg)
+        assertTrue(stripped.contains("`<<ASK>>` 선택지 카드를 확장합니다."))
+        assertTrue(stripped.contains("어떤 형태로 할까요?"))
+        assertFalse(stripped.contains("<</ASK>>"))
+        val parsed = parseAskMarker(msg)!!
+        assertEquals("선택", parsed.title)
+        assertEquals(listOf("옵션1", "옵션2"), parsed.options)
     }
 }

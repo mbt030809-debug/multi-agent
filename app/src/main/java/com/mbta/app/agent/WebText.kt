@@ -1,7 +1,7 @@
 package com.mbta.app.agent
 
 /** 웹·CLI 응답을 다루는 순수 함수 */
-private val askMarkerRegex = Regex("<<ASK>>([\\s\\S]*?)<</ASK>>")
+val askMarkerRegex = Regex("<<ASK>>\\s*(\\{(?:(?!<<ASK>>)[\\s\\S])*?\\})\\s*<</ASK>>")
 
 fun stripAskMarker(text: String): String = text.replace(askMarkerRegex, "").trim()
 
