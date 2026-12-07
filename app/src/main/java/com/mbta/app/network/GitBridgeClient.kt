@@ -643,6 +643,32 @@ object GitBridgeClient {
         }.getOrDefault(false)
     }
 
+    /** 카파시 LLM Wiki 문서 관계도 JSON ({nodes, links}) */
+    suspend fun fetchLlmWikiGraph(): String = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder().url("$BASE/llm-wiki/graph").get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching ""
+                resp.body?.string().orEmpty()
+            }
+        }.getOrDefault("")
+    }
+
+    /** 카파시 LLM Wiki 단일 문서 열람 (title to content) */
+    suspend fun fetchLlmWikiDoc(relPath: String): Pair<String, String>? = withContext(Dispatchers.IO) {
+        runCatching {
+            val enc = java.net.URLEncoder.encode(relPath, "UTF-8")
+            val req = Request.Builder().url("$BASE/llm-wiki/doc?path=$enc").get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val o = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                val title = o["title"]?.jsonPrimitive?.contentOrNull ?: relPath
+                val content = o["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                title to content
+            }
+        }.getOrNull()
+    }
+
     /** 모든 AI가 공통으로 쓰는 로컬 스킬 (~/.claude/skills 원본 + ~/.gemini/config/skills 링크) */
     data class LocalSkill(val name: String, val description: String, val content: String)
 

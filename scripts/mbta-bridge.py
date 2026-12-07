@@ -888,6 +888,67 @@ def trigger_llm_wiki_run():
     return {"ok": True, "started": True, "running": True}
 
 
+def build_llm_wiki_graph():
+    """카파시 LLM Wiki의 마크다운 문서와 [[양방향 링크]]를 force-graph JSON으로 변환."""
+    if not os.path.isdir(LLM_WIKI_DIR):
+        return {"nodes": [], "links": []}
+    docs = {}       # rel -> {title, group, text}
+    by_stem = {}    # stem.lower() -> rel
+    for root, _, files in os.walk(LLM_WIKI_DIR):
+        for fn in sorted(files):
+            if not fn.endswith(".md") or fn == "log.md":
+                continue
+            full = os.path.join(root, fn)
+            rel = os.path.relpath(full, LLM_WIKI_DIR).replace("\\", "/")
+            stem = os.path.splitext(fn)[0]
+            group = os.path.dirname(rel) or "root"
+            try:
+                text = open(full, encoding="utf-8", errors="ignore").read()
+            except Exception:
+                text = ""
+            first = next((ln.strip().lstrip("# ").strip() for ln in text.splitlines() if ln.strip()), stem)
+            docs[rel] = {"title": (first or stem)[:40], "group": group, "text": text}
+            by_stem[stem.lower()] = rel
+
+    links = []
+    seen_pairs = set()
+    degree = {r: 0 for r in docs}
+    for src, info in docs.items():
+        for raw_target in re.findall(r"\[\[([^\]|#]+)", info["text"]):
+            tkey = raw_target.strip().lower()
+            dst = by_stem.get(tkey)
+            if dst and dst != src:
+                pair = tuple(sorted((src, dst)))
+                if pair not in seen_pairs:
+                    seen_pairs.add(pair)
+                    links.append({"source": src, "target": dst, "score": 5, "rel": "링크"})
+                    degree[src] += 1
+                    degree[dst] += 1
+
+    nodes = [
+        {"id": rel, "title": info["title"], "project": info["group"], "degree": degree[rel], "center": rel == "index.md"}
+        for rel, info in docs.items()
+    ]
+    return {"nodes": nodes, "links": links}
+
+
+def read_llm_wiki_doc(rel_path):
+    """LLM_WIKI_DIR 내부 마크다운 문서 1건 안전하게 읽기."""
+    clean = (rel_path or "").strip().lstrip("/")
+    if not clean:
+        return {"ok": False, "error": "경로 없음"}
+    base = os.path.realpath(LLM_WIKI_DIR)
+    target = os.path.realpath(os.path.join(base, clean))
+    if not (target == base or target.startswith(base + os.sep)) or not os.path.isfile(target):
+        return {"ok": False, "error": "문서를 찾을 수 없음"}
+    try:
+        text = open(target, encoding="utf-8", errors="ignore").read()
+        first = next((ln.strip().lstrip("# ").strip() for ln in text.splitlines() if ln.strip()), os.path.basename(target))
+        return {"ok": True, "path": clean, "title": first, "content": text}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
 def search_llm_wiki(query, project="", limit=3):
     """카파시 LLM Wiki(~/storage/shared/MbtA-Vault/llm-wiki/wiki/) 우선 검색. 기존 knowledge.db보다 최신 컴파일 문서를 우선 반환."""
     if not os.path.isdir(LLM_WIKI_DIR):
@@ -2353,6 +2414,15 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             return
         elif self.path == "/llm-wiki/status":
             self._send_json(200, llm_wiki_status())
+            return
+        elif self.path == "/llm-wiki/graph":
+            self._send_json(200, build_llm_wiki_graph())
+            return
+        elif self.path.startswith("/llm-wiki/doc"):
+            from urllib.parse import urlparse, parse_qs
+            qs = parse_qs(urlparse(self.path).query)
+            res = read_llm_wiki_doc((qs.get("path") or [""])[0])
+            self._send_json(200 if res.get("ok") else 404, res)
             return
         elif self.path.startswith("/global/skills"):
             from urllib.parse import urlparse, parse_qs
