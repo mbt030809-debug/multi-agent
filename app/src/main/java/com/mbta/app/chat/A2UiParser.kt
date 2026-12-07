@@ -1,0 +1,360 @@
+package com.mbta.app.chat
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** A2UI 바인딩 값: 고정 리터럴 또는 데이터 모델 경로(`@path` / `path`) */
+sealed class A2UiValue {
+    data class Literal(val value: Any?) : A2UiValue()
+    data class Path(val path: String) : A2UiValue()
+}
+
+data class A2UiAction(
+    val name: String,
+    val context: Map<String, A2UiValue> = emptyMap()
+)
+
+data class A2UiTab(
+    val title: A2UiValue,
+    val child: String
+)
+
+data class A2UiOption(
+    val label: A2UiValue,
+    val value: String
+)
+
+data class A2UiComponent(
+    val id: String,
+    val type: String,
+    val child: String? = null,
+    val children: List<String> = emptyList(),
+    val text: A2UiValue? = null,
+    val label: A2UiValue? = null,
+    val value: A2UiValue? = null,
+    val variant: String = "",
+    val justify: String = "",
+    val align: String = "",
+    val iconName: A2UiValue? = null,
+    val min: Float = 0f,
+    val max: Float = 100f,
+    val tabs: List<A2UiTab> = emptyList(),
+    val options: List<A2UiOption> = emptyList(),
+    val action: A2UiAction? = null,
+    val axis: String = "horizontal"
+)
+
+data class A2UiSurface(
+    val surfaceId: String,
+    val rootId: String,
+    val components: Map<String, A2UiComponent>,
+    val initialData: Map<String, Any?>
+)
+
+/**
+ * A2UI (v1.0 / v0.9) 선언형 JSON·JSONL 메시지 파서 및 데이터 모델 경로 유틸.
+ * 순수 Kotlin + org.json 만 사용해 JVM 단위 테스트가 가능하다.
+ */
+object A2UiParser {
+
+    fun parse(raw: String): A2UiSurface? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val messages = extractMessages(trimmed)
+        if (messages.isEmpty()) return null
+
+        var surfaceId = "default"
+        var rootId: String? = null
+        val components = linkedMapOf<String, A2UiComponent>()
+        val dataModel = linkedMapOf<String, Any?>()
+
+        for (msg in messages) {
+            msg.optJSONObject("createSurface")?.let { cs ->
+                cs.optString("surfaceId").takeIf { it.isNotBlank() }?.let { surfaceId = it }
+                cs.optString("root").takeIf { it.isNotBlank() }?.let { rootId = it }
+            }
+            msg.optJSONObject("beginRendering")?.let { br ->
+                br.optString("surfaceId").takeIf { it.isNotBlank() }?.let { surfaceId = it }
+                br.optString("root").takeIf { it.isNotBlank() }?.let { rootId = it }
+            }
+            val compContainer = msg.optJSONObject("updateComponents")
+                ?: msg.optJSONObject("surfaceUpdate")
+                ?: msg.takeIf { it.has("components") }
+            if (compContainer != null) {
+                compContainer.optString("surfaceId").takeIf { it.isNotBlank() }?.let { surfaceId = it }
+                compContainer.optString("root").takeIf { it.isNotBlank() }?.let { rootId = it }
+                val arr = compContainer.optJSONArray("components")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        parseComponent(obj)?.let { c -> components[c.id] = c }
+                    }
+                }
+            }
+            val dataContainer = msg.optJSONObject("updateDataModel")
+                ?: msg.optJSONObject("dataModelUpdate")
+            if (dataContainer != null) {
+                val path = dataContainer.optString("path", "")
+                val value = dataContainer.opt("value")
+                if (path.isBlank() || path == "/") {
+                    if (value is JSONObject) {
+                        val map = jsonToAny(value) as? Map<*, *>
+                        map?.forEach { (k, v) -> if (k is String) dataModel[k] = v }
+                    }
+                } else {
+                    setPath(dataModel, path, jsonToAny(value))
+                }
+            }
+        }
+
+        if (components.isEmpty()) return null
+        val resolvedRoot = rootId?.takeIf { it in components }
+            ?: "root".takeIf { it in components }
+            ?: components.keys.first()
+        return A2UiSurface(
+            surfaceId = surfaceId,
+            rootId = resolvedRoot,
+            components = components,
+            initialData = dataModel
+        )
+    }
+
+    private fun extractMessages(trimmed: String): List<JSONObject> {
+        // 1. JSON 배열: [ {...}, {...} ]
+        if (trimmed.startsWith("[")) {
+            val arr = runCatching { JSONArray(trimmed) }.getOrNull() ?: return emptyList()
+            return (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+        }
+        // 2. 단일 JSON 객체 또는 { "messages": [...] }
+        val singleObj = runCatching { JSONObject(trimmed) }.getOrNull()
+        if (singleObj != null) {
+            val inner = singleObj.optJSONArray("messages")
+            return if (inner != null) {
+                (0 until inner.length()).mapNotNull { inner.optJSONObject(it) }
+            } else {
+                listOf(singleObj)
+            }
+        }
+        // 3. JSONL (줄마다 JSON 객체 1개)
+        return trimmed.lineSequence()
+            .map { it.trim() }
+            .filter { it.startsWith("{") && it.endsWith("}") }
+            .mapNotNull { line -> runCatching { JSONObject(line) }.getOrNull() }
+            .toList()
+    }
+
+    private fun parseComponent(obj: JSONObject): A2UiComponent? {
+        val id = obj.optString("id").trim()
+        if (id.isEmpty()) return null
+        // v1.0: "component": "Text", props at top level
+        // v0.8/0.9 legacy: "component": { "Text": { ... } }
+        val rawComp = obj.opt("component")
+        val type: String
+        val props: JSONObject
+        when (rawComp) {
+            is String -> {
+                type = rawComp
+                props = obj
+            }
+            is JSONObject -> {
+                val firstKey = rawComp.keys().asSequence().firstOrNull() ?: return null
+                type = firstKey
+                props = rawComp.optJSONObject(firstKey) ?: obj
+            }
+            else -> return null
+        }
+
+        val children = buildList {
+            val rawChildren = props.opt("children")
+            when (rawChildren) {
+                is JSONArray -> {
+                    for (i in 0 until rawChildren.length()) {
+                        rawChildren.optString(i).takeIf { it.isNotBlank() }?.let { add(it) }
+                    }
+                }
+                is JSONObject -> {
+                    val explicit = rawChildren.optJSONArray("explicitList")
+                    if (explicit != null) {
+                        for (i in 0 until explicit.length()) {
+                            explicit.optString(i).takeIf { it.isNotBlank() }?.let { add(it) }
+                        }
+                    }
+                }
+            }
+        }
+
+        val tabs = buildList {
+            val arr = props.optJSONArray("tabs") ?: props.optJSONArray("tabItems")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val t = arr.optJSONObject(i) ?: continue
+                    val title = parseValue(t.opt("title")) ?: A2UiValue.Literal("탭 ${i + 1}")
+                    val ch = t.optString("child").trim()
+                    if (ch.isNotEmpty()) add(A2UiTab(title, ch))
+                }
+            }
+        }
+
+        val options = buildList {
+            val arr = props.optJSONArray("options")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val item = arr.opt(i)
+                    when (item) {
+                        is JSONObject -> {
+                            val lbl = parseValue(item.opt("label")) ?: A2UiValue.Literal(item.optString("value"))
+                            val v = item.optString("value").ifBlank { item.optString("label") }
+                            if (v.isNotBlank()) add(A2UiOption(lbl, v))
+                        }
+                        is String -> if (item.isNotBlank()) add(A2UiOption(A2UiValue.Literal(item), item))
+                    }
+                }
+            }
+        }
+
+        return A2UiComponent(
+            id = id,
+            type = type,
+            child = props.optString("child").takeIf { it.isNotBlank() },
+            children = children,
+            text = parseValue(props.opt("text")),
+            label = parseValue(props.opt("label")),
+            value = parseValue(props.opt("value") ?: props.opt("selections")),
+            variant = props.optString("variant").ifBlank { props.optString("usageHint") },
+            justify = props.optString("justify").ifBlank { props.optString("distribution") },
+            align = props.optString("align").ifBlank { props.optString("alignment") },
+            iconName = parseValue(props.opt("name")),
+            min = props.optDouble("min", 0.0).toFloat(),
+            max = props.optDouble("max", 100.0).toFloat(),
+            tabs = tabs,
+            options = options,
+            action = parseAction(props.optJSONObject("action")),
+            axis = props.optString("axis", "horizontal")
+        )
+    }
+
+    private fun parseValue(raw: Any?): A2UiValue? {
+        if (raw == null || raw === JSONObject.NULL) return null
+        if (raw is JSONObject) {
+            val path = raw.optString("@path").ifBlank { raw.optString("path") }
+            if (path.isNotBlank()) return A2UiValue.Path(path)
+            if (raw.has("literalString")) return A2UiValue.Literal(raw.optString("literalString"))
+            if (raw.has("literalNumber")) return A2UiValue.Literal(raw.optDouble("literalNumber"))
+            if (raw.has("literalBoolean")) return A2UiValue.Literal(raw.optBoolean("literalBoolean"))
+            return A2UiValue.Literal(jsonToAny(raw))
+        }
+        return A2UiValue.Literal(jsonToAny(raw))
+    }
+
+    private fun parseAction(obj: JSONObject?): A2UiAction? {
+        if (obj == null) return null
+        val target = obj.optJSONObject("event") ?: obj
+        val name = target.optString("name").trim()
+        if (name.isEmpty()) return null
+        val ctxMap = linkedMapOf<String, A2UiValue>()
+        val ctxObj = target.optJSONObject("context")
+        if (ctxObj != null) {
+            ctxObj.keys().forEach { k ->
+                parseValue(ctxObj.opt(k))?.let { ctxMap[k] = it }
+            }
+        } else {
+            val ctxArr = target.optJSONArray("context")
+            if (ctxArr != null) {
+                for (i in 0 until ctxArr.length()) {
+                    val entry = ctxArr.optJSONObject(i) ?: continue
+                    val k = entry.optString("key").trim()
+                    val v = parseValue(entry.opt("value"))
+                    if (k.isNotEmpty() && v != null) ctxMap[k] = v
+                }
+            }
+        }
+        return A2UiAction(name = name, context = ctxMap)
+    }
+
+    private fun jsonToAny(raw: Any?): Any? = when (raw) {
+        null, JSONObject.NULL -> null
+        is JSONObject -> {
+            val m = linkedMapOf<String, Any?>()
+            raw.keys().forEach { k -> m[k] = jsonToAny(raw.opt(k)) }
+            m
+        }
+        is JSONArray -> (0 until raw.length()).map { jsonToAny(raw.opt(it)) }
+        else -> raw
+    }
+
+    fun resolveValue(value: A2UiValue?, model: Map<String, Any?>): Any? = when (value) {
+        null -> null
+        is A2UiValue.Literal -> value.value
+        is A2UiValue.Path -> resolvePath(model, value.path)
+    }
+
+    fun resolveString(value: A2UiValue?, model: Map<String, Any?>): String =
+        resolveValue(value, model)?.toString().orEmpty()
+
+    fun resolveBoolean(value: A2UiValue?, model: Map<String, Any?>): Boolean = when (val v = resolveValue(value, model)) {
+        is Boolean -> v
+        is String -> v.equals("true", ignoreCase = true)
+        is Number -> v.toDouble() != 0.0
+        else -> false
+    }
+
+    fun resolveFloat(value: A2UiValue?, model: Map<String, Any?>, default: Float = 0f): Float = when (val v = resolveValue(value, model)) {
+        is Number -> v.toFloat()
+        is String -> v.toFloatOrNull() ?: default
+        else -> default
+    }
+
+    fun resolvePath(model: Map<String, Any?>, path: String): Any? {
+        val parts = path.trim().trimStart('/').split('/').filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return model
+        var cur: Any? = model
+        for (p in parts) {
+            cur = when (cur) {
+                is Map<*, *> -> cur[p]
+                is List<*> -> p.toIntOrNull()?.let { cur.getOrNull(it) }
+                else -> return null
+            }
+        }
+        return cur
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun setPath(model: MutableMap<String, Any?>, path: String, newValue: Any?) {
+        val parts = path.trim().trimStart('/').split('/').filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return
+        if (parts.size == 1) {
+            model[parts[0]] = newValue
+            return
+        }
+        var cur: MutableMap<String, Any?> = model
+        for (i in 0 until parts.lastIndex) {
+            val key = parts[i]
+            val existing = cur[key]
+            val next = when (existing) {
+                is MutableMap<*, *> -> existing as MutableMap<String, Any?>
+                is Map<*, *> -> LinkedHashMap(existing as Map<String, Any?>).also { cur[key] = it }
+                else -> LinkedHashMap<String, Any?>().also { cur[key] = it }
+            }
+            cur = next
+        }
+        cur[parts.last()] = newValue
+    }
+
+    /** 사용자가 버튼을 눌렀을 때 AI에게 보낼 표준 액션 메시지 생성 */
+    fun formatActionMessage(action: A2UiAction, model: Map<String, Any?>): String {
+        if (action.context.isEmpty()) return "[A2UI 액션: ${action.name}]"
+        val jsonObj = JSONObject()
+        action.context.forEach { (k, v) ->
+            val resolved = resolveValue(v, model)
+            jsonObj.put(k, anyToJson(resolved))
+        }
+        return "[A2UI 액션: ${action.name}] $jsonObj"
+    }
+
+    private fun anyToJson(v: Any?): Any = when (v) {
+        null -> JSONObject.NULL
+        is Map<*, *> -> JSONObject().apply { v.forEach { (k, item) -> if (k is String) put(k, anyToJson(item)) } }
+        is Iterable<*> -> JSONArray().apply { v.forEach { put(anyToJson(it)) } }
+        else -> v
+    }
+}

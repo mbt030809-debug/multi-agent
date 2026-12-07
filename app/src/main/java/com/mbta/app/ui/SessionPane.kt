@@ -826,7 +826,8 @@ fun SessionPane(
                         onRetryLast = onRetryLast,
                         onQuoteToInput = { quoted ->
                             inputText = if (inputText.isBlank()) quoted else "$inputText\n$quoted"
-                        }
+                        },
+                        onA2UiAction = onSendMessage
                     )
                 }
             }
@@ -2227,7 +2228,8 @@ private fun ChatBubble(
     fontScale: Float = 1f,
     isStreaming: Boolean = false,
     onRetryLast: () -> Unit,
-    onQuoteToInput: (String) -> Unit = {}
+    onQuoteToInput: (String) -> Unit = {},
+    onA2UiAction: (String) -> Unit = {}
 ) {
     when (message.role) {
         MessageRole.SYSTEM -> {
@@ -2363,7 +2365,7 @@ private fun ChatBubble(
                             if (progressSection != null) {
                                 if (progressSection.prefixText.isNotEmpty()) {
                                     SelectionContainer {
-                                        FormattedMessageContent(text = progressSection.prefixText, isCli = isCli, fontScale = fontScale)
+                                        FormattedMessageContent(text = progressSection.prefixText, isCli = isCli, fontScale = fontScale, onA2UiAction = onA2UiAction)
                                     }
                                     Spacer(modifier = Modifier.height(4.dp))
                                 }
@@ -2374,7 +2376,7 @@ private fun ChatBubble(
                                 )
                             } else if (displayBody.isNotEmpty()) {
                                 SelectionContainer {
-                                    FormattedMessageContent(text = displayBody, isCli = isCli, fontScale = fontScale)
+                                    FormattedMessageContent(text = displayBody, isCli = isCli, fontScale = fontScale, onA2UiAction = onA2UiAction)
                                 }
                             }
                             if (!isStreaming && !message.isError) {
@@ -2421,7 +2423,7 @@ private fun ChatBubble(
 }
 
 @Composable
-private fun FormattedMessageContent(text: String, isCli: Boolean, fontScale: Float = 1f) {
+private fun FormattedMessageContent(text: String, isCli: Boolean, fontScale: Float = 1f, onA2UiAction: (String) -> Unit = {}) {
     val clipboard = LocalClipboardManager.current
     val segments = remember(text) {
         val result = mutableListOf<Triple<Boolean, String, String>>()
@@ -2459,6 +2461,8 @@ private fun FormattedMessageContent(text: String, isCli: Boolean, fontScale: Flo
                 MarkdownText(body, fontScale)
             } else if (lang.equals("mermaid", ignoreCase = true)) {
                 MermaidBlock(body)
+            } else if (lang.equals("a2ui", ignoreCase = true)) {
+                A2UiBlock(body, fontScale = fontScale, onAction = onA2UiAction)
             } else {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
