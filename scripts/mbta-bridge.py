@@ -370,12 +370,12 @@ def _is_noise_note(title):
 
 
 def _auto_record(session_id, prompt, resp_text, cwd):
-    """CLI 답이 끝날 때마다 불림. 압축 요청 같은 앱 내부 요청은 노트로 남기지 않음."""
+    """CLI 답이 끝날 때마다 불림. 노이즈를 제외하고 카파시 LLM Wiki raw/daily/에 불변 원본으로 기록."""
     q = _note_prompt(prompt)
     if not q or _is_noise_note(q) or len(q.strip()) < 6:  # 짧은 명령("푸시" 등)은 저장하지 않음
         return
-    proj, gfiles, gcommit = _git_context(cwd)
-    record_knowledge(session_id, q.split("\n")[0][:80], f"Q: {q[:200]}\nA: {resp_text[:500]}", files=gfiles, project=proj, commit_hash=gcommit)
+    proj, gfiles, _ = _git_context(cwd)
+    _append_llm_raw(q.split("\n")[0][:90], f"Q: {q[:200]}\nA: {resp_text[:500]}", project=proj, files=gfiles)
 
 
 def record_knowledge(session_id, title, summary, files=None, tags="", project="", commit_hash="", parent_session_id=""):
@@ -995,43 +995,169 @@ def search_llm_wiki(query, project="", limit=3):
     return [{"score": s, "rel": rel, "title": title, "snippet": snip, "path": full} for s, rel, title, snip, full in hits[:limit]]
 
 
+def _append_llm_raw(title, summary, project="", files=None, tags=""):
+    """카파시 LLM Wiki의 불변 원본(raw/daily/YYYY-MM-DD.md)에 새 작업 기록 추가."""
+    t = (title or "").strip()
+    s = (summary or "").strip()
+    if not t or not s or _is_noise_note(t):
+        return
+    raw_dir = os.path.join(_LLM_WIKI_ROOT, "raw", "daily")
+    os.makedirs(raw_dir, exist_ok=True)
+    now_dt = datetime.datetime.now()
+    fpath = os.path.join(raw_dir, f"{now_dt.strftime('%Y-%m-%d')}.md")
+    proj = (project or "general").strip() or "general"
+    files_str = ", ".join(files) if isinstance(files, list) else str(files or "")
+    try:
+        with KNOWLEDGE_LOCK:
+            new_file = not os.path.exists(fpath)
+            with open(fpath, "a", encoding="utf-8") as f:
+                if new_file:
+                    f.write(f"# Daily Raw Snapshot ({now_dt.strftime('%Y-%m-%d')})\n\n")
+                f.write(f"## [{now_dt.strftime('%Y-%m-%d %H:%M')}] [{proj}] {t[:90]}\n")
+                if tags:
+                    f.write(f"- 태그: {tags}\n")
+                if files_str:
+                    f.write(f"- 파일: {files_str}\n")
+                f.write(f"- 요약: {s[:800]}\n\n")
+    except Exception as e:
+        sys.stderr.write(f"[MbtA-Bridge] append llm raw err: {e}\n")
+
+
+def write_llm_wiki_doc(title, body, project="", tags=""):
+    """카파시 LLM Wiki(wiki/projects/ 또는 wiki/concepts/)에 문서 작성·병합 후 index.md·log.md 갱신."""
+    title = (title or "").strip()[:120]
+    body = (body or "").strip()
+    if not title or not body:
+        raise ValueError("title 과 body 는 비어 있을 수 없습니다.")
+    proj = (project or "").strip()
+    tags_str = (tags or "").strip()
+    sub = "projects" if proj else "concepts"
+    target_dir = os.path.join(LLM_WIKI_DIR, sub)
+    os.makedirs(target_dir, exist_ok=True)
+    stem_src = proj if proj else title
+    slug = re.sub(r"[^\w가-힣-]+", "-", stem_src).strip("-")[:60] or "note"
+    fpath = os.path.join(target_dir, f"{slug}.md")
+    rel = f"{sub}/{slug}.md"
+    today = datetime.datetime.now().strftime("%Y-%m-%d")
+
+    with KNOWLEDGE_LOCK:
+        if os.path.exists(fpath):
+            with open(fpath, "a", encoding="utf-8") as f:
+                f.write(f"\n## [{today}] {title}\n")
+                if tags_str:
+                    f.write(f"- 태그: {tags_str}\n")
+                f.write(f"{body}\n")
+        else:
+            lines = [f"# {title}", ""]
+            if proj:
+                lines.append(f"- **프로젝트**: `{proj}`")
+            if tags_str:
+                lines.append(f"- **태그**: {tags_str}")
+            lines += ["- **관련 문서**: [[workflow-and-rules]]", "", body, "", "## 변경 이력", f"- `{today}`: 최초 작성.", ""]
+            with open(fpath, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines))
+
+        # index.md 동기화 (없을 때만 한 줄 추가)
+        idx_path = os.path.join(LLM_WIKI_DIR, "index.md")
+        try:
+            idx_txt = open(idx_path, encoding="utf-8").read() if os.path.exists(idx_path) else "# LLM Wiki Index\n\n"
+            if f"[[{slug}]]" not in idx_txt:
+                one_line = re.sub(r"\s+", " ", body).strip()[:80]
+                with open(idx_path, "a", encoding="utf-8") as f:
+                    f.write(f"\n- [[{slug}]] — {title}: {one_line}\n")
+        except Exception:
+            pass
+
+        # log.md 기록
+        log_path = os.path.join(LLM_WIKI_DIR, "log.md")
+        try:
+            old_log = open(log_path, encoding="utf-8").read() if os.path.exists(log_path) else "# LLM Wiki Change Log\n"
+            entry = f"- **{today} (Write: `{rel}`)**: {title}\n"
+            if old_log.startswith("# "):
+                first_nl = old_log.find("\n")
+                new_log = old_log[:first_nl + 1] + "\n" + entry + old_log[first_nl + 1:].lstrip("\n")
+            else:
+                new_log = "# LLM Wiki Change Log\n\n" + entry + old_log
+            with open(log_path, "w", encoding="utf-8") as f:
+                f.write(new_log)
+        except Exception:
+            pass
+    return rel, fpath
+
+
+def search_llm_wiki_compat(query, limit=5, project=""):
+    """기존 /knowledge/search 응답 호환 형식으로 카파시 LLM Wiki 검색."""
+    hits = search_llm_wiki(query, project=project, limit=limit)
+    out = []
+    for h in hits:
+        try:
+            mt = int(os.path.getmtime(h["path"]) * 1000)
+        except Exception:
+            mt = 0
+        grp = os.path.dirname(h["rel"]) or "wiki"
+        out.append({
+            "session_id": h["rel"],
+            "project": grp,
+            "title": h["title"],
+            "summary": h["snippet"],
+            "tags": "",
+            "files": h["rel"],
+            "updated_at": mt,
+        })
+    return out
+
+
+def get_llm_wiki_note_compat(doc_id):
+    """기존 /knowledge/note 응답 호환 형식으로 카파시 LLM Wiki 단일 문서 + 링크·백링크 반환."""
+    res = read_llm_wiki_doc(doc_id)
+    if not res.get("ok"):
+        # stem 이름으로 들어온 경우 탐색
+        want = (doc_id or "").strip().lower()
+        if want and os.path.isdir(LLM_WIKI_DIR):
+            for root, _, files in os.walk(LLM_WIKI_DIR):
+                for fn in files:
+                    if fn.endswith(".md") and os.path.splitext(fn)[0].lower() == want:
+                        rel = os.path.relpath(os.path.join(root, fn), LLM_WIKI_DIR).replace("\\", "/")
+                        res = read_llm_wiki_doc(rel)
+                        break
+    if not res.get("ok"):
+        return None
+    rel = res["path"]
+    g = build_llm_wiki_graph()
+    titles = {n["id"]: n["title"] for n in g["nodes"]}
+    links, backlinks = [], []
+    for lk in g["links"]:
+        if lk["source"] == rel:
+            links.append({"id": lk["target"], "title": titles.get(lk["target"], lk["target"]), "rel": lk["rel"], "exists": True})
+        elif lk["target"] == rel:
+            backlinks.append({"id": lk["source"], "title": titles.get(lk["source"], lk["source"]), "rel": lk["rel"], "exists": True})
+    full = os.path.join(LLM_WIKI_DIR, rel)
+    mt = int(os.path.getmtime(full) * 1000) if os.path.exists(full) else 0
+    return {
+        "id": rel,
+        "project": os.path.dirname(rel) or "wiki",
+        "title": res["title"],
+        "summary": res["content"],
+        "tags": "",
+        "files": rel,
+        "updated_at": mt,
+        "links": links,
+        "backlinks": backlinks,
+        "related": [],
+        "revisions": [],
+    }
+
+
 def wiki_context(query, project="", exclude="", limit=3, max_chars=1400, min_score=2, strict=False):
-    """AI 요청 앞에 붙일 위키 참고 글. 카파시 LLM Wiki를 최우선으로 조회하고, 남는 범위에 기존 knowledge.db(백업) 노트를 보조로 붙임."""
+    """AI 요청 앞에 붙일 카파시 LLM Wiki 참고 글 (구 knowledge.db 의존성 제거)."""
     if strict and len(re.sub(r"\s+", "", query or "")) < 6:
         return ""
-    llm_hits = search_llm_wiki(query, project=project, limit=min(2, limit))
-    found = search_knowledge(query, limit=limit + 6, exclude=exclude, min_score=min_score, prefer=project)
-    if strict and project:
-        found = [h for h in found if (h.get("project") or "-") in (project, "-")]
-    hits = [h for h in found if not _is_noise_note(h["title"])][:limit]
-    if not llm_hits and not hits:
+    llm_hits = search_llm_wiki(query, project=project, limit=limit)
+    if not llm_hits:
         return ""
-    lines = []
-    if llm_hits:
-        lines.append("[카파시 LLM 위키 (최신 컴파일 문서 · 최우선 참고)]")
-        for lh in llm_hits:
-            lines.append(f"- {lh['title'][:60]} ({lh['rel']}): {lh['snippet']}")
-    if hits:
-        seen = {h["session_id"] for h in hits} | {exclude}
-        with KNOWLEDGE_LOCK:
-            conn = _knowledge_conn()
-            try:
-                linked = []
-                for h in hits[:2]:
-                    for r in _related(conn, h["session_id"], 2):
-                        if r["id"] not in seen and len(linked) < 2:
-                            seen.add(r["id"])
-                            row = conn.execute("SELECT id, project, title, summary, tags, files, updated_at FROM notes WHERE id=?", (r["id"],)).fetchone()
-                            if row and not _is_noise_note(row[2]) and not (strict and project and (row[1] or "-") not in (project, "-")):
-                                linked.append({"session_id": row[0], "project": row[1], "title": row[2], "summary": row[3], "tags": row[4], "files": row[5], "updated_at": row[6], "linked": True})
-            finally:
-                conn.close()
-        lines.append("[작업 위키 (기존 백업 기록 · 참고용)]")
-        for h in hits + linked:
-            day = datetime.datetime.fromtimestamp((h["updated_at"] or 0) / 1000).strftime("%m-%d")
-            summ = re.sub(r"\s+", " ", h["summary"]).strip()[:220]
-            files = f" (파일: {h['files'][:80]})" if h["files"] else ""
-            lines.append(f"- {'(연결) ' if h.get('linked') else ''}{h['title'][:60]} [{h['project'] or '-'} {day}]: {summ}{files}")
+    lines = ["[카파시 LLM 위키 (최신 컴파일 문서 · 참고용, 지금 지시가 우선)]"]
+    for lh in llm_hits:
+        lines.append(f"- {lh['title'][:60]} ({lh['rel']}): {lh['snippet']}")
     return "\n".join(lines)[:max_chars]
 
 
@@ -1165,19 +1291,12 @@ def _wiki_mcp_call(name, args):
         if not query:
             return "검색어가 비어 있습니다."
         proj = str(args.get("project") or "").strip()
-        llm_hits = search_llm_wiki(query, project=proj, limit=3)
-        parts = []
-        if llm_hits:
-            parts.append("[카파시 LLM 위키]\n" + "\n".join(f"- {h['title']} ({h['rel']}): {h['snippet']}" for h in llm_hits))
-        legacy = format_wiki_search(search_knowledge(query, limit=5, project=proj))
-        if legacy:
-            parts.append("[기존 백업 위키]\n" + legacy)
-        return "\n\n".join(parts) if parts else "관련 위키 기록이 없습니다."
+        return format_wiki_search(search_llm_wiki_compat(query, limit=5, project=proj))
     if name == "wiki_read":
-        return format_wiki_note(get_wiki_note(str(args.get("id") or "").strip()))
+        return format_wiki_note(get_llm_wiki_note_compat(str(args.get("id") or "").strip()))
     if name == "wiki_write":
-        nid, path = write_wiki_note(args.get("title"), args.get("body"), args.get("project"), args.get("tags"))
-        return f"저장했습니다. id: {nid} · 파일: {path}"
+        nid, path = write_llm_wiki_doc(args.get("title"), args.get("body"), args.get("project"), args.get("tags"))
+        return f"카파시 위키에 저장했습니다. id: {nid} · 파일: {path}"
     raise KeyError(name)
 
 
@@ -2558,12 +2677,12 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             from urllib.parse import urlparse, parse_qs
             qs = parse_qs(urlparse(self.path).query)
             q = (qs.get("q") or [""])[0]
-            limit = int((qs.get("limit") or ["3"])[0] or 3)
-            self._send_json(200, {"results": search_knowledge(q, limit=limit, tag=(qs.get("tag") or [""])[0], project=(qs.get("project") or [""])[0])})
+            limit = int((qs.get("limit") or ["5"])[0] or 5)
+            self._send_json(200, {"results": search_llm_wiki_compat(q, limit=limit, project=(qs.get("project") or [""])[0])})
             return
         elif self.path.startswith("/knowledge/note"):
             from urllib.parse import urlparse, parse_qs
-            note = get_wiki_note((parse_qs(urlparse(self.path).query).get("id") or [""])[0])
+            note = get_llm_wiki_note_compat((parse_qs(urlparse(self.path).query).get("id") or [""])[0])
             self._send_json(200 if note else 404, note or {"error": "not found"})
             return
         elif self.path.startswith("/knowledge/context"):
@@ -2575,13 +2694,10 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(200, {"context": ctx})
             return
         elif self.path.startswith("/knowledge/tags"):
-            self._send_json(200, list_wiki_tags())
+            self._send_json(200, [])
             return
         elif self.path.startswith("/knowledge/graph"):
-            from urllib.parse import urlparse, parse_qs
-            qs = parse_qs(urlparse(self.path).query)
-            limit = int((qs.get("limit") or ["25"])[0] or 25)
-            self._send_json(200, build_knowledge_graph(limit=limit, center=(qs.get("center") or [""])[0]))
+            self._send_json(200, build_llm_wiki_graph())
             return
         elif self.path.startswith("/commands"):
             from urllib.parse import urlparse, parse_qs
@@ -2886,36 +3002,29 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if self.path == "/knowledge/record":
-            sid = (data.get("session_id") or data.get("mbta_session_id") or "").strip()
-            title = (data.get("title") or sid).strip()
+            title = (data.get("title") or data.get("session_id") or "").strip()
             summary = (data.get("summary") or "").strip()
             files = data.get("files") if isinstance(data.get("files"), list) else []
             tags = (data.get("tags") or "").strip()
             project = (data.get("project") or "").strip()
-            parent = (data.get("parent_session_id") or "").strip()
-            record_knowledge(sid, title, summary, files=files, tags=tags, project=project, parent_session_id=parent)
+            _append_llm_raw(title, summary, project=project, files=files, tags=tags)
             self._send_json(200, {"ok": True})
             return
 
         if self.path == "/knowledge/write":
             try:
-                nid, path = write_wiki_note(data.get("title"), data.get("body"), data.get("project"), data.get("tags"))
+                nid, path = write_llm_wiki_doc(data.get("title"), data.get("body"), data.get("project"), data.get("tags"))
                 self._send_json(200, {"ok": True, "id": nid, "path": path})
             except ValueError as e:
                 self._send_json(400, {"ok": False, "error": str(e)})
             return
 
         if self.path == "/knowledge/export":
-            self._send_json(200, export_all_wiki())
+            self._send_json(200, {"ok": True, "exported": llm_wiki_status().get("doc_count", 0)})
             return
         if self.path == "/knowledge/refine":
-            limit = int(data.get("limit") or 5)
-            model = (data.get("model") or "").strip()
-            api_key = (data.get("api_key") or "").strip()
-            endpoint_url = (data.get("endpoint_url") or "").strip()
-            kind = (data.get("kind") or "").strip()
-            refine_knowledge_async(limit=limit, model=model, api_key=api_key, endpoint_url=endpoint_url, kind=kind)
-            self._send_json(200, {"ok": True, "started": True})
+            res = trigger_llm_wiki_run()
+            self._send_json(200 if res.get("ok") else 500, res)
             return
 
         if self.path == "/start_job":
@@ -3149,7 +3258,6 @@ elif __name__ == "__main__" and "--import-vault" in sys.argv:
 elif __name__ == "__main__":
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 8765), BridgeHandler)
     _jobs_load()
-    threading.Thread(target=_vault_backup_loop, daemon=True).start()
     threading.Thread(target=_llm_wiki_daily_loop, daemon=True).start()
     load_or_create_bridge_token()
     if BRIDGE_REQUIRE_TOKEN:

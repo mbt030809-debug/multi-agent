@@ -79,7 +79,7 @@ var G = ForceGraph()(el)
     selected = n; setTip();
   })
   .onBackgroundClick(function () { selected = null; setTip(); })
-  .onEngineStop(function () { if (!touched && ready()) G.zoomToFit(0, 30); reveal(); });
+  .onEngineStop(function () { if (!touched && ready()) G.zoomToFit(120, 56); reveal(); });
 // 물리 힘 설정을 graphData 이전에 적용해 워밍업부터 정상 간격으로 배치
 G.d3Force('link').distance(70);
 G.d3Force('charge').strength(-90);
@@ -97,24 +97,31 @@ el.addEventListener('pointerup', function () { downAt = null; });
 // 제스처가 안 먹는 기기에서도 쓰도록 버튼으로 확대·축소·맞춤
 document.getElementById('zi').addEventListener('click', function () { touched = true; var k = G.zoom(); if (typeof k === 'number') G.zoom(k * 1.6); wake(); });
 document.getElementById('zo').addEventListener('click', function () { touched = true; var k = G.zoom(); if (typeof k === 'number') G.zoom(k / 1.6); wake(); });
-document.getElementById('zf').addEventListener('click', function () { touched = false; G.zoomToFit(0, 30); wake(); });
+document.getElementById('zf').addEventListener('click', function () { touched = false; G.zoomToFit(120, 56); wake(); });
 function syncSizeAndFit() {
   var s = size();
   G.width(s.w).height(s.h);
   if (s.w > 1 && s.h > 1) {
-    if (!touched && nodes.length) G.zoomToFit(0, 30);
+    if (!touched && nodes.length) G.zoomToFit(120, 56);
     reveal();
   }
 }
 window.addEventListener('resize', syncSizeAndFit);
+if (typeof ResizeObserver === 'function') {
+  try { new ResizeObserver(syncSizeAndFit).observe(el); } catch (e) {}
+}
 if (sz.w > 1 && sz.h > 1) {
-  if (nodes.length) G.zoomToFit(0, 30);
+  if (nodes.length) G.zoomToFit(0, 56);
   reveal();
 } else if (!nodes.length) {
   reveal();
 }
 wake();
-if (typeof setTimeout === 'function') setTimeout(syncSizeAndFit, 150);
+if (typeof setTimeout === 'function') {
+  setTimeout(syncSizeAndFit, 150);
+  setTimeout(syncSizeAndFit, 450);
+  setTimeout(syncSizeAndFit, 900);
+}
 if (document.addEventListener) document.addEventListener('visibilitychange', syncSizeAndFit);
 </script></body></html>
 """

@@ -304,7 +304,6 @@ fun MainScreen(
             }
         }
         availableUpdate = AppUpdater.checkLatestRelease(context)
-        com.mbta.app.network.KnowledgeRefineScheduler.check(context, afterWork = false)
     }
 
     val enabledConnections = connections.filter { it.enabled }
@@ -409,7 +408,6 @@ fun MainScreen(
             )
             store.saveTokenUsage(tokenUsageMap)
         }
-        com.mbta.app.network.KnowledgeRefineScheduler.check(context, afterWork = true)
     }
 
     fun showToast(message: String, long: Boolean) {

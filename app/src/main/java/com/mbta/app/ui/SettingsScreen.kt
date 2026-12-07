@@ -173,7 +173,6 @@ fun SettingsScreen(
         var showConnections by remember { mutableStateOf(connections.isEmpty()) }
         var showManualAdd by remember { mutableStateOf(false) }
         var showSkillsList by remember { mutableStateOf(false) }
-        var showWikiRefineOptions by remember { mutableStateOf(false) }
         val bridgeScope = rememberCoroutineScope()
 
         LazyColumn(
@@ -629,25 +628,20 @@ fun SettingsScreen(
                 }
             }
 
-            // 3. 데이터 · 지식 · 사용량 (토큰 + wiki-connect, 자동 정리 세부 옵션은 접기/펼치기)
+            // 3. 데이터 · 지식 · 사용량 (토큰 + LLM Wiki)
             item {
                 SettingsSectionHeader("데이터 · 지식 · 사용량")
-                val bridgeModels = listOf(
-                    "Gemini 4 Hydrogen (Low)",
-                    "Gemini 4 Hydrogen (Medium)",
-                    "Gemini 4 Carbon (Medium)",
-                    "Gemini 4 Neon (Medium)",
-                    "Gemini 4 Neon (High)"
-                )
-                var refineModel by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getKnowledgeRefineModel(context)) }
-                var showKnowledge by remember { mutableStateOf(false) }
-                var refineMode by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getRefineMode(context)) }
-                var refineHours by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getRefineHours(context)) }
                 var wikiRag by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isWikiRagEnabled(context)) }
-                val refineSummary = when (refineMode) {
-                    com.mbta.app.data.AppPrefs.REFINE_ON_DONE -> "작업 후"
-                    com.mbta.app.data.AppPrefs.REFINE_INTERVAL -> "${refineHours}시간마다"
-                    else -> "수동"
+                var llmWikiStatus by remember { mutableStateOf<GitBridgeClient.LlmWikiStatus?>(null) }
+                var llmWikiGraph by remember { mutableStateOf("") }
+                var llmWikiDoc by remember { mutableStateOf<Pair<String, String>?>(null) }
+                var llmWikiTab by remember { mutableStateOf(0) } // 0: 관계도, 1: 검색, 2: 로그·목차
+                var llmWikiQuery by remember { mutableStateOf("") }
+                var llmWikiResults by remember { mutableStateOf<List<GitBridgeClient.KnowledgeItem>>(emptyList()) }
+                var llmWikiLoading by remember { mutableStateOf(false) }
+                var showLlmWikiDialog by remember { mutableStateOf(false) }
+                LaunchedEffect(Unit) {
+                    llmWikiStatus = GitBridgeClient.fetchLlmWikiStatus()
                 }
 
                 Surface(
@@ -677,126 +671,6 @@ fun SettingsScreen(
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
 
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("wiki-connect", fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    OutlinedButton(
-                                        onClick = { showKnowledge = true },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        modifier = Modifier.height(30.dp)
-                                    ) {
-                                        Text("검색 · 다이어그램", fontSize = 11.sp)
-                                    }
-                                }
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("요청마다 위키 자동 참고", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Switch(
-                                    checked = wikiRag,
-                                    onCheckedChange = {
-                                        wikiRag = it
-                                        com.mbta.app.data.AppPrefs.setWikiRagEnabled(context, it)
-                                    }
-                                )
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { showWikiRefineOptions = !showWikiRefineOptions },
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    "자동 정리 설정 ($refineSummary)",
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    if (showWikiRefineOptions) "접기 ▴" else "세부 설정 ▾",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                            androidx.compose.animation.AnimatedVisibility(visible = showWikiRefineOptions) {
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text("정리 모델", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        bridgeModels.forEach { modelName ->
-                                            FilterChip(
-                                                selected = refineModel == modelName,
-                                                onClick = {
-                                                    refineModel = modelName
-                                                    com.mbta.app.data.AppPrefs.setKnowledgeRefineModel(context, modelName)
-                                                },
-                                                label = { Text(modelName, fontSize = 11.sp) }
-                                            )
-                                        }
-                                    }
-                                    Text("자동 정리 주기", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        listOf(
-                                            com.mbta.app.data.AppPrefs.REFINE_MANUAL to "수동",
-                                            com.mbta.app.data.AppPrefs.REFINE_ON_DONE to "작업 끝날 때마다",
-                                            com.mbta.app.data.AppPrefs.REFINE_INTERVAL to "N시간마다"
-                                        ).forEach { (mode, label) ->
-                                            FilterChip(
-                                                selected = refineMode == mode,
-                                                onClick = {
-                                                    refineMode = mode
-                                                    com.mbta.app.data.AppPrefs.setRefineMode(context, mode)
-                                                },
-                                                label = { Text(label, fontSize = 11.sp) }
-                                            )
-                                        }
-                                    }
-                                    if (refineMode == com.mbta.app.data.AppPrefs.REFINE_INTERVAL) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            listOf(1, 3, 6, 12, 24).forEach { h ->
-                                                FilterChip(
-                                                    selected = refineHours == h,
-                                                    onClick = {
-                                                        refineHours = h
-                                                        com.mbta.app.data.AppPrefs.setRefineHours(context, h)
-                                                    },
-                                                    label = { Text("${h}시간", fontSize = 11.sp) }
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
-
-                        // 카파시 LLM Wiki 상태 확인 · 관계도 · 즉시 정리
-                        var llmWikiStatus by remember { mutableStateOf<GitBridgeClient.LlmWikiStatus?>(null) }
-                        var llmWikiGraph by remember { mutableStateOf("") }
-                        var llmWikiDoc by remember { mutableStateOf<Pair<String, String>?>(null) }
-                        var llmWikiTab by remember { mutableStateOf(0) } // 0: 관계도, 1: 로그·목차
-                        var llmWikiLoading by remember { mutableStateOf(false) }
-                        var showLlmWikiDialog by remember { mutableStateOf(false) }
-                        LaunchedEffect(Unit) {
-                            llmWikiStatus = GitBridgeClient.fetchLlmWikiStatus()
-                        }
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -817,7 +691,7 @@ fun SettingsScreen(
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                         modifier = Modifier.height(30.dp)
                                     ) {
-                                        Text("관계도 · 로그", fontSize = 11.sp)
+                                        Text("관계도 · 검색", fontSize = 11.sp)
                                     }
                                     OutlinedButton(
                                         enabled = !llmWikiLoading && llmWikiStatus?.running != true,
@@ -850,6 +724,20 @@ fun SettingsScreen(
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("요청마다 위키 자동 참고", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Switch(
+                                    checked = wikiRag,
+                                    onCheckedChange = {
+                                        wikiRag = it
+                                        com.mbta.app.data.AppPrefs.setWikiRagEnabled(context, it)
+                                    }
+                                )
+                            }
                         }
 
                         if (showLlmWikiDialog) {
@@ -861,7 +749,7 @@ fun SettingsScreen(
                                 },
                                 title = {
                                     Text(
-                                        llmWikiDoc?.first ?: "LLM Wiki 관계도 · 현황",
+                                        llmWikiDoc?.first ?: "LLM Wiki",
                                         fontSize = 15.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
@@ -883,69 +771,134 @@ fun SettingsScreen(
                                                 Text(llmWikiDoc!!.second, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
                                             }
                                         } else {
-                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                 FilterChip(
                                                     selected = llmWikiTab == 0,
                                                     onClick = { llmWikiTab = 0 },
-                                                    label = { Text("문서 관계도", fontSize = 11.sp) }
+                                                    label = { Text("관계도", fontSize = 11.sp) }
                                                 )
                                                 FilterChip(
                                                     selected = llmWikiTab == 1,
                                                     onClick = { llmWikiTab = 1 },
+                                                    label = { Text("검색", fontSize = 11.sp) }
+                                                )
+                                                FilterChip(
+                                                    selected = llmWikiTab == 2,
+                                                    onClick = { llmWikiTab = 2 },
                                                     label = { Text("로그 · 목차", fontSize = 11.sp) }
                                                 )
                                             }
-                                            if (llmWikiTab == 0) {
-                                                if (llmWikiGraph.isNotBlank()) {
-                                                    Text(
-                                                        "노드를 누르면 해당 위키 문서를 바로 열람합니다.",
-                                                        fontSize = 11.sp,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                    WikiGraphView(
-                                                        graphJson = llmWikiGraph,
-                                                        onOpen = { docId ->
-                                                            bridgeScope.launch {
-                                                                llmWikiDoc = GitBridgeClient.fetchLlmWikiDoc(docId)
-                                                            }
-                                                        },
-                                                        height = 320.dp
-                                                    )
-                                                } else {
-                                                    Text(
-                                                        "관계도 불러오는 중… (브릿지 재시작 후 표시됩니다)",
-                                                        fontSize = 12.sp,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                }
-                                            } else {
-                                                Column(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .heightIn(max = 380.dp)
-                                                        .verticalScroll(rememberScrollState()),
-                                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                                ) {
-                                                    if (st == null) {
-                                                        Text("브릿지 응답 없음. 브릿지를 재시작한 뒤 다시 확인해 주세요.", fontSize = 12.sp)
+                                            when (llmWikiTab) {
+                                                0 -> {
+                                                    if (llmWikiGraph.isNotBlank()) {
+                                                        Text(
+                                                            "노드를 누르면 해당 위키 문서를 바로 열람합니다.",
+                                                            fontSize = 11.sp,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                        WikiGraphView(
+                                                            graphJson = llmWikiGraph,
+                                                            onOpen = { docId ->
+                                                                bridgeScope.launch {
+                                                                    llmWikiDoc = GitBridgeClient.fetchLlmWikiDoc(docId)
+                                                                }
+                                                            },
+                                                            height = 320.dp
+                                                        )
                                                     } else {
                                                         Text(
-                                                            "문서 ${st.docCount}개 · 마지막 정리 ${st.lastRun}" + if (st.running) " (실행 중)" else "",
+                                                            "관계도 불러오는 중… (브릿지 재시작 후 표시됩니다)",
                                                             fontSize = 12.sp,
-                                                            fontWeight = FontWeight.Medium,
-                                                            color = MaterialTheme.colorScheme.primary
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                                         )
-                                                        if (st.dailyLog.isNotBlank()) {
-                                                            Text("최근 자동 실행 로그", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                                            Text(st.dailyLog, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    }
+                                                }
+                                                1 -> {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        OutlinedTextField(
+                                                            value = llmWikiQuery,
+                                                            onValueChange = { llmWikiQuery = it },
+                                                            placeholder = { Text("키워드 검색", fontSize = 12.sp) },
+                                                            singleLine = true,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                        OutlinedButton(
+                                                            onClick = {
+                                                                bridgeScope.launch {
+                                                                    llmWikiResults = GitBridgeClient.searchKnowledge(llmWikiQuery.trim(), limit = 10)
+                                                                }
+                                                            },
+                                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                                        ) { Text("검색", fontSize = 11.sp) }
+                                                    }
+                                                    Column(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .heightIn(max = 300.dp)
+                                                            .verticalScroll(rememberScrollState()),
+                                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        if (llmWikiResults.isEmpty()) {
+                                                            Text(
+                                                                if (llmWikiQuery.isBlank()) "검색어를 입력하고 검색을 누르세요." else "검색 결과가 없습니다.",
+                                                                fontSize = 12.sp,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                            )
+                                                        } else {
+                                                            llmWikiResults.forEach { item ->
+                                                                Surface(
+                                                                    shape = RoundedCornerShape(8.dp),
+                                                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                                                                    modifier = Modifier
+                                                                        .fillMaxWidth()
+                                                                        .clickable {
+                                                                            bridgeScope.launch {
+                                                                                llmWikiDoc = GitBridgeClient.fetchLlmWikiDoc(item.sessionId)
+                                                                            }
+                                                                        }
+                                                                ) {
+                                                                    Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                                        Text(item.title, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                                                        Text(item.summary, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                                                    }
+                                                                }
+                                                            }
                                                         }
-                                                        if (st.logMd.isNotBlank()) {
-                                                            Text("위키 변경 이력 (log.md)", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                                            Text(st.logMd, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                                        }
-                                                        if (st.indexMd.isNotBlank()) {
-                                                            Text("문서 목차 (index.md)", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                                            Text(st.indexMd, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    }
+                                                }
+                                                else -> {
+                                                    Column(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .heightIn(max = 380.dp)
+                                                            .verticalScroll(rememberScrollState()),
+                                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                                    ) {
+                                                        if (st == null) {
+                                                            Text("브릿지 응답 없음. 브릿지를 재시작한 뒤 다시 확인해 주세요.", fontSize = 12.sp)
+                                                        } else {
+                                                            Text(
+                                                                "문서 ${st.docCount}개 · 마지막 정리 ${st.lastRun}" + if (st.running) " (실행 중)" else "",
+                                                                fontSize = 12.sp,
+                                                                fontWeight = FontWeight.Medium,
+                                                                color = MaterialTheme.colorScheme.primary
+                                                            )
+                                                            if (st.dailyLog.isNotBlank()) {
+                                                                Text("최근 자동 실행 로그", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                                                Text(st.dailyLog, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                            }
+                                                            if (st.logMd.isNotBlank()) {
+                                                                Text("위키 변경 이력 (log.md)", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                                                Text(st.logMd, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                            }
+                                                            if (st.indexMd.isNotBlank()) {
+                                                                Text("문서 목차 (index.md)", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                                                Text(st.indexMd, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -955,7 +908,7 @@ fun SettingsScreen(
                                 },
                                 confirmButton = {
                                     if (llmWikiDoc != null) {
-                                        TextButton(onClick = { llmWikiDoc = null }) { Text("관계도로") }
+                                        TextButton(onClick = { llmWikiDoc = null }) { Text("돌아가기") }
                                     } else {
                                         TextButton(onClick = {
                                             bridgeScope.launch {
@@ -974,12 +927,6 @@ fun SettingsScreen(
                             )
                         }
                     }
-                }
-                if (showKnowledge) {
-                    KnowledgeDialog(
-                        refineModel = refineModel,
-                        onDismiss = { showKnowledge = false }
-                    )
                 }
             }
 
