@@ -1,5 +1,7 @@
+pub mod a2ui;
 pub mod dialogs;
 pub mod file_picker;
+pub mod markdown;
 pub mod pane;
 pub mod sidebar;
 pub mod topbar;
@@ -17,6 +19,7 @@ use crate::orch::spawn_orchestration_turn;
 use crate::storage::{load_sessions, save_sessions, save_settings, ExistingClaudeSession};
 use crate::theme::{apply_theme, Palette};
 use crate::ui::file_picker::{FilePickerMode, FilePickerState, FilePickerTarget};
+use crate::wiki::{build_wiki_system_prompt, extract_wiki_lookup_query, WikiStore};
 use eframe::egui;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::mpsc;
@@ -24,6 +27,7 @@ use std::sync::mpsc;
 #[derive(Debug, Clone, Default)]
 pub struct PaneUiState {
     pub input: String,
+    pub attachments: Vec<String>,
     pub selected_choices: BTreeSet<usize>,
     pub custom_answer_mode: bool,
     pub custom_answer_text: String,
@@ -58,7 +62,9 @@ pub enum AppAction {
         initial_path: String,
     },
     ToggleSkipPermissions(String),
-    ToggleOrchestration(String),
+    OpenOrchEditor(String),
+    OpenWikiDialog,
+    OpenRenameDialog(String),
 }
 
 pub struct MbtAApp {
@@ -88,11 +94,20 @@ pub struct MbtAApp {
     pub new_is_orch: bool,
     pub new_sub_count: usize,
     pub existing_claude_sessions: Vec<ExistingClaudeSession>,
+    pub existing_filter: String,
 
     pub show_settings: bool,
     pub show_search: bool,
     pub search_query: String,
     pub show_tokens: bool,
+    pub show_wiki: bool,
+    pub wiki_store: WikiStore,
+    pub wiki_query: String,
+    pub wiki_selected_id: Option<String>,
+    pub orch_editor_session_id: Option<String>,
+    pub rename_session_id: Option<String>,
+    pub rename_draft: String,
+    pub compacting_sessions: HashSet<String>,
 
     pub git_dialog_session_id: Option<String>,
     pub git_status_cache: GitWorkspaceStatus,
@@ -150,10 +165,19 @@ impl MbtAApp {
             new_is_orch: false,
             new_sub_count: 2,
             existing_claude_sessions: Vec::new(),
+            existing_filter: String::new(),
             show_settings: false,
             show_search: false,
             search_query: String::new(),
             show_tokens: false,
+            show_wiki: false,
+            wiki_store: WikiStore::default(),
+            wiki_query: String::new(),
+            wiki_selected_id: None,
+            orch_editor_session_id: None,
+            rename_session_id: None,
+            rename_draft: String::new(),
+            compacting_sessions: HashSet::new(),
             git_dialog_session_id: None,
             git_status_cache: GitWorkspaceStatus::default(),
             git_new_branch: String::new(),
@@ -177,6 +201,17 @@ impl MbtAApp {
 
     pub fn find_session_mut(&mut self, id: &str) -> Option<&mut AgentSession> {
         self.sessions.iter_mut().find(|s| s.id == id)
+    }
+
+    pub fn remember_recent_dir(&mut self, dir: &str) {
+        let d = dir.trim().to_string();
+        if d.is_empty() {
+            return;
+        }
+        self.settings.recent_dirs.retain(|x| x != &d);
+        self.settings.recent_dirs.insert(0, d);
+        self.settings.recent_dirs.truncate(8);
+        save_settings(&self.settings);
     }
 
     fn drain_events(&mut self, ctx: &egui::Context) {
@@ -210,10 +245,45 @@ impl MbtAApp {
                     input_tokens,
                     output_tokens,
                     model,
+                    tool_logs,
                 } => {
                     self.cancel_handles.remove(&session_id);
                     self.status_lines.remove(&session_id);
                     self.streaming_texts.remove(&session_id);
+
+                    // /compact 압축 응답 처리
+                    if self.compacting_sessions.remove(&session_id) {
+                        if let Some(s) = self.find_session_mut(&session_id) {
+                            s.messages.clear();
+                            s.cli_session_id.clear();
+                            s.messages.push(ChatMessage::new(
+                                MessageRole::System,
+                                format!("[컨텍스트 압축 완료]\n\n{}", response.trim()),
+                            ));
+                        }
+                        save_sessions(&self.sessions);
+                        continue;
+                    }
+
+                    // [[WIKI: 검색어]] 자동 조회 처리
+                    if self.settings.wiki_enabled {
+                        if let Some(query) = extract_wiki_lookup_query(&response) {
+                            let store = WikiStore::load(&self.settings.wiki_dir);
+                            let lookup = store.build_lookup_result(&query);
+                            if let Some(s) = self.find_session_mut(&session_id) {
+                                if !cli_session_id.is_empty() {
+                                    s.cli_session_id = cli_session_id;
+                                }
+                                s.messages.push(ChatMessage::new(
+                                    MessageRole::System,
+                                    format!("LLM Wiki 자동 조회: {}", query),
+                                ));
+                            }
+                            save_sessions(&self.sessions);
+                            next_queued.push((session_id, lookup));
+                            continue;
+                        }
+                    }
 
                     if self.primary_session_id.as_deref() != Some(&session_id)
                         && self.secondary_session_id.as_deref() != Some(&session_id)
@@ -228,6 +298,7 @@ impl MbtAApp {
                         let mut msg = ChatMessage::new(MessageRole::Assistant, response);
                         msg.input_tokens = input_tokens;
                         msg.output_tokens = output_tokens;
+                        msg.tool_logs = tool_logs;
                         msg.agent_name = if model.is_empty() {
                             "Claude Code".to_string()
                         } else {
@@ -304,6 +375,11 @@ impl MbtAApp {
             }
             return;
         }
+        if prompt == "/compact" {
+            self.compacting_sessions.insert(session_id.to_string());
+            let compact_prompt = "지금까지의 대화 핵심 결정사항, 변경 파일, 남은 작업을 간결하게 요약해 주세요. 이 요약으로 새 컨텍스트를 이어갑니다.".to_string();
+            return self.dispatch_prompt(session_id, compact_prompt, ctx);
+        }
 
         // 이미 실행 중이면 대기열(Queue)에 보관
         if self.is_sending(session_id) {
@@ -347,7 +423,16 @@ impl MbtAApp {
             },
             skip_permissions: s.skip_permissions || settings.default_skip_permissions,
             cli_session_id: s.cli_session_id.clone(),
-            extra_system_prompt: settings.extra_system_prompt.clone(),
+            extra_system_prompt: if settings.wiki_enabled && !settings.wiki_dir.trim().is_empty() {
+                let guide = build_wiki_system_prompt(&settings.wiki_dir);
+                if settings.extra_system_prompt.trim().is_empty() {
+                    guide
+                } else {
+                    format!("{}\n\n{}", settings.extra_system_prompt.trim(), guide)
+                }
+            } else {
+                settings.extra_system_prompt.clone()
+            },
         };
 
         let is_orch = s.is_orchestration;
@@ -416,14 +501,9 @@ impl MbtAApp {
         for act in actions {
             match act {
                 AppAction::ToggleLayoutMode => {
+                    // 창 크기를 강제로 줄이지 않고 레이아웃(펼침/닫힘)만 즉시 전환
                     self.settings.layout_mode = self.settings.layout_mode.toggle();
                     save_settings(&self.settings);
-                    // 모드에 맞춰 창 너비도 직관적으로 조절
-                    let target_size = match self.settings.layout_mode {
-                        LayoutMode::Desktop => egui::vec2(1280.0, 820.0),
-                        LayoutMode::Mobile => egui::vec2(480.0, 840.0),
-                    };
-                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(target_size));
                 }
                 AppAction::CycleSplitMode => {
                     self.settings.split_mode = self.settings.split_mode.next();
@@ -568,17 +648,19 @@ impl MbtAApp {
                         save_sessions(&self.sessions);
                     }
                 }
-                AppAction::ToggleOrchestration(sid) => {
-                    if let Some(s) = self.find_session_mut(&sid) {
-                        s.is_orchestration = !s.is_orchestration;
-                        if s.is_orchestration && s.sub_agents.is_empty() {
-                            s.sub_agents = vec![
-                                SubAgentConfig::new("s1", "서브 에이전트 1"),
-                                SubAgentConfig::new("s2", "서브 에이전트 2"),
-                            ];
-                        }
-                        save_sessions(&self.sessions);
-                    }
+                AppAction::OpenOrchEditor(sid) => {
+                    self.orch_editor_session_id = Some(sid);
+                }
+                AppAction::OpenWikiDialog => {
+                    self.wiki_store = WikiStore::load(&self.settings.wiki_dir);
+                    self.show_wiki = true;
+                }
+                AppAction::OpenRenameDialog(sid) => {
+                    self.rename_draft = self
+                        .find_session(&sid)
+                        .map(|s| s.title.clone())
+                        .unwrap_or_default();
+                    self.rename_session_id = Some(sid);
                 }
             }
         }

@@ -81,6 +81,8 @@ pub struct ChatMessage {
     pub agent_name: String,
     #[serde(default)]
     pub is_error: bool,
+    #[serde(default)]
+    pub tool_logs: Vec<String>,
 }
 
 impl ChatMessage {
@@ -94,6 +96,7 @@ impl ChatMessage {
             output_tokens: 0,
             agent_name: String::new(),
             is_error: false,
+            tool_logs: Vec::new(),
         }
     }
 
@@ -332,6 +335,12 @@ pub struct AppSettings {
     pub extra_system_prompt: String,
     #[serde(default)]
     pub custom_font_path: String,
+    #[serde(default)]
+    pub wiki_dir: String,
+    #[serde(default)]
+    pub wiki_enabled: bool,
+    #[serde(default)]
+    pub recent_dirs: Vec<String>,
 }
 
 fn default_claude_bin() -> String {
@@ -355,6 +364,11 @@ impl Default for AppSettings {
             default_work_dir: home,
             extra_system_prompt: String::new(),
             custom_font_path: String::new(),
+            wiki_dir: dirs::home_dir()
+                .map(|h| h.join("llm-wiki").to_string_lossy().to_string())
+                .unwrap_or_default(),
+            wiki_enabled: false,
+            recent_dirs: Vec::new(),
         }
     }
 }

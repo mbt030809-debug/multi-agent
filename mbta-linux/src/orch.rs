@@ -243,7 +243,7 @@ pub fn spawn_orchestration_turn(
                 ctx_prog.request_repaint();
             });
 
-            let (resp, new_sid, inp, out, served_model) = match res {
+            let (resp, new_sid, inp, out, served_model, round_logs) = match res {
                 Ok(v) => v,
                 Err(e) => {
                     let _ = tx.send(ClaudeEvent::Failed {
@@ -255,6 +255,7 @@ pub fn spawn_orchestration_turn(
                     return;
                 }
             };
+            let _ = round_logs;
 
             total_in += inp;
             total_out += out;
@@ -274,6 +275,7 @@ pub fn spawn_orchestration_turn(
                         input_tokens: total_in,
                         output_tokens: total_out,
                         model: last_model,
+                        tool_logs: Vec::new(),
                     });
                     ctx.request_repaint();
                     return;
@@ -292,6 +294,7 @@ pub fn spawn_orchestration_turn(
                         input_tokens: total_in,
                         output_tokens: total_out,
                         model: last_model,
+                        tool_logs: Vec::new(),
                     });
                     ctx.request_repaint();
                     return;
@@ -358,7 +361,7 @@ pub fn spawn_orchestration_turn(
                                 if let Some(last) = all_runs.iter_mut().find(|r| r.id == run_id) {
                                     last.finished_at = chrono::Utc::now().timestamp_millis();
                                     match sub_res {
-                                        Ok((sub_out, _, s_in, s_out, _)) => {
+                                        Ok((sub_out, _, s_in, s_out, _, _)) => {
                                             total_in += s_in;
                                             total_out += s_out;
                                             let (verdict, summary) = parse_verdict(&sub_out);
@@ -391,6 +394,7 @@ pub fn spawn_orchestration_turn(
                         input_tokens: total_in,
                         output_tokens: total_out,
                         model: last_model,
+                        tool_logs: Vec::new(),
                     });
                     ctx.request_repaint();
                     return;

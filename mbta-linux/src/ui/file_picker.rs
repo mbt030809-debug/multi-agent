@@ -1,4 +1,5 @@
-use crate::clipboard::handle_linux_paste;
+use crate::clipboard::singleline_input;
+use crate::icons::{paint_inline_icon, IconKind};
 use crate::theme::Palette;
 use egui::{RichText, Ui};
 use std::fs;
@@ -10,6 +11,7 @@ pub enum FilePickerTarget {
     SettingsClaudeBin,
     SettingsDefaultWorkDir,
     SettingsCustomFont,
+    SettingsWikiDir,
     ChatAttachFile,
 }
 
@@ -70,11 +72,10 @@ pub fn expand_path(raw: &str) -> PathBuf {
     PathBuf::from(t)
 }
 
-/// 내장 파일/폴더 탐색기 창을 그린다.
-/// 선택이 확정되면 `Some((target, chosen_path))`를 반환하고, 취소되면 `closed = true`.
 pub fn render_file_picker(
     ctx: &egui::Context,
     picker: &mut FilePickerState,
+    recent_dirs: &[String],
     palette: &Palette,
 ) -> (Option<(FilePickerTarget, String)>, bool) {
     let mut chosen: Option<(FilePickerTarget, String)> = None;
@@ -89,12 +90,12 @@ pub fn render_file_picker(
     egui::Window::new(title)
         .open(&mut open)
         .collapsible(false)
-        .default_width(540.0)
-        .default_height(420.0)
+        .default_width(560.0)
+        .default_height(440.0)
         .show(ctx, |ui| {
-            // 상단 경로 이동 바
+            // 상단 탐색 버튼
             ui.horizontal(|ui| {
-                if ui.button("⬆ 상위").clicked() {
+                if ui.button("상위 폴더").clicked() {
                     if let Some(parent) = picker.current_dir.parent() {
                         picker.current_dir = parent.to_path_buf();
                         picker.path_input = picker.current_dir.to_string_lossy().to_string();
@@ -102,7 +103,7 @@ pub fn render_file_picker(
                         picker.error.clear();
                     }
                 }
-                if ui.button("🏠 홈").clicked() {
+                if ui.button("홈 (~)").clicked() {
                     if let Some(home) = dirs::home_dir() {
                         picker.current_dir = home;
                         picker.path_input = picker.current_dir.to_string_lossy().to_string();
@@ -110,17 +111,42 @@ pub fn render_file_picker(
                         picker.error.clear();
                     }
                 }
-                ui.checkbox(&mut picker.show_hidden, "숨김");
+                if picker.target == FilePickerTarget::SettingsClaudeBin
+                    && ui.button("claude 자동 찾기").clicked()
+                {
+                    let auto = crate::claude::resolve_claude_binary("");
+                    let p = PathBuf::from(&auto);
+                    if p.is_file() {
+                        chosen = Some((picker.target, auto));
+                    } else {
+                        picker.error = "표준 경로에서 claude 파일을 찾지 못했습니다. 직접 선택해 주세요.".to_string();
+                    }
+                }
+                ui.checkbox(&mut picker.show_hidden, "숨김 파일");
             });
 
+            // 최근 폴더 빠른 이동 칩
+            if !recent_dirs.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("최근:").size(11.0).color(palette.text_muted));
+                    for rd in recent_dirs.iter().take(4) {
+                        let short = crate::model::folder_display_name(rd);
+                        if ui.small_button(short).on_hover_text(rd).clicked() {
+                            let p = expand_path(rd);
+                            if p.is_dir() {
+                                picker.current_dir = p;
+                                picker.path_input = picker.current_dir.to_string_lossy().to_string();
+                                picker.selected_file = None;
+                            }
+                        }
+                    }
+                });
+            }
+
+            // 경로 직접 입력 바
             ui.horizontal(|ui| {
                 let edit_w = (ui.available_width() - 56.0).max(160.0);
-                let resp = ui.add_sized(
-                    [edit_w, 24.0],
-                    egui::TextEdit::singleline(&mut picker.path_input),
-                );
-                handle_linux_paste(ui, &resp, &mut picker.path_input);
-
+                let resp = singleline_input(ui, &mut picker.path_input, Some(edit_w), "경로 입력");
                 let go = ui.button("이동").clicked()
                     || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
                 if go {
@@ -175,10 +201,14 @@ pub fn render_file_picker(
                     ui.set_min_width(ui.available_width());
                     for d in dirs_list {
                         let name = d.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                        if ui
-                            .selectable_label(false, RichText::new(format!("📁 {}", name)).size(12.5))
-                            .clicked()
-                        {
+                        let clicked = ui
+                            .horizontal(|ui| {
+                                paint_inline_icon(ui, IconKind::Folder, 14.0, palette.primary);
+                                ui.selectable_label(false, RichText::new(name).size(12.5))
+                                    .clicked()
+                            })
+                            .inner;
+                        if clicked {
                             picker.current_dir = d;
                             picker.path_input = picker.current_dir.to_string_lossy().to_string();
                             picker.selected_file = None;
@@ -188,10 +218,12 @@ pub fn render_file_picker(
                     for f in files_list {
                         let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("");
                         let is_sel = picker.selected_file.as_ref() == Some(&f);
-                        let resp = ui.selectable_label(
-                            is_sel,
-                            RichText::new(format!("📄 {}", name)).size(12.5),
-                        );
+                        let resp = ui
+                            .horizontal(|ui| {
+                                paint_inline_icon(ui, IconKind::File, 14.0, palette.text_muted);
+                                ui.selectable_label(is_sel, RichText::new(name).size(12.5))
+                            })
+                            .inner;
                         if resp.clicked() {
                             picker.selected_file = Some(f.clone());
                         }
@@ -202,8 +234,6 @@ pub fn render_file_picker(
                 });
 
             ui.separator();
-
-            // 하단 선택 / 취소 버튼
             render_picker_footer(ui, picker, &mut chosen, &mut cancelled);
         });
 
@@ -220,10 +250,7 @@ fn render_picker_footer(
     ui.horizontal(|ui| {
         match picker.mode {
             FilePickerMode::Directory => {
-                if ui
-                    .button(RichText::new("이 폴더 선택").strong())
-                    .clicked()
-                {
+                if ui.button(RichText::new("이 폴더 선택").strong()).clicked() {
                     *chosen = Some((
                         picker.target,
                         picker.current_dir.to_string_lossy().to_string(),

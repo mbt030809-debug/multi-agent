@@ -38,6 +38,7 @@ pub enum ClaudeEvent {
         input_tokens: u64,
         output_tokens: u64,
         model: String,
+        tool_logs: Vec<String>,
     },
     Failed {
         session_id: String,
@@ -144,7 +145,7 @@ pub fn run_claude_blocking(
     req: &ClaudeTurnRequest,
     cancel: &CancelHandle,
     mut on_progress: impl FnMut(&str, Option<&str>),
-) -> Result<(String, String, u64, u64, String), String> {
+) -> Result<(String, String, u64, u64, String, Vec<String>), String> {
     let binary = resolve_claude_binary(&req.claude_bin);
 
     let sys_prompt = if req.extra_system_prompt.trim().is_empty() {
@@ -231,6 +232,7 @@ pub fn run_claude_blocking(
     let mut output_tokens: u64 = 0;
     let mut served_model = String::new();
     let mut captured_ask: Option<Value> = None;
+    let mut tool_logs: Vec<String> = Vec::new();
 
     let reader = BufReader::new(stdout);
     for line_res in reader.lines() {
@@ -281,6 +283,23 @@ pub fn run_claude_blocking(
                                         captured_ask = Some(inp.clone());
                                     }
                                 }
+                                let summary = block
+                                    .get("input")
+                                    .and_then(|inp| {
+                                        inp.get("command")
+                                            .or_else(|| inp.get("file_path"))
+                                            .or_else(|| inp.get("path"))
+                                            .or_else(|| inp.get("pattern"))
+                                            .and_then(|x| x.as_str())
+                                    })
+                                    .unwrap_or("");
+                                let log_entry = if summary.is_empty() {
+                                    name.to_string()
+                                } else {
+                                    let short: String = summary.chars().take(72).collect();
+                                    format!("{}: {}", name, short)
+                                };
+                                tool_logs.push(log_entry);
                                 on_progress(&format!("도구 실행 중: {}", name), None);
                             }
                         }
@@ -362,6 +381,7 @@ pub fn run_claude_blocking(
         input_tokens,
         output_tokens,
         served_model,
+        tool_logs,
     ))
 }
 
@@ -392,7 +412,7 @@ pub fn spawn_claude_turn(
             });
             ctx_prog.request_repaint();
         }) {
-            Ok((response, cli_session_id, input_tokens, output_tokens, model)) => {
+            Ok((response, cli_session_id, input_tokens, output_tokens, model, tool_logs)) => {
                 let _ = tx.send(ClaudeEvent::Finished {
                     session_id: req.session_id,
                     response,
@@ -400,6 +420,7 @@ pub fn spawn_claude_turn(
                     input_tokens,
                     output_tokens,
                     model,
+                    tool_logs,
                 });
             }
             Err(error) => {

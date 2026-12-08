@@ -1,9 +1,10 @@
+use crate::icons::{icon_button, paint_inline_icon, paint_status_badge, IconKind};
 use crate::model::{group_sessions_by_folder, SessionNavEntry};
 use crate::theme::Palette;
 use crate::ui::{AppAction, MbtAApp};
 use egui::{Color32, RichText, Rounding, Sense, Stroke, Ui};
 
-/// MbtA 세로모드(닫힘) 상단 탭 바 + 연결 폴더 트레이 1:1 포팅
+/// MbtA 세로모드(닫힘) 상단 탭 바 + 연결 폴더 트레이 1:1 포팅 (벡터 아이콘 100%)
 pub fn render_mobile_topbar(
     app: &mut MbtAApp,
     ui: &mut Ui,
@@ -12,12 +13,10 @@ pub fn render_mobile_topbar(
 ) {
     let entries = group_sessions_by_folder(&app.sessions);
     let primary_id = app.primary_session_id.clone();
-
     let mut expanded_sessions: Option<Vec<String>> = None;
 
-    // 1줄: [단독 세션 / 📁 폴더 그룹 (N) / +] + 우측 아이콘 (데스크톱 펼침 · 분할 · 검색 · 설정)
     ui.horizontal(|ui| {
-        let right_tools_w = 132.0;
+        let right_tools_w = 156.0;
         let tabs_w = (ui.available_width() - right_tools_w).max(120.0);
 
         ui.allocate_ui(egui::vec2(tabs_w, 30.0), |ui| {
@@ -31,15 +30,14 @@ pub fn render_mobile_topbar(
                                 SessionNavEntry::Single(sid) => {
                                     if let Some(s) = app.find_session(sid) {
                                         let is_selected = primary_id.as_deref() == Some(sid.as_str());
-                                        let sending = app.is_sending(sid);
-                                        let unread = app.unread_done.contains(sid);
                                         render_tab_chip(
                                             ui,
                                             sid,
                                             &s.title,
                                             is_selected,
-                                            sending,
-                                            unread,
+                                            app.is_sending(sid),
+                                            app.unread_done.contains(sid),
+                                            s.is_orchestration,
                                             palette,
                                             actions,
                                         );
@@ -82,12 +80,21 @@ pub fn render_mobile_topbar(
                                         .rounding(Rounding::same(9.0))
                                         .inner_margin(egui::Margin::symmetric(8.0, 4.0))
                                         .show(ui, |ui| {
-                                            ui.label(
-                                                RichText::new(format!("📁 {} ({})", label, session_ids.len()))
-                                                    .size(11.5)
-                                                    .strong()
-                                                    .color(txt_col),
-                                            );
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 4.0;
+                                                paint_inline_icon(
+                                                    ui,
+                                                    if is_expanded { IconKind::FolderOpen } else { IconKind::Folder },
+                                                    13.0,
+                                                    palette.primary.linear_multiply(if contains_selected || is_expanded { 1.0 } else { 0.6 }),
+                                                );
+                                                ui.label(
+                                                    RichText::new(format!("{} ({})", label, session_ids.len()))
+                                                        .size(11.5)
+                                                        .strong()
+                                                        .color(txt_col),
+                                                );
+                                            });
                                         })
                                         .response
                                         .interact(Sense::click());
@@ -110,12 +117,14 @@ pub fn render_mobile_topbar(
                             }
                         }
 
-                        // "+" 새 세션 버튼
-                        let plus_btn = egui::Button::new(RichText::new("+").size(13.0))
-                            .fill(Color32::TRANSPARENT)
-                            .stroke(Stroke::new(1.0, palette.outline.linear_multiply(0.35)))
-                            .rounding(Rounding::same(9.0));
-                        if ui.add(plus_btn).on_hover_text("새 세션").clicked() {
+                        if icon_button(
+                            ui,
+                            IconKind::Plus,
+                            24.0,
+                            palette.text_muted,
+                            Color32::TRANSPARENT,
+                            "새 세션",
+                        ) {
                             actions.push(AppAction::OpenNewSessionDialog);
                         }
                     });
@@ -124,37 +133,38 @@ pub fn render_mobile_topbar(
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            if small_icon_btn(ui, "⚙", "설정", palette.text_muted) {
+            if icon_button(ui, IconKind::Settings, 26.0, palette.text_muted, Color32::TRANSPARENT, "설정") {
                 actions.push(AppAction::OpenSettingsDialog);
             }
-            if small_icon_btn(ui, "🔍", "통합 검색", palette.text_muted) {
+            if icon_button(ui, IconKind::Wiki, 26.0, palette.text_muted, Color32::TRANSPARENT, "LLM Wiki") {
+                actions.push(AppAction::OpenWikiDialog);
+            }
+            if icon_button(ui, IconKind::Search, 26.0, palette.text_muted, Color32::TRANSPARENT, "통합 검색") {
                 actions.push(AppAction::OpenSearchDialog);
             }
-            if small_icon_btn(
+            if icon_button(
                 ui,
-                "⊞",
-                &format!("화면 분할 ({})", app.settings.split_mode.label()),
+                IconKind::Split,
+                26.0,
                 palette.text_muted,
+                Color32::TRANSPARENT,
+                &format!("화면 분할 ({})", app.settings.split_mode.label()),
             ) {
                 actions.push(AppAction::CycleSplitMode);
             }
-            // 데스크톱 모드(펼침) 전환 버튼
-            let desktop_btn = egui::Button::new(RichText::new("🖥").size(13.0).color(palette.primary))
-                .fill(palette.surface_variant.linear_multiply(0.6))
-                .stroke(Stroke::new(1.0, palette.outline.linear_multiply(0.45)))
-                .rounding(Rounding::same(7.0))
-                .min_size(egui::vec2(28.0, 26.0));
-            if ui
-                .add(desktop_btn)
-                .on_hover_text("데스크톱 모드(펼침 사이드바)로 전환 (Ctrl+M)")
-                .clicked()
-            {
+            if icon_button(
+                ui,
+                IconKind::Desktop,
+                28.0,
+                palette.primary,
+                palette.surface_variant.linear_multiply(0.6),
+                "데스크톱 모드(펼침 사이드바)로 전환 (Ctrl+M)",
+            ) {
                 actions.push(AppAction::ToggleLayoutMode);
             }
         });
     });
 
-    // 2줄: 폴더 펼침 시 하위 세션 트레이 (MbtA 동일)
     if let Some(sids) = expanded_sessions {
         ui.add_space(4.0);
         egui::Frame::none()
@@ -178,6 +188,7 @@ pub fn render_mobile_topbar(
                                         is_selected,
                                         app.is_sending(&sid),
                                         app.unread_done.contains(&sid),
+                                        s.is_orchestration,
                                         palette,
                                         actions,
                                     );
@@ -197,6 +208,7 @@ fn render_tab_chip(
     is_selected: bool,
     sending: bool,
     unread: bool,
+    is_orch: bool,
     palette: &Palette,
     actions: &mut Vec<AppAction>,
 ) {
@@ -227,13 +239,17 @@ fn render_tab_chip(
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                if sending {
-                    ui.label(RichText::new("●").size(9.5).color(palette.warning));
-                } else if unread {
-                    ui.label(RichText::new("●").size(9.5).color(palette.success));
-                } else {
-                    ui.label(RichText::new("✦").size(10.5).color(palette.warning.linear_multiply(if is_selected { 1.0 } else { 0.55 })));
-                }
+                paint_status_badge(ui, sending, unread, false, palette);
+                paint_inline_icon(
+                    ui,
+                    if is_orch { IconKind::Orch } else { IconKind::ClaudeSpark },
+                    12.5,
+                    if is_orch {
+                        palette.sky_blue.linear_multiply(if is_selected { 1.0 } else { 0.55 })
+                    } else {
+                        palette.warning.linear_multiply(if is_selected { 1.0 } else { 0.55 })
+                    },
+                );
 
                 let short_title: String = if title.trim().is_empty() {
                     "세션".to_string()
@@ -255,13 +271,7 @@ fn render_tab_chip(
                     select_clicked = true;
                 }
 
-                if ui
-                    .add(
-                        egui::Label::new(RichText::new("×").size(12.5).color(text_col))
-                            .sense(Sense::click()),
-                    )
-                    .clicked()
-                {
+                if icon_button(ui, IconKind::Close, 14.0, text_col, Color32::TRANSPARENT, "세션 삭제") {
                     del_clicked = true;
                 }
             });
@@ -281,12 +291,4 @@ fn render_tab_chip(
             secondary: false,
         });
     }
-}
-
-fn small_icon_btn(ui: &mut Ui, icon: &str, tooltip: &str, color: Color32) -> bool {
-    let btn = egui::Button::new(RichText::new(icon).size(13.5).color(color))
-        .fill(Color32::TRANSPARENT)
-        .stroke(Stroke::NONE)
-        .min_size(egui::vec2(26.0, 26.0));
-    ui.add(btn).on_hover_text(tooltip).clicked()
 }

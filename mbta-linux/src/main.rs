@@ -2,12 +2,14 @@ mod claude;
 mod clipboard;
 mod git_ops;
 mod handoff;
+mod icons;
 mod model;
 mod orch;
 mod quick_replies;
 mod storage;
 mod theme;
 mod ui;
+mod wiki;
 
 use eframe::egui;
 use std::path::Path;

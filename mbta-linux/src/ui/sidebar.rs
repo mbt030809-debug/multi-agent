@@ -1,45 +1,58 @@
+use crate::icons::{icon_button, paint_inline_icon, paint_status_badge, IconKind};
 use crate::model::{
     group_sessions_by_folder, SessionNavEntry, CLAUDE_MODELS, EFFORT_LEVELS,
 };
+use crate::quick_replies::detect_question_prompt;
 use crate::theme::Palette;
 use crate::ui::{AppAction, MbtAApp};
 use egui::{Color32, RichText, Rounding, Sense, Stroke, Ui};
 
-/// MbtA LandscapeSidebar 1:1 포팅 (데스크톱 모드 = 펼침)
+/// MbtA LandscapeSidebar 1:1 포팅 (데스크톱 모드 = 펼침, 벡터 아이콘 100%)
 pub fn render_desktop_sidebar(
     app: &mut MbtAApp,
     ui: &mut Ui,
     palette: &Palette,
     actions: &mut Vec<AppAction>,
 ) {
-    // 1. 최상단 도구 아이콘 줄 (검색 · 설정 · 분할 · 모바일 모드 닫힘 전환)
+    // 1. 최상단 도구 아이콘 줄 (검색 · 위키 · 설정 · 분할 · 모바일 모드 닫힘 전환)
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        if icon_btn(ui, "🔍", "통합 검색 (Ctrl+F)", palette.text_muted, Color32::TRANSPARENT) {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        if icon_button(ui, IconKind::Search, 28.0, palette.text_muted, Color32::TRANSPARENT, "통합 검색 (Ctrl+F)") {
             actions.push(AppAction::OpenSearchDialog);
         }
-        if icon_btn(ui, "⚙", "설정", palette.text_muted, Color32::TRANSPARENT) {
+        if icon_button(ui, IconKind::Wiki, 28.0, palette.text_muted, Color32::TRANSPARENT, "LLM Wiki 탐색 및 그래프") {
+            actions.push(AppAction::OpenWikiDialog);
+        }
+        if icon_button(ui, IconKind::Settings, 28.0, palette.text_muted, Color32::TRANSPARENT, "설정") {
             actions.push(AppAction::OpenSettingsDialog);
         }
-        if icon_btn(
+        if icon_button(
             ui,
-            "⊞",
-            &format!("화면 분할 전환 (현재: {})", app.settings.split_mode.label()),
+            IconKind::Split,
+            28.0,
             palette.text_muted,
             Color32::TRANSPARENT,
+            &format!("화면 분할 전환 (현재: {})", app.settings.split_mode.label()),
         ) {
             actions.push(AppAction::CycleSplitMode);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let btn = egui::Button::new(RichText::new("📱 모바일").size(11.0).color(palette.primary))
+            let mob_resp = egui::Frame::none()
                 .fill(palette.surface_variant.linear_multiply(0.55))
                 .stroke(Stroke::new(1.0, palette.outline.linear_multiply(0.45)))
-                .rounding(Rounding::same(7.0));
-            if ui
-                .add(btn)
-                .on_hover_text("모바일 모드(닫힘 레이아웃)로 전환 (Ctrl+M)")
-                .clicked()
-            {
+                .rounding(Rounding::same(7.0))
+                .inner_margin(egui::Margin::symmetric(6.0, 3.0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        paint_inline_icon(ui, IconKind::Mobile, 13.0, palette.primary);
+                        ui.label(RichText::new("모바일").size(11.0).color(palette.primary));
+                    });
+                })
+                .response
+                .interact(Sense::click())
+                .on_hover_text("모바일 모드(닫힘 레이아웃)로 전환 (Ctrl+M)");
+            if mob_resp.clicked() {
                 actions.push(AppAction::ToggleLayoutMode);
             }
         });
@@ -110,22 +123,26 @@ pub fn render_desktop_sidebar(
                             .show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
                                 ui.horizontal(|ui| {
-                                    if any_sending {
-                                        ui.label(RichText::new("●").size(10.0).color(palette.warning));
-                                    } else if any_unread {
-                                        ui.label(RichText::new("●").size(10.0).color(palette.success));
-                                    }
+                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                    paint_status_badge(ui, any_sending, any_unread, false, palette);
+                                    paint_inline_icon(
+                                        ui,
+                                        if is_expanded { IconKind::FolderOpen } else { IconKind::Folder },
+                                        14.0,
+                                        palette.primary.linear_multiply(if has_active { 1.0 } else { 0.6 }),
+                                    );
                                     ui.label(
-                                        RichText::new(format!("📁 {} ({})", label, session_ids.len()))
+                                        RichText::new(format!("{} ({})", label, session_ids.len()))
                                             .size(12.0)
                                             .strong()
                                             .color(text_col),
                                     );
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        ui.label(
-                                            RichText::new(if is_expanded { "▾" } else { "▸" })
-                                                .size(12.0)
-                                                .color(text_col),
+                                        paint_inline_icon(
+                                            ui,
+                                            if is_expanded { IconKind::ChevronDown } else { IconKind::ChevronRight },
+                                            12.0,
+                                            text_col,
                                         );
                                     });
                                 });
@@ -169,7 +186,8 @@ pub fn render_desktop_sidebar(
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("+").size(14.0).color(palette.text_muted));
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        paint_inline_icon(ui, IconKind::Plus, 13.0, palette.text_muted);
                         ui.label(RichText::new("새 세션").size(12.0).color(palette.text));
                     });
                 })
@@ -259,6 +277,12 @@ fn render_sidebar_session_row(
     };
     let sending = app.is_sending(sid);
     let unread = app.unread_done.contains(sid);
+    let has_q = s
+        .messages
+        .last()
+        .filter(|m| m.role == crate::model::MessageRole::Assistant)
+        .and_then(|m| detect_question_prompt(&m.content, 0))
+        .is_some();
 
     let bg = if is_selected {
         palette.surface_variant.linear_multiply(0.92)
@@ -293,17 +317,18 @@ fn render_sidebar_session_row(
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    // 상태 배지는 비선택 탭에서도 100% 밝게 유지
-                    if sending {
-                        ui.label(RichText::new("●").size(10.0).color(palette.warning));
-                    } else if unread {
-                        ui.label(RichText::new("●").size(10.0).color(palette.success));
-                    } else if s.is_orchestration {
-                        ui.label(RichText::new("◈").size(11.0).color(palette.secondary));
-                    } else {
-                        // Claude 코드 마크 배지
-                        ui.label(RichText::new("✦").size(11.0).color(palette.warning.linear_multiply(if is_selected { 1.0 } else { 0.55 })));
-                    }
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    paint_status_badge(ui, sending, unread, has_q, palette);
+                    paint_inline_icon(
+                        ui,
+                        if s.is_orchestration { IconKind::Orch } else { IconKind::ClaudeSpark },
+                        14.0,
+                        if s.is_orchestration {
+                            palette.sky_blue.linear_multiply(if is_selected { 1.0 } else { 0.55 })
+                        } else {
+                            palette.warning.linear_multiply(if is_selected { 1.0 } else { 0.55 })
+                        },
+                    );
 
                     let title_resp = ui.add(
                         egui::Label::new(
@@ -320,11 +345,7 @@ fn render_sidebar_session_row(
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let x_resp = ui.add(
-                            egui::Label::new(RichText::new("×").size(13.0).color(content_col))
-                                .sense(Sense::click()),
-                        );
-                        if x_resp.clicked() {
+                        if icon_button(ui, IconKind::Close, 16.0, content_col, Color32::TRANSPARENT, "세션 삭제") {
                             delete_clicked = true;
                         }
                     });
@@ -337,6 +358,10 @@ fn render_sidebar_session_row(
             row_clicked = true;
         }
         frame_resp.context_menu(|ui| {
+            if ui.button("이름 변경").clicked() {
+                actions.push(AppAction::OpenRenameDialog(sid.to_string()));
+                ui.close_menu();
+            }
             if ui.button("보조 창(분할)에서 열기").clicked() {
                 actions.push(AppAction::SelectSession {
                     session_id: sid.to_string(),
@@ -374,13 +399,4 @@ fn render_sidebar_session_row(
         });
     }
     ui.add_space(4.0);
-}
-
-fn icon_btn(ui: &mut Ui, icon: &str, tooltip: &str, color: Color32, fill: Color32) -> bool {
-    let btn = egui::Button::new(RichText::new(icon).size(14.0).color(color))
-        .fill(fill)
-        .stroke(Stroke::NONE)
-        .rounding(Rounding::same(6.0))
-        .min_size(egui::vec2(28.0, 28.0));
-    ui.add(btn).on_hover_text(tooltip).clicked()
 }

@@ -1,12 +1,14 @@
-use crate::clipboard::handle_linux_paste;
+use crate::clipboard::{handle_linux_paste_output, singleline_input};
+use crate::icons::{icon_button, paint_inline_icon, IconKind};
 use crate::model::{
     folder_display_name, MessageRole, CLAUDE_MODELS, EFFORT_LEVELS, SLASH_COMMANDS,
 };
 use crate::quick_replies::{detect_question_prompt, strip_ask_markers, toggle_choice};
 use crate::theme::Palette;
 use crate::ui::file_picker::{FilePickerMode, FilePickerTarget};
+use crate::ui::markdown::render_markdown;
 use crate::ui::{AppAction, MbtAApp, PaneUiState};
-use egui::{Color32, RichText, Rounding, Stroke, Ui};
+use egui::{Color32, RichText, Rounding, Sense, Stroke, Ui};
 
 #[allow(clippy::too_many_arguments)]
 pub fn render_session_pane(
@@ -37,6 +39,7 @@ pub fn render_session_pane(
         .unwrap_or_default();
 
     let mut quote_to_input: Option<String> = None;
+    let mut a2ui_reply: Option<String> = None;
 
     egui::Frame::none()
         .fill(palette.bg)
@@ -51,7 +54,6 @@ pub fn render_session_pane(
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
 
-                        // 모바일/분할 모드에서만 모델/effort 칩 표시 (데스크톱 단일 모드는 사이드바 하단)
                         if show_model_controls {
                             let model_label = CLAUDE_MODELS
                                 .iter()
@@ -110,27 +112,35 @@ pub fn render_session_pane(
                         let folder_lbl = if work_dir.is_empty() {
                             "폴더 미지정".to_string()
                         } else {
-                            format!("📁 {}", folder_display_name(&work_dir))
+                            folder_display_name(&work_dir)
                         };
-                        let folder_btn = egui::Button::new(
-                            RichText::new(folder_lbl).size(11.0).color(palette.text_muted),
-                        )
-                        .fill(palette.surface_variant.linear_multiply(0.5))
-                        .stroke(Stroke::NONE)
-                        .rounding(Rounding::same(6.0));
-                        if ui
-                            .add(folder_btn)
-                            .on_hover_text(format!("Git 워크스페이스 열기 ({})", work_dir))
-                            .clicked()
-                        {
+                        let folder_resp = egui::Frame::none()
+                            .fill(palette.surface_variant.linear_multiply(0.5))
+                            .rounding(Rounding::same(6.0))
+                            .inner_margin(egui::Margin::symmetric(6.0, 2.0))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    paint_inline_icon(ui, IconKind::Git, 12.0, palette.primary);
+                                    ui.label(
+                                        RichText::new(folder_lbl)
+                                            .size(11.0)
+                                            .color(palette.text_muted),
+                                    );
+                                });
+                            })
+                            .response
+                            .interact(Sense::click())
+                            .on_hover_text(format!("Git 워크스페이스 ({})", work_dir));
+                        if folder_resp.clicked() {
                             actions.push(AppAction::OpenGitDialog(session_id.to_string()));
                         }
 
-                        // 우측: 대화 토큰 칩 + 하늘색(전달 · 오케) + 자동승인 토글 (MbtA 동일)
+                        // 우측: 대화 토큰 칩 + 전달 · 서브편집기 · 자동승인 토글 (벡터 아이콘)
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 3.0;
 
-                            // 권한 자동 승인 토글 (방패 / 번개)
+                            // 권한 자동 승인 토글
                             let perm_bg = if session.skip_permissions {
                                 palette.danger.linear_multiply(0.22)
                             } else {
@@ -141,66 +151,53 @@ pub fn render_session_pane(
                             } else {
                                 palette.text_muted
                             };
-                            let perm_icon = if session.skip_permissions { "⚡" } else { "🛡" };
-                            let perm_btn = egui::Button::new(
-                                RichText::new(perm_icon).size(13.5).color(perm_col),
-                            )
-                            .fill(perm_bg)
-                            .stroke(Stroke::NONE)
-                            .rounding(Rounding::same(6.0))
-                            .min_size(egui::vec2(26.0, 26.0));
-                            if ui
-                                .add(perm_btn)
-                                .on_hover_text(if session.skip_permissions {
-                                    "⚡ 자동 승인 켜짐 (클릭해 끄기)"
+                            if icon_button(
+                                ui,
+                                if session.skip_permissions { IconKind::Bolt } else { IconKind::Shield },
+                                26.0,
+                                perm_col,
+                                perm_bg,
+                                if session.skip_permissions {
+                                    "자동 승인 켜짐 (클릭해 끄기)"
                                 } else {
-                                    "🛡 권한 확인 사용 중 (클릭해 자동 승인 켜기)"
-                                })
-                                .clicked()
-                            {
+                                    "권한 확인 사용 중 (클릭해 자동 승인 켜기)"
+                                },
+                            ) {
                                 actions.push(AppAction::ToggleSkipPermissions(session_id.to_string()));
                             }
 
-                            // 오케스트레이션 토글 아이콘 (하늘색)
+                            // 오케스트레이션 & 서브 에이전트 편집기
                             let orch_bg = if session.is_orchestration {
-                                palette.sky_blue.linear_multiply(0.18)
+                                palette.sky_blue.linear_multiply(0.20)
                             } else {
                                 Color32::TRANSPARENT
                             };
-                            let orch_btn = egui::Button::new(
-                                RichText::new("◈").size(14.0).color(palette.sky_blue),
-                            )
-                            .fill(orch_bg)
-                            .stroke(Stroke::NONE)
-                            .rounding(Rounding::same(6.0))
-                            .min_size(egui::vec2(26.0, 26.0));
-                            if ui
-                                .add(orch_btn)
-                                .on_hover_text("오케스트레이션 모드 토글")
-                                .clicked()
-                            {
-                                actions.push(AppAction::ToggleOrchestration(session_id.to_string()));
+                            if icon_button(
+                                ui,
+                                IconKind::Orch,
+                                26.0,
+                                palette.sky_blue,
+                                orch_bg,
+                                "오케스트레이션 · 서브 에이전트 편집기",
+                            ) {
+                                actions.push(AppAction::OpenOrchEditor(session_id.to_string()));
                             }
 
-                            // 세션 전달(Handoff) 아이콘 (하늘색)
-                            if !session.messages.is_empty() {
-                                let handoff_btn = egui::Button::new(
-                                    RichText::new("↗").size(14.0).color(palette.sky_blue),
+                            // 세션 전달 (Handoff)
+                            if !session.messages.is_empty()
+                                && icon_button(
+                                    ui,
+                                    IconKind::Handoff,
+                                    26.0,
+                                    palette.sky_blue,
+                                    Color32::TRANSPARENT,
+                                    "세션 전달 (Handoff)",
                                 )
-                                .fill(Color32::TRANSPARENT)
-                                .stroke(Stroke::NONE)
-                                .rounding(Rounding::same(6.0))
-                                .min_size(egui::vec2(26.0, 26.0));
-                                if ui
-                                    .add(handoff_btn)
-                                    .on_hover_text("세션 전달 (Handoff)")
-                                    .clicked()
-                                {
-                                    actions.push(AppAction::OpenHandoffDialog(session_id.to_string()));
-                                }
+                            {
+                                actions.push(AppAction::OpenHandoffDialog(session_id.to_string()));
                             }
 
-                            // 대화 추정 토큰 배지 (클릭 시 토큰 대시보드)
+                            // 대화 추정 토큰 배지
                             let est_tokens: usize =
                                 session.messages.iter().map(|m| m.content.len() / 3).sum();
                             let tok_text = if est_tokens >= 1000 {
@@ -234,30 +231,31 @@ pub fn render_session_pane(
 
             ui.separator();
 
-            // 2. 오케스트레이션 서브 실행 현황 카드 (있을 때만)
+            // 2. 오케스트레이션 서브 실행 현황 카드
             if !session.subagent_runs.is_empty() {
                 egui::Frame::none()
                     .fill(palette.surface)
                     .stroke(Stroke::new(1.0, palette.secondary.linear_multiply(0.4)))
-                    .rounding(Rounding::same(6.0))
                     .inner_margin(egui::Margin::symmetric(8.0, 5.0))
                     .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
                         ui.horizontal_wrapped(|ui| {
+                            paint_inline_icon(ui, IconKind::Orch, 12.0, palette.secondary);
                             ui.label(
-                                RichText::new("◈ 서브:")
+                                RichText::new("서브:")
                                     .size(11.0)
                                     .strong()
                                     .color(palette.secondary),
                             );
                             for run in &session.subagent_runs {
-                                let (icon, col) = match run.status.as_str() {
-                                    "done" => ("✓", palette.success),
-                                    "error" => ("✗", palette.danger),
-                                    "running" => ("⏳", palette.warning),
-                                    _ => ("○", palette.text_muted),
+                                let (prefix, col) = match run.status.as_str() {
+                                    "done" => ("[완료]", palette.success),
+                                    "error" => ("[실패]", palette.danger),
+                                    "running" => ("[실행중]", palette.warning),
+                                    _ => ("[대기]", palette.text_muted),
                                 };
                                 ui.label(
-                                    RichText::new(format!("{} {}", icon, run.label))
+                                    RichText::new(format!("{} {}", prefix, run.label))
                                         .size(11.0)
                                         .color(col),
                                 )
@@ -294,11 +292,14 @@ pub fn render_session_pane(
             if !session.queued_prompts.is_empty() {
                 bottom_reserve += 32.0;
             }
+            if !pane_state.attachments.is_empty() {
+                bottom_reserve += 30.0;
+            }
             if status_line.is_some() || cli_err.is_some() {
                 bottom_reserve += 28.0;
             }
 
-            // 3. 대화 메시지 목록 (MbtA 실제 말풍선 레이아웃: 사용자 오른쪽 파랑 / AI 왼쪽 전체폭)
+            // 3. 대화 메시지 목록 (MbtA 1:1 말풍선 + 풀 마크다운 + A2UI + 접힘 도구 로그)
             let msg_area_h = (ui.available_height() - bottom_reserve).max(120.0);
             egui::Frame::none()
                 .fill(palette.bg)
@@ -311,10 +312,12 @@ pub fn render_session_pane(
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             if session.messages.is_empty() && streaming_text.is_none() {
-                                ui.add_space(40.0);
+                                ui.add_space(44.0);
                                 ui.vertical_centered(|ui| {
+                                    paint_inline_icon(ui, IconKind::ClaudeSpark, 28.0, palette.warning);
+                                    ui.add_space(6.0);
                                     ui.label(
-                                        RichText::new("✦ Claude Code")
+                                        RichText::new("Claude Code")
                                             .size(16.0)
                                             .strong()
                                             .color(palette.text),
@@ -329,7 +332,11 @@ pub fn render_session_pane(
                             }
 
                             for msg in &session.messages {
-                                render_mbta_bubble(ui, msg, palette, &mut quote_to_input);
+                                if let Some(act) =
+                                    render_mbta_bubble(ui, msg, palette, &mut quote_to_input)
+                                {
+                                    a2ui_reply = Some(act);
+                                }
                                 ui.add_space(8.0);
                             }
 
@@ -343,8 +350,9 @@ pub fn render_session_pane(
                                     output_tokens: 0,
                                     agent_name: String::new(),
                                     is_error: false,
+                                    tool_logs: Vec::new(),
                                 };
-                                render_mbta_bubble(ui, &tmp, palette, &mut quote_to_input);
+                                let _ = render_mbta_bubble(ui, &tmp, palette, &mut quote_to_input);
                             }
                         });
                 });
@@ -355,12 +363,18 @@ pub fn render_session_pane(
                 }
                 pane_state.input.push_str(&quoted);
             }
+            if let Some(reply) = a2ui_reply {
+                actions.push(AppAction::SendPrompt {
+                    session_id: session_id.to_string(),
+                    prompt: reply,
+                });
+            }
 
             // 4. NoticeBar (CLI 미감지 / 진행 중 상태)
             if let Some(err) = cli_err {
-                render_notice_bar(ui, &format!("⚠ {}", err), palette.danger, palette.surface);
+                render_notice_bar(ui, &format!("주의: {}", err), palette.danger, palette.surface);
             } else if let Some(status) = status_line {
-                render_notice_bar(ui, &format!("⏳ {}", status), palette.warning, palette.surface);
+                render_notice_bar(ui, &format!("작업 중 · {}", status), palette.warning, palette.surface);
             }
 
             // 5. 질문창 (QuickReplies 패널)
@@ -401,7 +415,37 @@ pub fn render_session_pane(
                     });
             }
 
-            // 7. 슬래시 명령 팝업
+            // 7. 첨부 파일 칩 미리보기 (MbtA AttachmentUi)
+            if !pane_state.attachments.is_empty() {
+                let mut remove_idx: Option<usize> = None;
+                egui::Frame::none()
+                    .fill(palette.surface)
+                    .inner_margin(egui::Margin::symmetric(8.0, 3.0))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(format!("첨부 ({}):", pane_state.attachments.len()))
+                                    .size(11.0)
+                                    .color(palette.primary),
+                            );
+                            for (idx, att) in pane_state.attachments.iter().enumerate() {
+                                let fname = folder_display_name(att);
+                                if ui
+                                    .small_button(format!("{} ×", fname))
+                                    .on_hover_text(att)
+                                    .clicked()
+                                {
+                                    remove_idx = Some(idx);
+                                }
+                            }
+                        });
+                    });
+                if let Some(i) = remove_idx {
+                    pane_state.attachments.remove(i);
+                }
+            }
+
+            // 8. 슬래시 명령 팝업
             if pane_state.input.starts_with('/') && pane_state.input.len() <= 16 {
                 egui::Frame::none()
                     .fill(palette.surface)
@@ -419,7 +463,7 @@ pub fn render_session_pane(
                     });
             }
 
-            // 8. MbtA 하단 입력 바: [📎] [둥근 입력창] [⚡] [■(실행중)] [➤]
+            // 9. MbtA 하단 입력 바 (벡터 아이콘 100%)
             egui::Frame::none()
                 .fill(palette.surface)
                 .inner_margin(egui::Margin::symmetric(8.0, 6.0))
@@ -428,18 +472,14 @@ pub fn render_session_pane(
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
 
-                        // 📎 파일 첨부 (내장 파일 탐색기)
-                        let att_btn = egui::Button::new(
-                            RichText::new("📎").size(15.0).color(palette.text_muted),
-                        )
-                        .fill(Color32::TRANSPARENT)
-                        .stroke(Stroke::NONE)
-                        .min_size(egui::vec2(30.0, 32.0));
-                        if ui
-                            .add(att_btn)
-                            .on_hover_text("파일 탐색기로 파일 경로 첨부")
-                            .clicked()
-                        {
+                        if icon_button(
+                            ui,
+                            IconKind::Attach,
+                            30.0,
+                            palette.text_muted,
+                            Color32::TRANSPARENT,
+                            "파일 탐색기로 파일 첨부",
+                        ) {
                             let init_dir =
                                 session.effective_work_dir(&app.settings.default_work_dir);
                             actions.push(AppAction::OpenFilePicker {
@@ -452,101 +492,77 @@ pub fn render_session_pane(
                         let right_btns_w = if sending { 104.0 } else { 70.0 };
                         let input_w = (ui.available_width() - right_btns_w).max(120.0);
 
-                        // MbtA 입력창 Surface (RoundedCornerShape(8.dp))
                         egui::Frame::none()
                             .fill(palette.surface_variant.linear_multiply(0.35))
                             .stroke(Stroke::new(1.0, palette.outline.linear_multiply(0.5)))
                             .rounding(Rounding::same(8.0))
                             .inner_margin(egui::Margin::symmetric(8.0, 5.0))
                             .show(ui, |ui| {
-                                let resp = ui.add_sized(
-                                    [input_w - 16.0, 26.0],
-                                    egui::TextEdit::multiline(&mut pane_state.input)
-                                        .frame(false)
-                                        .hint_text("메세지 입력 (Enter 전송 · 중클릭/Ctrl+Shift+V 붙여넣기)")
-                                        .desired_rows(1),
-                                );
-                                handle_linux_paste(ui, &resp, &mut pane_state.input);
+                                let out = egui::TextEdit::multiline(&mut pane_state.input)
+                                    .frame(false)
+                                    .hint_text("메세지 입력 (Enter 전송 · 중클릭/Ctrl+Shift+V 붙여넣기)")
+                                    .desired_rows(1)
+                                    .desired_width(input_w - 16.0)
+                                    .show(ui);
+                                handle_linux_paste_output(ui, &out, &mut pane_state.input);
 
-                                let enter_send = resp.has_focus()
+                                let enter_send = out.response.has_focus()
                                     && ui.input(|i| {
                                         i.key_pressed(egui::Key::Enter) && !i.modifiers.shift
                                     });
                                 if enter_send {
-                                    let trimmed = pane_state.input.trim().to_string();
-                                    if !trimmed.is_empty() {
-                                        pane_state.input.clear();
-                                        actions.push(AppAction::SendPrompt {
-                                            session_id: session_id.to_string(),
-                                            prompt: trimmed,
-                                        });
-                                    }
+                                    submit_pane_input(session_id, &mut pane_state, actions);
                                 }
                             });
 
-                        // ⚡ Keep going / 즉시 전송
-                        let keep_btn = egui::Button::new(
-                            RichText::new("⚡").size(15.0).color(palette.warning),
-                        )
-                        .fill(Color32::TRANSPARENT)
-                        .stroke(Stroke::NONE)
-                        .min_size(egui::vec2(30.0, 32.0));
-                        if ui
-                            .add(keep_btn)
-                            .on_hover_text("비어 있으면 'Keep going' 즉시 전송")
-                            .clicked()
-                        {
-                            let trimmed = pane_state.input.trim().to_string();
-                            let prompt = if trimmed.is_empty() {
-                                "Keep going".to_string()
-                            } else {
-                                pane_state.input.clear();
-                                trimmed
-                            };
-                            actions.push(AppAction::SendPrompt {
-                                session_id: session_id.to_string(),
-                                prompt,
-                            });
-                        }
-
-                        // ■ 중지 (실행 중일 때만)
-                        if sending {
-                            let stop_btn = egui::Button::new(
-                                RichText::new("■").size(15.0).color(palette.danger),
-                            )
-                            .fill(Color32::TRANSPARENT)
-                            .stroke(Stroke::NONE)
-                            .min_size(egui::vec2(30.0, 32.0));
-                            if ui.add(stop_btn).on_hover_text("작업 취소").clicked() {
-                                actions.push(AppAction::StopSession(session_id.to_string()));
-                            }
-                        }
-
-                        // ➤ 전송
-                        let can_send = !pane_state.input.trim().is_empty();
-                        let send_btn = egui::Button::new(
-                            RichText::new("➤").size(15.0).color(if can_send {
-                                palette.primary
-                            } else {
-                                palette.text_muted.linear_multiply(0.4)
-                            }),
-                        )
-                        .fill(Color32::TRANSPARENT)
-                        .stroke(Stroke::NONE)
-                        .min_size(egui::vec2(30.0, 32.0));
-                        if ui
-                            .add_enabled(can_send, send_btn)
-                            .on_hover_text("전송")
-                            .clicked()
-                        {
-                            let trimmed = pane_state.input.trim().to_string();
-                            if !trimmed.is_empty() {
-                                pane_state.input.clear();
+                        // Keep going / 즉시 전송
+                        if icon_button(
+                            ui,
+                            IconKind::Bolt,
+                            30.0,
+                            palette.warning,
+                            Color32::TRANSPARENT,
+                            "비어 있으면 'Keep going' 즉시 전송",
+                        ) {
+                            if pane_state.input.trim().is_empty() && pane_state.attachments.is_empty() {
                                 actions.push(AppAction::SendPrompt {
                                     session_id: session_id.to_string(),
-                                    prompt: trimmed,
+                                    prompt: "Keep going".to_string(),
                                 });
+                            } else {
+                                submit_pane_input(session_id, &mut pane_state, actions);
                             }
+                        }
+
+                        if sending
+                            && icon_button(
+                                ui,
+                                IconKind::Stop,
+                                30.0,
+                                palette.danger,
+                                Color32::TRANSPARENT,
+                                "작업 취소",
+                            )
+                        {
+                            actions.push(AppAction::StopSession(session_id.to_string()));
+                        }
+
+                        let can_send =
+                            !pane_state.input.trim().is_empty() || !pane_state.attachments.is_empty();
+                        if icon_button(
+                            ui,
+                            IconKind::Send,
+                            30.0,
+                            if can_send {
+                                palette.primary
+                            } else {
+                                palette.text_muted.linear_multiply(0.35)
+                            },
+                            Color32::TRANSPARENT,
+                            "전송",
+                        ) && can_send
+                        {
+                            submit_pane_input(session_id, &mut pane_state, actions);
                         }
                     });
                 });
@@ -555,16 +571,43 @@ pub fn render_session_pane(
     app.pane_states.insert(session_id.to_string(), pane_state);
 }
 
-/// MbtA 말풍선 1:1 포팅
-/// - USER: 오른쪽 정렬, RoundedCornerShape(12.dp), #2F4170 (다크), C/P 사각 배지
-/// - ASSISTANT: 왼쪽 정렬 전체 폭, RoundedCornerShape(12.dp), surfaceVariant, 마크다운 + C/P 배지
+fn submit_pane_input(
+    session_id: &str,
+    pane_state: &mut PaneUiState,
+    actions: &mut Vec<AppAction>,
+) {
+    let mut prompt = pane_state.input.trim().to_string();
+    if !pane_state.attachments.is_empty() {
+        let att_block = pane_state
+            .attachments
+            .iter()
+            .map(|p| format!("- {}", p))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if prompt.is_empty() {
+            prompt = format!("[첨부 파일]\n{}", att_block);
+        } else {
+            prompt = format!("{}\n\n[첨부 파일]\n{}", prompt, att_block);
+        }
+        pane_state.attachments.clear();
+    }
+    if !prompt.is_empty() {
+        pane_state.input.clear();
+        actions.push(AppAction::SendPrompt {
+            session_id: session_id.to_string(),
+            prompt,
+        });
+    }
+}
+
 fn render_mbta_bubble(
     ui: &mut Ui,
     msg: &crate::model::ChatMessage,
     palette: &Palette,
     quote_out: &mut Option<String>,
-) {
+) -> Option<String> {
     let clean_text = strip_ask_markers(&msg.content);
+    let mut a2ui_act = None;
 
     match msg.role {
         MessageRole::User => {
@@ -584,10 +627,14 @@ fn render_mbta_bubble(
                                         .color(palette.text_muted),
                                 );
                             }
-                            ui.label(
-                                RichText::new(&clean_text)
-                                    .size(13.0)
-                                    .color(palette.user_bubble_text),
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&clean_text)
+                                        .size(13.0)
+                                        .color(palette.user_bubble_text),
+                                )
+                                .selectable(true)
+                                .wrap(),
                             );
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
@@ -615,7 +662,37 @@ fn render_mbta_bubble(
                 .inner_margin(egui::Margin::symmetric(10.0, 7.0))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    render_markdown_simple(ui, &clean_text, palette);
+
+                    // 접히는 도구 실행 로그 카드 (MbtA CollapsibleMessageParser)
+                    if !msg.tool_logs.is_empty() {
+                        egui::CollapsingHeader::new(
+                            RichText::new(format!("도구 실행 {}건", msg.tool_logs.len()))
+                                .size(11.0)
+                                .color(palette.text_muted),
+                        )
+                        .id_salt(format!("tool_log_{}", msg.id))
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            for log in &msg.tool_logs {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!("• {}", log))
+                                            .monospace()
+                                            .size(11.0)
+                                            .color(palette.text_muted),
+                                    )
+                                    .selectable(true)
+                                    .wrap(),
+                                );
+                            }
+                        });
+                        ui.add_space(4.0);
+                    }
+
+                    if let Some(act) = render_markdown(ui, &clean_text, palette.text, palette) {
+                        a2ui_act = Some(act);
+                    }
+
                     ui.add_space(5.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
@@ -651,21 +728,26 @@ fn render_mbta_bubble(
                 .inner_margin(egui::Margin::symmetric(8.0, 5.0))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.label(
-                        RichText::new(&clean_text)
-                            .size(11.5)
-                            .color(if msg.is_error {
-                                palette.danger
-                            } else {
-                                palette.text_muted
-                            }),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&clean_text)
+                                .size(11.5)
+                                .color(if msg.is_error {
+                                    palette.danger
+                                } else {
+                                    palette.text_muted
+                                }),
+                        )
+                        .selectable(true)
+                        .wrap(),
                     );
                 });
         }
     }
+
+    a2ui_act
 }
 
-/// MbtA ActionSquareBadge ("C", "P")
 fn action_square_badge(ui: &mut Ui, label: &str, tooltip: &str, palette: &Palette) -> bool {
     let btn = egui::Button::new(RichText::new(label).size(10.0).strong().color(palette.text_muted))
         .fill(palette.bg.linear_multiply(0.45))
@@ -686,72 +768,6 @@ fn render_notice_bar(ui: &mut Ui, text: &str, text_color: Color32, bg: Color32) 
         });
 }
 
-fn render_markdown_simple(ui: &mut Ui, text: &str, palette: &Palette) {
-    let mut in_code = false;
-    let mut code_lang = String::new();
-    let mut code_buf = String::new();
-    let mut para_buf = String::new();
-
-    let flush_para = |ui: &mut Ui, buf: &mut String| {
-        if !buf.trim().is_empty() {
-            ui.label(RichText::new(buf.trim_end()).size(13.0));
-            buf.clear();
-        }
-    };
-
-    for line in text.lines() {
-        let trimmed = line.trim_start();
-        if let Some(rest) = trimmed.strip_prefix("```") {
-            if !in_code {
-                flush_para(ui, &mut para_buf);
-                in_code = true;
-                code_lang = rest.trim().to_string();
-                code_buf.clear();
-            } else {
-                render_code_block(ui, &code_lang, &code_buf, palette);
-                in_code = false;
-                code_lang.clear();
-                code_buf.clear();
-            }
-        } else if in_code {
-            code_buf.push_str(line);
-            code_buf.push('\n');
-        } else {
-            para_buf.push_str(line);
-            para_buf.push('\n');
-        }
-    }
-
-    if in_code && !code_buf.is_empty() {
-        render_code_block(ui, &code_lang, &code_buf, palette);
-    } else {
-        flush_para(ui, &mut para_buf);
-    }
-}
-
-fn render_code_block(ui: &mut Ui, lang: &str, code: &str, palette: &Palette) {
-    egui::Frame::none()
-        .fill(palette.bg)
-        .stroke(Stroke::new(1.0, palette.outline.linear_multiply(0.5)))
-        .rounding(Rounding::same(8.0))
-        .inner_margin(egui::Margin::same(8.0))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let badge = if lang.is_empty() { "code" } else { lang };
-                ui.label(RichText::new(badge).size(10.5).color(palette.text_muted));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("코드 복사").clicked() {
-                        ui.output_mut(|o| o.copied_text = code.trim_end().to_string());
-                    }
-                });
-            });
-            egui::ScrollArea::horizontal().show(ui, |ui| {
-                ui.label(RichText::new(code.trim_end()).monospace().size(12.0));
-            });
-        });
-    ui.add_space(4.0);
-}
-
 #[allow(clippy::too_many_arguments)]
 fn render_question_panel(
     ui: &mut Ui,
@@ -770,7 +786,7 @@ fn render_question_panel(
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
-                let prefix = if q.is_permission { "🔐 권한 확인: " } else { "❓ " };
+                let prefix = if q.is_permission { "[권한 확인] " } else { "[질문] " };
                 ui.label(
                     RichText::new(format!("{}{}", prefix, q.title))
                         .strong()
@@ -801,7 +817,7 @@ fn render_question_panel(
                 if ui
                     .selectable_label(
                         pane_state.custom_answer_mode,
-                        RichText::new("✎ 기타").size(12.0),
+                        RichText::new("기타 직접 입력").size(12.0),
                     )
                     .clicked()
                 {
@@ -811,8 +827,7 @@ fn render_question_panel(
 
             if pane_state.custom_answer_mode {
                 ui.add_space(4.0);
-                let resp = ui.text_edit_singleline(&mut pane_state.custom_answer_text);
-                handle_linux_paste(ui, &resp, &mut pane_state.custom_answer_text);
+                let _ = singleline_input(ui, &mut pane_state.custom_answer_text, None, "직접 답변 입력");
             }
 
             ui.add_space(6.0);
