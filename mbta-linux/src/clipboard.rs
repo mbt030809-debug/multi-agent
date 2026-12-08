@@ -97,17 +97,21 @@ pub fn handle_linux_paste_output(ui: &mut Ui, out: &TextEditOutput, text: &mut S
     }
 
     // 3. 우클릭 컨텍스트 메뉴
-    let out_clone_cursor = out.cursor_range;
+    let sel_indices = out.cursor_range.map(|cr| {
+        let a = cr.primary.ccursor.index;
+        let b = cr.secondary.ccursor.index;
+        if a <= b { (a, b) } else { (b, a) }
+    });
     resp.context_menu(|ui| {
         if ui.button("붙여넣기 (클립보드)").clicked() {
             if let Some(pasted) = read_clipboard() {
-                insert_at_range(text, out_clone_cursor, &pasted);
+                insert_at_indices(text, sel_indices, &pasted);
             }
             ui.close_menu();
         }
         if ui.button("붙여넣기 (중클릭 선택 영역)").clicked() {
             if let Some(pasted) = read_primary_selection() {
-                insert_at_range(text, out_clone_cursor, &pasted);
+                insert_at_indices(text, sel_indices, &pasted);
             }
             ui.close_menu();
         }
@@ -122,15 +126,12 @@ pub fn handle_linux_paste_output(ui: &mut Ui, out: &TextEditOutput, text: &mut S
     });
 }
 
-fn insert_at_range(
+fn insert_at_indices(
     text: &mut String,
-    range: Option<egui::text_edit::CursorRange>,
+    indices: Option<(usize, usize)>,
     inserted: &str,
 ) {
-    if let Some(cr) = range {
-        let a = cr.primary.ccursor.index;
-        let b = cr.secondary.ccursor.index;
-        let (s, e) = if a <= b { (a, b) } else { (b, a) };
+    if let Some((s, e)) = indices {
         let sb = char_to_byte_idx(text, s);
         let eb = char_to_byte_idx(text, e);
         text.replace_range(sb..eb, inserted);

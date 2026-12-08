@@ -393,6 +393,7 @@ fn render_orch_editor_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &P
     };
     let mut open = true;
     let mut changed = false;
+    let mut close_clicked = false;
 
     egui::Window::new("오케스트레이션 · 서브 에이전트 편집기")
         .open(&mut open)
@@ -505,7 +506,7 @@ fn render_orch_editor_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &P
                     changed = true;
                 }
                 if ui.button("닫기").clicked() {
-                    app.orch_editor_session_id = None;
+                    close_clicked = true;
                 }
             });
         });
@@ -513,7 +514,7 @@ fn render_orch_editor_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &P
     if changed {
         save_sessions(&app.sessions);
     }
-    if !open {
+    if !open || close_clicked {
         app.orch_editor_session_id = None;
     }
 }
