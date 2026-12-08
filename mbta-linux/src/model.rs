@@ -373,16 +373,6 @@ impl Default for AppSettings {
     }
 }
 
-pub const CLAUDE_MODELS: &[(&str, &str)] = &[
-    ("", "기본값 (Claude CLI 설정)"),
-    ("claude-opus-4-6", "Claude Opus 4.6"),
-    ("claude-sonnet-4-6", "Claude Sonnet 4.6"),
-    ("claude-haiku-4-5", "Claude Haiku 4.5"),
-    ("opus", "opus (최신)"),
-    ("sonnet", "sonnet (최신)"),
-    ("haiku", "haiku (최신)"),
-];
-
 pub const EFFORT_LEVELS: &[(&str, &str)] = &[
     ("", "기본"),
     ("low", "Low"),

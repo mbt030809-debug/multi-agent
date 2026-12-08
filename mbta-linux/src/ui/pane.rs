@@ -1,8 +1,6 @@
 use crate::clipboard::{handle_linux_paste_output, singleline_input};
 use crate::icons::{icon_button, paint_inline_icon, IconKind};
-use crate::model::{
-    folder_display_name, MessageRole, CLAUDE_MODELS, EFFORT_LEVELS, SLASH_COMMANDS,
-};
+use crate::model::{folder_display_name, MessageRole, EFFORT_LEVELS, SLASH_COMMANDS};
 use crate::quick_replies::{detect_question_prompt, strip_ask_markers, toggle_choice};
 use crate::theme::Palette;
 use crate::ui::file_picker::{FilePickerMode, FilePickerTarget};
@@ -55,56 +53,84 @@ pub fn render_session_pane(
                         ui.spacing_mut().item_spacing.x = 5.0;
 
                         if show_model_controls {
-                            let model_label = CLAUDE_MODELS
-                                .iter()
-                                .find(|(id, _)| *id == session.selected_model)
-                                .map(|(_, l)| *l)
-                                .unwrap_or("기본값");
-                            let short_m: String = model_label.chars().take(16).collect();
-                            ui.menu_button(
-                                RichText::new(format!("{} ▾", short_m))
-                                    .size(11.0)
-                                    .color(palette.primary),
-                                |ui| {
-                                    for (id, label) in CLAUDE_MODELS {
+                            if app.claude_cli_status.is_err() {
+                                if ui
+                                    .small_button(
+                                        RichText::new("Claude 미연결 (설정)")
+                                            .size(11.0)
+                                            .color(palette.danger),
+                                    )
+                                    .clicked()
+                                {
+                                    actions.push(AppAction::OpenSettingsDialog);
+                                }
+                            } else {
+                                let model_label = if session.selected_model.is_empty() {
+                                    "CLI 기본 모델".to_string()
+                                } else {
+                                    session.selected_model.chars().take(16).collect()
+                                };
+                                ui.menu_button(
+                                    RichText::new(format!("{} v", model_label))
+                                        .size(11.0)
+                                        .color(palette.primary),
+                                    |ui| {
                                         if ui
-                                            .selectable_label(session.selected_model == *id, *label)
+                                            .selectable_label(
+                                                session.selected_model.is_empty(),
+                                                "CLI 기본 모델",
+                                            )
                                             .clicked()
                                         {
                                             actions.push(AppAction::UpdateModel {
                                                 session_id: session_id.to_string(),
-                                                model: (*id).to_string(),
+                                                model: String::new(),
                                             });
                                             ui.close_menu();
                                         }
-                                    }
-                                },
-                            );
+                                        for m in &app.discovered_models {
+                                            if ui
+                                                .selectable_label(session.selected_model == *m, m)
+                                                .clicked()
+                                            {
+                                                actions.push(AppAction::UpdateModel {
+                                                    session_id: session_id.to_string(),
+                                                    model: m.clone(),
+                                                });
+                                                ui.close_menu();
+                                            }
+                                        }
+                                    },
+                                );
 
-                            let eff_label = if session.selected_effort.is_empty() {
-                                "effort"
-                            } else {
-                                &session.selected_effort
-                            };
-                            ui.menu_button(
-                                RichText::new(format!("{} ▾", eff_label))
-                                    .size(11.0)
-                                    .color(palette.secondary),
-                                |ui| {
-                                    for (id, label) in EFFORT_LEVELS {
-                                        if ui
-                                            .selectable_label(session.selected_effort == *id, *label)
-                                            .clicked()
-                                        {
-                                            actions.push(AppAction::UpdateEffort {
-                                                session_id: session_id.to_string(),
-                                                effort: (*id).to_string(),
-                                            });
-                                            ui.close_menu();
+                                let eff_label = if session.selected_effort.is_empty() {
+                                    "effort"
+                                } else {
+                                    &session.selected_effort
+                                };
+                                ui.menu_button(
+                                    RichText::new(format!("{} v", eff_label))
+                                        .size(11.0)
+                                        .color(palette.secondary),
+                                    |ui| {
+                                        for (id, label) in EFFORT_LEVELS {
+                                            if ui
+                                                .selectable_label(
+                                                    session.selected_effort == *id,
+                                                    *label,
+                                                )
+                                                .clicked()
+                                            {
+                                                actions.push(AppAction::UpdateEffort {
+                                                    session_id: session_id.to_string(),
+                                                    effort: (*id).to_string(),
+                                                });
+                                                ui.close_menu();
+                                            }
                                         }
-                                    }
-                                },
-                            );
+                                    },
+                                );
+                            }
                         }
 
                         // 작업 폴더 칩 (클릭 시 Git 워크스페이스)
@@ -312,7 +338,7 @@ pub fn render_session_pane(
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             if session.messages.is_empty() && streaming_text.is_none() {
-                                ui.add_space(44.0);
+                                ui.add_space(32.0);
                                 ui.vertical_centered(|ui| {
                                     paint_inline_icon(ui, IconKind::ClaudeSpark, 28.0, palette.warning);
                                     ui.add_space(6.0);
@@ -322,12 +348,38 @@ pub fn render_session_pane(
                                             .strong()
                                             .color(palette.text),
                                     );
-                                    ui.add_space(4.0);
-                                    ui.label(
-                                        RichText::new("메세지를 보내면 로컬 claude CLI가 자동으로 실행됩니다.")
-                                            .size(12.0)
-                                            .color(palette.text_muted),
-                                    );
+                                    ui.add_space(6.0);
+                                    if cli_err.is_some() {
+                                        egui::Frame::none()
+                                            .fill(palette.surface)
+                                            .stroke(Stroke::new(1.0, palette.primary.linear_multiply(0.5)))
+                                            .rounding(Rounding::same(10.0))
+                                            .inner_margin(egui::Margin::same(12.0))
+                                            .show(ui, |ui| {
+                                                ui.set_max_width(460.0);
+                                                ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                                                    ui.label(RichText::new("Claude Code CLI 연결 가이드").strong().size(13.0).color(palette.primary));
+                                                    ui.add_space(4.0);
+                                                    ui.label(RichText::new("1. 리눅스 터미널에서 Claude Code CLI를 설치하고 로그인하세요:").size(12.0));
+                                                    ui.label(RichText::new("   npm install -g @anthropic-ai/claude-code && claude login").monospace().size(11.5).color(palette.sky_blue));
+                                                    ui.add_space(3.0);
+                                                    ui.label(RichText::new("2. 터미널에서 `which claude` 로 나온 실행 파일 경로를 확인하세요.").size(12.0));
+                                                    ui.label(RichText::new("   (예: /home/사용자/.local/bin/claude 또는 /usr/local/bin/claude)").size(11.0).color(palette.text_muted));
+                                                    ui.add_space(3.0);
+                                                    ui.label(RichText::new("3. 설정 창에서 '찾아보기'로 해당 claude 파일을 지정하면 모델 목록이 자동으로 열립니다.").size(12.0));
+                                                    ui.add_space(6.0);
+                                                    if ui.button(RichText::new("설정 창 열기").strong()).clicked() {
+                                                        actions.push(AppAction::OpenSettingsDialog);
+                                                    }
+                                                });
+                                            });
+                                    } else {
+                                        ui.label(
+                                            RichText::new("메세지를 보내면 로컬 claude CLI가 자동으로 실행됩니다.")
+                                                .size(12.0)
+                                                .color(palette.text_muted),
+                                        );
+                                    }
                                 });
                             }
 
@@ -374,7 +426,7 @@ pub fn render_session_pane(
             if let Some(err) = cli_err {
                 render_notice_bar(ui, &format!("주의: {}", err), palette.danger, palette.surface);
             } else if let Some(status) = status_line {
-                render_notice_bar(ui, &format!("작업 중 · {}", status), palette.warning, palette.surface);
+                render_notice_bar(ui, &format!("작업 중 - {}", status), palette.warning, palette.surface);
             }
 
             // 5. 질문창 (QuickReplies 패널)
@@ -404,7 +456,7 @@ pub fn render_session_pane(
                             );
                             for (idx, qp) in session.queued_prompts.iter().enumerate() {
                                 let preview: String = qp.chars().take(24).collect();
-                                if ui.small_button(format!("{} ×", preview)).clicked() {
+                                if ui.small_button(format!("{} x", preview)).clicked() {
                                     actions.push(AppAction::RemoveQueued {
                                         session_id: session_id.to_string(),
                                         index: idx,
@@ -431,7 +483,7 @@ pub fn render_session_pane(
                             for (idx, att) in pane_state.attachments.iter().enumerate() {
                                 let fname = folder_display_name(att);
                                 if ui
-                                    .small_button(format!("{} ×", fname))
+                                    .small_button(format!("{} x", fname))
                                     .on_hover_text(att)
                                     .clicked()
                                 {
@@ -500,7 +552,7 @@ pub fn render_session_pane(
                             .show(ui, |ui| {
                                 let out = egui::TextEdit::multiline(&mut pane_state.input)
                                     .frame(false)
-                                    .hint_text("메세지 입력 (Enter 전송 · 중클릭/Ctrl+Shift+V 붙여넣기)")
+                                    .hint_text("메세지 입력 (Enter 전송 / 중클릭, Ctrl+Shift+V 붙여넣기)")
                                     .desired_rows(1)
                                     .desired_width(input_w - 16.0)
                                     .show(ui);
@@ -676,7 +728,7 @@ fn render_mbta_bubble(
                             for log in &msg.tool_logs {
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new(format!("• {}", log))
+                                        RichText::new(format!("- {}", log))
                                             .monospace()
                                             .size(11.0)
                                             .color(palette.text_muted),
@@ -705,7 +757,7 @@ fn render_mbta_bubble(
                         if msg.input_tokens > 0 || msg.output_tokens > 0 {
                             ui.label(
                                 RichText::new(format!(
-                                    "in {} · out {}",
+                                    "in {} / out {}",
                                     msg.input_tokens, msg.output_tokens
                                 ))
                                 .size(10.0)

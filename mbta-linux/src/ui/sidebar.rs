@@ -1,30 +1,26 @@
 use crate::icons::{icon_button, paint_inline_icon, paint_status_badge, IconKind};
-use crate::model::{
-    group_sessions_by_folder, SessionNavEntry, CLAUDE_MODELS, EFFORT_LEVELS,
-};
+use crate::model::{group_sessions_by_folder, SessionNavEntry, EFFORT_LEVELS};
 use crate::quick_replies::detect_question_prompt;
 use crate::theme::Palette;
 use crate::ui::{AppAction, MbtAApp};
 use egui::{Color32, RichText, Rounding, Sense, Stroke, Ui};
 
-/// MbtA LandscapeSidebar 1:1 포팅 (데스크톱 모드 = 펼침, 벡터 아이콘 100%)
+/// MbtA LandscapeSidebar 1:1 포팅 (데스크톱 모드 = 펼침)
+/// 모바일 온/오프는 설정 창 안으로 이동됨.
 pub fn render_desktop_sidebar(
     app: &mut MbtAApp,
     ui: &mut Ui,
     palette: &Palette,
     actions: &mut Vec<AppAction>,
 ) {
-    // 1. 최상단 도구 아이콘 줄 (검색 · 위키 · 설정 · 분할 · 모바일 모드 닫힘 전환)
+    // 1. 최상단 도구 아이콘 줄 (검색 · 위키 · 분할 · 설정)
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.0;
+        ui.spacing_mut().item_spacing.x = 4.0;
         if icon_button(ui, IconKind::Search, 28.0, palette.text_muted, Color32::TRANSPARENT, "통합 검색 (Ctrl+F)") {
             actions.push(AppAction::OpenSearchDialog);
         }
-        if icon_button(ui, IconKind::Wiki, 28.0, palette.text_muted, Color32::TRANSPARENT, "LLM Wiki 탐색 및 그래프") {
+        if icon_button(ui, IconKind::Wiki, 28.0, palette.sky_blue, Color32::TRANSPARENT, "LLM Wiki 지식 그래프") {
             actions.push(AppAction::OpenWikiDialog);
-        }
-        if icon_button(ui, IconKind::Settings, 28.0, palette.text_muted, Color32::TRANSPARENT, "설정") {
-            actions.push(AppAction::OpenSettingsDialog);
         }
         if icon_button(
             ui,
@@ -37,23 +33,8 @@ pub fn render_desktop_sidebar(
             actions.push(AppAction::CycleSplitMode);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let mob_resp = egui::Frame::none()
-                .fill(palette.surface_variant.linear_multiply(0.55))
-                .stroke(Stroke::new(1.0, palette.outline.linear_multiply(0.45)))
-                .rounding(Rounding::same(7.0))
-                .inner_margin(egui::Margin::symmetric(6.0, 3.0))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        paint_inline_icon(ui, IconKind::Mobile, 13.0, palette.primary);
-                        ui.label(RichText::new("모바일").size(11.0).color(palette.primary));
-                    });
-                })
-                .response
-                .interact(Sense::click())
-                .on_hover_text("모바일 모드(닫힘 레이아웃)로 전환 (Ctrl+M)");
-            if mob_resp.clicked() {
-                actions.push(AppAction::ToggleLayoutMode);
+            if icon_button(ui, IconKind::Settings, 28.0, palette.text_muted, Color32::TRANSPARENT, "설정 (모바일 모드 전환 포함)") {
+                actions.push(AppAction::OpenSettingsDialog);
             }
         });
     });
@@ -177,7 +158,7 @@ pub fn render_desktop_sidebar(
                 }
             }
 
-            // 목록 맨 아래 "+ 새 세션" 아웃라인 카드 (MbtA 동일)
+            // 목록 맨 아래 "+ 새 세션" 아웃라인 카드
             let add_resp = egui::Frame::none()
                 .fill(Color32::TRANSPARENT)
                 .stroke(Stroke::new(1.0, palette.outline.linear_multiply(0.35)))
@@ -200,62 +181,80 @@ pub fn render_desktop_sidebar(
 
     ui.separator();
 
-    // 3. 최하단: 현재 선택 세션의 모델 ▾ 칩 + Effort ▾ 칩 (MbtA SidebarModelPicker 동일)
+    // 3. 최하단: 실제 연결된 Claude 경로에서 읽어온 모델만 표시
     if let Some(pid) = primary_id {
         if let Some(session) = app.find_session(&pid).cloned() {
             ui.add_space(2.0);
             ui.horizontal(|ui| {
-                let model_text = CLAUDE_MODELS
-                    .iter()
-                    .find(|(id, _)| *id == session.selected_model)
-                    .map(|(_, l)| *l)
-                    .unwrap_or("기본값");
-                let short_model: String = model_text.chars().take(15).collect();
+                if app.claude_cli_status.is_err() {
+                    if ui
+                        .small_button(RichText::new("Claude 미연결 (설정)").size(11.0).color(palette.danger))
+                        .clicked()
+                    {
+                        actions.push(AppAction::OpenSettingsDialog);
+                    }
+                } else {
+                    let model_label = if session.selected_model.is_empty() {
+                        "CLI 기본 모델".to_string()
+                    } else {
+                        session.selected_model.chars().take(15).collect()
+                    };
 
-                ui.menu_button(
-                    RichText::new(format!("{} ▾", short_model))
-                        .size(11.0)
-                        .color(palette.primary),
-                    |ui| {
-                        for (id, label) in CLAUDE_MODELS {
+                    ui.menu_button(
+                        RichText::new(format!("{} v", model_label))
+                            .size(11.0)
+                            .color(palette.primary),
+                        |ui| {
                             if ui
-                                .selectable_label(session.selected_model == *id, *label)
+                                .selectable_label(session.selected_model.is_empty(), "CLI 기본 모델")
                                 .clicked()
                             {
                                 actions.push(AppAction::UpdateModel {
                                     session_id: pid.clone(),
-                                    model: (*id).to_string(),
+                                    model: String::new(),
                                 });
                                 ui.close_menu();
                             }
-                        }
-                    },
-                );
+                            for m in &app.discovered_models {
+                                if ui
+                                    .selectable_label(session.selected_model == *m, m)
+                                    .clicked()
+                                {
+                                    actions.push(AppAction::UpdateModel {
+                                        session_id: pid.clone(),
+                                        model: m.clone(),
+                                    });
+                                    ui.close_menu();
+                                }
+                            }
+                        },
+                    );
 
-                let eff_text = if session.selected_effort.is_empty() {
-                    "effort"
-                } else {
-                    &session.selected_effort
-                };
-                ui.menu_button(
-                    RichText::new(format!("{} ▾", eff_text))
-                        .size(11.0)
-                        .color(palette.secondary),
-                    |ui| {
-                        for (id, label) in EFFORT_LEVELS {
-                            if ui
-                                .selectable_label(session.selected_effort == *id, *label)
-                                .clicked()
-                            {
-                                actions.push(AppAction::UpdateEffort {
-                                    session_id: pid.clone(),
-                                    effort: (*id).to_string(),
-                                });
-                                ui.close_menu();
+                    let eff_text = if session.selected_effort.is_empty() {
+                        "effort"
+                    } else {
+                        &session.selected_effort
+                    };
+                    ui.menu_button(
+                        RichText::new(format!("{} v", eff_text))
+                            .size(11.0)
+                            .color(palette.secondary),
+                        |ui| {
+                            for (id, label) in EFFORT_LEVELS {
+                                if ui
+                                    .selectable_label(session.selected_effort == *id, *label)
+                                    .clicked()
+                                {
+                                    actions.push(AppAction::UpdateEffort {
+                                        session_id: pid.clone(),
+                                        effort: (*id).to_string(),
+                                    });
+                                    ui.close_menu();
+                                }
                             }
-                        }
-                    },
-                );
+                        },
+                    );
+                }
             });
         }
     }

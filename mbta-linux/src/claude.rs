@@ -131,13 +131,96 @@ pub fn check_claude_cli(bin: &str) -> Result<String, String> {
     let out = Command::new(&binary)
         .arg("--version")
         .output()
-        .map_err(|e| format!("'{}' 실행 실패: {} (설정에서 📂 찾아보기로 claude 파일을 선택하세요)", binary, e))?;
+        .map_err(|e| format!("'{}' 실행 실패: {} (설정에서 찾아보기로 claude 파일을 선택하세요)", binary, e))?;
     if out.status.success() {
         let ver = String::from_utf8_lossy(&out.stdout).trim().to_string();
         Ok(format!("{} [{}]", ver, binary))
     } else {
         Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
     }
+}
+
+/// 지정된 `claude` CLI 경로가 유효할 때만 로컬 Claude 설정/기록/CLI에서 실제 모델 목록을 읽어온다.
+/// 연결되지 않았으면 빈 목록을 반환한다 (임의 모델 표시 금지).
+pub fn discover_claude_models(bin: &str) -> Vec<String> {
+    if check_claude_cli(bin).is_err() {
+        return Vec::new();
+    }
+    let mut models: Vec<String> = Vec::new();
+    let mut push_unique = |m: String| {
+        let trimmed = m.trim().to_string();
+        if !trimmed.is_empty() && !models.contains(&trimmed) {
+            models.push(trimmed);
+        }
+    };
+
+    if let Some(home) = dirs::home_dir() {
+        // 1. ~/.claude/settings.json 에서 설정된 모델 읽기
+        let settings_path = home.join(".claude").join("settings.json");
+        if let Ok(raw) = std::fs::read_to_string(&settings_path) {
+            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                if let Some(m) = v.get("model").and_then(|x| x.as_str()) {
+                    push_unique(m.to_string());
+                }
+                if let Some(arr) = v.get("availableModels").and_then(|x| x.as_array()) {
+                    for item in arr {
+                        if let Some(s) = item.as_str() {
+                            push_unique(s.to_string());
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. ~/.claude/projects/**/*.jsonl 최근 파일에서 실제 사용된 모델명 읽기
+        let proj_root = home.join(".claude").join("projects");
+        if let Ok(projs) = std::fs::read_dir(&proj_root) {
+            let mut scanned_files = 0usize;
+            for p in projs.flatten() {
+                if !p.path().is_dir() {
+                    continue;
+                }
+                if let Ok(files) = std::fs::read_dir(p.path()) {
+                    for f in files.flatten() {
+                        if scanned_files >= 25 {
+                            break;
+                        }
+                        let fp = f.path();
+                        if fp.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                            continue;
+                        }
+                        scanned_files += 1;
+                        if let Ok(content) = std::fs::read_to_string(&fp) {
+                            for line in content.lines().rev().take(40) {
+                                if let Ok(v) = serde_json::from_str::<Value>(line) {
+                                    if let Some(m) = v
+                                        .get("message")
+                                        .and_then(|msg| msg.get("model"))
+                                        .and_then(|x| x.as_str())
+                                    {
+                                        push_unique(m.to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. `claude --help` 출력에서 별칭(sonnet/opus/haiku) 지원 확인
+    let binary = resolve_claude_binary(bin);
+    if let Ok(out) = Command::new(&binary).arg("--help").output() {
+        let help = String::from_utf8_lossy(&out.stdout).to_lowercase();
+        for alias in ["sonnet", "opus", "haiku"] {
+            if help.contains(alias) {
+                push_unique(alias.to_string());
+            }
+        }
+    }
+
+    models
 }
 
 /// 동기식 실행 (오케스트레이션 서브에이전트 등에서 재사용)

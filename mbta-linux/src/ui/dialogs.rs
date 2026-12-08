@@ -1,10 +1,9 @@
-use crate::claude::check_claude_cli;
+use crate::claude::{check_claude_cli, discover_claude_models};
 use crate::clipboard::{handle_linux_paste_output, singleline_input};
 use crate::git_ops::{create_worktree, inspect_git_workspace};
 use crate::handoff::HandoffMode;
 use crate::model::{
-    AgentSession, AppThemeMode, LayoutMode, SubAgentConfig, CLAUDE_MODELS, EFFORT_LEVELS,
-    PERMISSION_MODES,
+    AgentSession, AppThemeMode, LayoutMode, SubAgentConfig, EFFORT_LEVELS, PERMISSION_MODES,
 };
 use crate::storage::{load_claude_jsonl_messages, save_sessions, save_settings};
 use crate::theme::Palette;
@@ -43,6 +42,7 @@ pub fn render_all_dialogs(
                 FilePickerTarget::SettingsClaudeBin => {
                     app.settings.claude_bin = path;
                     app.claude_cli_status = check_claude_cli(&app.settings.claude_bin);
+                    app.discovered_models = discover_claude_models(&app.settings.claude_bin);
                     save_settings(&app.settings);
                 }
                 FilePickerTarget::SettingsDefaultWorkDir => {
@@ -222,24 +222,41 @@ fn render_settings_dialog(
                     ui.selectable_value(&mut app.settings.theme, AppThemeMode::Light, "라이트 (Latte)");
                 });
                 ui.horizontal(|ui| {
-                    ui.label("기본 화면 모드:");
-                    ui.selectable_value(
-                        &mut app.settings.layout_mode,
-                        LayoutMode::Desktop,
-                        "데스크톱 (펼침)",
-                    );
-                    ui.selectable_value(
-                        &mut app.settings.layout_mode,
-                        LayoutMode::Mobile,
-                        "모바일 (닫힘)",
-                    );
+                    ui.label("화면 모드:");
+                    let mut is_mobile = app.settings.layout_mode == LayoutMode::Mobile;
+                    if ui
+                        .checkbox(&mut is_mobile, "모바일 모드 (닫힘: 세션 탭을 상단에 배치)")
+                        .changed()
+                    {
+                        app.settings.layout_mode = if is_mobile {
+                            LayoutMode::Mobile
+                        } else {
+                            LayoutMode::Desktop
+                        };
+                        save_settings(&app.settings);
+                    }
                 });
 
                 ui.separator();
-                ui.label("Claude CLI 실행 파일 경로 (`~` 확장 · 자동 탐색 지원)");
+                // Claude Code 연결 가이드 박스
+                egui::Frame::none()
+                    .fill(palette.bg)
+                    .stroke(Stroke::new(1.0, palette.primary.linear_multiply(0.45)))
+                    .rounding(Rounding::same(8.0))
+                    .inner_margin(egui::Margin::same(8.0))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.label(RichText::new("Claude Code 연결 가이드").strong().size(12.0).color(palette.primary));
+                        ui.label(RichText::new("- 연결 대상: 리눅스에 설치된 `claude` CLI 실행 파일 (예: ~/.local/bin/claude)").size(11.0));
+                        ui.label(RichText::new("- 경로 확인: 터미널에서 `which claude` 입력 후 아래에 넣거나 '찾아보기'로 선택").size(11.0));
+                        ui.label(RichText::new("- 미설치 시: `npm install -g @anthropic-ai/claude-code` 설치 후 `claude login`").size(11.0).color(palette.text_muted));
+                    });
+                ui.add_space(6.0);
+
+                ui.label("Claude CLI 실행 파일 경로");
                 ui.horizontal(|ui| {
                     let w = (ui.available_width() - 160.0).max(160.0);
-                    let _ = singleline_input(ui, &mut app.settings.claude_bin, Some(w), "claude");
+                    let _ = singleline_input(ui, &mut app.settings.claude_bin, Some(w), "which claude 결과 입력");
                     if ui.button("찾아보기").clicked() {
                         actions.push(AppAction::OpenFilePicker {
                             target: FilePickerTarget::SettingsClaudeBin,
@@ -249,6 +266,7 @@ fn render_settings_dialog(
                     }
                     if ui.button("연결 확인").clicked() {
                         app.claude_cli_status = check_claude_cli(&app.settings.claude_bin);
+                        app.discovered_models = discover_claude_models(&app.settings.claude_bin);
                     }
                 });
                 match &app.claude_cli_status {
@@ -277,22 +295,35 @@ fn render_settings_dialog(
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.label("기본 모델:");
-                    let lbl = CLAUDE_MODELS
-                        .iter()
-                        .find(|(id, _)| *id == app.settings.default_model)
-                        .map(|(_, l)| *l)
-                        .unwrap_or("기본값");
-                    egui::ComboBox::from_id_salt("settings_default_model")
-                        .selected_text(lbl)
-                        .show_ui(ui, |ui| {
-                            for (id, label) in CLAUDE_MODELS {
+                    if app.claude_cli_status.is_err() {
+                        ui.label(
+                            RichText::new("Claude CLI 연결 후 자동으로 읽어옵니다.")
+                                .size(11.5)
+                                .color(palette.text_muted),
+                        );
+                    } else {
+                        let lbl = if app.settings.default_model.is_empty() {
+                            "CLI 기본 모델".to_string()
+                        } else {
+                            app.settings.default_model.clone()
+                        };
+                        egui::ComboBox::from_id_salt("settings_default_model")
+                            .selected_text(lbl)
+                            .show_ui(ui, |ui| {
                                 ui.selectable_value(
                                     &mut app.settings.default_model,
-                                    (*id).to_string(),
-                                    *label,
+                                    String::new(),
+                                    "CLI 기본 모델",
                                 );
-                            }
-                        });
+                                for m in &app.discovered_models {
+                                    ui.selectable_value(
+                                        &mut app.settings.default_model,
+                                        m.clone(),
+                                        m,
+                                    );
+                                }
+                            });
+                    }
                 });
 
                 ui.horizontal(|ui| {
@@ -376,6 +407,7 @@ fn render_settings_dialog(
                 if ui.button(RichText::new("저장").strong()).clicked() {
                     save_settings(&app.settings);
                     app.claude_cli_status = check_claude_cli(&app.settings.claude_bin);
+                    app.discovered_models = discover_claude_models(&app.settings.claude_bin);
                     app.show_settings = false;
                 }
             });
@@ -394,6 +426,7 @@ fn render_orch_editor_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &P
     let mut open = true;
     let mut changed = false;
     let mut close_clicked = false;
+    let discovered_models_copy = app.discovered_models.clone();
 
     egui::Window::new("오케스트레이션 · 서브 에이전트 편집기")
         .open(&mut open)
@@ -458,17 +491,27 @@ fn render_orch_editor_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &P
                             });
                             ui.horizontal(|ui| {
                                 ui.label("모델:");
-                                let cur_m = CLAUDE_MODELS
-                                    .iter()
-                                    .find(|(id, _)| *id == sub.model)
-                                    .map(|(_, l)| *l)
-                                    .unwrap_or("메인 모델 상속");
+                                let cur_m = if sub.model.is_empty() {
+                                    "메인 모델 상속".to_string()
+                                } else {
+                                    sub.model.clone()
+                                };
                                 egui::ComboBox::from_id_salt(format!("sub_m_{}_{}", sid, idx))
                                     .selected_text(cur_m)
                                     .show_ui(ui, |ui| {
-                                        for (id, label) in CLAUDE_MODELS {
+                                        if ui
+                                            .selectable_value(
+                                                &mut sub.model,
+                                                String::new(),
+                                                "메인 모델 상속",
+                                            )
+                                            .changed()
+                                        {
+                                            changed = true;
+                                        }
+                                        for m in &discovered_models_copy {
                                             if ui
-                                                .selectable_value(&mut sub.model, (*id).to_string(), *label)
+                                                .selectable_value(&mut sub.model, m.clone(), m)
                                                 .changed()
                                             {
                                                 changed = true;

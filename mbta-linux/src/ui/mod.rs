@@ -7,10 +7,12 @@ pub mod sidebar;
 pub mod topbar;
 
 use crate::claude::{
-    check_claude_cli, spawn_claude_turn, CancelHandle, ClaudeEvent, ClaudeTurnRequest,
+    check_claude_cli, discover_claude_models, spawn_claude_turn, CancelHandle, ClaudeEvent,
+    ClaudeTurnRequest,
 };
 use crate::git_ops::GitWorkspaceStatus;
 use crate::handoff::{build_handoff_payload, build_imported_preview_messages, HandoffMode};
+use crate::icons::{icon_button, paint_inline_icon, IconKind};
 use crate::model::{
     AgentSession, AppSettings, ChatMessage, LayoutMode, MessageRole, SplitMode, SubAgentConfig,
     SubagentRun,
@@ -86,6 +88,7 @@ pub struct MbtAApp {
     pub unread_done: HashSet<String>,
     pub pane_states: HashMap<String, PaneUiState>,
     pub claude_cli_status: Result<String, String>,
+    pub discovered_models: Vec<String>,
 
     // 다이얼로그 상태
     pub show_new_session: bool,
@@ -141,6 +144,7 @@ impl MbtAApp {
         let (event_tx, event_rx) = mpsc::channel();
         let (sub_tx, sub_rx) = mpsc::channel();
         let claude_cli_status = check_claude_cli(&settings.claude_bin);
+        let discovered_models = discover_claude_models(&settings.claude_bin);
 
         Self {
             new_work_dir: settings.default_work_dir.clone(),
@@ -160,6 +164,7 @@ impl MbtAApp {
             unread_done: HashSet::new(),
             pane_states: HashMap::new(),
             claude_cli_status,
+            discovered_models,
             show_new_session: false,
             new_title: String::new(),
             new_is_orch: false,
@@ -715,6 +720,88 @@ impl eframe::App for MbtAApp {
 
         let palette = Palette::for_mode(self.settings.theme);
 
+        // 0. UI 테마와 일체화된 커스텀 윈도우 타이틀바 (OS 기본 창 대체)
+        egui::TopBottomPanel::top("custom_titlebar")
+            .exact_height(30.0)
+            .frame(
+                egui::Frame::none()
+                    .fill(palette.bg)
+                    .inner_margin(egui::Margin::symmetric(10.0, 2.0)),
+            )
+            .show(ctx, |ui| {
+                let titlebar_rect = ui.max_rect();
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    paint_inline_icon(ui, IconKind::ClaudeSpark, 14.0, palette.warning);
+                    ui.label(
+                        egui::RichText::new("MbtA Linux")
+                            .size(12.0)
+                            .strong()
+                            .color(palette.text),
+                    );
+                    let mode_tag = match self.settings.layout_mode {
+                        LayoutMode::Desktop => "Desktop",
+                        LayoutMode::Mobile => "Mobile",
+                    };
+                    ui.label(
+                        egui::RichText::new(mode_tag)
+                            .size(10.5)
+                            .color(palette.text_muted),
+                    );
+
+                    // 빈 공간 드래그로 창 이동, 더블클릭으로 최대화 토글
+                    let drag_w = (ui.available_width() - 96.0).max(20.0);
+                    let (drag_rect, drag_resp) = ui.allocate_exact_size(
+                        egui::vec2(drag_w, 24.0),
+                        egui::Sense::click_and_drag(),
+                    );
+                    let _ = (drag_rect, titlebar_rect);
+                    if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                    }
+                    if drag_resp.double_clicked() {
+                        let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_max));
+                    }
+
+                    // 우측 창 제어 버튼 (최소화 · 최대화 · 닫기)
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        if icon_button(
+                            ui,
+                            IconKind::Close,
+                            24.0,
+                            palette.text_muted,
+                            egui::Color32::TRANSPARENT,
+                            "닫기",
+                        ) {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        if icon_button(
+                            ui,
+                            IconKind::Maximize,
+                            24.0,
+                            palette.text_muted,
+                            egui::Color32::TRANSPARENT,
+                            "최대화 / 복원",
+                        ) {
+                            let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!is_max));
+                        }
+                        if icon_button(
+                            ui,
+                            IconKind::Minimize,
+                            24.0,
+                            palette.text_muted,
+                            egui::Color32::TRANSPARENT,
+                            "최소화",
+                        ) {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                        }
+                    });
+                });
+            });
+
         match self.settings.layout_mode {
             LayoutMode::Desktop => {
                 // 펼침 모드: 좌측 사이드바 (MbtA LandscapeSidebar 224dp)
@@ -773,69 +860,85 @@ impl eframe::App for MbtAApp {
                         }
                     }
                     SplitMode::SplitHorizontal => {
-                        let avail = ui.available_size();
-                        let half_w = (avail.x - 8.0).max(200.0) / 2.0;
-                        ui.horizontal(|ui| {
-                            ui.allocate_ui(egui::vec2(half_w, avail.y), |ui| {
-                                if let Some(pid) = primary_id {
-                                    pane::render_session_pane(
-                                        self,
-                                        ui,
-                                        &pid,
-                                        false,
-                                        true,
-                                        &palette,
-                                        &mut actions,
-                                    );
-                                }
-                            });
-                            ui.separator();
-                            ui.allocate_ui(egui::vec2(half_w, avail.y), |ui| {
-                                if let Some(sid) = secondary_id {
-                                    pane::render_session_pane(
-                                        self,
-                                        ui,
-                                        &sid,
-                                        true,
-                                        true,
-                                        &palette,
-                                        &mut actions,
-                                    );
-                                }
-                            });
+                        // 오직 중앙 세션 영역만 정확히 좌우 50:50 클리핑 분할
+                        let full = ui.available_rect_before_wrap();
+                        let mid_x = full.center().x;
+                        let left_rect = egui::Rect::from_min_max(full.min, egui::pos2(mid_x - 1.0, full.max.y));
+                        let right_rect = egui::Rect::from_min_max(egui::pos2(mid_x + 1.0, full.min.y), full.max);
+
+                        ui.painter().line_segment(
+                            [egui::pos2(mid_x, full.min.y), egui::pos2(mid_x, full.max.y)],
+                            egui::Stroke::new(1.0, palette.outline.linear_multiply(0.6)),
+                        );
+
+                        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(left_rect), |ui| {
+                            ui.set_clip_rect(left_rect);
+                            if let Some(pid) = primary_id {
+                                pane::render_session_pane(
+                                    self,
+                                    ui,
+                                    &pid,
+                                    false,
+                                    true,
+                                    &palette,
+                                    &mut actions,
+                                );
+                            }
+                        });
+                        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(right_rect), |ui| {
+                            ui.set_clip_rect(right_rect);
+                            if let Some(sid) = secondary_id {
+                                pane::render_session_pane(
+                                    self,
+                                    ui,
+                                    &sid,
+                                    true,
+                                    true,
+                                    &palette,
+                                    &mut actions,
+                                );
+                            }
                         });
                     }
                     SplitMode::SplitVertical => {
-                        let avail = ui.available_size();
-                        let half_h = (avail.y - 8.0).max(200.0) / 2.0;
-                        ui.vertical(|ui| {
-                            ui.allocate_ui(egui::vec2(avail.x, half_h), |ui| {
-                                if let Some(pid) = primary_id {
-                                    pane::render_session_pane(
-                                        self,
-                                        ui,
-                                        &pid,
-                                        false,
-                                        true,
-                                        &palette,
-                                        &mut actions,
-                                    );
-                                }
-                            });
-                            ui.separator();
-                            ui.allocate_ui(egui::vec2(avail.x, half_h), |ui| {
-                                if let Some(sid) = secondary_id {
-                                    pane::render_session_pane(
-                                        self,
-                                        ui,
-                                        &sid,
-                                        true,
-                                        true,
-                                        &palette,
-                                        &mut actions,
-                                    );
-                                }
-                            });
+                        // 오직 중앙 세션 영역만 정확히 상하 50:50 클리핑 분할
+                        let full = ui.available_rect_before_wrap();
+                        let mid_y = full.center().y;
+                        let top_rect = egui::Rect::from_min_max(full.min, egui::pos2(full.max.x, mid_y - 1.0));
+                        let bot_rect = egui::Rect::from_min_max(egui::pos2(full.min.x, mid_y + 1.0), full.max);
+
+                        ui.painter().line_segment(
+                            [egui::pos2(full.min.x, mid_y), egui::pos2(full.max.x, mid_y)],
+                            egui::Stroke::new(1.0, palette.outline.linear_multiply(0.6)),
+                        );
+
+                        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(top_rect), |ui| {
+                            ui.set_clip_rect(top_rect);
+                            if let Some(pid) = primary_id {
+                                pane::render_session_pane(
+                                    self,
+                                    ui,
+                                    &pid,
+                                    false,
+                                    true,
+                                    &palette,
+                                    &mut actions,
+                                );
+                            }
+                        });
+                        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(bot_rect), |ui| {
+                            ui.set_clip_rect(bot_rect);
+                            if let Some(sid) = secondary_id {
+                                pane::render_session_pane(
+                                    self,
+                                    ui,
+                                    &sid,
+                                    true,
+                                    true,
+                                    &palette,
+                                    &mut actions,
+                                );
+                            }
                         });
                     }
                 }

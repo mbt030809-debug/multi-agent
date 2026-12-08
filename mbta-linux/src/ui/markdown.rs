@@ -120,7 +120,7 @@ pub fn render_markdown(
         if let Some(item) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
             ui.horizontal_top(|ui| {
                 ui.add_space(6.0);
-                ui.label(RichText::new("•").size(13.0).color(palette.primary));
+                ui.label(RichText::new("-").size(13.0).color(palette.primary));
                 render_inline_rich(ui, item, base_color, palette);
             });
             i += 1;

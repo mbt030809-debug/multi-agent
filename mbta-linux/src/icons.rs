@@ -27,6 +27,8 @@ pub enum IconKind {
     File,
     Home,
     Up,
+    Minimize,
+    Maximize,
 }
 
 /// 이모지 대신 MbtA와 동일한 깔끔한 벡터 아이콘을 직접 그린다 (리눅스 폰트 깨짐 0%)
@@ -181,17 +183,22 @@ pub fn draw_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32) 
             painter.line_segment([pos2(c.x + d, c.y - d), pos2(c.x - d, c.y + d)], stroke);
         }
         IconKind::Wiki => {
-            let book = Rect::from_center_size(c, vec2(r * 1.7, r * 1.55));
-            painter.rect_stroke(book, Rounding::same(2.0), stroke);
-            painter.line_segment([pos2(c.x, book.top()), pos2(c.x, book.bottom())], stroke);
-            painter.line_segment(
-                [pos2(book.left() + r * 0.25, c.y - r * 0.2), pos2(c.x - r * 0.2, c.y - r * 0.2)],
-                Stroke::new(sw * 0.8, color),
-            );
-            painter.line_segment(
-                [pos2(c.x + r * 0.2, c.y - r * 0.2), pos2(book.right() - r * 0.25, c.y - r * 0.2)],
-                Stroke::new(sw * 0.8, color),
-            );
+            // 지식 그래프(Wiki) 노드 네트워크 아이콘: 중앙 노드 + 위성 노드 4개 + 연결선
+            let n1 = pos2(c.x - r * 0.72, c.y - r * 0.58);
+            let n2 = pos2(c.x + r * 0.75, c.y - r * 0.45);
+            let n3 = pos2(c.x + r * 0.62, c.y + r * 0.68);
+            let n4 = pos2(c.x - r * 0.68, c.y + r * 0.58);
+            let edge_stroke = Stroke::new(sw * 0.85, color.linear_multiply(0.75));
+            painter.line_segment([c, n1], edge_stroke);
+            painter.line_segment([c, n2], edge_stroke);
+            painter.line_segment([c, n3], edge_stroke);
+            painter.line_segment([c, n4], edge_stroke);
+            painter.line_segment([n1, n2], Stroke::new(sw * 0.6, color.linear_multiply(0.45)));
+            painter.circle_filled(n1, r * 0.22, color);
+            painter.circle_filled(n2, r * 0.22, color);
+            painter.circle_filled(n3, r * 0.22, color);
+            painter.circle_filled(n4, r * 0.22, color);
+            painter.circle_filled(c, r * 0.30, color);
         }
         IconKind::Git => {
             let p1 = pos2(c.x - r * 0.45, c.y - r * 0.65);
@@ -233,6 +240,13 @@ pub fn draw_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32) 
             painter.line_segment([pos2(c.x, c.y + r * 0.75), pos2(c.x, c.y - r * 0.72)], stroke);
             painter.line_segment([pos2(c.x - r * 0.55, c.y - r * 0.2), pos2(c.x, c.y - r * 0.72)], stroke);
             painter.line_segment([pos2(c.x + r * 0.55, c.y - r * 0.2), pos2(c.x, c.y - r * 0.72)], stroke);
+        }
+        IconKind::Minimize => {
+            painter.line_segment([pos2(c.x - r * 0.7, c.y + r * 0.35), pos2(c.x + r * 0.7, c.y + r * 0.35)], stroke);
+        }
+        IconKind::Maximize => {
+            let sq = Rect::from_center_size(c, vec2(r * 1.35, r * 1.35));
+            painter.rect_stroke(sq, Rounding::same(1.5), stroke);
         }
     }
 }
