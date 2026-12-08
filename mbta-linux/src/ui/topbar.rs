@@ -274,16 +274,14 @@ fn render_tab_chip(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 paint_status_badge(ui, sending, unread, false, palette);
-                paint_inline_icon(
-                    ui,
-                    if is_orch { IconKind::Orch } else { IconKind::ClaudeSpark },
-                    12.5,
-                    if is_orch {
-                        palette.sky_blue.linear_multiply(if is_selected { 1.0 } else { 0.55 })
-                    } else {
-                        palette.warning.linear_multiply(if is_selected { 1.0 } else { 0.55 })
-                    },
-                );
+                if is_orch {
+                    paint_inline_icon(
+                        ui,
+                        IconKind::Orch,
+                        12.0,
+                        palette.sky_blue.linear_multiply(if is_selected { 1.0 } else { 0.55 }),
+                    );
+                }
 
                 let short_title: String = if title.trim().is_empty() {
                     "세션".to_string()

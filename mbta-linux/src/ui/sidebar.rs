@@ -318,16 +318,14 @@ fn render_sidebar_session_row(
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
                     paint_status_badge(ui, sending, unread, has_q, palette);
-                    paint_inline_icon(
-                        ui,
-                        if s.is_orchestration { IconKind::Orch } else { IconKind::ClaudeSpark },
-                        14.0,
-                        if s.is_orchestration {
-                            palette.sky_blue.linear_multiply(if is_selected { 1.0 } else { 0.55 })
-                        } else {
-                            palette.warning.linear_multiply(if is_selected { 1.0 } else { 0.55 })
-                        },
-                    );
+                    if s.is_orchestration {
+                        paint_inline_icon(
+                            ui,
+                            IconKind::Orch,
+                            13.0,
+                            palette.sky_blue.linear_multiply(if is_selected { 1.0 } else { 0.55 }),
+                        );
+                    }
 
                     let title_resp = ui.add(
                         egui::Label::new(
