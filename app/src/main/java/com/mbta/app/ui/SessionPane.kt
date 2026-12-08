@@ -169,32 +169,72 @@ private val fileSchemeLinkRegex = Regex("\\[([^\\]\\n]+)]\\(file://(/[^)\\s]+)\\
 private val plainFileUrlRegex = Regex("https?://[^\\s)\\]>\"']+?\\.(?:$FILE_EXTS)(?:\\?[^\\s)\\]>\"']*)?(?=[\\s)\\]>\"',;]|$)", RegexOption.IGNORE_CASE)
 private val localFilePathRegex = Regex("(?<![\\w:/.])(?:~|/storage|/sdcard|/data/data/com\\.termux)(?:/[\\w.\\-가-힣()+]+)+\\.(?:$FILE_EXTS)\\b", RegexOption.IGNORE_CASE)
 
+private fun canonicalLocalPath(raw: String): String {
+    val home = "/data/data/com.termux/files/home"
+    var p = raw.trim()
+    if (p.startsWith("~/")) p = "$home/${p.removePrefix("~/")}"
+    if (p.startsWith("$home/storage/downloads/")) {
+        p = "/storage/emulated/0/Download/${p.removePrefix("$home/storage/downloads/")}"
+    } else if (p.startsWith("$home/storage/shared/")) {
+        p = "/storage/emulated/0/${p.removePrefix("$home/storage/shared/")}"
+    } else if (p.startsWith("/sdcard/")) {
+        p = "/storage/emulated/0/${p.removePrefix("/sdcard/")}"
+    }
+    return p
+}
+
+private fun isLocalhostUrl(url: String): Boolean =
+    url.startsWith("http://127.0.0.1:", ignoreCase = true) ||
+        url.startsWith("http://localhost:", ignoreCase = true)
+
 /** AI 응답에서 내려받을 수 있는 파일(링크/기기 경로) 목록 추출 — 다운로드 버튼용 */
 internal fun extractFileRefs(text: String): List<FileRef> {
     if (text.isBlank()) return emptyList()
     val out = LinkedHashMap<String, FileRef>()
+    val localFileNames = mutableSetOf<String>()
+    val localhostUrlNames = mutableSetOf<String>()
     val noCode = text.replace(codeFenceRegex, " ")
+
+    fun addLocal(path: String) {
+        val canon = canonicalLocalPath(path)
+        val fname = canon.substringAfterLast('/')
+        val fnameKey = fname.lowercase()
+        // 같은 파일명의 localhost HTTP 링크가 이미 있으면 중복 추가하지 않음
+        if (fnameKey in localhostUrlNames) return
+        if (out.putIfAbsent("path:$canon", FileRef(fname, null, path)) == null) {
+            localFileNames.add(fnameKey)
+        }
+    }
+
+    fun addUrl(url: String, label: String) {
+        val last = url.substringBefore('?').substringAfterLast('/')
+        val name = label.ifBlank { last }
+        val fnameKey = last.lowercase()
+        // 같은 파일명의 기기 파일이 이미 있고 localhost 링크라면 중복 제거
+        if (isLocalhostUrl(url) && fnameKey in localFileNames) return
+        if (out.putIfAbsent("url:$url", FileRef(name, url, null)) == null && isLocalhostUrl(url)) {
+            localhostUrlNames.add(fnameKey)
+        }
+    }
+
     mdFileLinkRegex.findAll(noCode).forEach { m ->
         val url = m.groupValues[2]
         val label = m.groupValues[1].removePrefix("📎").trim()
-        val last = url.substringBefore('?').substringAfterLast('/')
         val isFile = Regex("\\.(?:$FILE_EXTS)$", RegexOption.IGNORE_CASE).containsMatchIn(url.substringBefore('?')) ||
             Regex("\\.(?:$FILE_EXTS)$", RegexOption.IGNORE_CASE).containsMatchIn(label) || url.contains("/download", true) || url.contains("/files/", true)
-        if (isFile) out.putIfAbsent(url, FileRef(label.ifBlank { last }, url, null))
+        if (isFile) addUrl(url, label)
     }
     fileSchemeLinkRegex.findAll(noCode).forEach { m ->
         val path = java.net.URLDecoder.decode(m.groupValues[2].replace("+", "%2B"), "UTF-8")
         if (Regex("\\.(?:$FILE_EXTS)$", RegexOption.IGNORE_CASE).containsMatchIn(path)) {
-            out.putIfAbsent(path, FileRef(path.substringAfterLast('/'), null, path))
+            addLocal(path)
         }
     }
     plainFileUrlRegex.findAll(noCode).forEach { m ->
-        val url = m.value
-        out.putIfAbsent(url, FileRef(url.substringBefore('?').substringAfterLast('/'), url, null))
+        addUrl(m.value, "")
     }
     localFilePathRegex.findAll(noCode).forEach { m ->
-        val path = m.value
-        out.putIfAbsent(path, FileRef(path.substringAfterLast('/'), null, path))
+        addLocal(m.value)
     }
     return out.values.take(6).toList()
 }

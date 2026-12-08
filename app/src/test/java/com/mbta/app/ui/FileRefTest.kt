@@ -51,4 +51,22 @@ class FileRefTest {
         val r = extractFileRefs("[a](https://x.com/f.zip) https://x.com/f.zip")
         assertEquals(1, r.size)
     }
+
+    @Test
+    fun dedupesSameFileAcrossTildeAbsAndLocalhostUrlButKeepsDifferentFiles() {
+        val sameImg = extractFileRefs(
+            "[suwon.png](file:///data/data/com.termux/files/home/storage/downloads/suwon.png) (`~/storage/downloads/suwon.png`)"
+        )
+        assertEquals(1, sameImg.size)
+
+        val sameApk = extractFileRefs(
+            "http://127.0.0.1:8799/MbtA-0.8.71-test176.apk [MbtA-0.8.71-test176.apk](file:///data/data/com.termux/files/home/storage/downloads/MbtA-0.8.71-test176.apk)"
+        )
+        assertEquals(1, sameApk.size)
+
+        val twoDiff = extractFileRefs(
+            "~/storage/downloads/a.png 그리고 ~/storage/downloads/b.png"
+        )
+        assertEquals(2, twoDiff.size)
+    }
 }
