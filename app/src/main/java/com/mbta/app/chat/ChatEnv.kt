@@ -59,4 +59,6 @@ interface ChatEnv {
     suspend fun fetchSkillContent(name: String): String = ""
     /** AI 요청 시 A2UI 우선 사용 안내를 자동으로 붙일지 */
     fun a2uiAutoPromptOn(): Boolean = false
+    /** 일반 세션 첫 응답 완료 후 비어 있는 역할을 AI로 자동 요약할지 */
+    fun autoInferRoleOnReply(): Boolean = false
 }

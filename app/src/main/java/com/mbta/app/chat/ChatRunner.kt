@@ -22,6 +22,7 @@ import com.mbta.app.model.webSessionKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
 /**
@@ -664,6 +665,7 @@ class ChatRunner(
 
     /** 일반 세션 대화가 끝나면 역할이 비어 있을 때 자동으로 짧은 역할명(예: UI 수정)을 추론해 채움 */
     private fun maybeAutoAssignRole(sessionId: String, conn: AiConnection, userPrompt: String, answer: String) {
+        if (!env.autoInferRoleOnReply()) return
         val cur = repo.sessions.find { it.id == sessionId } ?: return
         if (cur.isFolderMain || cur.rolePinnedByUser || cur.role.isNotBlank()) return
         if (conn.usesHiddenWebBridge() || conn.kind == ConnectionKind.TERMUX_CLI) {
@@ -681,21 +683,23 @@ class ChatRunner(
                 append("요청: ").append(userPrompt.take(300)).append("\n")
                 append("응답: ").append(answer.take(300))
             }
-            val reply = runCatching {
-                gateway.ask(
-                    AgentRequest(
-                        connection = conn,
-                        prompt = summaryPrompt,
-                        webKey = "${conn.id}#role_$sessionId",
-                        conversationUrl = "",
-                        history = emptyList(),
-                        sessionId = "role_${sessionId}_${System.currentTimeMillis()}",
-                        cwd = cur.effectiveWorkDir(),
-                        skipPermissions = true
-                    ),
-                    object : AgentListener {}
-                )
-            }.getOrNull()
+            val reply = withTimeoutOrNull(15_000L) {
+                runCatching {
+                    gateway.ask(
+                        AgentRequest(
+                            connection = conn,
+                            prompt = summaryPrompt,
+                            webKey = "${conn.id}#role_$sessionId",
+                            conversationUrl = "",
+                            history = emptyList(),
+                            sessionId = "role_${sessionId}_${System.currentTimeMillis()}",
+                            cwd = cur.effectiveWorkDir(),
+                            skipPermissions = true
+                        ),
+                        object : AgentListener {}
+                    )
+                }.getOrNull()
+            }
             val inferred = reply?.text.orEmpty()
                 .lineSequence()
                 .firstOrNull { it.isNotBlank() }
