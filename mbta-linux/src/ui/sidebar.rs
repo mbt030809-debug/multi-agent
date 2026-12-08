@@ -45,12 +45,18 @@ pub fn render_desktop_sidebar(
     let entries = group_sessions_by_folder(&app.sessions);
     let primary_id = app.primary_session_id.clone();
     let secondary_id = app.secondary_session_id.clone();
-    let list_height = (ui.available_height() - 46.0).max(120.0);
+    let list_height = (ui.available_height() - 42.0).max(120.0);
 
-    egui::ScrollArea::vertical()
-        .id_salt("landscape_sidebar_list")
-        .max_height(list_height)
-        .show(ui, |ui| {
+    // 고정 높이 영역으로 감싸서 모델/effort 선택기가 항상 사이드바 최하단에 고정되도록 함
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), list_height),
+        egui::Layout::top_down(egui::Align::LEFT),
+        |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("landscape_sidebar_list")
+                .auto_shrink([false, false])
+                .max_height(list_height)
+                .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             for entry in entries {
                 match entry {
@@ -174,7 +180,9 @@ pub fn render_desktop_sidebar(
             if add_resp.clicked() {
                 actions.push(AppAction::OpenNewSessionDialog);
             }
-        });
+                });
+        },
+    );
 
     ui.separator();
 

@@ -64,7 +64,7 @@ pub fn render_session_pane(
             // 1. MbtA 상단 얇은 세션 헤더 바 (surface 배경)
             egui::Frame::none()
                 .fill(palette.surface)
-                .inner_margin(egui::Margin::symmetric(8.0, 4.0))
+                .inner_margin(egui::Margin::symmetric(10.0, 5.0))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.horizontal(|ui| {

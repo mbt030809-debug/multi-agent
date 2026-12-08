@@ -447,10 +447,10 @@ fn render_orch_editor_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &P
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(&sub.id).strong().color(palette.sky_blue));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if ui.small_button("삭제").clicked() {
+                                    if chip_button(ui, "삭제", None, palette.danger, palette) {
                                         remove_idx = Some(idx);
                                     }
-                                    if ui.small_button("대화 초기화").clicked() {
+                                    if chip_button(ui, "대화 초기화", None, palette.text_muted, palette) {
                                         sub.cli_session_id.clear();
                                         sub.history.clear();
                                         changed = true;
@@ -516,14 +516,16 @@ fn render_orch_editor_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &P
             }
 
             ui.horizontal(|ui| {
-                if ui.button("+ 서브 추가").clicked() && session.sub_agents.len() < 8 {
+                if chip_button(ui, "+ 서브 추가", None, palette.primary, palette)
+                    && session.sub_agents.len() < 8
+                {
                     let next_num = session.sub_agents.len() + 1;
                     session
                         .sub_agents
                         .push(SubAgentConfig::new(format!("s{}", next_num), ""));
                     changed = true;
                 }
-                if ui.button("닫기").clicked() {
+                if chip_button(ui, "닫기", None, palette.text_muted, palette) {
                     close_clicked = true;
                 }
             });
@@ -556,10 +558,10 @@ fn render_wiki_dialog(
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 let _ = singleline_input(ui, &mut app.wiki_query, Some(260.0), "노트 제목·본문 검색...");
-                if ui.button("새로고침").clicked() {
+                if chip_button(ui, "새로고침", None, palette.text, palette) {
                     app.wiki_store = WikiStore::load(&app.settings.wiki_dir);
                 }
-                if ui.button("폴더 변경").clicked() {
+                if chip_button(ui, "폴더 변경", None, palette.primary, palette) {
                     actions.push(AppAction::OpenFilePicker {
                         target: FilePickerTarget::SettingsWikiDir,
                         mode: FilePickerMode::Directory,
@@ -644,7 +646,7 @@ fn render_wiki_dialog(
                             ui.label(RichText::new("연결된 노트").size(11.0).color(palette.primary));
                             ui.horizontal_wrapped(|ui| {
                                 for l in &note.links {
-                                    if ui.small_button(l).clicked() {
+                                    if chip_button(ui, l, None, palette.primary, palette) {
                                         app.wiki_selected_id = Some(l.clone());
                                     }
                                 }
@@ -655,7 +657,7 @@ fn render_wiki_dialog(
                             ui.label(RichText::new("역링크 (Backlinks)").size(11.0).color(palette.secondary));
                             ui.horizontal_wrapped(|ui| {
                                 for bl in &note.backlinks {
-                                    if ui.small_button(bl).clicked() {
+                                    if chip_button(ui, bl, None, palette.secondary, palette) {
                                         app.wiki_selected_id = Some(bl.clone());
                                     }
                                 }
@@ -858,7 +860,7 @@ fn render_git_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &Palette) 
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&dir).size(11.5).color(palette.text_muted));
-                if ui.small_button("새로고침").clicked() {
+                if chip_button(ui, "새로고침", None, palette.text_muted, palette) {
                     app.git_status_cache = inspect_git_workspace(&dir);
                 }
             });
@@ -901,7 +903,7 @@ fn render_git_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &Palette) 
             let wts = app.git_status_cache.worktrees.clone();
             for wt in wts {
                 ui.horizontal(|ui| {
-                    if ui.small_button("이 경로 사용").clicked() {
+                    if chip_button(ui, "이 경로 사용", None, palette.primary, palette) {
                         if let Some(s) = app.find_session_mut(&sid) {
                             s.worktree_path = wt.path.clone();
                             save_sessions(&app.sessions);
@@ -922,7 +924,7 @@ fn render_git_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &Palette) 
                 ui.label("대상 경로:");
                 let _ = singleline_input(ui, &mut app.git_new_wt_path, None, "../worktree-dir");
             });
-            if ui.button("워크트리 생성 및 적용").clicked() {
+            if primary_button(ui, "워크트리 생성 및 적용", true, palette) {
                 let new_wt_path = app.git_new_wt_path.trim().to_string();
                 match create_worktree(&dir, &app.git_new_branch, &new_wt_path) {
                     Ok(msg) => {
@@ -948,7 +950,7 @@ fn render_git_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &Palette) 
     }
 }
 
-fn render_handoff_dialog(app: &mut MbtAApp, ctx: &egui::Context, _palette: &Palette) {
+fn render_handoff_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &Palette) {
     let Some(src_id) = app.handoff_source_id.clone() else {
         return;
     };
@@ -994,10 +996,10 @@ fn render_handoff_dialog(app: &mut MbtAApp, ctx: &egui::Context, _palette: &Pale
 
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button(RichText::new("전달 실행").strong()).clicked() {
+                if primary_button(ui, "전달 실행", true, palette) {
                     app.execute_handoff(ctx);
                 }
-                if ui.button("취소").clicked() {
+                if chip_button(ui, "취소", None, palette.text_muted, palette) {
                     app.handoff_source_id = None;
                 }
             });

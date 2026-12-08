@@ -331,7 +331,7 @@ fn render_code_block(ui: &mut Ui, lang: &str, code: &str, palette: &Palette) {
                 let badge = if lang.is_empty() { "code" } else { lang };
                 ui.label(RichText::new(badge).size(10.5).color(palette.text_muted));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("코드 복사").clicked() {
+                    if crate::ui::common::chip_button(ui, "코드 복사", None, palette.text_muted, palette) {
                         ui.output_mut(|o| o.copied_text = code.trim_end().to_string());
                     }
                 });

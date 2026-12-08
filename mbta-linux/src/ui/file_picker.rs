@@ -1,6 +1,7 @@
 use crate::clipboard::singleline_input;
 use crate::icons::{paint_inline_icon, IconKind};
 use crate::theme::Palette;
+use crate::ui::common::{chip_button, primary_button};
 use egui::{RichText, Ui};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -135,21 +136,21 @@ pub fn render_file_picker(
         .default_height(420.0)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                if ui.button("상위").clicked() {
+                if chip_button(ui, "상위", Some(IconKind::Up), palette.text, palette) {
                     if let Some(parent) = picker.current_dir.parent().map(|p| p.to_path_buf()) {
                         picker.navigate(parent);
                     }
                 }
-                if ui.button("홈").clicked() {
+                if chip_button(ui, "홈", Some(IconKind::Home), palette.text, palette) {
                     if let Some(home) = dirs::home_dir() {
                         picker.navigate(home);
                     }
                 }
-                if ui.button("새로고침").clicked() {
+                if chip_button(ui, "새로고침", None, palette.text_muted, palette) {
                     picker.reload_entries();
                 }
                 if picker.target == FilePickerTarget::SettingsClaudeBin
-                    && ui.button("자동 찾기").clicked()
+                    && chip_button(ui, "자동 찾기", None, palette.primary, palette)
                 {
                     let auto = crate::claude::resolve_claude_binary("");
                     let p = PathBuf::from(&auto);
@@ -168,7 +169,7 @@ pub fn render_file_picker(
                 ui.horizontal_wrapped(|ui| {
                     for rd in recent_dirs.iter().take(4) {
                         let short = crate::model::folder_display_name(rd);
-                        if ui.small_button(short).on_hover_text(rd).clicked() {
+                        if chip_button(ui, &short, None, palette.text_muted, palette) {
                             let p = expand_path(rd);
                             if p.is_dir() {
                                 picker.navigate(p);
@@ -181,7 +182,7 @@ pub fn render_file_picker(
             ui.horizontal(|ui| {
                 let edit_w = (ui.available_width() - 56.0).max(160.0);
                 let resp = singleline_input(ui, &mut picker.path_input, Some(edit_w), "경로");
-                let go = ui.button("이동").clicked()
+                let go = chip_button(ui, "이동", None, palette.primary, palette)
                     || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
                 if go {
                     let p = expand_path(&picker.path_input);
@@ -241,7 +242,7 @@ pub fn render_file_picker(
             }
 
             ui.separator();
-            render_picker_footer(ui, picker, &mut chosen, &mut cancelled);
+            render_picker_footer(ui, picker, &mut chosen, &mut cancelled, palette);
         });
 
     let closed = !open || cancelled || chosen.is_some();
@@ -253,11 +254,12 @@ fn render_picker_footer(
     picker: &FilePickerState,
     chosen: &mut Option<(FilePickerTarget, String)>,
     cancelled: &mut bool,
+    palette: &Palette,
 ) {
     ui.horizontal(|ui| {
         match picker.mode {
             FilePickerMode::Directory => {
-                if ui.button(RichText::new("이 폴더 선택").strong()).clicked() {
+                if primary_button(ui, "이 폴더 선택", true, palette) {
                     *chosen = Some((
                         picker.target,
                         picker.current_dir.to_string_lossy().to_string(),
@@ -270,17 +272,14 @@ fn render_picker_footer(
                     .as_ref()
                     .map(|p| Path::new(p).is_file())
                     .unwrap_or(false);
-                if ui
-                    .add_enabled(can_pick, egui::Button::new(RichText::new("선택").strong()))
-                    .clicked()
-                {
+                if primary_button(ui, "선택", can_pick, palette) {
                     if let Some(f) = &picker.selected_file {
                         *chosen = Some((picker.target, f.to_string_lossy().to_string()));
                     }
                 }
             }
         }
-        if ui.button("취소").clicked() {
+        if chip_button(ui, "취소", None, palette.text_muted, palette) {
             *cancelled = true;
         }
     });
