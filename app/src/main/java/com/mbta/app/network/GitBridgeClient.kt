@@ -237,6 +237,9 @@ object GitBridgeClient {
             val body = buildJsonObject { put("cwd", JsonPrimitive(cwd)) }.toString()
             val req = Request.Builder().url("$BASE/git/status").post(body.toRequestBody(jsonMedia)).build()
             client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext GitStatusResult(isGit = false, error = "로컬 브릿지 오류 (HTTP ${resp.code})")
+                }
                 val raw = resp.body?.string().orEmpty()
                 val obj = json.parseToJsonElement(raw).jsonObject
                 GitStatusResult(

@@ -328,7 +328,14 @@ class FolderOrchestrator(
                                 agentName = wConn.labelIn(connections)
                             )
                             val wHistory = worker.messages
-                            repo.updateSession(worker.id) { it.copy(messages = it.messages + wUserMsg + wPh) }
+                            val isWebW = wConn.usesHiddenWebBridge()
+                            val wReqId = if (!isWebW && wConn.kind == ConnectionKind.REMOTE_CONTROL) "req_${UUID.randomUUID()}" else ""
+                            repo.updateSession(worker.id) {
+                                it.copy(
+                                    messages = it.messages + wUserMsg + wPh,
+                                    pendingRequestId = wReqId.ifBlank { it.pendingRequestId }
+                                )
+                            }
                             state.sendingMap[worker.id] = true
 
                             var resultText = ""
@@ -338,11 +345,10 @@ class FolderOrchestrator(
                             try {
                                 val modelFinal = modelWithEffort(worker.selectedModel, worker.selectedEffort, availableModelsFor(wConn))
                                 val effWConn = if (modelFinal.isNotBlank()) wConn.copy(model = modelFinal) else wConn
-                                val isWebW = effWConn.usesHiddenWebBridge()
                                 val wDir = worker.effectiveWorkDir(effectiveDir)
                                 val req = AgentRequest(
                                     connection = effWConn,
-                                    requestId = if (!isWebW && effWConn.kind == ConnectionKind.REMOTE_CONTROL) "req_${UUID.randomUUID()}" else "",
+                                    requestId = wReqId,
                                     prompt = item.task,
                                     webKey = webSessionKey(effWConn.id, worker.id),
                                     conversationUrl = worker.webConversationUrl,
