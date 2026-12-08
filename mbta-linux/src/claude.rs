@@ -469,6 +469,7 @@ pub fn run_claude_blocking(
 }
 
 /// 백그라운드 스레드에서 Claude Code 한 턴을 실행하고 이벤트를 mpsc 채널로 보낸다.
+/// GUI 속도 저하를 막기 위해 스트리밍 중 리페인트는 최소 33ms(~30fps) 간격으로 스로틀링한다.
 pub fn spawn_claude_turn(
     req: ClaudeTurnRequest,
     tx: mpsc::Sender<ClaudeEvent>,
@@ -486,6 +487,9 @@ pub fn spawn_claude_turn(
         let sid = req.session_id.clone();
         let tx_prog = tx.clone();
         let ctx_prog = ctx.clone();
+        let mut last_repaint = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_millis(50))
+            .unwrap_or_else(std::time::Instant::now);
 
         match run_claude_blocking(&req, &cancel_bg, |status, partial| {
             let _ = tx_prog.send(ClaudeEvent::Progress {
@@ -493,7 +497,10 @@ pub fn spawn_claude_turn(
                 status_line: status.to_string(),
                 partial_text: partial.map(|s| s.to_string()),
             });
-            ctx_prog.request_repaint();
+            if last_repaint.elapsed() >= std::time::Duration::from_millis(33) {
+                last_repaint = std::time::Instant::now();
+                ctx_prog.request_repaint();
+            }
         }) {
             Ok((response, cli_session_id, input_tokens, output_tokens, model, tool_logs)) => {
                 let _ = tx.send(ClaudeEvent::Finished {
@@ -518,4 +525,22 @@ pub fn spawn_claude_turn(
     });
 
     cancel
+}
+
+/// 백그라운드에서 Claude CLI 설치 여부와 실제 모델 목록을 비동기 조회한다 (GUI 블로킹 0ms).
+pub fn spawn_cli_probe(
+    bin: String,
+    tx: mpsc::Sender<(Result<String, String>, Vec<String>)>,
+    ctx: egui::Context,
+) {
+    std::thread::spawn(move || {
+        let status = check_claude_cli(&bin);
+        let models = if status.is_ok() {
+            discover_claude_models(&bin)
+        } else {
+            Vec::new()
+        };
+        let _ = tx.send((status, models));
+        ctx.request_repaint();
+    });
 }

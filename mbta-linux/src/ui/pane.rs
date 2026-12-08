@@ -18,9 +18,13 @@ pub fn render_session_pane(
     palette: &Palette,
     actions: &mut Vec<AppAction>,
 ) {
-    let Some(session) = app.find_session(session_id).cloned() else {
+    let Some(sess_idx) = app.sessions.iter().position(|s| s.id == session_id) else {
         ui.centered_and_justified(|ui| {
-            ui.label(RichText::new("세션을 선택하거나 새 세션을 만들어 주세요.").color(palette.text_muted));
+            ui.vertical_centered(|ui| {
+                if ui.button("+ 새 세션").clicked() {
+                    actions.push(AppAction::OpenNewSessionDialog);
+                }
+            });
         });
         return;
     };
@@ -39,6 +43,17 @@ pub fn render_session_pane(
     let mut quote_to_input: Option<String> = None;
     let mut a2ui_reply: Option<String> = None;
 
+    // 0-복사 렌더링: 전체 세션(messages)을 clone하지 않고 인덱스 참조로 읽기
+    let session_list_brief: Vec<(String, String)> = app
+        .sessions
+        .iter()
+        .map(|s| (s.id.clone(), s.title.clone()))
+        .collect();
+    let is_split = app.settings.split_mode != crate::model::SplitMode::Single;
+    let default_work_dir = app.settings.default_work_dir.clone();
+    let discovered_models = &app.discovered_models;
+    let session = &app.sessions[sess_idx];
+
     egui::Frame::none()
         .fill(palette.bg)
         .inner_margin(egui::Margin::same(0.0))
@@ -52,11 +67,36 @@ pub fn render_session_pane(
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
 
+                        // 분할 모드일 때 각 창 상단에서 바로 세션 전환 가능
+                        if is_split {
+                            let short_t: String = session.title.chars().take(14).collect();
+                            ui.menu_button(
+                                RichText::new(format!("{} v", short_t))
+                                    .size(11.0)
+                                    .strong()
+                                    .color(palette.text),
+                                |ui| {
+                                    for (sid, title) in &session_list_brief {
+                                        if ui
+                                            .selectable_label(sid == session_id, title)
+                                            .clicked()
+                                        {
+                                            actions.push(AppAction::SelectSession {
+                                                session_id: sid.clone(),
+                                                secondary: is_secondary,
+                                            });
+                                            ui.close_menu();
+                                        }
+                                    }
+                                },
+                            );
+                        }
+
                         if show_model_controls {
                             if app.claude_cli_status.is_err() {
                                 if ui
                                     .small_button(
-                                        RichText::new("Claude 미연결 (설정)")
+                                        RichText::new("Claude 미연결")
                                             .size(11.0)
                                             .color(palette.danger),
                                     )
@@ -66,7 +106,7 @@ pub fn render_session_pane(
                                 }
                             } else {
                                 let model_label = if session.selected_model.is_empty() {
-                                    "CLI 기본 모델".to_string()
+                                    "기본 모델".to_string()
                                 } else {
                                     session.selected_model.chars().take(16).collect()
                                 };
@@ -78,7 +118,7 @@ pub fn render_session_pane(
                                         if ui
                                             .selectable_label(
                                                 session.selected_model.is_empty(),
-                                                "CLI 기본 모델",
+                                                "기본 모델",
                                             )
                                             .clicked()
                                         {
@@ -88,7 +128,7 @@ pub fn render_session_pane(
                                             });
                                             ui.close_menu();
                                         }
-                                        for m in &app.discovered_models {
+                                        for m in discovered_models {
                                             if ui
                                                 .selectable_label(session.selected_model == *m, m)
                                                 .clicked()
@@ -134,7 +174,7 @@ pub fn render_session_pane(
                         }
 
                         // 작업 폴더 칩 (클릭 시 Git 워크스페이스)
-                        let work_dir = session.effective_work_dir(&app.settings.default_work_dir);
+                        let work_dir = session.effective_work_dir(&default_work_dir);
                         let folder_lbl = if work_dir.is_empty() {
                             "폴더 미지정".to_string()
                         } else {
@@ -162,9 +202,23 @@ pub fn render_session_pane(
                             actions.push(AppAction::OpenGitDialog(session_id.to_string()));
                         }
 
-                        // 우측: 대화 토큰 칩 + 전달 · 서브편집기 · 자동승인 토글 (벡터 아이콘)
+                        // 우측: ... 메뉴(재시도/초기화) · 자동승인 · 오케 · 전달 · 토큰
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 3.0;
+
+                            ui.menu_button(
+                                RichText::new("...").size(12.0).color(palette.text_muted),
+                                |ui| {
+                                    if ui.button("마지막 질문 재시도").clicked() {
+                                        actions.push(AppAction::RetryLast(session_id.to_string()));
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("대화 초기화").clicked() {
+                                        actions.push(AppAction::ClearMessages(session_id.to_string()));
+                                        ui.close_menu();
+                                    }
+                                },
+                            );
 
                             // 권한 자동 승인 토글
                             let perm_bg = if session.skip_permissions {
@@ -344,49 +398,9 @@ pub fn render_session_pane(
                                 .show(ui, |ui| {
                                     ui.set_min_width(ui.available_width());
                                     if session.messages.is_empty() && streaming_text.is_none() {
-                                        ui.add_space(28.0);
+                                        ui.add_space(48.0);
                                         ui.vertical_centered(|ui| {
-                                            paint_inline_icon(ui, IconKind::ClaudeSpark, 28.0, palette.warning);
-                                            ui.add_space(6.0);
-                                            ui.label(
-                                                RichText::new("Claude Code")
-                                                    .size(16.0)
-                                                    .strong()
-                                                    .color(palette.text),
-                                            );
-                                            ui.add_space(8.0);
-                                            if cli_err.is_some() {
-                                                let card_w = (ui.available_width() - 24.0).clamp(240.0, 440.0);
-                                                egui::Frame::none()
-                                                    .fill(palette.surface)
-                                                    .stroke(Stroke::new(1.0, palette.primary.linear_multiply(0.5)))
-                                                    .rounding(Rounding::same(10.0))
-                                                    .inner_margin(egui::Margin::same(12.0))
-                                                    .show(ui, |ui| {
-                                                        ui.set_max_width(card_w);
-                                                        ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
-                                                            ui.label(RichText::new("Claude Code CLI 연결 가이드").strong().size(13.0).color(palette.primary));
-                                                            ui.add_space(4.0);
-                                                            ui.add(egui::Label::new(RichText::new("1. 터미널에서 Claude Code CLI 설치 및 로그인:").size(11.5)).wrap());
-                                                            ui.add(egui::Label::new(RichText::new("npm install -g @anthropic-ai/claude-code && claude login").monospace().size(11.0).color(palette.sky_blue)).wrap());
-                                                            ui.add_space(3.0);
-                                                            ui.add(egui::Label::new(RichText::new("2. 터미널에서 `which claude` 로 실행 파일 경로 확인").size(11.5)).wrap());
-                                                            ui.add(egui::Label::new(RichText::new("(예: ~/.local/bin/claude 또는 /usr/local/bin/claude)").size(10.5).color(palette.text_muted)).wrap());
-                                                            ui.add_space(3.0);
-                                                            ui.add(egui::Label::new(RichText::new("3. 설정 창에서 '찾아보기'로 claude 파일을 선택하면 모델이 자동 로드됩니다.").size(11.5)).wrap());
-                                                            ui.add_space(6.0);
-                                                            if ui.button(RichText::new("설정 창 열기").strong()).clicked() {
-                                                                actions.push(AppAction::OpenSettingsDialog);
-                                                            }
-                                                        });
-                                                    });
-                                            } else {
-                                                ui.label(
-                                                    RichText::new("메세지를 보내면 로컬 claude CLI가 자동으로 실행됩니다.")
-                                                        .size(12.0)
-                                                        .color(palette.text_muted),
-                                                );
-                                            }
+                                            paint_inline_icon(ui, IconKind::ClaudeSpark, 24.0, palette.warning);
                                         });
                                     }
 
@@ -432,8 +446,26 @@ pub fn render_session_pane(
             }
 
             // 4. NoticeBar (CLI 미감지 / 진행 중 상태)
-            if let Some(err) = cli_err {
-                render_notice_bar(ui, &format!("주의: {}", err), palette.danger, palette.surface);
+            if cli_err.is_some() {
+                egui::Frame::none()
+                    .fill(palette.surface)
+                    .stroke(Stroke::new(1.0, palette.danger.linear_multiply(0.45)))
+                    .inner_margin(egui::Margin::symmetric(10.0, 4.0))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Claude CLI 미연결")
+                                    .size(11.5)
+                                    .color(palette.danger),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button("설정").clicked() {
+                                    actions.push(AppAction::OpenSettingsDialog);
+                                }
+                            });
+                        });
+                    });
             } else if let Some(status) = status_line {
                 render_notice_bar(ui, &format!("작업 중 - {}", status), palette.warning, palette.surface);
             }
@@ -541,8 +573,7 @@ pub fn render_session_pane(
                             Color32::TRANSPARENT,
                             "파일 탐색기로 파일 첨부",
                         ) {
-                            let init_dir =
-                                session.effective_work_dir(&app.settings.default_work_dir);
+                            let init_dir = session.effective_work_dir(&default_work_dir);
                             actions.push(AppAction::OpenFilePicker {
                                 target: FilePickerTarget::ChatAttachFile,
                                 mode: FilePickerMode::File,
@@ -690,7 +721,7 @@ fn render_mbta_bubble(
                             }
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(&clean_text)
+                                    RichText::new(clean_text.as_ref())
                                         .size(13.0)
                                         .color(palette.user_bubble_text),
                                 )
@@ -701,10 +732,10 @@ fn render_mbta_bubble(
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 5.0;
                                 if action_square_badge(ui, "C", "복사", palette) {
-                                    ui.output_mut(|o| o.copied_text = clean_text.clone());
+                                    ui.output_mut(|o| o.copied_text = clean_text.to_string());
                                 }
                                 if action_square_badge(ui, "P", "입력창에 인용", palette) {
-                                    *quote_out = Some(clean_text.clone());
+                                    *quote_out = Some(clean_text.to_string());
                                 }
                             });
                         });
@@ -791,7 +822,7 @@ fn render_mbta_bubble(
                     ui.set_min_width(ui.available_width());
                     ui.add(
                         egui::Label::new(
-                            RichText::new(&clean_text)
+                            RichText::new(clean_text.as_ref())
                                 .size(11.5)
                                 .color(if msg.is_error {
                                     palette.danger

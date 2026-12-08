@@ -30,6 +30,9 @@ pub struct FilePickerState {
     pub selected_file: Option<PathBuf>,
     pub show_hidden: bool,
     pub error: String,
+    // 프레임당 디스크 I/O를 없애기 위한 디렉토리 목록 캐시
+    cached_dirs: Vec<PathBuf>,
+    cached_files: Vec<PathBuf>,
 }
 
 impl FilePickerState {
@@ -47,7 +50,7 @@ impl FilePickerState {
             dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
         };
         let path_input = start_dir.to_string_lossy().to_string();
-        Self {
+        let mut st = Self {
             target,
             mode,
             current_dir: start_dir,
@@ -55,7 +58,45 @@ impl FilePickerState {
             selected_file: None,
             show_hidden: target == FilePickerTarget::SettingsClaudeBin,
             error: String::new(),
+            cached_dirs: Vec::new(),
+            cached_files: Vec::new(),
+        };
+        st.reload_entries();
+        st
+    }
+
+    pub fn reload_entries(&mut self) {
+        self.cached_dirs.clear();
+        self.cached_files.clear();
+        self.error.clear();
+        match fs::read_dir(&self.current_dir) {
+            Ok(rd) => {
+                for entry in rd.flatten() {
+                    let p = entry.path();
+                    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                    if !self.show_hidden && name.starts_with('.') {
+                        continue;
+                    }
+                    if p.is_dir() {
+                        self.cached_dirs.push(p);
+                    } else if self.mode == FilePickerMode::File {
+                        self.cached_files.push(p);
+                    }
+                }
+                self.cached_dirs.sort();
+                self.cached_files.sort();
+            }
+            Err(e) => {
+                self.error = format!("읽기 실패: {}", e);
+            }
         }
+    }
+
+    fn navigate(&mut self, next: PathBuf) {
+        self.current_dir = next;
+        self.path_input = self.current_dir.to_string_lossy().to_string();
+        self.selected_file = None;
+        self.reload_entries();
     }
 }
 
@@ -90,76 +131,66 @@ pub fn render_file_picker(
     egui::Window::new(title)
         .open(&mut open)
         .collapsible(false)
-        .default_width(560.0)
-        .default_height(440.0)
+        .default_width(540.0)
+        .default_height(420.0)
         .show(ctx, |ui| {
-            // 상단 탐색 버튼
             ui.horizontal(|ui| {
-                if ui.button("상위 폴더").clicked() {
-                    if let Some(parent) = picker.current_dir.parent() {
-                        picker.current_dir = parent.to_path_buf();
-                        picker.path_input = picker.current_dir.to_string_lossy().to_string();
-                        picker.selected_file = None;
-                        picker.error.clear();
+                if ui.button("상위").clicked() {
+                    if let Some(parent) = picker.current_dir.parent().map(|p| p.to_path_buf()) {
+                        picker.navigate(parent);
                     }
                 }
-                if ui.button("홈 (~)").clicked() {
+                if ui.button("홈").clicked() {
                     if let Some(home) = dirs::home_dir() {
-                        picker.current_dir = home;
-                        picker.path_input = picker.current_dir.to_string_lossy().to_string();
-                        picker.selected_file = None;
-                        picker.error.clear();
+                        picker.navigate(home);
                     }
+                }
+                if ui.button("새로고침").clicked() {
+                    picker.reload_entries();
                 }
                 if picker.target == FilePickerTarget::SettingsClaudeBin
-                    && ui.button("claude 자동 찾기").clicked()
+                    && ui.button("자동 찾기").clicked()
                 {
                     let auto = crate::claude::resolve_claude_binary("");
                     let p = PathBuf::from(&auto);
                     if p.is_file() {
                         chosen = Some((picker.target, auto));
                     } else {
-                        picker.error = "표준 경로에서 claude 파일을 찾지 못했습니다. 직접 선택해 주세요.".to_string();
+                        picker.error = "표준 경로에 claude 없음".to_string();
                     }
                 }
-                ui.checkbox(&mut picker.show_hidden, "숨김 파일");
+                if ui.checkbox(&mut picker.show_hidden, "숨김").changed() {
+                    picker.reload_entries();
+                }
             });
 
-            // 최근 폴더 빠른 이동 칩
             if !recent_dirs.is_empty() {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("최근:").size(11.0).color(palette.text_muted));
                     for rd in recent_dirs.iter().take(4) {
                         let short = crate::model::folder_display_name(rd);
                         if ui.small_button(short).on_hover_text(rd).clicked() {
                             let p = expand_path(rd);
                             if p.is_dir() {
-                                picker.current_dir = p;
-                                picker.path_input = picker.current_dir.to_string_lossy().to_string();
-                                picker.selected_file = None;
+                                picker.navigate(p);
                             }
                         }
                     }
                 });
             }
 
-            // 경로 직접 입력 바
             ui.horizontal(|ui| {
                 let edit_w = (ui.available_width() - 56.0).max(160.0);
-                let resp = singleline_input(ui, &mut picker.path_input, Some(edit_w), "경로 입력");
+                let resp = singleline_input(ui, &mut picker.path_input, Some(edit_w), "경로");
                 let go = ui.button("이동").clicked()
                     || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
                 if go {
                     let p = expand_path(&picker.path_input);
                     if p.is_dir() {
-                        picker.current_dir = p;
-                        picker.path_input = picker.current_dir.to_string_lossy().to_string();
-                        picker.selected_file = None;
-                        picker.error.clear();
+                        picker.navigate(p);
                     } else if p.is_file() && picker.mode == FilePickerMode::File {
                         chosen = Some((picker.target, p.to_string_lossy().to_string()));
                     } else {
-                        picker.error = "경로를 찾을 수 없습니다.".to_string();
+                        picker.error = "경로 없음".to_string();
                     }
                 }
             });
@@ -169,37 +200,13 @@ pub fn render_file_picker(
             }
             ui.separator();
 
-            // 디렉토리 / 파일 목록
-            let mut dirs_list: Vec<PathBuf> = Vec::new();
-            let mut files_list: Vec<PathBuf> = Vec::new();
-            match fs::read_dir(&picker.current_dir) {
-                Ok(rd) => {
-                    for entry in rd.flatten() {
-                        let p = entry.path();
-                        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                        if !picker.show_hidden && name.starts_with('.') {
-                            continue;
-                        }
-                        if p.is_dir() {
-                            dirs_list.push(p);
-                        } else if picker.mode == FilePickerMode::File {
-                            files_list.push(p);
-                        }
-                    }
-                }
-                Err(e) => {
-                    picker.error = format!("읽기 실패: {}", e);
-                }
-            }
-            dirs_list.sort();
-            files_list.sort();
-
+            let mut next_dir: Option<PathBuf> = None;
             let list_h = (ui.available_height() - 42.0).max(180.0);
             egui::ScrollArea::vertical()
                 .max_height(list_h)
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    for d in dirs_list {
+                    for d in &picker.cached_dirs {
                         let name = d.file_name().and_then(|n| n.to_str()).unwrap_or("");
                         let clicked = ui
                             .horizontal(|ui| {
@@ -209,15 +216,12 @@ pub fn render_file_picker(
                             })
                             .inner;
                         if clicked {
-                            picker.current_dir = d;
-                            picker.path_input = picker.current_dir.to_string_lossy().to_string();
-                            picker.selected_file = None;
-                            picker.error.clear();
+                            next_dir = Some(d.clone());
                         }
                     }
-                    for f in files_list {
+                    for f in &picker.cached_files {
                         let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                        let is_sel = picker.selected_file.as_ref() == Some(&f);
+                        let is_sel = picker.selected_file.as_ref() == Some(f);
                         let resp = ui
                             .horizontal(|ui| {
                                 paint_inline_icon(ui, IconKind::File, 14.0, palette.text_muted);
@@ -232,6 +236,9 @@ pub fn render_file_picker(
                         }
                     }
                 });
+            if let Some(nd) = next_dir {
+                picker.navigate(nd);
+            }
 
             ui.separator();
             render_picker_footer(ui, picker, &mut chosen, &mut cancelled);
@@ -264,7 +271,7 @@ fn render_picker_footer(
                     .map(|p| Path::new(p).is_file())
                     .unwrap_or(false);
                 if ui
-                    .add_enabled(can_pick, egui::Button::new(RichText::new("파일 선택").strong()))
+                    .add_enabled(can_pick, egui::Button::new(RichText::new("선택").strong()))
                     .clicked()
                 {
                     if let Some(f) = &picker.selected_file {

@@ -1,4 +1,5 @@
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,7 +35,10 @@ pub fn toggle_choice(selected: &BTreeSet<usize>, index: usize, multi_select: boo
     next
 }
 
-pub fn strip_ask_markers(raw: &str) -> String {
+pub fn strip_ask_markers(raw: &str) -> Cow<'_, str> {
+    if !raw.contains("<<ASK>>") {
+        return Cow::Borrowed(raw.trim());
+    }
     let mut result = raw.to_string();
     while let Some(start) = result.find("<<ASK>>") {
         if let Some(rel_end) = result[start..].find("<</ASK>>") {
@@ -44,7 +48,7 @@ pub fn strip_ask_markers(raw: &str) -> String {
             break;
         }
     }
-    result.trim().to_string()
+    Cow::Owned(result.trim().to_string())
 }
 
 pub fn parse_ask_marker(raw: &str, index: usize) -> Option<DetectedQuestion> {

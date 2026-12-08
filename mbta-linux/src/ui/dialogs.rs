@@ -1,4 +1,3 @@
-use crate::claude::{check_claude_cli, discover_claude_models};
 use crate::clipboard::{handle_linux_paste_output, singleline_input};
 use crate::git_ops::{create_worktree, inspect_git_workspace};
 use crate::handoff::HandoffMode;
@@ -41,9 +40,8 @@ pub fn render_all_dialogs(
                 }
                 FilePickerTarget::SettingsClaudeBin => {
                     app.settings.claude_bin = path;
-                    app.claude_cli_status = check_claude_cli(&app.settings.claude_bin);
-                    app.discovered_models = discover_claude_models(&app.settings.claude_bin);
                     save_settings(&app.settings);
+                    app.trigger_cli_probe(ctx);
                 }
                 FilePickerTarget::SettingsDefaultWorkDir => {
                     app.settings.default_work_dir = path.clone();
@@ -95,11 +93,11 @@ fn render_new_session_dialog(
         .collapsible(false)
         .default_width(520.0)
         .show(ctx, |ui| {
-            ui.label("세션 제목 (비우면 첫 메시지로 자동 지정)");
-            let _ = singleline_input(ui, &mut app.new_title, None, "예: API 버그 수정");
+            ui.label("제목");
+            let _ = singleline_input(ui, &mut app.new_title, None, "새 대화");
             ui.add_space(6.0);
 
-            ui.label("작업 폴더 (cwd)");
+            ui.label("작업 폴더");
             ui.horizontal(|ui| {
                 let w = (ui.available_width() - 88.0).max(160.0);
                 let _ = singleline_input(ui, &mut app.new_work_dir, Some(w), "~/프로젝트");
@@ -134,7 +132,7 @@ fn render_new_session_dialog(
             ui.separator();
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("기존 Claude Code CLI 세션 불러오기 (~/.claude/projects)")
+                    RichText::new("기존 Claude 세션")
                         .strong()
                         .color(palette.primary),
                 );
@@ -224,10 +222,7 @@ fn render_settings_dialog(
                 ui.horizontal(|ui| {
                     ui.label("화면 모드:");
                     let mut is_mobile = app.settings.layout_mode == LayoutMode::Mobile;
-                    if ui
-                        .checkbox(&mut is_mobile, "모바일 모드 (닫힘: 세션 탭을 상단에 배치)")
-                        .changed()
-                    {
+                    if ui.checkbox(&mut is_mobile, "모바일 모드").changed() {
                         app.settings.layout_mode = if is_mobile {
                             LayoutMode::Mobile
                         } else {
@@ -238,25 +233,15 @@ fn render_settings_dialog(
                 });
 
                 ui.separator();
-                // Claude Code 연결 가이드 박스
-                egui::Frame::none()
-                    .fill(palette.bg)
-                    .stroke(Stroke::new(1.0, palette.primary.linear_multiply(0.45)))
-                    .rounding(Rounding::same(8.0))
-                    .inner_margin(egui::Margin::same(8.0))
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.label(RichText::new("Claude Code 연결 가이드").strong().size(12.0).color(palette.primary));
-                        ui.label(RichText::new("- 연결 대상: 리눅스에 설치된 `claude` CLI 실행 파일 (예: ~/.local/bin/claude)").size(11.0));
-                        ui.label(RichText::new("- 경로 확인: 터미널에서 `which claude` 입력 후 아래에 넣거나 '찾아보기'로 선택").size(11.0));
-                        ui.label(RichText::new("- 미설치 시: `npm install -g @anthropic-ai/claude-code` 설치 후 `claude login`").size(11.0).color(palette.text_muted));
-                    });
-                ui.add_space(6.0);
-
-                ui.label("Claude CLI 실행 파일 경로");
+                ui.label("Claude CLI 경로");
                 ui.horizontal(|ui| {
                     let w = (ui.available_width() - 160.0).max(160.0);
-                    let _ = singleline_input(ui, &mut app.settings.claude_bin, Some(w), "which claude 결과 입력");
+                    let _ = singleline_input(
+                        ui,
+                        &mut app.settings.claude_bin,
+                        Some(w),
+                        "which claude 결과 (예: ~/.local/bin/claude)",
+                    );
                     if ui.button("찾아보기").clicked() {
                         actions.push(AppAction::OpenFilePicker {
                             target: FilePickerTarget::SettingsClaudeBin,
@@ -264,9 +249,8 @@ fn render_settings_dialog(
                             initial_path: app.settings.claude_bin.clone(),
                         });
                     }
-                    if ui.button("연결 확인").clicked() {
-                        app.claude_cli_status = check_claude_cli(&app.settings.claude_bin);
-                        app.discovered_models = discover_claude_models(&app.settings.claude_bin);
+                    if ui.button("확인").clicked() {
+                        app.trigger_cli_probe(ctx);
                     }
                 });
                 match &app.claude_cli_status {
@@ -363,8 +347,8 @@ fn render_settings_dialog(
                 );
 
                 ui.separator();
-                ui.label(RichText::new("카파시 LLM Wiki 설정 (자체 로컬 마크다운 엔진)").strong());
-                ui.checkbox(&mut app.settings.wiki_enabled, "AI 대화에 LLM Wiki 자동 조회 연동");
+                ui.label(RichText::new("LLM Wiki").strong());
+                ui.checkbox(&mut app.settings.wiki_enabled, "자동 조회 연동");
                 ui.horizontal(|ui| {
                     let w = (ui.available_width() - 88.0).max(160.0);
                     let _ = singleline_input(ui, &mut app.settings.wiki_dir, Some(w), "~/llm-wiki");
@@ -386,7 +370,7 @@ fn render_settings_dialog(
                 handle_linux_paste_output(ui, &out_sys, &mut app.settings.extra_system_prompt);
 
                 ui.add_space(6.0);
-                ui.label("커스텀 한글 폰트 파일 (비우면 시스템 Noto/Nanum 자동 탐색)");
+                ui.label("한글 폰트");
                 ui.horizontal(|ui| {
                     let w = (ui.available_width() - 88.0).max(160.0);
                     let _ = singleline_input(ui, &mut app.settings.custom_font_path, Some(w), "");
@@ -406,8 +390,7 @@ fn render_settings_dialog(
                 ui.add_space(8.0);
                 if ui.button(RichText::new("저장").strong()).clicked() {
                     save_settings(&app.settings);
-                    app.claude_cli_status = check_claude_cli(&app.settings.claude_bin);
-                    app.discovered_models = discover_claude_models(&app.settings.claude_bin);
+                    app.trigger_cli_probe(ctx);
                     app.show_settings = false;
                 }
             });

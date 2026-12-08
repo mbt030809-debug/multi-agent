@@ -112,7 +112,7 @@ fn main() -> eframe::Result<()> {
         Box::new(move |cc| {
             load_system_korean_font(&cc.egui_ctx, &settings.custom_font_path);
             theme::apply_theme(&cc.egui_ctx, settings.theme);
-            Ok(Box::new(ui::MbtAApp::new(settings)))
+            Ok(Box::new(ui::MbtAApp::new(settings, cc.egui_ctx.clone())))
         }),
     )
 }

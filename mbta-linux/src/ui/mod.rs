@@ -7,8 +7,7 @@ pub mod sidebar;
 pub mod topbar;
 
 use crate::claude::{
-    check_claude_cli, discover_claude_models, spawn_claude_turn, CancelHandle, ClaudeEvent,
-    ClaudeTurnRequest,
+    spawn_claude_turn, spawn_cli_probe, CancelHandle, ClaudeEvent, ClaudeTurnRequest,
 };
 use crate::git_ops::GitWorkspaceStatus;
 use crate::handoff::{build_handoff_payload, build_imported_preview_messages, HandoffMode};
@@ -82,6 +81,8 @@ pub struct MbtAApp {
     pub event_rx: mpsc::Receiver<ClaudeEvent>,
     pub sub_tx: mpsc::Sender<(String, Vec<SubagentRun>)>,
     pub sub_rx: mpsc::Receiver<(String, Vec<SubagentRun>)>,
+    pub probe_tx: mpsc::Sender<(Result<String, String>, Vec<String>)>,
+    pub probe_rx: mpsc::Receiver<(Result<String, String>, Vec<String>)>,
     pub cancel_handles: HashMap<String, CancelHandle>,
     pub status_lines: HashMap<String, String>,
     pub streaming_texts: HashMap<String, String>,
@@ -127,7 +128,7 @@ pub struct MbtAApp {
 }
 
 impl MbtAApp {
-    pub fn new(settings: AppSettings) -> Self {
+    pub fn new(settings: AppSettings, ctx: egui::Context) -> Self {
         let mut sessions = load_sessions();
         if sessions.is_empty() {
             let mut default_s = AgentSession::new("새 대화", &settings.default_work_dir);
@@ -143,8 +144,10 @@ impl MbtAApp {
         let secondary_session_id = sessions.get(1).map(|s| s.id.clone());
         let (event_tx, event_rx) = mpsc::channel();
         let (sub_tx, sub_rx) = mpsc::channel();
-        let claude_cli_status = check_claude_cli(&settings.claude_bin);
-        let discovered_models = discover_claude_models(&settings.claude_bin);
+        let (probe_tx, probe_rx) = mpsc::channel();
+
+        // GUI 기동 지연 0ms: CLI 연결 및 모델 목록은 백그라운드 스레드에서 비동기 조회
+        spawn_cli_probe(settings.claude_bin.clone(), probe_tx.clone(), ctx);
 
         Self {
             new_work_dir: settings.default_work_dir.clone(),
@@ -158,13 +161,15 @@ impl MbtAApp {
             event_rx,
             sub_tx,
             sub_rx,
+            probe_tx,
+            probe_rx,
             cancel_handles: HashMap::new(),
             status_lines: HashMap::new(),
             streaming_texts: HashMap::new(),
             unread_done: HashSet::new(),
             pane_states: HashMap::new(),
-            claude_cli_status,
-            discovered_models,
+            claude_cli_status: Err("확인 중...".to_string()),
+            discovered_models: Vec::new(),
             show_new_session: false,
             new_title: String::new(),
             new_is_orch: false,
@@ -219,7 +224,19 @@ impl MbtAApp {
         save_settings(&self.settings);
     }
 
+    pub fn trigger_cli_probe(&self, ctx: &egui::Context) {
+        spawn_cli_probe(
+            self.settings.claude_bin.clone(),
+            self.probe_tx.clone(),
+            ctx.clone(),
+        );
+    }
+
     fn drain_events(&mut self, ctx: &egui::Context) {
+        while let Ok((status, models)) = self.probe_rx.try_recv() {
+            self.claude_cli_status = status;
+            self.discovered_models = models;
+        }
         while let Ok((sid, runs)) = self.sub_rx.try_recv() {
             if let Some(s) = self.find_session_mut(&sid) {
                 s.subagent_runs = runs;
@@ -703,6 +720,7 @@ impl MbtAApp {
 impl eframe::App for MbtAApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_events(ctx);
+        handle_frameless_resize(ctx);
 
         // 전역 단축키: Ctrl+M (데스크톱↔모바일 전환), Ctrl+N (새 세션), Ctrl+F (통합 검색)
         let mut actions = Vec::new();
@@ -734,19 +752,10 @@ impl eframe::App for MbtAApp {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     paint_inline_icon(ui, IconKind::ClaudeSpark, 14.0, palette.warning);
                     ui.label(
-                        egui::RichText::new("MbtA Linux")
+                        egui::RichText::new("MbtA")
                             .size(12.0)
                             .strong()
                             .color(palette.text),
-                    );
-                    let mode_tag = match self.settings.layout_mode {
-                        LayoutMode::Desktop => "Desktop",
-                        LayoutMode::Mobile => "Mobile",
-                    };
-                    ui.label(
-                        egui::RichText::new(mode_tag)
-                            .size(10.5)
-                            .color(palette.text_muted),
                     );
 
                     // 빈 공간 드래그로 창 이동, 더블클릭으로 최대화 토글
@@ -887,17 +896,16 @@ impl eframe::App for MbtAApp {
                         });
                         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(right_rect), |ui| {
                             ui.set_clip_rect(right_rect);
-                            if let Some(sid) = secondary_id {
-                                pane::render_session_pane(
-                                    self,
-                                    ui,
-                                    &sid,
-                                    true,
-                                    true,
-                                    &palette,
-                                    &mut actions,
-                                );
-                            }
+                            let sid = secondary_id.as_deref().unwrap_or("");
+                            pane::render_session_pane(
+                                self,
+                                ui,
+                                sid,
+                                true,
+                                true,
+                                &palette,
+                                &mut actions,
+                            );
                         });
                     }
                     SplitMode::SplitVertical => {
@@ -928,17 +936,16 @@ impl eframe::App for MbtAApp {
                         });
                         ui.allocate_new_ui(egui::UiBuilder::new().max_rect(bot_rect), |ui| {
                             ui.set_clip_rect(bot_rect);
-                            if let Some(sid) = secondary_id {
-                                pane::render_session_pane(
-                                    self,
-                                    ui,
-                                    &sid,
-                                    true,
-                                    true,
-                                    &palette,
-                                    &mut actions,
-                                );
-                            }
+                            let sid = secondary_id.as_deref().unwrap_or("");
+                            pane::render_session_pane(
+                                self,
+                                ui,
+                                sid,
+                                true,
+                                true,
+                                &palette,
+                                &mut actions,
+                            );
                         });
                     }
                 }
@@ -952,5 +959,35 @@ impl eframe::App for MbtAApp {
         }
 
         self.apply_actions(actions, ctx);
+    }
+}
+
+/// 프레임리스 창(`with_decorations(false)`)에서 가장자리 6px 드래그로 8방향 크기 조절 지원
+fn handle_frameless_resize(ctx: &egui::Context) {
+    let screen = ctx.screen_rect();
+    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
+        return;
+    };
+    let margin = 6.0;
+    let left = pos.x <= screen.left() + margin;
+    let right = pos.x >= screen.right() - margin;
+    let top = pos.y <= screen.top() + margin;
+    let bottom = pos.y >= screen.bottom() - margin;
+
+    let (dir, cursor) = match (left, right, top, bottom) {
+        (true, _, true, _) => (egui::ResizeDirection::NorthWest, egui::CursorIcon::ResizeNwSe),
+        (_, true, true, _) => (egui::ResizeDirection::NorthEast, egui::CursorIcon::ResizeNeSw),
+        (true, _, _, true) => (egui::ResizeDirection::SouthWest, egui::CursorIcon::ResizeNeSw),
+        (_, true, _, true) => (egui::ResizeDirection::SouthEast, egui::CursorIcon::ResizeNwSe),
+        (true, _, _, _) => (egui::ResizeDirection::West, egui::CursorIcon::ResizeHorizontal),
+        (_, true, _, _) => (egui::ResizeDirection::East, egui::CursorIcon::ResizeHorizontal),
+        (_, _, true, _) => (egui::ResizeDirection::North, egui::CursorIcon::ResizeVertical),
+        (_, _, _, true) => (egui::ResizeDirection::South, egui::CursorIcon::ResizeVertical),
+        _ => return,
+    };
+
+    ctx.set_cursor_icon(cursor);
+    if ctx.input(|i| i.pointer.primary_pressed()) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
     }
 }
