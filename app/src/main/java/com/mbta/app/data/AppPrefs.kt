@@ -14,6 +14,7 @@ object AppPrefs {
     private const val KEY_A2UI_RENDER = "a2ui_render_enabled"
     private const val KEY_A2UI_AUTO_PROMPT = "a2ui_auto_prompt"
     private const val KEY_SESSION_SORT_MODE = "session_sort_mode"
+    private const val KEY_RAW_VIEW = "raw_view_enabled"
 
     /** 새 Gemini 세션을 만들 때 '태스크' 로 시작하기로 고른 세션 ID 들 */
     fun isGeminiTaskSession(context: Context, sessionId: String): Boolean =
@@ -72,5 +73,11 @@ object AppPrefs {
     }
     fun setSessionSortMode(context: Context, mode: com.mbta.app.model.SessionSortMode) {
         context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putString(KEY_SESSION_SORT_MODE, mode.name).apply()
+    }
+    /** 채팅 말풍선에서 주고받는 대화의 가공 전 원문(RAW) 보기 버튼 표시 여부 (기본 꺼짐) */
+    fun isRawViewEnabled(context: Context): Boolean =
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_RAW_VIEW, false)
+    fun setRawViewEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_RAW_VIEW, enabled).apply()
     }
 }

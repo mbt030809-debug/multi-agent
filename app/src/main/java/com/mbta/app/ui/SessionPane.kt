@@ -2204,6 +2204,7 @@ internal fun ActionSquareBadge(
         "C" -> androidx.compose.ui.graphics.Color(0xFF7B93A8)
         "P" -> androidx.compose.ui.graphics.Color(0xFF7D9A84)
         "I" -> androidx.compose.ui.graphics.Color(0xFFA89378)
+        "R" -> androidx.compose.ui.graphics.Color(0xFF9C7EA8)
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     Surface(
@@ -2375,6 +2376,65 @@ private fun ChatBubble(
     onRunFolderPlanNow: () -> Unit = {},
     onStopSending: () -> Unit = {}
 ) {
+    val showRawButton = com.mbta.app.data.AppPrefs.isRawViewEnabled(LocalContext.current)
+    val clipboardForRaw = LocalClipboardManager.current
+    var rawDialogTitle by remember { mutableStateOf("") }
+    var rawDialogBody by remember { mutableStateOf<String?>(null) }
+
+    fun openRaw(msg: ChatMessage) {
+        when (msg.role) {
+            MessageRole.USER -> {
+                rawDialogTitle = "송신 원문 (RAW)"
+                rawDialogBody = buildString {
+                    append("[저장된 메시지]\n").append(msg.content)
+                    if (msg.rawPrompt.isNotBlank() && msg.rawPrompt != msg.content) {
+                        append("\n\n[실제 AI 전송 원문]\n").append(msg.rawPrompt)
+                    }
+                }
+            }
+            MessageRole.ASSISTANT -> {
+                rawDialogTitle = "수신 원문 (RAW)"
+                rawDialogBody = msg.content
+            }
+            MessageRole.SYSTEM -> {
+                rawDialogTitle = "시스템 원문 (RAW)"
+                rawDialogBody = msg.content
+            }
+        }
+    }
+
+    if (rawDialogBody != null) {
+        AlertDialog(
+            onDismissRequest = { rawDialogBody = null },
+            title = { Text(rawDialogTitle, fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState())
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = rawDialogBody.orEmpty(),
+                        fontSize = 10.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        clipboardForRaw.setText(AnnotatedString(rawDialogBody.orEmpty()))
+                        rawDialogBody = null
+                    }
+                ) { Text("복사") }
+            },
+            dismissButton = {
+                TextButton(onClick = { rawDialogBody = null }) { Text("닫기") }
+            }
+        )
+    }
     when (message.role) {
         MessageRole.SYSTEM -> {
             Surface(
@@ -2393,8 +2453,12 @@ private fun ChatBubble(
                     Text(
                         text = message.content,
                         fontSize = (9.5f * fontScale).sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
                     )
+                    if (showRawButton) {
+                        ActionSquareBadge("R") { openRaw(message) }
+                    }
                 }
             }
         }
@@ -2454,6 +2518,9 @@ private fun ChatBubble(
                         ) {
                             ActionSquareBadge("C") { clipboard.setText(AnnotatedString(stripAttMarker(message.content))) }
                             ActionSquareBadge("P") { onQuoteToInput(stripAttMarker(message.content)) }
+                            if (showRawButton) {
+                                ActionSquareBadge("R") { openRaw(message) }
+                            }
                         }
                     }
                 }
@@ -2562,6 +2629,9 @@ private fun ChatBubble(
                         ) {
                             ActionSquareBadge("C") { clipboard.setText(AnnotatedString(message.content)) }
                             ActionSquareBadge("P") { onQuoteToInput(message.content) }
+                            if (showRawButton) {
+                                ActionSquareBadge("R") { openRaw(message) }
+                            }
                             if (message.inputTokens > 0L || message.outputTokens > 0L) {
                                 Text(
                                     text = "입력 ${formatTokens(message.inputTokens)} · 출력 ${formatTokens(message.outputTokens)}",

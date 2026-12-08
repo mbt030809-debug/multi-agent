@@ -45,7 +45,9 @@ data class ChatMessage(
     val inputTokens: Long = 0L,
     val outputTokens: Long = 0L,
     val agentName: String = "",
-    val isError: Boolean = false
+    val isError: Boolean = false,
+    /** 실제 AI에게 전송된 최종 프롬프트 원문 (송신 RAW 보기용) */
+    val rawPrompt: String = ""
 )
 
 @Serializable

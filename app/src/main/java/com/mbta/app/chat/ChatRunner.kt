@@ -456,6 +456,17 @@ class ChatRunner(
                 systemPrompt = apiSystemPrompt.ifBlank { request.systemPrompt },
                 wikiTools = native
             )
+            val fullSentRaw = if (finalRequest.systemPrompt.isNotBlank()) {
+                "[System]\n${finalRequest.systemPrompt}\n\n[Prompt]\n$ragPrompt"
+            } else {
+                ragPrompt
+            }
+            repo.updateUnsaved { list ->
+                list.map { s ->
+                    if (s.id != session.id) s
+                    else s.copy(messages = s.messages.map { m -> if (m.id == userMsg.id) m.copy(rawPrompt = fullSentRaw) else m })
+                }
+            }
             val reply = gateway.ask(finalRequest, listener)
             listener.replyArrived = true
             if (liveRun != null) state.liveWebRuns.remove(session.id, liveRun)

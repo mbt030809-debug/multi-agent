@@ -1269,6 +1269,30 @@ fun SettingsScreen(
                                         Text(if (adbWifiEnabled) "설정" else "켜기", fontSize = 11.sp)
                                     }
                                 }
+
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+                                var rawViewOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isRawViewEnabled(context)) }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("대화 원문(RAW) 보기", fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                                        Text(
+                                            "주고받는 말풍선에 가공 전 원문 확인 버튼 표시",
+                                            fontSize = 10.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Switch(
+                                        checked = rawViewOn,
+                                        onCheckedChange = { enabled ->
+                                            rawViewOn = enabled
+                                            com.mbta.app.data.AppPrefs.setRawViewEnabled(context, enabled)
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
