@@ -13,6 +13,7 @@ object AppPrefs {
     private const val KEY_GLOBAL_RULES_CACHE = "global_rules_cache"
     private const val KEY_A2UI_RENDER = "a2ui_render_enabled"
     private const val KEY_A2UI_AUTO_PROMPT = "a2ui_auto_prompt"
+    private const val KEY_SESSION_SORT_MODE = "session_sort_mode"
 
     /** 새 Gemini 세션을 만들 때 '태스크' 로 시작하기로 고른 세션 ID 들 */
     fun isGeminiTaskSession(context: Context, sessionId: String): Boolean =
@@ -60,5 +61,16 @@ object AppPrefs {
         context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_A2UI_AUTO_PROMPT, false)
     fun setA2UiAutoPromptEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_A2UI_AUTO_PROMPT, enabled).apply()
+    }
+    /** 세션 목록 정렬 방식 (RECENT | NAME | MANUAL) */
+    fun getSessionSortMode(context: Context): com.mbta.app.model.SessionSortMode {
+        val raw = context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_SESSION_SORT_MODE, com.mbta.app.model.SessionSortMode.MANUAL.name)
+            ?: com.mbta.app.model.SessionSortMode.MANUAL.name
+        return runCatching { com.mbta.app.model.SessionSortMode.valueOf(raw) }
+            .getOrDefault(com.mbta.app.model.SessionSortMode.MANUAL)
+    }
+    fun setSessionSortMode(context: Context, mode: com.mbta.app.model.SessionSortMode) {
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putString(KEY_SESSION_SORT_MODE, mode.name).apply()
     }
 }

@@ -195,6 +195,7 @@ fun MainScreen(
     val sessionRepo = remember { SessionRepository(store) }
     val sessions by sessionRepo.state
     var activeSessionId by remember { mutableStateOf(store.loadActiveSessionId()) }
+    var sessionSortMode by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getSessionSortMode(context)) }
     /** 세로·가로에서 현재 펼쳐진 폴더 그룹 키 (null 이면 1줄 유지) */
     var expandedFolderKey by remember { mutableStateOf<String?>(null) }
     /** 특정 폴더 그룹의 '+' 버튼으로 새 세션을 열 때 미리 채울 폴더 경로 */
@@ -1099,6 +1100,11 @@ fun MainScreen(
             if (showSettings) {
                 SettingsScreen(
                     themeMode = themeMode,
+                    sessionSortMode = sessionSortMode,
+                    onSessionSortModeChanged = { mode ->
+                        sessionSortMode = mode
+                        com.mbta.app.data.AppPrefs.setSessionSortMode(context, mode)
+                    },
                     connections = connections,
                     customSkills = customSkills,
                     loginStatusMap = loginStatusMap,
@@ -1162,7 +1168,9 @@ fun MainScreen(
                 Scaffold(
         topBar = {
             if (!isLandscape) Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
-                val navEntries = remember(validProjectSessions) { groupSessionsByFolder(validProjectSessions) }
+                val navEntries = remember(validProjectSessions, sessionSortMode) {
+                    groupSessionsByFolder(validProjectSessions, sessionSortMode)
+                }
                 val expandedGroup = navEntries.filterIsInstance<SessionNavEntry.FolderGroup>()
                     .find { it.folderKey == expandedFolderKey }
                 val tabListState = rememberLazyListState()
@@ -1542,6 +1550,7 @@ fun MainScreen(
         if (isLandscape) {
             LandscapeSidebar(
                 sessions = validProjectSessions,
+                sortMode = sessionSortMode,
                 expandedFolderKey = expandedFolderKey,
                 onToggleFolder = { fk -> expandedFolderKey = if (expandedFolderKey == fk) null else fk },
                 onMoveSession = { from, to -> sessionRepo.updateUnsaved { list -> list.moved(from, to) } },
@@ -1668,6 +1677,17 @@ fun MainScreen(
                         if (targetConn != null) chatRunner.sendQueuedNow(targetSess, targetConn, idx)
                     },
                     onRenameSession = { newTitle -> renameSession(targetSess, newTitle) },
+                    onTogglePinSession = {
+                        sessionRepo.update { list ->
+                            val nextOrder = (list.maxOfOrNull { it.pinnedOrder } ?: 0L)
+                                .coerceAtLeast(System.currentTimeMillis() - 1L) + 1L
+                            list.map { s ->
+                                if (s.id == targetSess.id) {
+                                    s.copy(pinnedOrder = if (s.isPinned) 0L else nextOrder)
+                                } else s
+                            }
+                        }
+                    },
                     availableFolders = validProjectSessions.map { it.groupFolderKey() }.filter { it.isNotBlank() }.distinct(),
                     onUpdateSessionFolder = { newDir ->
                         val norm = normalizedFolderKey(newDir)

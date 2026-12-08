@@ -44,4 +44,26 @@ class FolderGroupTest {
         val movedLeft = reorderSessionsByNavKey(movedRight, "s:4", "s:1")
         assertEquals(listOf("s:4", "s:1", "f:~/MbtA"), groupSessionsByFolder(movedLeft).map { it.key })
     }
+
+    @Test
+    fun sortModesAndPinnedOrderWorkCorrectly() {
+        val a = AgentSession(id = "a", title = "다", createdAt = 100L)
+        val b = AgentSession(id = "b", title = "가", createdAt = 200L, pinnedOrder = 20L)
+        val c = AgentSession(id = "c", title = "나", createdAt = 300L)
+        val d = AgentSession(id = "d", title = "라", createdAt = 50L, pinnedOrder = 10L)
+
+        // 핀 고정된 항목은 항상 유저가 고정한 순서(d -> b)대로 좌측 고정
+        assertEquals(
+            listOf("s:d", "s:b", "s:c", "s:a"),
+            groupSessionsByFolder(listOf(a, b, c, d), SessionSortMode.RECENT).map { it.key }
+        )
+        assertEquals(
+            listOf("s:d", "s:b", "s:c", "s:a"),
+            groupSessionsByFolder(listOf(a, b, c, d), SessionSortMode.NAME).map { it.key }
+        )
+        assertEquals(
+            listOf("s:d", "s:b", "s:a", "s:c"),
+            groupSessionsByFolder(listOf(a, b, c, d), SessionSortMode.MANUAL).map { it.key }
+        )
+    }
 }

@@ -68,6 +68,7 @@ import com.mbta.app.model.labelIn
 @Composable
 internal fun LandscapeSidebar(
     sessions: List<AgentSession>,
+    sortMode: com.mbta.app.model.SessionSortMode = com.mbta.app.model.SessionSortMode.MANUAL,
     expandedFolderKey: String?,
     onToggleFolder: (String) -> Unit,
     onMoveSession: (String, String) -> Unit,
@@ -86,7 +87,7 @@ internal fun LandscapeSidebar(
     onSelectEffort: (AgentSession, AiConnection, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val navEntries = remember(sessions) { groupSessionsByFolder(sessions) }
+    val navEntries = remember(sessions, sortMode) { groupSessionsByFolder(sessions, sortMode) }
     Column(
         modifier = modifier
             .width(224.dp)

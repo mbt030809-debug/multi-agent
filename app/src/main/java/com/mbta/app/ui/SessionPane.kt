@@ -63,6 +63,7 @@ import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.GppMaybe
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
@@ -300,6 +301,7 @@ fun SessionPane(
     onRemoveQueued: (Int) -> Unit = {},
     onSendQueuedNow: (Int) -> Unit = {},
     onRenameSession: (String) -> Unit = {},
+    onTogglePinSession: () -> Unit = {},
     availableFolders: List<String> = emptyList(),
     onUpdateSessionFolder: (String) -> Unit = {},
     drafts: SessionDraftStore? = null,
@@ -443,7 +445,27 @@ fun SessionPane(
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 120.dp)
+                    modifier = Modifier.widthIn(max = 110.dp)
+                )
+            }
+            IconButton(
+                onClick = {
+                    val willPin = !session.isPinned
+                    onTogglePinSession()
+                    android.widget.Toast.makeText(
+                        context,
+                        if (willPin) "📌 좌측 고정됨" else "핀 고정 해제",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                },
+                modifier = Modifier.size(22.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PushPin,
+                    contentDescription = if (session.isPinned) "핀 고정 해제" else "좌측에 핀 고정",
+                    tint = if (session.isPinned) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.size(13.dp)
                 )
             }
             if (connection != null) {
