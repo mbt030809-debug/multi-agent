@@ -131,6 +131,9 @@ fn render_new_session_dialog(
                 actions,
             );
 
+            ui.add_space(4.0);
+            ui.checkbox(&mut app.new_skip_permissions, "권한 자동 승인 (확인 없이 실행)");
+
             // 최근 폴더 원클릭으로 바로 세션 생성
             if !app.settings.recent_dirs.is_empty() {
                 ui.add_space(4.0);
@@ -194,6 +197,7 @@ fn render_new_session_dialog(
                                 s.selected_model = app.settings.default_model.clone();
                                 s.selected_effort = app.settings.default_effort.clone();
                                 s.permission_mode = app.settings.default_permission_mode.clone();
+                                s.skip_permissions = app.new_skip_permissions;
                                 s.messages = load_claude_jsonl_messages(&item.jsonl_path, 40);
                                 let id = s.id.clone();
                                 app.sessions.push(s);

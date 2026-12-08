@@ -158,32 +158,6 @@ pub fn render_session_pane(
                                 },
                             );
 
-                            // 권한 자동 승인 토글
-                            let perm_bg = if session.skip_permissions {
-                                palette.danger.linear_multiply(0.22)
-                            } else {
-                                Color32::TRANSPARENT
-                            };
-                            let perm_col = if session.skip_permissions {
-                                palette.danger
-                            } else {
-                                palette.text_muted
-                            };
-                            if icon_button(
-                                ui,
-                                if session.skip_permissions { IconKind::Bolt } else { IconKind::Shield },
-                                26.0,
-                                perm_col,
-                                perm_bg,
-                                if session.skip_permissions {
-                                    "자동 승인 켜짐 (클릭해 끄기)"
-                                } else {
-                                    "권한 확인 사용 중 (클릭해 자동 승인 켜기)"
-                                },
-                            ) {
-                                actions.push(AppAction::ToggleSkipPermissions(session_id.to_string()));
-                            }
-
                             // 오케스트레이션 & 서브 에이전트 편집기
                             let orch_bg = if session.is_orchestration {
                                 palette.sky_blue.linear_multiply(0.20)
@@ -489,7 +463,7 @@ pub fn render_session_pane(
                         if icon_button(
                             ui,
                             IconKind::Attach,
-                            30.0,
+                            32.0,
                             palette.text_muted,
                             Color32::TRANSPARENT,
                             "파일 탐색기로 파일 첨부",
@@ -543,8 +517,8 @@ pub fn render_session_pane(
                         if icon_button(
                             ui,
                             IconKind::Bolt,
-                            30.0,
-                            palette.warning,
+                            34.0,
+                            palette.text,
                             Color32::TRANSPARENT,
                             "비어 있으면 'Keep going' 즉시 전송",
                         ) {
@@ -562,7 +536,7 @@ pub fn render_session_pane(
                             && icon_button(
                                 ui,
                                 IconKind::Stop,
-                                30.0,
+                                34.0,
                                 palette.danger,
                                 Color32::TRANSPARENT,
                                 "작업 취소",
@@ -576,9 +550,9 @@ pub fn render_session_pane(
                         if icon_button(
                             ui,
                             IconKind::Send,
-                            30.0,
+                            34.0,
                             if can_send {
-                                palette.primary
+                                palette.text
                             } else {
                                 palette.text_muted.linear_multiply(0.35)
                             },

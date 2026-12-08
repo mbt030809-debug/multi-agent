@@ -94,7 +94,7 @@ pub fn render_mobile_topbar(
                                                         if is_expanded {
                                                             IconKind::FolderOpen
                                                         } else {
-                                                            IconKind::Folder
+                                                            IconKind::FolderGroup
                                                         },
                                                         13.0,
                                                         palette.primary.linear_multiply(

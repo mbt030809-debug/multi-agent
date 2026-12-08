@@ -64,7 +64,6 @@ pub enum AppAction {
         mode: FilePickerMode,
         initial_path: String,
     },
-    ToggleSkipPermissions(String),
     OpenOrchEditor(String),
     OpenWikiDialog,
     OpenRenameDialog(String),
@@ -98,6 +97,7 @@ pub struct MbtAApp {
     pub new_title: String,
     pub new_work_dir: String,
     pub new_is_orch: bool,
+    pub new_skip_permissions: bool,
     pub new_sub_count: usize,
     pub existing_claude_sessions: Vec<ExistingClaudeSession>,
     pub existing_filter: String,
@@ -178,6 +178,7 @@ impl MbtAApp {
             show_new_session: false,
             new_title: String::new(),
             new_is_orch: false,
+            new_skip_permissions: false,
             new_sub_count: 2,
             existing_claude_sessions: Vec::new(),
             existing_filter: String::new(),
@@ -449,7 +450,7 @@ impl MbtAApp {
             } else {
                 s.permission_mode.clone()
             },
-            skip_permissions: s.skip_permissions || settings.default_skip_permissions,
+            skip_permissions: s.skip_permissions,
             cli_session_id: s.cli_session_id.clone(),
             extra_system_prompt: if settings.wiki_enabled && !settings.wiki_dir.trim().is_empty() {
                 let guide = build_wiki_system_prompt(&settings.wiki_dir);
@@ -515,6 +516,7 @@ impl MbtAApp {
             new_s.permission_mode = src.permission_mode.clone();
             new_s.messages = imported;
             let id = new_s.id.clone();
+            new_s.skip_permissions = self.settings.default_skip_permissions;
             self.sessions.push(new_s);
             id
         };
@@ -564,8 +566,9 @@ impl MbtAApp {
                     }
                     self.sessions.retain(|s| s.id != sid);
                     if self.sessions.is_empty() {
-                        self.sessions
-                            .push(AgentSession::new("새 대화", &self.settings.default_work_dir));
+                        let mut fresh = AgentSession::new("새 대화", &self.settings.default_work_dir);
+                        fresh.skip_permissions = self.settings.default_skip_permissions;
+                        self.sessions.push(fresh);
                     }
                     if self.primary_session_id.as_deref() == Some(&sid) {
                         self.primary_session_id = self.sessions.first().map(|s| s.id.clone());
@@ -636,6 +639,7 @@ impl MbtAApp {
                 }
                 AppAction::OpenNewSessionDialog => {
                     self.show_new_session = true;
+                    self.new_skip_permissions = self.settings.default_skip_permissions;
                     self.new_title.clear();
                     self.new_work_dir = self.settings.default_work_dir.clone();
                     self.existing_claude_sessions = crate::storage::scan_claude_sessions(30);
@@ -670,12 +674,6 @@ impl MbtAApp {
                 } => {
                     self.file_picker = Some(FilePickerState::open(target, mode, &initial_path));
                 }
-                AppAction::ToggleSkipPermissions(sid) => {
-                    if let Some(s) = self.find_session_mut(&sid) {
-                        s.skip_permissions = !s.skip_permissions;
-                        save_sessions(&self.sessions);
-                    }
-                }
                 AppAction::OpenOrchEditor(sid) => {
                     self.orch_editor_session_id = Some(sid);
                 }
@@ -704,7 +702,7 @@ impl MbtAApp {
         s.selected_model = self.settings.default_model.clone();
         s.selected_effort = self.settings.default_effort.clone();
         s.permission_mode = self.settings.default_permission_mode.clone();
-        s.skip_permissions = self.settings.default_skip_permissions;
+        s.skip_permissions = self.new_skip_permissions;
         s.is_orchestration = self.new_is_orch;
         if self.new_is_orch {
             s.sub_agents = (1..=self.new_sub_count.clamp(1, 5))

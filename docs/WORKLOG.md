@@ -43,6 +43,12 @@
 
 ## 작업 기록
 
+### 2026-12-09 bh v0.2.8·v0.2.9
+
+- v0.2.8: 방패(자동 승인 토글) 제거. 새 세션 창의 체크박스로 선택하며, 설정의 기본값은 초기 체크 상태로만 쓴다. 만든 뒤에는 바꿀 수 없다.
+- v0.2.9: 버튼 아이콘을 안드로이드 앱과 동일하게 (`mbta-linux/assets/icons/`: Material PNG(Apache 2.0) + 앱 drawable).
+- 확인(Xvfb): 아이콘, 폴더 묶음, 체크 여부가 `skip_permissions` 에 저장됨. Termux:X11 실화면, 세션 전달·중지 버튼 표시는 미확인.
+
 ### 2026-12-08 bh(mbta-linux) v0.2.7 UI 점검
 
 - 배포: `mbt030809-debug/bt-harness` 릴리즈 v0.2.7 (`mbta-linux/` 를 그대로 복사해 푸시하면 CI 빌드), Termux proot `/usr/local/bin/bh` 교체.

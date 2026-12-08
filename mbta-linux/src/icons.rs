@@ -10,6 +10,7 @@ pub enum IconKind {
     Mobile,
     Folder,
     FolderOpen,
+    FolderGroup,
     Handoff,
     Orch,
     Shield,
@@ -30,8 +31,56 @@ pub enum IconKind {
     Maximize,
 }
 
+/// 원래 MbtA 안드로이드 앱과 같은 그림(Material 아이콘 + 앱 drawable)이 있으면 그것을 그린다.
+fn draw_app_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32) -> bool {
+    macro_rules! png {
+        ($name:literal) => {
+            ($name, include_bytes!(concat!("../assets/icons/", $name, ".png")).as_slice())
+        };
+    }
+    let (name, bytes) = match kind {
+        IconKind::Search => png!("search"),
+        IconKind::Settings => png!("settings"),
+        IconKind::Plus => png!("add"),
+        IconKind::Close => png!("close"),
+        IconKind::Orch => png!("account_tree"),
+        IconKind::Attach => png!("attach_file"),
+        IconKind::Send => png!("send"),
+        IconKind::Stop => png!("stop"),
+        IconKind::Handoff => png!("handoff"),
+        IconKind::Bolt => png!("whip"), // Keep going 버튼
+        IconKind::FolderGroup => png!("folder"), // 사이드바 폴더 묶음 전용
+        IconKind::FolderOpen => png!("folder_open"),
+        _ => return false,
+    };
+    // 폴더는 원본 색 그대로, 나머지는 흰 그림에 요청한 색을 입힌다.
+    let tint = match kind {
+        IconKind::FolderGroup | IconKind::FolderOpen => Color32::WHITE,
+        _ => color,
+    };
+    let ctx = painter.ctx();
+    let id = egui::Id::new(("app_icon_tex", name));
+    let tex = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)).or_else(|| {
+        let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+        let size = [img.width() as usize, img.height() as usize];
+        let color_img = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+        let tex = ctx.load_texture(name, color_img, egui::TextureOptions::LINEAR);
+        ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+        Some(tex)
+    });
+    let Some(tex) = tex else {
+        return false;
+    };
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    painter.image(tex.id(), rect, uv, tint);
+    true
+}
+
 /// 이모지 대신 MbtA와 동일한 깔끔한 벡터 아이콘을 직접 그린다 (리눅스 폰트 깨짐 0%)
 pub fn draw_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32) {
+    if draw_app_icon(painter, rect, kind, color) {
+        return;
+    }
     let c = rect.center();
     let r = rect.width().min(rect.height()) * 0.42;
     let sw = (r * 0.24).clamp(1.2, 2.2);
@@ -85,7 +134,7 @@ pub fn draw_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32) 
             );
             painter.circle_filled(pos2(c.x, phone.bottom() - r * 0.22), sw * 0.55, color);
         }
-        IconKind::Folder | IconKind::FolderOpen => {
+        IconKind::Folder | IconKind::FolderOpen | IconKind::FolderGroup => {
             let body = Rect::from_min_max(
                 pos2(c.x - r * 0.95, c.y - r * 0.45),
                 pos2(c.x + r * 0.95, c.y + r * 0.8),

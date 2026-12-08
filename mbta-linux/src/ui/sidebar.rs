@@ -135,7 +135,7 @@ pub fn render_desktop_sidebar(
                                     paint_status_badge(ui, any_sending, any_unread, false, palette);
                                     paint_inline_icon(
                                         ui,
-                                        if is_expanded { IconKind::FolderOpen } else { IconKind::Folder },
+                                        if is_expanded { IconKind::FolderOpen } else { IconKind::FolderGroup },
                                         14.0,
                                         palette.primary.linear_multiply(if has_active { 1.0 } else { 0.6 }),
                                     );
