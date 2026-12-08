@@ -123,7 +123,13 @@ data class AgentSession(
     /** 응답 중 쌓인 대기열 명령. 앱을 꺼도 유지되도록 세션과 함께 디스크에 저장 */
     val queuedPrompts: List<String> = emptyList(),
     /** 좌측 핀 고정 순서 (0이면 미고정, >0이면 고정 시각 ms — 오름차순으로 유저가 고정한 순서 유지) */
-    val pinnedOrder: Long = 0L
+    val pinnedOrder: Long = 0L,
+    /** 세션의 역할(예: UI 수정, 백엔드). 자동 요약되거나 유저가 직접 지정한다 */
+    val role: String = "",
+    /** 유저가 역할을 직접 지정했는지 여부 (true면 자동 역할 요약으로 덮어쓰지 않음) */
+    val rolePinnedByUser: Boolean = false,
+    /** 폴더 오케스트레이션의 메인(지휘자) 세션 여부 */
+    val isFolderMain: Boolean = false
 ) {
     val isPinned: Boolean get() = pinnedOrder > 0L
 
@@ -164,6 +170,10 @@ sealed class SessionNavEntry {
     }
     data class FolderGroup(val folderKey: String, val label: String, val sessions: List<AgentSession>) : SessionNavEntry() {
         override val key: String = "f:$folderKey"
+        /** 폴더를 눌렀을 때 열리는 메인(지휘자) 세션 (없으면 첫 세션) */
+        val mainSession: AgentSession? get() = sessions.firstOrNull { it.isFolderMain } ?: sessions.firstOrNull()
+        /** 메인 세션을 제외한 하위 역할 세션 목록 */
+        val workerSessions: List<AgentSession> get() = sessions.filterNot { it.id == mainSession?.id }
     }
 }
 
@@ -208,7 +218,7 @@ fun groupSessionsByFolder(
     sessions.forEach { s ->
         val fk = s.groupFolderKey()
         val group = if (fk.isNotBlank()) byFolder[fk] else null
-        if (group != null && group.size >= 2) {
+        if (group != null && (group.size >= 2 || group.any { it.isFolderMain })) {
             if (emittedFolders.add(fk)) {
                 rawEntries.add(SessionNavEntry.FolderGroup(fk, folderDisplayName(fk), sortSessions(group, sortMode)))
             }

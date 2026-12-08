@@ -43,6 +43,10 @@ interface ChatEnv {
     /** 일시 오류 자동 재시도 설정 */
     /** 오케스트레이션(지휘 메인 + 서브) 실행. text 는 '@' 처리 전 정리된 글 */
     fun startOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String)
+    /** 폴더 기반 오케스트레이션(폴더 메인 세션 → 같은 폴더 하위 세션 배분) 실행 */
+    fun startFolderOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String) {}
+    /** 폴더 메인 세션 정지 시 같은 폴더의 실행 중인 하위 세션도 함께 정지 */
+    fun cancelFolderOrchestration(session: AgentSession) {}
 
     /** 자동 재시도 전 대기 시간(ms) */
     /** 웹 중지 뒤 대기열 전송 전 대기 시간(ms) */

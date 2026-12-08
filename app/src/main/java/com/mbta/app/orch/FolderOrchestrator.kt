@@ -1,0 +1,481 @@
+package com.mbta.app.orch
+
+import com.mbta.app.agent.AgentGateway
+import com.mbta.app.agent.AgentListener
+import com.mbta.app.agent.AgentRequest
+import com.mbta.app.chat.ChatRunState
+import com.mbta.app.chat.WikiLookup
+import com.mbta.app.data.SessionRepository
+import com.mbta.app.model.AgentSession
+import com.mbta.app.model.AiConnection
+import com.mbta.app.model.ChatMessage
+import com.mbta.app.model.ConnectionKind
+import com.mbta.app.model.InterruptedMessages
+import com.mbta.app.model.MessageRole
+import com.mbta.app.model.availableModelsFor
+import com.mbta.app.model.labelIn
+import com.mbta.app.model.modelWithEffort
+import com.mbta.app.model.usesHiddenWebBridge
+import com.mbta.app.model.webSessionKey
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+data class FolderPlanItem(
+    val sessionId: String,
+    val title: String,
+    val role: String,
+    val aiLabel: String,
+    val task: String,
+    val status: String = "pending" // pending, running, done, error, cancelled
+)
+
+data class FolderPlanView(
+    val state: String, // countdown, running, done, cancelled
+    val summary: String,
+    val items: List<FolderPlanItem>
+)
+
+object FolderPlanCodec {
+    private val markerRegex = Regex("<<FOLDER_PLAN>>([\\s\\S]*?)<</FOLDER_PLAN>>")
+
+    fun encode(view: FolderPlanView): String {
+        val obj = JSONObject().apply {
+            put("state", view.state)
+            put("summary", view.summary)
+            put("items", JSONArray().apply {
+                view.items.forEach { item ->
+                    put(JSONObject().apply {
+                        put("sessionId", item.sessionId)
+                        put("title", item.title)
+                        put("role", item.role)
+                        put("aiLabel", item.aiLabel)
+                        put("task", item.task)
+                        put("status", item.status)
+                    })
+                }
+            })
+        }
+        return "<<FOLDER_PLAN>>$obj<</FOLDER_PLAN>>"
+    }
+
+    fun extract(text: String): Pair<FolderPlanView?, String> {
+        val m = markerRegex.find(text) ?: return null to text
+        val plan = runCatching {
+            val obj = JSONObject(m.groupValues[1].trim())
+            val arr = obj.optJSONArray("items") ?: JSONArray()
+            val items = (0 until arr.length()).mapNotNull { i ->
+                val it = arr.optJSONObject(i) ?: return@mapNotNull null
+                FolderPlanItem(
+                    sessionId = it.optString("sessionId"),
+                    title = it.optString("title"),
+                    role = it.optString("role"),
+                    aiLabel = it.optString("aiLabel"),
+                    task = it.optString("task"),
+                    status = it.optString("status", "pending")
+                )
+            }
+            FolderPlanView(
+                state = obj.optString("state", "running"),
+                summary = obj.optString("summary"),
+                items = items
+            )
+        }.getOrNull()
+        val body = text.replace(markerRegex, "").trim()
+        return plan to body
+    }
+}
+
+/**
+ * 폴더 기반 오케스트레이션 실행기.
+ * 같은 작업 폴더(`workDir`)에 속한 하위 세션들에게 역할을 배분하고,
+ * 배분 미리보기 UI 를 보여준 뒤 1초 후 자동 실행한다.
+ * 메인 세션을 정지하면 실행 중인 하위 세션도 함께 정지한다.
+ */
+class FolderOrchestrator(
+    private val repo: SessionRepository,
+    private val state: ChatRunState,
+    private val gateway: AgentGateway,
+    private val scope: CoroutineScope,
+    private val env: OrchEnv,
+    private val cancelWeb: (String) -> Unit,
+    private val cancelBridge: suspend (String) -> Unit
+) {
+    fun runNow(mainSessionId: String) {
+        state.folderPlanSkipSignals[mainSessionId]?.complete(Unit)
+    }
+
+    fun cancelFolder(mainSession: AgentSession) {
+        state.folderPlanSkipSignals.remove(mainSession.id)?.cancel()
+        val folderKey = mainSession.groupFolderKey()
+        val trackedIds = state.folderActiveWorkerIds.remove(mainSession.id).orEmpty()
+        val workers = repo.sessions.filter { s ->
+            !s.isFolderMain && s.id != mainSession.id &&
+                (s.id in trackedIds || (folderKey.isNotBlank() && s.groupFolderKey() == folderKey))
+        }
+        val conns = env.connectionList()
+        workers.forEach { w ->
+            val wasRunning = state.sendingMap[w.id] == true || state.activeJobs.containsKey(w.id)
+            state.activeJobs.remove(w.id)?.cancel()
+            state.sendingMap[w.id] = false
+            if (!wasRunning) return@forEach
+            val wConn = conns.find { it.id == w.connectionId }
+            if (wConn != null && wConn.usesHiddenWebBridge()) {
+                cancelWeb(webSessionKey(wConn.id, w.id))
+            } else if (wConn == null || wConn.kind == ConnectionKind.REMOTE_CONTROL || wConn.kind == ConnectionKind.TERMUX_CLI) {
+                scope.launch { cancelBridge(w.id) }
+            }
+            repo.updateSession(w.id) { s ->
+                val closed = InterruptedMessages.interrupt(s, InterruptedMessages.CANCELLED, "메인 폴더 작업 정지로 중단됨")
+                    .copy(pendingRequestId = "")
+                if (closed.messages != s.messages) closed
+                else closed.copy(messages = closed.messages + ChatMessage(id = "msg_${UUID.randomUUID()}", role = MessageRole.SYSTEM, content = InterruptedMessages.CANCELLED))
+            }
+        }
+    }
+
+    fun run(mainSession: AgentSession, conn: AiConnection, textRaw: String, text: String) {
+        val connections = env.connectionList()
+        val enabled = env.enabledConnections()
+        val folderKey = mainSession.groupFolderKey()
+        val workers = repo.sessions.filter {
+            !it.isFolderMain && it.id != mainSession.id && it.groupFolderKey() == folderKey && folderKey.isNotBlank()
+        }
+        val sessionProject = env.projectFor(mainSession)
+        val effectiveDir = mainSession.effectiveWorkDir(sessionProject.workDir)
+        val mainModelFinal = modelWithEffort(mainSession.selectedModel, mainSession.selectedEffort, availableModelsFor(conn))
+        val effectiveMainConn = if (mainModelFinal.isNotBlank()) conn.copy(model = mainModelFinal) else conn
+        val agentLabel = "${conn.labelIn(connections)} (폴더 메인)"
+
+        val userMsg = ChatMessage(id = "msg_${UUID.randomUUID()}", role = MessageRole.USER, content = textRaw)
+        val placeholderId = "msg_${UUID.randomUUID()}"
+        val placeholder = ChatMessage(
+            id = placeholderId,
+            role = MessageRole.ASSISTANT,
+            content = if (workers.isEmpty()) "⏳ 메인이 직접 처리 중..." else "⏳ 폴더 팀원(${workers.size}개)에게 작업을 배분하는 중...",
+            agentName = agentLabel
+        )
+        val baseHistory = mainSession.messages
+        repo.updateSession(mainSession.id) { it.copy(messages = it.messages + userMsg + placeholder) }
+        state.sendingMap[mainSession.id] = true
+
+        fun updatePlaceholder(content: String, isErr: Boolean = false, inTok: Long = 0L, outTok: Long = 0L) {
+            repo.updateUnsaved { list ->
+                list.map { s ->
+                    if (s.id != mainSession.id) s
+                    else s.copy(messages = s.messages.map { m ->
+                        if (m.id == placeholderId) m.copy(content = content, isError = isErr, inputTokens = inTok, outputTokens = outTok) else m
+                    })
+                }
+            }
+        }
+
+        val job = scope.launch {
+            var totalIn = 0L
+            var totalOut = 0L
+            try {
+                val isWebMain = effectiveMainConn.usesHiddenWebBridge()
+                val isMainApi = !isWebMain &&
+                    effectiveMainConn.kind != ConnectionKind.REMOTE_CONTROL &&
+                    effectiveMainConn.kind != ConnectionKind.TERMUX_CLI
+                val mainRules = if (isMainApi) runCatching { env.fetchGlobalRules() }.getOrDefault("").trim() else ""
+
+                suspend fun askMain(prompt: String, hist: List<ChatMessage>): Pair<String, String?> {
+                    val live = repo.sessions.find { it.id == mainSession.id } ?: mainSession
+                    val reqId = if (!isWebMain && effectiveMainConn.kind == ConnectionKind.REMOTE_CONTROL) "req_${UUID.randomUUID()}" else ""
+                    if (reqId.isNotBlank()) repo.updateSession(mainSession.id) { it.copy(pendingRequestId = reqId) }
+                    val reply = gateway.ask(
+                        AgentRequest(
+                            connection = effectiveMainConn,
+                            requestId = reqId,
+                            prompt = prompt,
+                            webKey = webSessionKey(effectiveMainConn.id, mainSession.id),
+                            conversationUrl = live.webConversationUrl,
+                            webModel = mainSession.selectedModel,
+                            webEffort = mainSession.selectedEffort,
+                            applyWebSettings = hist.isEmpty(),
+                            history = hist,
+                            sessionId = mainSession.id,
+                            cwd = effectiveDir,
+                            cliSessionId = live.cliSessionId,
+                            effort = mainSession.selectedEffort,
+                            skipPermissions = mainSession.skipPermissions,
+                            systemPrompt = mainRules,
+                            wikiTools = !isWebMain && env.wikiRagOn() && WikiLookup.hasNativeTools(effectiveMainConn)
+                        ),
+                        object : AgentListener {
+                            override fun onNotice(message: String, long: Boolean) = env.toast(message, long)
+                        }
+                    )
+                    if (reqId.isNotBlank()) repo.updateSession(mainSession.id) { it.copy(pendingRequestId = "") }
+                    env.recordReplyUsage(effectiveMainConn, reply)
+                    totalIn += reply.inputTokens
+                    totalOut += reply.outputTokens
+                    if (isWebMain && reply.conversationUrl != null) {
+                        repo.updateSession(mainSession.id) { it.copy(webConversationUrl = reply.conversationUrl) }
+                    } else if (reply.cliSessionId.isNotBlank()) {
+                        repo.updateSession(mainSession.id) { it.copy(cliSessionId = reply.cliSessionId) }
+                    }
+                    return reply.text to reply.error
+                }
+
+                // 하위 세션이 없으면 일반 대화처럼 메인 단독 응답
+                if (workers.isEmpty()) {
+                    val (ans, err) = askMain(text, baseHistory)
+                    state.activeJobs.remove(mainSession.id)
+                    state.sendingMap[mainSession.id] = false
+                    val body = err ?: ans.ifBlank { "(응답 없음)" }
+                    updatePlaceholder(body, isErr = err != null, inTok = totalIn, outTok = totalOut)
+                    repo.save()
+                    return@launch
+                }
+
+                val teamDesc = workers.joinToString("\n") { w ->
+                    val wConn = connections.find { it.id == w.connectionId }
+                    val ai = wConn?.labelIn(connections) ?: "연결 없음"
+                    val role = w.role.ifBlank { "역할 미지정" }
+                    "- sessionId: \"${w.id}\" | 이름: \"${w.title}\" | 역할: \"$role\" | AI: \"$ai\""
+                }
+                val planPrompt = buildString {
+                    append("당신은 작업 폴더($effectiveDir)의 메인 오케스트레이터입니다.\n")
+                    append("아래 팀 세션 목록을 보고 사용자 지시를 각 세션의 역할에 맞게 배분하세요.\n")
+                    append("필요한 세션에만 배분하고, JSON 객체 하나만 출력하세요(설명·마크다운 금지).\n\n")
+                    append("[팀 세션 목록]\n").append(teamDesc).append("\n\n")
+                    append("[사용자 지시]\n").append(text).append("\n\n")
+                    append("[출력 JSON 형식]\n")
+                    append("""{"summary":"전체 작업 요약(1줄)","assignments":[{"sessionId":"세션ID","role":"담당역할","task":"해당 세션에 전달할 구체적 작업 지시"}],"directAnswer":"하위 세션 배분 없이 직접 답할 경우에만 작성, 아니면 빈 문자열"}""")
+                }
+
+                val (planRaw, planErr) = askMain(planPrompt, baseHistory)
+                if (planErr != null) {
+                    state.activeJobs.remove(mainSession.id)
+                    state.sendingMap[mainSession.id] = false
+                    updatePlaceholder("❌ 배분 계획 실패: $planErr", isErr = true, inTok = totalIn, outTok = totalOut)
+                    repo.save()
+                    return@launch
+                }
+
+                val parsedPlan = parsePlanJson(planRaw, workers, connections)
+                if (parsedPlan == null || parsedPlan.items.isEmpty()) {
+                    val direct = parsedPlan?.directAnswer?.ifBlank { null } ?: planRaw.ifBlank { "(응답 없음)" }
+                    state.activeJobs.remove(mainSession.id)
+                    state.sendingMap[mainSession.id] = false
+                    updatePlaceholder(direct, isErr = false, inTok = totalIn, outTok = totalOut)
+                    repo.save()
+                    return@launch
+                }
+
+                // 1. 배분 미리보기 UI 표시 후 1초 대기 (즉시 실행 버튼으로 건너뛰기 가능)
+                var currentView = FolderPlanView(
+                    state = "countdown",
+                    summary = parsedPlan.summary.ifBlank { "${parsedPlan.items.size}개 세션에 작업 배분" },
+                    items = parsedPlan.items
+                )
+                updatePlaceholder(FolderPlanCodec.encode(currentView) + "\n\n⏳ 1초 뒤 자동 실행됩니다...")
+                val skipSignal = CompletableDeferred<Unit>()
+                state.folderPlanSkipSignals[mainSession.id] = skipSignal
+                withTimeoutOrNull(1000L) { skipSignal.await() }
+                state.folderPlanSkipSignals.remove(mainSession.id)
+
+                // 2. 실행 상태로 전환
+                val planMutex = Mutex()
+                currentView = currentView.copy(
+                    state = "running",
+                    items = currentView.items.map { it.copy(status = "running") }
+                )
+                updatePlaceholder(FolderPlanCodec.encode(currentView) + "\n\n🔄 팀 세션이 작업 중입니다...")
+                state.folderActiveWorkerIds[mainSession.id] = currentView.items.map { it.sessionId }.toSet()
+
+                val webLock = Mutex()
+                val results = coroutineScope {
+                    currentView.items.map { item ->
+                        async {
+                            val worker = repo.sessions.find { it.id == item.sessionId }
+                            val wConn = worker?.let { w -> enabled.find { it.id == w.connectionId } ?: connections.find { it.id == w.connectionId } }
+                            if (worker == null || wConn == null) {
+                                planMutex.withLock {
+                                    currentView = currentView.copy(items = currentView.items.map {
+                                        if (it.sessionId == item.sessionId) it.copy(status = "error") else it
+                                    })
+                                    updatePlaceholder(FolderPlanCodec.encode(currentView))
+                                }
+                                return@async item to "연결을 찾을 수 없습니다."
+                            }
+                            if (!worker.rolePinnedByUser && worker.role.isBlank() && item.role.isNotBlank()) {
+                                repo.updateSession(worker.id) { it.copy(role = item.role.take(18)) }
+                            }
+                            val wUserMsg = ChatMessage(
+                                id = "msg_${UUID.randomUUID()}",
+                                role = MessageRole.USER,
+                                content = "[메인 배분 · ${item.role.ifBlank { worker.title }}]\n${item.task}"
+                            )
+                            val wPhId = "msg_${UUID.randomUUID()}"
+                            val wPh = ChatMessage(
+                                id = wPhId,
+                                role = MessageRole.ASSISTANT,
+                                content = "⏳ 배분된 작업을 실행 중...",
+                                agentName = wConn.labelIn(connections)
+                            )
+                            val wHistory = worker.messages
+                            repo.updateSession(worker.id) { it.copy(messages = it.messages + wUserMsg + wPh) }
+                            state.sendingMap[worker.id] = true
+
+                            var resultText = ""
+                            var finalStatus = "done"
+                            val wJob = coroutineContext[kotlinx.coroutines.Job]
+                            if (wJob != null) state.activeJobs[worker.id] = wJob
+                            try {
+                                val modelFinal = modelWithEffort(worker.selectedModel, worker.selectedEffort, availableModelsFor(wConn))
+                                val effWConn = if (modelFinal.isNotBlank()) wConn.copy(model = modelFinal) else wConn
+                                val isWebW = effWConn.usesHiddenWebBridge()
+                                val wDir = worker.effectiveWorkDir(effectiveDir)
+                                val req = AgentRequest(
+                                    connection = effWConn,
+                                    requestId = if (!isWebW && effWConn.kind == ConnectionKind.REMOTE_CONTROL) "req_${UUID.randomUUID()}" else "",
+                                    prompt = item.task,
+                                    webKey = webSessionKey(effWConn.id, worker.id),
+                                    conversationUrl = worker.webConversationUrl,
+                                    webModel = worker.selectedModel,
+                                    webEffort = worker.selectedEffort,
+                                    history = wHistory,
+                                    sessionId = worker.id,
+                                    cwd = wDir,
+                                    cliSessionId = worker.cliSessionId,
+                                    effort = worker.selectedEffort,
+                                    skipPermissions = worker.skipPermissions,
+                                    wikiTools = !isWebW && env.wikiRagOn() && WikiLookup.hasNativeTools(effWConn)
+                                )
+                                val reply = if (isWebW) {
+                                    webLock.withLock { gateway.ask(req, object : AgentListener {}) }
+                                } else {
+                                    gateway.ask(req, object : AgentListener {})
+                                }
+                                env.recordReplyUsage(effWConn, reply)
+                                if (reply.error != null) {
+                                    finalStatus = "error"
+                                    resultText = reply.error
+                                } else {
+                                    resultText = reply.text.ifBlank { "(응답 없음)" }
+                                }
+                                val finalMsg = ChatMessage(
+                                    id = wPhId,
+                                    role = MessageRole.ASSISTANT,
+                                    content = resultText,
+                                    inputTokens = reply.inputTokens,
+                                    outputTokens = reply.outputTokens,
+                                    agentName = effWConn.labelIn(connections),
+                                    isError = finalStatus == "error"
+                                )
+                                repo.updateSession(worker.id) { s ->
+                                    s.copy(
+                                        messages = s.messages.map { m -> if (m.id == wPhId) finalMsg else m },
+                                        webConversationUrl = reply.conversationUrl ?: s.webConversationUrl,
+                                        cliSessionId = reply.cliSessionId.ifBlank { s.cliSessionId },
+                                        pendingRequestId = ""
+                                    )
+                                }
+                            } catch (_: CancellationException) {
+                                finalStatus = "cancelled"
+                                resultText = "중단되었습니다."
+                                throw CancellationException()
+                            } catch (e: Exception) {
+                                finalStatus = "error"
+                                resultText = e.message ?: "실행 오류"
+                                repo.updateSession(worker.id) { s ->
+                                    s.copy(messages = s.messages.map { m ->
+                                        if (m.id == wPhId) m.copy(content = resultText, isError = true) else m
+                                    })
+                                }
+                            } finally {
+                                state.activeJobs.remove(worker.id)
+                                state.sendingMap[worker.id] = false
+                                planMutex.withLock {
+                                    currentView = currentView.copy(items = currentView.items.map {
+                                        if (it.sessionId == item.sessionId) it.copy(status = finalStatus) else it
+                                    })
+                                    updatePlaceholder(FolderPlanCodec.encode(currentView))
+                                }
+                            }
+                            item to resultText
+                        }
+                    }.awaitAll()
+                }
+
+                // 3. 메인 AI 취합 요약
+                val summaryPrompt = buildString {
+                    append("아래는 팀 세션들이 각자 수행한 결과입니다. 사용자에게 최종 결과를 간결하게 종합 보고하세요.\n\n")
+                    append("원래 지시: ").append(text).append("\n\n")
+                    results.forEach { (item, res) ->
+                        append("### ${item.title} (${item.role})\n").append(res.take(2500)).append("\n\n")
+                    }
+                }
+                val (finalAns, finalErr) = askMain(summaryPrompt, emptyList())
+                currentView = currentView.copy(state = "done")
+                val finalBody = FolderPlanCodec.encode(currentView) + "\n\n" +
+                    (finalErr?.let { "❌ 취합 오류: $it" } ?: finalAns.ifBlank { "작업이 완료되었습니다." })
+                state.folderActiveWorkerIds.remove(mainSession.id)
+                state.activeJobs.remove(mainSession.id)
+                state.sendingMap[mainSession.id] = false
+                updatePlaceholder(finalBody, isErr = finalErr != null, inTok = totalIn, outTok = totalOut)
+                repo.save()
+                if (env.currentActiveSessionId() != mainSession.id) state.unreadDoneSessions[mainSession.id] = true
+                env.notifyEvent(mainSession.id, "✅ 폴더 오케스트레이션 완료", currentView.summary.take(120), false, emptyList())
+            } catch (_: CancellationException) {
+                state.folderPlanSkipSignals.remove(mainSession.id)
+                state.folderActiveWorkerIds.remove(mainSession.id)
+                state.activeJobs.remove(mainSession.id)
+                state.sendingMap[mainSession.id] = false
+            }
+        }
+        state.activeJobs[mainSession.id] = job
+    }
+
+    private data class ParsedPlan(
+        val summary: String,
+        val directAnswer: String,
+        val items: List<FolderPlanItem>
+    )
+
+    private fun parsePlanJson(raw: String, workers: List<AgentSession>, connections: List<AiConnection>): ParsedPlan? {
+        val cleaned = raw.trim()
+            .removePrefix("```json").removePrefix("```")
+            .removeSuffix("```").trim()
+        val s = cleaned.indexOf('{')
+        val e = cleaned.lastIndexOf('}')
+        if (s < 0 || e <= s) return null
+        val obj = runCatching { JSONObject(cleaned.substring(s, e + 1)) }.getOrNull() ?: return null
+        val arr = obj.optJSONArray("assignments") ?: JSONArray()
+        val items = (0 until arr.length()).mapNotNull { i ->
+            val it = arr.optJSONObject(i) ?: return@mapNotNull null
+            val sid = it.optString("sessionId").trim()
+            val worker = workers.find { w -> w.id == sid } ?: return@mapNotNull null
+            val task = it.optString("task").trim()
+            if (task.isBlank()) return@mapNotNull null
+            val aiLabel = connections.find { c -> c.id == worker.connectionId }?.labelIn(connections) ?: "연결 없음"
+            FolderPlanItem(
+                sessionId = worker.id,
+                title = worker.title,
+                role = it.optString("role").trim().ifBlank { worker.role.ifBlank { "담당" } },
+                aiLabel = aiLabel,
+                task = task,
+                status = "pending"
+            )
+        }
+        return ParsedPlan(
+            summary = obj.optString("summary").trim(),
+            directAnswer = obj.optString("directAnswer").trim(),
+            items = items
+        )
+    }
+}

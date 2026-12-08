@@ -2,6 +2,7 @@ package com.mbta.app.chat
 
 import androidx.compose.runtime.mutableStateMapOf
 import com.mbta.app.model.ConnectionKind
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.sync.Mutex
 
@@ -28,6 +29,10 @@ class ChatRunState {
     val activeJobs = mutableStateMapOf<String, Job>()
     /** 서브 실행 작업 (실행 id 별) */
     val subagentJobsMap = mutableStateMapOf<String, Job>()
+    /** 폴더 배분 1초 카운트다운 즉시 실행 신호 (메인 세션 ID별) */
+    internal val folderPlanSkipSignals = mutableMapOf<String, CompletableDeferred<Unit>>()
+    /** 폴더 오케스트레이션 실행 중인 하위 세션 ID 집합 (메인 세션 ID -> 하위 세션 ID 집합) */
+    val folderActiveWorkerIds = mutableStateMapOf<String, Set<String>>()
     /** 웹 AI 의 질문 카드 (세션별 카드 JSON) */
     val webQuestionMap = mutableStateMapOf<String, String>()
     /** 웹이 작업 중인 세션과 그 상태(JSON). 화면에 보이는 세션만 갱신 */

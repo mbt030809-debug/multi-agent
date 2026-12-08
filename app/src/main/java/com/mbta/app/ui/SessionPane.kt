@@ -344,6 +344,8 @@ fun SessionPane(
     onTogglePinSession: () -> Unit = {},
     availableFolders: List<String> = emptyList(),
     onUpdateSessionFolder: (String) -> Unit = {},
+    onUpdateSessionRole: (role: String, pinnedByUser: Boolean) -> Unit = { _, _ -> },
+    onRunFolderPlanNow: () -> Unit = {},
     drafts: SessionDraftStore? = null,
     onStopSubagent: (String) -> Unit = {},
     onRetrySubagent: (String) -> Unit = {},
@@ -386,6 +388,7 @@ fun SessionPane(
     var showModelMenu by remember { mutableStateOf(false) }
     var showCustomModelDialog by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
+    var showRoleDialog by remember { mutableStateOf(false) }
     var inspectingSubagentId by remember(session.id) { mutableStateOf<String?>(null) }
     var dismissedQuestionMsgId by remember(session.id) { mutableStateOf("") }
     var showQuotaDetail by remember { mutableStateOf(false) }
@@ -507,6 +510,44 @@ fun SessionPane(
                     else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
                     modifier = Modifier.size(13.dp)
                 )
+            }
+            if (session.isFolderMain) {
+                Spacer(modifier = Modifier.size(4.dp))
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f)
+                ) {
+                    Text(
+                        text = "메인",
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                }
+            } else {
+                Spacer(modifier = Modifier.size(4.dp))
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = if (session.role.isNotBlank()) {
+                        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                    },
+                    modifier = Modifier.clickable { showRoleDialog = true }
+                ) {
+                    Text(
+                        text = session.role.ifBlank { "+ 역할" },
+                        fontSize = 9.sp,
+                        color = if (session.role.isNotBlank()) MaterialTheme.colorScheme.onSecondaryContainer
+                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .widthIn(max = 88.dp)
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                }
             }
             if (connection != null) {
                 val dyn = rememberDynamicModels(connection, session.id, showModelMenu)
@@ -889,7 +930,9 @@ fun SessionPane(
                         onQuoteToInput = { quoted ->
                             inputText = if (inputText.isBlank()) quoted else "$inputText\n$quoted"
                         },
-                        onA2UiAction = onSendMessage
+                        onA2UiAction = onSendMessage,
+                        onRunFolderPlanNow = onRunFolderPlanNow,
+                        onStopSending = onCancelSending
                     )
                 }
             }
@@ -2013,6 +2056,43 @@ fun SessionPane(
         )
     }
 
+    if (showRoleDialog) {
+        var roleInput by remember(session.id) { mutableStateOf(session.role) }
+        AlertDialog(
+            onDismissRequest = { showRoleDialog = false },
+            title = { Text("세션 역할 설정") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = roleInput,
+                        onValueChange = { roleInput = it },
+                        label = { Text("역할 (예: UI 수정, 백엔드)") },
+                        placeholder = { Text("비우면 대화 중 자동 입력") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        "직접 입력하면 자동 요약으로 덮어쓰지 않습니다. 비우고 저장하면 자동 입력으로 돌아갑니다.",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = roleInput.trim()
+                        onUpdateSessionRole(trimmed, trimmed.isNotEmpty())
+                        showRoleDialog = false
+                    }
+                ) { Text("저장") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRoleDialog = false }) { Text("취소") }
+            }
+        )
+    }
+
     if (showCustomModelDialog) {
         var customModel by remember { mutableStateOf(session.selectedModel) }
         AlertDialog(
@@ -2291,7 +2371,9 @@ private fun ChatBubble(
     isStreaming: Boolean = false,
     onRetryLast: () -> Unit,
     onQuoteToInput: (String) -> Unit = {},
-    onA2UiAction: (String) -> Unit = {}
+    onA2UiAction: (String) -> Unit = {},
+    onRunFolderPlanNow: () -> Unit = {},
+    onStopSending: () -> Unit = {}
 ) {
     when (message.role) {
         MessageRole.SYSTEM -> {
@@ -2423,7 +2505,18 @@ private fun ChatBubble(
                                     bodyLines.joinToString("\n").trim() to foundStatus
                                 }
                             }
-                            val progressSection = remember(displayBody) { CollapsibleMessageParser.parseProgressLog(displayBody) }
+                            val (folderPlan, cleanBody) = remember(displayBody) {
+                                com.mbta.app.orch.FolderPlanCodec.extract(displayBody)
+                            }
+                            if (folderPlan != null) {
+                                FolderPlanCard(
+                                    plan = folderPlan,
+                                    onRunNow = onRunFolderPlanNow,
+                                    onStop = onStopSending
+                                )
+                                if (cleanBody.isNotEmpty()) Spacer(modifier = Modifier.height(6.dp))
+                            }
+                            val progressSection = remember(cleanBody) { CollapsibleMessageParser.parseProgressLog(cleanBody) }
                             if (progressSection != null) {
                                 if (progressSection.prefixText.isNotEmpty()) {
                                     SelectionContainer {
@@ -2436,9 +2529,9 @@ private fun ChatBubble(
                                     section = progressSection,
                                     fontScale = fontScale
                                 )
-                            } else if (displayBody.isNotEmpty()) {
+                            } else if (cleanBody.isNotEmpty()) {
                                 SelectionContainer {
-                                    FormattedMessageContent(text = displayBody, isCli = isCli, fontScale = fontScale, onA2UiAction = onA2UiAction)
+                                    FormattedMessageContent(text = cleanBody, isCli = isCli, fontScale = fontScale, onA2UiAction = onA2UiAction)
                                 }
                             }
                             if (!isStreaming && !message.isError) {
@@ -2654,4 +2747,113 @@ private fun Modifier.softTapEffect(color: androidx.compose.ui.graphics.Color, on
                 }
             }
         }
+}
+
+@Composable
+private fun FolderPlanCard(
+    plan: com.mbta.app.orch.FolderPlanView,
+    onRunNow: () -> Unit,
+    onStop: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = when (plan.state) {
+                        "countdown" -> "⏳ 배분 미리보기 · 1초 후 자동 실행"
+                        "running" -> "🔄 세션별 동시 실행 중"
+                        "cancelled" -> "⛔ 중단됨"
+                        else -> "✅ 배분 작업 완료"
+                    },
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                if (plan.state == "countdown") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "지금 실행",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.clickable { onRunNow() }
+                        )
+                        Text(
+                            text = "정지",
+                            fontSize = 10.5.sp,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.clickable { onStop() }
+                        )
+                    }
+                } else if (plan.state == "running") {
+                    Text(
+                        text = "전체 정지",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.clickable { onStop() }
+                    )
+                }
+            }
+            if (plan.summary.isNotBlank()) {
+                Text(
+                    text = plan.summary,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            plan.items.forEach { item ->
+                val icon = when (item.status) {
+                    "running" -> "🔄"
+                    "done" -> "✅"
+                    "error" -> "❌"
+                    "cancelled" -> "⛔"
+                    else -> "⏳"
+                }
+                Surface(
+                    shape = RoundedCornerShape(7.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "$icon [${item.role}] ${item.title}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = item.aiLabel,
+                                fontSize = 9.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = item.task,
+                            fontSize = 10.5.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

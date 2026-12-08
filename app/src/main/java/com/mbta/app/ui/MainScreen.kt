@@ -214,6 +214,7 @@ fun MainScreen(
     var viewWebSession by remember { mutableStateOf<AgentSession?>(null) }
     var showTokenDashboard by remember { mutableStateOf(false) }
     var showGlobalSearch by remember { mutableStateOf(false) }
+    var showFolderOrchDialog by remember { mutableStateOf(false) }
     // 세션 전달의 요약이 실패하면 (요청, 실패한 AI, 이유) → 다른 AI 선택 창
     var handoffFailure by remember { mutableStateOf<Triple<HandoffRequest, AiConnection?, String>?>(null) }
     // 일반 대화 실행 상태 (ChatRunner 와 화면이 같은 인스턴스를 씀)
@@ -489,6 +490,15 @@ fun MainScreen(
         override suspend fun fetchGlobalRules(): String = loadGlobalRulesForSend()
     }
     val orchRunner = OrchRunner(sessionRepo, chatState, gateway, scope, orchEnv)
+    val folderOrchestrator = com.mbta.app.orch.FolderOrchestrator(
+        repo = sessionRepo,
+        state = chatState,
+        gateway = gateway,
+        scope = scope,
+        env = orchEnv,
+        cancelWeb = { key -> gateway.cancelWebRequest(key) },
+        cancelBridge = { sid -> GitBridgeClient.cancelSession(sid) }
+    )
 
     fun runOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String) =
         orchRunner.run(session, conn, textRaw, text)
@@ -521,6 +531,10 @@ fun MainScreen(
         }
         override fun startOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String) =
             runOrchestration(session, conn, textRaw, text)
+        override fun startFolderOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String) =
+            folderOrchestrator.run(session, conn, textRaw, text)
+        override fun cancelFolderOrchestration(session: AgentSession) =
+            folderOrchestrator.cancelFolder(session)
         override suspend fun fetchProjectRules(cwd: String): String =
             GitBridgeClient.fetchProjectRules(cwd)
         override suspend fun fetchGlobalRules(): String = loadGlobalRulesForSend()
@@ -1311,15 +1325,11 @@ fun MainScreen(
                                                     } else Modifier
                                                 ),
                                             onClick = {
-                                                if (isExpanded) {
-                                                    expandedFolderKey = null
+                                                val mainSess = entry.mainSession
+                                                if (mainSess != null && primarySession?.id != mainSess.id) {
+                                                    selectSessionFromTab(mainSess, collapseFolder = false)
                                                 } else {
-                                                    expandedFolderKey = entry.folderKey
-                                                    if (!containsSelected) {
-                                                        entry.sessions.firstOrNull()?.let { first ->
-                                                            selectSessionFromTab(first, collapseFolder = false)
-                                                        }
-                                                    }
+                                                    expandedFolderKey = if (isExpanded) null else entry.folderKey
                                                 }
                                             },
                                             shape = folderShape,
@@ -1373,7 +1383,11 @@ fun MainScreen(
                                                     Icon(
                                                         Icons.Default.ArrowDropDown,
                                                         contentDescription = "폴더 세션 보기",
-                                                        modifier = Modifier.size(14.dp)
+                                                        modifier = Modifier
+                                                            .size(16.dp)
+                                                            .clickable {
+                                                                expandedFolderKey = if (isExpanded) null else entry.folderKey
+                                                            }
                                                     )
                                                 }
                                             }
@@ -1400,6 +1414,12 @@ fun MainScreen(
                             modifier = Modifier.padding(bottom = if (expandedGroup != null) 3.dp else 0.dp).size(28.dp)
                         ) {
                             Icon(Icons.Default.Search, contentDescription = "통합 검색", modifier = Modifier.size(17.dp))
+                        }
+                        IconButton(
+                            onClick = { showFolderOrchDialog = true },
+                            modifier = Modifier.padding(bottom = if (expandedGroup != null) 3.dp else 0.dp).size(28.dp)
+                        ) {
+                            Icon(Icons.Default.AccountTree, contentDescription = "폴더 오케스트레이션", modifier = Modifier.size(17.dp))
                         }
                         IconButton(
                             onClick = { showSettings = true },
@@ -1561,6 +1581,7 @@ fun MainScreen(
                 unreadDoneSessions = unreadDoneSessions,
                 webQuestionMap = webQuestionMap,
                 onSearch = { showGlobalSearch = true },
+                onOrchestration = { showFolderOrchDialog = true },
                 onSettings = { showSettings = true },
                 onSelectSession = { sess ->
                     unreadDoneSessions.remove(sess.id)
@@ -1705,6 +1726,14 @@ fun MainScreen(
                         val newCount = if (norm.isBlank()) 0 else sessionRepo.sessions.count { it.groupFolderKey() == norm }
                         expandedFolderKey = if (newCount >= 2) norm else null
                     },
+                    onUpdateSessionRole = { newRole, pinnedByUser ->
+                        sessionRepo.updateSession(targetSess.id) {
+                            it.copy(role = newRole, rolePinnedByUser = pinnedByUser)
+                        }
+                    },
+                    onRunFolderPlanNow = {
+                        folderOrchestrator.runNow(targetSess.id)
+                    },
                     onStopSubagent = { runId -> stopSubagentRun(targetSess.id, runId) },
                     onResetSubagents = { resetSubConversations(targetSess.id) },
                     onRetrySubagent = { runId -> retrySubagentRun(targetSess.id, runId) },
@@ -1837,6 +1866,83 @@ fun MainScreen(
                 unreadDoneSessions.remove(sessId)
             },
             onDismiss = { showGlobalSearch = false }
+        )
+    }
+
+    if (showFolderOrchDialog) {
+        val existingFolders = validProjectSessions.map { it.groupFolderKey() }.filter { it.isNotBlank() }.distinct()
+        FolderOrchestrationDialog(
+            enabledConnections = enabledConnections,
+            existingFolders = existingFolders,
+            defaultWorkDir = primarySession?.groupFolderKey().orEmpty().ifBlank { currentProject.workDir },
+            onDismiss = { showFolderOrchDialog = false },
+            onCreateBatch = { workDir, mainConn, workers ->
+                val norm = normalizedFolderKey(workDir)
+                val folderLabel = com.mbta.app.model.folderDisplayName(norm).ifBlank { "폴더" }
+                val mainId = java.util.UUID.randomUUID().toString()
+                val mainSess = AgentSession(
+                    id = mainId,
+                    projectId = currentProject.id,
+                    title = "$folderLabel (메인)",
+                    connectionId = mainConn.id,
+                    selectedModel = initialModelFor(mainConn),
+                    workDir = norm,
+                    isFolderMain = true
+                )
+                val workerSessions = workers.mapIndexed { idx, w ->
+                    val wConn = enabledConnections.find { it.id == w.connectionId } ?: mainConn
+                    val cleanRole = w.role.trim()
+                    AgentSession(
+                        id = java.util.UUID.randomUUID().toString(),
+                        projectId = currentProject.id,
+                        title = cleanRole.ifBlank { "팀원 ${idx + 1}" },
+                        connectionId = wConn.id,
+                        selectedModel = initialModelFor(wConn),
+                        workDir = norm,
+                        role = cleanRole,
+                        rolePinnedByUser = cleanRole.isNotBlank()
+                    )
+                }
+                sessionRepo.update { it + mainSess + workerSessions }
+                activeSessionId = mainId
+                store.saveActiveSessionId(mainId)
+                expandedFolderKey = norm
+            },
+            onAddToFolder = { workDir, role, conn ->
+                val norm = normalizedFolderKey(workDir)
+                val folderLabel = com.mbta.app.model.folderDisplayName(norm).ifBlank { "폴더" }
+                val hasMain = sessionRepo.sessions.any { it.groupFolderKey() == norm && it.isFolderMain }
+                val created = mutableListOf<AgentSession>()
+                if (!hasMain) {
+                    created.add(
+                        AgentSession(
+                            id = java.util.UUID.randomUUID().toString(),
+                            projectId = currentProject.id,
+                            title = "$folderLabel (메인)",
+                            connectionId = conn.id,
+                            selectedModel = initialModelFor(conn),
+                            workDir = norm,
+                            isFolderMain = true
+                        )
+                    )
+                }
+                val newId = java.util.UUID.randomUUID().toString()
+                val workerSess = AgentSession(
+                    id = newId,
+                    projectId = currentProject.id,
+                    title = role.ifBlank { "세션 ${sessionRepo.sessions.size + created.size + 1}" },
+                    connectionId = conn.id,
+                    selectedModel = initialModelFor(conn),
+                    workDir = norm,
+                    role = role,
+                    rolePinnedByUser = role.isNotBlank()
+                )
+                created.add(workerSess)
+                sessionRepo.update { it + created }
+                activeSessionId = created.first().id
+                store.saveActiveSessionId(created.first().id)
+                expandedFolderKey = norm
+            }
         )
     }
 

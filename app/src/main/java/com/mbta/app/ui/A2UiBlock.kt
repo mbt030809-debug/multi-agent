@@ -110,25 +110,30 @@ internal fun A2UiBlock(
 
     DisableSelection {
         if (surface == null) {
+            var showErrorRaw by remember(rawJson) { mutableStateOf(false) }
             Surface(
                 shape = RoundedCornerShape(8.dp),
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-                modifier = Modifier.fillMaxWidth()
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showErrorRaw = !showErrorRaw }
             ) {
-                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = "A2UI (불러오는 중 또는 JSON 형식 오류)",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary
+                        text = if (showErrorRaw) "A2UI (JSON 형식 오류 — 탭하여 접기)" else "A2UI (불러오는 중 또는 형식 오류 — 탭하여 원문 보기)",
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                     )
-                    Text(
-                        text = rawJson.take(400),
-                        fontSize = 10.5.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    if (showErrorRaw) {
+                        Text(
+                            text = rawJson.take(400),
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
             return@DisableSelection

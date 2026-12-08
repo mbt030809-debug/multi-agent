@@ -185,7 +185,7 @@ internal fun NewSessionDialog(
     var geminiTask by remember { mutableStateOf(false) }
     var bridgeWorkDir by remember(defaultWorkDir) { mutableStateOf(defaultWorkDir) }
 
-    val titleC: @Composable () -> Unit = { Text(if (transfer != null) "세션 전달" else if (isOrchMode) "새 Orch 세션" else "새 하위 세션", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
+    val titleC: @Composable () -> Unit = { Text(if (transfer != null) "세션 전달" else "새 세션", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
     val newSessionC: @Composable () -> Unit = {
             Column(
                 modifier = Modifier
@@ -200,35 +200,6 @@ internal fun NewSessionDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        FilterChip(
-                            selected = !isOrchMode,
-                            onClick = {
-                                if (isOrchMode) {
-                                    isOrchMode = false
-                                    if (title == "오케스트레이션 $defaultIndex") title = "세션 $defaultIndex"
-                                }
-                            },
-                            label = { Text("일반 세션", fontSize = 12.sp) },
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilterChip(
-                            selected = isOrchMode,
-                            onClick = {
-                                if (!isOrchMode) {
-                                    isOrchMode = true
-                                    if (title == "세션 $defaultIndex") title = "오케스트레이션 $defaultIndex"
-                                }
-                            },
-                            label = { Text("Orch", fontSize = 12.sp) },
-                            leadingIcon = { Icon(Icons.Default.AccountTree, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
                     OutlinedTextField(
                         value = title,
                         onValueChange = { title = it },

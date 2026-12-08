@@ -137,6 +137,15 @@ object A2UiParser {
     }
 
     private fun extractMessages(trimmed: String): List<JSONObject> {
+        val candidates = listOf(trimmed, repairJsonClosures(trimmed)).distinct()
+        for (candidate in candidates) {
+            val msgs = extractMessagesStrict(candidate)
+            if (msgs.isNotEmpty()) return msgs
+        }
+        return emptyList()
+    }
+
+    private fun extractMessagesStrict(trimmed: String): List<JSONObject> {
         // 1. JSON 배열: [ {...}, {...} ]
         if (trimmed.startsWith("[")) {
             val arr = runCatching { JSONArray(trimmed) }.getOrNull() ?: return emptyList()
@@ -159,6 +168,38 @@ object A2UiParser {
             }
         }
         return emptyList()
+    }
+
+    /** AI 응답 끝에서 닫는 괄호(`}`/`]`)가 몇 개 누락되거나 trailing comma 가 남은 JSON을 보정 */
+    internal fun repairJsonClosures(raw: String): String {
+        val cleaned = raw.replace(Regex(",\\s*([}\\]])"), "$1")
+        val stack = ArrayDeque<Char>()
+        var inString = false
+        var escaped = false
+        for (ch in cleaned) {
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+                continue
+            }
+            when (ch) {
+                '"' -> inString = true
+                '{', '[' -> stack.addLast(ch)
+                '}' -> if (stack.lastOrNull() == '{') stack.removeLast()
+                ']' -> if (stack.lastOrNull() == '[') stack.removeLast()
+            }
+        }
+        if (stack.isEmpty()) return cleaned
+        val sb = StringBuilder(cleaned)
+        while (stack.isNotEmpty()) {
+            sb.append(if (stack.removeLast() == '{') '}' else ']')
+        }
+        return sb.toString()
     }
 
     private fun parseComponent(obj: JSONObject): A2UiComponent? {
