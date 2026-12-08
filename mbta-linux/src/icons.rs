@@ -172,22 +172,17 @@ pub fn draw_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32) 
             painter.line_segment([pos2(c.x + d, c.y - d), pos2(c.x - d, c.y + d)], stroke);
         }
         IconKind::Wiki => {
-            // 지식 그래프(Wiki) 노드 네트워크 아이콘: 중앙 노드 + 위성 노드 4개 + 연결선
-            let n1 = pos2(c.x - r * 0.72, c.y - r * 0.58);
-            let n2 = pos2(c.x + r * 0.75, c.y - r * 0.45);
-            let n3 = pos2(c.x + r * 0.62, c.y + r * 0.68);
-            let n4 = pos2(c.x - r * 0.68, c.y + r * 0.58);
-            let edge_stroke = Stroke::new(sw * 0.85, color.linear_multiply(0.75));
-            painter.line_segment([c, n1], edge_stroke);
-            painter.line_segment([c, n2], edge_stroke);
-            painter.line_segment([c, n3], edge_stroke);
-            painter.line_segment([c, n4], edge_stroke);
-            painter.line_segment([n1, n2], Stroke::new(sw * 0.6, color.linear_multiply(0.45)));
-            painter.circle_filled(n1, r * 0.22, color);
-            painter.circle_filled(n2, r * 0.22, color);
-            painter.circle_filled(n3, r * 0.22, color);
-            painter.circle_filled(n4, r * 0.22, color);
-            painter.circle_filled(c, r * 0.30, color);
+            // 펼친 책: 좌우 페이지 외곽 + 가운데 책등 + 본문 줄
+            for dir in [-1.0_f32, 1.0] {
+                let p = |x: f32, y: f32| pos2(c.x + dir * r * x, c.y + r * y);
+                painter.add(egui::Shape::line(
+                    vec![p(0.0, -0.45), p(0.35, -0.68), p(0.9, -0.62), p(0.9, 0.55), p(0.35, 0.48), p(0.0, 0.72)],
+                    stroke,
+                ));
+                painter.line_segment([p(0.28, -0.25), p(0.65, -0.25)], stroke);
+                painter.line_segment([p(0.28, 0.1), p(0.65, 0.1)], stroke);
+            }
+            painter.line_segment([pos2(c.x, c.y - r * 0.45), pos2(c.x, c.y + r * 0.72)], stroke);
         }
         IconKind::Git => {
             let p1 = pos2(c.x - r * 0.45, c.y - r * 0.65);

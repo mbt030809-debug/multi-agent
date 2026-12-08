@@ -132,6 +132,8 @@ pub fn render_file_picker(
     egui::Window::new(title)
         .open(&mut open)
         .collapsible(false)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(ctx.screen_rect().center())
         .default_width(540.0)
         .default_height(420.0)
         .show(ctx, |ui| {

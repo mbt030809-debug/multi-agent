@@ -3,7 +3,7 @@ use crate::icons::{icon_button, paint_inline_icon, IconKind};
 use crate::model::{folder_display_name, MessageRole, SLASH_COMMANDS};
 use crate::quick_replies::{detect_question_prompt, strip_ask_markers, toggle_choice};
 use crate::theme::Palette;
-use crate::ui::common::{model_effort_picker, notice_banner, paint_app_icon};
+use crate::ui::common::{model_effort_picker, notice_banner, paint_app_icon, primary_button};
 use crate::ui::file_picker::{FilePickerMode, FilePickerTarget};
 use crate::ui::markdown::render_markdown;
 use crate::ui::{AppAction, MbtAApp, PaneUiState};
@@ -20,12 +20,13 @@ pub fn render_session_pane(
     actions: &mut Vec<AppAction>,
 ) {
     let Some(sess_idx) = app.sessions.iter().position(|s| s.id == session_id) else {
-        ui.centered_and_justified(|ui| {
-            ui.vertical_centered(|ui| {
-                if ui.button("+ 새 세션").clicked() {
-                    actions.push(AppAction::OpenNewSessionDialog);
-                }
-            });
+        ui.vertical_centered(|ui| {
+            ui.add_space(ui.available_height() * 0.4);
+            paint_app_icon(ui, app.app_icon.as_ref(), 52.0, 12.0);
+            ui.add_space(10.0);
+            if primary_button(ui, "새 세션", true, palette) {
+                actions.push(AppAction::OpenNewSessionDialog);
+            }
         });
         return;
     };
@@ -141,6 +142,8 @@ pub fn render_session_pane(
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 3.0;
 
+                            ui.spacing_mut().interact_size.y = 26.0;
+                            ui.spacing_mut().button_padding.x = 7.0;
                             ui.menu_button(
                                 RichText::new("...").size(12.0).color(palette.text_muted),
                                 |ui| {
@@ -244,7 +247,6 @@ pub fn render_session_pane(
                     });
                 });
 
-            ui.separator();
 
             // 2. 오케스트레이션 서브 실행 현황 카드
             if !session.subagent_runs.is_empty() {

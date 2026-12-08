@@ -45,7 +45,30 @@ pub fn render_desktop_sidebar(
     let entries = group_sessions_by_folder(&app.sessions);
     let primary_id = app.primary_session_id.clone();
     let secondary_id = app.secondary_session_id.clone();
-    let list_height = (ui.available_height() - 42.0).max(120.0);
+    egui::TopBottomPanel::bottom("sidebar_model_bar")
+        .frame(egui::Frame::none().inner_margin(egui::Margin::symmetric(0.0, 4.0)))
+        .show_inside(ui, |ui| {
+        // 공통 model_effort_picker 사용 (중복 제거)
+        if let Some(pid) = primary_id.clone() {
+            if let Some(session) = app.find_session(&pid).cloned() {
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    model_effort_picker(
+                        ui,
+                        &pid,
+                        &session.selected_model,
+                        &session.selected_effort,
+                        app.claude_cli_status.is_ok(),
+                        &app.discovered_models,
+                        palette,
+                        actions,
+                    );
+                });
+            }
+        }
+        });
+
+    let list_height = ui.available_height().max(120.0);
 
     // 고정 높이 영역으로 감싸서 모델/effort 선택기가 항상 사이드바 최하단에 고정되도록 함
     ui.allocate_ui_with_layout(
@@ -184,26 +207,6 @@ pub fn render_desktop_sidebar(
         },
     );
 
-    ui.separator();
-
-    // 공통 model_effort_picker 사용 (중복 제거)
-    if let Some(pid) = primary_id {
-        if let Some(session) = app.find_session(&pid).cloned() {
-            ui.add_space(2.0);
-            ui.horizontal(|ui| {
-                model_effort_picker(
-                    ui,
-                    &pid,
-                    &session.selected_model,
-                    &session.selected_effort,
-                    app.claude_cli_status.is_ok(),
-                    &app.discovered_models,
-                    palette,
-                    actions,
-                );
-            });
-        }
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -275,7 +278,7 @@ fn render_sidebar_session_row(
                     }
 
                     // 제목 영역이 남은 가로폭 전체를 차지해 어디를 눌러도 선택 + 우클릭 메뉴 작동
-                    let title_w = (ui.available_width() - 22.0).max(60.0);
+                    let title_w = (ui.available_width() - 24.0).max(60.0); // × 18 + 간격 5 보다 작으면 사이드바가 계속 넓어짐
                     let title_str = if s.title.trim().is_empty() { "세션" } else { &s.title };
                     let title_resp = ui.add_sized(
                         [title_w, 20.0],

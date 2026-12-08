@@ -19,6 +19,7 @@ pub fn render_all_dialogs(
     palette: &Palette,
     actions: &mut Vec<AppAction>,
 ) {
+    close_top_dialog_on_escape(app, ctx);
     render_new_session_dialog(app, ctx, palette, actions);
     render_settings_dialog(app, ctx, palette, actions);
     render_search_dialog(app, ctx, palette, actions);
@@ -79,6 +80,26 @@ pub fn render_all_dialogs(
     }
 }
 
+/// Esc 한 번에 창 하나를 닫는다 (나중에 그려지는 창부터).
+fn close_top_dialog_on_escape(app: &mut MbtAApp, ctx: &egui::Context) {
+    if !ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        return;
+    }
+    if app.file_picker.take().is_some()
+        || app.rename_session_id.take().is_some()
+        || std::mem::take(&mut app.show_wiki)
+        || app.orch_editor_session_id.take().is_some()
+        || app.handoff_source_id.take().is_some()
+        || app.git_dialog_session_id.take().is_some()
+        || std::mem::take(&mut app.show_tokens)
+        || std::mem::take(&mut app.show_search)
+        || std::mem::take(&mut app.show_settings)
+    {
+        return;
+    }
+    app.show_new_session = false;
+}
+
 fn render_new_session_dialog(
     app: &mut MbtAApp,
     ctx: &egui::Context,
@@ -92,6 +113,8 @@ fn render_new_session_dialog(
     egui::Window::new("새 세션")
         .open(&mut open)
         .collapsible(false)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(ctx.screen_rect().center())
         .default_width(480.0)
         .show(ctx, |ui| {
             // 어차피 Claude Code 전용이므로 작업 폴더만 선택하면 바로 생성!
@@ -212,6 +235,8 @@ fn render_settings_dialog(
     egui::Window::new("설정 — MbtA Linux (Claude Code)")
         .open(&mut open)
         .collapsible(false)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(ctx.screen_rect().center())
         .default_width(540.0)
         .show(ctx, |ui| {
             egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
@@ -406,6 +431,8 @@ fn render_orch_editor_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &P
     egui::Window::new("오케스트레이션 · 서브 에이전트 편집기")
         .open(&mut open)
         .collapsible(false)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(ctx.screen_rect().center())
         .default_width(540.0)
         .show(ctx, |ui| {
             let Some(session) = app.find_session_mut(&sid) else {
@@ -553,6 +580,8 @@ fn render_wiki_dialog(
     egui::Window::new("LLM Wiki — 지식 탐색 및 이웃 그래프")
         .open(&mut open)
         .collapsible(false)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(ctx.screen_rect().center())
         .default_width(820.0)
         .default_height(520.0)
         .show(ctx, |ui| {
@@ -721,6 +750,8 @@ fn render_rename_dialog(app: &mut MbtAApp, ctx: &egui::Context) {
     egui::Window::new("세션 이름 변경")
         .open(&mut open)
         .collapsible(false)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(ctx.screen_rect().center())
         .default_width(340.0)
         .show(ctx, |ui| {
             let r = singleline_input(ui, &mut app.rename_draft, None, "새 세션 이름");
@@ -753,6 +784,8 @@ fn render_search_dialog(
     egui::Window::new("통합 검색")
         .open(&mut open)
         .collapsible(false)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(ctx.screen_rect().center())
         .default_width(500.0)
         .show(ctx, |ui| {
             let _ = singleline_input(ui, &mut app.search_query, None, "세션 제목 또는 대화 내용 검색...");
@@ -802,6 +835,8 @@ fn render_token_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &Palette
     egui::Window::new("토큰 사용량 대시보드")
         .open(&mut open)
         .collapsible(false)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(ctx.screen_rect().center())
         .default_width(420.0)
         .show(ctx, |ui| {
             let mut grand_in = 0u64;
@@ -856,6 +891,8 @@ fn render_git_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &Palette) 
     egui::Window::new("Git 워크스페이스")
         .open(&mut open)
         .collapsible(false)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(ctx.screen_rect().center())
         .default_width(500.0)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -958,6 +995,8 @@ fn render_handoff_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &Palet
     egui::Window::new("세션 전달 (Handoff)")
         .open(&mut open)
         .collapsible(false)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(ctx.screen_rect().center())
         .default_width(440.0)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {

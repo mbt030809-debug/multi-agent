@@ -31,12 +31,9 @@ pub fn load_app_icon_texture(ctx: &egui::Context) -> Option<TextureHandle> {
 pub fn paint_app_icon(ui: &mut Ui, tex: Option<&TextureHandle>, size: f32, rounding: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
     if let Some(t) = tex {
-        ui.painter().image(
-            t.id(),
-            rect,
-            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-            Color32::WHITE,
-        );
+        egui::Image::new((t.id(), rect.size()))
+            .rounding(Rounding::same(rounding))
+            .paint_at(ui, rect);
         if rounding > 0.0 {
             ui.painter().rect_stroke(
                 rect,
