@@ -2200,7 +2200,62 @@ def build_spilled_prompt(prompt, prefix="agy_prompt", upload_dir=None):
     ), fpath
 
 
+_DBUS_LOCK = threading.Lock()
+
+
+def _ensure_shared_dbus():
+    """agy 실행마다 dbus-daemon 이 새로 fork 되어 누적(안드로이드 32개 팬텀 프로세스 한도 초과)되는 것을 방지.
+    공용 세션 버스 1개만 띄워 DBUS_SESSION_BUS_ADDRESS 를 재사용한다."""
+    if os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+        return
+    with _DBUS_LOCK:
+        if os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+            return
+        import shutil
+        import socket as _sock
+        import tempfile
+        dbus_bin = shutil.which("dbus-daemon")
+        if not dbus_bin:
+            return
+        sock_path = os.path.join(tempfile.gettempdir(), "mbta-dbus.sock")
+        # 이미 살아 있는 공용 소켓이 있으면 그대로 재사용
+        if os.path.exists(sock_path):
+            try:
+                s = _sock.socket(_sock.AF_UNIX, _sock.SOCK_STREAM)
+                s.settimeout(0.3)
+                s.connect(sock_path)
+                s.close()
+                os.environ["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={sock_path}"
+                return
+            except Exception:
+                try:
+                    os.unlink(sock_path)
+                except Exception:
+                    pass
+        try:
+            res = subprocess.run(
+                [dbus_bin, "--session", f"--address=unix:path={sock_path}", "--fork"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+            if res.returncode == 0 and os.path.exists(sock_path):
+                os.environ["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={sock_path}"
+        except Exception:
+            pass
+
+
+def _kill_proc_group(proc):
+    """CLI 프로세스 종료/취소 시 MCP 서버·서브셸 등 자식 프로세스 그룹까지 함께 정리."""
+    import signal as _sig
+    try:
+        os.killpg(proc.pid, _sig.SIGTERM)
+    except Exception:
+        pass
+
+
 def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, session_key="", stdin_text=None):
+    _ensure_shared_dbus()
     expanded = os.path.expanduser(cwd.strip()) if isinstance(cwd, str) and cwd.strip() else ""
     work_dir = expanded if (expanded and os.path.isdir(expanded)) else None
     if not progress_key:
@@ -2215,6 +2270,7 @@ def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, ses
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        start_new_session=True,
     )
     with PROGRESS_LOCK:
         ACTIVE_PROCS[progress_key] = proc
@@ -2368,6 +2424,7 @@ def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, ses
         rc = proc.returncode
     finally:
         watchdog.cancel()
+        _kill_proc_group(proc)
         release_run_state(progress_key, proc)
     t.join(timeout=1)
     return subprocess.CompletedProcess(cmd, rc, out or "", "".join(stderr_lines))
@@ -3307,6 +3364,7 @@ if __name__ == "__main__" and "--wiki-mcp" in sys.argv:
 elif __name__ == "__main__" and "--import-vault" in sys.argv:
     print(f"볼트에서 노트 {import_vault()}건 가져옴")
 elif __name__ == "__main__":
+    _ensure_shared_dbus()
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 8765), BridgeHandler)
     _jobs_load()
     try:
