@@ -1,0 +1,733 @@
+pub mod dialogs;
+pub mod pane;
+pub mod sidebar;
+pub mod topbar;
+
+use crate::claude::{
+    check_claude_cli, spawn_claude_turn, CancelHandle, ClaudeEvent, ClaudeTurnRequest,
+};
+use crate::git_ops::GitWorkspaceStatus;
+use crate::handoff::{build_handoff_payload, build_imported_preview_messages, HandoffMode};
+use crate::model::{
+    AgentSession, AppSettings, ChatMessage, LayoutMode, MessageRole, SplitMode, SubAgentConfig,
+    SubagentRun,
+};
+use crate::orch::spawn_orchestration_turn;
+use crate::storage::{load_sessions, save_sessions, save_settings, ExistingClaudeSession};
+use crate::theme::{apply_theme, Palette};
+use eframe::egui;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::mpsc;
+
+#[derive(Debug, Clone, Default)]
+pub struct PaneUiState {
+    pub input: String,
+    pub selected_choices: BTreeSet<usize>,
+    pub custom_answer_mode: bool,
+    pub custom_answer_text: String,
+    pub ask_step: usize,
+    pub accumulated_answers: Vec<String>,
+    pub dismissed_questions: HashSet<String>,
+    pub show_slash_menu: bool,
+}
+
+pub enum AppAction {
+    ToggleLayoutMode,
+    CycleSplitMode,
+    SelectSession { session_id: String, secondary: bool },
+    DeleteSession(String),
+    MoveSession { session_id: String, up: bool },
+    SendPrompt { session_id: String, prompt: String },
+    StopSession(String),
+    RetryLast(String),
+    ClearMessages(String),
+    RemoveQueued { session_id: String, index: usize },
+    UpdateModel { session_id: String, model: String },
+    UpdateEffort { session_id: String, effort: String },
+    OpenNewSessionDialog,
+    OpenSettingsDialog,
+    OpenSearchDialog,
+    OpenTokenDialog,
+    OpenGitDialog(String),
+    OpenHandoffDialog(String),
+}
+
+pub struct MbtAApp {
+    pub settings: AppSettings,
+    pub sessions: Vec<AgentSession>,
+    pub primary_session_id: Option<String>,
+    pub secondary_session_id: Option<String>,
+    pub active_pane_secondary: bool,
+    pub expanded_folder_key: Option<String>,
+
+    // 실행 상태
+    pub event_tx: mpsc::Sender<ClaudeEvent>,
+    pub event_rx: mpsc::Receiver<ClaudeEvent>,
+    pub sub_tx: mpsc::Sender<(String, Vec<SubagentRun>)>,
+    pub sub_rx: mpsc::Receiver<(String, Vec<SubagentRun>)>,
+    pub cancel_handles: HashMap<String, CancelHandle>,
+    pub status_lines: HashMap<String, String>,
+    pub streaming_texts: HashMap<String, String>,
+    pub unread_done: HashSet<String>,
+    pub pane_states: HashMap<String, PaneUiState>,
+    pub claude_cli_status: Result<String, String>,
+
+    // 다이얼로그 상태
+    pub show_new_session: bool,
+    pub new_title: String,
+    pub new_work_dir: String,
+    pub new_is_orch: bool,
+    pub new_sub_count: usize,
+    pub existing_claude_sessions: Vec<ExistingClaudeSession>,
+
+    pub show_settings: bool,
+    pub show_search: bool,
+    pub search_query: String,
+    pub show_tokens: bool,
+
+    pub git_dialog_session_id: Option<String>,
+    pub git_status_cache: GitWorkspaceStatus,
+    pub git_new_branch: String,
+    pub git_new_wt_path: String,
+    pub git_feedback: String,
+
+    pub handoff_source_id: Option<String>,
+    pub handoff_target_id: Option<String>, // None이면 새 세션 생성
+    pub handoff_mode: HandoffMode,
+    pub handoff_extra: String,
+}
+
+impl MbtAApp {
+    pub fn new(settings: AppSettings) -> Self {
+        let mut sessions = load_sessions();
+        if sessions.is_empty() {
+            let mut default_s = AgentSession::new("새 대화", &settings.default_work_dir);
+            default_s.selected_model = settings.default_model.clone();
+            default_s.selected_effort = settings.default_effort.clone();
+            default_s.permission_mode = settings.default_permission_mode.clone();
+            default_s.skip_permissions = settings.default_skip_permissions;
+            sessions.push(default_s);
+            save_sessions(&sessions);
+        }
+
+        let primary_session_id = sessions.first().map(|s| s.id.clone());
+        let secondary_session_id = sessions.get(1).map(|s| s.id.clone());
+        let (event_tx, event_rx) = mpsc::channel();
+        let (sub_tx, sub_rx) = mpsc::channel();
+        let claude_cli_status = check_claude_cli(&settings.claude_bin);
+
+        Self {
+            new_work_dir: settings.default_work_dir.clone(),
+            settings,
+            sessions,
+            primary_session_id,
+            secondary_session_id,
+            active_pane_secondary: false,
+            expanded_folder_key: None,
+            event_tx,
+            event_rx,
+            sub_tx,
+            sub_rx,
+            cancel_handles: HashMap::new(),
+            status_lines: HashMap::new(),
+            streaming_texts: HashMap::new(),
+            unread_done: HashSet::new(),
+            pane_states: HashMap::new(),
+            claude_cli_status,
+            show_new_session: false,
+            new_title: String::new(),
+            new_is_orch: false,
+            new_sub_count: 2,
+            existing_claude_sessions: Vec::new(),
+            show_settings: false,
+            show_search: false,
+            search_query: String::new(),
+            show_tokens: false,
+            git_dialog_session_id: None,
+            git_status_cache: GitWorkspaceStatus::default(),
+            git_new_branch: String::new(),
+            git_new_wt_path: String::new(),
+            git_feedback: String::new(),
+            handoff_source_id: None,
+            handoff_target_id: None,
+            handoff_mode: HandoffMode::Full,
+            handoff_extra: String::new(),
+        }
+    }
+
+    pub fn is_sending(&self, session_id: &str) -> bool {
+        self.cancel_handles.contains_key(session_id)
+    }
+
+    pub fn find_session(&self, id: &str) -> Option<&AgentSession> {
+        self.sessions.iter().find(|s| s.id == id)
+    }
+
+    pub fn find_session_mut(&mut self, id: &str) -> Option<&mut AgentSession> {
+        self.sessions.iter_mut().find(|s| s.id == id)
+    }
+
+    fn drain_events(&mut self, ctx: &egui::Context) {
+        while let Ok((sid, runs)) = self.sub_rx.try_recv() {
+            if let Some(s) = self.find_session_mut(&sid) {
+                s.subagent_runs = runs;
+            }
+        }
+
+        let mut next_queued: Vec<(String, String)> = Vec::new();
+        while let Ok(ev) = self.event_rx.try_recv() {
+            match ev {
+                ClaudeEvent::Started { session_id } => {
+                    self.status_lines
+                        .insert(session_id, "Claude Code 실행 중...".to_string());
+                }
+                ClaudeEvent::Progress {
+                    session_id,
+                    status_line,
+                    partial_text,
+                } => {
+                    self.status_lines.insert(session_id.clone(), status_line);
+                    if let Some(t) = partial_text {
+                        self.streaming_texts.insert(session_id, t);
+                    }
+                }
+                ClaudeEvent::Finished {
+                    session_id,
+                    response,
+                    cli_session_id,
+                    input_tokens,
+                    output_tokens,
+                    model,
+                } => {
+                    self.cancel_handles.remove(&session_id);
+                    self.status_lines.remove(&session_id);
+                    self.streaming_texts.remove(&session_id);
+
+                    if self.primary_session_id.as_deref() != Some(&session_id)
+                        && self.secondary_session_id.as_deref() != Some(&session_id)
+                    {
+                        self.unread_done.insert(session_id.clone());
+                    }
+
+                    if let Some(s) = self.find_session_mut(&session_id) {
+                        if !cli_session_id.is_empty() {
+                            s.cli_session_id = cli_session_id;
+                        }
+                        let mut msg = ChatMessage::new(MessageRole::Assistant, response);
+                        msg.input_tokens = input_tokens;
+                        msg.output_tokens = output_tokens;
+                        msg.agent_name = if model.is_empty() {
+                            "Claude Code".to_string()
+                        } else {
+                            model
+                        };
+                        s.messages.push(msg);
+
+                        if !s.queued_prompts.is_empty() {
+                            let next = s.queued_prompts.remove(0);
+                            next_queued.push((session_id.clone(), next));
+                        }
+                    }
+                    save_sessions(&self.sessions);
+                }
+                ClaudeEvent::Failed {
+                    session_id,
+                    error,
+                    cancelled,
+                } => {
+                    self.cancel_handles.remove(&session_id);
+                    self.status_lines.remove(&session_id);
+                    self.streaming_texts.remove(&session_id);
+
+                    if let Some(s) = self.find_session_mut(&session_id) {
+                        let mut msg = ChatMessage::new(
+                            MessageRole::System,
+                            if cancelled {
+                                "응답 생성을 중지했습니다.".to_string()
+                            } else {
+                                format!("오류: {}", error)
+                            },
+                        );
+                        msg.is_error = !cancelled;
+                        s.messages.push(msg);
+
+                        if !cancelled && !s.queued_prompts.is_empty() {
+                            let next = s.queued_prompts.remove(0);
+                            next_queued.push((session_id.clone(), next));
+                        }
+                    }
+                    save_sessions(&self.sessions);
+                }
+            }
+        }
+
+        for (sid, prompt) in next_queued {
+            self.dispatch_prompt(&sid, prompt, ctx);
+        }
+    }
+
+    pub fn dispatch_prompt(&mut self, session_id: &str, raw_prompt: String, ctx: &egui::Context) {
+        let prompt = raw_prompt.trim().to_string();
+        if prompt.is_empty() {
+            return;
+        }
+
+        // 로컬 슬래시 단축 명령 처리
+        if prompt == "/clear" {
+            if let Some(s) = self.find_session_mut(session_id) {
+                s.messages.clear();
+                s.subagent_runs.clear();
+                save_sessions(&self.sessions);
+            }
+            return;
+        }
+        if prompt == "/cost" {
+            if let Some(s) = self.find_session_mut(session_id) {
+                let (i, o) = s.total_tokens();
+                s.messages.push(ChatMessage::new(
+                    MessageRole::System,
+                    format!("현재 세션 누적 토큰 — 입력: {}, 출력: {}, 합계: {}", i, o, i + o),
+                ));
+                save_sessions(&self.sessions);
+            }
+            return;
+        }
+
+        // 이미 실행 중이면 대기열(Queue)에 보관
+        if self.is_sending(session_id) {
+            if let Some(s) = self.find_session_mut(session_id) {
+                s.queued_prompts.push(prompt);
+                save_sessions(&self.sessions);
+            }
+            return;
+        }
+
+        let Some(s) = self.find_session_mut(session_id) else {
+            return;
+        };
+
+        // 첫 메시지면 제목 자동 설정
+        if s.messages.is_empty() && (s.title == "새 대화" || s.title.trim().is_empty()) {
+            s.title = prompt.lines().next().unwrap_or("새 대화").chars().take(28).collect();
+        }
+        s.messages.push(ChatMessage::new(MessageRole::User, prompt.clone()));
+
+        let req = ClaudeTurnRequest {
+            session_id: s.id.clone(),
+            claude_bin: self.settings.claude_bin.clone(),
+            prompt,
+            cwd: s.effective_work_dir(&self.settings.default_work_dir),
+            model: if s.selected_model.is_empty() {
+                self.settings.default_model.clone()
+            } else {
+                s.selected_model.clone()
+            },
+            effort: if s.selected_effort.is_empty() {
+                self.settings.default_effort.clone()
+            } else {
+                s.selected_effort.clone()
+            },
+            permission_mode: if s.permission_mode.is_empty() {
+                self.settings.default_permission_mode.clone()
+            } else {
+                s.permission_mode.clone()
+            },
+            skip_permissions: s.skip_permissions || self.settings.default_skip_permissions,
+            cli_session_id: s.cli_session_id.clone(),
+            extra_system_prompt: self.settings.extra_system_prompt.clone(),
+        };
+
+        let is_orch = s.is_orchestration;
+        let max_rounds = s.max_delegation_rounds;
+        let subs = s.effective_sub_agents();
+        save_sessions(&self.sessions);
+
+        let handle = if is_orch {
+            spawn_orchestration_turn(
+                req,
+                subs,
+                max_rounds,
+                self.event_tx.clone(),
+                self.sub_tx.clone(),
+                ctx.clone(),
+            )
+        } else {
+            spawn_claude_turn(req, self.event_tx.clone(), ctx.clone())
+        };
+        self.cancel_handles.insert(session_id.to_string(), handle);
+    }
+
+    pub fn execute_handoff(&mut self, ctx: &egui::Context) {
+        let Some(src_id) = self.handoff_source_id.take() else {
+            return;
+        };
+        let Some(src) = self.find_session(&src_id).cloned() else {
+            return;
+        };
+        let payload = build_handoff_payload(
+            &src.title,
+            &src.messages,
+            self.handoff_mode,
+            &self.handoff_extra,
+        );
+        let imported = build_imported_preview_messages(&src.messages);
+
+        let target_id = if let Some(tid) = self.handoff_target_id.clone() {
+            if let Some(t) = self.find_session_mut(&tid) {
+                t.messages.extend(imported);
+                tid
+            } else {
+                return;
+            }
+        } else {
+            let mut new_s = AgentSession::new(
+                format!("{} (전달)", src.title),
+                src.work_dir.clone(),
+            );
+            new_s.selected_model = src.selected_model.clone();
+            new_s.selected_effort = src.selected_effort.clone();
+            new_s.permission_mode = src.permission_mode.clone();
+            new_s.messages = imported;
+            let id = new_s.id.clone();
+            self.sessions.push(new_s);
+            id
+        };
+
+        self.primary_session_id = Some(target_id.clone());
+        self.handoff_extra.clear();
+        save_sessions(&self.sessions);
+        self.dispatch_prompt(&target_id, payload, ctx);
+    }
+
+    fn apply_actions(&mut self, actions: Vec<AppAction>, ctx: &egui::Context) {
+        for act in actions {
+            match act {
+                AppAction::ToggleLayoutMode => {
+                    self.settings.layout_mode = self.settings.layout_mode.toggle();
+                    save_settings(&self.settings);
+                    // 모드에 맞춰 창 너비도 직관적으로 조절
+                    let target_size = match self.settings.layout_mode {
+                        LayoutMode::Desktop => egui::vec2(1280.0, 820.0),
+                        LayoutMode::Mobile => egui::vec2(480.0, 840.0),
+                    };
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(target_size));
+                }
+                AppAction::CycleSplitMode => {
+                    self.settings.split_mode = self.settings.split_mode.next();
+                    if self.settings.split_mode != SplitMode::Single
+                        && self.secondary_session_id.is_none()
+                    {
+                        self.secondary_session_id = self
+                            .sessions
+                            .iter()
+                            .find(|s| Some(s.id.as_str()) != self.primary_session_id.as_deref())
+                            .or_else(|| self.sessions.first())
+                            .map(|s| s.id.clone());
+                    }
+                    save_settings(&self.settings);
+                }
+                AppAction::SelectSession {
+                    session_id,
+                    secondary,
+                } => {
+                    self.unread_done.remove(&session_id);
+                    if secondary {
+                        self.secondary_session_id = Some(session_id);
+                    } else {
+                        self.primary_session_id = Some(session_id);
+                    }
+                }
+                AppAction::DeleteSession(sid) => {
+                    if let Some(h) = self.cancel_handles.remove(&sid) {
+                        h.cancel();
+                    }
+                    self.sessions.retain(|s| s.id != sid);
+                    if self.sessions.is_empty() {
+                        self.sessions
+                            .push(AgentSession::new("새 대화", &self.settings.default_work_dir));
+                    }
+                    if self.primary_session_id.as_deref() == Some(&sid) {
+                        self.primary_session_id = self.sessions.first().map(|s| s.id.clone());
+                    }
+                    if self.secondary_session_id.as_deref() == Some(&sid) {
+                        self.secondary_session_id = self.sessions.get(1).map(|s| s.id.clone());
+                    }
+                    save_sessions(&self.sessions);
+                }
+                AppAction::MoveSession { session_id, up } => {
+                    if let Some(idx) = self.sessions.iter().position(|s| s.id == session_id) {
+                        if up && idx > 0 {
+                            self.sessions.swap(idx, idx - 1);
+                            save_sessions(&self.sessions);
+                        } else if !up && idx + 1 < self.sessions.len() {
+                            self.sessions.swap(idx, idx + 1);
+                            save_sessions(&self.sessions);
+                        }
+                    }
+                }
+                AppAction::SendPrompt { session_id, prompt } => {
+                    self.dispatch_prompt(&session_id, prompt, ctx);
+                }
+                AppAction::StopSession(sid) => {
+                    if let Some(h) = self.cancel_handles.get(&sid) {
+                        h.cancel();
+                    }
+                }
+                AppAction::RetryLast(sid) => {
+                    let last_user = self.find_session(&sid).and_then(|s| {
+                        s.messages
+                            .iter()
+                            .rev()
+                            .find(|m| m.role == MessageRole::User && !m.is_imported())
+                            .map(|m| m.content.clone())
+                    });
+                    if let Some(prompt) = last_user {
+                        self.dispatch_prompt(&sid, prompt, ctx);
+                    }
+                }
+                AppAction::ClearMessages(sid) => {
+                    if let Some(s) = self.find_session_mut(&sid) {
+                        s.messages.clear();
+                        s.subagent_runs.clear();
+                        s.cli_session_id.clear();
+                        save_sessions(&self.sessions);
+                    }
+                }
+                AppAction::RemoveQueued { session_id, index } => {
+                    if let Some(s) = self.find_session_mut(&session_id) {
+                        if index < s.queued_prompts.len() {
+                            s.queued_prompts.remove(index);
+                            save_sessions(&self.sessions);
+                        }
+                    }
+                }
+                AppAction::UpdateModel { session_id, model } => {
+                    if let Some(s) = self.find_session_mut(&session_id) {
+                        s.selected_model = model;
+                        save_sessions(&self.sessions);
+                    }
+                }
+                AppAction::UpdateEffort { session_id, effort } => {
+                    if let Some(s) = self.find_session_mut(&session_id) {
+                        s.selected_effort = effort;
+                        save_sessions(&self.sessions);
+                    }
+                }
+                AppAction::OpenNewSessionDialog => {
+                    self.show_new_session = true;
+                    self.new_title.clear();
+                    self.new_work_dir = self.settings.default_work_dir.clone();
+                    self.existing_claude_sessions = crate::storage::scan_claude_sessions(30);
+                }
+                AppAction::OpenSettingsDialog => {
+                    self.show_settings = true;
+                }
+                AppAction::OpenSearchDialog => {
+                    self.show_search = true;
+                }
+                AppAction::OpenTokenDialog => {
+                    self.show_tokens = true;
+                }
+                AppAction::OpenGitDialog(sid) => {
+                    let dir = self
+                        .find_session(&sid)
+                        .map(|s| s.effective_work_dir(&self.settings.default_work_dir))
+                        .unwrap_or_default();
+                    self.git_status_cache = crate::git_ops::inspect_git_workspace(&dir);
+                    self.git_feedback.clear();
+                    self.git_dialog_session_id = Some(sid);
+                }
+                AppAction::OpenHandoffDialog(sid) => {
+                    self.handoff_source_id = Some(sid);
+                    self.handoff_target_id = None;
+                    self.handoff_extra.clear();
+                }
+            }
+        }
+    }
+
+    pub fn create_new_session(&mut self) {
+        let title = if self.new_title.trim().is_empty() {
+            "새 대화".to_string()
+        } else {
+            self.new_title.trim().to_string()
+        };
+        let mut s = AgentSession::new(title, self.new_work_dir.trim());
+        s.selected_model = self.settings.default_model.clone();
+        s.selected_effort = self.settings.default_effort.clone();
+        s.permission_mode = self.settings.default_permission_mode.clone();
+        s.skip_permissions = self.settings.default_skip_permissions;
+        s.is_orchestration = self.new_is_orch;
+        if self.new_is_orch {
+            s.sub_agents = (1..=self.new_sub_count.clamp(1, 5))
+                .map(|i| SubAgentConfig::new(format!("s{}", i), format!("서브 에이전트 {}", i)))
+                .collect();
+        }
+        let id = s.id.clone();
+        self.sessions.push(s);
+        if self.active_pane_secondary && self.settings.split_mode != SplitMode::Single {
+            self.secondary_session_id = Some(id);
+        } else {
+            self.primary_session_id = Some(id);
+        }
+        save_sessions(&self.sessions);
+        self.show_new_session = false;
+    }
+}
+
+impl eframe::App for MbtAApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.drain_events(ctx);
+
+        // 전역 단축키: Ctrl+M (데스크톱↔모바일 전환), Ctrl+N (새 세션), Ctrl+F (통합 검색)
+        let mut actions = Vec::new();
+        ctx.input(|i| {
+            if i.modifiers.ctrl && i.key_pressed(egui::Key::M) {
+                actions.push(AppAction::ToggleLayoutMode);
+            }
+            if i.modifiers.ctrl && i.key_pressed(egui::Key::N) {
+                actions.push(AppAction::OpenNewSessionDialog);
+            }
+            if i.modifiers.ctrl && i.key_pressed(egui::Key::F) {
+                actions.push(AppAction::OpenSearchDialog);
+            }
+        });
+
+        let palette = Palette::for_mode(self.settings.theme);
+
+        match self.settings.layout_mode {
+            LayoutMode::Desktop => {
+                // 펼침 모드: 좌측 사이드바 (MbtA LandscapeSidebar)
+                egui::SidePanel::left("desktop_sidebar")
+                    .resizable(true)
+                    .default_width(248.0)
+                    .min_width(200.0)
+                    .max_width(360.0)
+                    .frame(
+                        egui::Frame::none()
+                            .fill(palette.surface)
+                            .inner_margin(egui::Margin::same(8.0)),
+                    )
+                    .show(ctx, |ui| {
+                        sidebar::render_desktop_sidebar(self, ui, &palette, &mut actions);
+                    });
+            }
+            LayoutMode::Mobile => {
+                // 닫힘 모드: 상단 가로 탭 바 (MbtA 세로모드)
+                egui::TopBottomPanel::top("mobile_topbar")
+                    .frame(
+                        egui::Frame::none()
+                            .fill(palette.surface)
+                            .inner_margin(egui::Margin::symmetric(8.0, 6.0)),
+                    )
+                    .show(ctx, |ui| {
+                        topbar::render_mobile_topbar(self, ui, &palette, &mut actions);
+                    });
+            }
+        }
+
+        // 중앙 대화 영역 (단일 / 좌우 분할 / 상하 분할)
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::none()
+                    .fill(palette.bg)
+                    .inner_margin(egui::Margin::same(6.0)),
+            )
+            .show(ctx, |ui| {
+                let show_model_controls = self.settings.layout_mode == LayoutMode::Mobile;
+                let primary_id = self.primary_session_id.clone();
+                let secondary_id = self.secondary_session_id.clone();
+
+                match self.settings.split_mode {
+                    SplitMode::Single => {
+                        if let Some(pid) = primary_id {
+                            pane::render_session_pane(
+                                self,
+                                ui,
+                                &pid,
+                                false,
+                                show_model_controls,
+                                &palette,
+                                &mut actions,
+                            );
+                        }
+                    }
+                    SplitMode::SplitHorizontal => {
+                        let avail = ui.available_size();
+                        let half_w = (avail.x - 8.0).max(200.0) / 2.0;
+                        ui.horizontal(|ui| {
+                            ui.allocate_ui(egui::vec2(half_w, avail.y), |ui| {
+                                if let Some(pid) = primary_id {
+                                    pane::render_session_pane(
+                                        self,
+                                        ui,
+                                        &pid,
+                                        false,
+                                        true,
+                                        &palette,
+                                        &mut actions,
+                                    );
+                                }
+                            });
+                            ui.separator();
+                            ui.allocate_ui(egui::vec2(half_w, avail.y), |ui| {
+                                if let Some(sid) = secondary_id {
+                                    pane::render_session_pane(
+                                        self,
+                                        ui,
+                                        &sid,
+                                        true,
+                                        true,
+                                        &palette,
+                                        &mut actions,
+                                    );
+                                }
+                            });
+                        });
+                    }
+                    SplitMode::SplitVertical => {
+                        let avail = ui.available_size();
+                        let half_h = (avail.y - 8.0).max(200.0) / 2.0;
+                        ui.vertical(|ui| {
+                            ui.allocate_ui(egui::vec2(avail.x, half_h), |ui| {
+                                if let Some(pid) = primary_id {
+                                    pane::render_session_pane(
+                                        self,
+                                        ui,
+                                        &pid,
+                                        false,
+                                        true,
+                                        &palette,
+                                        &mut actions,
+                                    );
+                                }
+                            });
+                            ui.separator();
+                            ui.allocate_ui(egui::vec2(avail.x, half_h), |ui| {
+                                if let Some(sid) = secondary_id {
+                                    pane::render_session_pane(
+                                        self,
+                                        ui,
+                                        &sid,
+                                        true,
+                                        true,
+                                        &palette,
+                                        &mut actions,
+                                    );
+                                }
+                            });
+                        });
+                    }
+                }
+            });
+
+        // 다이얼로그 렌더링
+        let prev_theme = self.settings.theme;
+        dialogs::render_all_dialogs(self, ctx, &palette, &mut actions);
+        if self.settings.theme != prev_theme {
+            apply_theme(ctx, self.settings.theme);
+        }
+
+        self.apply_actions(actions, ctx);
+    }
+}

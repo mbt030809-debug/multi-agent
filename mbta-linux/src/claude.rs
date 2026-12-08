@@ -1,0 +1,369 @@
+use serde_json::Value;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+
+pub const ASK_SYSTEM_PROMPT: &str = r#"사용자에게 선택지를 받아야 할 때만 답변 맨 끝에 아래 형식을 붙이세요 (단순 설명이나 파일 안내는 생략):
+<<ASK>>{"question":"질문 내용","multiSelect":false,"options":["선택1","선택2"]}<</ASK>>"#;
+
+#[derive(Debug, Clone)]
+pub struct ClaudeTurnRequest {
+    pub session_id: String,
+    pub claude_bin: String,
+    pub prompt: String,
+    pub cwd: String,
+    pub model: String,
+    pub effort: String,
+    pub permission_mode: String,
+    pub skip_permissions: bool,
+    pub cli_session_id: String,
+    pub extra_system_prompt: String,
+}
+
+#[derive(Debug, Clone)]
+pub enum ClaudeEvent {
+    Started {
+        session_id: String,
+    },
+    Progress {
+        session_id: String,
+        status_line: String,
+        partial_text: Option<String>,
+    },
+    Finished {
+        session_id: String,
+        response: String,
+        cli_session_id: String,
+        input_tokens: u64,
+        output_tokens: u64,
+        model: String,
+    },
+    Failed {
+        session_id: String,
+        error: String,
+        cancelled: bool,
+    },
+}
+
+#[derive(Clone)]
+pub struct CancelHandle {
+    cancelled: Arc<AtomicBool>,
+    child: Arc<Mutex<Option<Child>>>,
+}
+
+impl CancelHandle {
+    pub fn new() -> Self {
+        Self {
+            cancelled: Arc::new(AtomicBool::new(false)),
+            child: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        if let Ok(mut guard) = self.child.lock() {
+            if let Some(child) = guard.as_mut() {
+                let _ = child.kill();
+            }
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+}
+
+/// 리눅스 시스템에 `claude` CLI가 설치되어 있는지 확인한다.
+pub fn check_claude_cli(bin: &str) -> Result<String, String> {
+    let binary = if bin.trim().is_empty() { "claude" } else { bin.trim() };
+    let out = Command::new(binary)
+        .arg("--version")
+        .output()
+        .map_err(|e| format!("'{}' 실행 실패: {} (Claude Code CLI 설치 및 PATH 확인 필요)", binary, e))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+/// 동기식 실행 (오케스트레이션 서브에이전트 등에서 재사용)
+pub fn run_claude_blocking(
+    req: &ClaudeTurnRequest,
+    cancel: &CancelHandle,
+    mut on_progress: impl FnMut(&str, Option<&str>),
+) -> Result<(String, String, u64, u64, String), String> {
+    let binary = if req.claude_bin.trim().is_empty() {
+        "claude"
+    } else {
+        req.claude_bin.trim()
+    };
+
+    let sys_prompt = if req.extra_system_prompt.trim().is_empty() {
+        ASK_SYSTEM_PROMPT.to_string()
+    } else {
+        format!("{}\n\n{}", ASK_SYSTEM_PROMPT, req.extra_system_prompt.trim())
+    };
+
+    let via_stdin = req.prompt.len() > 60_000;
+    let mut cmd = Command::new(binary);
+    cmd.arg("-p");
+    if !via_stdin {
+        cmd.arg(&req.prompt);
+    }
+    cmd.args(["--output-format", "stream-json", "--verbose"]);
+    cmd.args(["--append-system-prompt", &sys_prompt]);
+
+    if !req.model.trim().is_empty() {
+        cmd.args(["--model", req.model.trim()]);
+    }
+    let effort = req.effort.trim().to_lowercase();
+    if matches!(effort.as_str(), "low" | "medium" | "high" | "max") {
+        cmd.args(["--effort", &effort]);
+    }
+    if req.skip_permissions {
+        cmd.arg("--dangerously-skip-permissions");
+    } else if matches!(
+        req.permission_mode.trim(),
+        "plan" | "acceptEdits" | "auto" | "default" | "bypassPermissions" | "dontAsk"
+    ) {
+        cmd.args(["--permission-mode", req.permission_mode.trim()]);
+    }
+    if !req.cli_session_id.trim().is_empty() {
+        cmd.args(["--resume", req.cli_session_id.trim()]);
+    }
+    if !req.cwd.trim().is_empty() && std::path::Path::new(req.cwd.trim()).is_dir() {
+        cmd.current_dir(req.cwd.trim());
+    }
+
+    cmd.stdin(if via_stdin {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("claude 프로세스를 시작하지 못했습니다: {}", e))?;
+
+    if via_stdin {
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(req.prompt.as_bytes());
+        }
+    }
+
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "claude stdout 연결 실패".to_string())?;
+    let stderr = child.stderr.take();
+
+    {
+        if let Ok(mut guard) = cancel.child.lock() {
+            *guard = Some(child);
+        }
+    }
+
+    let stderr_handle = std::thread::spawn(move || {
+        let mut buf = String::new();
+        if let Some(err) = stderr {
+            let mut reader = BufReader::new(err);
+            let _ = std::io::Read::read_to_string(&mut reader, &mut buf);
+        }
+        buf
+    });
+
+    let mut final_result_text = String::new();
+    let mut accumulated_text = String::new();
+    let mut new_cli_sid = req.cli_session_id.clone();
+    let mut input_tokens: u64 = 0;
+    let mut output_tokens: u64 = 0;
+    let mut served_model = String::new();
+    let mut captured_ask: Option<Value> = None;
+
+    let reader = BufReader::new(stdout);
+    for line_res in reader.lines() {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let Ok(line) = line_res else { break };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+
+        let event_type = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        match event_type {
+            "system" => {
+                if let Some(sid) = v.get("session_id").and_then(|s| s.as_str()) {
+                    if !sid.is_empty() {
+                        new_cli_sid = sid.to_string();
+                    }
+                }
+                on_progress("Claude Code 세션 연결됨...", None);
+            }
+            "assistant" => {
+                if let Some(msg) = v.get("message") {
+                    if let Some(m) = msg.get("model").and_then(|x| x.as_str()) {
+                        served_model = m.to_string();
+                    }
+                    if let Some(arr) = msg.get("content").and_then(|c| c.as_array()) {
+                        for block in arr {
+                            let btype = block.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                            if btype == "text" {
+                                if let Some(t) = block.get("text").and_then(|x| x.as_str()) {
+                                    if !t.is_empty() {
+                                        accumulated_text = t.to_string();
+                                        on_progress("답변 생성 중...", Some(&accumulated_text));
+                                    }
+                                }
+                            } else if btype == "tool_use" {
+                                let name = block
+                                    .get("name")
+                                    .and_then(|n| n.as_str())
+                                    .unwrap_or("tool");
+                                if name == "AskUserQuestion" {
+                                    if let Some(inp) = block.get("input") {
+                                        captured_ask = Some(inp.clone());
+                                    }
+                                }
+                                on_progress(&format!("도구 실행 중: {}", name), None);
+                            }
+                        }
+                    }
+                }
+            }
+            "result" => {
+                if let Some(sid) = v.get("session_id").and_then(|s| s.as_str()) {
+                    if !sid.is_empty() {
+                        new_cli_sid = sid.to_string();
+                    }
+                }
+                if let Some(res) = v.get("result").and_then(|r| r.as_str()) {
+                    final_result_text = res.to_string();
+                }
+                if let Some(usage) = v.get("usage") {
+                    let inp = usage.get("input_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
+                    let cache_read = usage
+                        .get("cache_read_input_tokens")
+                        .and_then(|x| x.as_u64())
+                        .unwrap_or(0);
+                    let cache_create = usage
+                        .get("cache_creation_input_tokens")
+                        .and_then(|x| x.as_u64())
+                        .unwrap_or(0);
+                    input_tokens = inp + cache_read + cache_create;
+                    output_tokens = usage
+                        .get("output_tokens")
+                        .and_then(|x| x.as_u64())
+                        .unwrap_or(0);
+                }
+                if let Some(mu) = v.get("modelUsage").and_then(|x| x.as_object()) {
+                    if let Some((k, _)) = mu.iter().next() {
+                        served_model = k.clone();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let status = {
+        let mut guard = cancel.child.lock().unwrap();
+        guard.take().and_then(|mut c| c.wait().ok())
+    };
+    let stderr_text = stderr_handle.join().unwrap_or_default();
+
+    if cancel.is_cancelled() {
+        return Err("사용자에 의해 중지되었습니다.".to_string());
+    }
+
+    let success = status.map(|s| s.success()).unwrap_or(false);
+    let mut response = if !final_result_text.trim().is_empty() {
+        final_result_text
+    } else {
+        accumulated_text
+    };
+
+    if !success && response.trim().is_empty() {
+        let msg = if !stderr_text.trim().is_empty() {
+            stderr_text.trim().to_string()
+        } else {
+            "claude CLI가 오류 코드로 종료되었습니다. (`claude login` 상태를 확인해 주세요)".to_string()
+        };
+        return Err(msg);
+    }
+
+    if let Some(ask) = captured_ask {
+        if !response.contains("<<ASK>>") {
+            if let Ok(ask_json) = serde_json::to_string(&ask) {
+                response = format!("{}\n\n<<ASK>>{}<</ASK>>", response.trim_end(), ask_json);
+            }
+        }
+    }
+
+    Ok((
+        response,
+        new_cli_sid,
+        input_tokens,
+        output_tokens,
+        served_model,
+    ))
+}
+
+/// 백그라운드 스레드에서 Claude Code 한 턴을 실행하고 이벤트를 mpsc 채널로 보낸다.
+pub fn spawn_claude_turn(
+    req: ClaudeTurnRequest,
+    tx: mpsc::Sender<ClaudeEvent>,
+    ctx: egui::Context,
+) -> CancelHandle {
+    let cancel = CancelHandle::new();
+    let cancel_bg = cancel.clone();
+
+    std::thread::spawn(move || {
+        let _ = tx.send(ClaudeEvent::Started {
+            session_id: req.session_id.clone(),
+        });
+        ctx.request_repaint();
+
+        let sid = req.session_id.clone();
+        let tx_prog = tx.clone();
+        let ctx_prog = ctx.clone();
+
+        match run_claude_blocking(&req, &cancel_bg, |status, partial| {
+            let _ = tx_prog.send(ClaudeEvent::Progress {
+                session_id: sid.clone(),
+                status_line: status.to_string(),
+                partial_text: partial.map(|s| s.to_string()),
+            });
+            ctx_prog.request_repaint();
+        }) {
+            Ok((response, cli_session_id, input_tokens, output_tokens, model)) => {
+                let _ = tx.send(ClaudeEvent::Finished {
+                    session_id: req.session_id,
+                    response,
+                    cli_session_id,
+                    input_tokens,
+                    output_tokens,
+                    model,
+                });
+            }
+            Err(error) => {
+                let _ = tx.send(ClaudeEvent::Failed {
+                    session_id: req.session_id,
+                    error,
+                    cancelled: cancel_bg.is_cancelled(),
+                });
+            }
+        }
+        ctx.request_repaint();
+    });
+
+    cancel
+}
