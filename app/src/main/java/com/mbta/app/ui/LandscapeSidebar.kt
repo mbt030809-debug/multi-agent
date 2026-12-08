@@ -72,6 +72,7 @@ internal fun LandscapeSidebar(
     sortMode: com.mbta.app.model.SessionSortMode = com.mbta.app.model.SessionSortMode.MANUAL,
     expandedFolderKey: String?,
     onToggleFolder: (String) -> Unit,
+    onFolderClick: (SessionNavEntry.FolderGroup) -> Unit,
     onMoveSession: (String, String) -> Unit,
     onMoveSessionEnd: () -> Unit,
     enabledConnections: List<AiConnection>,
@@ -149,11 +150,7 @@ internal fun LandscapeSidebar(
                         val hasActive = entry.sessions.any { it.id == primarySession?.id }
                         item(key = entry.key) {
                             Surface(
-                                onClick = {
-                                    val mainSess = entry.mainSession
-                                    if (mainSess != null) onSelectSession(mainSess)
-                                    else onToggleFolder(entry.folderKey)
-                                },
+                                onClick = { onFolderClick(entry) },
                                 shape = RoundedCornerShape(9.dp),
                                 color = if (hasActive) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
                                 else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.20f),

@@ -119,6 +119,7 @@ import com.mbta.app.agent.isSavableConversationUrl
 import com.mbta.app.chat.ChatEnv
 import com.mbta.app.chat.ChatRunState
 import com.mbta.app.chat.ChatRunner
+import com.mbta.app.chat.AUTO_ROLE_VERSION
 import com.mbta.app.chat.HandoffEnv
 import com.mbta.app.chat.HandoffRequest
 import com.mbta.app.chat.HandoffRunner
@@ -877,6 +878,40 @@ fun MainScreen(
         }
     }
 
+    /** 폴더의 메인 대화창. 자동으로 묶인 폴더처럼 메인이 없으면 빈 메인을 만듦 */
+    fun folderMainSession(entry: SessionNavEntry.FolderGroup): AgentSession? {
+        entry.sessions.firstOrNull { it.isFolderMain }?.let { return it }
+        val base = entry.mainSession ?: return null
+        // 연결이 꺼진 메인이 이미 있으면 또 만들지 않음
+        if (sessionRepo.sessions.any { it.groupFolderKey() == entry.folderKey && it.isFolderMain }) return base
+        val conn = enabledConnections.find { it.id == base.connectionId } ?: return base
+        val main = AgentSession(
+            id = java.util.UUID.randomUUID().toString(),
+            projectId = base.projectId,
+            title = "${entry.label} (메인)",
+            connectionId = conn.id,
+            selectedModel = com.mbta.app.model.initialModelFor(conn),
+            workDir = entry.folderKey,
+            isFolderMain = true
+        )
+        sessionRepo.update { it + main }
+        return main
+    }
+
+    /** 접힌 폴더를 누르면 펼치면서 메인을 열고, 펼친 폴더를 다시 누르면 접음 */
+    fun clickFolder(entry: SessionNavEntry.FolderGroup) {
+        if (expandedFolderKey == entry.folderKey) {
+            expandedFolderKey = null
+            return
+        }
+        expandedFolderKey = entry.folderKey
+        val main = folderMainSession(entry) ?: return
+        unreadDoneSessions.remove(main.id)
+        activeSessionId = main.id
+        store.saveActiveSessionId(main.id)
+        refreshSessionFromRemote(main)
+    }
+
     // 앱을 켜거나 백그라운드에서 돌아오면 종료되지 않은 모든 열려 있는 세션을 바로 리프레시
     val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -1339,14 +1374,7 @@ fun MainScreen(
                                                             }
                                                     } else Modifier
                                                 ),
-                                            onClick = {
-                                                val mainSess = entry.mainSession
-                                                if (mainSess != null && primarySession?.id != mainSess.id) {
-                                                    selectSessionFromTab(mainSess, collapseFolder = false)
-                                                } else {
-                                                    expandedFolderKey = if (isExpanded) null else entry.folderKey
-                                                }
-                                            },
+                                            onClick = { clickFolder(entry) },
                                             shape = folderShape,
                                             color = when {
                                                 isExpanded -> folderTrayBg
@@ -1588,6 +1616,7 @@ fun MainScreen(
                 sortMode = sessionSortMode,
                 expandedFolderKey = expandedFolderKey,
                 onToggleFolder = { fk -> expandedFolderKey = if (expandedFolderKey == fk) null else fk },
+                onFolderClick = { clickFolder(it) },
                 onMoveSession = { from, to -> sessionRepo.updateUnsaved { list -> list.moved(from, to) } },
                 onMoveSessionEnd = { sessionRepo.save() },
                 enabledConnections = enabledConnections,
@@ -1743,7 +1772,7 @@ fun MainScreen(
                     },
                     onUpdateSessionRole = { newRole, pinnedByUser ->
                         sessionRepo.updateSession(targetSess.id) {
-                            it.copy(role = newRole, rolePinnedByUser = pinnedByUser)
+                            it.copy(role = newRole, rolePinnedByUser = pinnedByUser, autoRoleVersion = AUTO_ROLE_VERSION)
                         }
                     },
                     onRunFolderPlanNow = {

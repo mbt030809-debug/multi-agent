@@ -40,7 +40,7 @@ object RemoteMerge {
         val replace = remoteReply.isNotEmpty() && (localReply.isEmpty() || isInterrupted(localReply) ||
             (if (fromLog) differs(localReply, remoteReply) else isCutShort(localReply, remoteReply)))
         if (!replace && newTurns.isEmpty()) return null
-        val newTail = if (replace) tail.filter { it.role != MessageRole.ASSISTANT } + remoteReply else tail
+        val newTail = if (replace) tail.filter { it.role != MessageRole.ASSISTANT } + keepTime(localReply, remoteReply) else tail
         return head + newTail + newTurns
     }
 
@@ -105,13 +105,19 @@ object RemoteMerge {
             if (theirs.isNotEmpty() && differs(mineReply, theirs)) {
                 val keep = mine.map { local[it] }.filter { it.role != MessageRole.ASSISTANT }
                 for (k in mine.reversed()) out.removeAt(k)
-                out.addAll(mine.first, keep + theirs)
+                out.addAll(mine.first, keep + keepTime(mineReply, theirs))
                 changed = true
             }
             i--
             j--
         }
         return if (changed) out else null
+    }
+
+    /** 있던 답을 바꿀 때 시각은 그대로 둠. 열어 보기만 해도 시간순이 바뀌는 것을 막음 */
+    private fun keepTime(old: List<ChatMessage>, new: List<ChatMessage>): List<ChatMessage> {
+        val time = old.lastOrNull()?.timestamp ?: return new
+        return new.map { it.copy(timestamp = time) }
     }
 
     private fun differs(local: List<ChatMessage>, remote: List<ChatMessage>): Boolean =

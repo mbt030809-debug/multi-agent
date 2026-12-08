@@ -131,7 +131,9 @@ data class AgentSession(
     /** 유저가 역할을 직접 지정했는지 여부 (true면 자동 역할 요약으로 덮어쓰지 않음) */
     val rolePinnedByUser: Boolean = false,
     /** 폴더 오케스트레이션의 메인(지휘자) 세션 여부 */
-    val isFolderMain: Boolean = false
+    val isFolderMain: Boolean = false,
+    /** 자동 역할을 만든 방식의 번호. 낮으면 다음 답변 때 다시 만듦 */
+    val autoRoleVersion: Int = 0
 ) {
     val isPinned: Boolean get() = pinnedOrder > 0L
 

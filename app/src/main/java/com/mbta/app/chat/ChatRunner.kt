@@ -358,7 +358,7 @@ class ChatRunner(
             env.recordReplyUsage(targetConn, reply)
             if (env.currentActiveSessionId() != session.id) state.unreadDoneSessions[session.id] = true
             if (startWikiLookup(answer)) return
-            maybeAutoAssignRole(session.id, targetConn, text, answer)
+            maybeAutoAssignRole(session.id, targetConn, text)
             val replies = quickRepliesOf(answer)
             notifyAnswered(answer, replies)
             // 응답이 끝나면 대기 큐의 다음 메시지를 바로 보냄. 글 모양으로 질문을 추측해 보류하지 않음
@@ -404,7 +404,7 @@ class ChatRunner(
             if (env.currentActiveSessionId() != session.id && !deferError) state.unreadDoneSessions[session.id] = true
             if (error == null) {
                 if (startWikiLookup(assistantMsg.content)) return
-                maybeAutoAssignRole(session.id, targetConn, text, assistantMsg.content)
+                maybeAutoAssignRole(session.id, targetConn, text)
                 notifyAnswered(assistantMsg.content, quickRepliesOf(assistantMsg.content))
             } else if (!deferError) {
                 env.notifyEvent(session.id, "❌ ${targetConn.labelIn(env.connectionList())} 작업 오류", error.take(140), true, listOf("Keep going"))
@@ -674,25 +674,28 @@ class ChatRunner(
         }
     }
 
-    /** 일반 세션 대화가 끝나면 역할이 비어 있을 때 자동으로 짧은 역할명(예: UI 수정)을 추론해 채움 */
-    private fun maybeAutoAssignRole(sessionId: String, conn: AiConnection, userPrompt: String, answer: String) {
+    /** 일반 세션 대화가 끝나면 세션 전체의 요청 흐름으로 짧은 역할명(예: UI 수정)을 정함 */
+    private fun maybeAutoAssignRole(sessionId: String, conn: AiConnection, userPrompt: String) {
         if (!env.autoInferRoleOnReply()) return
         val cur = repo.sessions.find { it.id == sessionId } ?: return
-        if (cur.isFolderMain || cur.rolePinnedByUser || cur.role.isNotBlank()) return
-        if (conn.usesHiddenWebBridge() || conn.kind == ConnectionKind.TERMUX_CLI) {
-            val fallback = userPrompt.replace(Regex("\\s+"), " ").trim().take(14)
-            if (fallback.isNotBlank()) {
-                repo.updateSession(sessionId) { s ->
-                    if (!s.rolePinnedByUser && s.role.isBlank()) s.copy(role = fallback) else s
-                }
+        if (cur.isFolderMain || cur.rolePinnedByUser) return
+        if (cur.role.isNotBlank() && cur.autoRoleVersion >= AUTO_ROLE_VERSION) return
+        val requests = roleRequests(cur.messages).ifEmpty { listOf(userPrompt) }
+        val fallback = requests.first().replace(Regex("\\s+"), " ").trim().take(14)
+        fun assign(role: String) {
+            if (role.isBlank()) return
+            repo.updateSession(sessionId) { s ->
+                if (s.rolePinnedByUser) s else s.copy(role = role, autoRoleVersion = AUTO_ROLE_VERSION)
             }
+        }
+        if (conn.usesHiddenWebBridge() || conn.kind == ConnectionKind.TERMUX_CLI) {
+            assign(fallback)
             return
         }
         scope.launch {
             val summaryPrompt = buildString {
-                append("다음 대화를 보고 이 세션의 역할을 아주 짧은 한국어 명사구(2~5단어, 12자 이내, 예: 'UI 수정', '브릿지 디버깅', '테스트 검증') 한 줄로만 답하세요. 따옴표나 설명 없이 역할명만 출력하세요.\n\n")
-                append("요청: ").append(userPrompt.take(300)).append("\n")
-                append("응답: ").append(answer.take(300))
+                append("아래는 한 세션에서 사용자가 보낸 요청들입니다(오래된 것부터). 마지막 작업이 아니라 이 세션이 맡은 근본 업무를 아주 짧은 한국어 명사구(2~5단어, 12자 이내, 예: 'MbtA 앱 개발', '브릿지 관리') 한 줄로만 답하세요. 따옴표나 설명 없이 역할명만 출력하세요.\n")
+                requests.forEach { append("\n- ").append(it) }
             }
             val reply = withTimeoutOrNull(15_000L) {
                 runCatching {
@@ -711,19 +714,30 @@ class ChatRunner(
                     )
                 }.getOrNull()
             }
-            val inferred = reply?.text.orEmpty()
+            val inferred = reply?.takeIf { it.error == null }?.text.orEmpty()
                 .lineSequence()
                 .firstOrNull { it.isNotBlank() }
                 ?.replace(Regex("[\"'`*_•-]"), "")
                 ?.trim()
                 ?.take(16)
                 .orEmpty()
-            val finalRole = inferred.ifBlank { userPrompt.replace(Regex("\\s+"), " ").trim().take(14) }
-            if (finalRole.isNotBlank()) {
-                repo.updateSession(sessionId) { s ->
-                    if (!s.rolePinnedByUser && s.role.isBlank()) s.copy(role = finalRole) else s
-                }
-            }
+            // 실패하면 있던 역할은 두고 다음 답변 때 다시 시도
+            if (inferred.isNotBlank()) assign(inferred)
+            else if (cur.role.isBlank()) assign(fallback)
         }
     }
+}
+
+/** 자동 역할을 만드는 방식을 바꾸면 올림 */
+const val AUTO_ROLE_VERSION = 1
+
+/** 역할을 정할 때 보는 글: 압축 요약, 처음 요청 3개, 그 뒤에서 고르게 뽑은 5개 */
+internal fun roleRequests(messages: List<ChatMessage>): List<String> {
+    val summary = messages.filter { it.id.startsWith(ContextCompaction.COMPACT_ID_PREFIX) }.map { it.content.take(600) }
+    val asked = messages.filter { it.role == MessageRole.USER }
+        .map { it.content.trim() }
+        .filter { it.length >= 5 && !it.startsWith("/") && !it.startsWith(HandoffText.CONTEXT_PREFIX) }
+    val later = asked.drop(3)
+    val step = (later.size / 5).coerceAtLeast(1)
+    return summary + (asked.take(3) + later.filterIndexed { i, _ -> i % step == 0 }.take(5)).map { it.take(150) }
 }

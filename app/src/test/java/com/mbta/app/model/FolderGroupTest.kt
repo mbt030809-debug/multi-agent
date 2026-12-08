@@ -66,4 +66,15 @@ class FolderGroupTest {
             groupSessionsByFolder(listOf(a, b, c, d), SessionSortMode.MANUAL).map { it.key }
         )
     }
+
+    @Test
+    fun folderChildrenFollowSortMode() {
+        val old = AgentSession(id = "old", title = "가", workDir = "~/MbtA", createdAt = 100L)
+        val new = AgentSession(id = "new", title = "나", workDir = "~/MbtA", createdAt = 200L)
+        fun order(mode: SessionSortMode) =
+            (groupSessionsByFolder(listOf(old, new), mode).single() as SessionNavEntry.FolderGroup).sessions.map { it.id }
+
+        assertEquals(listOf("new", "old"), order(SessionSortMode.RECENT))
+        assertEquals(listOf("old", "new"), order(SessionSortMode.NAME))
+    }
 }
