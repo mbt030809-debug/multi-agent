@@ -79,6 +79,7 @@ pub fn render_file_picker(
 ) -> (Option<(FilePickerTarget, String)>, bool) {
     let mut chosen: Option<(FilePickerTarget, String)> = None;
     let mut open = true;
+    let mut cancelled = false;
 
     let title = match picker.mode {
         FilePickerMode::Directory => "폴더 선택",
@@ -203,10 +204,10 @@ pub fn render_file_picker(
             ui.separator();
 
             // 하단 선택 / 취소 버튼
-            render_picker_footer(ui, picker, &mut chosen, &mut open);
+            render_picker_footer(ui, picker, &mut chosen, &mut cancelled);
         });
 
-    let closed = !open || chosen.is_some();
+    let closed = !open || cancelled || chosen.is_some();
     (chosen, closed)
 }
 
@@ -214,7 +215,7 @@ fn render_picker_footer(
     ui: &mut Ui,
     picker: &FilePickerState,
     chosen: &mut Option<(FilePickerTarget, String)>,
-    open: &mut bool,
+    cancelled: &mut bool,
 ) {
     ui.horizontal(|ui| {
         match picker.mode {
@@ -246,7 +247,7 @@ fn render_picker_footer(
             }
         }
         if ui.button("취소").clicked() {
-            *open = false;
+            *cancelled = true;
         }
     });
 }
