@@ -413,10 +413,11 @@ fn render_git_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &Palette) 
                 ui.text_edit_singleline(&mut app.git_new_wt_path);
             });
             if ui.button("워크트리 생성 및 적용").clicked() {
-                match create_worktree(&dir, &app.git_new_branch, &app.git_new_wt_path) {
+                let new_wt_path = app.git_new_wt_path.trim().to_string();
+                match create_worktree(&dir, &app.git_new_branch, &new_wt_path) {
                     Ok(msg) => {
                         if let Some(s) = app.find_session_mut(&sid) {
-                            s.worktree_path = app.git_new_wt_path.trim().to_string();
+                            s.worktree_path = new_wt_path;
                             save_sessions(&app.sessions);
                         }
                         app.git_feedback = msg;

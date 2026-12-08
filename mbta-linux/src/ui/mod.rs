@@ -302,6 +302,7 @@ impl MbtAApp {
             return;
         }
 
+        let settings = self.settings.clone();
         let Some(s) = self.find_session_mut(session_id) else {
             return;
         };
@@ -314,27 +315,27 @@ impl MbtAApp {
 
         let req = ClaudeTurnRequest {
             session_id: s.id.clone(),
-            claude_bin: self.settings.claude_bin.clone(),
+            claude_bin: settings.claude_bin.clone(),
             prompt,
-            cwd: s.effective_work_dir(&self.settings.default_work_dir),
+            cwd: s.effective_work_dir(&settings.default_work_dir),
             model: if s.selected_model.is_empty() {
-                self.settings.default_model.clone()
+                settings.default_model.clone()
             } else {
                 s.selected_model.clone()
             },
             effort: if s.selected_effort.is_empty() {
-                self.settings.default_effort.clone()
+                settings.default_effort.clone()
             } else {
                 s.selected_effort.clone()
             },
             permission_mode: if s.permission_mode.is_empty() {
-                self.settings.default_permission_mode.clone()
+                settings.default_permission_mode.clone()
             } else {
                 s.permission_mode.clone()
             },
-            skip_permissions: s.skip_permissions || self.settings.default_skip_permissions,
+            skip_permissions: s.skip_permissions || settings.default_skip_permissions,
             cli_session_id: s.cli_session_id.clone(),
-            extra_system_prompt: self.settings.extra_system_prompt.clone(),
+            extra_system_prompt: settings.extra_system_prompt.clone(),
         };
 
         let is_orch = s.is_orchestration;
