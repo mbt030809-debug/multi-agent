@@ -1,4 +1,5 @@
 pub mod dialogs;
+pub mod file_picker;
 pub mod pane;
 pub mod sidebar;
 pub mod topbar;
@@ -15,6 +16,7 @@ use crate::model::{
 use crate::orch::spawn_orchestration_turn;
 use crate::storage::{load_sessions, save_sessions, save_settings, ExistingClaudeSession};
 use crate::theme::{apply_theme, Palette};
+use crate::ui::file_picker::{FilePickerMode, FilePickerState, FilePickerTarget};
 use eframe::egui;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::mpsc;
@@ -50,6 +52,13 @@ pub enum AppAction {
     OpenTokenDialog,
     OpenGitDialog(String),
     OpenHandoffDialog(String),
+    OpenFilePicker {
+        target: FilePickerTarget,
+        mode: FilePickerMode,
+        initial_path: String,
+    },
+    ToggleSkipPermissions(String),
+    ToggleOrchestration(String),
 }
 
 pub struct MbtAApp {
@@ -95,6 +104,8 @@ pub struct MbtAApp {
     pub handoff_target_id: Option<String>, // None이면 새 세션 생성
     pub handoff_mode: HandoffMode,
     pub handoff_extra: String,
+
+    pub file_picker: Option<FilePickerState>,
 }
 
 impl MbtAApp {
@@ -152,6 +163,7 @@ impl MbtAApp {
             handoff_target_id: None,
             handoff_mode: HandoffMode::Full,
             handoff_extra: String::new(),
+            file_picker: None,
         }
     }
 
@@ -543,6 +555,31 @@ impl MbtAApp {
                     self.handoff_target_id = None;
                     self.handoff_extra.clear();
                 }
+                AppAction::OpenFilePicker {
+                    target,
+                    mode,
+                    initial_path,
+                } => {
+                    self.file_picker = Some(FilePickerState::open(target, mode, &initial_path));
+                }
+                AppAction::ToggleSkipPermissions(sid) => {
+                    if let Some(s) = self.find_session_mut(&sid) {
+                        s.skip_permissions = !s.skip_permissions;
+                        save_sessions(&self.sessions);
+                    }
+                }
+                AppAction::ToggleOrchestration(sid) => {
+                    if let Some(s) = self.find_session_mut(&sid) {
+                        s.is_orchestration = !s.is_orchestration;
+                        if s.is_orchestration && s.sub_agents.is_empty() {
+                            s.sub_agents = vec![
+                                SubAgentConfig::new("s1", "서브 에이전트 1"),
+                                SubAgentConfig::new("s2", "서브 에이전트 2"),
+                            ];
+                        }
+                        save_sessions(&self.sessions);
+                    }
+                }
             }
         }
     }
@@ -598,16 +635,16 @@ impl eframe::App for MbtAApp {
 
         match self.settings.layout_mode {
             LayoutMode::Desktop => {
-                // 펼침 모드: 좌측 사이드바 (MbtA LandscapeSidebar)
+                // 펼침 모드: 좌측 사이드바 (MbtA LandscapeSidebar 224dp)
                 egui::SidePanel::left("desktop_sidebar")
                     .resizable(true)
-                    .default_width(248.0)
-                    .min_width(200.0)
-                    .max_width(360.0)
+                    .default_width(224.0)
+                    .min_width(196.0)
+                    .max_width(340.0)
                     .frame(
                         egui::Frame::none()
                             .fill(palette.surface)
-                            .inner_margin(egui::Margin::same(8.0)),
+                            .inner_margin(egui::Margin::same(6.0)),
                     )
                     .show(ctx, |ui| {
                         sidebar::render_desktop_sidebar(self, ui, &palette, &mut actions);
@@ -632,7 +669,7 @@ impl eframe::App for MbtAApp {
             .frame(
                 egui::Frame::none()
                     .fill(palette.bg)
-                    .inner_margin(egui::Margin::same(6.0)),
+                    .inner_margin(egui::Margin::same(0.0)),
             )
             .show(ctx, |ui| {
                 let show_model_controls = self.settings.layout_mode == LayoutMode::Mobile;

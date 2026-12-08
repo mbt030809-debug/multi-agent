@@ -74,15 +74,66 @@ impl CancelHandle {
     }
 }
 
+/// `~`를 홈 디렉토리로 확장
+pub fn expand_tilde(raw: &str) -> String {
+    let t = raw.trim();
+    if t == "~" {
+        return dirs::home_dir()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| t.to_string());
+    }
+    if let Some(rest) = t.strip_prefix("~/") {
+        if let Some(home) = dirs::home_dir() {
+            return home.join(rest).to_string_lossy().to_string();
+        }
+    }
+    t.to_string()
+}
+
+/// 설정된 경로(`~` 확장 포함) → PATH → 리눅스 표준 설치 경로 순으로 `claude` 바이너리를 찾는다.
+pub fn resolve_claude_binary(configured: &str) -> String {
+    let expanded = expand_tilde(configured);
+    if !expanded.is_empty() && expanded != "claude" {
+        if std::path::Path::new(&expanded).is_file() {
+            return expanded;
+        }
+    }
+    // 1. PATH에서 실행 가능한지 먼저 확인
+    if Command::new("claude").arg("--version").output().map(|o| o.status.success()).unwrap_or(false) {
+        return "claude".to_string();
+    }
+    // 2. 리눅스 표준 설치 위치 자동 탐색
+    let mut candidates = vec![
+        "/usr/local/bin/claude".to_string(),
+        "/usr/bin/claude".to_string(),
+    ];
+    if let Some(home) = dirs::home_dir() {
+        candidates.insert(0, home.join(".local/bin/claude").to_string_lossy().to_string());
+        candidates.push(home.join(".npm-global/bin/claude").to_string_lossy().to_string());
+        candidates.push(home.join(".claude/local/claude").to_string_lossy().to_string());
+    }
+    for cand in candidates {
+        if std::path::Path::new(&cand).is_file() {
+            return cand;
+        }
+    }
+    if expanded.is_empty() {
+        "claude".to_string()
+    } else {
+        expanded
+    }
+}
+
 /// 리눅스 시스템에 `claude` CLI가 설치되어 있는지 확인한다.
 pub fn check_claude_cli(bin: &str) -> Result<String, String> {
-    let binary = if bin.trim().is_empty() { "claude" } else { bin.trim() };
-    let out = Command::new(binary)
+    let binary = resolve_claude_binary(bin);
+    let out = Command::new(&binary)
         .arg("--version")
         .output()
-        .map_err(|e| format!("'{}' 실행 실패: {} (Claude Code CLI 설치 및 PATH 확인 필요)", binary, e))?;
+        .map_err(|e| format!("'{}' 실행 실패: {} (설정에서 📂 찾아보기로 claude 파일을 선택하세요)", binary, e))?;
     if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        let ver = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Ok(format!("{} [{}]", ver, binary))
     } else {
         Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
     }
@@ -94,11 +145,7 @@ pub fn run_claude_blocking(
     cancel: &CancelHandle,
     mut on_progress: impl FnMut(&str, Option<&str>),
 ) -> Result<(String, String, u64, u64, String), String> {
-    let binary = if req.claude_bin.trim().is_empty() {
-        "claude"
-    } else {
-        req.claude_bin.trim()
-    };
+    let binary = resolve_claude_binary(&req.claude_bin);
 
     let sys_prompt = if req.extra_system_prompt.trim().is_empty() {
         ASK_SYSTEM_PROMPT.to_string()
@@ -133,8 +180,9 @@ pub fn run_claude_blocking(
     if !req.cli_session_id.trim().is_empty() {
         cmd.args(["--resume", req.cli_session_id.trim()]);
     }
-    if !req.cwd.trim().is_empty() && std::path::Path::new(req.cwd.trim()).is_dir() {
-        cmd.current_dir(req.cwd.trim());
+    let cwd_expanded = expand_tilde(&req.cwd);
+    if !cwd_expanded.is_empty() && std::path::Path::new(&cwd_expanded).is_dir() {
+        cmd.current_dir(&cwd_expanded);
     }
 
     cmd.stdin(if via_stdin {

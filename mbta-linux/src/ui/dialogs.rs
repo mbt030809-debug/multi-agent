@@ -1,4 +1,5 @@
 use crate::claude::check_claude_cli;
+use crate::clipboard::handle_linux_paste;
 use crate::git_ops::{create_worktree, inspect_git_workspace};
 use crate::handoff::HandoffMode;
 use crate::model::{
@@ -6,6 +7,7 @@ use crate::model::{
 };
 use crate::storage::{load_claude_jsonl_messages, save_sessions, save_settings};
 use crate::theme::Palette;
+use crate::ui::file_picker::{render_file_picker, FilePickerMode, FilePickerTarget};
 use crate::ui::{AppAction, MbtAApp};
 use egui::RichText;
 
@@ -15,15 +17,62 @@ pub fn render_all_dialogs(
     palette: &Palette,
     actions: &mut Vec<AppAction>,
 ) {
-    render_new_session_dialog(app, ctx, palette);
-    render_settings_dialog(app, ctx, palette);
+    render_new_session_dialog(app, ctx, palette, actions);
+    render_settings_dialog(app, ctx, palette, actions);
     render_search_dialog(app, ctx, palette, actions);
     render_token_dialog(app, ctx, palette);
     render_git_dialog(app, ctx, palette);
     render_handoff_dialog(app, ctx, palette);
+
+    // 내장 파일/폴더 탐색기 다이얼로그
+    if let Some(mut picker) = app.file_picker.take() {
+        let (chosen, closed) = render_file_picker(ctx, &mut picker, palette);
+        if let Some((target, path)) = chosen {
+            match target {
+                FilePickerTarget::NewSessionWorkDir => {
+                    app.new_work_dir = path;
+                }
+                FilePickerTarget::SettingsClaudeBin => {
+                    app.settings.claude_bin = path;
+                    app.claude_cli_status = check_claude_cli(&app.settings.claude_bin);
+                    save_settings(&app.settings);
+                }
+                FilePickerTarget::SettingsDefaultWorkDir => {
+                    app.settings.default_work_dir = path;
+                    save_settings(&app.settings);
+                }
+                FilePickerTarget::SettingsCustomFont => {
+                    app.settings.custom_font_path = path;
+                    save_settings(&app.settings);
+                }
+                FilePickerTarget::ChatAttachFile => {
+                    let target_sid = if app.active_pane_secondary {
+                        app.secondary_session_id.clone()
+                    } else {
+                        app.primary_session_id.clone()
+                    };
+                    if let Some(sid) = target_sid {
+                        let st = app.pane_states.entry(sid).or_default();
+                        if !st.input.is_empty() && !st.input.ends_with(' ') && !st.input.ends_with('\n') {
+                            st.input.push(' ');
+                        }
+                        st.input.push_str(&path);
+                    }
+                }
+            }
+        }
+        if !closed {
+            app.file_picker = Some(picker);
+        }
+    }
 }
 
-fn render_new_session_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &Palette) {
+fn render_new_session_dialog(
+    app: &mut MbtAApp,
+    ctx: &egui::Context,
+    palette: &Palette,
+    actions: &mut Vec<AppAction>,
+) {
     if !app.show_new_session {
         return;
     }
@@ -31,14 +80,26 @@ fn render_new_session_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &P
     egui::Window::new("새 Claude Code 세션")
         .open(&mut open)
         .collapsible(false)
-        .default_width(480.0)
+        .default_width(500.0)
         .show(ctx, |ui| {
             ui.label("세션 제목 (비우면 첫 메시지로 자동 지정)");
-            ui.text_edit_singleline(&mut app.new_title);
+            let r1 = ui.text_edit_singleline(&mut app.new_title);
+            handle_linux_paste(ui, &r1, &mut app.new_title);
             ui.add_space(6.0);
 
             ui.label("작업 폴더 (cwd)");
-            ui.text_edit_singleline(&mut app.new_work_dir);
+            ui.horizontal(|ui| {
+                let w = (ui.available_width() - 92.0).max(160.0);
+                let r2 = ui.add_sized([w, 24.0], egui::TextEdit::singleline(&mut app.new_work_dir));
+                handle_linux_paste(ui, &r2, &mut app.new_work_dir);
+                if ui.button("📂 찾아보기").clicked() {
+                    actions.push(AppAction::OpenFilePicker {
+                        target: FilePickerTarget::NewSessionWorkDir,
+                        mode: FilePickerMode::Directory,
+                        initial_path: app.new_work_dir.clone(),
+                    });
+                }
+            });
             ui.add_space(6.0);
 
             ui.horizontal(|ui| {
@@ -104,7 +165,12 @@ fn render_new_session_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &P
     }
 }
 
-fn render_settings_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &Palette) {
+fn render_settings_dialog(
+    app: &mut MbtAApp,
+    ctx: &egui::Context,
+    palette: &Palette,
+    actions: &mut Vec<AppAction>,
+) {
     if !app.show_settings {
         return;
     }
@@ -112,7 +178,7 @@ fn render_settings_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &Pale
     egui::Window::new("설정 — MbtA Linux (Claude Code)")
         .open(&mut open)
         .collapsible(false)
-        .default_width(480.0)
+        .default_width(520.0)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label("테마:");
@@ -134,9 +200,18 @@ fn render_settings_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &Pale
             });
 
             ui.separator();
-            ui.label("Claude CLI 실행 파일 경로");
+            ui.label("Claude CLI 실행 파일 경로 (`~` 확장 · 자동 탐색 지원)");
             ui.horizontal(|ui| {
-                ui.text_edit_singleline(&mut app.settings.claude_bin);
+                let w = (ui.available_width() - 170.0).max(160.0);
+                let r = ui.add_sized([w, 24.0], egui::TextEdit::singleline(&mut app.settings.claude_bin));
+                handle_linux_paste(ui, &r, &mut app.settings.claude_bin);
+                if ui.button("📂 찾아보기").clicked() {
+                    actions.push(AppAction::OpenFilePicker {
+                        target: FilePickerTarget::SettingsClaudeBin,
+                        mode: FilePickerMode::File,
+                        initial_path: app.settings.claude_bin.clone(),
+                    });
+                }
                 if ui.button("연결 확인").clicked() {
                     app.claude_cli_status = check_claude_cli(&app.settings.claude_bin);
                 }
@@ -152,7 +227,18 @@ fn render_settings_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &Pale
 
             ui.add_space(6.0);
             ui.label("기본 작업 폴더");
-            ui.text_edit_singleline(&mut app.settings.default_work_dir);
+            ui.horizontal(|ui| {
+                let w = (ui.available_width() - 92.0).max(160.0);
+                let r = ui.add_sized([w, 24.0], egui::TextEdit::singleline(&mut app.settings.default_work_dir));
+                handle_linux_paste(ui, &r, &mut app.settings.default_work_dir);
+                if ui.button("📂 찾아보기").clicked() {
+                    actions.push(AppAction::OpenFilePicker {
+                        target: FilePickerTarget::SettingsDefaultWorkDir,
+                        mode: FilePickerMode::Directory,
+                        initial_path: app.settings.default_work_dir.clone(),
+                    });
+                }
+            });
 
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -213,19 +299,36 @@ fn render_settings_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &Pale
 
             ui.add_space(6.0);
             ui.label("추가 시스템 프롬프트");
-            ui.add(
+            let r_sys = ui.add(
                 egui::TextEdit::multiline(&mut app.settings.extra_system_prompt)
                     .desired_rows(3)
                     .desired_width(f32::INFINITY),
             );
+            handle_linux_paste(ui, &r_sys, &mut app.settings.extra_system_prompt);
 
             ui.add_space(6.0);
-            ui.label("커스텀 한글 폰트 파일 경로 (비우면 시스템 Noto/Nanum 자동 탐색, 재시작 후 적용)");
-            ui.text_edit_singleline(&mut app.settings.custom_font_path);
+            ui.label("커스텀 한글 폰트 파일 (비우면 시스템 Noto/Nanum 자동 탐색)");
+            ui.horizontal(|ui| {
+                let w = (ui.available_width() - 92.0).max(160.0);
+                let r = ui.add_sized([w, 24.0], egui::TextEdit::singleline(&mut app.settings.custom_font_path));
+                handle_linux_paste(ui, &r, &mut app.settings.custom_font_path);
+                if ui.button("📂 찾아보기").clicked() {
+                    actions.push(AppAction::OpenFilePicker {
+                        target: FilePickerTarget::SettingsCustomFont,
+                        mode: FilePickerMode::File,
+                        initial_path: if app.settings.custom_font_path.is_empty() {
+                            "/usr/share/fonts".to_string()
+                        } else {
+                            app.settings.custom_font_path.clone()
+                        },
+                    });
+                }
+            });
 
             ui.add_space(8.0);
             if ui.button(RichText::new("저장").strong()).clicked() {
                 save_settings(&app.settings);
+                app.claude_cli_status = check_claude_cli(&app.settings.claude_bin);
                 app.show_settings = false;
             }
         });
@@ -250,7 +353,8 @@ fn render_search_dialog(
         .collapsible(false)
         .default_width(500.0)
         .show(ctx, |ui| {
-            ui.text_edit_singleline(&mut app.search_query);
+            let r = ui.text_edit_singleline(&mut app.search_query);
+            handle_linux_paste(ui, &r, &mut app.search_query);
             ui.separator();
             let q = app.search_query.trim().to_lowercase();
             egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
@@ -406,11 +510,13 @@ fn render_git_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &Palette) 
             ui.label(RichText::new("새 워크트리 만들기").strong());
             ui.horizontal(|ui| {
                 ui.label("새 브랜치:");
-                ui.text_edit_singleline(&mut app.git_new_branch);
+                let r = ui.text_edit_singleline(&mut app.git_new_branch);
+                handle_linux_paste(ui, &r, &mut app.git_new_branch);
             });
             ui.horizontal(|ui| {
                 ui.label("대상 경로:");
-                ui.text_edit_singleline(&mut app.git_new_wt_path);
+                let r = ui.text_edit_singleline(&mut app.git_new_wt_path);
+                handle_linux_paste(ui, &r, &mut app.git_new_wt_path);
             });
             if ui.button("워크트리 생성 및 적용").clicked() {
                 let new_wt_path = app.git_new_wt_path.trim().to_string();
@@ -480,7 +586,8 @@ fn render_handoff_dialog(app: &mut MbtAApp, ctx: &egui::Context, _palette: &Pale
 
             ui.add_space(6.0);
             ui.label("추가 지시 (선택)");
-            ui.text_edit_singleline(&mut app.handoff_extra);
+            let r = ui.text_edit_singleline(&mut app.handoff_extra);
+            handle_linux_paste(ui, &r, &mut app.handoff_extra);
 
             ui.add_space(8.0);
             ui.horizontal(|ui| {

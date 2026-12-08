@@ -1,4 +1,5 @@
 mod claude;
+mod clipboard;
 mod git_ops;
 mod handoff;
 mod model;

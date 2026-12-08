@@ -3,99 +3,67 @@ use crate::model::{
 };
 use crate::theme::Palette;
 use crate::ui::{AppAction, MbtAApp};
-use egui::{Color32, RichText, Rounding, Stroke, Ui};
+use egui::{Color32, RichText, Rounding, Sense, Stroke, Ui};
 
-/// 데스크톱 모드 (앱 펼침 / 가로모드 좌측 사이드바)
+/// MbtA LandscapeSidebar 1:1 포팅 (데스크톱 모드 = 펼침)
 pub fn render_desktop_sidebar(
     app: &mut MbtAApp,
     ui: &mut Ui,
     palette: &Palette,
     actions: &mut Vec<AppAction>,
 ) {
-    // 상단 도구 줄: 모바일 모드 전환 버튼 + 분할 + 검색 + 토큰 + 설정
+    // 1. 최상단 도구 아이콘 줄 (검색 · 설정 · 분할 · 모바일 모드 닫힘 전환)
     ui.horizontal(|ui| {
-        if ui
-            .button(RichText::new("📱 모바일").size(12.0))
-            .on_hover_text("모바일 모드(닫힘 레이아웃)로 전환 (Ctrl+M)")
-            .clicked()
-        {
-            actions.push(AppAction::ToggleLayoutMode);
-        }
-        if ui
-            .button(RichText::new(format!("⊞ {}", app.settings.split_mode.label())).size(12.0))
-            .on_hover_text("화면 분할 전환 (단일 / 좌우 / 상하)")
-            .clicked()
-        {
-            actions.push(AppAction::CycleSplitMode);
-        }
-        if ui
-            .button(RichText::new("🔍").size(12.0))
-            .on_hover_text("통합 검색 (Ctrl+F)")
-            .clicked()
-        {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        if icon_btn(ui, "🔍", "통합 검색 (Ctrl+F)", palette.text_muted, Color32::TRANSPARENT) {
             actions.push(AppAction::OpenSearchDialog);
         }
-        if ui
-            .button(RichText::new("📊").size(12.0))
-            .on_hover_text("토큰 사용량")
-            .clicked()
-        {
-            actions.push(AppAction::OpenTokenDialog);
-        }
-        if ui
-            .button(RichText::new("⚙").size(12.0))
-            .on_hover_text("설정")
-            .clicked()
-        {
+        if icon_btn(ui, "⚙", "설정", palette.text_muted, Color32::TRANSPARENT) {
             actions.push(AppAction::OpenSettingsDialog);
         }
+        if icon_btn(
+            ui,
+            "⊞",
+            &format!("화면 분할 전환 (현재: {})", app.settings.split_mode.label()),
+            palette.text_muted,
+            Color32::TRANSPARENT,
+        ) {
+            actions.push(AppAction::CycleSplitMode);
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let btn = egui::Button::new(RichText::new("📱 모바일").size(11.0).color(palette.primary))
+                .fill(palette.surface_variant.linear_multiply(0.55))
+                .stroke(Stroke::new(1.0, palette.outline.linear_multiply(0.45)))
+                .rounding(Rounding::same(7.0));
+            if ui
+                .add(btn)
+                .on_hover_text("모바일 모드(닫힘 레이아웃)로 전환 (Ctrl+M)")
+                .clicked()
+            {
+                actions.push(AppAction::ToggleLayoutMode);
+            }
+        });
     });
 
     ui.add_space(4.0);
-    // Claude Code 연결 상태 배지
-    match &app.claude_cli_status {
-        Ok(ver) => {
-            ui.label(
-                RichText::new(format!("● Claude Code ({})", ver))
-                    .size(11.0)
-                    .color(palette.success),
-            );
-        }
-        Err(_) => {
-            ui.label(
-                RichText::new("● Claude CLI 미감지 (설정 확인)")
-                    .size(11.0)
-                    .color(palette.danger),
-            );
-        }
-    }
     ui.separator();
+    ui.add_space(4.0);
 
-    // 새 세션 버튼
-    if ui
-        .add_sized(
-            [ui.available_width(), 28.0],
-            egui::Button::new(RichText::new("+ 새 Claude 세션").strong()),
-        )
-        .clicked()
-    {
-        actions.push(AppAction::OpenNewSessionDialog);
-    }
-    ui.add_space(6.0);
-
-    // 세션 목록 (폴더 자동 묶음)
+    // 2. 세션 목록 (같은 폴더 2개 이상 자동 묶음, 1개면 단독 세션)
     let entries = group_sessions_by_folder(&app.sessions);
     let primary_id = app.primary_session_id.clone();
     let secondary_id = app.secondary_session_id.clone();
-    let list_height = (ui.available_height() - 92.0).max(120.0);
+    let list_height = (ui.available_height() - 46.0).max(120.0);
 
     egui::ScrollArea::vertical()
+        .id_salt("landscape_sidebar_list")
         .max_height(list_height)
         .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
             for entry in entries {
                 match entry {
                     SessionNavEntry::Single(sid) => {
-                        render_session_row(
+                        render_sidebar_session_row(
                             app,
                             ui,
                             &sid,
@@ -111,22 +79,72 @@ pub fn render_desktop_sidebar(
                         label,
                         session_ids,
                     } => {
-                        let expanded = app.expanded_folder_key.as_deref() == Some(&folder_key);
-                        let arrow = if expanded { "▾" } else { "▸" };
-                        let header = format!("{} 📁 {} ({})", arrow, label, session_ids.len());
-                        if ui
-                            .selectable_label(expanded, RichText::new(header).strong().size(12.5))
-                            .clicked()
-                        {
-                            app.expanded_folder_key = if expanded {
+                        let is_expanded = app.expanded_folder_key.as_deref() == Some(&folder_key);
+                        let has_active = session_ids
+                            .iter()
+                            .any(|id| primary_id.as_deref() == Some(id.as_str()));
+                        let any_sending = session_ids.iter().any(|id| app.is_sending(id));
+                        let any_unread = session_ids.iter().any(|id| app.unread_done.contains(id));
+
+                        let bg = if has_active {
+                            palette.surface_variant.linear_multiply(0.85)
+                        } else {
+                            palette.surface_variant.linear_multiply(0.20)
+                        };
+                        let border = if has_active {
+                            palette.outline.linear_multiply(0.45)
+                        } else {
+                            palette.outline.linear_multiply(0.16)
+                        };
+                        let text_col = if has_active {
+                            palette.text
+                        } else {
+                            palette.text.linear_multiply(0.55)
+                        };
+
+                        let resp = egui::Frame::none()
+                            .fill(bg)
+                            .stroke(Stroke::new(1.0, border))
+                            .rounding(Rounding::same(9.0))
+                            .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    if any_sending {
+                                        ui.label(RichText::new("●").size(10.0).color(palette.warning));
+                                    } else if any_unread {
+                                        ui.label(RichText::new("●").size(10.0).color(palette.success));
+                                    }
+                                    ui.label(
+                                        RichText::new(format!("📁 {} ({})", label, session_ids.len()))
+                                            .size(12.0)
+                                            .strong()
+                                            .color(text_col),
+                                    );
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.label(
+                                            RichText::new(if is_expanded { "▾" } else { "▸" })
+                                                .size(12.0)
+                                                .color(text_col),
+                                        );
+                                    });
+                                });
+                            })
+                            .response
+                            .interact(Sense::click());
+
+                        if resp.clicked() {
+                            app.expanded_folder_key = if is_expanded {
                                 None
                             } else {
                                 Some(folder_key.clone())
                             };
                         }
-                        if expanded {
+                        ui.add_space(4.0);
+
+                        if is_expanded {
                             for sid in session_ids {
-                                render_session_row(
+                                render_sidebar_session_row(
                                     app,
                                     ui,
                                     &sid,
@@ -141,69 +159,96 @@ pub fn render_desktop_sidebar(
                     }
                 }
             }
+
+            // 목록 맨 아래 "+ 새 세션" 아웃라인 카드 (MbtA 동일)
+            let add_resp = egui::Frame::none()
+                .fill(Color32::TRANSPARENT)
+                .stroke(Stroke::new(1.0, palette.outline.linear_multiply(0.35)))
+                .rounding(Rounding::same(10.0))
+                .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("+").size(14.0).color(palette.text_muted));
+                        ui.label(RichText::new("새 세션").size(12.0).color(palette.text));
+                    });
+                })
+                .response
+                .interact(Sense::click());
+            if add_resp.clicked() {
+                actions.push(AppAction::OpenNewSessionDialog);
+            }
         });
 
     ui.separator();
 
-    // 하단: 현재 선택된 세션의 모델 / effort 선택 (MbtA LandscapeSidebar 하단)
+    // 3. 최하단: 현재 선택 세션의 모델 ▾ 칩 + Effort ▾ 칩 (MbtA SidebarModelPicker 동일)
     if let Some(pid) = primary_id {
         if let Some(session) = app.find_session(&pid).cloned() {
-            ui.label(
-                RichText::new("모델 / Effort")
-                    .size(11.0)
-                    .color(palette.text_muted),
-            );
-            let current_model_label = CLAUDE_MODELS
-                .iter()
-                .find(|(id, _)| *id == session.selected_model)
-                .map(|(_, l)| *l)
-                .unwrap_or_else(|| {
-                    if session.selected_model.is_empty() {
-                        "기본값"
-                    } else {
-                        &session.selected_model
-                    }
-                });
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                let model_text = CLAUDE_MODELS
+                    .iter()
+                    .find(|(id, _)| *id == session.selected_model)
+                    .map(|(_, l)| *l)
+                    .unwrap_or("기본값");
+                let short_model: String = model_text.chars().take(15).collect();
 
-            egui::ComboBox::from_id_salt("sidebar_model_combo")
-                .width(ui.available_width())
-                .selected_text(current_model_label)
-                .show_ui(ui, |ui| {
-                    for (id, label) in CLAUDE_MODELS {
-                        if ui
-                            .selectable_label(session.selected_model == *id, *label)
-                            .clicked()
-                        {
-                            actions.push(AppAction::UpdateModel {
-                                session_id: pid.clone(),
-                                model: (*id).to_string(),
-                            });
+                ui.menu_button(
+                    RichText::new(format!("{} ▾", short_model))
+                        .size(11.0)
+                        .color(palette.primary),
+                    |ui| {
+                        for (id, label) in CLAUDE_MODELS {
+                            if ui
+                                .selectable_label(session.selected_model == *id, *label)
+                                .clicked()
+                            {
+                                actions.push(AppAction::UpdateModel {
+                                    session_id: pid.clone(),
+                                    model: (*id).to_string(),
+                                });
+                                ui.close_menu();
+                            }
                         }
-                    }
-                });
+                    },
+                );
 
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                for (id, label) in EFFORT_LEVELS {
-                    let selected = session.selected_effort == *id;
-                    if ui.selectable_label(selected, RichText::new(*label).size(11.5)).clicked() {
-                        actions.push(AppAction::UpdateEffort {
-                            session_id: pid.clone(),
-                            effort: (*id).to_string(),
-                        });
-                    }
-                }
+                let eff_text = if session.selected_effort.is_empty() {
+                    "effort"
+                } else {
+                    &session.selected_effort
+                };
+                ui.menu_button(
+                    RichText::new(format!("{} ▾", eff_text))
+                        .size(11.0)
+                        .color(palette.secondary),
+                    |ui| {
+                        for (id, label) in EFFORT_LEVELS {
+                            if ui
+                                .selectable_label(session.selected_effort == *id, *label)
+                                .clicked()
+                            {
+                                actions.push(AppAction::UpdateEffort {
+                                    session_id: pid.clone(),
+                                    effort: (*id).to_string(),
+                                });
+                                ui.close_menu();
+                            }
+                        }
+                    },
+                );
             });
         }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_session_row(
+fn render_sidebar_session_row(
     app: &MbtAApp,
     ui: &mut Ui,
     sid: &str,
-    is_primary: bool,
+    is_selected: bool,
     is_secondary: bool,
     palette: &Palette,
     actions: &mut Vec<AppAction>,
@@ -215,84 +260,127 @@ fn render_session_row(
     let sending = app.is_sending(sid);
     let unread = app.unread_done.contains(sid);
 
-    let bg = if is_primary {
-        palette.primary.linear_multiply(0.22)
+    let bg = if is_selected {
+        palette.surface_variant.linear_multiply(0.92)
     } else if is_secondary {
-        palette.secondary.linear_multiply(0.18)
+        palette.surface_variant.linear_multiply(0.55)
     } else {
-        Color32::TRANSPARENT
+        palette.surface_variant.linear_multiply(0.20)
+    };
+    let border = if is_selected {
+        palette.outline.linear_multiply(0.45)
+    } else {
+        palette.outline.linear_multiply(0.16)
+    };
+    let content_col = if is_selected {
+        palette.text
+    } else {
+        palette.text_muted.linear_multiply(0.55)
     };
 
-    let stroke = if is_primary {
-        Stroke::new(1.0, palette.primary)
-    } else {
-        Stroke::NONE
-    };
+    let mut delete_clicked = false;
+    let mut row_clicked = false;
 
-    egui::Frame::none()
-        .fill(bg)
-        .stroke(stroke)
-        .rounding(Rounding::same(6.0))
-        .inner_margin(egui::Margin {
-            left: if indented { 16.0 } else { 6.0 },
-            right: 4.0,
-            top: 4.0,
-            bottom: 4.0,
-        })
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let status_dot = if sending {
-                    RichText::new("●").color(palette.warning)
-                } else if unread {
-                    RichText::new("●").color(palette.success)
-                } else if s.is_orchestration {
-                    RichText::new("◈").color(palette.secondary)
-                } else {
-                    RichText::new("○").color(palette.text_muted)
-                };
-                ui.label(status_dot);
+    ui.horizontal(|ui| {
+        if indented {
+            ui.add_space(10.0);
+        }
+        let frame_resp = egui::Frame::none()
+            .fill(bg)
+            .stroke(Stroke::new(1.0, border))
+            .rounding(Rounding::same(9.0))
+            .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    // 상태 배지는 비선택 탭에서도 100% 밝게 유지
+                    if sending {
+                        ui.label(RichText::new("●").size(10.0).color(palette.warning));
+                    } else if unread {
+                        ui.label(RichText::new("●").size(10.0).color(palette.success));
+                    } else if s.is_orchestration {
+                        ui.label(RichText::new("◈").size(11.0).color(palette.secondary));
+                    } else {
+                        // Claude 코드 마크 배지
+                        ui.label(RichText::new("✦").size(11.0).color(palette.warning.linear_multiply(if is_selected { 1.0 } else { 0.55 })));
+                    }
 
-                let title_text = RichText::new(&s.title).size(12.5);
-                let resp = ui.add(
-                    egui::Label::new(title_text)
+                    let title_resp = ui.add(
+                        egui::Label::new(
+                            RichText::new(if s.title.trim().is_empty() { "세션" } else { &s.title })
+                                .size(12.0)
+                                .strong()
+                                .color(content_col),
+                        )
                         .truncate()
-                        .sense(egui::Sense::click()),
-                );
-                if resp.clicked() {
-                    actions.push(AppAction::SelectSession {
-                        session_id: sid.to_string(),
-                        secondary: false,
-                    });
-                }
-                if resp.secondary_clicked() {
-                    actions.push(AppAction::SelectSession {
-                        session_id: sid.to_string(),
-                        secondary: true,
-                    });
-                }
+                        .sense(Sense::click()),
+                    );
+                    if title_resp.clicked() {
+                        row_clicked = true;
+                    }
 
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .small_button("×")
-                        .on_hover_text("세션 닫기")
-                        .clicked()
-                    {
-                        actions.push(AppAction::DeleteSession(sid.to_string()));
-                    }
-                    if ui.small_button("↓").on_hover_text("아래로 이동").clicked() {
-                        actions.push(AppAction::MoveSession {
-                            session_id: sid.to_string(),
-                            up: false,
-                        });
-                    }
-                    if ui.small_button("↑").on_hover_text("위로 이동").clicked() {
-                        actions.push(AppAction::MoveSession {
-                            session_id: sid.to_string(),
-                            up: true,
-                        });
-                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let x_resp = ui.add(
+                            egui::Label::new(RichText::new("×").size(13.0).color(content_col))
+                                .sense(Sense::click()),
+                        );
+                        if x_resp.clicked() {
+                            delete_clicked = true;
+                        }
+                    });
                 });
-            });
+            })
+            .response
+            .interact(Sense::click());
+
+        if frame_resp.clicked() {
+            row_clicked = true;
+        }
+        frame_resp.context_menu(|ui| {
+            if ui.button("보조 창(분할)에서 열기").clicked() {
+                actions.push(AppAction::SelectSession {
+                    session_id: sid.to_string(),
+                    secondary: true,
+                });
+                ui.close_menu();
+            }
+            if ui.button("위로 이동").clicked() {
+                actions.push(AppAction::MoveSession {
+                    session_id: sid.to_string(),
+                    up: true,
+                });
+                ui.close_menu();
+            }
+            if ui.button("아래로 이동").clicked() {
+                actions.push(AppAction::MoveSession {
+                    session_id: sid.to_string(),
+                    up: false,
+                });
+                ui.close_menu();
+            }
+            if ui.button("세션 삭제").clicked() {
+                actions.push(AppAction::DeleteSession(sid.to_string()));
+                ui.close_menu();
+            }
         });
-    ui.add_space(2.0);
+    });
+
+    if delete_clicked {
+        actions.push(AppAction::DeleteSession(sid.to_string()));
+    } else if row_clicked {
+        actions.push(AppAction::SelectSession {
+            session_id: sid.to_string(),
+            secondary: false,
+        });
+    }
+    ui.add_space(4.0);
+}
+
+fn icon_btn(ui: &mut Ui, icon: &str, tooltip: &str, color: Color32, fill: Color32) -> bool {
+    let btn = egui::Button::new(RichText::new(icon).size(14.0).color(color))
+        .fill(fill)
+        .stroke(Stroke::NONE)
+        .rounding(Rounding::same(6.0))
+        .min_size(egui::vec2(28.0, 28.0));
+    ui.add(btn).on_hover_text(tooltip).clicked()
 }
