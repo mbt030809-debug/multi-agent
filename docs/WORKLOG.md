@@ -43,6 +43,11 @@
 
 ## 작업 기록
 
+### 2026-12-08: 컨텍스트 압축 전 원문 보관 (0.8.71-test184, 311)
+- `ui/MainScreen.kt` `compactSession`: 압축 전에 대화 원문을 브리지 `/upload`로 `~/mbta-uploads/<시각>_compact_<세션>.txt`에 저장. 저장 실패(브리지 꺼짐 등)면 압축하지 않고 안내
+- `chat/ContextCompaction.withBackupPath`: 요약 말풍선 끝에 원문 경로 표시
+- 폰에서 확인하지 않음
+
 ### 2026-12-07: 질문창 손잡이·무시 저장·여러 질문 합치기·알림 정리·브리지 시작 로그
 - `ui/SessionPane.kt`: 질문창 맨 위 손잡이(드래그·탭으로 접기/열기), 높이가 손가락을 따라가고 채팅 위를 덮음(채팅은 안 움직임). `닫기`→`무시`
 - `ui/QuestionDismissals.kt`(새): `무시`한 AI 메시지 id 를 저장해 탭 이동·재시작 후에도 질문창과 `?` 배지(`SessionStatusBadge`)가 다시 뜨지 않음(0.8.71-test155에서 폰 확인). 무시는 메시지 전체 단위

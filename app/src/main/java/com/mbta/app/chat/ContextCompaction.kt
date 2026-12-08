@@ -109,6 +109,14 @@ $transcript
         return listOf(summaryMsg) + recent
     }
 
+    /** 압축 요약 말풍선 끝에 압축 전 원문 파일 경로를 남긴다. */
+    fun withBackupPath(compacted: List<ChatMessage>, path: String): List<ChatMessage> =
+        compacted.mapIndexed { i, m ->
+            if (i == 0 && m.id.startsWith(COMPACT_ID_PREFIX)) {
+                m.copy(content = "${m.content}\n\n압축 전 대화 원문 (필요할 때만 읽기): $path")
+            } else m
+        }
+
     /**
      * 이전 대화를 압축 요약 메시지 1건 + 최근 2건으로 줄여 돌려준다 (로컬 폴백용).
      */

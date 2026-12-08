@@ -556,17 +556,29 @@ fun MainScreen(
             return
         }
         val conn = enabledConnections.find { it.id == sess.connectionId } ?: enabledConnections.firstOrNull()
-        if (conn == null) {
-            val compacted = com.mbta.app.chat.ContextCompaction.compactMessages(sess.messages)
-            sessionRepo.update { list ->
-                list.map { s -> if (s.id != sessionId) s else s.copy(messages = compacted, webConversationUrl = "", cliSessionId = "") }
-            }
-            return
-        }
         sendingMap[sessionId] = true
         compactingMap[sessionId] = System.currentTimeMillis()
         scope.launch {
             try {
+                // 압축은 말풍선을 지우므로 원문부터 저장. 저장하지 못하면 압축하지 않음
+                val original = com.mbta.app.chat.HandoffText.transcript(sess.messages.filter { it.role != MessageRole.SYSTEM })
+                val backupPath = gateway.uploadBridgeFile(
+                    com.mbta.app.chat.HandoffText.txtFilename(sess.title).replaceFirst("handoff_", "compact_"),
+                    original.toByteArray(Charsets.UTF_8)
+                )
+                if (backupPath.isNullOrBlank()) {
+                    showToast("원문을 저장하지 못해 압축하지 않았습니다. Termux 브리지를 확인해 주세요", true)
+                    return@launch
+                }
+                if (conn == null) {
+                    val local = com.mbta.app.chat.ContextCompaction.withBackupPath(
+                        com.mbta.app.chat.ContextCompaction.compactMessages(sess.messages), backupPath
+                    )
+                    sessionRepo.update { list ->
+                        list.map { s -> if (s.id != sessionId) s else s.copy(messages = local, webConversationUrl = "", cliSessionId = "") }
+                    }
+                    return@launch
+                }
                 val prompt = com.mbta.app.chat.ContextCompaction.buildSummarizePrompt(sess.messages)
                 val modelFinal = com.mbta.app.model.modelWithEffort(sess.selectedModel, sess.selectedEffort, availableModelsFor(conn))
                 val effectiveConn = if (modelFinal.isNotBlank()) conn.copy(model = modelFinal) else conn
@@ -592,7 +604,9 @@ fun MainScreen(
                 }.getOrNull()
                 val aiText = if (reply != null && reply.error == null && reply.text.isNotBlank()) reply.text.trim() else null
                 val latest = sessions.find { it.id == sessionId } ?: sess
-                val compacted = com.mbta.app.chat.ContextCompaction.applySummary(latest.messages, aiText)
+                val compacted = com.mbta.app.chat.ContextCompaction.withBackupPath(
+                    com.mbta.app.chat.ContextCompaction.applySummary(latest.messages, aiText), backupPath
+                )
                 sessionRepo.update { list ->
                     list.map { s ->
                         if (s.id != sessionId) s else s.copy(
