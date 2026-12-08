@@ -1871,10 +1871,11 @@ fun MainScreen(
 
     if (showFolderOrchDialog) {
         val existingFolders = validProjectSessions.map { it.groupFolderKey() }.filter { it.isNotBlank() }.distinct()
+        val targetProjId = primarySession?.projectId ?: "default"
         FolderOrchestrationDialog(
             enabledConnections = enabledConnections,
             existingFolders = existingFolders,
-            defaultWorkDir = primarySession?.groupFolderKey().orEmpty().ifBlank { currentProject.workDir },
+            defaultWorkDir = primarySession?.groupFolderKey().orEmpty().ifBlank { activeWorkDir },
             onDismiss = { showFolderOrchDialog = false },
             onCreateBatch = { workDir, mainConn, workers ->
                 val norm = normalizedFolderKey(workDir)
@@ -1882,10 +1883,10 @@ fun MainScreen(
                 val mainId = java.util.UUID.randomUUID().toString()
                 val mainSess = AgentSession(
                     id = mainId,
-                    projectId = currentProject.id,
+                    projectId = targetProjId,
                     title = "$folderLabel (메인)",
                     connectionId = mainConn.id,
-                    selectedModel = initialModelFor(mainConn),
+                    selectedModel = com.mbta.app.model.initialModelFor(mainConn),
                     workDir = norm,
                     isFolderMain = true
                 )
@@ -1894,10 +1895,10 @@ fun MainScreen(
                     val cleanRole = w.role.trim()
                     AgentSession(
                         id = java.util.UUID.randomUUID().toString(),
-                        projectId = currentProject.id,
+                        projectId = targetProjId,
                         title = cleanRole.ifBlank { "팀원 ${idx + 1}" },
                         connectionId = wConn.id,
-                        selectedModel = initialModelFor(wConn),
+                        selectedModel = com.mbta.app.model.initialModelFor(wConn),
                         workDir = norm,
                         role = cleanRole,
                         rolePinnedByUser = cleanRole.isNotBlank()
@@ -1917,10 +1918,10 @@ fun MainScreen(
                     created.add(
                         AgentSession(
                             id = java.util.UUID.randomUUID().toString(),
-                            projectId = currentProject.id,
+                            projectId = targetProjId,
                             title = "$folderLabel (메인)",
                             connectionId = conn.id,
-                            selectedModel = initialModelFor(conn),
+                            selectedModel = com.mbta.app.model.initialModelFor(conn),
                             workDir = norm,
                             isFolderMain = true
                         )
@@ -1929,10 +1930,10 @@ fun MainScreen(
                 val newId = java.util.UUID.randomUUID().toString()
                 val workerSess = AgentSession(
                     id = newId,
-                    projectId = currentProject.id,
+                    projectId = targetProjId,
                     title = role.ifBlank { "세션 ${sessionRepo.sessions.size + created.size + 1}" },
                     connectionId = conn.id,
-                    selectedModel = initialModelFor(conn),
+                    selectedModel = com.mbta.app.model.initialModelFor(conn),
                     workDir = norm,
                     role = role,
                     rolePinnedByUser = role.isNotBlank()
