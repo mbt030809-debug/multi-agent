@@ -789,10 +789,10 @@ fn render_mbta_bubble(
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
                         if action_square_badge(ui, "C", "복사", palette) {
-                            ui.output_mut(|o| o.copied_text = clean_text.clone());
+                            ui.output_mut(|o| o.copied_text = clean_text.to_string());
                         }
                         if action_square_badge(ui, "P", "입력창에 인용", palette) {
-                            *quote_out = Some(clean_text.clone());
+                            *quote_out = Some(clean_text.to_string());
                         }
                         if msg.input_tokens > 0 || msg.output_tokens > 0 {
                             ui.label(
