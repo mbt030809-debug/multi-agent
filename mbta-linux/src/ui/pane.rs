@@ -325,89 +325,98 @@ pub fn render_session_pane(
                 bottom_reserve += 28.0;
             }
 
-            // 3. 대화 메시지 목록 (MbtA 1:1 말풍선 + 풀 마크다운 + A2UI + 접힘 도구 로그)
+            // 3. 대화 메시지 목록 (메시지가 적어도 입력창이 항상 최하단에 붙도록 높이 고정)
             let msg_area_h = (ui.available_height() - bottom_reserve).max(120.0);
-            egui::Frame::none()
-                .fill(palette.bg)
-                .inner_margin(egui::Margin::symmetric(10.0, 6.0))
-                .show(ui, |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt(format!("chat_scroll_{}_{}", session_id, is_secondary))
-                        .max_height(msg_area_h)
-                        .stick_to_bottom(true)
+            let pane_w = ui.available_width();
+            ui.allocate_ui_with_layout(
+                egui::vec2(pane_w, msg_area_h),
+                egui::Layout::top_down(egui::Align::LEFT),
+                |ui| {
+                    egui::Frame::none()
+                        .fill(palette.bg)
+                        .inner_margin(egui::Margin::symmetric(10.0, 6.0))
                         .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            if session.messages.is_empty() && streaming_text.is_none() {
-                                ui.add_space(32.0);
-                                ui.vertical_centered(|ui| {
-                                    paint_inline_icon(ui, IconKind::ClaudeSpark, 28.0, palette.warning);
-                                    ui.add_space(6.0);
-                                    ui.label(
-                                        RichText::new("Claude Code")
-                                            .size(16.0)
-                                            .strong()
-                                            .color(palette.text),
-                                    );
-                                    ui.add_space(6.0);
-                                    if cli_err.is_some() {
-                                        egui::Frame::none()
-                                            .fill(palette.surface)
-                                            .stroke(Stroke::new(1.0, palette.primary.linear_multiply(0.5)))
-                                            .rounding(Rounding::same(10.0))
-                                            .inner_margin(egui::Margin::same(12.0))
-                                            .show(ui, |ui| {
-                                                ui.set_max_width(460.0);
-                                                ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
-                                                    ui.label(RichText::new("Claude Code CLI 연결 가이드").strong().size(13.0).color(palette.primary));
-                                                    ui.add_space(4.0);
-                                                    ui.label(RichText::new("1. 리눅스 터미널에서 Claude Code CLI를 설치하고 로그인하세요:").size(12.0));
-                                                    ui.label(RichText::new("   npm install -g @anthropic-ai/claude-code && claude login").monospace().size(11.5).color(palette.sky_blue));
-                                                    ui.add_space(3.0);
-                                                    ui.label(RichText::new("2. 터미널에서 `which claude` 로 나온 실행 파일 경로를 확인하세요.").size(12.0));
-                                                    ui.label(RichText::new("   (예: /home/사용자/.local/bin/claude 또는 /usr/local/bin/claude)").size(11.0).color(palette.text_muted));
-                                                    ui.add_space(3.0);
-                                                    ui.label(RichText::new("3. 설정 창에서 '찾아보기'로 해당 claude 파일을 지정하면 모델 목록이 자동으로 열립니다.").size(12.0));
-                                                    ui.add_space(6.0);
-                                                    if ui.button(RichText::new("설정 창 열기").strong()).clicked() {
-                                                        actions.push(AppAction::OpenSettingsDialog);
-                                                    }
-                                                });
-                                            });
-                                    } else {
-                                        ui.label(
-                                            RichText::new("메세지를 보내면 로컬 claude CLI가 자동으로 실행됩니다.")
-                                                .size(12.0)
-                                                .color(palette.text_muted),
-                                        );
+                            egui::ScrollArea::vertical()
+                                .id_salt(format!("chat_scroll_{}_{}", session_id, is_secondary))
+                                .auto_shrink([false, false])
+                                .max_height((msg_area_h - 12.0).max(80.0))
+                                .stick_to_bottom(true)
+                                .show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    if session.messages.is_empty() && streaming_text.is_none() {
+                                        ui.add_space(28.0);
+                                        ui.vertical_centered(|ui| {
+                                            paint_inline_icon(ui, IconKind::ClaudeSpark, 28.0, palette.warning);
+                                            ui.add_space(6.0);
+                                            ui.label(
+                                                RichText::new("Claude Code")
+                                                    .size(16.0)
+                                                    .strong()
+                                                    .color(palette.text),
+                                            );
+                                            ui.add_space(8.0);
+                                            if cli_err.is_some() {
+                                                let card_w = (ui.available_width() - 24.0).clamp(240.0, 440.0);
+                                                egui::Frame::none()
+                                                    .fill(palette.surface)
+                                                    .stroke(Stroke::new(1.0, palette.primary.linear_multiply(0.5)))
+                                                    .rounding(Rounding::same(10.0))
+                                                    .inner_margin(egui::Margin::same(12.0))
+                                                    .show(ui, |ui| {
+                                                        ui.set_max_width(card_w);
+                                                        ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                                                            ui.label(RichText::new("Claude Code CLI 연결 가이드").strong().size(13.0).color(palette.primary));
+                                                            ui.add_space(4.0);
+                                                            ui.add(egui::Label::new(RichText::new("1. 터미널에서 Claude Code CLI 설치 및 로그인:").size(11.5)).wrap());
+                                                            ui.add(egui::Label::new(RichText::new("npm install -g @anthropic-ai/claude-code && claude login").monospace().size(11.0).color(palette.sky_blue)).wrap());
+                                                            ui.add_space(3.0);
+                                                            ui.add(egui::Label::new(RichText::new("2. 터미널에서 `which claude` 로 실행 파일 경로 확인").size(11.5)).wrap());
+                                                            ui.add(egui::Label::new(RichText::new("(예: ~/.local/bin/claude 또는 /usr/local/bin/claude)").size(10.5).color(palette.text_muted)).wrap());
+                                                            ui.add_space(3.0);
+                                                            ui.add(egui::Label::new(RichText::new("3. 설정 창에서 '찾아보기'로 claude 파일을 선택하면 모델이 자동 로드됩니다.").size(11.5)).wrap());
+                                                            ui.add_space(6.0);
+                                                            if ui.button(RichText::new("설정 창 열기").strong()).clicked() {
+                                                                actions.push(AppAction::OpenSettingsDialog);
+                                                            }
+                                                        });
+                                                    });
+                                            } else {
+                                                ui.label(
+                                                    RichText::new("메세지를 보내면 로컬 claude CLI가 자동으로 실행됩니다.")
+                                                        .size(12.0)
+                                                        .color(palette.text_muted),
+                                                );
+                                            }
+                                        });
+                                    }
+
+                                    for msg in &session.messages {
+                                        if let Some(act) =
+                                            render_mbta_bubble(ui, msg, palette, &mut quote_to_input)
+                                        {
+                                            a2ui_reply = Some(act);
+                                        }
+                                        ui.add_space(8.0);
+                                    }
+
+                                    if let Some(partial) = &streaming_text {
+                                        let tmp = crate::model::ChatMessage {
+                                            id: "streaming".to_string(),
+                                            role: MessageRole::Assistant,
+                                            content: partial.clone(),
+                                            timestamp: 0,
+                                            input_tokens: 0,
+                                            output_tokens: 0,
+                                            agent_name: String::new(),
+                                            is_error: false,
+                                            tool_logs: Vec::new(),
+                                        };
+                                        let _ = render_mbta_bubble(ui, &tmp, palette, &mut quote_to_input);
                                     }
                                 });
-                            }
-
-                            for msg in &session.messages {
-                                if let Some(act) =
-                                    render_mbta_bubble(ui, msg, palette, &mut quote_to_input)
-                                {
-                                    a2ui_reply = Some(act);
-                                }
-                                ui.add_space(8.0);
-                            }
-
-                            if let Some(partial) = &streaming_text {
-                                let tmp = crate::model::ChatMessage {
-                                    id: "streaming".to_string(),
-                                    role: MessageRole::Assistant,
-                                    content: partial.clone(),
-                                    timestamp: 0,
-                                    input_tokens: 0,
-                                    output_tokens: 0,
-                                    agent_name: String::new(),
-                                    is_error: false,
-                                    tool_logs: Vec::new(),
-                                };
-                                let _ = render_mbta_bubble(ui, &tmp, palette, &mut quote_to_input);
-                            }
                         });
-                });
+                },
+            );
 
             if let Some(quoted) = quote_to_input {
                 if !pane_state.input.is_empty() {
@@ -541,8 +550,8 @@ pub fn render_session_pane(
                             });
                         }
 
-                        let right_btns_w = if sending { 104.0 } else { 70.0 };
-                        let input_w = (ui.available_width() - right_btns_w).max(120.0);
+                        let right_btns_w = if sending { 124.0 } else { 90.0 };
+                        let input_w = (ui.available_width() - right_btns_w).max(100.0);
 
                         egui::Frame::none()
                             .fill(palette.surface_variant.linear_multiply(0.35))
@@ -552,9 +561,9 @@ pub fn render_session_pane(
                             .show(ui, |ui| {
                                 let out = egui::TextEdit::multiline(&mut pane_state.input)
                                     .frame(false)
-                                    .hint_text("메세지 입력 (Enter 전송 / 중클릭, Ctrl+Shift+V 붙여넣기)")
+                                    .hint_text("메세지 입력")
                                     .desired_rows(1)
-                                    .desired_width(input_w - 16.0)
+                                    .desired_width((input_w - 18.0).max(80.0))
                                     .show(ui);
                                 handle_linux_paste_output(ui, &out, &mut pane_state.input);
 
