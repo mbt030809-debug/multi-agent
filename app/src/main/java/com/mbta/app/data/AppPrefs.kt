@@ -56,9 +56,9 @@ object AppPrefs {
     fun setA2UiRenderEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_A2UI_RENDER, enabled).apply()
     }
-    /** AI 요청 시 A2UI 활용 안내를 자동으로 붙일지 (기본 꺼짐) */
+    /** AI 요청 시 A2UI 활용 안내를 자동으로 붙일지 (기본 켜짐) */
     fun isA2UiAutoPromptEnabled(context: Context): Boolean =
-        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_A2UI_AUTO_PROMPT, false)
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_A2UI_AUTO_PROMPT, true)
     fun setA2UiAutoPromptEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_A2UI_AUTO_PROMPT, enabled).apply()
     }
