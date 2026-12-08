@@ -194,6 +194,20 @@ pub fn model_effort_picker(
                     ui.close_menu();
                 }
             }
+            ui.separator();
+            let draft_id = ui.make_persistent_id(("custom_model", session_id));
+            let mut draft: String = ui.data(|d| d.get_temp(draft_id)).unwrap_or_default();
+            let resp = ui.add(egui::TextEdit::singleline(&mut draft).hint_text("모델명 직접 입력").desired_width(150.0));
+            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if (ui.button("적용").clicked() || enter) && !draft.trim().is_empty() {
+                actions.push(AppAction::UpdateModel {
+                    session_id: session_id.to_string(),
+                    model: draft.trim().to_string(),
+                });
+                draft.clear();
+                ui.close_menu();
+            }
+            ui.data_mut(|d| d.insert_temp(draft_id, draft));
         },
     );
 

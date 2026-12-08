@@ -1,4 +1,6 @@
 pub mod a2ui;
+pub mod math;
+pub mod mermaid;
 pub mod common;
 pub mod dialogs;
 pub mod file_picker;
@@ -38,6 +40,7 @@ pub struct PaneUiState {
     pub accumulated_answers: Vec<String>,
     pub dismissed_questions: HashSet<String>,
     pub show_slash_menu: bool,
+    pub raw_view: HashSet<String>,
 }
 
 pub enum AppAction {
@@ -45,6 +48,9 @@ pub enum AppAction {
     CycleSplitMode,
     SelectSession { session_id: String, secondary: bool },
     DeleteSession(String),
+    ConfirmDeleteSession(String),
+    SendNow { session_id: String, prompt: String },
+    SendQueuedNow { session_id: String, index: usize },
     MoveSession { session_id: String, up: bool },
     SendPrompt { session_id: String, prompt: String },
     StopSession(String),
@@ -97,6 +103,9 @@ pub struct MbtAApp {
     pub new_title: String,
     pub new_work_dir: String,
     pub new_is_orch: bool,
+    pub pending_delete: Option<String>,
+    pub rename_dir: String,
+    pub send_now: HashSet<String>,
     pub new_skip_permissions: bool,
     pub new_sub_count: usize,
     pub existing_claude_sessions: Vec<ExistingClaudeSession>,
@@ -178,6 +187,9 @@ impl MbtAApp {
             show_new_session: false,
             new_title: String::new(),
             new_is_orch: false,
+            pending_delete: None,
+            rename_dir: String::new(),
+            send_now: HashSet::new(),
             new_skip_permissions: false,
             new_sub_count: 2,
             existing_claude_sessions: Vec::new(),
@@ -280,6 +292,8 @@ impl MbtAApp {
                     self.status_lines.remove(&session_id);
                     self.streaming_texts.remove(&session_id);
 
+                    self.send_now.remove(&session_id);
+
                     // /compact 압축 응답 처리
                     if self.compacting_sessions.remove(&session_id) {
                         if let Some(s) = self.find_session_mut(&session_id) {
@@ -350,6 +364,7 @@ impl MbtAApp {
                     self.cancel_handles.remove(&session_id);
                     self.status_lines.remove(&session_id);
                     self.streaming_texts.remove(&session_id);
+                    let send_now = self.send_now.remove(&session_id);
 
                     if let Some(s) = self.find_session_mut(&session_id) {
                         let mut msg = ChatMessage::new(
@@ -363,7 +378,7 @@ impl MbtAApp {
                         msg.is_error = !cancelled;
                         s.messages.push(msg);
 
-                        if !cancelled && !s.queued_prompts.is_empty() {
+                        if (!cancelled || send_now) && !s.queued_prompts.is_empty() {
                             let next = s.queued_prompts.remove(0);
                             next_queued.push((session_id.clone(), next));
                         }
@@ -375,6 +390,21 @@ impl MbtAApp {
 
         for (sid, prompt) in next_queued {
             self.dispatch_prompt(&sid, prompt, ctx);
+        }
+    }
+
+    /// 진행 중이면 끊고 이 글을 바로 보낸다 (원래 앱의 '바로 보내기').
+    fn send_now_prompt(&mut self, session_id: &str, prompt: String, ctx: &egui::Context) {
+        if !self.is_sending(session_id) {
+            return self.dispatch_prompt(session_id, prompt, ctx);
+        }
+        if let Some(s) = self.find_session_mut(session_id) {
+            s.queued_prompts.insert(0, prompt);
+            save_sessions(&self.sessions);
+        }
+        self.send_now.insert(session_id.to_string());
+        if let Some(h) = self.cancel_handles.get(session_id) {
+            h.cancel();
         }
     }
 
@@ -561,6 +591,20 @@ impl MbtAApp {
                     }
                 }
                 AppAction::DeleteSession(sid) => {
+                    self.pending_delete = Some(sid);
+                }
+                AppAction::SendNow { session_id, prompt } => {
+                    self.send_now_prompt(&session_id, prompt, ctx);
+                }
+                AppAction::SendQueuedNow { session_id, index } => {
+                    let queued = self.find_session_mut(&session_id).and_then(|s| {
+                        (index < s.queued_prompts.len()).then(|| s.queued_prompts.remove(index))
+                    });
+                    if let Some(prompt) = queued {
+                        self.send_now_prompt(&session_id, prompt, ctx);
+                    }
+                }
+                AppAction::ConfirmDeleteSession(sid) => {
                     if let Some(h) = self.cancel_handles.remove(&sid) {
                         h.cancel();
                     }
@@ -686,6 +730,10 @@ impl MbtAApp {
                         .find_session(&sid)
                         .map(|s| s.title.clone())
                         .unwrap_or_default();
+                    self.rename_dir = self
+                        .find_session(&sid)
+                        .map(|s| s.work_dir.clone())
+                        .unwrap_or_default();
                     self.rename_session_id = Some(sid);
                 }
             }
@@ -723,6 +771,10 @@ impl MbtAApp {
 
 impl eframe::App for MbtAApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // 서브 에이전트의 권한 요청은 진행 이벤트가 없으므로 실행 중에는 주기적으로 다시 그린다.
+        if !self.cancel_handles.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        }
         self.drain_events(ctx);
         handle_frameless_resize(ctx);
 

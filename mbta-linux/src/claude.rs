@@ -223,6 +223,59 @@ pub fn discover_claude_models(bin: &str) -> Vec<String> {
     models
 }
 
+#[derive(Debug, Clone)]
+pub struct PermissionRequest {
+    pub id: String,
+    pub session_id: String,
+    pub tool: String,
+    pub detail: String,
+}
+
+/// 답을 기다리는 권한 요청. 실행 스레드가 넣고 화면이 답한다.
+static PERMISSIONS: Mutex<Vec<(PermissionRequest, mpsc::Sender<bool>)>> = Mutex::new(Vec::new());
+
+pub fn pending_permission() -> Option<PermissionRequest> {
+    PERMISSIONS.lock().ok()?.first().map(|(r, _)| r.clone())
+}
+
+pub fn answer_permission(id: &str, allow: bool) {
+    if let Ok(mut list) = PERMISSIONS.lock() {
+        if let Some(pos) = list.iter().position(|(r, _)| r.id == id) {
+            let (_, tx) = list.remove(pos);
+            let _ = tx.send(allow);
+        }
+    }
+}
+
+/// 사용자가 답하거나 작업이 중지될 때까지 기다린다.
+fn wait_permission(req: PermissionRequest, cancel: &CancelHandle) -> bool {
+    let (tx, rx) = mpsc::channel();
+    let id = req.id.clone();
+    if let Ok(mut list) = PERMISSIONS.lock() {
+        list.push((req, tx));
+    }
+    loop {
+        match rx.recv_timeout(std::time::Duration::from_millis(200)) {
+            Ok(allow) => return allow,
+            Err(mpsc::RecvTimeoutError::Timeout) if !cancel.is_cancelled() => {}
+            _ => break,
+        }
+    }
+    answer_permission(&id, false);
+    false
+}
+
+/// `can_use_tool` 요청에 돌려줄 응답 줄
+fn control_response(request_id: &str, input: &Value, allow: bool, deny_message: &str) -> Value {
+    let body = if allow {
+        serde_json::json!({"behavior": "allow", "updatedInput": input})
+    } else {
+        serde_json::json!({"behavior": "deny", "message": deny_message})
+    };
+    serde_json::json!({"type": "control_response",
+        "response": {"subtype": "success", "request_id": request_id, "response": body}})
+}
+
 /// 동기식 실행 (오케스트레이션 서브에이전트 등에서 재사용)
 pub fn run_claude_blocking(
     req: &ClaudeTurnRequest,
@@ -237,12 +290,10 @@ pub fn run_claude_blocking(
         format!("{}\n\n{}", ASK_SYSTEM_PROMPT, req.extra_system_prompt.trim())
     };
 
-    let via_stdin = req.prompt.len() > 60_000;
     let mut cmd = Command::new(binary);
     cmd.arg("-p");
-    if !via_stdin {
-        cmd.arg(&req.prompt);
-    }
+    // 권한 요청을 주고받으려면 입력도 stream-json 이어야 한다.
+    cmd.args(["--input-format", "stream-json", "--permission-prompt-tool", "stdio"]);
     cmd.args(["--output-format", "stream-json", "--verbose"]);
     cmd.args(["--append-system-prompt", &sys_prompt]);
 
@@ -269,11 +320,7 @@ pub fn run_claude_blocking(
         cmd.current_dir(&cwd_expanded);
     }
 
-    cmd.stdin(if via_stdin {
-        Stdio::piped()
-    } else {
-        Stdio::null()
-    });
+    cmd.stdin(Stdio::piped());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
 
@@ -281,10 +328,10 @@ pub fn run_claude_blocking(
         .spawn()
         .map_err(|e| format!("claude 프로세스를 시작하지 못했습니다: {}", e))?;
 
-    if via_stdin {
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(req.prompt.as_bytes());
-        }
+    let mut stdin = child.stdin.take();
+    if let Some(pipe) = stdin.as_mut() {
+        let user = serde_json::json!({"type": "user", "message": {"role": "user", "content": req.prompt}});
+        let _ = writeln!(pipe, "{}", user);
     }
 
     let stdout = child
@@ -389,7 +436,43 @@ pub fn run_claude_blocking(
                     }
                 }
             }
+            "control_request" => {
+                let request_id = v.get("request_id").and_then(|x| x.as_str()).unwrap_or("");
+                let request = v.get("request").cloned().unwrap_or(Value::Null);
+                let reply = if request.get("subtype").and_then(|x| x.as_str()) == Some("can_use_tool") {
+                    let tool = request.get("tool_name").and_then(|x| x.as_str()).unwrap_or("tool");
+                    let input = request.get("input").cloned().unwrap_or(Value::Null);
+                    if tool == "AskUserQuestion" {
+                        // 질문은 화면의 질문 카드로 받는다.
+                        control_response(request_id, &input, false, "질문은 사용자에게 전달했습니다. 답을 기다리세요.")
+                    } else {
+                        on_progress(&format!("권한 확인 대기: {}", tool), None);
+                        let detail = ["command", "file_path", "path", "url"]
+                            .iter()
+                            .find_map(|k| input.get(*k).and_then(|x| x.as_str()))
+                            .map(str::to_string)
+                            .unwrap_or_else(|| input.to_string());
+                        let allow = wait_permission(
+                            PermissionRequest {
+                                id: request_id.to_string(),
+                                session_id: req.session_id.clone(),
+                                tool: tool.to_string(),
+                                detail,
+                            },
+                            cancel,
+                        );
+                        control_response(request_id, &input, allow, "사용자가 거부했습니다.")
+                    }
+                } else {
+                    serde_json::json!({"type": "control_response",
+                        "response": {"subtype": "error", "request_id": request_id, "error": "unsupported"}})
+                };
+                if let Some(pipe) = stdin.as_mut() {
+                    let _ = writeln!(pipe, "{}", reply);
+                }
+            }
             "result" => {
+                stdin = None; // 입력을 닫아야 claude 가 종료한다
                 if let Some(sid) = v.get("session_id").and_then(|s| s.as_str()) {
                     if !sid.is_empty() {
                         new_cli_sid = sid.to_string();

@@ -317,7 +317,7 @@ pub fn render_session_pane(
 
                                     for msg in &session.messages {
                                         if let Some(act) =
-                                            render_mbta_bubble(ui, msg, palette, &mut quote_to_input)
+                                            render_mbta_bubble(ui, msg, palette, &mut quote_to_input, &mut pane_state.raw_view)
                                         {
                                             a2ui_reply = Some(act);
                                         }
@@ -336,7 +336,7 @@ pub fn render_session_pane(
                                             is_error: false,
                                             tool_logs: Vec::new(),
                                         };
-                                        let _ = render_mbta_bubble(ui, &tmp, palette, &mut quote_to_input);
+                                        let _ = render_mbta_bubble(ui, &tmp, palette, &mut quote_to_input, &mut pane_state.raw_view);
                                     }
                                 });
                         });
@@ -392,6 +392,12 @@ pub fn render_session_pane(
                             );
                             for (idx, qp) in session.queued_prompts.iter().enumerate() {
                                 let preview: String = qp.chars().take(24).collect();
+                                if ui.small_button("바로").on_hover_text("지금 작업을 끊고 바로 보내기").clicked() {
+                                    actions.push(AppAction::SendQueuedNow {
+                                        session_id: session_id.to_string(),
+                                        index: idx,
+                                    });
+                                }
                                 if ui.small_button(format!("{} x", preview)).clicked() {
                                     actions.push(AppAction::RemoveQueued {
                                         session_id: session_id.to_string(),
@@ -520,15 +526,18 @@ pub fn render_session_pane(
                             34.0,
                             palette.text,
                             Color32::TRANSPARENT,
-                            "비어 있으면 'Keep going' 즉시 전송",
+                            "바로 보내기 (비어 있으면 'Keep going')",
                         ) {
                             if pane_state.input.trim().is_empty() && pane_state.attachments.is_empty() {
-                                actions.push(AppAction::SendPrompt {
+                                actions.push(AppAction::SendNow {
                                     session_id: session_id.to_string(),
                                     prompt: "Keep going".to_string(),
                                 });
                             } else {
                                 submit_pane_input(session_id, &mut pane_state, actions);
+                                if let Some(AppAction::SendPrompt { session_id, prompt }) = actions.pop() {
+                                    actions.push(AppAction::SendNow { session_id, prompt });
+                                }
                             }
                         }
 
@@ -603,7 +612,9 @@ fn render_mbta_bubble(
     msg: &crate::model::ChatMessage,
     palette: &Palette,
     quote_out: &mut Option<String>,
+    raw_view: &mut std::collections::HashSet<String>,
 ) -> Option<String> {
+    let raw_on = raw_view.contains(&msg.id);
     let clean_text = strip_ask_markers(&msg.content);
     let mut a2ui_act = None;
 
@@ -627,7 +638,7 @@ fn render_mbta_bubble(
                             }
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(clean_text.as_ref())
+                                    RichText::new(if raw_on { msg.content.as_str() } else { clean_text.as_ref() })
                                         .size(13.0)
                                         .color(palette.user_bubble_text),
                                 )
@@ -642,6 +653,9 @@ fn render_mbta_bubble(
                                 }
                                 if action_square_badge(ui, "P", "입력창에 인용", palette) {
                                     *quote_out = Some(clean_text.to_string());
+                                }
+                                if action_square_badge(ui, "R", "원문(RAW) 보기", palette) && !raw_view.remove(&msg.id) {
+                                    raw_view.insert(msg.id.clone());
                                 }
                             });
                         });
@@ -687,7 +701,13 @@ fn render_mbta_bubble(
                         ui.add_space(4.0);
                     }
 
-                    if let Some(act) = render_markdown(ui, &clean_text, palette.text, palette) {
+                    if raw_on {
+                        ui.add(
+                            egui::Label::new(RichText::new(&msg.content).monospace().size(11.5))
+                                .selectable(true)
+                                .wrap(),
+                        );
+                    } else if let Some(act) = render_markdown(ui, &clean_text, palette.text, palette) {
                         a2ui_act = Some(act);
                     }
 
@@ -699,6 +719,9 @@ fn render_mbta_bubble(
                         }
                         if action_square_badge(ui, "P", "입력창에 인용", palette) {
                             *quote_out = Some(clean_text.to_string());
+                        }
+                        if action_square_badge(ui, "R", "원문(RAW) 보기", palette) && !raw_view.remove(&msg.id) {
+                            raw_view.insert(msg.id.clone());
                         }
                         if msg.input_tokens > 0 || msg.output_tokens > 0 {
                             ui.label(

@@ -14,6 +14,7 @@ pub enum FilePickerTarget {
     SettingsCustomFont,
     SettingsWikiDir,
     ChatAttachFile,
+    RenameWorkDir,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

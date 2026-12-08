@@ -37,10 +37,41 @@ pub fn render_markdown(
                 if let Some(act) = render_a2ui_block(ui, &code_body, palette) {
                     a2ui_action = Some(act);
                 }
+            } else if let Some(graph) = (lang == "mermaid")
+                .then(|| crate::ui::mermaid::parse(&code_body))
+                .flatten()
+            {
+                crate::ui::mermaid::render(ui, &graph, palette);
             } else {
                 render_code_block(ui, &lang, &code_body, palette);
             }
             continue;
+        }
+
+        // 1-2. 여러 줄 수식 ($$ ... $$, \[ ... \])
+        if let Some((open, close)) = [("$$", "$$"), ("\\[", "\\]")]
+            .into_iter()
+            .find(|(open, _)| trimmed.starts_with(open))
+        {
+            let mut body = trimmed[open.len()..].to_string();
+            let mut j = i;
+            while !body.contains(close) && j + 1 < lines.len() {
+                j += 1;
+                body.push('\n');
+                body.push_str(lines[j]);
+            }
+            if let Some(end) = body.find(close) {
+                let formula = crate::ui::math::to_unicode(body[..end].trim());
+                ui.vertical_centered(|ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(formula).size(14.5).color(base_color))
+                            .selectable(true)
+                            .wrap(),
+                    );
+                });
+                i = j + 1;
+                continue;
+            }
         }
 
         // 2. 마크다운 표 (| ... |)
@@ -145,7 +176,7 @@ pub fn render_markdown(
 fn render_inline_rich(ui: &mut Ui, line: &str, base_color: Color32, palette: &Palette) {
     // 링크가 포함된 줄이면 클릭 가능한 링크 버튼을 함께 제공
     let links = extract_links(line);
-    let job = build_inline_layout_job(line, base_color, palette);
+    let job = build_inline_layout_job(&crate::ui::math::inline(line), base_color, palette);
     ui.add(egui::Label::new(job).selectable(true).wrap());
 
     if !links.is_empty() {

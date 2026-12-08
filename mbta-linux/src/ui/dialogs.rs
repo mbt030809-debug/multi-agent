@@ -28,7 +28,9 @@ pub fn render_all_dialogs(
     render_handoff_dialog(app, ctx, palette);
     render_orch_editor_dialog(app, ctx, palette);
     render_wiki_dialog(app, ctx, palette, actions);
-    render_rename_dialog(app, ctx);
+    render_rename_dialog(app, ctx, palette, actions);
+    render_delete_dialog(app, ctx, palette, actions);
+    render_permission_dialog(app, ctx, palette);
 
     // 내장 파일/폴더 탐색기
     if let Some(mut picker) = app.file_picker.take() {
@@ -59,6 +61,9 @@ pub fn render_all_dialogs(
                     save_settings(&app.settings);
                     app.wiki_store = WikiStore::load(&app.settings.wiki_dir);
                 }
+                FilePickerTarget::RenameWorkDir => {
+                    app.rename_dir = path;
+                }
                 FilePickerTarget::ChatAttachFile => {
                     let target_sid = if app.active_pane_secondary {
                         app.secondary_session_id.clone()
@@ -86,6 +91,7 @@ fn close_top_dialog_on_escape(app: &mut MbtAApp, ctx: &egui::Context) {
         return;
     }
     if app.file_picker.take().is_some()
+        || app.pending_delete.take().is_some()
         || app.rename_session_id.take().is_some()
         || std::mem::take(&mut app.show_wiki)
         || app.orch_editor_session_id.take().is_some()
@@ -746,25 +752,57 @@ fn render_wiki_mini_graph(ui: &mut egui::Ui, note: &crate::wiki::WikiNote, palet
     );
 }
 
-fn render_rename_dialog(app: &mut MbtAApp, ctx: &egui::Context) {
+fn render_rename_dialog(
+    app: &mut MbtAApp,
+    ctx: &egui::Context,
+    palette: &Palette,
+    actions: &mut Vec<AppAction>,
+) {
     let Some(sid) = app.rename_session_id.clone() else {
         return;
     };
     let mut open = true;
-    egui::Window::new("세션 이름 변경")
+    egui::Window::new("세션 이름 · 폴더 변경")
         .open(&mut open)
         .collapsible(false)
         .pivot(egui::Align2::CENTER_CENTER)
         .default_pos(ctx.screen_rect().center())
-        .default_width(340.0)
+        .default_width(420.0)
         .show(ctx, |ui| {
+            ui.label(RichText::new("세션 이름").size(11.5).color(palette.text_muted));
             let r = singleline_input(ui, &mut app.rename_draft, None, "새 세션 이름");
-            let submit = ui.button("저장").clicked()
+            ui.add_space(4.0);
+            let _ = path_picker_row(
+                ui,
+                "작업 폴더",
+                &mut app.rename_dir,
+                "~/프로젝트",
+                FilePickerTarget::RenameWorkDir,
+                FilePickerMode::Directory,
+                &app.settings.default_work_dir,
+                None,
+                palette,
+                actions,
+            );
+            ui.label(
+                RichText::new("폴더를 바꾸면 Claude 대화 맥락은 새로 시작합니다.")
+                    .size(11.0)
+                    .color(palette.text_muted),
+            );
+            ui.add_space(6.0);
+            let submit = primary_button(ui, "저장", true, palette)
                 || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
             if submit && !app.rename_draft.trim().is_empty() {
                 let next_title = app.rename_draft.trim().to_string();
+                let next_dir = app.rename_dir.trim().to_string();
+                let busy = app.is_sending(&sid);
                 if let Some(s) = app.find_session_mut(&sid) {
                     s.title = next_title;
+                    if !busy && s.work_dir != next_dir {
+                        s.work_dir = next_dir;
+                        s.worktree_path.clear();
+                        s.cli_session_id.clear();
+                    }
                     save_sessions(&app.sessions);
                 }
                 app.rename_session_id = None;
@@ -773,6 +811,65 @@ fn render_rename_dialog(app: &mut MbtAApp, ctx: &egui::Context) {
     if !open {
         app.rename_session_id = None;
     }
+}
+
+fn render_delete_dialog(
+    app: &mut MbtAApp,
+    ctx: &egui::Context,
+    palette: &Palette,
+    actions: &mut Vec<AppAction>,
+) {
+    let Some(sid) = app.pending_delete.clone() else {
+        return;
+    };
+    let title = app.find_session(&sid).map(|s| s.title.clone()).unwrap_or_default();
+    egui::Window::new("세션 삭제")
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .show(ctx, |ui| {
+            ui.label(format!("'{}' 세션을 삭제할까요?", title));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.button(RichText::new("삭제").color(palette.danger)).clicked() {
+                    actions.push(AppAction::ConfirmDeleteSession(sid.clone()));
+                    app.pending_delete = None;
+                }
+                if ui.button("취소").clicked() {
+                    app.pending_delete = None;
+                }
+            });
+        });
+}
+
+/// 실행 중 권한 요청. 닫기 버튼 없이 허용/거부만 받는다.
+fn render_permission_dialog(app: &MbtAApp, ctx: &egui::Context, palette: &Palette) {
+    let Some(req) = crate::claude::pending_permission() else {
+        return;
+    };
+    let base_id = req.session_id.split(':').next().unwrap_or_default();
+    let title = app.find_session(base_id).map(|s| s.title.clone()).unwrap_or_default();
+    egui::Window::new("권한 확인")
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            ui.set_max_width(460.0);
+            ui.label(format!("'{}' 에서 {} 도구를 실행하려고 합니다.", title, req.tool));
+            egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(&req.detail).monospace().size(11.5)).wrap());
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if primary_button(ui, "허용", true, palette) {
+                    crate::claude::answer_permission(&req.id, true);
+                }
+                if ui.button("거부").clicked() {
+                    crate::claude::answer_permission(&req.id, false);
+                }
+            });
+        });
 }
 
 fn render_search_dialog(
