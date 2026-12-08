@@ -1,8 +1,9 @@
 use crate::clipboard::{handle_linux_paste_output, singleline_input};
 use crate::icons::{icon_button, paint_inline_icon, IconKind};
-use crate::model::{folder_display_name, MessageRole, EFFORT_LEVELS, SLASH_COMMANDS};
+use crate::model::{folder_display_name, MessageRole, SLASH_COMMANDS};
 use crate::quick_replies::{detect_question_prompt, strip_ask_markers, toggle_choice};
 use crate::theme::Palette;
+use crate::ui::common::{model_effort_picker, notice_banner, paint_app_icon};
 use crate::ui::file_picker::{FilePickerMode, FilePickerTarget};
 use crate::ui::markdown::render_markdown;
 use crate::ui::{AppAction, MbtAApp, PaneUiState};
@@ -51,7 +52,9 @@ pub fn render_session_pane(
         .collect();
     let is_split = app.settings.split_mode != crate::model::SplitMode::Single;
     let default_work_dir = app.settings.default_work_dir.clone();
+    let cli_connected = app.claude_cli_status.is_ok();
     let discovered_models = &app.discovered_models;
+    let app_icon = app.app_icon.as_ref();
     let session = &app.sessions[sess_idx];
 
     egui::Frame::none()
@@ -93,84 +96,16 @@ pub fn render_session_pane(
                         }
 
                         if show_model_controls {
-                            if app.claude_cli_status.is_err() {
-                                if ui
-                                    .small_button(
-                                        RichText::new("Claude 미연결")
-                                            .size(11.0)
-                                            .color(palette.danger),
-                                    )
-                                    .clicked()
-                                {
-                                    actions.push(AppAction::OpenSettingsDialog);
-                                }
-                            } else {
-                                let model_label = if session.selected_model.is_empty() {
-                                    "기본 모델".to_string()
-                                } else {
-                                    session.selected_model.chars().take(16).collect()
-                                };
-                                ui.menu_button(
-                                    RichText::new(format!("{} v", model_label))
-                                        .size(11.0)
-                                        .color(palette.primary),
-                                    |ui| {
-                                        if ui
-                                            .selectable_label(
-                                                session.selected_model.is_empty(),
-                                                "기본 모델",
-                                            )
-                                            .clicked()
-                                        {
-                                            actions.push(AppAction::UpdateModel {
-                                                session_id: session_id.to_string(),
-                                                model: String::new(),
-                                            });
-                                            ui.close_menu();
-                                        }
-                                        for m in discovered_models {
-                                            if ui
-                                                .selectable_label(session.selected_model == *m, m)
-                                                .clicked()
-                                            {
-                                                actions.push(AppAction::UpdateModel {
-                                                    session_id: session_id.to_string(),
-                                                    model: m.clone(),
-                                                });
-                                                ui.close_menu();
-                                            }
-                                        }
-                                    },
-                                );
-
-                                let eff_label = if session.selected_effort.is_empty() {
-                                    "effort"
-                                } else {
-                                    &session.selected_effort
-                                };
-                                ui.menu_button(
-                                    RichText::new(format!("{} v", eff_label))
-                                        .size(11.0)
-                                        .color(palette.secondary),
-                                    |ui| {
-                                        for (id, label) in EFFORT_LEVELS {
-                                            if ui
-                                                .selectable_label(
-                                                    session.selected_effort == *id,
-                                                    *label,
-                                                )
-                                                .clicked()
-                                            {
-                                                actions.push(AppAction::UpdateEffort {
-                                                    session_id: session_id.to_string(),
-                                                    effort: (*id).to_string(),
-                                                });
-                                                ui.close_menu();
-                                            }
-                                        }
-                                    },
-                                );
-                            }
+                            model_effort_picker(
+                                ui,
+                                session_id,
+                                &session.selected_model,
+                                &session.selected_effort,
+                                cli_connected,
+                                discovered_models,
+                                palette,
+                                actions,
+                            );
                         }
 
                         // 작업 폴더 칩 (클릭 시 Git 워크스페이스)
@@ -400,7 +335,7 @@ pub fn render_session_pane(
                                     if session.messages.is_empty() && streaming_text.is_none() {
                                         ui.add_space(48.0);
                                         ui.vertical_centered(|ui| {
-                                            paint_inline_icon(ui, IconKind::ClaudeSpark, 24.0, palette.warning);
+                                            paint_app_icon(ui, app_icon, 52.0, 12.0);
                                         });
                                     }
 
@@ -445,29 +380,13 @@ pub fn render_session_pane(
                 });
             }
 
-            // 4. NoticeBar (CLI 미감지 / 진행 중 상태)
+            // 4. NoticeBar (공통 notice_banner 컴포넌트)
             if cli_err.is_some() {
-                egui::Frame::none()
-                    .fill(palette.surface)
-                    .stroke(Stroke::new(1.0, palette.danger.linear_multiply(0.45)))
-                    .inner_margin(egui::Margin::symmetric(10.0, 4.0))
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new("Claude CLI 미연결")
-                                    .size(11.5)
-                                    .color(palette.danger),
-                            );
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("설정").clicked() {
-                                    actions.push(AppAction::OpenSettingsDialog);
-                                }
-                            });
-                        });
-                    });
+                if notice_banner(ui, "Claude CLI 미연결", palette.danger, Some("설정"), palette) {
+                    actions.push(AppAction::OpenSettingsDialog);
+                }
             } else if let Some(status) = status_line {
-                render_notice_bar(ui, &format!("작업 중 - {}", status), palette.warning, palette.surface);
+                let _ = notice_banner(ui, &format!("작업 중 - {}", status), palette.warning, None, palette);
             }
 
             // 5. 질문창 (QuickReplies 패널)
@@ -584,18 +503,22 @@ pub fn render_session_pane(
                         let right_btns_w = if sending { 124.0 } else { 90.0 };
                         let input_w = (ui.available_width() - right_btns_w).max(100.0);
 
-                        egui::Frame::none()
+                        let mut input_id: Option<egui::Id> = None;
+                        let box_resp = egui::Frame::none()
                             .fill(palette.surface_variant.linear_multiply(0.35))
                             .stroke(Stroke::new(1.0, palette.outline.linear_multiply(0.5)))
                             .rounding(Rounding::same(8.0))
-                            .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+                            .inner_margin(egui::Margin::symmetric(8.0, 6.0))
                             .show(ui, |ui| {
+                                ui.set_min_width((input_w - 16.0).max(80.0));
+                                ui.set_min_height(26.0);
                                 let out = egui::TextEdit::multiline(&mut pane_state.input)
                                     .frame(false)
                                     .hint_text("메세지 입력")
                                     .desired_rows(1)
-                                    .desired_width((input_w - 18.0).max(80.0))
+                                    .min_size(egui::vec2((input_w - 18.0).max(80.0), 26.0))
                                     .show(ui);
+                                input_id = Some(out.response.id);
                                 handle_linux_paste_output(ui, &out, &mut pane_state.input);
 
                                 let enter_send = out.response.has_focus()
@@ -605,7 +528,14 @@ pub fn render_session_pane(
                                 if enter_send {
                                     submit_pane_input(session_id, &mut pane_state, actions);
                                 }
-                            });
+                            })
+                            .response;
+                        // 입력 박스 여백 어디를 클릭해도 텍스트 입력창에 즉시 포커스 부여
+                        if box_resp.clicked() {
+                            if let Some(id) = input_id {
+                                ui.memory_mut(|m| m.request_focus(id));
+                            }
+                        }
 
                         // Keep going / 즉시 전송
                         if icon_button(

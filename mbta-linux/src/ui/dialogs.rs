@@ -6,6 +6,7 @@ use crate::model::{
 };
 use crate::storage::{load_claude_jsonl_messages, save_sessions, save_settings};
 use crate::theme::Palette;
+use crate::ui::common::{chip_button, path_picker_row, primary_button};
 use crate::ui::file_picker::{render_file_picker, FilePickerMode, FilePickerTarget};
 use crate::ui::markdown::render_markdown;
 use crate::ui::{AppAction, MbtAApp};
@@ -88,109 +89,109 @@ fn render_new_session_dialog(
         return;
     }
     let mut open = app.show_new_session;
-    egui::Window::new("새 Claude Code 세션")
+    egui::Window::new("새 세션")
         .open(&mut open)
         .collapsible(false)
-        .default_width(520.0)
+        .default_width(480.0)
         .show(ctx, |ui| {
-            ui.label("제목");
-            let _ = singleline_input(ui, &mut app.new_title, None, "새 대화");
-            ui.add_space(6.0);
+            // 어차피 Claude Code 전용이므로 작업 폴더만 선택하면 바로 생성!
+            let _ = path_picker_row(
+                ui,
+                "작업 폴더",
+                &mut app.new_work_dir,
+                "~/프로젝트",
+                FilePickerTarget::NewSessionWorkDir,
+                FilePickerMode::Directory,
+                &app.settings.default_work_dir,
+                None,
+                palette,
+                actions,
+            );
 
-            ui.label("작업 폴더");
-            ui.horizontal(|ui| {
-                let w = (ui.available_width() - 88.0).max(160.0);
-                let _ = singleline_input(ui, &mut app.new_work_dir, Some(w), "~/프로젝트");
-                if ui.button("찾아보기").clicked() {
-                    actions.push(AppAction::OpenFilePicker {
-                        target: FilePickerTarget::NewSessionWorkDir,
-                        mode: FilePickerMode::Directory,
-                        initial_path: app.new_work_dir.clone(),
-                    });
-                }
-            });
-            ui.add_space(6.0);
+            // 최근 폴더 원클릭으로 바로 세션 생성
+            if !app.settings.recent_dirs.is_empty() {
+                ui.add_space(4.0);
+                let recent = app.settings.recent_dirs.clone();
+                ui.horizontal_wrapped(|ui| {
+                    for rd in recent.iter().take(5) {
+                        let short = crate::model::folder_display_name(rd);
+                        if chip_button(ui, &short, None, palette.text_muted, palette) {
+                            app.new_work_dir = rd.clone();
+                            app.new_title = short;
+                            app.create_new_session();
+                            return;
+                        }
+                    }
+                });
+            }
 
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut app.new_is_orch, "오케스트레이션 모드 (메인 + 서브 Claude)");
-                if app.new_is_orch {
-                    ui.label("서브 수:");
-                    ui.add(egui::DragValue::new(&mut app.new_sub_count).range(1..=5));
-                }
-            });
             ui.add_space(8.0);
-
             ui.horizontal(|ui| {
-                if ui.button(RichText::new("새 세션 만들기").strong()).clicked() {
+                if primary_button(ui, "만들기", true, palette) {
+                    if app.new_title.trim().is_empty() {
+                        app.new_title = crate::model::folder_display_name(&app.new_work_dir);
+                    }
                     app.create_new_session();
                 }
-                if ui.button("취소").clicked() {
+                if chip_button(ui, "취소", None, palette.text_muted, palette) {
                     app.show_new_session = false;
                 }
             });
 
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("기존 Claude 세션")
-                        .strong()
-                        .color(palette.primary),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("새로고침").clicked() {
+            // 기존 Claude 세션 불러오기는 접이식으로 깔끔하게 분리
+            ui.add_space(6.0);
+            egui::CollapsingHeader::new(
+                RichText::new(format!("기존 세션 불러오기 ({})", app.existing_claude_sessions.len()))
+                    .size(11.5)
+                    .color(palette.text_muted),
+            )
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let _ = singleline_input(ui, &mut app.existing_filter, Some(300.0), "검색...");
+                    if chip_button(ui, "새로고침", None, palette.text_muted, palette) {
                         app.existing_claude_sessions = crate::storage::scan_claude_sessions(50);
                     }
                 });
-            });
-            let _ = singleline_input(ui, &mut app.existing_filter, None, "기존 세션 제목·경로 필터...");
-            ui.add_space(4.0);
-
-            let filt = app.existing_filter.trim().to_lowercase();
-            egui::ScrollArea::vertical().max_height(210.0).show(ui, |ui| {
-                let existing = app.existing_claude_sessions.clone();
-                let mut count = 0;
-                for item in existing {
-                    if !filt.is_empty()
-                        && !item.title.to_lowercase().contains(&filt)
-                        && !item.cwd.to_lowercase().contains(&filt)
-                    {
-                        continue;
-                    }
-                    count += 1;
-                    ui.horizontal(|ui| {
-                        if ui.button("열기").clicked() {
-                            let mut s = AgentSession::new(item.title.clone(), item.cwd.clone());
-                            s.cli_session_id = item.session_id.clone();
-                            s.selected_model = app.settings.default_model.clone();
-                            s.selected_effort = app.settings.default_effort.clone();
-                            s.permission_mode = app.settings.default_permission_mode.clone();
-                            s.messages = load_claude_jsonl_messages(&item.jsonl_path, 40);
-                            let id = s.id.clone();
-                            app.sessions.push(s);
-                            app.primary_session_id = Some(id);
-                            save_sessions(&app.sessions);
-                            app.show_new_session = false;
+                ui.add_space(4.0);
+                let filt = app.existing_filter.trim().to_lowercase();
+                egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                    let existing = app.existing_claude_sessions.clone();
+                    for item in existing {
+                        if !filt.is_empty()
+                            && !item.title.to_lowercase().contains(&filt)
+                            && !item.cwd.to_lowercase().contains(&filt)
+                        {
+                            continue;
                         }
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new(&item.title).size(12.5));
-                            if !item.cwd.is_empty() {
-                                ui.label(
-                                    RichText::new(&item.cwd)
-                                        .size(10.5)
-                                        .color(palette.text_muted),
-                                );
+                        ui.horizontal(|ui| {
+                            if chip_button(ui, "열기", None, palette.primary, palette) {
+                                let mut s = AgentSession::new(item.title.clone(), item.cwd.clone());
+                                s.cli_session_id = item.session_id.clone();
+                                s.selected_model = app.settings.default_model.clone();
+                                s.selected_effort = app.settings.default_effort.clone();
+                                s.permission_mode = app.settings.default_permission_mode.clone();
+                                s.messages = load_claude_jsonl_messages(&item.jsonl_path, 40);
+                                let id = s.id.clone();
+                                app.sessions.push(s);
+                                app.primary_session_id = Some(id);
+                                save_sessions(&app.sessions);
+                                app.show_new_session = false;
                             }
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(&item.title).size(12.0));
+                                if !item.cwd.is_empty() {
+                                    ui.label(
+                                        RichText::new(&item.cwd)
+                                            .size(10.0)
+                                            .color(palette.text_muted),
+                                    );
+                                }
+                            });
                         });
-                    });
-                    ui.separator();
-                }
-                if count == 0 {
-                    ui.label(
-                        RichText::new("표시할 기존 Claude CLI 세션이 없습니다.")
-                            .size(11.5)
-                            .color(palette.text_muted),
-                    );
-                }
+                        ui.separator();
+                    }
+                });
             });
         });
     if !open {
@@ -233,26 +234,20 @@ fn render_settings_dialog(
                 });
 
                 ui.separator();
-                ui.label("Claude CLI 경로");
-                ui.horizontal(|ui| {
-                    let w = (ui.available_width() - 160.0).max(160.0);
-                    let _ = singleline_input(
-                        ui,
-                        &mut app.settings.claude_bin,
-                        Some(w),
-                        "which claude 결과 (예: ~/.local/bin/claude)",
-                    );
-                    if ui.button("찾아보기").clicked() {
-                        actions.push(AppAction::OpenFilePicker {
-                            target: FilePickerTarget::SettingsClaudeBin,
-                            mode: FilePickerMode::File,
-                            initial_path: app.settings.claude_bin.clone(),
-                        });
-                    }
-                    if ui.button("확인").clicked() {
-                        app.trigger_cli_probe(ctx);
-                    }
-                });
+                if path_picker_row(
+                    ui,
+                    "Claude CLI 경로",
+                    &mut app.settings.claude_bin,
+                    "which claude 결과 (예: ~/.local/bin/claude)",
+                    FilePickerTarget::SettingsClaudeBin,
+                    FilePickerMode::File,
+                    "~/.local/bin",
+                    Some("확인"),
+                    palette,
+                    actions,
+                ) {
+                    app.trigger_cli_probe(ctx);
+                }
                 match &app.claude_cli_status {
                     Ok(v) => {
                         ui.label(RichText::new(format!("감지됨: {}", v)).color(palette.success));
@@ -263,18 +258,18 @@ fn render_settings_dialog(
                 }
 
                 ui.add_space(6.0);
-                ui.label("기본 작업 폴더");
-                ui.horizontal(|ui| {
-                    let w = (ui.available_width() - 88.0).max(160.0);
-                    let _ = singleline_input(ui, &mut app.settings.default_work_dir, Some(w), "~");
-                    if ui.button("찾아보기").clicked() {
-                        actions.push(AppAction::OpenFilePicker {
-                            target: FilePickerTarget::SettingsDefaultWorkDir,
-                            mode: FilePickerMode::Directory,
-                            initial_path: app.settings.default_work_dir.clone(),
-                        });
-                    }
-                });
+                let _ = path_picker_row(
+                    ui,
+                    "기본 작업 폴더",
+                    &mut app.settings.default_work_dir,
+                    "~",
+                    FilePickerTarget::SettingsDefaultWorkDir,
+                    FilePickerMode::Directory,
+                    "~",
+                    None,
+                    palette,
+                    actions,
+                );
 
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -349,17 +344,18 @@ fn render_settings_dialog(
                 ui.separator();
                 ui.label(RichText::new("LLM Wiki").strong());
                 ui.checkbox(&mut app.settings.wiki_enabled, "자동 조회 연동");
-                ui.horizontal(|ui| {
-                    let w = (ui.available_width() - 88.0).max(160.0);
-                    let _ = singleline_input(ui, &mut app.settings.wiki_dir, Some(w), "~/llm-wiki");
-                    if ui.button("찾아보기").clicked() {
-                        actions.push(AppAction::OpenFilePicker {
-                            target: FilePickerTarget::SettingsWikiDir,
-                            mode: FilePickerMode::Directory,
-                            initial_path: app.settings.wiki_dir.clone(),
-                        });
-                    }
-                });
+                let _ = path_picker_row(
+                    ui,
+                    "위키 폴더",
+                    &mut app.settings.wiki_dir,
+                    "~/llm-wiki",
+                    FilePickerTarget::SettingsWikiDir,
+                    FilePickerMode::Directory,
+                    "~",
+                    None,
+                    palette,
+                    actions,
+                );
 
                 ui.separator();
                 ui.label("추가 시스템 프롬프트");
@@ -370,25 +366,21 @@ fn render_settings_dialog(
                 handle_linux_paste_output(ui, &out_sys, &mut app.settings.extra_system_prompt);
 
                 ui.add_space(6.0);
-                ui.label("한글 폰트");
-                ui.horizontal(|ui| {
-                    let w = (ui.available_width() - 88.0).max(160.0);
-                    let _ = singleline_input(ui, &mut app.settings.custom_font_path, Some(w), "");
-                    if ui.button("찾아보기").clicked() {
-                        actions.push(AppAction::OpenFilePicker {
-                            target: FilePickerTarget::SettingsCustomFont,
-                            mode: FilePickerMode::File,
-                            initial_path: if app.settings.custom_font_path.is_empty() {
-                                "/usr/share/fonts".to_string()
-                            } else {
-                                app.settings.custom_font_path.clone()
-                            },
-                        });
-                    }
-                });
+                let _ = path_picker_row(
+                    ui,
+                    "한글 폰트",
+                    &mut app.settings.custom_font_path,
+                    "",
+                    FilePickerTarget::SettingsCustomFont,
+                    FilePickerMode::File,
+                    "/usr/share/fonts",
+                    None,
+                    palette,
+                    actions,
+                );
 
                 ui.add_space(8.0);
-                if ui.button(RichText::new("저장").strong()).clicked() {
+                if primary_button(ui, "저장", true, palette) {
                     save_settings(&app.settings);
                     app.trigger_cli_probe(ctx);
                     app.show_settings = false;

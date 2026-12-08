@@ -1,4 +1,5 @@
 pub mod a2ui;
+pub mod common;
 pub mod dialogs;
 pub mod file_picker;
 pub mod markdown;
@@ -11,7 +12,8 @@ use crate::claude::{
 };
 use crate::git_ops::GitWorkspaceStatus;
 use crate::handoff::{build_handoff_payload, build_imported_preview_messages, HandoffMode};
-use crate::icons::{icon_button, paint_inline_icon, IconKind};
+use crate::icons::{icon_button, IconKind};
+use crate::ui::common::{load_app_icon_texture, paint_app_icon};
 use crate::model::{
     AgentSession, AppSettings, ChatMessage, LayoutMode, MessageRole, SplitMode, SubAgentConfig,
     SubagentRun,
@@ -125,6 +127,7 @@ pub struct MbtAApp {
     pub handoff_extra: String,
 
     pub file_picker: Option<FilePickerState>,
+    pub app_icon: Option<egui::TextureHandle>,
 }
 
 impl MbtAApp {
@@ -145,6 +148,8 @@ impl MbtAApp {
         let (event_tx, event_rx) = mpsc::channel();
         let (sub_tx, sub_rx) = mpsc::channel();
         let (probe_tx, probe_rx) = mpsc::channel();
+
+        let app_icon = load_app_icon_texture(&ctx);
 
         // GUI 기동 지연 0ms: CLI 연결 및 모델 목록은 백그라운드 스레드에서 비동기 조회
         spawn_cli_probe(settings.claude_bin.clone(), probe_tx.clone(), ctx);
@@ -198,6 +203,7 @@ impl MbtAApp {
             handoff_mode: HandoffMode::Full,
             handoff_extra: String::new(),
             file_picker: None,
+            app_icon,
         }
     }
 
@@ -750,7 +756,7 @@ impl eframe::App for MbtAApp {
                 let titlebar_rect = ui.max_rect();
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    paint_inline_icon(ui, IconKind::ClaudeSpark, 14.0, palette.warning);
+                    paint_app_icon(ui, self.app_icon.as_ref(), 18.0, 4.0);
                     ui.label(
                         egui::RichText::new("MbtA")
                             .size(12.0)
@@ -968,7 +974,7 @@ fn handle_frameless_resize(ctx: &egui::Context) {
     let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
         return;
     };
-    let margin = 6.0;
+    let margin = 4.0;
     let left = pos.x <= screen.left() + margin;
     let right = pos.x >= screen.right() - margin;
     let top = pos.y <= screen.top() + margin;

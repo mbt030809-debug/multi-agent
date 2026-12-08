@@ -3,7 +3,6 @@ use egui::{pos2, vec2, Color32, Painter, Pos2, Rect, Rounding, Sense, Stroke, Ui
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IconKind {
-    ClaudeSpark,
     Search,
     Settings,
     Split,
@@ -39,16 +38,6 @@ pub fn draw_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32) 
     let stroke = Stroke::new(sw, color);
 
     match kind {
-        IconKind::ClaudeSpark => {
-            // Claude 6방향 스파크 마크
-            for i in 0..6 {
-                let angle = (i as f32) * std::f32::consts::PI / 3.0;
-                let dx = angle.cos() * r;
-                let dy = angle.sin() * r;
-                painter.line_segment([c, pos2(c.x + dx, c.y + dy)], Stroke::new(sw * 1.1, color));
-            }
-            painter.circle_filled(c, r * 0.22, color);
-        }
         IconKind::Search => {
             let lens_c = pos2(c.x - r * 0.18, c.y - r * 0.18);
             painter.circle_stroke(lens_c, r * 0.58, stroke);

@@ -1,25 +1,24 @@
 use crate::icons::{icon_button, paint_inline_icon, paint_status_badge, IconKind};
-use crate::model::{group_sessions_by_folder, SessionNavEntry, EFFORT_LEVELS};
+use crate::model::{group_sessions_by_folder, SessionNavEntry};
 use crate::quick_replies::detect_question_prompt;
 use crate::theme::Palette;
+use crate::ui::common::model_effort_picker;
 use crate::ui::{AppAction, MbtAApp};
 use egui::{Color32, RichText, Rounding, Sense, Stroke, Ui};
 
-/// MbtA LandscapeSidebar 1:1 포팅 (데스크톱 모드 = 펼침)
-/// 모바일 온/오프는 설정 창 안으로 이동됨.
+/// MbtA LandscapeSidebar (데스크톱 모드 = 펼침)
 pub fn render_desktop_sidebar(
     app: &mut MbtAApp,
     ui: &mut Ui,
     palette: &Palette,
     actions: &mut Vec<AppAction>,
 ) {
-    // 1. 최상단 도구 아이콘 줄 (검색 · 위키 · 분할 · 설정)
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         if icon_button(ui, IconKind::Search, 28.0, palette.text_muted, Color32::TRANSPARENT, "통합 검색 (Ctrl+F)") {
             actions.push(AppAction::OpenSearchDialog);
         }
-        if icon_button(ui, IconKind::Wiki, 28.0, palette.sky_blue, Color32::TRANSPARENT, "LLM Wiki 지식 그래프") {
+        if icon_button(ui, IconKind::Wiki, 28.0, palette.sky_blue, Color32::TRANSPARENT, "LLM Wiki") {
             actions.push(AppAction::OpenWikiDialog);
         }
         if icon_button(
@@ -28,12 +27,12 @@ pub fn render_desktop_sidebar(
             28.0,
             palette.text_muted,
             Color32::TRANSPARENT,
-            &format!("화면 분할 전환 (현재: {})", app.settings.split_mode.label()),
+            &format!("화면 분할 ({})", app.settings.split_mode.label()),
         ) {
             actions.push(AppAction::CycleSplitMode);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if icon_button(ui, IconKind::Settings, 28.0, palette.text_muted, Color32::TRANSPARENT, "설정 (모바일 모드 전환 포함)") {
+            if icon_button(ui, IconKind::Settings, 28.0, palette.text_muted, Color32::TRANSPARENT, "설정") {
                 actions.push(AppAction::OpenSettingsDialog);
             }
         });
@@ -43,7 +42,6 @@ pub fn render_desktop_sidebar(
     ui.separator();
     ui.add_space(4.0);
 
-    // 2. 세션 목록 (같은 폴더 2개 이상 자동 묶음, 1개면 단독 세션)
     let entries = group_sessions_by_folder(&app.sessions);
     let primary_id = app.primary_session_id.clone();
     let secondary_id = app.secondary_session_id.clone();
@@ -158,7 +156,6 @@ pub fn render_desktop_sidebar(
                 }
             }
 
-            // 목록 맨 아래 "+ 새 세션" 아웃라인 카드
             let add_resp = egui::Frame::none()
                 .fill(Color32::TRANSPARENT)
                 .stroke(Stroke::new(1.0, palette.outline.linear_multiply(0.35)))
@@ -181,80 +178,21 @@ pub fn render_desktop_sidebar(
 
     ui.separator();
 
-    // 3. 최하단: 실제 연결된 Claude 경로에서 읽어온 모델만 표시
+    // 공통 model_effort_picker 사용 (중복 제거)
     if let Some(pid) = primary_id {
         if let Some(session) = app.find_session(&pid).cloned() {
             ui.add_space(2.0);
             ui.horizontal(|ui| {
-                if app.claude_cli_status.is_err() {
-                    if ui
-                        .small_button(RichText::new("Claude 미연결 (설정)").size(11.0).color(palette.danger))
-                        .clicked()
-                    {
-                        actions.push(AppAction::OpenSettingsDialog);
-                    }
-                } else {
-                    let model_label = if session.selected_model.is_empty() {
-                        "CLI 기본 모델".to_string()
-                    } else {
-                        session.selected_model.chars().take(15).collect()
-                    };
-
-                    ui.menu_button(
-                        RichText::new(format!("{} v", model_label))
-                            .size(11.0)
-                            .color(palette.primary),
-                        |ui| {
-                            if ui
-                                .selectable_label(session.selected_model.is_empty(), "CLI 기본 모델")
-                                .clicked()
-                            {
-                                actions.push(AppAction::UpdateModel {
-                                    session_id: pid.clone(),
-                                    model: String::new(),
-                                });
-                                ui.close_menu();
-                            }
-                            for m in &app.discovered_models {
-                                if ui
-                                    .selectable_label(session.selected_model == *m, m)
-                                    .clicked()
-                                {
-                                    actions.push(AppAction::UpdateModel {
-                                        session_id: pid.clone(),
-                                        model: m.clone(),
-                                    });
-                                    ui.close_menu();
-                                }
-                            }
-                        },
-                    );
-
-                    let eff_text = if session.selected_effort.is_empty() {
-                        "effort"
-                    } else {
-                        &session.selected_effort
-                    };
-                    ui.menu_button(
-                        RichText::new(format!("{} v", eff_text))
-                            .size(11.0)
-                            .color(palette.secondary),
-                        |ui| {
-                            for (id, label) in EFFORT_LEVELS {
-                                if ui
-                                    .selectable_label(session.selected_effort == *id, *label)
-                                    .clicked()
-                                {
-                                    actions.push(AppAction::UpdateEffort {
-                                        session_id: pid.clone(),
-                                        effort: (*id).to_string(),
-                                    });
-                                    ui.close_menu();
-                                }
-                            }
-                        },
-                    );
-                }
+                model_effort_picker(
+                    ui,
+                    &pid,
+                    &session.selected_model,
+                    &session.selected_effort,
+                    app.claude_cli_status.is_ok(),
+                    &app.discovered_models,
+                    palette,
+                    actions,
+                );
             });
         }
     }
@@ -308,11 +246,12 @@ fn render_sidebar_session_row(
         if indented {
             ui.add_space(10.0);
         }
-        let frame_resp = egui::Frame::none()
+        // 주의: 바깥 Frame에 interact(click)를 걸지 않아 내부 x 삭제 버튼 클릭을 가로채지 않음!
+        egui::Frame::none()
             .fill(bg)
             .stroke(Stroke::new(1.0, border))
             .rounding(Rounding::same(9.0))
-            .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+            .inner_margin(egui::Margin::symmetric(8.0, 5.0))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
@@ -327,9 +266,13 @@ fn render_sidebar_session_row(
                         );
                     }
 
-                    let title_resp = ui.add(
+                    // 제목 영역이 남은 가로폭 전체를 차지해 어디를 눌러도 선택 + 우클릭 메뉴 작동
+                    let title_w = (ui.available_width() - 22.0).max(60.0);
+                    let title_str = if s.title.trim().is_empty() { "세션" } else { &s.title };
+                    let title_resp = ui.add_sized(
+                        [title_w, 20.0],
                         egui::Label::new(
-                            RichText::new(if s.title.trim().is_empty() { "세션" } else { &s.title })
+                            RichText::new(title_str)
                                 .size(12.0)
                                 .strong()
                                 .color(content_col),
@@ -340,51 +283,43 @@ fn render_sidebar_session_row(
                     if title_resp.clicked() {
                         row_clicked = true;
                     }
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if icon_button(ui, IconKind::Close, 16.0, content_col, Color32::TRANSPARENT, "세션 삭제") {
-                            delete_clicked = true;
+                    title_resp.context_menu(|ui| {
+                        if ui.button("이름 변경").clicked() {
+                            actions.push(AppAction::OpenRenameDialog(sid.to_string()));
+                            ui.close_menu();
+                        }
+                        if ui.button("보조 창(분할)에서 열기").clicked() {
+                            actions.push(AppAction::SelectSession {
+                                session_id: sid.to_string(),
+                                secondary: true,
+                            });
+                            ui.close_menu();
+                        }
+                        if ui.button("위로 이동").clicked() {
+                            actions.push(AppAction::MoveSession {
+                                session_id: sid.to_string(),
+                                up: true,
+                            });
+                            ui.close_menu();
+                        }
+                        if ui.button("아래로 이동").clicked() {
+                            actions.push(AppAction::MoveSession {
+                                session_id: sid.to_string(),
+                                up: false,
+                            });
+                            ui.close_menu();
+                        }
+                        if ui.button("세션 삭제").clicked() {
+                            actions.push(AppAction::DeleteSession(sid.to_string()));
+                            ui.close_menu();
                         }
                     });
-                });
-            })
-            .response
-            .interact(Sense::click());
 
-        if frame_resp.clicked() {
-            row_clicked = true;
-        }
-        frame_resp.context_menu(|ui| {
-            if ui.button("이름 변경").clicked() {
-                actions.push(AppAction::OpenRenameDialog(sid.to_string()));
-                ui.close_menu();
-            }
-            if ui.button("보조 창(분할)에서 열기").clicked() {
-                actions.push(AppAction::SelectSession {
-                    session_id: sid.to_string(),
-                    secondary: true,
+                    if icon_button(ui, IconKind::Close, 18.0, content_col, Color32::TRANSPARENT, "세션 삭제") {
+                        delete_clicked = true;
+                    }
                 });
-                ui.close_menu();
-            }
-            if ui.button("위로 이동").clicked() {
-                actions.push(AppAction::MoveSession {
-                    session_id: sid.to_string(),
-                    up: true,
-                });
-                ui.close_menu();
-            }
-            if ui.button("아래로 이동").clicked() {
-                actions.push(AppAction::MoveSession {
-                    session_id: sid.to_string(),
-                    up: false,
-                });
-                ui.close_menu();
-            }
-            if ui.button("세션 삭제").clicked() {
-                actions.push(AppAction::DeleteSession(sid.to_string()));
-                ui.close_menu();
-            }
-        });
+            });
     });
 
     if delete_clicked {

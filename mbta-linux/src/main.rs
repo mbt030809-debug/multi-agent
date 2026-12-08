@@ -97,12 +97,16 @@ fn main() -> eframe::Result<()> {
         model::LayoutMode::Mobile => egui::vec2(460.0, 820.0),
     };
 
+    let mut vp = egui::ViewportBuilder::default()
+        .with_title("MbtA")
+        .with_decorations(false) // OS 기본 창 대신 테마와 일치하는 커스텀 타이틀바 사용
+        .with_inner_size(initial_size)
+        .with_min_inner_size(egui::vec2(380.0, 520.0));
+    if let Some(icon) = ui::common::load_window_icon() {
+        vp = vp.with_icon(std::sync::Arc::new(icon));
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("MbtA Linux — Claude Code")
-            .with_decorations(false) // OS 기본 창 대신 테마와 일치하는 커스텀 타이틀바 사용
-            .with_inner_size(initial_size)
-            .with_min_inner_size(egui::vec2(380.0, 520.0)),
+        viewport: vp,
         ..Default::default()
     };
 

@@ -265,7 +265,8 @@ fn render_tab_chip(
     let mut select_clicked = false;
     let mut del_clicked = false;
 
-    let resp = egui::Frame::none()
+    // 바깥 Frame에 interact(click)를 걸지 않아 내부 x 삭제 버튼 클릭을 가로채지 않음!
+    egui::Frame::none()
         .fill(bg)
         .stroke(Stroke::new(1.0, border))
         .rounding(Rounding::same(9.0))
@@ -306,7 +307,7 @@ fn render_tab_chip(
                 if icon_button(
                     ui,
                     IconKind::Close,
-                    14.0,
+                    16.0,
                     text_col,
                     Color32::TRANSPARENT,
                     "세션 삭제",
@@ -314,13 +315,7 @@ fn render_tab_chip(
                     del_clicked = true;
                 }
             });
-        })
-        .response
-        .interact(Sense::click());
-
-    if resp.clicked() {
-        select_clicked = true;
-    }
+        });
 
     if del_clicked {
         actions.push(AppAction::DeleteSession(sid.to_string()));
