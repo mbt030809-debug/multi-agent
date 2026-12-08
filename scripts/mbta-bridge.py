@@ -1739,9 +1739,20 @@ ASK_SYSTEM_PROMPT = (
 )
 
 
-def fetch_agy_models():
+AGY_FALLBACK_MODELS = [
+    "Gemini 4 Neon (Medium)",
+    "Gemini 4 Neon (High)",
+    "Gemini 4 Neon (Low)",
+    "Gemini 4 Hydrogen (Low)",
+    "Claude Sonnet 5.5 (Medium)",
+    "Claude Opus 5.5 (Medium)",
+]
+
+
+def fetch_agy_models_live():
     try:
-        proc = subprocess.run(["agy", "models"], capture_output=True, text=True, timeout=15)
+        _ensure_shared_dbus()
+        proc = subprocess.run(["agy", "models"], capture_output=True, text=True, timeout=25)
         out = []
         for line in (proc.stdout or "").splitlines():
             line = line.strip()
@@ -1754,14 +1765,11 @@ def fetch_agy_models():
             return out
     except Exception:
         pass
-    return [
-        "Gemini 4 Neon (Medium)",
-        "Gemini 4 Neon (High)",
-        "Gemini 4 Neon (Low)",
-        "Gemini 4 Hydrogen (Low)",
-        "Claude Sonnet 5.5 (Medium)",
-        "Claude Opus 5.5 (Medium)",
-    ]
+    return None
+
+
+def fetch_agy_models():
+    return fetch_agy_models_live() or list(AGY_FALLBACK_MODELS)
 
 
 COMMANDS_CACHE = {}
@@ -2808,13 +2816,21 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             from urllib.parse import urlparse, parse_qs
             qs = parse_qs(urlparse(self.path).query)
             kind = (qs.get("kind") or ["agy"])[0]
+            force = (qs.get("force") or ["0"])[0] in ("1", "true", "yes")
             now = time.time()
             cached = MODELS_CACHE.get(kind)
-            if cached and now - cached[0] < 600:
+            if not force and cached and now - cached[0] < 600:
                 models = cached[1]
-            else:
-                models = fetch_claude_models() if kind == "claude" else fetch_agy_models()
+            elif kind == "claude":
+                models = fetch_claude_models()
                 MODELS_CACHE[kind] = (now, models)
+            else:
+                live = fetch_agy_models_live()
+                if live:
+                    models = live
+                    MODELS_CACHE[kind] = (now, models)
+                else:
+                    models = cached[1] if cached else list(AGY_FALLBACK_MODELS)
             self._send_json(200, {"models": models})
         elif self.path.startswith("/quota"):
             from urllib.parse import urlparse, parse_qs

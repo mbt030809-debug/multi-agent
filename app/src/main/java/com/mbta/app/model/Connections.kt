@@ -151,7 +151,7 @@ fun availableModelsFor(connection: AiConnection): List<String> {
     return availableModelsFor(connection.kind)
 }
 
-private val parenEffortRegex = Regex("\\s*\\((Low|Medium|High|Max)\\)\\s*$", RegexOption.IGNORE_CASE)
+private val parenEffortRegex = Regex("\\s*\\((Low|Medium|High|XHigh|Max)\\)\\s*$", RegexOption.IGNORE_CASE)
 
 fun stripParenEffort(model: String): String = model.replace(parenEffortRegex, "").trim()
 
@@ -192,7 +192,7 @@ fun availableEffortsFor(
         .mapNotNull { extractParenEffort(it).ifBlank { null } }
         .distinct()
     if (variantEfforts.size >= 2) {
-        val order = listOf("Low", "Medium", "High", "Max")
+        val order = listOf("Low", "Medium", "High", "XHigh", "Max")
         return variantEfforts.sortedBy { e -> order.indexOfFirst { it.equals(e, ignoreCase = true) }.let { if (it < 0) 99 else it } }
     }
     val urlLower = connection.endpointUrl.lowercase()

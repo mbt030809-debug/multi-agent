@@ -155,17 +155,9 @@ internal fun A2UiBlock(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
-                modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 5.dp, bottom = 10.dp),
+                modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 5.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Text(
-                    text = "A2UI",
-                    fontSize = 7.sp,
-                    lineHeight = 8.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
-                )
-
                 // dataVersion 을 읽어 중첩 데이터 모델 변경 시 재렌더
                 @Suppress("UNUSED_EXPRESSION")
                 dataVersion
@@ -190,6 +182,15 @@ internal fun A2UiBlock(
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
+
+                Text(
+                    text = "A2UI",
+                    fontSize = 7.sp,
+                    lineHeight = 8.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+                    modifier = Modifier.align(Alignment.End)
+                )
             }
         }
     }
