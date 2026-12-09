@@ -518,7 +518,7 @@ fun SessionPane(
                     color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f)
                 ) {
                     Text(
-                        text = "메인",
+                        text = "폴더 메인창",
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onTertiaryContainer,

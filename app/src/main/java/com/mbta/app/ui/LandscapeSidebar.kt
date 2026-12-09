@@ -71,6 +71,7 @@ internal fun LandscapeSidebar(
     sessions: List<AgentSession>,
     sortMode: com.mbta.app.model.SessionSortMode = com.mbta.app.model.SessionSortMode.MANUAL,
     expandedFolderKey: String?,
+    activeFolderKey: String? = null,
     onToggleFolder: (String) -> Unit,
     onFolderClick: (SessionNavEntry.FolderGroup) -> Unit,
     onMoveSession: (String, String) -> Unit,
@@ -135,7 +136,7 @@ internal fun LandscapeSidebar(
                             SidebarSessionRow(
                                 sess = sess,
                                 enabledConnections = enabledConnections,
-                                isSelected = sess.id == primarySession?.id,
+                                isSelected = activeFolderKey == null && sess.id == primarySession?.id,
                                 sending = sendingMap[sess.id] == true,
                                 unreadDone = unreadDoneSessions[sess.id] == true,
                                 hasQuestion = sess.id in webQuestionMap,
@@ -147,7 +148,8 @@ internal fun LandscapeSidebar(
                     }
                     is SessionNavEntry.FolderGroup -> {
                         val isExpanded = expandedFolderKey == entry.folderKey
-                        val hasActive = entry.sessions.any { it.id == primarySession?.id }
+                        val isFolderSelected = activeFolderKey == entry.folderKey
+                        val hasActive = isFolderSelected || (activeFolderKey == null && entry.sessions.any { it.id == primarySession?.id })
                         item(key = entry.key) {
                             Surface(
                                 onClick = { onFolderClick(entry) },
@@ -207,7 +209,7 @@ internal fun LandscapeSidebar(
                                 SidebarSessionRow(
                                     sess = sess,
                                     enabledConnections = enabledConnections,
-                                    isSelected = sess.id == primarySession?.id,
+                                    isSelected = activeFolderKey == null && sess.id == primarySession?.id,
                                     sending = sendingMap[sess.id] == true,
                                     unreadDone = unreadDoneSessions[sess.id] == true,
                                     hasQuestion = sess.id in webQuestionMap,

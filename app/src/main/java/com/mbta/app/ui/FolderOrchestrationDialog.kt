@@ -55,7 +55,7 @@ data class FolderWorkerDraft(
 
 /**
  * 상단 검색(🔍) 옆 오케스트레이션 버튼에서 여는 다이얼로그.
- * 1) 새 폴더에 메인 세션 + 여러 역할 세션을 한 번에 생성하거나
+ * 1) 새 폴더에 여러 역할 세션을 한 번에 생성하고 폴더 메인창으로 열거나
  * 2) 기존 폴더에 역할 세션을 추가해 폴더 단위 오케스트레이션을 구성한다.
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -161,7 +161,7 @@ fun FolderOrchestrationDialog(
                         )
                     } else {
                         ConnPickerRow(
-                            label = "폴더 메인(지휘자) AI",
+                            label = "폴더 메인창 AI",
                             connections = enabledConnections,
                             selectedId = mainConnId,
                             onSelect = { mainConnId = it }
@@ -232,7 +232,7 @@ fun FolderOrchestrationDialog(
                     onDismiss()
                 }
             ) {
-                Text(if (addMode) "폴더에 추가" else "팀 생성 (${workerDrafts.size + 1}개)")
+                Text(if (addMode) "폴더에 추가" else "팀 생성 (${workerDrafts.size}개)")
             }
         },
         dismissButton = {

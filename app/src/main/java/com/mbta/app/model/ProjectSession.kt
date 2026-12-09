@@ -130,7 +130,7 @@ data class AgentSession(
     val role: String = "",
     /** 유저가 역할을 직접 지정했는지 여부 (true면 자동 역할 요약으로 덮어쓰지 않음) */
     val rolePinnedByUser: Boolean = false,
-    /** 폴더 오케스트레이션의 메인(지휘자) 세션 여부 */
+    /** 폴더 전용 메인창의 숨겨진 백업 세션 여부 (세션 목록·폴더 트리에 표시하지 않음) */
     val isFolderMain: Boolean = false,
     /** 자동 역할을 만든 방식의 번호. 낮으면 다음 답변 때 다시 만듦 */
     val autoRoleVersion: Int = 0
@@ -174,10 +174,6 @@ sealed class SessionNavEntry {
     }
     data class FolderGroup(val folderKey: String, val label: String, val sessions: List<AgentSession>) : SessionNavEntry() {
         override val key: String = "f:$folderKey"
-        /** 폴더를 눌렀을 때 열리는 메인(지휘자) 세션 (없으면 첫 세션) */
-        val mainSession: AgentSession? get() = sessions.firstOrNull { it.isFolderMain } ?: sessions.firstOrNull()
-        /** 메인 세션을 제외한 하위 역할 세션 목록 */
-        val workerSessions: List<AgentSession> get() = sessions.filterNot { it.id == mainSession?.id }
     }
 }
 
@@ -212,17 +208,18 @@ fun groupSessionsByFolder(
     sessions: List<AgentSession>,
     sortMode: SessionSortMode = SessionSortMode.MANUAL
 ): List<SessionNavEntry> {
+    val visibleSessions = sessions.filterNot { it.isFolderMain }
     val byFolder = LinkedHashMap<String, MutableList<AgentSession>>()
-    sessions.forEach { s ->
+    visibleSessions.forEach { s ->
         val fk = s.groupFolderKey()
         if (fk.isNotBlank()) byFolder.getOrPut(fk) { mutableListOf() }.add(s)
     }
     val emittedFolders = mutableSetOf<String>()
     val rawEntries = mutableListOf<SessionNavEntry>()
-    sessions.forEach { s ->
+    visibleSessions.forEach { s ->
         val fk = s.groupFolderKey()
         val group = if (fk.isNotBlank()) byFolder[fk] else null
-        if (group != null && (group.size >= 2 || group.any { it.isFolderMain })) {
+        if (group != null && group.size >= 2) {
             if (emittedFolders.add(fk)) {
                 rawEntries.add(SessionNavEntry.FolderGroup(fk, folderDisplayName(fk), sortSessions(group, sortMode)))
             }

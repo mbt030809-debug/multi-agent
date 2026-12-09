@@ -156,7 +156,7 @@ class FolderOrchestrator(
         val effectiveDir = mainSession.effectiveWorkDir(sessionProject.workDir)
         val mainModelFinal = modelWithEffort(mainSession.selectedModel, mainSession.selectedEffort, availableModelsFor(conn))
         val effectiveMainConn = if (mainModelFinal.isNotBlank()) conn.copy(model = mainModelFinal) else conn
-        val agentLabel = "${conn.labelIn(connections)} (폴더 메인)"
+        val agentLabel = "${conn.labelIn(connections)} (폴더 메인창)"
 
         val userMsg = ChatMessage(id = "msg_${UUID.randomUUID()}", role = MessageRole.USER, content = textRaw)
         val placeholderId = "msg_${UUID.randomUUID()}"

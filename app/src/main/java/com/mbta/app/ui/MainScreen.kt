@@ -199,6 +199,7 @@ fun MainScreen(
     var sessionSortMode by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getSessionSortMode(context)) }
     /** 세로·가로에서 현재 펼쳐진 폴더 그룹 키 (null 이면 1줄 유지) */
     var expandedFolderKey by remember { mutableStateOf<String?>(null) }
+    var activeFolderKey by remember { mutableStateOf<String?>(null) }
     /** 특정 폴더 그룹의 '+' 버튼으로 새 세션을 열 때 미리 채울 폴더 경로 */
     var newSessionDefaultFolder by remember { mutableStateOf<String?>(null) }
 
@@ -311,6 +312,7 @@ fun MainScreen(
 
     val enabledConnections = connections.filter { it.enabled }
     val validProjectSessions = sessions.filter { sess ->
+        !sess.isFolderMain &&
         sess.connectionId != null &&
             enabledConnections.any { c -> c.id == sess.connectionId }
     }
@@ -644,6 +646,7 @@ fun MainScreen(
         override fun onDelivering(sourceId: String, targetId: String) {
             // 기다리는 동안 다른 세션으로 옮겼으면 화면은 그대로 둠
             if (activeSessionId == sourceId) {
+                activeFolderKey = null
                 activeSessionId = targetId
                 store.saveActiveSessionId(targetId)
             }
@@ -694,6 +697,7 @@ fun MainScreen(
     /** 새로 만든 세션을 보여줌. 세션 전달이면 원래 화면에서 요약을 진행하고 전달할 때 옮겨 감 */
     fun openCreated(session: AgentSession, transfer: PendingTransfer?) {
         if (transfer == null) {
+            activeFolderKey = null
             activeSessionId = session.id
             store.saveActiveSessionId(session.id)
         } else deliverHandoff(transfer, session.id)
@@ -792,6 +796,7 @@ fun MainScreen(
     /** 알림을 눌렀을 때: 그 세션을 열고, 알림 버튼 답이 있으면 바로 보냄 */
     fun applyNotificationAction(targetSid: String, replyText: String?) {
         val targetSess = sessions.find { it.id == targetSid } ?: return
+        activeFolderKey = null
         activeSessionId = targetSess.id
         store.saveActiveSessionId(targetSess.id)
         unreadDoneSessions.remove(targetSess.id)
@@ -878,38 +883,42 @@ fun MainScreen(
         }
     }
 
-    /** 폴더의 메인 대화창. 자동으로 묶인 폴더처럼 메인이 없으면 빈 메인을 만듦 */
-    fun folderMainSession(entry: SessionNavEntry.FolderGroup): AgentSession? {
-        entry.sessions.firstOrNull { it.isFolderMain }?.let { return it }
-        val base = entry.mainSession ?: return null
-        // 연결이 꺼진 메인이 이미 있으면 또 만들지 않음
-        if (sessionRepo.sessions.any { it.groupFolderKey() == entry.folderKey && it.isFolderMain }) return base
-        val conn = enabledConnections.find { it.id == base.connectionId } ?: return base
+    /** 폴더 전용 메인창의 숨겨진 백업 세션을 찾아오거나 생성 (세션 목록에는 표시되지 않음) */
+    fun folderMainSession(folderKey: String, preferredConn: AiConnection? = null): AgentSession? {
+        val norm = normalizedFolderKey(folderKey)
+        if (norm.isBlank()) return null
+        sessionRepo.sessions.firstOrNull { it.isFolderMain && it.groupFolderKey() == norm }?.let { existing ->
+            return if (preferredConn != null && existing.connectionId != preferredConn.id) {
+                val updated = existing.copy(
+                    connectionId = preferredConn.id,
+                    selectedModel = com.mbta.app.model.initialModelFor(preferredConn)
+                )
+                sessionRepo.updateSession(existing.id) { updated }
+                updated
+            } else existing
+        }
+        val firstMember = validProjectSessions.firstOrNull { it.groupFolderKey() == norm }
+        val conn = preferredConn
+            ?: firstMember?.let { m -> enabledConnections.find { it.id == m.connectionId } }
+            ?: enabledConnections.firstOrNull()
+            ?: return null
         val main = AgentSession(
             id = java.util.UUID.randomUUID().toString(),
-            projectId = base.projectId,
-            title = "${entry.label} (메인)",
+            projectId = firstMember?.projectId ?: "default",
+            title = "${com.mbta.app.model.folderDisplayName(norm).ifBlank { "폴더" }} 메인창",
             connectionId = conn.id,
             selectedModel = com.mbta.app.model.initialModelFor(conn),
-            workDir = entry.folderKey,
+            workDir = norm,
             isFolderMain = true
         )
         sessionRepo.update { it + main }
         return main
     }
 
-    /** 접힌 폴더를 누르면 펼치면서 메인을 열고, 펼친 폴더를 다시 누르면 접음 */
+    /** 폴더명을 누르면 세션 선택이 아니라 해당 폴더의 전용 메인창을 띄움 (펼치기/접기는 화살표로만 동작) */
     fun clickFolder(entry: SessionNavEntry.FolderGroup) {
-        if (expandedFolderKey == entry.folderKey) {
-            expandedFolderKey = null
-            return
-        }
-        expandedFolderKey = entry.folderKey
-        val main = folderMainSession(entry) ?: return
-        unreadDoneSessions.remove(main.id)
-        activeSessionId = main.id
-        store.saveActiveSessionId(main.id)
-        refreshSessionFromRemote(main)
+        activeFolderKey = entry.folderKey
+        folderMainSession(entry.folderKey)?.let { unreadDoneSessions.remove(it.id) }
     }
 
     // 앱을 켜거나 백그라운드에서 돌아오면 종료되지 않은 모든 열려 있는 세션을 바로 리프레시
@@ -1247,6 +1256,7 @@ fun MainScreen(
                 )
                 fun selectSessionFromTab(sess: AgentSession, collapseFolder: Boolean) {
                     unreadDoneSessions.remove(sess.id)
+                    activeFolderKey = null
                     activeSessionId = sess.id
                     store.saveActiveSessionId(sess.id)
                     if (collapseFolder) expandedFolderKey = null
@@ -1285,7 +1295,7 @@ fun MainScreen(
                                     is SessionNavEntry.Single -> {
                                         val sess = entry.session
                                         val conn = enabledConnections.find { it.id == sess.connectionId }
-                                        val isSelected = sess.id == primarySession?.id
+                                        val isSelected = activeFolderKey == null && sess.id == primarySession?.id
                                         Surface(
                                             modifier = Modifier
                                                 .padding(bottom = if (expandedGroup != null) 3.dp else 0.dp)
@@ -1341,7 +1351,8 @@ fun MainScreen(
                                     }
                                     is SessionNavEntry.FolderGroup -> {
                                         val isExpanded = expandedFolderKey == entry.folderKey
-                                        val containsSelected = entry.sessions.any { it.id == primarySession?.id }
+                                        val isFolderSelected = activeFolderKey == entry.folderKey
+                                        val containsSelected = isFolderSelected || (activeFolderKey == null && entry.sessions.any { it.id == primarySession?.id })
                                         val folderShape = if (isExpanded) {
                                             RoundedCornerShape(topStart = 9.dp, topEnd = 9.dp, bottomStart = 0.dp, bottomEnd = 0.dp)
                                         } else {
@@ -1537,7 +1548,7 @@ fun MainScreen(
                             ) {
                             items(expandedGroup.sessions, key = { it.id }) { sess ->
                                 val conn = enabledConnections.find { it.id == sess.connectionId }
-                                val isSelected = sess.id == primarySession?.id
+                                val isSelected = activeFolderKey == null && sess.id == primarySession?.id
                                 Surface(
                                     modifier = Modifier.reorderItem(subReorder, sess.id, Orientation.Horizontal),
                                     onClick = { selectSessionFromTab(sess, collapseFolder = false) },
@@ -1615,6 +1626,7 @@ fun MainScreen(
                 sessions = validProjectSessions,
                 sortMode = sessionSortMode,
                 expandedFolderKey = expandedFolderKey,
+                activeFolderKey = activeFolderKey,
                 onToggleFolder = { fk -> expandedFolderKey = if (expandedFolderKey == fk) null else fk },
                 onFolderClick = { clickFolder(it) },
                 onMoveSession = { from, to -> sessionRepo.updateUnsaved { list -> list.moved(from, to) } },
@@ -1629,6 +1641,7 @@ fun MainScreen(
                 onSettings = { showSettings = true },
                 onSelectSession = { sess ->
                     unreadDoneSessions.remove(sess.id)
+                    activeFolderKey = null
                     activeSessionId = sess.id
                     store.saveActiveSessionId(sess.id)
                     refreshSessionFromRemote(sess)
@@ -1643,12 +1656,21 @@ fun MainScreen(
             )
             VerticalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
         }
+        val activeFolderGroup = remember(validProjectSessions, sessionSortMode, activeFolderKey) {
+            activeFolderKey?.let { fk ->
+                groupSessionsByFolder(validProjectSessions, sessionSortMode)
+                    .filterIsInstance<SessionNavEntry.FolderGroup>()
+                    .find { it.folderKey == fk }
+            }
+        }
+        val folderMainSess = activeFolderGroup?.let { folderMainSession(it.folderKey) }
+        val displayedSession = folderMainSess ?: primarySession
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
         ) {
-            if (primarySession == null) {
+            if (displayedSession == null) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1694,8 +1716,28 @@ fun MainScreen(
                     }
                 }
             } else {
-                val targetSess = primarySession
+                val targetSess = displayedSession
                 val targetConn = enabledConnections.find { it.id == targetSess.connectionId }
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (activeFolderGroup != null && folderMainSess != null) {
+                        FolderMainHeaderBanner(
+                            group = activeFolderGroup,
+                            sendingMap = sendingMap,
+                            unreadDoneSessions = unreadDoneSessions,
+                            onSelectSession = { sess ->
+                                unreadDoneSessions.remove(sess.id)
+                                activeFolderKey = null
+                                activeSessionId = sess.id
+                                store.saveActiveSessionId(sess.id)
+                                refreshSessionFromRemote(sess)
+                            },
+                            onAddSession = {
+                                newSessionDefaultFolder = activeFolderGroup.folderKey
+                                showNewSessionDialog = true
+                            }
+                        )
+                    }
+                    Box(modifier = Modifier.weight(1f)) {
                 SessionPane(
                     drafts = sessionDrafts,
                     showModelControls = !isLandscape,
@@ -1767,7 +1809,7 @@ fun MainScreen(
                             }
                         }
                         // 변경 후 새 폴더가 2개 이상 묶였으면 펼치고, 1개 이하면 접음
-                        val newCount = if (norm.isBlank()) 0 else sessionRepo.sessions.count { it.groupFolderKey() == norm }
+                        val newCount = if (norm.isBlank()) 0 else sessionRepo.sessions.count { !it.isFolderMain && it.groupFolderKey() == norm }
                         expandedFolderKey = if (newCount >= 2) norm else null
                     },
                     onUpdateSessionRole = { newRole, pinnedByUser ->
@@ -1791,6 +1833,8 @@ fun MainScreen(
                     onToggleSkipPermissions = { toggleSkipPermissions(targetSess) },
                     modifier = Modifier.fillMaxSize()
                 )
+                    }
+                }
             }
         }
         }
@@ -1902,9 +1946,10 @@ fun MainScreen(
 
     if (showGlobalSearch) {
         GlobalSearchDialog(
-            activeFolderKey = primarySession?.groupFolderKey().orEmpty(),
-            sessions = sessions,
+            activeFolderKey = activeFolderKey ?: primarySession?.groupFolderKey().orEmpty(),
+            sessions = validProjectSessions,
             onSelectHit = { sessId ->
+                activeFolderKey = null
                 activeSessionId = sessId
                 store.saveActiveSessionId(sessId)
                 unreadDoneSessions.remove(sessId)
@@ -1919,21 +1964,10 @@ fun MainScreen(
         FolderOrchestrationDialog(
             enabledConnections = enabledConnections,
             existingFolders = existingFolders,
-            defaultWorkDir = primarySession?.groupFolderKey().orEmpty().ifBlank { activeWorkDir },
+            defaultWorkDir = activeFolderKey ?: primarySession?.groupFolderKey().orEmpty().ifBlank { activeWorkDir },
             onDismiss = { showFolderOrchDialog = false },
             onCreateBatch = { workDir, mainConn, workers ->
                 val norm = normalizedFolderKey(workDir)
-                val folderLabel = com.mbta.app.model.folderDisplayName(norm).ifBlank { "폴더" }
-                val mainId = java.util.UUID.randomUUID().toString()
-                val mainSess = AgentSession(
-                    id = mainId,
-                    projectId = targetProjId,
-                    title = "$folderLabel (메인)",
-                    connectionId = mainConn.id,
-                    selectedModel = com.mbta.app.model.initialModelFor(mainConn),
-                    workDir = norm,
-                    isFolderMain = true
-                )
                 val workerSessions = workers.mapIndexed { idx, w ->
                     val wConn = enabledConnections.find { it.id == w.connectionId } ?: mainConn
                     val cleanRole = w.role.trim()
@@ -1948,45 +1982,34 @@ fun MainScreen(
                         rolePinnedByUser = cleanRole.isNotBlank()
                     )
                 }
-                sessionRepo.update { it + mainSess + workerSessions }
-                activeSessionId = mainId
-                store.saveActiveSessionId(mainId)
+                sessionRepo.update { it + workerSessions }
+                folderMainSession(norm, mainConn)
+                activeFolderKey = norm
                 expandedFolderKey = norm
             },
             onAddToFolder = { workDir, role, conn ->
                 val norm = normalizedFolderKey(workDir)
-                val folderLabel = com.mbta.app.model.folderDisplayName(norm).ifBlank { "폴더" }
-                val hasMain = sessionRepo.sessions.any { it.groupFolderKey() == norm && it.isFolderMain }
-                val created = mutableListOf<AgentSession>()
-                if (!hasMain) {
-                    created.add(
-                        AgentSession(
-                            id = java.util.UUID.randomUUID().toString(),
-                            projectId = targetProjId,
-                            title = "$folderLabel (메인)",
-                            connectionId = conn.id,
-                            selectedModel = com.mbta.app.model.initialModelFor(conn),
-                            workDir = norm,
-                            isFolderMain = true
-                        )
-                    )
-                }
                 val newId = java.util.UUID.randomUUID().toString()
                 val workerSess = AgentSession(
                     id = newId,
                     projectId = targetProjId,
-                    title = role.ifBlank { "세션 ${sessionRepo.sessions.size + created.size + 1}" },
+                    title = role.ifBlank { "세션 ${validProjectSessions.size + 1}" },
                     connectionId = conn.id,
                     selectedModel = com.mbta.app.model.initialModelFor(conn),
                     workDir = norm,
                     role = role,
                     rolePinnedByUser = role.isNotBlank()
                 )
-                created.add(workerSess)
-                sessionRepo.update { it + created }
-                activeSessionId = created.first().id
-                store.saveActiveSessionId(created.first().id)
-                expandedFolderKey = norm
+                sessionRepo.update { it + workerSess }
+                val totalInFolder = sessionRepo.sessions.count { !it.isFolderMain && it.groupFolderKey() == norm }
+                if (totalInFolder >= 2) {
+                    activeFolderKey = norm
+                    expandedFolderKey = norm
+                } else {
+                    activeFolderKey = null
+                    activeSessionId = newId
+                    store.saveActiveSessionId(newId)
+                }
             }
         )
     }
@@ -2084,6 +2107,7 @@ fun MainScreen(
         )
         sessionRepo.update { list -> list + newSess }
         if (transfer == null) {
+            activeFolderKey = null
             activeSessionId = newSess.id
             store.saveActiveSessionId(newSess.id)
         } else showToast("기존 세션의 대화를 불러온 뒤 전달합니다", false)
@@ -2288,4 +2312,111 @@ fun MainScreen(
             }
         )
     }
+}
+
+/** 폴더를 눌렀을 때 열리는 폴더 전용 메인창 상단 요약·팀원 바로가기 바 */
+@Composable
+private fun FolderMainHeaderBanner(
+    group: SessionNavEntry.FolderGroup,
+    sendingMap: Map<String, Boolean>,
+    unreadDoneSessions: Map<String, Boolean>,
+    onSelectSession: (AgentSession) -> Unit,
+    onAddSession: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(
+                    painter = androidx.compose.ui.res.painterResource(id = com.mbta.app.R.drawable.ic_folder_open_navy),
+                    contentDescription = null,
+                    tint = androidx.compose.ui.graphics.Color.Unspecified,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = "${group.label} · 메인창",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${group.sessions.size}개 세션 · ${group.folderKey}",
+                    fontSize = 10.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                    modifier = Modifier.clickable { onAddSession() }
+                ) {
+                    Text(
+                        text = "+ 세션",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(group.sessions, key = { it.id }) { sess ->
+                    val isBusy = sendingMap[sess.id] == true
+                    val isDone = unreadDoneSessions[sess.id] == true
+                    Surface(
+                        onClick = { onSelectSession(sess) },
+                        shape = RoundedCornerShape(7.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = when {
+                                    isBusy -> "●"
+                                    isDone -> "✓"
+                                    else -> "○"
+                                },
+                                fontSize = 9.sp,
+                                color = when {
+                                    isBusy -> MaterialTheme.colorScheme.primary
+                                    isDone -> MaterialTheme.colorScheme.tertiary
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                            Text(
+                                text = sess.title.ifBlank { "세션" },
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (sess.role.isNotBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.8f)
+                                ) {
+                                    Text(
+                                        text = sess.role,
+                                        fontSize = 9.5.sp,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.28f))
 }
