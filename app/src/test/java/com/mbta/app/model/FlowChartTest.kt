@@ -203,4 +203,12 @@ class FlowChartTest {
         assertEquals(450L, running.stopRunning("r1", now = 450L).step("a")?.updatedAt)
         assertEquals(0L, running.stopRunning("r1", now = 450L).step("b")?.updatedAt)
     }
+
+    @Test
+    fun `질문 대기 세션은 단계 수정 시각과 함께 돌려준다`() {
+        val c = FlowChart().apply(FlowPatch(add = listOf(FlowNewStep("s1", "하나")))).assign("s1", "w", "일", "r1", now = 10L)
+            .finish("s1", "w", "r1", FLOW_ASKING, now = 50L)
+        assertEquals(mapOf("w" to 50L), c.askingSince())
+        assertEquals(emptyMap<String, Long>(), c.clearAsking().askingSince())
+    }
 }

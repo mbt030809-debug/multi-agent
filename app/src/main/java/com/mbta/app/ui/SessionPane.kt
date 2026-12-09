@@ -335,6 +335,11 @@ fun SessionPane(
     /** 웹이 작업 중일 때의 상태(JSON). 아니면 null */
     webActivity: String? = null,
     onWebQuestionClosed: () -> Unit = {},
+    /** 폴더 메인창에서 답할 서브 세션의 질문(웹 카드 JSON 또는 `<<ASK>>` JSON). 없으면 null */
+    workerQuestion: String? = null,
+    workerQuestionTitle: String = "",
+    /** 서브 질문의 답: 마지막 질문 제목, 고른 번호, 직접 입력, 보낼 글(모은 답 포함), 결과 콜백. 메인 AI 를 거치지 않음 */
+    onWorkerAnswer: ((String, List<Int>, String, String, (Boolean) -> Unit) -> Unit)? = null,
     /** 다시 켠 리모트 세션의 원격 주소가 바뀌었을 때 (Antigravity) */
     onWebUrlChanged: (String) -> Unit = {},
     onCancelSending: () -> Unit = {},
@@ -1252,9 +1257,13 @@ fun SessionPane(
 
             val lastMsg = session.messages.lastOrNull()
             QuestionDismissals.load(context)
-            val detectedQuestion = remember(webQuestion, lastMsg?.id, lastMsg?.content, isSending, dismissedQuestionMsgId, askStep) {
+            var workerLater by remember(session.id) { mutableStateOf("") }
+            val workerMode = webQuestion == null && workerQuestion != null && onWorkerAnswer != null && workerQuestion != workerLater
+            val detectedQuestion = remember(webQuestion, workerQuestion, workerLater, lastMsg?.id, lastMsg?.content, isSending, dismissedQuestionMsgId, askStep) {
                 if (webQuestion != null) {
                     parseAskMarker(withAskMarker("", webQuestion))
+                } else if (workerMode && workerQuestion != null) {
+                    parseAskMarker(withAskMarker("", workerQuestion), askStep)
                 } else if (lastMsg == null || lastMsg.role != MessageRole.ASSISTANT || lastMsg.isError) {
                     null
                 } else {
@@ -1560,7 +1569,7 @@ fun SessionPane(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = if (detectedQuestion.isPermission) "⚠️ 권한 · 실행 확인" else "📋 AI 질문 답변",
+                                    text = if (detectedQuestion.isPermission) "⚠️ 권한 · 실행 확인" else if (workerMode) "📋 서브 질문 · $workerQuestionTitle" else "📋 AI 질문 답변",
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = if (detectedQuestion.isPermission) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
@@ -1578,7 +1587,10 @@ fun SessionPane(
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                                         onClick = {
                                             expandedQuestionMsgId = null
-                                            if (!detectedQuestion.webCard) {
+                                            if (workerMode) {
+                                                // 나중에 답함: 이 질문은 접어 두고 서브 세션 화면에서 답할 수 있음
+                                                workerLater = workerQuestion.orEmpty()
+                                            } else if (!detectedQuestion.webCard) {
                                                 dismissedQuestionMsgId = questionKey
                                                 QuestionDismissals.add(context, lastMsg?.id.orEmpty())
                                             }
@@ -1612,9 +1624,14 @@ fun SessionPane(
                                                     append(customAnswer.trim())
                                                 }
                                             }.trim()
-                                            if (!detectedQuestion.webCard) dismissedQuestionMsgId = questionKey
+                                            if (!detectedQuestion.webCard && !workerMode) dismissedQuestionMsgId = questionKey
                                             expandedQuestionMsgId = null
-                                            if (detectedQuestion.webCard && connection != null) {
+                                            if (workerMode && detectedQuestion.webCard) {
+                                                // 서브의 웹 질문 카드: 그 서브의 카드로 바로 보냄 (메인 AI 를 거치지 않음)
+                                                onWorkerAnswer?.invoke(detectedQuestion.title, selectedOpts.sorted(), customAnswer.trim(), "") { ok ->
+                                                    if (!ok) expandedQuestionMsgId = questionKey
+                                                }
+                                            } else if (detectedQuestion.webCard && connection != null) {
                                                 // 웹 화면의 질문 카드에서 직접 선택/입력 (원본이 답을 기다리며 멈춰 있음)
                                                 val webKey = com.mbta.app.model.webSessionKey(connection.id, session.id)
                                                 val idxs = selectedOpts.sorted()
@@ -1638,7 +1655,12 @@ fun SessionPane(
                                                     (askAnswers + "▪ ${detectedQuestion.title}\n→ $replyBody").joinToString("\n\n")
                                                 } else replyBody
                                                 askAnswers.clear()
-                                                onSendMessage(all)
+                                                if (workerMode) {
+                                                    askStep = 0
+                                                    onWorkerAnswer?.invoke(detectedQuestion.title, selectedOpts.sorted(), customAnswer.trim(), all) { ok ->
+                                                        if (!ok) expandedQuestionMsgId = questionKey
+                                                    }
+                                                } else onSendMessage(all)
                                             }
                                         }
                                     ) {

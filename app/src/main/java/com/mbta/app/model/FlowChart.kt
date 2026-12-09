@@ -144,6 +144,9 @@ data class FlowChart(val steps: List<FlowStep> = emptyList(), val updatedAt: Lon
         s.copy(tasks = if (status == FLOW_DONE) marked.filterNot { it.stale(runId) } else marked)
     }, now)
 
+    /** 질문으로 멈춘 세션 → 그 단계를 마지막으로 고친 시각. 이보다 늦게 생긴 질문은 오케 결과가 아님 */
+    fun askingSince(): Map<String, Long> =
+        steps.flatMap { st -> st.tasks.filter { it.status == FLOW_ASKING }.map { it.sessionId to st.updatedAt } }.toMap()
     /** 질문으로 멈춘([FLOW_ASKING]) 세션들 */
     fun askingSessions(): Set<String> =
         steps.flatMap { it.tasks }.filter { it.status == FLOW_ASKING }.map { it.sessionId }.toSet()

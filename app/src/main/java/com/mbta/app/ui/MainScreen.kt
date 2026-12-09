@@ -946,87 +946,87 @@ fun MainScreen(
         openFolderMain(entry.folderKey)
     }
 
+    // 폴더 하위 세션의 질문은 폴더 메인창의 질문 패널(SessionPane)에서 답함. 답은 메인 AI 를 거치지 않고 그 서브로 감
+    //  - 웹: 이번 오케에 참여 중인 서브의 질문 카드 / CLI·API: 오케 결과가 `<<ASK>>` 질문으로 끝나 '질문 대기'로 남은 서브
+    fun lastAskJson(w: com.mbta.app.model.AgentSession): String? =
+        w.messages.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }?.let { com.mbta.app.chat.askJsonOf(it.content) }
+    val cliAnswerer = remember {
+        com.mbta.app.chat.WorkerAskAnswerer(
+            chatState,
+            current = { id -> sessions.find { it.id == id }?.let { lastAskJson(it) } },
+            send = { id, text ->
+                val sess = sessions.find { it.id == id }
+                val conn = sess?.let { s -> connections.find { it.id == s.connectionId && it.enabled } }
+                if (sess != null && conn != null) { chatRunner.send(sess, conn, text); true } else false
+            }
+        )
+    }
+    val workerAnswerer = remember { com.mbta.app.chat.WorkerQuestionAnswerer(chatState) { key, t, i, x, cb -> gateway.answerWebQuestion(key, t, i, x, cb) } }
+    /** [folderMain] 메인창에 보일 서브 질문 (없으면 null) */
+    fun workerQuestionFor(folderMain: com.mbta.app.model.AgentSession): com.mbta.app.chat.WorkerQ? {
+        val folderKey = folderMain.groupFolderKey()
+        val candidates = sessions.map { w ->
+            val wConn = connections.find { it.id == w.connectionId }
+            val restored = cliAnswerer.restored[w.id]
+            val last = w.messages.lastOrNull()
+            com.mbta.app.chat.WorkerQCandidate(
+                id = w.id, title = w.title, folderKey = w.groupFolderKey(), isFolderMain = w.isFolderMain,
+                sending = sendingMap[w.id] == true, usesWeb = wConn?.usesHiddenWebBridge() != false,
+                webCard = webQuestionMap[w.id],
+                askJson = restored ?: lastAskJson(w),
+                askMsgTime = if (restored != null) 0L else last?.timestamp ?: 0L
+            )
+        }
+        return com.mbta.app.chat.pickWorkerQuestion(
+            folderKey, chatState.folderActiveWorkerIds[folderMain.id].orEmpty(),
+            folderMain.flowChart?.askingSince().orEmpty(), candidates
+        )
+    }
+    fun answerWorkerQuestion(
+        folderMain: com.mbta.app.model.AgentSession, wq: com.mbta.app.chat.WorkerQ,
+        title: String, idxs: List<Int>, custom: String, body: String, done: (Boolean) -> Unit
+    ) {
+        if (wq.web) {
+            // 웹: 보내는 즉시 질문 표시가 지워져 서브가 진행 중으로 보이고, 실패하면 카드가 되살아남
+            val askConn = sessions.find { it.id == wq.workerId }?.let { w -> connections.find { it.id == w.connectionId } }
+            val sent = askConn != null && workerAnswerer.answer(
+                wq.workerId, com.mbta.app.model.webSessionKey(askConn.id, wq.workerId), title, idxs, custom
+            ) { ok ->
+                if (!ok) showToast("답하지 못함 · 다시 시도", true)
+                done(ok)
+            }
+            if (!sent) done(false)
+            return
+        }
+        val wid = wq.workerId
+        if (!cliAnswerer.answer(wid, wq.json, body)) {
+            showToast("답하지 못함 · 다시 시도", true)
+            done(false)
+            return
+        }
+        // 전송 즉시 단계를 '진행'으로, 서브가 끝나면 결과(완료·질문 대기·오류)로
+        sessionRepo.updateSession(folderMain.id) { m -> m.flowChart?.let { m.copy(flowChart = it.resumeAsking(wid)) } ?: m }
+        done(true)
+        scope.launch {
+            var waited = 0
+            while (sendingMap[wid] != true && waited < 20) { kotlinx.coroutines.delay(250L); waited++ }
+            while (sendingMap[wid] == true) kotlinx.coroutines.delay(1000L)
+            val last = sessions.find { it.id == wid }?.messages?.lastOrNull()
+            val failed = last == null || last.isError
+            val status = when {
+                failed -> com.mbta.app.model.FLOW_FAILED
+                last?.role != MessageRole.ASSISTANT -> com.mbta.app.model.FLOW_STOPPED
+                com.mbta.app.chat.askJsonOf(last?.content.orEmpty()) != null -> com.mbta.app.model.FLOW_ASKING
+                else -> com.mbta.app.model.FLOW_DONE
+            }
+            sessionRepo.updateSession(folderMain.id) { m -> m.flowChart?.let { m.copy(flowChart = it.settleSession(wid, status)) } ?: m }
+            cliAnswerer.settled(wid, wq.json, failed)
+            if (failed) showToast("답하지 못함 · 다시 시도", true)
+        }
+    }
     /** 폴더의 프로젝트 흐름 차트. 단계가 없으면 아무것도 그리지 않음 */
     @Composable
     fun FolderFlow(folderKey: String, modifier: Modifier) {
-        // 하위 세션의 질문은 폴더 메인창에서도 답하게 함. 답은 메인 AI 를 거치지 않고 그 서브로 감
-        //  - 웹: 질문 카드가 떠 있는 서브 (카드가 닫혀 하위 화면에서 중복 답이 눌리지 않음)
-        //  - CLI·API: 폴더 오케 결과가 `<<ASK>>` 질문으로 끝나 흐름 차트에 '질문 대기'로 남은 서브
-        val folderMain = findFolderMain(folderKey)
-        fun lastAskJson(w: com.mbta.app.model.AgentSession): String? =
-            w.messages.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }?.let { com.mbta.app.chat.askJsonOf(it.content) }
-        val askingWorker = sessions.firstOrNull { w ->
-            !w.isFolderMain && w.groupFolderKey() == folderKey && w.id in webQuestionMap && sendingMap[w.id] == true
-        }
-        val askingIds = folderMain?.flowChart?.askingSessions().orEmpty()
-        val cliAnswerer = remember {
-            com.mbta.app.chat.WorkerAskAnswerer(
-                chatState,
-                current = { id -> sessions.find { it.id == id }?.let { lastAskJson(it) } },
-                send = { id, text ->
-                    val sess = sessions.find { it.id == id }
-                    val conn = sess?.let { s -> connections.find { it.id == s.connectionId && it.enabled } }
-                    if (sess != null && conn != null) { chatRunner.send(sess, conn, text); true } else false
-                }
-            )
-        }
-        val cliWorker = if (askingWorker != null) null else sessions.firstOrNull { w ->
-            val wConn = connections.find { it.id == w.connectionId }
-            !w.isFolderMain && w.groupFolderKey() == folderKey && w.id in askingIds && sendingMap[w.id] != true &&
-                wConn != null && !wConn.usesHiddenWebBridge() &&
-                (cliAnswerer.restored[w.id] ?: lastAskJson(w)) != null
-        }
-        val shownWorker = askingWorker ?: cliWorker
-        val shownJson = if (askingWorker != null) webQuestionMap[askingWorker.id]
-            else cliWorker?.let { cliAnswerer.restored[it.id] ?: lastAskJson(it) }
-        var laterCard by remember(folderKey) { mutableStateOf("") }
-        val workerAnswerer = remember { com.mbta.app.chat.WorkerQuestionAnswerer(chatState) { key, t, i, x, cb -> gateway.answerWebQuestion(key, t, i, x, cb) } }
-        if (shownWorker != null && shownJson != null && shownJson != laterCard) {
-            val askConn = connections.find { it.id == shownWorker.connectionId }
-            WorkerQuestionDialog(
-                workerTitle = shownWorker.title,
-                cardJson = shownJson,
-                onAnswer = { title, idxs, custom, body, done ->
-                    if (askingWorker != null) {
-                        // 웹: 보내는 즉시 질문 표시가 지워져 서브가 진행 중으로 보이고, 실패하면 카드가 되살아남
-                        val sent = askConn != null && workerAnswerer.answer(
-                            askingWorker.id, com.mbta.app.model.webSessionKey(askConn.id, askingWorker.id), title, idxs, custom
-                        ) { ok ->
-                            if (!ok) showToast("답하지 못함 · 다시 시도", true)
-                            done(ok)
-                        }
-                        if (!sent) done(false)
-                    } else {
-                        val wid = shownWorker.id
-                        if (!cliAnswerer.answer(wid, shownJson, body)) {
-                            showToast("답하지 못함 · 다시 시도", true)
-                            done(false)
-                        } else {
-                            // 전송 즉시 단계를 '진행'으로, 서브가 끝나면 결과(완료·질문 대기·오류)로
-                            if (folderMain != null) sessionRepo.updateSession(folderMain.id) { m -> m.flowChart?.let { m.copy(flowChart = it.resumeAsking(wid)) } ?: m }
-                            done(true)
-                            scope.launch {
-                                var waited = 0
-                                while (sendingMap[wid] != true && waited < 20) { kotlinx.coroutines.delay(250L); waited++ }
-                                while (sendingMap[wid] == true) kotlinx.coroutines.delay(1000L)
-                                val last = sessions.find { it.id == wid }?.messages?.lastOrNull()
-                                val failed = last == null || last.isError
-                                val status = when {
-                                    failed -> com.mbta.app.model.FLOW_FAILED
-                                    last?.role != MessageRole.ASSISTANT -> com.mbta.app.model.FLOW_STOPPED
-                                    com.mbta.app.chat.askJsonOf(last?.content.orEmpty()) != null -> com.mbta.app.model.FLOW_ASKING
-                                    else -> com.mbta.app.model.FLOW_DONE
-                                }
-                                if (folderMain != null) sessionRepo.updateSession(folderMain.id) { m -> m.flowChart?.let { m.copy(flowChart = it.settleSession(wid, status)) } ?: m }
-                                cliAnswerer.settled(wid, shownJson, failed)
-                                if (failed) showToast("답하지 못함 · 다시 시도", true)
-                            }
-                        }
-                    }
-                },
-                onLater = { laterCard = shownJson }
-            )
-        }
         val main = findFolderMain(folderKey) ?: return
         val chart = main.flowChart ?: return
         if (chart.steps.isEmpty()) return
@@ -1879,6 +1879,7 @@ fun MainScreen(
                 }
             } else {
                 val targetSess = displayedSession
+                val workerQ = if (targetSess.isFolderMain) workerQuestionFor(targetSess) else null
                 val targetConn = enabledConnections.find { it.id == targetSess.connectionId }
                 Column(modifier = Modifier.fillMaxSize()) {
                     if (isLandscape && folderMainSess != null) {
@@ -1924,6 +1925,11 @@ fun MainScreen(
                     webQuestion = webQuestionMap[targetSess.id],
                     webActivity = webActivityMap[targetSess.id],
                     onWebQuestionClosed = { chatRunner.onWebQuestion(targetSess.id, null) },
+                    workerQuestion = workerQ?.json,
+                    workerQuestionTitle = workerQ?.title.orEmpty(),
+                    onWorkerAnswer = if (workerQ != null && targetSess.isFolderMain) {
+                        { t, i, x, body, done -> answerWorkerQuestion(targetSess, workerQ, t, i, x, body, done) }
+                    } else null,
                     onWebUrlChanged = { url -> sessionRepo.update { list -> list.map { if (it.id == targetSess.id) it.copy(webConversationUrl = url) else it } } },
                     onCancelSending = { if (targetConn != null) chatRunner.cancelSessionTask(targetSess, targetConn) },
                     onRetryStalled = { if (targetConn != null) retryStalledSession(targetSess, targetConn) },
