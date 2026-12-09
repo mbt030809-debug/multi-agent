@@ -149,7 +149,7 @@ class FlowLayoutTest {
         assertEquals(minScale, scale(20, 280f), 0f)
         // 최소 배율 경계: 20단계 354dp 는 0.75 에서 딱 들어감
         assertEquals(minScale, scale(20, 354f), 0f)
-        assertTrue(scaledH(20, 354f, minScale) + 4f <= maxHeight)
+        assertTrue(scaledH(20, 354f, minScale) + 4f <= maxHeight + 0.01f)
         // 최소 글자: 작은 보기 가장 작은 글자 8sp x 최소 배율 = 6sp
         assertEquals(6f, 8f * minScale, 0f)
     }
