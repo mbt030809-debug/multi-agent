@@ -60,7 +60,7 @@ import com.mbta.app.model.FlowStep
 private class FlowSpec(
     val minW: Float, val maxW: Float, val nodeH: Float, val gapX: Float, val gapY: Float, val bandGap: Float
 )
-private val SMALL = FlowSpec(minW = 64f, maxW = 72f, nodeH = 46f, gapX = 12f, gapY = 4f, bandGap = 8f)
+private val SMALL = FlowSpec(minW = 64f, maxW = 72f, nodeH = flowNodeHeight(), gapX = 12f, gapY = 8f, bandGap = 12f)
 /** 작은 보기의 높이 상한(확대 창은 같은 배치를 상한 없이 키워 보여 줌). 내용을 이 안에 맞춰 줄이고, 최소 배율로도 넘을 때만 세로 스크롤 + 머리글 '전체 보기' */
 private const val SMALL_MAX_H = 160f
 private const val LANE = 3f
@@ -199,13 +199,8 @@ private fun FlowGraph(
                 Canvas(modifier = Modifier.fillMaxWidth().height(totalH.dp)) {
                     val stroke = (1.5f * sc).dp.toPx()
                     fun o(x: Float, y: Float) = Offset(x.dp.toPx(), y.dp.toPx())
-                    chart.steps.forEach { step ->
-                        val to = layout.places[step.id] ?: return@forEach
-                        step.after.forEach { fromId ->
-                            val from = layout.places[fromId] ?: return@forEach
-                            val pts = flowRoute(geom, from, to)
-                            for (i in 0 until pts.size - 1) drawLine(line, o(pts[i].first, pts[i].second), o(pts[i + 1].first, pts[i + 1].second), stroke)
-                        }
+                    plan.routes.values.forEach { pts ->
+                        for (i in 0 until pts.size - 1) drawLine(line, o(pts[i].first, pts[i].second), o(pts[i + 1].first, pts[i + 1].second), stroke)
                     }
                 }
                 chart.steps.forEach { step ->
@@ -232,9 +227,12 @@ private fun FlowNode(step: FlowStep, sessionTitles: Map<String, String>, sc: Flo
         border = BorderStroke(if (step.status() == FlowStatus.RUNNING) 2.dp else 1.dp, color.copy(alpha = 0.8f)),
         modifier = modifier
     ) {
-        // 작은 보기: 제목 최대 2줄 + 아래 한 줄(상태 기호·첫 담당 세션)
-        Column(modifier = Modifier.padding(horizontal = (4f * sc).dp, vertical = (2f * sc).dp), verticalArrangement = Arrangement.SpaceBetween) {
-            Text(step.title, fontSize = (9f * sc).sp, lineHeight = (10f * sc).sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        // 작은 보기: 제목 최대 3줄 + 상태 기호·첫 담당 세션 줄 + 날짜 줄(모든 노드에 같은 높이, 값이 없으면 '-')
+        Column(
+            modifier = Modifier.padding(start = (4f * sc).dp, top = (2f * sc).dp, end = (4f * sc).dp, bottom = (3f * sc).dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(step.title, fontSize = (9f * sc).sp, lineHeight = (10f * sc).sp, fontWeight = FontWeight.SemiBold, maxLines = FLOW_TITLE_LINES, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(label.substringBefore(' '), fontSize = (9f * sc).sp, lineHeight = (10f * sc).sp, color = color, fontWeight = FontWeight.Bold)
                 if (who.isNotEmpty()) {
@@ -246,9 +244,10 @@ private fun FlowNode(step: FlowStep, sessionTitles: Map<String, String>, sc: Flo
                     )
                 }
             }
-            if (stamp.isNotEmpty()) {
-                Text(stamp, fontSize = (8f * sc).sp, lineHeight = (9f * sc).sp, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+            Text(
+                flowStampLabel(step.updatedAt), fontSize = (8f * sc).sp, lineHeight = (9f * sc).sp, maxLines = 1,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (stamp.isEmpty()) 0.45f else 1f)
+            )
         }
     }
 }
@@ -274,6 +273,14 @@ private fun FlowZoomDialog(
                     TextButton(onClick = onDismiss) { Text("닫기", fontSize = 12.sp) }
                 }
                 Text("두 손가락으로 확대·이동, 한 손가락으로 끌어 이동", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp))
+                // 범례: 작은 보기에는 자리를 쓰지 않고 확대 창에서만 보임
+                Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)) {
+                    listOf(FlowStatus.WAITING, FlowStatus.RUNNING, FlowStatus.DONE, FlowStatus.ATTENTION).forEach { st ->
+                        val (text, c) = statusStyle(st)
+                        Text(text, fontSize = 10.sp, color = c, modifier = Modifier.padding(end = 10.dp))
+                    }
+                }
+                Text("'? 질문 대기'는 서브 세션이 질문에 답을 기다리는 중(단계는 ! 확인 필요). 날짜 - 는 수정 기록 없음", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp))
                 Box(
                     modifier = Modifier.fillMaxSize().clipToBounds().pointerInput(Unit) {
                         detectTransformGestures { centroid, pan, zoom, _ ->

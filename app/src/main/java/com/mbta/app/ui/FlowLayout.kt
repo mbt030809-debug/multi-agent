@@ -64,9 +64,12 @@ internal fun flowTotalHeight(bandRows: List<Int>, nodeH: Float, gapY: Float, ban
     return flowBandTops(bandRows, nodeH, gapY, bandGap).last() + last * nodeH + (last - 1) * gapY
 }
 
-/** 나뉜 깊이가 있으면 위·아래에 [gapY] 의 절반씩 선 길 여백을 더한 높이 */
+/** 맨 위·아래 여백: 선이 노드 가장자리에서 띄워 지날 자리 */
+internal fun flowPad(gapY: Float): Float = gapY * 0.625f
+
+/** 차트 높이: 노드 영역 + 위·아래 선 길 여백 */
 internal fun flowHeight(layout: FlowLayout, nodeH: Float, gapY: Float, bandGap: Float): Float =
-    flowTotalHeight(layout.bandRows, nodeH, gapY, bandGap) + if (layout.split) gapY else 0f
+    flowTotalHeight(layout.bandRows, nodeH, gapY, bandGap) + 2 * flowPad(gapY)
 
 /** 배치 좌표 계산에 쓰는 치수 (dp). [pad]: 맨 위 여백 */
 internal data class FlowGeom(
@@ -74,36 +77,76 @@ internal data class FlowGeom(
     val lane: Float, val pad: Float, val bandTops: List<Float>, val bandRows: List<Int>
 ) {
     fun x(p: FlowPlace) = lane + p.col * (nodeW + gapX)
-    /** 나뉜 깊이는 위부터 쌓아 줄 칸을 맞추고, 아니면 줄 안에서 가운데 */
-    fun y(p: FlowPlace) = bandTops[p.band] + pad +
-        (if (p.subs > 1) p.row.toFloat() else p.row + (bandRows[p.band] - p.colSize) / 2f) * (nodeH + gapY)
+    fun y(p: FlowPlace) = bandTops[p.band] + pad + (p.row + (bandRows[p.band] - p.colSize) / 2f) * (nodeH + gapY)
     fun midY(p: FlowPlace) = y(p) + nodeH / 2
 }
 
-/**
- * 앞 단계 [from] → 뒤 단계 [to] 연결선의 꺾임 좌표(dp). 시작은 [from] 오른쪽 가장자리, 끝은 [to] 왼쪽 가장자리.
- * 같은 깊이가 옆으로 나뉜 경우 사이 열의 노드를 가로지르지 않고 칸 사이 길(행 사이 틈)로 지남
- */
-internal fun flowRoute(g: FlowGeom, from: FlowPlace, to: FlowPlace): List<Pair<Float, Float>> {
-    val sx = g.x(from) + g.nodeW; val sy = g.midY(from)
-    val ex = g.x(to); val ey = g.midY(to)
-    val x1 = sx + g.gapX / 2
-    val midX = ex - g.gapX / 2
-    if (from.band != to.band) {
-        val rows = g.bandRows[from.band]
-        val gapY = g.bandTops[from.band] + g.pad + rows * g.nodeH + (rows - 1) * g.gapY + g.bandGap / 2
-        return listOf(sx to sy, x1 to sy, x1 to gapY, midX to gapY, midX to ey, ex to ey)
-    }
-    val moreRight = from.subs - 1 - from.sub
-    val xg = if (moreRight > 0) x1 + moreRight * (g.nodeW + g.gapX) else x1
-    val yA = if (moreRight > 0) g.y(from) + g.nodeH + g.gapY / 2 else sy
-    val yB = if (to.sub > 0) g.y(to) - g.gapY / 2 else ey
-    return listOf(sx to sy, x1 to sy, x1 to yA, xg to yA, xg to yB, midX to yB, midX to ey, ex to ey)
+internal typealias FlowPath = List<Pair<Float, Float>>
+
+private class Seg(val x1: Float, val y1: Float, val x2: Float, val y2: Float, val from: String, val to: String)
+
+/** 서로 다른 관계(앞·뒤 단계가 모두 다름)의 두 선분이 같은 직선 위에서 겹치는가 */
+private fun clash(a: Seg, b: Seg): Boolean {
+    if (a.from == b.from || a.to == b.to) return false
+    val e = 0.01f
+    fun len(a1: Float, a2: Float, b1: Float, b2: Float) = minOf(maxOf(a1, a2), maxOf(b1, b2)) - maxOf(minOf(a1, a2), minOf(b1, b2))
+    val aV = Math.abs(a.x1 - a.x2) < e; val bV = Math.abs(b.x1 - b.x2) < e
+    if (aV && bV && Math.abs(a.x1 - b.x1) < e && len(a.y1, a.y2, b.y1, b.y2) > e) return true
+    val aH = Math.abs(a.y1 - a.y2) < e; val bH = Math.abs(b.y1 - b.y2) < e
+    return aH && bH && Math.abs(a.y1 - b.y1) < e && len(a.x1, a.x2, b.x1, b.x2) > e
 }
 
-/** 노드 폭: 줄 안의 칸 수 [k] 로 [usable] 을 나누되 [maxW] 를 넘지 않음 */
-internal fun flowNodeWidth(usable: Float, lane: Float, gap: Float, k: Int, maxW: Float): Float =
-    minOf(maxW, (usable - 2 * lane - (k - 1) * gap) / k.coerceAtLeast(1))
+private fun segsOf(path: FlowPath, from: String, to: String): List<Seg> =
+    path.zipWithNext().map { (p, q) -> Seg(p.first, p.second, q.first, q.second, from, to) }
+
+private fun lengthOf(path: FlowPath): Float = path.zipWithNext().sumOf { (p, q) -> (Math.abs(p.first - q.first) + Math.abs(p.second - q.second)).toDouble() }.toFloat()
+
+/**
+ * 앞 단계 → 뒤 단계 연결선 경로(dp 꺾임 좌표). 시작은 앞 단계 오른쪽 가운데, 끝은 뒤 단계 왼쪽 가운데.
+ * 칸 사이 틈에는 세로선 통로를 두 줄(틈의 1/3·2/3 지점) 두고, 가로로 길게 가는 선은 노드에서 [FlowGeom.gapY]/2 이상 띄운 틈으로만 지나며,
+ * 서로 다른 관계의 선이 같은 선분을 쓰지 않도록 겹침이 적은 통로를 고름(한 앞 단계의 갈래·한 뒤 단계로의 합류는 겹쳐도 됨)
+ */
+internal fun flowRoutes(g: FlowGeom, places: Map<String, FlowPlace>, edges: List<Pair<String, String>>): Map<Pair<String, String>, FlowPath> {
+    val out = LinkedHashMap<Pair<String, String>, FlowPath>()
+    val placed = ArrayList<Seg>()
+    val clrY = g.gapY / 2
+    fun rightLanes(col: Int): List<Float> {
+        val base = g.lane + col * (g.nodeW + g.gapX) + g.nodeW
+        return listOf(base + g.gapX / 3, base + 2 * g.gapX / 3)
+    }
+    fun leftLanes(col: Int): List<Float> = if (col <= 0) listOf(g.lane / 2) else rightLanes(col - 1)
+    for ((a, b) in edges) {
+        val f = places[a] ?: continue
+        val t = places[b] ?: continue
+        val sx = g.x(f) + g.nodeW; val sy = g.midY(f)
+        val ex = g.x(t); val ey = g.midY(t)
+        val xs1 = rightLanes(f.col); val xs2 = leftLanes(t.col)
+        val ycs: List<Float> = if (f.band != t.band) {
+            val rows = g.bandRows[f.band]
+            val bottom = g.bandTops[f.band] + g.pad + rows * g.nodeH + (rows - 1) * g.gapY
+            listOf(bottom + g.bandGap / 3, bottom + 2 * g.bandGap / 3)
+        } else {
+            val tops = places.values.filter { it.band == f.band && it.col > f.col && it.col < t.col }.map { g.y(it) }
+            fun free(y: Float) = tops.all { top -> y <= top - clrY + 0.01f || y >= top + g.nodeH + clrY - 0.01f }
+            val cand = mutableListOf(sy, ey)
+            tops.forEach { cand += it - clrY; cand += it + g.nodeH + clrY }
+            cand.filter { it >= 0f && free(it) }.distinct()
+        }
+        var best: FlowPath? = null
+        var bestCost = Float.MAX_VALUE
+        for (x1 in xs1) for (x2 in xs2) for (yc in ycs.ifEmpty { listOf(sy) }) {
+            val path: FlowPath = listOf(sx to sy, x1 to sy, x1 to yc, x2 to yc, x2 to ey, ex to ey)
+            val segs = segsOf(path, a, b)
+            val clashes = segs.sumOf { s -> placed.count { clash(s, it) } }
+            val cost = clashes * 1000f + lengthOf(path)
+            if (cost < bestCost) { bestCost = cost; best = path }
+        }
+        val path = best ?: listOf(sx to sy, ex to ey)
+        placed += segsOf(path, a, b)
+        out[a to b] = path
+    }
+    return out
+}
 
 /**
  * 높이 상한 [maxH] 안에 맞추는 배율(<= 1). 노드 크기·간격은 배율만큼 줄고, 줄어든 폭 기준으로 줄 수를 다시 계산함.
@@ -125,7 +168,10 @@ internal fun flowFitScale(
 }
 
 /** 작은 보기·확대 창이 함께 쓰는 배치 결과 (논리 좌표 dp). 확대는 이 그림을 균일 배율로 키울 뿐 */
-internal data class FlowPlan(val scale: Float, val layout: FlowLayout, val geom: FlowGeom, val totalH: Float, val nodeW: Float)
+internal data class FlowPlan(
+    val scale: Float, val layout: FlowLayout, val geom: FlowGeom, val totalH: Float, val nodeW: Float,
+    val routes: Map<Pair<String, String>, FlowPath>
+)
 
 /** 폭 [usable] 에서 한 번만 계산하는 배치. 배율·열·줄바꿈·좌표가 모두 여기서 정해짐 */
 internal fun flowPlan(
@@ -137,8 +183,9 @@ internal fun flowPlan(
     val layout = flowLayout(columns, perBand)
     val nodeW = flowNodeWidth(usable, lane, gapX * sc, flowDisplayCount(columns).coerceAtMost(perBand), maxW * sc)
     val tops = flowBandTops(layout.bandRows, nodeH * sc, gapY * sc, bandGap * sc)
-    val geom = FlowGeom(nodeW, nodeH * sc, gapX * sc, gapY * sc, bandGap * sc, lane, if (layout.split) gapY * sc / 2 else 0f, tops, layout.bandRows)
-    return FlowPlan(sc, layout, geom, flowHeight(layout, nodeH * sc, gapY * sc, bandGap * sc), nodeW)
+    val geom = FlowGeom(nodeW, nodeH * sc, gapX * sc, gapY * sc, bandGap * sc, lane, flowPad(gapY * sc), tops, layout.bandRows)
+    val edges = columns.flatten().flatMap { st -> st.after.map { it to st.id } }
+    return FlowPlan(sc, layout, geom, flowHeight(layout, nodeH * sc, gapY * sc, bandGap * sc), nodeW, flowRoutes(geom, layout.places, edges))
 }
 
 /** 차트 머리글의 최종 수정 시각. 값이 없으면(예전 저장분) 빈 글 */
@@ -150,3 +197,12 @@ internal fun formatFlowTime(ms: Long, zone: TimeZone = TimeZone.getDefault()): S
 /** 연결선 색: 밝은 테마(배경 밝기 > 0.5)는 테마 본문색, 다크 테마는 흰색 */
 internal fun flowLineColor(backgroundLuminance: Float, onBackground: Color): Color =
     if (backgroundLuminance > 0.5f) onBackground else Color.White
+
+/** 노드 안 제목을 보이는 최대 줄 수. 넘으면 줄임표, 전체 제목은 확대 창·단계 창에서 봄 */
+internal const val FLOW_TITLE_LINES = 3
+
+/** 작은 보기 노드 높이: 제목 줄 + 상태 줄 + 날짜 줄(모든 노드에 같은 높이로 확보) + 위·아래 여백 */
+internal fun flowNodeHeight(titleLines: Int = FLOW_TITLE_LINES): Float = titleLines * 10f + 10f + 9f + 5f + 2f
+
+/** 노드의 수정 날짜 글: 값이 없으면 '-' (숨기지 않음) */
+internal fun flowStampLabel(ms: Long, zone: TimeZone = TimeZone.getDefault()): String = formatFlowTime(ms, zone).ifEmpty { "-" }

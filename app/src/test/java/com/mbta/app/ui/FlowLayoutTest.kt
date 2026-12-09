@@ -13,7 +13,7 @@ class FlowLayoutTest {
     private fun chain(n: Int): FlowChart = FlowChart().apply(FlowPatch(add = (1..n).map { FlowNewStep("s$it", "단계 $it", if (it == 1) emptyList() else listOf("s${it - 1}")) }))
 
     // 작은 보기 값 (FlowChartPanel 의 SMALL 과 같게 유지)
-    private val minW = 64f; private val maxW = 72f; private val nodeH = 46f; private val gapX = 12f; private val gapY = 4f; private val bandGap = 8f
+    private val minW = 64f; private val maxW = 72f; private val nodeH = flowNodeHeight(); private val gapX = 12f; private val gapY = 8f; private val bandGap = 12f
     private val lane = 3f
     private val maxHeight = 160f
 
@@ -48,12 +48,13 @@ class FlowLayoutTest {
     }
 
     @Test
-    fun `12단계는 세로 화면에서 세 줄이고 높이 상한 안에 들어간다`() {
+    fun `12단계는 세로 화면에서 3줄(배율 1 기준)이고 높이가 상한을 넘어 배율로 줄인다`() {
         val (layout, w, h) = fit(chain(12), 354f)
         assertEquals(12, layout.places.size)
         assertEquals(3, layout.bandRows.size)
         assertTrue("노드 폭 $w", w >= minW)
-        assertTrue("높이 $h", h + 4f <= maxHeight)
+        assertTrue("높이 $h", h + 4f > maxHeight)
+        assertEquals(0.78f, scale(12, 354f), 0.011f)
     }
 
     @Test
@@ -121,7 +122,7 @@ class FlowLayoutTest {
     private fun scaledH(n: Int, usable: Float, s: Float): Float {
         val cols = chain(n).columns()
         val k = flowPerBand(cols.size, usable - 2 * lane, minW * s, gapX * s)
-        return flowTotalHeight(flowLayout(cols, k).bandRows, nodeH * s, gapY * s, bandGap * s)
+        return flowHeight(flowLayout(cols, k), nodeH * s, gapY * s, bandGap * s)
     }
 
     @Test
@@ -129,14 +130,13 @@ class FlowLayoutTest {
         assertEquals(1f, scale(1, 354f), 0f)
         assertEquals(1f, scale(2, 354f), 0f)
         assertEquals(1f, scale(6, 354f), 0f)
-        assertEquals(1f, scale(12, 354f), 0f)
         assertEquals(1f, scale(12, 760f), 0f)
     }
 
     @Test
     fun `좁은 폭의 12단계는 줄여서 상한 안에 들어가고 스크롤이 필요 없다`() {
         val s = scale(12, 280f)
-        assertEquals(0.93f, s, 0.001f)
+        assertEquals(0.77f, s, 0.011f)
         assertTrue("높이 ${scaledH(12, 280f, s)}", scaledH(12, 280f, s) + 4f <= maxHeight)
         // 한 단계 더 크면 넘음 (가장 큰 배율)
         assertTrue(scaledH(12, 280f, s + 0.01f) + 4f > maxHeight)
@@ -144,14 +144,14 @@ class FlowLayoutTest {
 
     @Test
     fun `최소 배율에서도 넘는 조합만 최소 배율에서 멈춘다`() {
-        // 단계는 최대 12개(FLOW_MAX_STEPS). 폭 160dp 12단계는 0.75배로도 상한을 넘어 스크롤이 남음
-        assertEquals(minScale, scale(12, 160f), 0f)
-        assertTrue(scaledH(12, 160f, minScale) + 4f > maxHeight)
-        // 폭 200dp 12단계는 0.75배에서 상한에 딱 들어감
-        assertEquals(minScale, scale(12, 200f), 0f)
-        assertTrue(scaledH(12, 200f, minScale) + 4f <= maxHeight + 0.01f)
+        // 단계는 최대 12개(FLOW_MAX_STEPS). 폭 160·200dp 12단계는 0.75배로도 상한을 넘어 스크롤이 남음
+        for (w in listOf(160f, 200f)) {
+            assertEquals(minScale, scale(12, w), 0f)
+            assertTrue(scaledH(12, w, minScale) + 4f > maxHeight)
+        }
         // 일반 폰 폭(280dp 이상)에서는 최소 배율에 닿지 않음
         assertTrue(scale(12, 280f) > minScale)
+        assertTrue(scale(12, 354f) > minScale)
         // 최소 글자: 작은 보기 가장 작은 글자 8sp x 최소 배율 = 6sp
         assertEquals(6f, 8f * minScale, 0f)
     }
@@ -205,48 +205,93 @@ class FlowLayoutTest {
     }
 
     private fun geomOf(l: FlowLayout, nodeW: Float = 72f) = FlowGeom(
-        nodeW, nodeH, gapX, gapY, bandGap, lane, if (l.split) gapY / 2 else 0f,
+        nodeW, nodeH, gapX, gapY, bandGap, lane, flowPad(gapY),
         flowBandTops(l.bandRows, nodeH, gapY, bandGap), l.bandRows
+    )
+
+    private fun edgesOf(c: FlowChart) = c.steps.flatMap { st -> st.after.map { it to st.id } }
+    private fun routesOf(c: FlowChart, perBand: Int): Triple<FlowLayout, FlowGeom, Map<Pair<String, String>, FlowPath>> {
+        val l = flowLayout(c.columns(), perBand)
+        val g = geomOf(l)
+        return Triple(l, g, flowRoutes(g, l.places, edgesOf(c)))
+    }
+    private fun realEight() = chartOf(
+        FlowNewStep("s1", "하나"), FlowNewStep("s2", "둘", listOf("s1")), FlowNewStep("s3", "폴더 오케스트레이션", listOf("s2")),
+        FlowNewStep("s5", "실기기 확인·안정화", listOf("s3")), FlowNewStep("s7", "일곱", listOf("s3")),
+        FlowNewStep("s8", "여덟", listOf("s3")), FlowNewStep("s9", "흐름 차트 화면 개선(축소·확대·날짜)", listOf("s3")),
+        FlowNewStep("s6", "정식판 배포", listOf("s5"))
+    )
+    private fun charts() = listOf(
+        chain(6), realEight(),
+        chartOf(root, *fan(7).toTypedArray(), FlowNewStep("end", "끝", listOf("p1", "p4", "p7"))),
+        chartOf(root, *fan(4).toTypedArray(), FlowNewStep("a", "합", listOf("p1", "p2", "p3")), FlowNewStep("b", "끝", listOf("a"))),
+        chartOf(root, *fan(11).toTypedArray())
     )
 
     @Test
     fun `연결선은 앞 단계 오른쪽 가운데에서 시작해 뒤 단계 왼쪽 가운데에 닿는다`() {
-        val c = chartOf(root, *fan(7).toTypedArray(), FlowNewStep("end", "끝", listOf("p1", "p4", "p7")))
-        val l = flowLayout(c.columns(), 8)
-        val g = geomOf(l)
-        c.steps.forEach { st -> st.after.forEach { a ->
-            val f = l.places.getValue(a); val t = l.places.getValue(st.id)
-            val r = flowRoute(g, f, t)
-            assertEquals(g.x(f) + g.nodeW, r.first().first, 0.01f); assertEquals(g.midY(f), r.first().second, 0.01f)
-            assertEquals(g.x(t), r.last().first, 0.01f); assertEquals(g.midY(t), r.last().second, 0.01f)
-        } }
+        for (c in charts()) for (k in listOf(2, 4, 8)) {
+            val (l, g, routes) = routesOf(c, k)
+            edgesOf(c).forEach { (a, b) ->
+                val r = routes.getValue(a to b); val f = l.places.getValue(a); val t = l.places.getValue(b)
+                assertEquals(g.x(f) + g.nodeW, r.first().first, 0.01f); assertEquals(g.midY(f), r.first().second, 0.01f)
+                assertEquals(g.x(t), r.last().first, 0.01f); assertEquals(g.midY(t), r.last().second, 0.01f)
+            }
+        }
     }
 
     @Test
-    fun `나뉜 열 사이를 지나는 연결선은 어떤 노드 안도 가로지르지 않는다`() {
-        val c = chartOf(root, *fan(7).toTypedArray(), *fan(5, "p4", "q").toTypedArray())
-        val l = flowLayout(c.columns(), 12)
-        val g = geomOf(l)
-        c.steps.forEach { st -> st.after.forEach { a ->
-            val r = flowRoute(g, l.places.getValue(a), l.places.getValue(st.id))
-            r.zipWithNext().forEach { (p, q) ->
-                val x0 = minOf(p.first, q.first); val x1 = maxOf(p.first, q.first)
-                val y0 = minOf(p.second, q.second); val y1 = maxOf(p.second, q.second)
-                l.places.forEach { (id, pl) ->
-                    val nx = g.x(pl); val ny = g.y(pl)
-                    val hit = x1 > nx + 0.01f && x0 < nx + g.nodeW - 0.01f && y1 > ny + 0.01f && y0 < ny + g.nodeH - 0.01f
-                    assertTrue("$a→${st.id} 선이 $id 를 가로지름", !hit)
+    fun `서로 다른 관계의 연결선은 같은 선분을 공유하지 않는다`() {
+        fun overlap(p: Pair<Float, Float>, q: Pair<Float, Float>, r: Pair<Float, Float>, s2: Pair<Float, Float>): Boolean {
+            val e = 0.01f
+            fun len(a1: Float, a2: Float, b1: Float, b2: Float) = minOf(maxOf(a1, a2), maxOf(b1, b2)) - maxOf(minOf(a1, a2), minOf(b1, b2))
+            val pv = Math.abs(p.first - q.first) < e; val rv = Math.abs(r.first - s2.first) < e
+            if (pv && rv && Math.abs(p.first - r.first) < e && len(p.second, q.second, r.second, s2.second) > e) return true
+            val ph = Math.abs(p.second - q.second) < e; val rh = Math.abs(r.second - s2.second) < e
+            return ph && rh && Math.abs(p.second - r.second) < e && len(p.first, q.first, r.first, s2.first) > e
+        }
+        for (c in charts()) for (k in listOf(3, 4, 6, 8)) {
+            val (_, _, routes) = routesOf(c, k)
+            val list = routes.entries.toList()
+            for (i in list.indices) for (j in i + 1 until list.size) {
+                val (a1, b1) = list[i].key; val (a2, b2) = list[j].key
+                if (a1 == a2 || b1 == b2) continue // 한 앞 단계의 갈래·한 뒤 단계로의 합류는 겹쳐도 됨
+                for ((p, q) in list[i].value.zipWithNext()) for ((r, s2) in list[j].value.zipWithNext())
+                    assertTrue("$a1→$b1 와 $a2→$b2 가 겹침", !overlap(p, q, r, s2))
+            }
+        }
+    }
+
+    @Test
+    fun `연결선은 다른 노드에서 간격을 두고 지나고 노드 안을 가로지르지 않는다`() {
+        val cx = gapX / 3 - 0.05f; val cy = gapY / 2 - 0.05f
+        for (c in charts()) for (k in listOf(4, 6, 8)) {
+            val (l, g, routes) = routesOf(c, k)
+            routes.forEach { (key, path) ->
+                val toPlace = l.places.getValue(key.second)
+                // 맨 왼쪽 칸으로 줄을 넘어 들어오는 선은 왼쪽 여백(lane/2)을 지나 가장자리 간격이 좁음 (이 검사에서만 제외)
+                val narrowEntry = toPlace.col == 0 && l.places.getValue(key.first).band != toPlace.band
+                path.zipWithNext().forEach { (p, q) ->
+                    val x0 = minOf(p.first, q.first); val x1 = maxOf(p.first, q.first)
+                    val y0 = minOf(p.second, q.second); val y1 = maxOf(p.second, q.second)
+                    l.places.forEach { (id, pl) ->
+                        if (id == key.first || id == key.second || (narrowEntry && pl.col == 0)) return@forEach
+                        val nx = g.x(pl); val ny = g.y(pl)
+                        val hit = x1 > nx - cx && x0 < nx + g.nodeW + cx && y1 > ny - cy && y0 < ny + g.nodeH + cy
+                        assertTrue("${key.first}→${key.second} 선이 $id 에 너무 가까움 (k=$k)", !hit)
+                    }
                 }
             }
-        } }
+        }
     }
 
     @Test
-    fun `나뉜 열이 있으면 위아래 여백만큼 높이가 늘고 없으면 그대로다`() {
-        val plain = flowLayout(chain(6).columns(), 4)
-        assertEquals(flowTotalHeight(plain.bandRows, nodeH, gapY, bandGap), flowHeight(plain, nodeH, gapY, bandGap), 0f)
-        val split = flowLayout(chartOf(root, *fan(5).toTypedArray()).columns(), 8)
-        assertEquals(flowTotalHeight(split.bandRows, nodeH, gapY, bandGap) + gapY, flowHeight(split, nodeH, gapY, bandGap), 0.01f)
+    fun `노드 높이는 제목 3줄과 날짜 줄을 포함하고 날짜가 없으면 하이픈이다`() {
+        assertEquals(56f, flowNodeHeight(), 0.001f)
+        assertTrue(flowNodeHeight(3) > flowNodeHeight(2))
+        assertEquals("-", flowStampLabel(0L))
+        val seoul = TimeZone.getTimeZone("Asia/Seoul")
+        assertEquals("12-09 14:32", flowStampLabel(java.time.ZonedDateTime.of(2026, 12, 9, 14, 32, 0, 0, java.time.ZoneId.of("Asia/Seoul")).toInstant().toEpochMilli(), seoul))
     }
 
     // ---- 확대 창은 작은 보기와 같은 그림을 배율만 키움 ----
@@ -256,9 +301,7 @@ class FlowLayoutTest {
     /** 배치(노드 좌표·연결선 경로)를 배율 [k] 로 키운 뒤 다시 [k] 로 나눈 값 */
     private fun shape(c: FlowChart, p: FlowPlan, k: Float): Pair<List<Float>, List<Float>> {
         val nodes = c.steps.flatMap { val pl = p.layout.places.getValue(it.id); listOf(p.geom.x(pl) * k / k, p.geom.y(pl) * k / k) }
-        val routes = c.steps.flatMap { st -> st.after.flatMap { a ->
-            flowRoute(p.geom, p.layout.places.getValue(a), p.layout.places.getValue(st.id)).flatMap { listOf(it.first * k / k, it.second * k / k) }
-        } }
+        val routes = p.routes.values.flatMap { path -> path.flatMap { listOf(it.first * k / k, it.second * k / k) } }
         return nodes to routes
     }
 
