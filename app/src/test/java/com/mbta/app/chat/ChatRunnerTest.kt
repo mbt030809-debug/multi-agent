@@ -757,4 +757,68 @@ class ChatRunnerTest {
         cliF.direct.replies[0].complete(AgentReply("완료"))
         until { cliF.state.sendingMap["s"] == false }
     }
+
+    /** 질문 카드가 떠 있는 웹 (보내지 않고 보류됨) */
+    private class QuestionWeb : WebPort {
+        override suspend fun ensureLoaded(key: String, url: String) {}
+        override suspend fun readQuestion(key: String): String? = "{\"q\":\"질문\"}"
+        override suspend fun switchSetting(isModel: Boolean, key: String, value: String) = ""
+        override suspend fun showsModel(key: String, model: String): Boolean? = null
+        override suspend fun send(request: AgentRequest, onChunk: (String) -> Unit): AgentReply = error("보내면 안 됨")
+        override fun currentUrl(key: String) = ""
+        override fun checkIntervalMs(key: String) = 5L
+    }
+
+    @Test
+    fun heldForQuestionLeavesNoActiveJob() = runBlocking {
+        val webConn = AiConnection(id = "w", name = "웹", kind = ConnectionKind.REMOTE_WEB, endpointUrl = "https://claude.ai/code")
+        val f = Fixture(this, webConn, web = QuestionWeb())
+        f.runner.send(f.session, webConn, "하나")
+        until { f.state.sendingMap["s"] == false }
+        assertFalse(f.state.activeJobs.containsKey("s"))
+        assertEquals(listOf("하나"), f.state.queuedPromptsMap["s"])
+    }
+
+    @Test
+    fun unexpectedExceptionUnlocksSendingAndShowsSafeError() = runBlocking {
+        val f = Fixture(this, api)
+        f.runner.send(f.session, api, "하나")
+        until { f.direct.replies.size == 1 }
+        f.direct.replies[0].completeExceptionally(IllegalStateException("token=sk-secret /data/data/x"))
+        until { f.state.sendingMap["s"] == false }
+        assertFalse(f.state.activeJobs.containsKey("s"))
+        val last = f.session.messages.last()
+        assertTrue(last.isError)
+        assertTrue(last.content.contains("앱 내부 오류"))
+        assertFalse(last.content.contains("sk-secret"))
+        assertFalse(last.content.contains("/data/"))
+    }
+
+    @Test
+    fun forgetSessionCancelsJobAndClearsMaps() {
+        val state = ChatRunState()
+        val job = kotlinx.coroutines.Job()
+        state.activeJobs["s"] = job
+        state.sendingMap["s"] = true
+        state.queuedPromptsMap["s"] = listOf("대기")
+        state.webQuestionMap["s"] = "{}"
+        state.webActivityMap["s"] = "{}"
+        state.unreadDoneSessions["s"] = true
+        state.stopCounts["s"] = 2
+        state.folderActiveWorkerIds["s"] = setOf("w")
+        state.folderActiveWorkerIds["m"] = setOf("s", "w")
+        state.sendingMap["다른"] = true
+        state.forgetSession("s")
+        assertTrue(job.isCancelled)
+        assertFalse(state.activeJobs.containsKey("s"))
+        assertFalse(state.sendingMap.containsKey("s"))
+        assertFalse(state.queuedPromptsMap.containsKey("s"))
+        assertFalse(state.webQuestionMap.containsKey("s"))
+        assertFalse(state.webActivityMap.containsKey("s"))
+        assertFalse(state.unreadDoneSessions.containsKey("s"))
+        assertFalse(state.stopCounts.containsKey("s"))
+        assertFalse(state.folderActiveWorkerIds.containsKey("s"))
+        assertEquals(setOf("w"), state.folderActiveWorkerIds["m"])
+        assertEquals(true, state.sendingMap["다른"])
+    }
 }

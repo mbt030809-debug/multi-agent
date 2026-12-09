@@ -42,4 +42,26 @@ class ChatRunState {
     /** 답이 끝났지만 화면에서 보지 않은 세션 */
     val unreadDoneSessions = mutableStateMapOf<String, Boolean>()
     /** 일시 오류로 자동 재시도한 횟수 (세션별, 성공하면 0) */
+
+    /** 지운 세션의 실행 작업을 멈추고 세션별 상태를 모두 비움 */
+    fun forgetSession(id: String) {
+        activeJobs.remove(id)?.cancel()
+        sendingMap.remove(id)
+        queuedPromptsMap.remove(id)
+        webQuestionMap.remove(id)
+        webActivityMap.remove(id)
+        unreadDoneSessions.remove(id)
+        liveWebRuns.remove(id)
+        stopCounts.remove(id)
+        sendNowLocks.remove(id)
+        wikiHinted.remove(id)
+        globalRulesSent.remove(id)
+        folderPlanSkipSignals.remove(id)
+        folderActiveWorkerIds.remove(id)
+        // 다른 폴더 오케의 참여 서브 목록에서도 뺌
+        folderActiveWorkerIds.entries.filter { id in it.value }.forEach { (main, ids) -> folderActiveWorkerIds[main] = ids - id }
+    }
 }
+
+/** 사용자에게 보일 앱 내부 오류 문구. 예외 메시지에는 토큰·키·경로가 섞일 수 있어 종류 이름만 씀 */
+internal fun internalErrorText(e: Throwable): String = "앱 내부 오류로 작업을 마치지 못했습니다 (${e.javaClass.simpleName})"

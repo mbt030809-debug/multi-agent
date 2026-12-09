@@ -194,6 +194,19 @@ data class FlowChart(val steps: List<FlowStep> = emptyList(), val updatedAt: Lon
         return stamped(copy(steps = steps.map { s -> s.copy(tasks = s.tasks.map { if (hit(it)) it.copy(status = FLOW_STOPPED) else it }) }), now)
     }
 
+    /** 진행 중·질문 대기인 세션들 (폴더 정지 대상) */
+    fun activeSessions(): Set<String> =
+        steps.flatMap { it.tasks }.filter { it.status == FLOW_RUNNING || it.status == FLOW_ASKING }.map { it.sessionId }.toSet()
+
+    /** 폴더 정지: [ids] 세션의 진행 중·질문 대기 기록을 중단으로 */
+    fun stopSessions(ids: Set<String>, now: Long = System.currentTimeMillis()): FlowChart = stamped(
+        copy(steps = steps.map { s ->
+            s.copy(tasks = s.tasks.map {
+                if (it.sessionId in ids && (it.status == FLOW_RUNNING || it.status == FLOW_ASKING)) it.copy(status = FLOW_STOPPED) else it
+            })
+        }), now
+    )
+
     /** 화면에 놓을 세로 칸 묶음: 앞 단계보다 오른쪽 */
     fun columns(): List<List<FlowStep>> {
         val depth = mutableMapOf<String, Int>()

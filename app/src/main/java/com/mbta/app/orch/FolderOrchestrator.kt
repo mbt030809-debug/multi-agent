@@ -5,6 +5,7 @@ import com.mbta.app.agent.AgentListener
 import com.mbta.app.agent.AgentRequest
 import com.mbta.app.chat.ChatRunState
 import com.mbta.app.chat.WikiLookup
+import com.mbta.app.chat.internalErrorText
 import com.mbta.app.data.SessionRepository
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AiConnection
@@ -136,19 +137,21 @@ class FolderOrchestrator(
         if (card == null) state.webQuestionMap.remove(sessionId)
     }
 
+    /**
+     * 폴더 정지: 이번 오케에 참여한 서브(실행 중 목록)와 흐름 차트에서 진행 중·질문 대기인 서브만 멈춤.
+     * 같은 폴더라도 오케와 무관하게 쓰던 세션은 건드리지 않음
+     */
     fun cancelFolder(mainSession: AgentSession) {
         state.folderPlanSkipSignals.remove(mainSession.id)?.cancel()
-        val folderKey = mainSession.groupFolderKey()
         val trackedIds = state.folderActiveWorkerIds.remove(mainSession.id).orEmpty()
-        val workers = repo.sessions.filter { s ->
-            !s.isFolderMain && s.id != mainSession.id &&
-                (s.id in trackedIds || (folderKey.isNotBlank() && s.groupFolderKey() == folderKey))
-        }
+        val chart = repo.sessions.find { it.id == mainSession.id }?.flowChart ?: mainSession.flowChart
+        val workers = folderCancelTargets(mainSession.id, trackedIds, chart, repo.sessions)
         val conns = env.connectionList()
         workers.forEach { w ->
             val wasRunning = state.sendingMap[w.id] == true || state.activeJobs.containsKey(w.id)
             state.activeJobs.remove(w.id)?.cancel()
             state.sendingMap[w.id] = false
+            state.webQuestionMap.remove(w.id)
             if (!wasRunning) return@forEach
             val wConn = conns.find { it.id == w.connectionId }
             if (wConn != null && wConn.usesHiddenWebBridge()) {
@@ -162,6 +165,11 @@ class FolderOrchestrator(
                 if (closed.messages != s.messages) closed
                 else closed.copy(messages = closed.messages + ChatMessage(id = "msg_${UUID.randomUUID()}", role = MessageRole.SYSTEM, content = InterruptedMessages.CANCELLED))
             }
+        }
+        val ids = workers.map { it.id }.toSet()
+        if (ids.isNotEmpty()) repo.updateSession(mainSession.id) { s ->
+            val next = s.flowChart?.stopSessions(ids)
+            if (next == s.flowChart) s else s.copy(flowChart = next)
         }
     }
 
@@ -385,6 +393,17 @@ class FolderOrchestrator(
                                 }
                                 return@async item to "연결을 찾을 수 없습니다."
                             }
+                            if (state.sendingMap[worker.id] == true) {
+                                // 사용자가 따로 쓰던 작업 등으로 이미 응답 중: 겹쳐 보내지 않고 건너뛰어 메인 취합에 알림
+                                updateChart { it.finish(item.stepId, item.sessionId, placeholderId, FLOW_FAILED) }
+                                planMutex.withLock {
+                                    currentView = currentView.copy(items = currentView.items.map {
+                                        if (it.sessionId == item.sessionId) it.copy(status = "error") else it
+                                    })
+                                    updatePlaceholder(FolderPlanCodec.encode(currentView))
+                                }
+                                return@async item to WORKER_BUSY
+                            }
                             if (!worker.rolePinnedByUser && worker.role.isBlank() && item.role.isNotBlank()) {
                                 repo.updateSession(worker.id) { it.copy(role = item.role.take(18)) }
                             }
@@ -489,7 +508,7 @@ class FolderOrchestrator(
                                 throw CancellationException()
                             } catch (e: Exception) {
                                 finalStatus = "error"
-                                resultText = e.message ?: "실행 오류"
+                                resultText = internalErrorText(e)
                                 repo.updateSession(worker.id) { s ->
                                     s.copy(messages = s.messages.map { m ->
                                         if (m.id == wPhId) m.copy(content = resultText, isError = true) else m
@@ -553,6 +572,23 @@ class FolderOrchestrator(
                 state.folderActiveWorkerIds.remove(mainSession.id)
                 state.activeJobs.remove(mainSession.id)
                 state.sendingMap[mainSession.id] = false
+            } catch (e: Exception) {
+                // 그 밖의 예외: 전송 중 표시를 풀고 카드·차트를 닫은 뒤 오류를 남김 (앱이 죽거나 '작업 중'으로 멈추지 않게)
+                val err = internalErrorText(e)
+                repo.updateSession(mainSession.id) { s ->
+                    s.copy(
+                        messages = s.messages.map { m ->
+                            if (m.id != placeholderId) m
+                            else m.copy(content = listOfNotNull(InterruptedMessages.closeFolder(m.content, InterruptedMessages.CANCELLED), "❌ $err").joinToString("\n\n"), isError = true)
+                        },
+                        flowChart = s.flowChart?.stopRunning(placeholderId)
+                    )
+                }
+                state.folderPlanSkipSignals.remove(mainSession.id)
+                state.folderActiveWorkerIds.remove(mainSession.id)
+                state.activeJobs.remove(mainSession.id)
+                state.sendingMap[mainSession.id] = false
+                env.notifyEvent(mainSession.id, "❌ 폴더 오케스트레이션 오류", err, true, emptyList())
             }
         }
         state.activeJobs[mainSession.id] = job
@@ -593,10 +629,23 @@ class FolderOrchestrator(
         return ParsedPlan(
             summary = obj.optString("summary").trim(),
             directAnswer = obj.optString("directAnswer").trim(),
-            items = items
+            items = mergeSameWorker(items)
         )
     }
 }
 
+/** 폴더 정지 대상: 이번 오케 참여 서브([trackedIds]) ∪ 흐름 차트에서 진행 중·질문 대기인 서브. 폴더 메인은 제외 */
+internal fun folderCancelTargets(mainId: String, trackedIds: Set<String>, chart: FlowChart?, sessions: List<AgentSession>): List<AgentSession> {
+    val active = chart?.activeSessions().orEmpty()
+    return sessions.filter { !it.isFolderMain && it.id != mainId && (it.id in trackedIds || it.id in active) }
+}
+
+/** 같은 서브에 두 번 배분하면 한 번에 이어 보냄 (같은 세션에 동시에 두 글을 보내지 않도록). 단계는 앞 항목 것을 씀 */
+internal fun mergeSameWorker(items: List<FolderPlanItem>): List<FolderPlanItem> =
+    items.groupBy { it.sessionId }.values.map { same ->
+        if (same.size == 1) same[0] else same[0].copy(task = same.joinToString("\n\n") { it.task })
+    }
+
+internal const val WORKER_BUSY = "⚠️ 이 서브는 다른 작업에 응답 중이라 이번 배분을 보내지 않았습니다(서브 사용 중)."
 private const val QUESTION_WAIT_MS = 10 * 60_000L
 private const val QUESTION_POLL_MS = 1_500L

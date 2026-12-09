@@ -3,6 +3,7 @@ package com.mbta.app.chat
 import com.mbta.app.model.InterruptedMessages
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import com.mbta.app.agent.AgentGateway
 import com.mbta.app.agent.AgentListener
@@ -418,59 +419,66 @@ class ChatRunner(
         val liveRun = if (isWeb) LiveWebRun(request.webKey, request.connection.kind, ::split) else null
         if (liveRun != null) state.liveWebRuns[session.id] = liveRun else state.liveWebRuns.remove(session.id)
         state.activeJobs[session.id] = scope.launch {
-            // API·웹 AI 에서 /<스킬명> 으로 호출하면 통합 스킬(SKILL.md) 본문을 자동 확장해 모든 AI 가 동일하게 사용
-            val expandedPrompt = if (!isBridgeKind && isSlashCommand) {
-                val trimmed = effectivePrompt.trim()
-                val firstSpace = trimmed.indexOfFirst { it.isWhitespace() }
-                val skillName = (if (firstSpace < 0) trimmed else trimmed.substring(0, firstSpace)).removePrefix("/")
-                val rest = if (firstSpace < 0) "" else trimmed.substring(firstSpace).trim()
-                val skillBody = if (skillName.isNotBlank()) runCatching { env.fetchSkillContent(skillName) }.getOrDefault("").trim() else ""
-                if (skillBody.isNotBlank()) {
-                    if (rest.isNotBlank()) "[스킬: $skillName]\n$skillBody\n\n$rest" else "[스킬: $skillName]\n$skillBody"
+            // 취소는 그대로 넘기고, 그 밖의 예외는 오류 답으로 바꿔 아래 마무리(전송 중 해제·오류 표시·저장)를 그대로 탐
+            val reply = try {
+                // API·웹 AI 에서 /<스킬명> 으로 호출하면 통합 스킬(SKILL.md) 본문을 자동 확장해 모든 AI 가 동일하게 사용
+                val expandedPrompt = if (!isBridgeKind && isSlashCommand) {
+                    val trimmed = effectivePrompt.trim()
+                    val firstSpace = trimmed.indexOfFirst { it.isWhitespace() }
+                    val skillName = (if (firstSpace < 0) trimmed else trimmed.substring(0, firstSpace)).removePrefix("/")
+                    val rest = if (firstSpace < 0) "" else trimmed.substring(firstSpace).trim()
+                    val skillBody = if (skillName.isNotBlank()) runCatching { env.fetchSkillContent(skillName) }.getOrDefault("").trim() else ""
+                    if (skillBody.isNotBlank()) {
+                        if (rest.isNotBlank()) "[스킬: $skillName]\n$skillBody\n\n$rest" else "[스킬: $skillName]\n$skillBody"
+                    } else effectivePrompt
                 } else effectivePrompt
-            } else effectivePrompt
-            val isUnexpandedSlash = isSlashCommand && expandedPrompt == effectivePrompt
-            // CLI(claude·agy)는 ~/.claude/CLAUDE.md · ~/.gemini/GEMINI.md 를 직접 읽으므로 중복 주입하지 않음.
-            // API 3종은 systemPrompt 필드로, 웹 AI는 세션 첫 일반 턴에 1회 [전역 지침]으로 주입.
-            val globalRules = if (!isBridgeKind && !isUnexpandedSlash) {
-                runCatching { env.fetchGlobalRules() }.getOrDefault("").trim()
-            } else ""
-            val webGlobalPrefix = if (isWeb && globalRules.isNotBlank() &&
-                historyBefore.none { it.role == MessageRole.USER } &&
-                state.globalRulesSent.add(session.id)
-            ) "[전역 지침]\n$globalRules\n\n" else ""
-            val apiSystemPrompt = if (!isWeb && !isBridgeKind && globalRules.isNotBlank()) globalRules else ""
-            // 웹·API 세션 첫 턴에는 작업 폴더의 프로젝트 규칙(CLAUDE.md/GEMINI.md 등)을 자동 주입
-            val projectRulesPrefix = if (!isUnexpandedSlash && historyBefore.isEmpty() && !isBridgeKind && effectiveDir.isNotBlank() && env.projectContextOn()) {
-                val rules = runCatching { env.fetchProjectRules(effectiveDir) }.getOrDefault("")
-                if (rules.isNotBlank()) "[프로젝트 규칙]\n$rules\n\n" else ""
-            } else ""
-            val finalPrompt = webGlobalPrefix + projectRulesPrefix + expandedPrompt
-            // 셸 명령(TERMUX_CLI)에는 글을 덧붙이면 안 됨. 도구를 직접 지원하는 연결(API·Claude Code)은 도구로 조회하고,
-            // 그 밖의 연결(웹·agy)에는 [[WIKI]] 표식 안내를 붙임. 웹·브릿지 세션은 한 번이면 되고, 웹 아닌 API 는 매번 대화를 다시 보냄
-            val wikiOn = env.wikiRagOn() && targetConn.kind != ConnectionKind.TERMUX_CLI
-            val native = wikiOn && !isWeb && WikiLookup.hasNativeTools(effectiveConn)
-            val hint = if (!wikiOn || native || isSlashCommand) ""
-            else if ((isWeb || isBridgeKind) && !state.wikiHinted.add(session.id)) ""
-            else WikiLookup.HINT
-            val ragPrompt = if (hint.isBlank()) finalPrompt else "$hint\n\n$finalPrompt"
-            val finalRequest = request.copy(
-                prompt = ragPrompt,
-                systemPrompt = apiSystemPrompt.ifBlank { request.systemPrompt },
-                wikiTools = native
-            )
-            val fullSentRaw = if (finalRequest.systemPrompt.isNotBlank()) {
-                "[System]\n${finalRequest.systemPrompt}\n\n[Prompt]\n$ragPrompt"
-            } else {
-                ragPrompt
-            }
-            repo.updateUnsaved { list ->
-                list.map { s ->
-                    if (s.id != session.id) s
-                    else s.copy(messages = s.messages.map { m -> if (m.id == userMsg.id) m.copy(rawPrompt = fullSentRaw) else m })
+                val isUnexpandedSlash = isSlashCommand && expandedPrompt == effectivePrompt
+                // CLI(claude·agy)는 ~/.claude/CLAUDE.md · ~/.gemini/GEMINI.md 를 직접 읽으므로 중복 주입하지 않음.
+                // API 3종은 systemPrompt 필드로, 웹 AI는 세션 첫 일반 턴에 1회 [전역 지침]으로 주입.
+                val globalRules = if (!isBridgeKind && !isUnexpandedSlash) {
+                    runCatching { env.fetchGlobalRules() }.getOrDefault("").trim()
+                } else ""
+                val webGlobalPrefix = if (isWeb && globalRules.isNotBlank() &&
+                    historyBefore.none { it.role == MessageRole.USER } &&
+                    state.globalRulesSent.add(session.id)
+                ) "[전역 지침]\n$globalRules\n\n" else ""
+                val apiSystemPrompt = if (!isWeb && !isBridgeKind && globalRules.isNotBlank()) globalRules else ""
+                // 웹·API 세션 첫 턴에는 작업 폴더의 프로젝트 규칙(CLAUDE.md/GEMINI.md 등)을 자동 주입
+                val projectRulesPrefix = if (!isUnexpandedSlash && historyBefore.isEmpty() && !isBridgeKind && effectiveDir.isNotBlank() && env.projectContextOn()) {
+                    val rules = runCatching { env.fetchProjectRules(effectiveDir) }.getOrDefault("")
+                    if (rules.isNotBlank()) "[프로젝트 규칙]\n$rules\n\n" else ""
+                } else ""
+                val finalPrompt = webGlobalPrefix + projectRulesPrefix + expandedPrompt
+                // 셸 명령(TERMUX_CLI)에는 글을 덧붙이면 안 됨. 도구를 직접 지원하는 연결(API·Claude Code)은 도구로 조회하고,
+                // 그 밖의 연결(웹·agy)에는 [[WIKI]] 표식 안내를 붙임. 웹·브릿지 세션은 한 번이면 되고, 웹 아닌 API 는 매번 대화를 다시 보냄
+                val wikiOn = env.wikiRagOn() && targetConn.kind != ConnectionKind.TERMUX_CLI
+                val native = wikiOn && !isWeb && WikiLookup.hasNativeTools(effectiveConn)
+                val hint = if (!wikiOn || native || isSlashCommand) ""
+                else if ((isWeb || isBridgeKind) && !state.wikiHinted.add(session.id)) ""
+                else WikiLookup.HINT
+                val ragPrompt = if (hint.isBlank()) finalPrompt else "$hint\n\n$finalPrompt"
+                val finalRequest = request.copy(
+                    prompt = ragPrompt,
+                    systemPrompt = apiSystemPrompt.ifBlank { request.systemPrompt },
+                    wikiTools = native
+                )
+                val fullSentRaw = if (finalRequest.systemPrompt.isNotBlank()) {
+                    "[System]\n${finalRequest.systemPrompt}\n\n[Prompt]\n$ragPrompt"
+                } else {
+                    ragPrompt
                 }
+                repo.updateUnsaved { list ->
+                    list.map { s ->
+                        if (s.id != session.id) s
+                        else s.copy(messages = s.messages.map { m -> if (m.id == userMsg.id) m.copy(rawPrompt = fullSentRaw) else m })
+                    }
+                }
+                gateway.ask(finalRequest, listener)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AgentReply(text = "", error = internalErrorText(e))
             }
-            val reply = gateway.ask(finalRequest, listener)
             listener.replyArrived = true
             if (liveRun != null) state.liveWebRuns.remove(session.id, liveRun)
             if (reply.heldForQuestion) {
@@ -479,10 +487,21 @@ class ChatRunner(
                 repo.update { list -> list.map { s -> if (s.id != session.id) s else s.copy(messages = s.messages.filterNot { it.id in added }) } }
                 setQueue(session.id, listOf(textRaw.trim()) + queueOf(session.id))
                 state.sendingMap[session.id] = false
+                state.activeJobs.remove(session.id)
                 return@launch
             }
             state.activeJobs.remove(session.id)
-            if (isWeb) finishWeb(reply) else finishDirect(reply)
+            try {
+                if (isWeb) finishWeb(reply) else finishDirect(reply)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 마무리 중 예외: 전송 중 표시만큼은 풀고 자리 말풍선에 오류를 남김
+                state.sendingMap[session.id] = false
+                repo.updateSession(session.id) { s ->
+                    s.copy(messages = s.messages.map { m -> if (m.id == placeholderId) m.copy(content = "⚠️ " + internalErrorText(e), isError = true) else m })
+                }
+            }
         }
     }
 

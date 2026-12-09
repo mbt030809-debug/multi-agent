@@ -5,6 +5,7 @@ import com.mbta.app.agent.AgentListener
 import com.mbta.app.agent.AgentReply
 import com.mbta.app.agent.AgentRequest
 import com.mbta.app.chat.ChatRunState
+import com.mbta.app.chat.internalErrorText
 import com.mbta.app.chat.WikiLookup
 import com.mbta.app.data.SessionRepository
 import com.mbta.app.model.AgentSession
@@ -488,6 +489,15 @@ class OrchRunner(
             } catch (_: CancellationException) {
                 state.activeJobs.remove(session.id)
                 state.sendingMap[session.id] = false
+            } catch (e: Exception) {
+                // 그 밖의 예외: '작업 중'으로 멈추지 않게 풀고 자리 말풍선에 오류를 남김
+                val err = internalErrorText(e)
+                state.activeJobs.remove(session.id)
+                state.sendingMap[session.id] = false
+                repo.updateSession(session.id) { s ->
+                    s.copy(messages = s.messages.map { m -> if (m.id == placeholderId) m.copy(content = "❌ $err", isError = true) else m })
+                }
+                env.notifyEvent(session.id, "❌ ${conn.labelIn(connections)} 오케스트레이션 오류", err, true, emptyList())
             }
         }
         state.activeJobs[session.id] = orchJob

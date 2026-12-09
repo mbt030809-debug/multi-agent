@@ -706,6 +706,12 @@ fun MainScreen(
     }
 
     fun deleteSession(session: AgentSession) {
+        // 실행 중이면 먼저 멈춤 (웹 창 중지·브릿지 취소·폴더 메인이면 이번 오케 서브 정지 포함). 대기열은 보내지 않음
+        val conn = connections.find { it.id == session.connectionId }
+        if (conn != null && (chatState.sendingMap[session.id] == true || chatState.activeJobs.containsKey(session.id))) {
+            chatRunner.cancelSessionTask(session, conn, drainQueue = false)
+        }
+        chatState.forgetSession(session.id)
         val releasedKey = com.mbta.app.model.webSessionKey(session.connectionId.orEmpty(), session.id)
         webHost.releaseWebView(releasedKey)
         forgetWebApplied(releasedKey)
