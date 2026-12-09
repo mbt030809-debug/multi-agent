@@ -40,6 +40,7 @@ pub struct PaneUiState {
     pub accumulated_answers: Vec<String>,
     pub dismissed_questions: HashSet<String>,
     pub show_slash_menu: bool,
+    pub slash_menu_height: f32,
     pub raw_view: HashSet<String>,
 }
 
@@ -303,19 +304,19 @@ impl MbtAApp {
                             let text = format!("요약하지 못해 압축하지 않았습니다. {}", response.trim());
                             self.notice(&session_id, &text, true);
                         } else if let Some(s) = self.find_session_mut(&session_id) {
-                            s.messages.clear();
-                            s.cli_session_id.clear();
-                            s.messages.push(ChatMessage::new(
-                                MessageRole::System,
-                                format!(
-                                    "[컨텍스트 압축 완료]\n\n{}\n\n압축 전 대화 원문 (필요할 때만 읽기): {}",
-                                    response.trim(),
-                                    backup
-                                ),
-                            ));
+                            if let Some(next) = s.apply_compaction(&response, &backup) {
+                                next_queued.push((session_id.clone(), next));
+                            }
                         }
                         save_sessions(&self.sessions);
                         continue;
+                    }
+
+                    // 압축 맥락은 전달에 성공한 뒤에만 비운다. 실패하면 다음 전송에 다시 실린다.
+                    if !result_error {
+                        if let Some(s) = self.find_session_mut(&session_id) {
+                            s.pending_context.clear();
+                        }
                     }
 
                     // [[WIKI: 검색어]] 자동 조회 처리
@@ -500,6 +501,7 @@ impl MbtAApp {
             s.title = prompt.lines().next().unwrap_or("새 대화").chars().take(28).collect();
         }
         s.messages.push(ChatMessage::new(MessageRole::User, prompt.clone()));
+        let prompt = s.prompt_with_context(&prompt);
 
         let req = ClaudeTurnRequest {
             session_id: s.id.clone(),
@@ -690,6 +692,7 @@ impl MbtAApp {
                         s.messages.clear();
                         s.subagent_runs.clear();
                         s.cli_session_id.clear();
+                        s.pending_context.clear();
                         save_sessions(&self.sessions);
                     }
                 }

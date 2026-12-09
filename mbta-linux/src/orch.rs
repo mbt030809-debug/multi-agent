@@ -1,4 +1,4 @@
-use crate::claude::{run_claude_blocking, CancelHandle, ClaudeEvent, ClaudeTurnRequest};
+use crate::claude::{run_claude_blocking, CancelHandle, ClaudeEvent, ClaudeTurnRequest, RESULT_ERROR_MARK};
 use crate::model::{SubAgentConfig, SubagentRun};
 use regex::Regex;
 use serde::Deserialize;
@@ -255,7 +255,8 @@ pub fn spawn_orchestration_turn(
                     return;
                 }
             };
-            let _ = round_logs;
+            // 오류 응답 표시는 넘겨야 압축 맥락이 '전달됨'으로 처리되지 않는다.
+            let error_logs: Vec<String> = round_logs.into_iter().filter(|l| l == RESULT_ERROR_MARK).collect();
 
             total_in += inp;
             total_out += out;
@@ -275,7 +276,7 @@ pub fn spawn_orchestration_turn(
                         input_tokens: total_in,
                         output_tokens: total_out,
                         model: last_model,
-                        tool_logs: Vec::new(),
+                        tool_logs: error_logs,
                     });
                     ctx.request_repaint();
                     return;

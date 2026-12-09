@@ -290,6 +290,11 @@ pub fn render_session_pane(
             if status_line.is_some() || cli_err.is_some() {
                 bottom_reserve += 28.0;
             }
+            // 슬래시 명령 목록이 입력창을 화면 밖으로 밀지 않게, 직전에 그린 높이만큼 비운다.
+            let slash_open = pane_state.input.starts_with('/') && pane_state.input.len() <= 16;
+            if slash_open {
+                bottom_reserve += pane_state.slash_menu_height;
+            }
 
             // 3. 대화 메시지 목록 (메시지가 적어도 입력창이 항상 최하단에 붙도록 높이 고정)
             let msg_area_h = (ui.available_height() - bottom_reserve).max(120.0);
@@ -441,8 +446,8 @@ pub fn render_session_pane(
             }
 
             // 8. 슬래시 명령 팝업
-            if pane_state.input.starts_with('/') && pane_state.input.len() <= 16 {
-                egui::Frame::none()
+            if slash_open {
+                let menu = egui::Frame::none()
                     .fill(palette.surface)
                     .inner_margin(egui::Margin::symmetric(8.0, 4.0))
                     .show(ui, |ui| {
@@ -456,6 +461,11 @@ pub fn render_session_pane(
                             }
                         });
                     });
+                let height = menu.response.rect.height();
+                if height != pane_state.slash_menu_height {
+                    pane_state.slash_menu_height = height;
+                    ui.ctx().request_repaint();
+                }
             }
 
             // 9. MbtA 하단 입력 바 (벡터 아이콘 100%)
@@ -495,12 +505,8 @@ pub fn render_session_pane(
                             .show(ui, |ui| {
                                 ui.set_min_width((input_w - 16.0).max(80.0));
                                 ui.set_min_height(26.0);
-                                let out = egui::TextEdit::multiline(&mut pane_state.input)
-                                    .frame(false)
-                                    .hint_text("메세지 입력")
-                                    .desired_rows(1)
-                                    .min_size(egui::vec2((input_w - 18.0).max(80.0), 26.0))
-                                    .show(ui);
+                                let id = egui::Id::new(("chat_input", session_id, is_secondary));
+                                let out = chat_input(ui, id, &mut pane_state.input, input_w);
                                 input_id = Some(out.response.id);
                                 handle_linux_paste_output(ui, &out, &mut pane_state.input);
 
@@ -577,6 +583,17 @@ pub fn render_session_pane(
         });
 
     app.pane_states.insert(session_id.to_string(), pane_state);
+}
+
+/// 대화 입력칸. ID 를 고정해야 위에 명령 목록 등이 끼어들어도 포커스가 유지된다.
+fn chat_input(ui: &mut Ui, id: egui::Id, input: &mut String, width: f32) -> egui::text_edit::TextEditOutput {
+    egui::TextEdit::multiline(input)
+        .id(id)
+        .frame(false)
+        .hint_text("메세지 입력")
+        .desired_rows(1)
+        .min_size(egui::vec2((width - 18.0).max(80.0), 26.0))
+        .show(ui)
 }
 
 fn submit_pane_input(
@@ -901,4 +918,34 @@ fn render_question_panel(
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn input_keeps_focus_when_menu_appears_above() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::new("chat_input_test");
+        let mut input = String::new();
+        let frame = |events: Vec<egui::Event>, input: &mut String| {
+            let raw = egui::RawInput { events, ..Default::default() };
+            let _ = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if input.starts_with('/') {
+                        ui.horizontal(|ui| ui.button("/compact"));
+                    }
+                    ui.horizontal(|ui| chat_input(ui, id, input, 300.0));
+                });
+            });
+        };
+        frame(vec![], &mut input);
+        ctx.memory_mut(|m| m.request_focus(id));
+        frame(vec![], &mut input);
+        for c in ["/", "c", "o"] {
+            frame(vec![egui::Event::Text(c.into())], &mut input);
+        }
+        assert_eq!(input, "/co");
+    }
 }

@@ -190,6 +190,9 @@ pub struct AgentSession {
     pub sub_agents: Vec<SubAgentConfig>,
     #[serde(default)]
     pub queued_prompts: Vec<String>,
+    /// /compact 뒤 새 Claude 대화에 아직 전달하지 못한 요약·원문 경로. 전송에 성공하면 비운다.
+    #[serde(default)]
+    pub pending_context: String,
 }
 
 fn default_max_rounds() -> usize {
@@ -219,6 +222,31 @@ impl AgentSession {
             subagent_runs: Vec::new(),
             sub_agents: Vec::new(),
             queued_prompts: Vec::new(),
+            pending_context: String::new(),
+        }
+    }
+
+    /// /compact 성공 처리. 화면에는 요약만 남기고 새 대화에 실을 맥락을 보관한 뒤, 대기 중인 다음 글을 돌려준다.
+    pub fn apply_compaction(&mut self, summary: &str, backup: &str) -> Option<String> {
+        let body = format!("{}\n\n압축 전 대화 원문 (필요할 때만 읽기): {}", summary.trim(), backup);
+        self.messages.clear();
+        self.cli_session_id.clear();
+        self.messages.push(ChatMessage::new(
+            MessageRole::System,
+            format!("[컨텍스트 압축 완료]\n\n{}", body),
+        ));
+        self.pending_context = format!("[이전 대화 요약]\n{}", body);
+        (!self.queued_prompts.is_empty()).then(|| self.queued_prompts.remove(0))
+    }
+
+    /// Claude 에 실제로 보낼 글. 슬래시 명령은 맨 앞에 있어야 해서 맥락을 뒤에 붙인다.
+    pub fn prompt_with_context(&self, prompt: &str) -> String {
+        if self.pending_context.is_empty() {
+            prompt.to_string()
+        } else if prompt.starts_with('/') {
+            format!("{}\n\n{}", prompt, self.pending_context)
+        } else {
+            format!("{}\n\n[새 요청]\n{}", self.pending_context, prompt)
         }
     }
 
@@ -410,6 +438,31 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compaction_context_survives_restart_and_releases_queue() {
+        let mut s = AgentSession::new("t", "");
+        s.cli_session_id = "old".into();
+        s.queued_prompts = vec!["다음".into()];
+        assert_eq!(s.prompt_with_context("hi"), "hi");
+
+        assert_eq!(s.apply_compaction(" 요약 ", "/b.txt").as_deref(), Some("다음"));
+        assert!(s.cli_session_id.is_empty() && s.queued_prompts.is_empty());
+
+        // 앱을 다시 켜도 남아 있어야 한다.
+        let s: AgentSession = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        let sent = s.prompt_with_context("다음");
+        assert!(sent.contains("요약") && sent.contains("/b.txt") && sent.ends_with("다음"));
+        assert!(s.prompt_with_context("/review").starts_with("/review\n"));
+    }
+
+    #[test]
+    fn sessions_without_pending_context_still_load() {
+        let mut v = serde_json::to_value(AgentSession::new("t", "")).unwrap();
+        v.as_object_mut().unwrap().remove("pending_context");
+        let s: AgentSession = serde_json::from_value(v).unwrap();
+        assert!(s.pending_context.is_empty());
+    }
 
     #[test]
     fn groups_sessions_with_same_folder() {
