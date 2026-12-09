@@ -4,6 +4,7 @@ import com.mbta.app.model.FlowChart
 import com.mbta.app.model.FlowNewStep
 import com.mbta.app.model.FlowPatch
 import java.util.TimeZone
+import androidx.compose.ui.graphics.Color
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -113,10 +114,10 @@ class FlowLayoutTest {
     }
 
     @Test
-    fun `밝은 배경에서만 어두운 연결선을 쓴다`() {
-        assertTrue(flowLineOnLight(1.0f))
-        assertTrue(flowLineOnLight(0.8f))
-        assertTrue(!flowLineOnLight(0.5f))
-        assertTrue(!flowLineOnLight(0.05f))
+    fun `밝은 테마는 본문색 다크 테마는 흰색 연결선`() {
+        val ink = Color(0xFF4C4F69)
+        assertEquals(ink, flowLineColor(0.9f, ink))
+        assertEquals(Color.White, flowLineColor(0.5f, ink))
+        assertEquals(Color.White, flowLineColor(0.01f, Color(0xFFF0F2FA)))
     }
 }

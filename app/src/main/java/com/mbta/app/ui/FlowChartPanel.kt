@@ -169,7 +169,7 @@ private fun FlowGraph(
     val columns = remember(chart) { chart.columns() }
     if (columns.isEmpty()) return
     // 연결선은 흰색(사용자 지정). 단 밝은 테마에서는 안 보여 어두운 선 (사용자 지정)
-    val line = if (flowLineOnLight(MaterialTheme.colorScheme.background.luminance())) Color(0xFF333333) else Color.White
+    val line = flowLineColor(MaterialTheme.colorScheme.background.luminance(), MaterialTheme.colorScheme.onBackground)
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val usable = maxWidth.value
         val perBand = flowPerBand(columns.size, usable - 2 * LANE, spec.minW, spec.gapX)

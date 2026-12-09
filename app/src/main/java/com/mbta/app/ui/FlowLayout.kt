@@ -1,5 +1,6 @@
 package com.mbta.app.ui
 
+import androidx.compose.ui.graphics.Color
 import com.mbta.app.model.FlowStep
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -51,5 +52,6 @@ internal fun formatFlowTime(ms: Long, zone: TimeZone = TimeZone.getDefault()): S
     return SimpleDateFormat("MM-dd HH:mm", Locale.KOREA).apply { timeZone = zone }.format(Date(ms))
 }
 
-/** 밝은 테마(배경 밝기가 절반을 넘음)에서는 흰 연결선이 안 보여 어두운 선을 씀 */
-internal fun flowLineOnLight(backgroundLuminance: Float): Boolean = backgroundLuminance > 0.5f
+/** 연결선 색: 밝은 테마(배경 밝기 > 0.5)는 테마 본문색, 다크 테마는 흰색 */
+internal fun flowLineColor(backgroundLuminance: Float, onBackground: Color): Color =
+    if (backgroundLuminance > 0.5f) onBackground else Color.White
