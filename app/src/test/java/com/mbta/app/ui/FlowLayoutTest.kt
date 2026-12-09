@@ -113,6 +113,56 @@ class FlowLayoutTest {
         assertEquals("12-09 14:32", formatFlowTime(java.time.ZonedDateTime.of(2026, 12, 9, 14, 32, 0, 0, java.time.ZoneId.of("Asia/Seoul")).toInstant().toEpochMilli(), seoul))
     }
 
+    private val minScale = 0.75f
+    private fun scale(n: Int, usable: Float) =
+        flowFitScale(chain(n).columns(), usable, lane, minW, nodeH, gapX, gapY, bandGap, maxHeight, minScale)
+
+    /** 배율을 적용한 높이 (화면과 같은 계산) */
+    private fun scaledH(n: Int, usable: Float, s: Float): Float {
+        val cols = chain(n).columns()
+        val k = flowPerBand(cols.size, usable - 2 * lane, minW * s, gapX * s)
+        return flowTotalHeight(flowLayout(cols, k).bandRows, nodeH * s, gapY * s, bandGap * s)
+    }
+
+    @Test
+    fun `상한 안에 이미 들어가면 배율은 1이다`() {
+        assertEquals(1f, scale(1, 354f), 0f)
+        assertEquals(1f, scale(2, 354f), 0f)
+        assertEquals(1f, scale(6, 354f), 0f)
+        assertEquals(1f, scale(12, 354f), 0f)
+        assertEquals(1f, scale(12, 760f), 0f)
+    }
+
+    @Test
+    fun `좁은 폭의 12단계는 줄여서 상한 안에 들어가고 스크롤이 필요 없다`() {
+        val s = scale(12, 280f)
+        assertEquals(0.93f, s, 0.001f)
+        assertTrue("높이 ${scaledH(12, 280f, s)}", scaledH(12, 280f, s) + 4f <= maxHeight)
+        // 한 단계 더 크면 넘음 (가장 큰 배율)
+        assertTrue(scaledH(12, 280f, s + 0.01f) + 4f > maxHeight)
+    }
+
+    @Test
+    fun `최소 배율에서도 넘는 조합만 최소 배율에서 멈춘다`() {
+        assertEquals(minScale, scale(30, 354f), 0f)
+        assertTrue(scaledH(30, 354f, minScale) + 4f > maxHeight)
+        assertEquals(minScale, scale(20, 280f), 0f)
+        // 최소 배율 경계: 20단계 354dp 는 0.75 에서 딱 들어감
+        assertEquals(minScale, scale(20, 354f), 0f)
+        assertTrue(scaledH(20, 354f, minScale) + 4f <= maxHeight)
+        // 최소 글자: 작은 보기 가장 작은 글자 8sp x 최소 배율 = 6sp
+        assertEquals(6f, 8f * minScale, 0f)
+    }
+
+    @Test
+    fun `배율은 1을 넘지 않고 최소 배율 아래로 내려가지 않는다`() {
+        for (n in listOf(1, 2, 6, 12, 20, 30, 60)) for (u in listOf(200f, 280f, 354f, 760f)) {
+            val s = scale(n, u)
+            assertTrue("n=$n u=$u s=$s", s <= 1f && s >= minScale)
+        }
+        assertEquals(1f, flowFitScale(emptyList(), 354f, lane, minW, nodeH, gapX, gapY, bandGap, maxHeight, minScale), 0f)
+    }
+
     @Test
     fun `밝은 테마는 본문색 다크 테마는 흰색 연결선`() {
         val ink = Color(0xFF4C4F69)

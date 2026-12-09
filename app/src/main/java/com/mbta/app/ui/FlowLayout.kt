@@ -46,6 +46,26 @@ internal fun flowTotalHeight(bandRows: List<Int>, nodeH: Float, gapY: Float, ban
 internal fun flowNodeWidth(usable: Float, lane: Float, gap: Float, k: Int, maxW: Float): Float =
     minOf(maxW, (usable - 2 * lane - (k - 1) * gap) / k.coerceAtLeast(1))
 
+/**
+ * 높이 상한 [maxH] 안에 맞추는 배율(<= 1). 노드 크기·간격은 배율만큼 줄고, 줄어든 폭 기준으로 줄 수를 다시 계산함.
+ * 이미 들어가면 1, [minScale] 에서도 못 들어가면 [minScale] (그때만 스크롤)
+ */
+internal fun flowFitScale(
+    columns: List<List<FlowStep>>, usable: Float, lane: Float,
+    minW: Float, nodeH: Float, gapX: Float, gapY: Float, bandGap: Float,
+    maxH: Float, minScale: Float, pad: Float = 4f
+): Float {
+    if (columns.isEmpty()) return 1f
+    var s = 1f
+    while (s > minScale) {
+        val k = flowPerBand(columns.size, usable - 2 * lane, minW * s, gapX * s)
+        val rows = flowLayout(columns, k).bandRows
+        if (flowTotalHeight(rows, nodeH * s, gapY * s, bandGap * s) + pad <= maxH) return s
+        s = Math.round((s - 0.01f) * 100f) / 100f
+    }
+    return minScale
+}
+
 /** 차트 머리글의 최종 수정 시각. 값이 없으면(예전 저장분) 빈 글 */
 internal fun formatFlowTime(ms: Long, zone: TimeZone = TimeZone.getDefault()): String {
     if (ms <= 0L) return ""

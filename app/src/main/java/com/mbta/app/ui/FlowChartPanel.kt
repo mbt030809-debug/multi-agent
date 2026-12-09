@@ -60,10 +60,12 @@ private class FlowSpec(
     val minW: Float, val maxW: Float, val nodeH: Float, val gapX: Float, val gapY: Float, val bandGap: Float, val compact: Boolean
 )
 private val SMALL = FlowSpec(minW = 64f, maxW = 72f, nodeH = 46f, gapX = 12f, gapY = 4f, bandGap = 8f, compact = true)
-/** 작은 보기의 높이 상한. 넘으면 세로로만 스크롤하고 머리글에 '전체 보기'를 안내 */
+/** 작은 보기의 높이 상한. 내용을 이 안에 맞춰 줄이고, 최소 배율로도 넘을 때만 세로 스크롤 + 머리글 '전체 보기' */
 private const val SMALL_MAX_H = 160f
 private val ZOOM = FlowSpec(minW = 100f, maxW = 150f, nodeH = 72f, gapX = 28f, gapY = 8f, bandGap = 14f, compact = false)
 private const val LANE = 3f
+/** 작은 보기 최소 배율: 8sp 글자가 6sp 아래로 내려가지 않게. 이보다 더 줄여야 하면 스크롤 */
+private const val MIN_SCALE = 0.75f
 
 @Composable
 private fun statusStyle(status: FlowStatus): Pair<String, Color> = when (status) {
@@ -172,15 +174,21 @@ private fun FlowGraph(
     val line = flowLineColor(MaterialTheme.colorScheme.background.luminance(), MaterialTheme.colorScheme.onBackground)
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val usable = maxWidth.value
-        val perBand = flowPerBand(columns.size, usable - 2 * LANE, spec.minW, spec.gapX)
+        // 작은 보기: 높이 상한에 맞춰 내용 전체를 같은 배율로 줄임 (최소 배율 아래로는 스크롤)
+        val sc = if (spec.compact) flowFitScale(columns, usable, LANE, spec.minW, spec.nodeH, spec.gapX, spec.gapY, spec.bandGap, SMALL_MAX_H, MIN_SCALE) else 1f
+        val nodeH = spec.nodeH * sc
+        val gapX = spec.gapX * sc
+        val gapYs = spec.gapY * sc
+        val bandGap = spec.bandGap * sc
+        val perBand = flowPerBand(columns.size, usable - 2 * LANE, spec.minW * sc, gapX)
         val layout = remember(columns, perBand) { flowLayout(columns, perBand) }
-        val nodeW = flowNodeWidth(usable, LANE, spec.gapX, perBand.coerceAtMost(columns.size), spec.maxW)
-        val bandTops = remember(layout, spec) { flowBandTops(layout.bandRows, spec.nodeH, spec.gapY, spec.bandGap) }
-        val totalH = flowTotalHeight(layout.bandRows, spec.nodeH, spec.gapY, spec.bandGap)
+        val nodeW = flowNodeWidth(usable, LANE, gapX, perBand.coerceAtMost(columns.size), spec.maxW * sc)
+        val bandTops = remember(layout, sc) { flowBandTops(layout.bandRows, nodeH, gapYs, bandGap) }
+        val totalH = flowTotalHeight(layout.bandRows, nodeH, gapYs, bandGap)
         val overflow = spec.compact && totalH + 4f > SMALL_MAX_H
         LaunchedEffect(overflow) { onOverflow(overflow) }
-        fun px(p: FlowPlace) = LANE + p.col * (nodeW + spec.gapX)
-        fun py(p: FlowPlace) = bandTops[p.band] + (p.row + (layout.bandRows[p.band] - p.colSize) / 2f) * (spec.nodeH + spec.gapY)
+        fun px(p: FlowPlace) = LANE + p.col * (nodeW + gapX)
+        fun py(p: FlowPlace) = bandTops[p.band] + (p.row + (layout.bandRows[p.band] - p.colSize) / 2f) * (nodeH + gapYs)
         val scroll = rememberScrollState()
         val density = LocalDensity.current
         LaunchedEffect(focusId, layout) {
@@ -192,26 +200,26 @@ private fun FlowGraph(
         Box(modifier = scrollMod.padding(horizontal = 2.dp, vertical = 2.dp)) {
             Box(modifier = Modifier.fillMaxWidth().height(totalH.dp)) {
                 Canvas(modifier = Modifier.fillMaxWidth().height(totalH.dp)) {
-                    val stroke = 1.5.dp.toPx()
+                    val stroke = (1.5f * sc).dp.toPx()
                     fun o(x: Float, y: Float) = Offset(x.dp.toPx(), y.dp.toPx())
                     chart.steps.forEach { step ->
                         val to = layout.places[step.id] ?: return@forEach
                         step.after.forEach { fromId ->
                             val from = layout.places[fromId] ?: return@forEach
                             val sx = px(from) + nodeW
-                            val sy = py(from) + spec.nodeH / 2
+                            val sy = py(from) + nodeH / 2
                             val ex = px(to)
-                            val ey = py(to) + spec.nodeH / 2
-                            val midX = ex - spec.gapX / 2
+                            val ey = py(to) + nodeH / 2
+                            val midX = ex - gapX / 2
                             if (from.band == to.band) {
                                 drawLine(line, o(sx, sy), o(midX, sy), stroke)
                                 drawLine(line, o(midX, sy), o(midX, ey), stroke)
                                 drawLine(line, o(midX, ey), o(ex, ey), stroke)
                             } else {
                                 // 다른 줄로 넘어감: 오른쪽 틈으로 내려가 줄 사이 틈을 가로질러 목표 앞 틈으로 내려옴
-                                val outX = sx + spec.gapX / 2
-                                val gapY = bandTops[from.band] + layout.bandRows[from.band] * spec.nodeH +
-                                    (layout.bandRows[from.band] - 1) * spec.gapY + spec.bandGap / 2
+                                val outX = sx + gapX / 2
+                                val gapY = bandTops[from.band] + layout.bandRows[from.band] * nodeH +
+                                    (layout.bandRows[from.band] - 1) * gapYs + bandGap / 2
                                 drawLine(line, o(sx, sy), o(outX, sy), stroke)
                                 drawLine(line, o(outX, sy), o(outX, gapY), stroke)
                                 drawLine(line, o(outX, gapY), o(midX, gapY), stroke)
@@ -224,8 +232,8 @@ private fun FlowGraph(
                 chart.steps.forEach { step ->
                     val place = layout.places[step.id] ?: return@forEach
                     FlowNode(
-                        step, sessionTitles, spec.compact,
-                        Modifier.offset(px(place).dp, py(place).dp).size(nodeW.dp, spec.nodeH.dp)
+                        step, sessionTitles, spec.compact, sc,
+                        Modifier.offset(px(place).dp, py(place).dp).size(nodeW.dp, nodeH.dp)
                     ) { onOpen(step.id) }
                 }
             }
@@ -234,7 +242,7 @@ private fun FlowGraph(
 }
 
 @Composable
-private fun FlowNode(step: FlowStep, sessionTitles: Map<String, String>, compact: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun FlowNode(step: FlowStep, sessionTitles: Map<String, String>, compact: Boolean, sc: Float, modifier: Modifier, onClick: () -> Unit) {
     val (label, color) = statusStyle(step.status())
     val who = step.tasks.map { sessionTitles[it.sessionId] ?: "닫힌 세션" }.distinct()
     val stamp = formatFlowTime(step.updatedAt)
@@ -247,21 +255,21 @@ private fun FlowNode(step: FlowStep, sessionTitles: Map<String, String>, compact
     ) {
         if (compact) {
             // 작은 보기: 제목 최대 2줄 + 아래 한 줄(상태 기호·첫 담당 세션)
-            Column(modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp), verticalArrangement = Arrangement.SpaceBetween) {
-                Text(step.title, fontSize = 9.sp, lineHeight = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Column(modifier = Modifier.padding(horizontal = (4f * sc).dp, vertical = (2f * sc).dp), verticalArrangement = Arrangement.SpaceBetween) {
+                Text(step.title, fontSize = (9f * sc).sp, lineHeight = (10f * sc).sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(label.substringBefore(' '), fontSize = 9.sp, lineHeight = 10.sp, color = color, fontWeight = FontWeight.Bold)
+                    Text(label.substringBefore(' '), fontSize = (9f * sc).sp, lineHeight = (10f * sc).sp, color = color, fontWeight = FontWeight.Bold)
                     if (who.isNotEmpty()) {
                         Text(
                             " " + who.first() + if (who.size > 1) " +${who.size - 1}" else "",
-                            fontSize = 8.sp, lineHeight = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            fontSize = (8f * sc).sp, lineHeight = (10f * sc).sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.weight(1f, fill = false)
                         )
                     }
                 }
                 if (stamp.isNotEmpty()) {
-                    Text(stamp, fontSize = 8.sp, lineHeight = 9.sp, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(stamp, fontSize = (8f * sc).sp, lineHeight = (9f * sc).sp, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         } else {
