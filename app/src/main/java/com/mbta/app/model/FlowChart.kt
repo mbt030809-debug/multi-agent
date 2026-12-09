@@ -151,6 +151,13 @@ data class FlowChart(val steps: List<FlowStep> = emptyList(), val updatedAt: Lon
     fun askingSessions(): Set<String> =
         steps.flatMap { it.tasks }.filter { it.status == FLOW_ASKING }.map { it.sessionId }.toSet()
 
+    /** 진행 중인 세션이 질문을 띄움(웹 질문 카드): 그 세션의 진행 기록을 질문 대기로 */
+    fun askSession(sessionId: String, now: Long = System.currentTimeMillis()): FlowChart = stamped(
+        copy(steps = steps.map { s ->
+            s.copy(tasks = s.tasks.map { if (it.sessionId == sessionId && it.status == FLOW_RUNNING) it.copy(status = FLOW_ASKING) else it })
+        }), now
+    )
+
     /** 질문에 답을 보냄: 그 세션의 질문 대기 기록을 진행 중으로 */
     fun resumeAsking(sessionId: String, now: Long = System.currentTimeMillis()): FlowChart = stamped(
         copy(steps = steps.map { s ->

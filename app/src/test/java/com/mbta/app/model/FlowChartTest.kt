@@ -211,4 +211,14 @@ class FlowChartTest {
         assertEquals(mapOf("w" to 50L), c.askingSince())
         assertEquals(emptyMap<String, Long>(), c.clearAsking().askingSince())
     }
+
+    @Test
+    fun `웹 질문 카드가 뜨면 진행을 질문 대기로 바꾸고 답하면 다시 진행으로 돌린다`() {
+        val c = FlowChart().apply(FlowPatch(add = listOf(FlowNewStep("s1", "하나")))).assign("s1", "w", "일", "r1")
+        val asked = c.askSession("w")
+        assertEquals(setOf("w"), asked.askingSessions())
+        assertEquals(emptySet<String>(), asked.resumeAsking("w").askingSessions())
+        // 끝난(완료) 기록은 건드리지 않음
+        assertEquals(emptySet<String>(), c.finish("s1", "w", "r1", FLOW_DONE).askSession("w").askingSessions())
+    }
 }

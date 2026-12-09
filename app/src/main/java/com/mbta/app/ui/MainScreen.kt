@@ -993,6 +993,7 @@ fun MainScreen(
                 wq.workerId, com.mbta.app.model.webSessionKey(askConn.id, wq.workerId), title, idxs, custom
             ) { ok ->
                 if (!ok) showToast("답하지 못함 · 다시 시도", true)
+                else sessionRepo.updateSession(folderMain.id) { m -> m.flowChart?.let { m.copy(flowChart = it.resumeAsking(wq.workerId)) } ?: m }
                 done(ok)
             }
             if (!sent) done(false)
@@ -1879,7 +1880,7 @@ fun MainScreen(
                 }
             } else {
                 val targetSess = displayedSession
-                val workerQ = if (targetSess.isFolderMain) workerQuestionFor(targetSess) else null
+                val workerQ = if (targetSess.isFolderMain) com.mbta.app.chat.questionForPanel(webQuestionMap[targetSess.id], workerQuestionFor(targetSess)) else null
                 val targetConn = enabledConnections.find { it.id == targetSess.connectionId }
                 Column(modifier = Modifier.fillMaxSize()) {
                     if (isLandscape && folderMainSess != null) {

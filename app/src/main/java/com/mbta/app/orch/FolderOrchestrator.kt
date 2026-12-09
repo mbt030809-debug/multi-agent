@@ -440,6 +440,8 @@ class FolderOrchestrator(
                                 val wListener = object : AgentListener {
                                     override fun onQuestion(json: String?) {
                                         if (json == null) state.webQuestionMap.remove(worker.id) else state.webQuestionMap[worker.id] = json
+                                        // 흐름 차트에도 '질문 대기' 로 보임 (답하면 다시 진행)
+                                        updateChart { if (json == null) it.resumeAsking(worker.id) else it.askSession(worker.id) }
                                     }
                                 }
                                 if (isWebW) waitWebQuestion(worker.id, req.webKey)

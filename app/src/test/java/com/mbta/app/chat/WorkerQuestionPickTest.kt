@@ -55,4 +55,26 @@ class WorkerQuestionPickTest {
         val got = pickWorkerQuestion(folder, emptySet(), mapOf("w1" to 100L), listOf(c("w1", web = false, ask = "{r}", askTime = 0L)))
         assertEquals("{r}", got?.json)
     }
+
+    @Test
+    fun `실행이 끝나 참여 집합이 비어도 차트에 질문 대기로 남은 웹 서브의 카드는 통과한다`() {
+        val got = pickWorkerQuestion(folder, emptySet(), mapOf("w1" to 100L), listOf(c("w1", card = "{c}")))
+        assertEquals(WorkerQ("w1", "t-w1", "{c}", true), got)
+        // 카드가 사라졌으면(답함) 질문 대기 기록이 남아 있어도 안 뜸
+        assertNull(pickWorkerQuestion(folder, emptySet(), mapOf("w1" to 100L), listOf(c("w1", card = null))))
+    }
+
+    @Test
+    fun `이전 실행의 질문 대기 잔여는 서브가 다른 폴더거나 카드·질문이 없으면 통과하지 않는다`() {
+        assertNull(pickWorkerQuestion(folder, emptySet(), mapOf("w1" to 100L), listOf(c("w1", folderKey = "/f/b", card = "{c}"))))
+        assertNull(pickWorkerQuestion(folder, emptySet(), mapOf("w1" to 100L), listOf(c("w1", web = false, ask = null))))
+    }
+
+    @Test
+    fun `메인 질문이 있으면 서브 질문은 뒤로 미루고 없으면 서브 질문을 보인다`() {
+        val w = WorkerQ("w1", "서브", "{c}", true)
+        assertNull(questionForPanel("{main}", w))
+        assertEquals(w, questionForPanel(null, w))
+        assertNull(questionForPanel(null, null))
+    }
 }

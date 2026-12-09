@@ -36,7 +36,7 @@
 | 새 리모트 세션의 폰 서버 켜기 (Termux `RUN_COMMAND`) | `util/TermuxRemote.kt`, 실행 스크립트 `assets/mbta-rc.sh`, 설정 화면 `ui/PhoneRemoteOption.kt` | 유지 | - |
 | 웹의 작업 중 상태 표시 | 읽기 `HeadlessWebBridge` 의 `ACTIVITY_JS`, 표시 `ui/WebActivityBar.kt`, 상태 `ChatRunState.webActivityMap` | 유지 | - |
 | 웹의 질문 카드 | 상태는 `ChatRunState.webQuestionMap` 하나 (대화 글에 저장하지 않음). 보내는 중에는 `agent/AgentGateway`, 그 밖에는 `ui/MainScreen.kt` 의 1초 확인이 읽음. 카드가 있으면 새 글은 `chat/ChatRunner` 가 대기열에 보관. 닫는 것은 사용자의 답·`건너뛰기`뿐 | 유지 | - |
-| 폴더 하위 세션의 질문 | 웹 카드는 워커가 `FolderOrchestrator` 에서 `webQuestionMap` 에 올리고(보내기 전 남은 카드는 답할 때까지 대기), CLI·API `<<ASK>>` 는 흐름 차트 `FLOW_ASKING`. 어느 것을 폴더 메인창에 보일지는 `chat/WorkerQuestionPick.kt`(이번 오케 참여 서브·차트 질문 대기만 통과), 보이는 곳은 메인창 `SessionPane` 의 질문 패널(`workerQuestion`), 답은 `chat/WorkerQuestionAnswerer` 가 그 서브로 바로 보냄(메인 AI 를 거치지 않음). 팝업은 없음 |
+| 폴더 하위 세션의 질문 | 웹 카드는 워커가 `FolderOrchestrator` 에서 `webQuestionMap` 에 올리고(보내기 전 남은 카드는 답할 때까지 대기), CLI·API `<<ASK>>` 는 흐름 차트 `FLOW_ASKING`. 어느 것을 폴더 메인창에 보일지는 `chat/WorkerQuestionPick.kt`(이번 오케 참여 서브·차트 질문 대기만 통과, 메인 자신의 질문이 있으면 그 뒤로 미룸. 웹 질문도 차트에 질문 대기로 표시), 보이는 곳은 메인창 `SessionPane` 의 질문 패널(`workerQuestion`), 답은 `chat/WorkerQuestionAnswerer` 가 그 서브로 바로 보냄(메인 AI 를 거치지 않음). 팝업은 없음 |
 | 입력창 위 알림 줄의 모양 (연결 끊김·답변 멈춤·질문·권한) | `ui/NoticeBar.kt` — 새 알림 줄도 이것을 씀 | 유지 | - |
 | Antigravity(agy) 리모트 켜기·`재실행`·켜짐 확인 | `assets/mbta-agy.sh` (Claude Code 는 `mbta-rc.sh`), 호출은 `util/TermuxRemote.kt` | 유지 | - |
 | 로컬 브릿지 켜기 (`브릿지 꺼짐` 줄의 `켜기`) | `assets/mbta-bridge.sh`, `ui/ReconnectBar.kt` 의 `BridgeBar` | 유지 | - |
