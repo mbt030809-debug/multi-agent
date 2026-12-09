@@ -9,7 +9,7 @@ pub mod pane;
 pub mod sidebar;
 pub mod topbar;
 
-use crate::claude::{
+use crate::claude::{RESULT_ERROR_MARK, 
     spawn_claude_turn, spawn_cli_probe, CancelHandle, ClaudeEvent, ClaudeTurnRequest,
 };
 use crate::git_ops::GitWorkspaceStatus;
@@ -21,7 +21,7 @@ use crate::model::{
     SubagentRun,
 };
 use crate::orch::spawn_orchestration_turn;
-use crate::storage::{load_sessions, save_sessions, save_settings, ExistingClaudeSession};
+use crate::storage::{backup_dir, backup_transcript, load_sessions, save_sessions, save_settings, ExistingClaudeSession};
 use crate::theme::{apply_theme, Palette};
 use crate::ui::file_picker::{FilePickerMode, FilePickerState, FilePickerTarget};
 use crate::wiki::{build_wiki_system_prompt, extract_wiki_lookup_query, WikiStore};
@@ -122,7 +122,7 @@ pub struct MbtAApp {
     pub orch_editor_session_id: Option<String>,
     pub rename_session_id: Option<String>,
     pub rename_draft: String,
-    pub compacting_sessions: HashSet<String>,
+    pub compacting_sessions: HashMap<String, String>, // 세션 id → 압축 전 원문 파일 경로
 
     pub git_dialog_session_id: Option<String>,
     pub git_status_cache: GitWorkspaceStatus,
@@ -205,7 +205,7 @@ impl MbtAApp {
             orch_editor_session_id: None,
             rename_session_id: None,
             rename_draft: String::new(),
-            compacting_sessions: HashSet::new(),
+            compacting_sessions: HashMap::new(),
             git_dialog_session_id: None,
             git_status_cache: GitWorkspaceStatus::default(),
             git_new_branch: String::new(),
@@ -295,13 +295,23 @@ impl MbtAApp {
                     self.send_now.remove(&session_id);
 
                     // /compact 압축 응답 처리
-                    if self.compacting_sessions.remove(&session_id) {
-                        if let Some(s) = self.find_session_mut(&session_id) {
+                    let mut tool_logs = tool_logs;
+                    let result_error = tool_logs.iter().any(|l| l == RESULT_ERROR_MARK);
+                    tool_logs.retain(|l| l != RESULT_ERROR_MARK);
+                    if let Some(backup) = self.compacting_sessions.remove(&session_id) {
+                        if result_error || response.trim().is_empty() {
+                            let text = format!("요약하지 못해 압축하지 않았습니다. {}", response.trim());
+                            self.notice(&session_id, &text, true);
+                        } else if let Some(s) = self.find_session_mut(&session_id) {
                             s.messages.clear();
                             s.cli_session_id.clear();
                             s.messages.push(ChatMessage::new(
                                 MessageRole::System,
-                                format!("[컨텍스트 압축 완료]\n\n{}", response.trim()),
+                                format!(
+                                    "[컨텍스트 압축 완료]\n\n{}\n\n압축 전 대화 원문 (필요할 때만 읽기): {}",
+                                    response.trim(),
+                                    backup
+                                ),
                             ));
                         }
                         save_sessions(&self.sessions);
@@ -365,6 +375,8 @@ impl MbtAApp {
                     self.status_lines.remove(&session_id);
                     self.streaming_texts.remove(&session_id);
                     let send_now = self.send_now.remove(&session_id);
+                    // 압축 요청이 실패·중지되면 다음 답이 요약으로 취급되지 않게 표시를 지운다.
+                    self.compacting_sessions.remove(&session_id);
 
                     if let Some(s) = self.find_session_mut(&session_id) {
                         let mut msg = ChatMessage::new(
@@ -408,6 +420,15 @@ impl MbtAApp {
         }
     }
 
+    fn notice(&mut self, session_id: &str, text: &str, is_error: bool) {
+        if let Some(s) = self.find_session_mut(session_id) {
+            let mut msg = ChatMessage::new(MessageRole::System, text.to_string());
+            msg.is_error = is_error;
+            s.messages.push(msg);
+            save_sessions(&self.sessions);
+        }
+    }
+
     pub fn dispatch_prompt(&mut self, session_id: &str, raw_prompt: String, ctx: &egui::Context) {
         let prompt = raw_prompt.trim().to_string();
         if prompt.is_empty() {
@@ -435,7 +456,26 @@ impl MbtAApp {
             return;
         }
         if prompt == "/compact" {
-            self.compacting_sessions.insert(session_id.to_string());
+            // 진행 중인 답이 요약으로 취급되지 않게, 작업 중에는 압축하지 않는다.
+            if self.is_sending(session_id) {
+                self.notice(session_id, "답변이 끝난 뒤에 /compact 를 실행해 주세요.", false);
+                return;
+            }
+            let Some(s) = self.find_session(session_id) else {
+                return;
+            };
+            // 압축은 말풍선을 지우므로 원문부터 저장하고, 저장하지 못하면 압축하지 않는다.
+            match backup_transcript(&backup_dir(), &s.title, &s.messages) {
+                Ok(path) => {
+                    self.compacting_sessions
+                        .insert(session_id.to_string(), path.to_string_lossy().to_string());
+                }
+                Err(e) => {
+                    let text = format!("원문을 저장하지 못해 압축하지 않았습니다: {}", e);
+                    self.notice(session_id, &text, true);
+                    return;
+                }
+            }
             let compact_prompt = "지금까지의 대화 핵심 결정사항, 변경 파일, 남은 작업을 간결하게 요약해 주세요. 이 요약으로 새 컨텍스트를 이어갑니다.".to_string();
             return self.dispatch_prompt(session_id, compact_prompt, ctx);
         }
@@ -450,6 +490,7 @@ impl MbtAApp {
         }
 
         let settings = self.settings.clone();
+        let compacting = self.compacting_sessions.contains_key(session_id);
         let Some(s) = self.find_session_mut(session_id) else {
             return;
         };
@@ -482,19 +523,10 @@ impl MbtAApp {
             },
             skip_permissions: s.skip_permissions,
             cli_session_id: s.cli_session_id.clone(),
-            extra_system_prompt: if settings.wiki_enabled && !settings.wiki_dir.trim().is_empty() {
-                let guide = build_wiki_system_prompt(&settings.wiki_dir);
-                if settings.extra_system_prompt.trim().is_empty() {
-                    guide
-                } else {
-                    format!("{}\n\n{}", settings.extra_system_prompt.trim(), guide)
-                }
-            } else {
-                settings.extra_system_prompt.clone()
-            },
+            extra_system_prompt: system_prompt(&settings, compacting),
         };
 
-        let is_orch = s.is_orchestration;
+        let is_orch = s.is_orchestration && !compacting;
         let max_rounds = s.max_delegation_rounds;
         let subs = s.effective_sub_agents();
         save_sessions(&self.sessions);
@@ -1045,5 +1077,41 @@ fn handle_frameless_resize(ctx: &egui::Context) {
     ctx.set_cursor_icon(cursor);
     if ctx.input(|i| i.pointer.primary_pressed()) {
         ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+    }
+}
+
+pub const A2UI_GUIDE: &str = "[A2UI 안내] 폼·카드·비교·차트·설정이 유용할 때는 ```a2ui 코드 블록(v1.0 JSON: Column/Row/Card/Text/Button/TextField/CheckBox/Slider/ChoicePicker/Tabs/Image/Modal/VegaChart/AudioPlayer/Video 지원)으로 네이티브 UI를 제공하라.";
+
+/// 사용자 추가 지시 + 위키 안내 + A2UI 안내. 압축 요약 요청에는 A2UI 를 권하지 않는다.
+fn system_prompt(settings: &AppSettings, compacting: bool) -> String {
+    let mut parts = vec![settings.extra_system_prompt.trim().to_string()];
+    if settings.wiki_enabled && !settings.wiki_dir.trim().is_empty() {
+        parts.push(build_wiki_system_prompt(&settings.wiki_dir));
+    }
+    if settings.a2ui_auto_prompt && !compacting {
+        parts.push(A2UI_GUIDE.to_string());
+    }
+    parts.retain(|p| !p.is_empty());
+    parts.join("\n\n")
+}
+
+#[cfg(test)]
+mod prompt_tests {
+    use super::*;
+
+    #[test]
+    fn a2ui_guide_follows_setting() {
+        let mut settings = AppSettings::default();
+        assert!(system_prompt(&settings, false).contains("[A2UI 안내]"));
+        assert!(!system_prompt(&settings, true).contains("[A2UI 안내]"));
+        settings.a2ui_auto_prompt = false;
+        assert!(!system_prompt(&settings, false).contains("[A2UI 안내]"));
+    }
+
+    #[test]
+    fn old_settings_get_android_defaults() {
+        let old: AppSettings = serde_json::from_str("{}").expect("settings");
+        assert!(old.a2ui_auto_prompt);
+        assert!(!old.raw_view_enabled);
     }
 }

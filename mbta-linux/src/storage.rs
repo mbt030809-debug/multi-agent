@@ -19,6 +19,53 @@ pub fn config_dir() -> PathBuf {
     dir
 }
 
+/// 압축 전 원문을 두는 폴더 (안드로이드와 같은 `~/mbta-uploads`)
+pub fn backup_dir() -> PathBuf {
+    dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")).join("mbta-uploads")
+}
+
+/// 대화 원문을 새 파일로 저장한다. 같은 이름이 있으면 덮어쓰지 않고 번호를 붙인다.
+pub fn backup_transcript(
+    dir: &std::path::Path,
+    title: &str,
+    messages: &[crate::model::ChatMessage],
+) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    fs::create_dir_all(dir)?;
+    let mut body = String::new();
+    for m in messages.iter().filter(|m| !m.content.trim().is_empty()) {
+        let speaker = match m.role {
+            crate::model::MessageRole::User => "사용자",
+            crate::model::MessageRole::Assistant => "Claude",
+            crate::model::MessageRole::System => "시스템",
+        };
+        body.push_str(&format!("### {}\n{}\n\n", speaker, m.content.trim_end()));
+    }
+    if body.is_empty() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "저장할 대화가 없습니다"));
+    }
+    let name: String = title
+        .chars()
+        .take(24)
+        .map(|c| if c.is_alphanumeric() { c } else { '_' })
+        .collect();
+    let stamp = chrono::Utc::now().timestamp();
+    for n in 0..100 {
+        let suffix = if n == 0 { String::new() } else { format!("_{}", n) };
+        let path = dir.join(format!("{}_compact_{}{}.txt", stamp, name, suffix));
+        match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                file.write_all(body.as_bytes())?;
+                file.sync_all()?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "파일 이름을 만들지 못했습니다"))
+}
+
 pub fn load_settings() -> AppSettings {
     let path = config_dir().join("settings.json");
     fs::read_to_string(&path)
@@ -187,4 +234,28 @@ fn extract_message_text(v: &Value) -> String {
         return parts.join("\n");
     }
     String::new()
+}
+
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+    use crate::model::{ChatMessage, MessageRole};
+
+    #[test]
+    fn backup_keeps_full_text_and_never_overwrites() {
+        let dir = std::env::temp_dir().join(format!("mbta-backup-test-{}", uuid::Uuid::new_v4()));
+        let msgs = vec![
+            ChatMessage::new(MessageRole::User, "질문 원문"),
+            ChatMessage::new(MessageRole::Assistant, "답 <<ASK>>{}<</ASK>>"),
+            ChatMessage::new(MessageRole::System, "[컨텍스트 압축 완료] 이전 요약"),
+        ];
+        let first = backup_transcript(&dir, "세션 1/2", &msgs).expect("first");
+        let second = backup_transcript(&dir, "세션 1/2", &msgs).expect("second");
+        assert_ne!(first, second);
+        let text = std::fs::read_to_string(&first).expect("read");
+        for part in ["질문 원문", "<<ASK>>{}<</ASK>>", "이전 요약"] {
+            assert!(text.contains(part), "{}", part);
+        }
+        assert!(backup_transcript(&dir, "빈", &[]).is_err());
+    }
 }

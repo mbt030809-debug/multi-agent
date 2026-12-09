@@ -3,6 +3,10 @@ use std::collections::{HashMap, HashSet};
 
 pub const IMPORTED_ID_PREFIX: &str = "imp_";
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum AppThemeMode {
     #[default]
@@ -341,6 +345,10 @@ pub struct AppSettings {
     pub wiki_enabled: bool,
     #[serde(default)]
     pub recent_dirs: Vec<String>,
+    #[serde(default = "default_true")]
+    pub a2ui_auto_prompt: bool,
+    #[serde(default)]
+    pub raw_view_enabled: bool,
 }
 
 fn default_claude_bin() -> String {
@@ -369,6 +377,8 @@ impl Default for AppSettings {
                 .unwrap_or_default(),
             wiki_enabled: false,
             recent_dirs: Vec::new(),
+            a2ui_auto_prompt: true,
+            raw_view_enabled: false,
         }
     }
 }

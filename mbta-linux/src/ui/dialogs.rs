@@ -393,6 +393,13 @@ fn render_settings_dialog(
                 );
 
                 ui.separator();
+                ui.label(RichText::new("대화 표시").strong());
+                ui.checkbox(&mut app.settings.a2ui_auto_prompt, "AI에게 A2UI 자동 안내")
+                    .on_hover_text("요청 시 폼·차트·카드에 A2UI 사용을 권장");
+                ui.checkbox(&mut app.settings.raw_view_enabled, "대화 원문(RAW) 보기")
+                    .on_hover_text("주고받는 말풍선에 가공 전 원문 확인 버튼 표시");
+
+                ui.separator();
                 ui.label("추가 시스템 프롬프트");
                 let out_sys = egui::TextEdit::multiline(&mut app.settings.extra_system_prompt)
                     .desired_rows(3)

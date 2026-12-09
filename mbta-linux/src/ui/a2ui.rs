@@ -10,7 +10,9 @@ pub fn render_a2ui_block(
     raw_json: &str,
     palette: &Palette,
 ) -> Option<String> {
-    let parsed: Value = match serde_json::from_str(raw_json.trim()) {
+    let parsed: Value = match serde_json::from_str(raw_json.trim())
+        .or_else(|_| serde_json::from_str(&repair_json_closures(raw_json.trim())))
+    {
         Ok(v) => v,
         Err(_) => {
             // 파싱 실패 시 일반 코드블록 폴백
@@ -206,6 +208,42 @@ fn child_ids(comp: &Value) -> Vec<String> {
         .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect::<Vec<_>>())
         .unwrap_or_default();
     one.into_iter().chain(many).collect()
+}
+
+/// 끝의 닫는 괄호가 빠졌거나 쉼표가 남은 JSON 을 보정한다.
+fn repair_json_closures(raw: &str) -> String {
+    let trailing = regex::Regex::new(r",\s*([}\]])").expect("regex");
+    let cleaned = trailing.replace_all(raw, "$1").into_owned();
+    let mut stack = Vec::new();
+    let (mut in_string, mut escaped) = (false, false);
+    for ch in cleaned.chars() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' | '[' => stack.push(ch),
+            '}' if stack.last() == Some(&'{') => {
+                stack.pop();
+            }
+            ']' if stack.last() == Some(&'[') => {
+                stack.pop();
+            }
+            _ => {}
+        }
+    }
+    let mut out = cleaned;
+    while let Some(open) = stack.pop() {
+        out.push(if open == '{' { '}' } else { ']' });
+    }
+    out
 }
 
 fn collect_components(v: &Value, map: &mut HashMap<String, Value>, order: &mut Vec<String>) {
@@ -724,6 +762,14 @@ mod tests {
         let (mut map, mut order) = (HashMap::new(), Vec::new());
         collect_components(&v, &mut map, &mut order);
         assert!(map.contains_key("root"));
+    }
+
+    #[test]
+    fn repairs_missing_closers_and_trailing_commas() {
+        let broken = r#"{"messages":[{"updateComponents":{"components":[{"id":"root","component":"Text","text":"a}]",},"#;
+        let fixed = repair_json_closures(broken.trim_end_matches(','));
+        let v: Value = serde_json::from_str(&fixed).expect("repaired");
+        assert_eq!(v["messages"][0]["updateComponents"]["components"][0]["text"], "a}]");
     }
 
     #[test]

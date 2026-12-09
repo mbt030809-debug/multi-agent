@@ -56,6 +56,7 @@ pub fn render_session_pane(
     let cli_connected = app.claude_cli_status.is_ok();
     let discovered_models = &app.discovered_models;
     let app_icon = app.app_icon.as_ref();
+    let show_raw = app.settings.raw_view_enabled;
     let session = &app.sessions[sess_idx];
 
     egui::Frame::none()
@@ -317,7 +318,7 @@ pub fn render_session_pane(
 
                                     for msg in &session.messages {
                                         if let Some(act) =
-                                            render_mbta_bubble(ui, msg, palette, &mut quote_to_input, &mut pane_state.raw_view)
+                                            render_mbta_bubble(ui, msg, palette, &mut quote_to_input, &mut pane_state.raw_view, show_raw)
                                         {
                                             a2ui_reply = Some(act);
                                         }
@@ -336,7 +337,7 @@ pub fn render_session_pane(
                                             is_error: false,
                                             tool_logs: Vec::new(),
                                         };
-                                        let _ = render_mbta_bubble(ui, &tmp, palette, &mut quote_to_input, &mut pane_state.raw_view);
+                                        let _ = render_mbta_bubble(ui, &tmp, palette, &mut quote_to_input, &mut pane_state.raw_view, show_raw);
                                     }
                                 });
                         });
@@ -613,8 +614,9 @@ fn render_mbta_bubble(
     palette: &Palette,
     quote_out: &mut Option<String>,
     raw_view: &mut std::collections::HashSet<String>,
+    show_raw: bool,
 ) -> Option<String> {
-    let raw_on = raw_view.contains(&msg.id);
+    let raw_on = show_raw && raw_view.contains(&msg.id);
     let clean_text = strip_ask_markers(&msg.content);
     let mut a2ui_act = None;
 
@@ -654,7 +656,7 @@ fn render_mbta_bubble(
                                 if action_square_badge(ui, "P", "입력창에 인용", palette) {
                                     *quote_out = Some(clean_text.to_string());
                                 }
-                                if action_square_badge(ui, "R", "원문(RAW) 보기", palette) && !raw_view.remove(&msg.id) {
+                                if show_raw && action_square_badge(ui, "R", "원문(RAW) 보기", palette) && !raw_view.remove(&msg.id) {
                                     raw_view.insert(msg.id.clone());
                                 }
                             });
@@ -720,7 +722,7 @@ fn render_mbta_bubble(
                         if action_square_badge(ui, "P", "입력창에 인용", palette) {
                             *quote_out = Some(clean_text.to_string());
                         }
-                        if action_square_badge(ui, "R", "원문(RAW) 보기", palette) && !raw_view.remove(&msg.id) {
+                        if show_raw && action_square_badge(ui, "R", "원문(RAW) 보기", palette) && !raw_view.remove(&msg.id) {
                             raw_view.insert(msg.id.clone());
                         }
                         if msg.input_tokens > 0 || msg.output_tokens > 0 {

@@ -276,6 +276,9 @@ fn control_response(request_id: &str, input: &Value, allow: bool, deny_message: 
         "response": {"subtype": "success", "request_id": request_id, "response": body}})
 }
 
+/// claude 가 result 를 오류로 보고했음을 알리는 표시 (도구 로그에 넣었다가 화면에서 뺀다)
+pub const RESULT_ERROR_MARK: &str = "[result is_error]";
+
 /// 동기식 실행 (오케스트레이션 서브에이전트 등에서 재사용)
 pub fn run_claude_blocking(
     req: &ClaudeTurnRequest,
@@ -473,6 +476,9 @@ pub fn run_claude_blocking(
             }
             "result" => {
                 stdin = None; // 입력을 닫아야 claude 가 종료한다
+                if v.get("is_error").and_then(|x| x.as_bool()) == Some(true) {
+                    tool_logs.push(RESULT_ERROR_MARK.to_string());
+                }
                 if let Some(sid) = v.get("session_id").and_then(|s| s.as_str()) {
                     if !sid.is_empty() {
                         new_cli_sid = sid.to_string();
