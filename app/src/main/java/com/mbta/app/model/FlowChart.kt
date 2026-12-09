@@ -32,7 +32,9 @@ data class FlowStep(
     val after: List<String> = emptyList(),
     val tasks: List<FlowTask> = emptyList(),
     /** 차트를 처음 만들 때 이미 끝나 있던 단계 */
-    val doneAtStart: Boolean = false
+    val doneAtStart: Boolean = false,
+    /** 이 단계가 마지막으로 바뀐 시각(ms). 0 이면 모름(예전 저장분) */
+    val updatedAt: Long = 0L
 ) {
     fun status(): FlowStatus = when {
         tasks.any { it.status == FLOW_RUNNING } -> FlowStatus.RUNNING
@@ -56,7 +58,12 @@ data class FlowPatch(
 @Serializable
 data class FlowChart(val steps: List<FlowStep> = emptyList(), val updatedAt: Long = 0L) {
     /** 단계 내용이 실제로 바뀐 때만 수정 시각을 찍음 (바뀐 게 없으면 같은 객체) */
-    private fun stamped(next: FlowChart, now: Long): FlowChart = if (next.steps == steps) this else next.copy(updatedAt = now)
+    private fun stamped(next: FlowChart, now: Long): FlowChart {
+        if (next.steps == steps) return this
+        // 바뀐 단계(새로 생겼거나 내용·연결·담당·상태가 달라진 것)만 단계별 수정 시각을 찍음
+        val old = steps.associateBy { it.id }
+        return next.copy(steps = next.steps.map { if (old[it.id] == it) it else it.copy(updatedAt = now) }, updatedAt = now)
+    }
 
 
     fun step(id: String): FlowStep? = steps.find { it.id == id }
@@ -174,7 +181,7 @@ data class FlowChart(val steps: List<FlowStep> = emptyList(), val updatedAt: Lon
     fun stopRunning(runId: String = "", now: Long = System.currentTimeMillis()): FlowChart {
         fun hit(t: FlowTask) = t.status == FLOW_RUNNING && (runId.isEmpty() || t.runId == runId)
         if (steps.none { s -> s.tasks.any(::hit) }) return this
-        return copy(steps = steps.map { s -> s.copy(tasks = s.tasks.map { if (hit(it)) it.copy(status = FLOW_STOPPED) else it }) }, updatedAt = now)
+        return stamped(copy(steps = steps.map { s -> s.copy(tasks = s.tasks.map { if (hit(it)) it.copy(status = FLOW_STOPPED) else it }) }), now)
     }
 
     /** 화면에 놓을 세로 칸 묶음: 앞 단계보다 오른쪽 */

@@ -58,10 +58,10 @@ import com.mbta.app.model.FlowStep
 private class FlowSpec(
     val minW: Float, val maxW: Float, val nodeH: Float, val gapX: Float, val gapY: Float, val bandGap: Float, val compact: Boolean
 )
-private val SMALL = FlowSpec(minW = 50f, maxW = 130f, nodeH = 44f, gapX = 6f, gapY = 4f, bandGap = 8f, compact = true)
+private val SMALL = FlowSpec(minW = 64f, maxW = 72f, nodeH = 46f, gapX = 12f, gapY = 4f, bandGap = 8f, compact = true)
 /** 작은 보기의 높이 상한. 넘으면 세로로만 스크롤하고 머리글에 '전체 보기'를 안내 */
-private const val SMALL_MAX_H = 320f
-private val ZOOM = FlowSpec(minW = 100f, maxW = 150f, nodeH = 64f, gapX = 14f, gapY = 8f, bandGap = 14f, compact = false)
+private const val SMALL_MAX_H = 160f
+private val ZOOM = FlowSpec(minW = 100f, maxW = 150f, nodeH = 72f, gapX = 28f, gapY = 8f, bandGap = 14f, compact = false)
 private const val LANE = 3f
 
 @Composable
@@ -167,7 +167,8 @@ private fun FlowGraph(
 ) {
     val columns = remember(chart) { chart.columns() }
     if (columns.isEmpty()) return
-    val line = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
+    // 연결선은 흰색 (사용자 지정). 밝은 테마에서는 배경과 대비가 약함
+    val line = Color.White
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val usable = maxWidth.value
         val perBand = flowPerBand(columns.size, usable - 2 * LANE, spec.minW, spec.gapX)
@@ -190,7 +191,7 @@ private fun FlowGraph(
         Box(modifier = scrollMod.padding(horizontal = 2.dp, vertical = 2.dp)) {
             Box(modifier = Modifier.fillMaxWidth().height(totalH.dp)) {
                 Canvas(modifier = Modifier.fillMaxWidth().height(totalH.dp)) {
-                    val stroke = 1.2.dp.toPx()
+                    val stroke = 1.5.dp.toPx()
                     fun o(x: Float, y: Float) = Offset(x.dp.toPx(), y.dp.toPx())
                     chart.steps.forEach { step ->
                         val to = layout.places[step.id] ?: return@forEach
@@ -235,6 +236,7 @@ private fun FlowGraph(
 private fun FlowNode(step: FlowStep, sessionTitles: Map<String, String>, compact: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val (label, color) = statusStyle(step.status())
     val who = step.tasks.map { sessionTitles[it.sessionId] ?: "닫힌 세션" }.distinct()
+    val stamp = formatFlowTime(step.updatedAt)
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(if (compact) 6.dp else 8.dp),
@@ -245,7 +247,7 @@ private fun FlowNode(step: FlowStep, sessionTitles: Map<String, String>, compact
         if (compact) {
             // 작은 보기: 제목 최대 2줄 + 아래 한 줄(상태 기호·첫 담당 세션)
             Column(modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp), verticalArrangement = Arrangement.SpaceBetween) {
-                Text(step.title, fontSize = 9.sp, lineHeight = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Text(step.title, fontSize = 9.sp, lineHeight = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(label.substringBefore(' '), fontSize = 9.sp, lineHeight = 10.sp, color = color, fontWeight = FontWeight.Bold)
                     if (who.isNotEmpty()) {
@@ -257,6 +259,9 @@ private fun FlowNode(step: FlowStep, sessionTitles: Map<String, String>, compact
                         )
                     }
                 }
+                if (stamp.isNotEmpty()) {
+                    Text(stamp, fontSize = 8.sp, lineHeight = 9.sp, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         } else {
             Column(modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp), verticalArrangement = Arrangement.SpaceBetween) {
@@ -267,6 +272,9 @@ private fun FlowNode(step: FlowStep, sessionTitles: Map<String, String>, compact
                     color = MaterialTheme.colorScheme.primary
                 )
                 Text(label, fontSize = 9.sp, lineHeight = 11.sp, color = color)
+                if (stamp.isNotEmpty()) {
+                    Text(stamp, fontSize = 9.sp, lineHeight = 11.sp, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
     }

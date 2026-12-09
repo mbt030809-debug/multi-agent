@@ -12,9 +12,9 @@ class FlowLayoutTest {
     private fun chain(n: Int): FlowChart = FlowChart().apply(FlowPatch(add = (1..n).map { FlowNewStep("s$it", "단계 $it", if (it == 1) emptyList() else listOf("s${it - 1}")) }))
 
     // 작은 보기 값 (FlowChartPanel 의 SMALL 과 같게 유지)
-    private val minW = 50f; private val maxW = 130f; private val nodeH = 44f; private val gapX = 6f; private val gapY = 4f; private val bandGap = 8f
+    private val minW = 64f; private val maxW = 72f; private val nodeH = 46f; private val gapX = 12f; private val gapY = 4f; private val bandGap = 8f
     private val lane = 3f
-    private val maxHeight = 320f
+    private val maxHeight = 160f
 
     private fun fit(chart: FlowChart, usable: Float): Triple<FlowLayout, Float, Float> {
         val cols = chart.columns()
@@ -24,44 +24,51 @@ class FlowLayoutTest {
     }
 
     @Test
+    fun `연결선 간격은 이전의 2배이고 높이 상한은 이전의 절반이다`() {
+        assertEquals(2 * 6f, gapX, 0.01f)
+        assertEquals(320f / 2, maxHeight, 0.01f)
+    }
+
+    @Test
     fun `폭에 들어가는 칸 수는 최소 1 최대 칸 개수다`() {
-        assertEquals(6, flowPerBand(12, 348f, minW, gapX))
+        assertEquals(4, flowPerBand(12, 348f, minW, gapX))
         assertEquals(3, flowPerBand(3, 348f, minW, gapX))
         assertEquals(1, flowPerBand(12, 40f, minW, gapX))
         assertEquals(1, flowPerBand(0, 348f, minW, gapX))
     }
 
     @Test
-    fun `6단계는 일반 세로 화면에서 한 줄에 읽을 수 있는 폭으로 다 들어간다`() {
+    fun `6단계는 세로 화면에서 두 줄이고 높이 상한 안이며 노드를 폭에 맞춰 늘리지 않는다`() {
         val (layout, w, h) = fit(chain(6), 354f)
-        assertEquals(1, layout.bandRows.size)
-        assertTrue("노드 폭 $w", w >= 50f)
-        assertEquals(nodeH, h, 0.01f)
+        assertEquals(2, layout.bandRows.size)
+        assertEquals(maxW, w, 0.01f)
+        assertEquals(2 * nodeH + bandGap, h, 0.01f)
+        assertTrue("높이 $h", h <= maxHeight)
     }
 
     @Test
-    fun `12단계는 세로 화면에서 두 줄이고 높이 상한 안에 들어간다`() {
+    fun `12단계는 세로 화면에서 세 줄이고 높이 상한 안에 들어간다`() {
         val (layout, w, h) = fit(chain(12), 354f)
         assertEquals(12, layout.places.size)
-        assertEquals(2, layout.bandRows.size)
-        assertTrue("노드 폭 $w", w >= 50f)
-        assertTrue("높이 $h", h < maxHeight)
+        assertEquals(3, layout.bandRows.size)
+        assertTrue("노드 폭 $w", w >= minW)
+        assertTrue("높이 $h", h + 4f <= maxHeight)
     }
 
     @Test
-    fun `좁은 폭에서도 12단계는 모든 단계를 놓고 높이 상한 안이다`() {
+    fun `좁은 폭의 12단계는 모두 놓이지만 상한을 넘어 세로 스크롤과 전체 보기 안내가 필요하다`() {
         val (layout, w, h) = fit(chain(12), 280f)
         assertEquals(12, layout.places.size)
-        assertEquals(3, layout.bandRows.size)
-        assertTrue("노드 폭 $w", w >= 50f)
-        assertTrue("높이 $h", h < maxHeight)
+        assertEquals(4, layout.bandRows.size)
+        assertTrue("노드 폭 $w", w >= minW)
+        assertTrue("높이 $h", h + 4f > maxHeight)
     }
 
     @Test
-    fun `가로 화면은 12단계도 한 줄이다`() {
-        val (layout, w, _) = fit(chain(12), 760f)
-        assertEquals(1, layout.bandRows.size)
-        assertTrue("노드 폭 $w", w >= 50f)
+    fun `가로 화면은 12단계가 두 줄이고 상한 안이다`() {
+        val (layout, _, h) = fit(chain(12), 760f)
+        assertEquals(2, layout.bandRows.size)
+        assertTrue("높이 $h", h <= maxHeight)
     }
 
     @Test
@@ -94,8 +101,8 @@ class FlowLayoutTest {
 
     @Test
     fun `노드 폭은 칸 수로 나누되 최대 폭을 넘지 않는다`() {
-        assertEquals(130f, flowNodeWidth(340f, 3f, 6f, 2, 130f), 0.01f)
-        assertEquals((340f - 6f - 18f) / 4, flowNodeWidth(340f, 3f, 6f, 4, 130f), 0.01f)
+        assertEquals(72f, flowNodeWidth(340f, 3f, 12f, 2, 72f), 0.01f)
+        assertEquals((340f - 6f - 48f) / 5, flowNodeWidth(340f, 3f, 12f, 5, 72f), 0.01f)
     }
 
     @Test

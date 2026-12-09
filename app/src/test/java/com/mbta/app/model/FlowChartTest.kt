@@ -167,4 +167,40 @@ class FlowChartTest {
         assertEquals(listOf("s2", "s3"), cleared.step("b")?.tasks?.map { it.sessionId })
         assertSame(cleared, cleared.clearAsking())
     }
+    /** 예전 저장분처럼 단계별 시각이 0 인 차트 */
+    private val zero = FlowChart(base.steps.map { it.copy(updatedAt = 0L) })
+
+    @Test
+    fun `단계별 수정 시각은 바뀐 단계에만 찍히고 예전 저장분은 0이다`() {
+        val a = zero.rename("b", "새 이름", now = 500L)
+        assertEquals(500L, a.step("b")?.updatedAt)
+        assertEquals(0L, a.step("a")?.updatedAt)
+        assertEquals(0L, a.step("c")?.updatedAt)
+        // 지시 배정·결과·확인 완료도 그 단계만
+        val b = a.assign("c", "s1", "일", "r1", now = 600L)
+        assertEquals(600L, b.step("c")?.updatedAt)
+        assertEquals(500L, b.step("b")?.updatedAt)
+        val c = b.finish("c", "s1", "r1", FLOW_FAILED, now = 700L)
+        assertEquals(700L, c.step("c")?.updatedAt)
+        assertEquals(800L, c.clearAttention("c", now = 800L).step("c")?.updatedAt)
+        // 바뀐 것이 없으면 시각도 그대로
+        assertSame(c, c.rename("c", "단계 c", now = 900L))
+        assertEquals(700L, c.step("c")?.updatedAt)
+        // 단계를 지우면 이어받아 연결이 바뀐 뒤 단계만 찍힘
+        val d = c.delete("b", now = 1000L)
+        assertEquals(1000L, d.step("c")?.updatedAt)
+        assertEquals(0L, d.step("a")?.updatedAt)
+        assertEquals(1000L, d.updatedAt)
+        assertEquals(0L, Json { ignoreUnknownKeys = true }.decodeFromString<FlowChart>("""{"steps":[{"id":"x","title":"옛"}]}""").step("x")?.updatedAt)
+    }
+
+    @Test
+    fun `새 단계와 중단 처리도 단계별 시각을 찍는다`() {
+        val added = zero.apply(FlowPatch(add = listOf(add("d", "c"))), now = 300L)
+        assertEquals(300L, added.step("d")?.updatedAt)
+        assertEquals(0L, added.step("c")?.updatedAt)
+        val running = zero.assign("a", "s1", "일", "r1", now = 400L)
+        assertEquals(450L, running.stopRunning("r1", now = 450L).step("a")?.updatedAt)
+        assertEquals(0L, running.stopRunning("r1", now = 450L).step("b")?.updatedAt)
+    }
 }
