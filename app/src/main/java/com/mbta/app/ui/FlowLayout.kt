@@ -124,6 +124,23 @@ internal fun flowFitScale(
     return minScale
 }
 
+/** 작은 보기·확대 창이 함께 쓰는 배치 결과 (논리 좌표 dp). 확대는 이 그림을 균일 배율로 키울 뿐 */
+internal data class FlowPlan(val scale: Float, val layout: FlowLayout, val geom: FlowGeom, val totalH: Float, val nodeW: Float)
+
+/** 폭 [usable] 에서 한 번만 계산하는 배치. 배율·열·줄바꿈·좌표가 모두 여기서 정해짐 */
+internal fun flowPlan(
+    columns: List<List<FlowStep>>, usable: Float, lane: Float,
+    minW: Float, maxW: Float, nodeH: Float, gapX: Float, gapY: Float, bandGap: Float, maxH: Float, minScale: Float
+): FlowPlan {
+    val sc = flowFitScale(columns, usable, lane, minW, nodeH, gapX, gapY, bandGap, maxH, minScale)
+    val perBand = flowPerBand(flowDisplayCount(columns), usable - 2 * lane, minW * sc, gapX * sc)
+    val layout = flowLayout(columns, perBand)
+    val nodeW = flowNodeWidth(usable, lane, gapX * sc, flowDisplayCount(columns).coerceAtMost(perBand), maxW * sc)
+    val tops = flowBandTops(layout.bandRows, nodeH * sc, gapY * sc, bandGap * sc)
+    val geom = FlowGeom(nodeW, nodeH * sc, gapX * sc, gapY * sc, bandGap * sc, lane, if (layout.split) gapY * sc / 2 else 0f, tops, layout.bandRows)
+    return FlowPlan(sc, layout, geom, flowHeight(layout, nodeH * sc, gapY * sc, bandGap * sc), nodeW)
+}
+
 /** 차트 머리글의 최종 수정 시각. 값이 없으면(예전 저장분) 빈 글 */
 internal fun formatFlowTime(ms: Long, zone: TimeZone = TimeZone.getDefault()): String {
     if (ms <= 0L) return ""

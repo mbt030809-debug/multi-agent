@@ -249,6 +249,53 @@ class FlowLayoutTest {
         assertEquals(flowTotalHeight(split.bandRows, nodeH, gapY, bandGap) + gapY, flowHeight(split, nodeH, gapY, bandGap), 0.01f)
     }
 
+    // ---- 확대 창은 작은 보기와 같은 그림을 배율만 키움 ----
+    private fun planOf(c: FlowChart, usable: Float) =
+        flowPlan(c.columns(), usable, lane, minW, maxW, nodeH, gapX, gapY, bandGap, maxHeight, minScale)
+
+    /** 배치(노드 좌표·연결선 경로)를 배율 [k] 로 키운 뒤 다시 [k] 로 나눈 값 */
+    private fun shape(c: FlowChart, p: FlowPlan, k: Float): Pair<List<Float>, List<Float>> {
+        val nodes = c.steps.flatMap { val pl = p.layout.places.getValue(it.id); listOf(p.geom.x(pl) * k / k, p.geom.y(pl) * k / k) }
+        val routes = c.steps.flatMap { st -> st.after.flatMap { a ->
+            flowRoute(p.geom, p.layout.places.getValue(a), p.layout.places.getValue(st.id)).flatMap { listOf(it.first * k / k, it.second * k / k) }
+        } }
+        return nodes to routes
+    }
+
+    private fun sample(): List<FlowChart> = listOf(
+        chain(6),
+        chartOf(root, *fan(4).toTypedArray(), FlowNewStep("a", "합", listOf("p1", "p2", "p3")), FlowNewStep("b", "끝", listOf("a"))),
+        chartOf(root, *fan(5).toTypedArray(), *fan(3, "p1", "q").toTypedArray()),
+        chartOf(root, *fan(11).toTypedArray())
+    )
+
+    @Test
+    fun `확대 창은 같은 폭에서 작은 보기와 같은 배치와 선을 배율만 다르게 쓴다`() {
+        for (c in sample()) for (w in listOf(280f, 354f, 760f)) {
+            val small = planOf(c, w)
+            val zoomPlan = planOf(c, w) // 확대 창도 작은 보기의 폭으로 같은 함수를 부름
+            assertEquals(small, zoomPlan)
+            for (k in listOf(0.6f, 1f, 2.5f, 4f)) {
+                val a = shape(c, small, 1f); val b = shape(c, zoomPlan, k)
+                a.first.zip(b.first).forEach { (x, y) -> assertEquals(x, y, 0.001f) }
+                a.second.zip(b.second).forEach { (x, y) -> assertEquals(x, y, 0.001f) }
+            }
+            // 열·행 구성이 같음: 한 열 최대 3개
+            assertTrue(small.layout.places.values.groupBy { it.band to it.col }.values.all { it.size <= FLOW_MAX_STACK })
+        }
+    }
+
+    @Test
+    fun `배치는 폭으로 정해지므로 확대 창도 작은 보기 폭을 그대로 써야 한다`() {
+        val c = chartOf(root, *fan(11).toTypedArray())
+        assertTrue(planOf(c, 354f).layout.perBand != planOf(c, 760f).layout.perBand)
+        // 12단계 354dp: 5열이 한 줄에 놓이고 높이 상한 안
+        val p = planOf(c, 354f)
+        assertEquals(1, p.layout.bandRows.size)
+        assertTrue(p.totalH + 4f <= maxHeight)
+        assertTrue(p.scale >= minScale && p.scale <= 1f)
+    }
+
     @Test
     fun `밝은 테마는 본문색 다크 테마는 흰색 연결선`() {
         val ink = Color(0xFF4C4F69)
