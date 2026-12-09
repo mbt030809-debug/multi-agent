@@ -15,6 +15,10 @@ import com.mbta.app.model.MessageRole
 import com.mbta.app.model.Project
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
@@ -271,6 +275,41 @@ class ChatRunnerTest {
         until { f.direct.replies.size == 3 }
         f.direct.replies[2].complete(AgentReply("답2"))
         until { f.state.sendingMap["s"] == false }
+    }
+
+    @Test
+    fun sendQueuedNowSendsOnFirstClickEvenWhenTheStoppedJobClearsSendingItself() = runBlocking {
+        // 오케처럼 멈춘 작업이 취소를 받으면 스스로 sendingMap 을 내리는 경우
+        val f = Fixture(this, api)
+        f.state.sendingMap["s"] = true
+        f.state.activeJobs["s"] = launch {
+            try { awaitCancellation() } finally { f.state.sendingMap["s"] = false }
+        }
+        f.runner.setQueue("s", listOf("대기 글"))
+        f.runner.sendQueuedNow(f.session, api, 0)
+        until { f.direct.replies.size == 1 }
+        assertEquals("대기 글", f.direct.requests[0].prompt)
+        assertEquals(null, f.state.queuedPromptsMap["s"])
+        f.direct.replies[0].complete(AgentReply("답"))
+        until { f.state.sendingMap["s"] == false }
+    }
+
+    @Test
+    fun sendQueuedNowKeepsTheItemQueuedWhenTheUserPressesStopWhileWaiting() = runBlocking {
+        val f = Fixture(this, api)
+        f.state.sendingMap["s"] = true
+        val gate = CompletableDeferred<Unit>()
+        f.state.activeJobs["s"] = launch {
+            try { awaitCancellation() } finally { withContext(NonCancellable) { gate.await() } }
+        }
+        f.runner.setQueue("s", listOf("대기 글"))
+        f.runner.sendQueuedNow(f.session, api, 0)
+        repeat(20) { yield() }
+        // 기다리는 사이 사용자가 정지
+        f.runner.cancelSessionTask(f.session, api, drainQueue = false)
+        gate.complete(Unit)
+        until { f.state.queuedPromptsMap["s"] == listOf("대기 글") }
+        assertEquals(0, f.direct.requests.size)
     }
 
     @Test

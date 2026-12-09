@@ -70,13 +70,16 @@ class ChatRunner(
         }
         if (state.sendingMap[sessionId] == true) {
             val job = state.activeJobs[sessionId]
+            val stopsBefore = state.stopCounts[sessionId] ?: 0
             val bridgeCancel = cancelSessionTask(session, conn, drainQueue = false, replaced = true)
             // 중지가 끝나기 전에는 다른 전송이 끼어들지 않게 함 (늦게 도착한 중지가 새 글까지 끊지 않도록)
             state.sendingMap[sessionId] = true
             job?.join()
             bridgeCancel?.join()
             if (conn.usesHiddenWebBridge()) delay(env.webCancelDelayMs)
-            if (state.sendingMap[sessionId] != true) {
+            // 멈춘 작업이 스스로 sendingMap 을 내리기도 하므로(오케 등) 그 값이 아니라 정지 횟수로 판단
+            if ((state.stopCounts[sessionId] ?: 0) != stopsBefore) {
+                state.sendingMap[sessionId] = false
                 // 기다리는 사이에 사용자가 중지를 누르면 보내지 않고 대기열 맨 앞에 남김
                 setQueue(sessionId, listOf(textRaw.trim()) + queueOf(sessionId))
                 return
@@ -602,6 +605,7 @@ class ChatRunner(
     /** 실행 중인 전송·서브를 멈추고 중단 문구를 남김 (오케스트레이션 취소에도 씀) */
     fun cancelSessionTask(session: AgentSession, conn: AiConnection, drainQueue: Boolean = true, replaced: Boolean = false): Job? {
         val notice = if (replaced) InterruptedMessages.REPLACED else InterruptedMessages.CANCELLED
+        if (!replaced) state.stopCounts[session.id] = (state.stopCounts[session.id] ?: 0) + 1
         state.liveWebRuns.remove(session.id)
         var bridgeCancel: Job? = null
         val cancelledJob = state.activeJobs.remove(session.id)
@@ -656,6 +660,7 @@ class ChatRunner(
         scope.launch {
             lock.withLock {
                 val job = state.activeJobs[session.id]
+                val stopsBefore = state.stopCounts[session.id] ?: 0
                 // 바로 보낼 항목을 이어서 보내므로 대기열 자동 처리는 하지 않음
                 val bridgeCancel = cancelSessionTask(session, conn, drainQueue = false, replaced = true)
                 // 끊기가 끝나기 전에는 다른 전송이 끼어들지 않게 하고, 늦게 도착한 중지가 새 글을 끊지 않게 기다림
@@ -663,7 +668,8 @@ class ChatRunner(
                 job?.join()
                 bridgeCancel?.join()
                 if (conn.usesHiddenWebBridge()) delay(env.webCancelDelayMs)
-                if (state.sendingMap[session.id] != true) {
+                if ((state.stopCounts[session.id] ?: 0) != stopsBefore) {
+                    state.sendingMap[session.id] = false
                     // 기다리는 사이에 사용자가 중지를 누르면 보내지 않고 대기열 맨 앞에 남김
                     setQueue(session.id, listOf(msg) + queueOf(session.id))
                     return@withLock

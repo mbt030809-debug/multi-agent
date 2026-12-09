@@ -976,6 +976,7 @@ fun MainScreen(
             },
             onRename = { stepId, title -> edit { it.rename(stepId, title) } },
             onDelete = { stepId -> edit { it.delete(stepId) } },
+            onClearAttention = { stepId -> edit { it.clearAttention(stepId) } },
             modifier = modifier
         )
     }

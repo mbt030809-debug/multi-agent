@@ -69,4 +69,55 @@ class FlowChartTest {
         )
         assertEquals("중단", InterruptedMessages.closeFolder("⏳ 폴더 팀원(2개)에게 작업을 배분하는 중...", "중단"))
     }
+
+    @Test
+    fun `정지로 끊긴 기록은 같은 세션이 다른 단계로 새 지시를 받으면 풀린다`() {
+        var chart = base.assign("b", "s1", "일", "r1").stopRunning("r1")
+        assertEquals(FlowStatus.ATTENTION, chart.step("b")?.status())
+        chart = chart.assign("c", "s1", "다음", "r2")
+        assertEquals(emptyList<FlowTask>(), chart.step("b")?.tasks)
+        assertEquals(FlowStatus.WAITING, chart.step("b")?.status())
+    }
+
+    @Test
+    fun `단계 없이 간 새 지시도 같은 세션의 낡은 중단 기록은 지운다`() {
+        val chart = base.assign("b", "s1", "일", "r1").stopRunning("r1").assign("없는단계", "s1", "다음", "r2")
+        assertEquals(FlowStatus.WAITING, chart.step("b")?.status())
+    }
+
+    @Test
+    fun `같은 단계에서 새 지시가 성공하면 다른 세션의 낡은 실패 기록도 정리한다`() {
+        var chart = base.assign("b", "s1", "일", "r1").assign("b", "s2", "일", "r1").stopRunning("r1")
+        chart = chart.assign("b", "s3", "다시", "r2").finish("b", "s3", "r2", FLOW_DONE)
+        assertEquals(listOf("s3"), chart.step("b")?.tasks?.map { it.sessionId })
+        assertEquals(FlowStatus.DONE, chart.step("b")?.status())
+    }
+
+    @Test
+    fun `같은 실행의 실패는 새 지시가 성공해도 남는다`() {
+        var chart = base.assign("b", "s1", "일", "r1").assign("b", "s2", "일", "r1")
+        chart = chart.finish("b", "s1", "r1", FLOW_FAILED).finish("b", "s2", "r1", FLOW_DONE)
+        assertEquals(FlowStatus.ATTENTION, chart.step("b")?.status())
+    }
+
+    @Test
+    fun `확인 완료는 중단 실패 기록만 지우고 진행 완료 기록은 둔다`() {
+        var chart = base.assign("b", "s1", "일", "r1").assign("b", "s2", "일", "r1").assign("b", "s3", "일", "r1")
+        chart = chart.finish("b", "s1", "r1", FLOW_FAILED).finish("b", "s2", "r1", FLOW_DONE).stopRunning("r1")
+        chart = chart.clearAttention("b")
+        assertEquals(listOf("s2"), chart.step("b")?.tasks?.map { it.sessionId })
+        assertEquals(FlowStatus.DONE, chart.step("b")?.status())
+    }
+
+    @Test
+    fun `수정 시각은 단계가 실제로 바뀐 때만 찍고 예전 저장분도 읽는다`() {
+        assertEquals(0L, base.updatedAt.coerceAtMost(0L))
+        val renamed = base.rename("b", "새 이름", now = 500L)
+        assertEquals(500L, renamed.updatedAt)
+        assertSame(renamed, renamed.rename("b", "새 이름", now = 900L))
+        assertSame(renamed, renamed.apply(FlowPatch(), now = 900L))
+        assertEquals(700L, renamed.assign("a", "s1", "일", "r1", now = 700L).updatedAt)
+        assertEquals(800L, renamed.delete("c", now = 800L).updatedAt)
+        assertEquals(0L, Json { ignoreUnknownKeys = true }.decodeFromString<FlowChart>("""{"steps":[]}""").updatedAt)
+    }
 }

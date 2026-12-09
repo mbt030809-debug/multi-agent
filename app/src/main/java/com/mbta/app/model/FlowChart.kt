@@ -52,12 +52,15 @@ data class FlowPatch(
 }
 
 @Serializable
-data class FlowChart(val steps: List<FlowStep> = emptyList()) {
+data class FlowChart(val steps: List<FlowStep> = emptyList(), val updatedAt: Long = 0L) {
+    /** 단계 내용이 실제로 바뀐 때만 수정 시각을 찍음 (바뀐 게 없으면 같은 객체) */
+    private fun stamped(next: FlowChart, now: Long): FlowChart = if (next.steps == steps) this else next.copy(updatedAt = now)
+
 
     fun step(id: String): FlowStep? = steps.find { it.id == id }
 
     /** 잘못된 항목(중복·없는 id, 순환, 개수 초과)은 그 항목만 무시 */
-    fun apply(patch: FlowPatch): FlowChart {
+    fun apply(patch: FlowPatch, now: Long = System.currentTimeMillis()): FlowChart {
         val first = steps.isEmpty()
         val next = steps.toMutableList()
         val added = mutableListOf<FlowNewStep>()
@@ -68,11 +71,11 @@ data class FlowChart(val steps: List<FlowStep> = emptyList()) {
             next.add(FlowStep(id = id, title = title, doneAtStart = first && n.done))
             added.add(n.copy(id = id))
         }
-        var chart = FlowChart(next)
+        var chart = copy(steps = next)
         added.forEach { n -> chart = chart.connect(n.id, n.after) }
         patch.link.forEach { (id, after) -> chart = chart.connect(id, after) }
-        patch.rename.forEach { (id, title) -> chart = chart.rename(id, title) }
-        return chart
+        patch.rename.forEach { (id, title) -> chart = chart.renameRaw(id, title) }
+        return stamped(chart, now)
     }
 
     /** 앞 단계를 더함 (있던 연결은 지우지 않음) */
@@ -91,40 +94,56 @@ data class FlowChart(val steps: List<FlowStep> = emptyList()) {
         steps.filter { from in it.after }.any { it.id == to || (seen.add(it.id) && reaches(it.id, to, seen)) }
 
     private fun change(id: String, transform: (FlowStep) -> FlowStep) =
-        FlowChart(steps.map { if (it.id == id) transform(it) else it })
+        copy(steps = steps.map { if (it.id == id) transform(it) else it })
 
-    fun rename(id: String, title: String): FlowChart {
+    private fun renameRaw(id: String, title: String): FlowChart {
         val clean = title.trim().take(FLOW_TITLE_MAX)
         return if (clean.isEmpty()) this else change(id) { it.copy(title = clean) }
     }
+    fun rename(id: String, title: String, now: Long = System.currentTimeMillis()): FlowChart = stamped(renameRaw(id, title), now)
 
     /** 지운 단계의 앞 단계를 뒤 단계가 이어받아 흐름이 끊기지 않게 함 */
-    fun delete(id: String): FlowChart {
+    fun delete(id: String, now: Long = System.currentTimeMillis()): FlowChart {
         val gone = step(id) ?: return this
-        return FlowChart(steps.filterNot { it.id == id }.map { s ->
+        return stamped(copy(steps = steps.filterNot { it.id == id }.map { s ->
             if (id !in s.after) s else s.copy(after = (s.after - id + gone.after).distinct())
+        }), now)
+    }
+
+    private fun FlowTask.stale(runId: String) = runId != this.runId && (status == FLOW_FAILED || status == FLOW_STOPPED)
+
+    /**
+     * 단계에 지시를 붙임. 같은 세션의 이전 지시와, 이전 실행에서 실패·중단한 기록은 정리.
+     * 같은 세션의 낡은 실패·중단 기록은 다른 단계에 있어도 지움 (새 지시가 다른 단계로 가거나 단계 없이 가도 '확인 필요'가 남지 않게)
+     */
+    fun assign(stepId: String, sessionId: String, summary: String, runId: String, now: Long = System.currentTimeMillis()): FlowChart {
+        val next = copy(steps = steps.map { s ->
+            if (s.id == stepId) {
+                val kept = s.tasks.filterNot { it.sessionId == sessionId || it.stale(runId) }
+                s.copy(tasks = kept + FlowTask(sessionId, summary.trim().take(60), FLOW_RUNNING, runId), doneAtStart = false)
+            } else s.copy(tasks = s.tasks.filterNot { it.sessionId == sessionId && it.stale(runId) })
         })
+        return stamped(next, now)
     }
 
-    /** 단계에 지시를 붙임. 이전 지시에서 실패·중단한 기록은 정리 */
-    fun assign(stepId: String, sessionId: String, summary: String, runId: String): FlowChart = change(stepId) { s ->
-        val kept = s.tasks.filterNot {
-            it.sessionId == sessionId || (it.runId != runId && (it.status == FLOW_FAILED || it.status == FLOW_STOPPED))
-        }
-        s.copy(tasks = kept + FlowTask(sessionId, summary.trim().take(60), FLOW_RUNNING, runId), doneAtStart = false)
-    }
-
-    fun finish(stepId: String, sessionId: String, runId: String, status: String): FlowChart = change(stepId) { s ->
-        s.copy(tasks = s.tasks.map {
+    /** 지시 하나의 결과를 적음. 성공하면 그 단계의 이전 실행에서 남은 실패·중단 기록도 정리 */
+    fun finish(stepId: String, sessionId: String, runId: String, status: String, now: Long = System.currentTimeMillis()): FlowChart = stamped(change(stepId) { s ->
+        val marked = s.tasks.map {
             if (it.sessionId == sessionId && it.runId == runId) it.copy(status = status) else it
-        })
-    }
+        }
+        s.copy(tasks = if (status == FLOW_DONE) marked.filterNot { it.stale(runId) } else marked)
+    }, now)
+
+    /** 사용자가 '확인 완료'를 누름: 실패·중단으로 남은 기록만 지움 (진행 중·완료 기록은 그대로) */
+    fun clearAttention(stepId: String, now: Long = System.currentTimeMillis()): FlowChart = stamped(change(stepId) { s ->
+        s.copy(tasks = s.tasks.filterNot { it.status == FLOW_FAILED || it.status == FLOW_STOPPED })
+    }, now)
 
     /** 실행 중으로 남은 지시를 중단으로. [runId] 가 비면 전부. 바꿀 것이 없으면 같은 객체 */
-    fun stopRunning(runId: String = ""): FlowChart {
+    fun stopRunning(runId: String = "", now: Long = System.currentTimeMillis()): FlowChart {
         fun hit(t: FlowTask) = t.status == FLOW_RUNNING && (runId.isEmpty() || t.runId == runId)
         if (steps.none { s -> s.tasks.any(::hit) }) return this
-        return FlowChart(steps.map { s -> s.copy(tasks = s.tasks.map { if (hit(it)) it.copy(status = FLOW_STOPPED) else it }) })
+        return copy(steps = steps.map { s -> s.copy(tasks = s.tasks.map { if (hit(it)) it.copy(status = FLOW_STOPPED) else it }) }, updatedAt = now)
     }
 
     /** 화면에 놓을 세로 칸 묶음: 앞 단계보다 오른쪽 */

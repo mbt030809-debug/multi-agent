@@ -21,6 +21,8 @@ class ChatRunState {
     internal val globalRulesSent = mutableSetOf<String>()
     /** 바로 보내기를 누른 순서대로 처리 */
     internal val sendNowLocks = mutableMapOf<String, Mutex>()
+    /** 사용자가 정지를 누른 횟수 (세션별). '바로 보내기'가 기다리는 사이 정지가 눌렸는지 가리는 데 씀 */
+    internal val stopCounts = mutableMapOf<String, Int>()
     /** 세션별 전송 중 여부 */
     val sendingMap = mutableStateMapOf<String, Boolean>()
     /** 세션별 대기열 (전송 중에 들어온 메시지) */

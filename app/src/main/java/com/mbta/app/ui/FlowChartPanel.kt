@@ -67,6 +67,7 @@ internal fun FlowChartPanel(
     onOpenSession: (String) -> Unit,
     onRename: (String, String) -> Unit,
     onDelete: (String) -> Unit,
+    onClearAttention: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var openedId by remember { mutableStateOf<String?>(null) }
@@ -109,6 +110,7 @@ internal fun FlowChartPanel(
             onOpenSession = { openedId = null; onOpenSession(it) },
             onRename = { onRename(id, it) },
             onDelete = { openedId = null; onDelete(id) },
+            onClearAttention = { onClearAttention(id) },
             onDismiss = { openedId = null }
         )
     }
@@ -198,6 +200,7 @@ private fun FlowStepDialog(
     onOpenSession: (String) -> Unit,
     onRename: (String) -> Unit,
     onDelete: () -> Unit,
+    onClearAttention: () -> Unit,
     onDismiss: () -> Unit
 ) {
     var renaming by remember { mutableStateOf(false) }
@@ -213,6 +216,10 @@ private fun FlowStepDialog(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(label, fontSize = 12.sp, color = color)
+                // 중단·실패 기록만 남아 풀리지 않는 '확인 필요'를 사용자가 직접 정리
+                if (step.status() == FlowStatus.ATTENTION) {
+                    TextButton(onClick = onClearAttention) { Text("확인 완료 (중단·실패 기록 지우기)", fontSize = 12.sp) }
+                }
                 if (renaming) {
                     OutlinedTextField(value = title, onValueChange = { title = it }, singleLine = true, label = { Text("단계 이름") })
                 }
