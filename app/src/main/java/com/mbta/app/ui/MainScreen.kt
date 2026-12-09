@@ -198,7 +198,7 @@ fun MainScreen(
     var activeSessionId by remember { mutableStateOf(store.loadActiveSessionId()) }
     var sessionSortMode by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getSessionSortMode(context)) }
     /** 세로·가로에서 현재 펼쳐진 폴더 그룹 키 (null 이면 1줄 유지) */
-    var expandedFolderKey by remember { mutableStateOf<String?>(null) }
+    var expandedFolderKey by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     var activeFolderKey by remember { mutableStateOf<String?>(null) }
     /** 특정 폴더 그룹의 '+' 버튼으로 새 세션을 열 때 미리 채울 폴더 경로 */
     var newSessionDefaultFolder by remember { mutableStateOf<String?>(null) }
@@ -915,8 +915,13 @@ fun MainScreen(
         return main
     }
 
-    /** 폴더명을 누르면 세션 선택이 아니라 해당 폴더의 전용 메인창을 띄움 (펼치기/접기는 화살표로만 동작) */
+    /** 폴더를 누르면 전용 메인창을 띄우며 펼치고, 메인창을 보는 중에 다시 누르면 접음 */
     fun clickFolder(entry: SessionNavEntry.FolderGroup) {
+        if (expandedFolderKey == entry.folderKey && activeFolderKey == entry.folderKey) {
+            expandedFolderKey = null
+            return
+        }
+        expandedFolderKey = entry.folderKey
         activeFolderKey = entry.folderKey
         folderMainSession(entry.folderKey)?.let { unreadDoneSessions.remove(it.id) }
     }
@@ -1254,12 +1259,11 @@ fun MainScreen(
                         sessionRepo.updateUnsaved { list -> reorderSessionsByNavKey(list, fromKey, toKey) }
                     }
                 )
-                fun selectSessionFromTab(sess: AgentSession, collapseFolder: Boolean) {
+                fun selectSessionFromTab(sess: AgentSession) {
                     unreadDoneSessions.remove(sess.id)
                     activeFolderKey = null
                     activeSessionId = sess.id
                     store.saveActiveSessionId(sess.id)
-                    if (collapseFolder) expandedFolderKey = null
                     refreshSessionFromRemote(sess)
                 }
 
@@ -1300,7 +1304,7 @@ fun MainScreen(
                                             modifier = Modifier
                                                 .padding(bottom = if (expandedGroup != null) 3.dp else 0.dp)
                                                 .reorderItem(tabReorder, entry.key, Orientation.Horizontal),
-                                            onClick = { selectSessionFromTab(sess, collapseFolder = true) },
+                                            onClick = { selectSessionFromTab(sess) },
                                             shape = RoundedCornerShape(9.dp),
                                             color = if (isSelected) {
                                                 selectedCardBg
@@ -1551,7 +1555,7 @@ fun MainScreen(
                                 val isSelected = activeFolderKey == null && sess.id == primarySession?.id
                                 Surface(
                                     modifier = Modifier.reorderItem(subReorder, sess.id, Orientation.Horizontal),
-                                    onClick = { selectSessionFromTab(sess, collapseFolder = false) },
+                                    onClick = { selectSessionFromTab(sess) },
                                     shape = RoundedCornerShape(9.dp),
                                     color = if (isSelected) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
                                     else MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
@@ -1562,8 +1566,11 @@ fun MainScreen(
                                     )
                                 ) {
                                     val subAlpha = if (isSelected) 1f else 0.52f
-                                    Row(
+                                    Column(
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                    Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
@@ -1593,6 +1600,17 @@ fun MainScreen(
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
                                             )
                                         }
+                                    }
+                                    if (sess.role.isNotBlank()) {
+                                        Text(
+                                            text = sess.role,
+                                            fontSize = 9.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(max = 150.dp).alpha(subAlpha)
+                                        )
+                                    }
                                     }
                                 }
                             }
@@ -1719,24 +1737,6 @@ fun MainScreen(
                 val targetSess = displayedSession
                 val targetConn = enabledConnections.find { it.id == targetSess.connectionId }
                 Column(modifier = Modifier.fillMaxSize()) {
-                    if (activeFolderGroup != null && folderMainSess != null) {
-                        FolderMainHeaderBanner(
-                            group = activeFolderGroup,
-                            sendingMap = sendingMap,
-                            unreadDoneSessions = unreadDoneSessions,
-                            onSelectSession = { sess ->
-                                unreadDoneSessions.remove(sess.id)
-                                activeFolderKey = null
-                                activeSessionId = sess.id
-                                store.saveActiveSessionId(sess.id)
-                                refreshSessionFromRemote(sess)
-                            },
-                            onAddSession = {
-                                newSessionDefaultFolder = activeFolderGroup.folderKey
-                                showNewSessionDialog = true
-                            }
-                        )
-                    }
                     Box(modifier = Modifier.weight(1f)) {
                 SessionPane(
                     drafts = sessionDrafts,
@@ -2312,111 +2312,4 @@ fun MainScreen(
             }
         )
     }
-}
-
-/** 폴더를 눌렀을 때 열리는 폴더 전용 메인창 상단 요약·팀원 바로가기 바 */
-@Composable
-private fun FolderMainHeaderBanner(
-    group: SessionNavEntry.FolderGroup,
-    sendingMap: Map<String, Boolean>,
-    unreadDoneSessions: Map<String, Boolean>,
-    onSelectSession: (AgentSession) -> Unit,
-    onAddSession: () -> Unit
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Icon(
-                    painter = androidx.compose.ui.res.painterResource(id = com.mbta.app.R.drawable.ic_folder_open_navy),
-                    contentDescription = null,
-                    tint = androidx.compose.ui.graphics.Color.Unspecified,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = "${group.label} · 메인창",
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "${group.sessions.size}개 세션 · ${group.folderKey}",
-                    fontSize = 10.5.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                    modifier = Modifier.clickable { onAddSession() }
-                ) {
-                    Text(
-                        text = "+ 세션",
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                    )
-                }
-            }
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(group.sessions, key = { it.id }) { sess ->
-                    val isBusy = sendingMap[sess.id] == true
-                    val isDone = unreadDoneSessions[sess.id] == true
-                    Surface(
-                        onClick = { onSelectSession(sess) },
-                        shape = RoundedCornerShape(7.dp),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = when {
-                                    isBusy -> "●"
-                                    isDone -> "✓"
-                                    else -> "○"
-                                },
-                                fontSize = 9.sp,
-                                color = when {
-                                    isBusy -> MaterialTheme.colorScheme.primary
-                                    isDone -> MaterialTheme.colorScheme.tertiary
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                            )
-                            Text(
-                                text = sess.title.ifBlank { "세션" },
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (sess.role.isNotBlank()) {
-                                Surface(
-                                    shape = RoundedCornerShape(4.dp),
-                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.8f)
-                                ) {
-                                    Text(
-                                        text = sess.role,
-                                        fontSize = 9.5.sp,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.28f))
 }
