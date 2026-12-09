@@ -49,23 +49,26 @@ internal fun FolderMainPickerDialog(
         onDismissRequest = onDismiss,
         title = { Text("$folderLabel 메인창 AI 선택", fontSize = 15.sp) },
         text = {
-            Column(
-                modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                connections.forEach { c ->
-                    FilterChip(
-                        selected = c.id == conn?.id,
-                        onClick = { picked = c; model = null },
-                        label = { Text(c.labelIn(connections), fontSize = 12.sp) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                // AI 목록만 스크롤. 모델 버튼은 목록 밖에 두어 항상 보임
+                Column(
+                    modifier = Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    connections.forEach { c ->
+                        FilterChip(
+                            selected = c.id == conn?.id,
+                            onClick = { picked = c; model = null },
+                            label = { Text(c.labelIn(connections), fontSize = 12.sp) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 }
                 if (conn != null && needsModel) {
                     Box {
                         OutlinedButton(onClick = { menuOpen = true }, modifier = Modifier.fillMaxWidth()) {
                             val label = when (model) {
-                                null -> "모델 선택"
+                                null -> "모델 선택 (필수)"
                                 "" -> "웹 기본"
                                 else -> model.orEmpty()
                             }
