@@ -3,6 +3,8 @@ package com.mbta.app.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -55,7 +58,9 @@ import com.mbta.app.model.FlowStep
 private class FlowSpec(
     val minW: Float, val maxW: Float, val nodeH: Float, val gapX: Float, val gapY: Float, val bandGap: Float, val compact: Boolean
 )
-private val SMALL = FlowSpec(minW = 64f, maxW = 110f, nodeH = 38f, gapX = 8f, gapY = 4f, bandGap = 8f, compact = true)
+private val SMALL = FlowSpec(minW = 50f, maxW = 130f, nodeH = 44f, gapX = 6f, gapY = 4f, bandGap = 8f, compact = true)
+/** 작은 보기의 높이 상한. 넘으면 세로로만 스크롤하고 머리글에 '전체 보기'를 안내 */
+private const val SMALL_MAX_H = 320f
 private val ZOOM = FlowSpec(minW = 100f, maxW = 150f, nodeH = 64f, gapX = 14f, gapY = 8f, bandGap = 14f, compact = false)
 private const val LANE = 3f
 
@@ -82,6 +87,7 @@ internal fun FlowChartPanel(
 ) {
     var openedId by remember { mutableStateOf<String?>(null) }
     var zoomed by remember { mutableStateOf(false) }
+    var overflow by remember { mutableStateOf(false) }
     val stamp = formatFlowTime(chart.updatedAt)
     val running = chart.steps.firstOrNull { it.status() == FlowStatus.RUNNING }
     val attention = chart.steps.firstOrNull { it.status() == FlowStatus.ATTENTION }
@@ -112,12 +118,28 @@ internal fun FlowChartPanel(
                 }
                 if (!collapsed) {
                     Text(
-                        "확대", fontSize = 10.sp, lineHeight = 14.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold,
+                        if (overflow) "전체 보기" else "확대", fontSize = 10.sp, lineHeight = 14.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.clickable { zoomed = true }.padding(start = 8.dp)
                     )
                 }
             }
-            if (!collapsed) FlowGraph(chart, sessionTitles, SMALL, focusId = (running ?: attention)?.id) { openedId = it }
+            if (!collapsed) {
+                FlowGraph(
+                    chart, sessionTitles, SMALL, focusId = (running ?: attention)?.id,
+                    // 차트 위에 두 손가락을 대면 확대 창이 열림 (이벤트를 가로채지 않아 단계 누르기·스크롤은 그대로)
+                    modifier = Modifier.pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            while (true) {
+                                val e = awaitPointerEvent(PointerEventPass.Initial)
+                                if (e.changes.count { it.pressed } >= 2) { zoomed = true; break }
+                                if (e.changes.none { it.pressed }) break
+                            }
+                        }
+                    },
+                    onOverflow = { overflow = it }
+                ) { openedId = it }
+            }
         }
     }
     if (zoomed) {
@@ -141,7 +163,7 @@ internal fun FlowChartPanel(
 @Composable
 private fun FlowGraph(
     chart: FlowChart, sessionTitles: Map<String, String>, spec: FlowSpec, focusId: String?,
-    modifier: Modifier = Modifier, onOpen: (String) -> Unit
+    modifier: Modifier = Modifier, onOverflow: (Boolean) -> Unit = {}, onOpen: (String) -> Unit
 ) {
     val columns = remember(chart) { chart.columns() }
     if (columns.isEmpty()) return
@@ -151,11 +173,10 @@ private fun FlowGraph(
         val perBand = flowPerBand(columns.size, usable - 2 * LANE, spec.minW, spec.gapX)
         val layout = remember(columns, perBand) { flowLayout(columns, perBand) }
         val nodeW = flowNodeWidth(usable, LANE, spec.gapX, perBand.coerceAtMost(columns.size), spec.maxW)
-        val bandTops = remember(layout, spec) {
-            var y = 0f
-            layout.bandRows.map { rows -> y.also { y += rows * spec.nodeH + (rows - 1) * spec.gapY + spec.bandGap } }
-        }
-        val totalH = bandTops.last() + layout.bandRows.last() * spec.nodeH + (layout.bandRows.last() - 1) * spec.gapY
+        val bandTops = remember(layout, spec) { flowBandTops(layout.bandRows, spec.nodeH, spec.gapY, spec.bandGap) }
+        val totalH = flowTotalHeight(layout.bandRows, spec.nodeH, spec.gapY, spec.bandGap)
+        val overflow = spec.compact && totalH + 4f > SMALL_MAX_H
+        LaunchedEffect(overflow) { onOverflow(overflow) }
         fun px(p: FlowPlace) = LANE + p.col * (nodeW + spec.gapX)
         fun py(p: FlowPlace) = bandTops[p.band] + (p.row + (layout.bandRows[p.band] - p.colSize) / 2f) * (spec.nodeH + spec.gapY)
         val scroll = rememberScrollState()
@@ -164,8 +185,8 @@ private fun FlowGraph(
             val place = layout.places[focusId] ?: return@LaunchedEffect
             scroll.animateScrollTo(with(density) { (bandTops[place.band] - 4f).dp.roundToPx() }.coerceAtLeast(0))
         }
-        // 작은 보기는 높이가 길어지면 세로로만 스크롤. 가로 스크롤은 없음
-        val scrollMod = if (spec.compact) Modifier.heightIn(max = 170.dp).verticalScroll(scroll) else Modifier
+        // 작은 보기는 기본적으로 전체가 보이고, 상한을 넘을 때만 세로 스크롤. 가로 스크롤은 없음
+        val scrollMod = if (spec.compact) Modifier.heightIn(max = SMALL_MAX_H.dp).verticalScroll(scroll) else Modifier
         Box(modifier = scrollMod.padding(horizontal = 2.dp, vertical = 2.dp)) {
             Box(modifier = Modifier.fillMaxWidth().height(totalH.dp)) {
                 Canvas(modifier = Modifier.fillMaxWidth().height(totalH.dp)) {
@@ -224,7 +245,7 @@ private fun FlowNode(step: FlowStep, sessionTitles: Map<String, String>, compact
         if (compact) {
             // 작은 보기: 제목 최대 2줄 + 아래 한 줄(상태 기호·첫 담당 세션)
             Column(modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp), verticalArrangement = Arrangement.SpaceBetween) {
-                Text(step.title, fontSize = 9.sp, lineHeight = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(step.title, fontSize = 9.sp, lineHeight = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(label.substringBefore(' '), fontSize = 9.sp, lineHeight = 10.sp, color = color, fontWeight = FontWeight.Bold)
                     if (who.isNotEmpty()) {

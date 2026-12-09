@@ -28,6 +28,19 @@ internal fun flowLayout(columns: List<List<FlowStep>>, perBand: Int): FlowLayout
     return FlowLayout(places, k, bandRows)
 }
 
+/** 줄(밴드)마다의 위쪽 y. 줄 사이에 [bandGap] */
+internal fun flowBandTops(bandRows: List<Int>, nodeH: Float, gapY: Float, bandGap: Float): List<Float> {
+    var y = 0f
+    return bandRows.map { rows -> y.also { y += rows * nodeH + (rows - 1) * gapY + bandGap } }
+}
+
+/** 차트 전체 높이 */
+internal fun flowTotalHeight(bandRows: List<Int>, nodeH: Float, gapY: Float, bandGap: Float): Float {
+    if (bandRows.isEmpty()) return 0f
+    val last = bandRows.last()
+    return flowBandTops(bandRows, nodeH, gapY, bandGap).last() + last * nodeH + (last - 1) * gapY
+}
+
 /** 노드 폭: 줄 안의 칸 수 [k] 로 [usable] 을 나누되 [maxW] 를 넘지 않음 */
 internal fun flowNodeWidth(usable: Float, lane: Float, gap: Float, k: Int, maxW: Float): Float =
     minOf(maxW, (usable - 2 * lane - (k - 1) * gap) / k.coerceAtLeast(1))
