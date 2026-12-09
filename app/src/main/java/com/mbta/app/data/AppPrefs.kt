@@ -15,8 +15,16 @@ object AppPrefs {
     private const val KEY_A2UI_AUTO_PROMPT = "a2ui_auto_prompt"
     private const val KEY_SESSION_SORT_MODE = "session_sort_mode"
     private const val KEY_RAW_VIEW = "raw_view_enabled"
+    private const val KEY_FLOW_COLLAPSED = "flow_chart_collapsed_folders"
 
     /** 새 Gemini 세션을 만들 때 '태스크' 로 시작하기로 고른 세션 ID 들 */
+    /** 프로젝트 흐름 차트를 접어 둔 폴더들 */
+    fun flowCollapsedFolders(context: Context): Set<String> =
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getStringSet(KEY_FLOW_COLLAPSED, emptySet()).orEmpty().toSet()
+    fun setFlowCollapsedFolders(context: Context, folders: Set<String>) {
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putStringSet(KEY_FLOW_COLLAPSED, folders).apply()
+    }
+
     fun isGeminiTaskSession(context: Context, sessionId: String): Boolean =
         sessionId.isNotBlank() && context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
             .getStringSet(KEY_GEMINI_TASK_SESSIONS, emptySet()).orEmpty().contains(sessionId)

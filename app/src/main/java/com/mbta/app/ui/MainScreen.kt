@@ -201,6 +201,7 @@ fun MainScreen(
     var expandedFolderKey by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     var activeFolderKey by remember { mutableStateOf<String?>(null) }
     var mainPickerFolder by remember { mutableStateOf<String?>(null) }
+    var flowCollapsed by remember { mutableStateOf(com.mbta.app.data.AppPrefs.flowCollapsedFolders(context)) }
     /** 특정 폴더 그룹의 '+' 버튼으로 새 세션을 열 때 미리 채울 폴더 경로 */
     var newSessionDefaultFolder by remember { mutableStateOf<String?>(null) }
 
@@ -945,6 +946,40 @@ fun MainScreen(
         openFolderMain(entry.folderKey)
     }
 
+    /** 폴더의 프로젝트 흐름 차트. 단계가 없으면 아무것도 그리지 않음 */
+    @Composable
+    fun FolderFlow(folderKey: String, modifier: Modifier) {
+        val main = findFolderMain(folderKey) ?: return
+        val chart = main.flowChart ?: return
+        if (chart.steps.isEmpty()) return
+        fun edit(change: (com.mbta.app.model.FlowChart) -> com.mbta.app.model.FlowChart) {
+            sessionRepo.updateSession(main.id) { s ->
+                s.flowChart?.let { s.copy(flowChart = change(it), prevFlowChart = it) } ?: s
+            }
+        }
+        FlowChartPanel(
+            chart = chart,
+            sessionTitles = sessions.filterNot { it.isFolderMain }.associate { it.id to it.title },
+            collapsed = folderKey in flowCollapsed,
+            onToggle = {
+                flowCollapsed = if (folderKey in flowCollapsed) flowCollapsed - folderKey else flowCollapsed + folderKey
+                com.mbta.app.data.AppPrefs.setFlowCollapsedFolders(context, flowCollapsed)
+            },
+            onOpenSession = { id ->
+                sessions.find { it.id == id }?.let { sess ->
+                    unreadDoneSessions.remove(sess.id)
+                    activeFolderKey = null
+                    activeSessionId = sess.id
+                    store.saveActiveSessionId(sess.id)
+                    refreshSessionFromRemote(sess)
+                }
+            },
+            onRename = { stepId, title -> edit { it.rename(stepId, title) } },
+            onDelete = { stepId -> edit { it.delete(stepId) } },
+            modifier = modifier
+        )
+    }
+
     // 앱을 켜거나 백그라운드에서 돌아오면 종료되지 않은 모든 열려 있는 세션을 바로 리프레시
     val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -1657,6 +1692,7 @@ fun MainScreen(
                             }
                         }
                     }
+                    FolderFlow(expandedGroup.folderKey, Modifier.padding(start = 8.dp, end = 8.dp, bottom = 4.dp))
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
             }
@@ -1766,6 +1802,9 @@ fun MainScreen(
                 val targetSess = displayedSession
                 val targetConn = enabledConnections.find { it.id == targetSess.connectionId }
                 Column(modifier = Modifier.fillMaxSize()) {
+                    if (isLandscape && folderMainSess != null) {
+                        FolderFlow(folderMainSess.groupFolderKey(), Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                    }
                     Box(modifier = Modifier.weight(1f)) {
                 SessionPane(
                     drafts = sessionDrafts,

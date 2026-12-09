@@ -13,10 +13,12 @@
 | API·CLI 브리지 통신 | `network/AiApiClient.kt`, `network/GitBridgeClient.kt` | 유지 (메시지 전송은 `agent` 만 호출. 사용량·대화 목록·Git 은 화면이 아직 직접 호출) | 3 |
 | 질문 카드 확인, CLI 진행 확인, 모델·effort 전환 | `agent/AgentGateway.kt` | 유지 | 2 완료 |
 | 질문 표시·진행 줄·대화 주소 판정 (순수 함수) | `agent/WebText.kt` | 유지 | 2 완료 |
-| 중단된 작업의 진행 표시 정리 | `chat/InterruptedMessages.kt` | 유지 | - |
+| 중단된 작업의 진행 표시 정리 | `model/InterruptedMessages.kt` | 유지 | - |
 | 일반 대화의 대기열·중지·재시도·알림 | `chat/ChatRunner.kt` (화면 연결은 `ui/MainScreen.kt` 의 `ChatEnv`) | 유지 | 3-2 완료 |
 | 오케 지휘 규칙·반복 | `orch/Conductor.kt`, `orch/ConductorProtocol.kt` | 유지 | - |
 | 오케를 앱에 연결 (서브 대화·상태) | `orch/OrchRunner.kt` (화면 연결은 `ui/MainScreen.kt` 의 `OrchEnv`) | 유지 | 3 완료 |
+| 폴더 오케 (배분·동시 실행·취합) | `orch/FolderOrchestrator.kt` (화면 연결은 `ui/MainScreen.kt`) | 유지 | - |
+| 프로젝트 흐름 차트 (폴더당 1개) | 데이터·상태·변경 규칙 `model/FlowChart.kt`, 메인 AI 안내·답 읽기 `orch/FlowPatchParser.kt`, 화면 `ui/FlowChartPanel.kt`, 저장은 폴더 메인 세션 | 유지 | - |
 | 세션 전달 (요약 → 다른 세션에 전달, 원래 대화 유지) | `chat/HandoffRunner.kt`, `chat/HandoffText.kt`, 창은 새 세션 창 + `ui/TransferUi.kt` | 유지 | - |
 | 웹·CLI 에서 다시 읽은 대화를 앱 대화에 반영 | `chat/RemoteMerge.kt`, 읽는 시점은 `ui/MainScreen.kt` | 유지 | - |
 | wiki-connect (작업 노트 위키: 이력·`[[링크]]`·백링크·부분 검색·태그·마크다운 파일·색인·관련 노트·이웃 그래프) | 저장·검색·내보내기는 `scripts/mbta-bridge.py` (`record_knowledge`·`_index_note`·`_related`·`get_wiki_note`·`export_wiki_note`·`build_knowledge_mermaid`), 화면은 `ui/KnowledgeDialog.kt`, 통신은 `network/GitBridgeClient.kt`, 그래프 화면은 `ui/WikiGraphView.kt`(+ `assets/force-graph.min.js`), AI 가 필요할 때 조회하는 방법은 도구(Claude Code 는 브릿지 `--wiki-mcp` MCP 서버, API 3종은 `network/WikiTools.kt` + `AiApiClient` 도구 루프)와 표식(웹·agy: `chat/WikiLookup.kt`·`chat/ChatRunner.kt`(`startWikiLookup`)), 지휘 메인에 붙이는 곳은 `ui/MainScreen.kt`, 브리지 쪽은 `wiki_context`·`build_knowledge_graph` | 유지 | - |

@@ -10,6 +10,10 @@ import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AiConnection
 import com.mbta.app.model.ChatMessage
 import com.mbta.app.model.ConnectionKind
+import com.mbta.app.model.FLOW_DONE
+import com.mbta.app.model.FLOW_FAILED
+import com.mbta.app.model.FLOW_STOPPED
+import com.mbta.app.model.FlowChart
 import com.mbta.app.model.InterruptedMessages
 import com.mbta.app.model.MessageRole
 import com.mbta.app.model.availableModelsFor
@@ -38,7 +42,8 @@ data class FolderPlanItem(
     val role: String,
     val aiLabel: String,
     val task: String,
-    val status: String = "pending" // pending, running, done, error, cancelled
+    val status: String = "pending", // pending, running, done, error, cancelled
+    val stepId: String = ""
 )
 
 data class FolderPlanView(
@@ -170,7 +175,10 @@ class FolderOrchestrator(
         repo.updateSession(mainSession.id) { it.copy(messages = it.messages + userMsg + placeholder) }
         state.sendingMap[mainSession.id] = true
 
+        var runJob: kotlinx.coroutines.Job? = null
         fun updatePlaceholder(content: String, isErr: Boolean = false, inTok: Long = 0L, outTok: Long = 0L) {
+            // 취소한 뒤 뒤늦게 끝나는 하위 작업이 중단 표시를 진행 중으로 되돌리지 않게 함
+            if (runJob?.isCancelled == true) return
             repo.updateUnsaved { list ->
                 list.map { s ->
                     if (s.id != mainSession.id) s
@@ -181,7 +189,16 @@ class FolderOrchestrator(
             }
         }
 
+        fun updateChart(transform: (FlowChart) -> FlowChart) {
+            repo.updateSession(mainSession.id) { s ->
+                val current = s.flowChart ?: FlowChart()
+                val next = transform(current)
+                if (next == current) s else s.copy(flowChart = next)
+            }
+        }
+
         val job = scope.launch {
+            runJob = coroutineContext[kotlinx.coroutines.Job]
             var totalIn = 0L
             var totalOut = 0L
             try {
@@ -253,8 +270,10 @@ class FolderOrchestrator(
                     append("필요한 세션에만 배분하고, JSON 객체 하나만 출력하세요(설명·마크다운 금지).\n\n")
                     append("[팀 세션 목록]\n").append(teamDesc).append("\n\n")
                     append("[사용자 지시]\n").append(text).append("\n\n")
+                    val chartNow = repo.sessions.find { it.id == mainSession.id }?.flowChart
+                    append(FlowPatchParser.prompt(chartNow)).append("\n\n")
                     append("[출력 JSON 형식]\n")
-                    append("""{"summary":"전체 작업 요약(1줄)","assignments":[{"sessionId":"세션ID","role":"담당역할","task":"해당 세션에 전달할 구체적 작업 지시"}],"directAnswer":"하위 세션 배분 없이 직접 답할 경우에만 작성, 아니면 빈 문자열"}""")
+                    append("""{"summary":"전체 작업 요약(1줄)","assignments":[{"sessionId":"세션ID","role":"담당역할","task":"해당 세션에 전달할 구체적 작업 지시","stepId":"단계id"}],"chart":{"add":[],"rename":[],"link":[]},"directAnswer":"하위 세션 배분 없이 직접 답할 경우에만 작성, 아니면 빈 문자열"}""")
                 }
 
                 val (planRaw, planErr) = askMain(planPrompt, baseHistory)
@@ -267,8 +286,19 @@ class FolderOrchestrator(
                 }
 
                 val parsedPlan = parsePlanJson(planRaw, workers, connections)
+                val patch = FlowPatchParser.parse(planRaw)
+                if (!patch.isEmpty) {
+                    repo.updateSession(mainSession.id) { s ->
+                        val current = s.flowChart ?: FlowChart()
+                        val next = current.apply(patch)
+                        if (next == current) s else s.copy(flowChart = next, prevFlowChart = s.flowChart)
+                    }
+                }
                 if (parsedPlan == null || parsedPlan.items.isEmpty()) {
-                    val direct = parsedPlan?.directAnswer?.ifBlank { null } ?: planRaw.ifBlank { "(응답 없음)" }
+                    // 차트만 바꾼 답은 JSON 대신 요약을 보여 줌
+                    val direct = parsedPlan?.directAnswer?.ifBlank { null }
+                        ?: parsedPlan?.summary?.takeIf { it.isNotBlank() && !patch.isEmpty }
+                        ?: planRaw.ifBlank { "(응답 없음)" }
                     state.activeJobs.remove(mainSession.id)
                     state.sendingMap[mainSession.id] = false
                     updatePlaceholder(direct, isErr = false, inTok = totalIn, outTok = totalOut)
@@ -296,6 +326,9 @@ class FolderOrchestrator(
                 )
                 updatePlaceholder(FolderPlanCodec.encode(currentView) + "\n\n🔄 팀 세션이 작업 중입니다...")
                 state.folderActiveWorkerIds[mainSession.id] = currentView.items.map { it.sessionId }.toSet()
+                updateChart { chart ->
+                    currentView.items.fold(chart) { c, item -> c.assign(item.stepId, item.sessionId, item.task, placeholderId) }
+                }
 
                 val webLock = Mutex()
                 val results = coroutineScope {
@@ -304,6 +337,7 @@ class FolderOrchestrator(
                             val worker = repo.sessions.find { it.id == item.sessionId }
                             val wConn = worker?.let { w -> enabled.find { it.id == w.connectionId } ?: connections.find { it.id == w.connectionId } }
                             if (worker == null || wConn == null) {
+                                updateChart { it.finish(item.stepId, item.sessionId, placeholderId, FLOW_FAILED) }
                                 planMutex.withLock {
                                     currentView = currentView.copy(items = currentView.items.map {
                                         if (it.sessionId == item.sessionId) it.copy(status = "error") else it
@@ -406,6 +440,12 @@ class FolderOrchestrator(
                             } finally {
                                 state.activeJobs.remove(worker.id)
                                 state.sendingMap[worker.id] = false
+                                val flowStatus = when (finalStatus) {
+                                    "done" -> FLOW_DONE
+                                    "cancelled" -> FLOW_STOPPED
+                                    else -> FLOW_FAILED
+                                }
+                                updateChart { it.finish(item.stepId, item.sessionId, placeholderId, flowStatus) }
                                 planMutex.withLock {
                                     currentView = currentView.copy(items = currentView.items.map {
                                         if (it.sessionId == item.sessionId) it.copy(status = finalStatus) else it
@@ -438,6 +478,16 @@ class FolderOrchestrator(
                 if (env.currentActiveSessionId() != mainSession.id) state.unreadDoneSessions[mainSession.id] = true
                 env.notifyEvent(mainSession.id, "✅ 폴더 오케스트레이션 완료", currentView.summary.take(120), false, emptyList())
             } catch (_: CancellationException) {
+                // 하위 세션 하나만 중지해도 전체가 끝나므로, 이 실행의 카드와 차트를 여기서도 닫음
+                repo.updateSession(mainSession.id) { s ->
+                    s.copy(
+                        messages = s.messages.map { m ->
+                            if (m.id != placeholderId) m
+                            else InterruptedMessages.closeFolder(m.content, InterruptedMessages.CANCELLED)?.let { m.copy(content = it) } ?: m
+                        },
+                        flowChart = s.flowChart?.stopRunning(placeholderId)
+                    )
+                }
                 state.folderPlanSkipSignals.remove(mainSession.id)
                 state.folderActiveWorkerIds.remove(mainSession.id)
                 state.activeJobs.remove(mainSession.id)
@@ -475,7 +525,8 @@ class FolderOrchestrator(
                 role = it.optString("role").trim().ifBlank { worker.role.ifBlank { "담당" } },
                 aiLabel = aiLabel,
                 task = task,
-                status = "pending"
+                status = "pending",
+                stepId = it.optString("stepId").trim()
             )
         }
         return ParsedPlan(

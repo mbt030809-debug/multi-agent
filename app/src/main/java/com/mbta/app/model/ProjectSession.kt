@@ -135,7 +135,10 @@ data class AgentSession(
     /** 자동 역할을 만든 방식의 번호. 낮으면 다음 답변 때 다시 만듦 */
     val autoRoleVersion: Int = 0,
     /** 폴더 메인창의 AI·모델을 사용자가 골랐는지. 아니고 대화도 없으면 열 때 물어봄 */
-    val mainAiChosen: Boolean = false
+    val mainAiChosen: Boolean = false,
+    /** 폴더 메인창에만 있는 프로젝트 흐름 차트와 직전 모습 */
+    val flowChart: FlowChart? = null,
+    val prevFlowChart: FlowChart? = null
 ) {
     val isPinned: Boolean get() = pinnedOrder > 0L
 
