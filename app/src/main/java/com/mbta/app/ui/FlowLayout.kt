@@ -206,3 +206,7 @@ internal fun flowNodeHeight(titleLines: Int = FLOW_TITLE_LINES): Float = titleLi
 
 /** 노드의 수정 날짜 글: 값이 없으면 '-' (숨기지 않음) */
 internal fun flowStampLabel(ms: Long, zone: TimeZone = TimeZone.getDefault()): String = formatFlowTime(ms, zone).ifEmpty { "-" }
+
+/** 노드 폭: 줄 안의 칸 수 [k] 로 [usable] 을 나누되 [maxW] 를 넘지 않음 */
+internal fun flowNodeWidth(usable: Float, lane: Float, gap: Float, k: Int, maxW: Float): Float =
+    minOf(maxW, (usable - 2 * lane - (k - 1) * gap) / k.coerceAtLeast(1))
