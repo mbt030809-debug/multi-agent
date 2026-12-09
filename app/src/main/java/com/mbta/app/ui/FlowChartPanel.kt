@@ -180,15 +180,16 @@ private fun FlowGraph(
         val gapX = spec.gapX * sc
         val gapYs = spec.gapY * sc
         val bandGap = spec.bandGap * sc
-        val perBand = flowPerBand(columns.size, usable - 2 * LANE, spec.minW * sc, gapX)
+        val perBand = flowPerBand(flowDisplayCount(columns), usable - 2 * LANE, spec.minW * sc, gapX)
         val layout = remember(columns, perBand) { flowLayout(columns, perBand) }
-        val nodeW = flowNodeWidth(usable, LANE, gapX, perBand.coerceAtMost(columns.size), spec.maxW * sc)
+        val shown = flowDisplayCount(columns).coerceAtMost(perBand)
+        val nodeW = flowNodeWidth(usable, LANE, gapX, shown, spec.maxW * sc)
         val bandTops = remember(layout, sc) { flowBandTops(layout.bandRows, nodeH, gapYs, bandGap) }
-        val totalH = flowTotalHeight(layout.bandRows, nodeH, gapYs, bandGap)
+        val pad = if (layout.split) gapYs / 2 else 0f
+        val totalH = flowHeight(layout, nodeH, gapYs, bandGap)
+        val geom = FlowGeom(nodeW, nodeH, gapX, gapYs, bandGap, LANE, pad, bandTops, layout.bandRows)
         val overflow = spec.compact && totalH + 4f > SMALL_MAX_H
         LaunchedEffect(overflow) { onOverflow(overflow) }
-        fun px(p: FlowPlace) = LANE + p.col * (nodeW + gapX)
-        fun py(p: FlowPlace) = bandTops[p.band] + (p.row + (layout.bandRows[p.band] - p.colSize) / 2f) * (nodeH + gapYs)
         val scroll = rememberScrollState()
         val density = LocalDensity.current
         LaunchedEffect(focusId, layout) {
@@ -206,26 +207,8 @@ private fun FlowGraph(
                         val to = layout.places[step.id] ?: return@forEach
                         step.after.forEach { fromId ->
                             val from = layout.places[fromId] ?: return@forEach
-                            val sx = px(from) + nodeW
-                            val sy = py(from) + nodeH / 2
-                            val ex = px(to)
-                            val ey = py(to) + nodeH / 2
-                            val midX = ex - gapX / 2
-                            if (from.band == to.band) {
-                                drawLine(line, o(sx, sy), o(midX, sy), stroke)
-                                drawLine(line, o(midX, sy), o(midX, ey), stroke)
-                                drawLine(line, o(midX, ey), o(ex, ey), stroke)
-                            } else {
-                                // 다른 줄로 넘어감: 오른쪽 틈으로 내려가 줄 사이 틈을 가로질러 목표 앞 틈으로 내려옴
-                                val outX = sx + gapX / 2
-                                val gapY = bandTops[from.band] + layout.bandRows[from.band] * nodeH +
-                                    (layout.bandRows[from.band] - 1) * gapYs + bandGap / 2
-                                drawLine(line, o(sx, sy), o(outX, sy), stroke)
-                                drawLine(line, o(outX, sy), o(outX, gapY), stroke)
-                                drawLine(line, o(outX, gapY), o(midX, gapY), stroke)
-                                drawLine(line, o(midX, gapY), o(midX, ey), stroke)
-                                drawLine(line, o(midX, ey), o(ex, ey), stroke)
-                            }
+                            val pts = flowRoute(geom, from, to)
+                            for (i in 0 until pts.size - 1) drawLine(line, o(pts[i].first, pts[i].second), o(pts[i + 1].first, pts[i + 1].second), stroke)
                         }
                     }
                 }
@@ -233,7 +216,7 @@ private fun FlowGraph(
                     val place = layout.places[step.id] ?: return@forEach
                     FlowNode(
                         step, sessionTitles, spec.compact, sc,
-                        Modifier.offset(px(place).dp, py(place).dp).size(nodeW.dp, nodeH.dp)
+                        Modifier.offset(geom.x(place).dp, geom.y(place).dp).size(nodeW.dp, nodeH.dp)
                     ) { onOpen(step.id) }
                 }
             }

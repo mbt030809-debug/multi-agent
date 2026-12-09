@@ -165,6 +165,90 @@ class FlowLayoutTest {
         assertEquals(1f, flowFitScale(emptyList(), 354f, lane, minW, nodeH, gapX, gapY, bandGap, maxHeight, minScale), 0f)
     }
 
+    // ---- 한 열 최대 3개 쌓기 ----
+    private fun fan(n: Int, after: String = "root", prefix: String = "p") =
+        (1..n).map { FlowNewStep("$prefix$it", "$prefix$it", listOf(after)) }
+    private fun chartOf(vararg steps: FlowNewStep): FlowChart = FlowChart().apply(FlowPatch(add = steps.toList()))
+    private val root = FlowNewStep("root", "시작", emptyList())
+
+    @Test
+    fun `병렬 3개 이하는 한 열 그대로다`() {
+        val l = flowLayout(chartOf(root, *fan(3).toTypedArray()).columns(), 6)
+        assertTrue(!l.split)
+        assertEquals(2, flowDisplayCount(chartOf(root, *fan(3).toTypedArray()).columns()))
+        assertEquals(3, l.places.values.count { it.col == 1 })
+    }
+
+    @Test
+    fun `병렬 4개 5개 7개는 3개씩 오른쪽 열로 나뉜다`() {
+        for ((n, cols) in listOf(4 to 3, 5 to 3, 7 to 4)) {
+            val c = chartOf(root, *fan(n).toTypedArray()).columns()
+            assertEquals("n=$n", cols, flowDisplayCount(c))
+            val l = flowLayout(c, 8)
+            assertTrue(l.split)
+            assertEquals(n + 1, l.places.size)
+            // 어느 열도 3개를 넘게 쌓이지 않음
+            assertTrue(l.places.values.groupBy { it.band to it.col }.values.all { it.size <= FLOW_MAX_STACK })
+            assertEquals(3, l.bandRows.max())
+        }
+        val l7 = flowLayout(chartOf(root, *fan(7).toTypedArray()).columns(), 8)
+        assertEquals(listOf(1, 2, 3), listOf("p1", "p4", "p7").map { l7.places.getValue(it).col })
+    }
+
+    @Test
+    fun `병렬이 여러 깊이에 걸쳐도 각 깊이마다 나뉘고 12단계는 5열이다`() {
+        val two = chartOf(root, *fan(4).toTypedArray(), *fan(5, "p1", "q").toTypedArray())
+        assertEquals(1 + 2 + 2, flowDisplayCount(two.columns()))
+        val twelve = chartOf(root, *fan(11).toTypedArray())
+        assertEquals(12, twelve.steps.size)
+        assertEquals(5, flowDisplayCount(twelve.columns()))
+    }
+
+    private fun geomOf(l: FlowLayout, nodeW: Float = 72f) = FlowGeom(
+        nodeW, nodeH, gapX, gapY, bandGap, lane, if (l.split) gapY / 2 else 0f,
+        flowBandTops(l.bandRows, nodeH, gapY, bandGap), l.bandRows
+    )
+
+    @Test
+    fun `연결선은 앞 단계 오른쪽 가운데에서 시작해 뒤 단계 왼쪽 가운데에 닿는다`() {
+        val c = chartOf(root, *fan(7).toTypedArray(), FlowNewStep("end", "끝", listOf("p1", "p4", "p7")))
+        val l = flowLayout(c.columns(), 8)
+        val g = geomOf(l)
+        c.steps.forEach { st -> st.after.forEach { a ->
+            val f = l.places.getValue(a); val t = l.places.getValue(st.id)
+            val r = flowRoute(g, f, t)
+            assertEquals(g.x(f) + g.nodeW, r.first().first, 0.01f); assertEquals(g.midY(f), r.first().second, 0.01f)
+            assertEquals(g.x(t), r.last().first, 0.01f); assertEquals(g.midY(t), r.last().second, 0.01f)
+        } }
+    }
+
+    @Test
+    fun `나뉜 열 사이를 지나는 연결선은 어떤 노드 안도 가로지르지 않는다`() {
+        val c = chartOf(root, *fan(7).toTypedArray(), *fan(5, "p4", "q").toTypedArray())
+        val l = flowLayout(c.columns(), 12)
+        val g = geomOf(l)
+        c.steps.forEach { st -> st.after.forEach { a ->
+            val r = flowRoute(g, l.places.getValue(a), l.places.getValue(st.id))
+            r.zipWithNext().forEach { (p, q) ->
+                val x0 = minOf(p.first, q.first); val x1 = maxOf(p.first, q.first)
+                val y0 = minOf(p.second, q.second); val y1 = maxOf(p.second, q.second)
+                l.places.forEach { (id, pl) ->
+                    val nx = g.x(pl); val ny = g.y(pl)
+                    val hit = x1 > nx + 0.01f && x0 < nx + g.nodeW - 0.01f && y1 > ny + 0.01f && y0 < ny + g.nodeH - 0.01f
+                    assertTrue("$a→${st.id} 선이 $id 를 가로지름", !hit)
+                }
+            }
+        } }
+    }
+
+    @Test
+    fun `나뉜 열이 있으면 위아래 여백만큼 높이가 늘고 없으면 그대로다`() {
+        val plain = flowLayout(chain(6).columns(), 4)
+        assertEquals(flowTotalHeight(plain.bandRows, nodeH, gapY, bandGap), flowHeight(plain, nodeH, gapY, bandGap), 0f)
+        val split = flowLayout(chartOf(root, *fan(5).toTypedArray()).columns(), 8)
+        assertEquals(flowTotalHeight(split.bandRows, nodeH, gapY, bandGap) + gapY, flowHeight(split, nodeH, gapY, bandGap), 0.01f)
+    }
+
     @Test
     fun `밝은 테마는 본문색 다크 테마는 흰색 연결선`() {
         val ink = Color(0xFF4C4F69)
