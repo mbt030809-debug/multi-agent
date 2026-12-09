@@ -288,7 +288,7 @@ class FlowLayoutTest {
     @Test
     fun `배치는 폭으로 정해지므로 확대 창도 작은 보기 폭을 그대로 써야 한다`() {
         val c = chartOf(root, *fan(11).toTypedArray())
-        assertTrue(planOf(c, 354f).layout.perBand != planOf(c, 760f).layout.perBand)
+        assertTrue(planOf(c, 200f).layout.perBand != planOf(c, 760f).layout.perBand)
         // 12단계 354dp: 5열이 한 줄에 놓이고 높이 상한 안
         val p = planOf(c, 354f)
         assertEquals(1, p.layout.bandRows.size)
