@@ -1,4 +1,4 @@
-use crate::icons::{icon_button, paint_inline_icon, paint_status_badge, IconKind};
+use crate::icons::{icon_button, paint_folder_badge, paint_inline_icon, paint_status_badge, IconKind};
 use crate::model::{group_sessions_by_folder, SessionNavEntry};
 use crate::theme::Palette;
 use crate::ui::{AppAction, MbtAApp};
@@ -12,7 +12,7 @@ pub fn render_mobile_topbar(
     palette: &Palette,
     actions: &mut Vec<AppAction>,
 ) {
-    let entries = group_sessions_by_folder(&app.sessions);
+    let entries = group_sessions_by_folder(&app.sessions, app.settings.session_sort_mode);
     let primary_id = app.primary_session_id.clone();
     let mut expanded_sessions: Option<Vec<String>> = None;
 
@@ -41,6 +41,7 @@ pub fn render_mobile_topbar(
                                                 ui,
                                                 sid,
                                                 &s.title,
+                                                "",
                                                 is_selected,
                                                 app.is_sending(sid),
                                                 app.unread_done.contains(sid),
@@ -63,6 +64,7 @@ pub fn render_mobile_topbar(
                                         if is_expanded {
                                             expanded_sessions = Some(session_ids.clone());
                                         }
+                                        let badge = crate::ui::sidebar::folder_badge(app, session_ids);
                                         let bg = if is_expanded {
                                             palette.surface_variant.linear_multiply(0.62)
                                         } else if contains_selected {
@@ -89,6 +91,7 @@ pub fn render_mobile_topbar(
                                             .show(ui, |ui| {
                                                 ui.horizontal(|ui| {
                                                     ui.spacing_mut().item_spacing.x = 4.0;
+                                                    paint_folder_badge(ui, &badge);
                                                     paint_inline_icon(
                                                         ui,
                                                         if is_expanded {
@@ -219,6 +222,7 @@ pub fn render_mobile_topbar(
                                         ui,
                                         &sid,
                                         &s.title,
+                                        s.role.trim(),
                                         is_selected,
                                         app.is_sending(&sid),
                                         app.unread_done.contains(&sid),
@@ -239,6 +243,7 @@ fn render_tab_chip(
     ui: &mut Ui,
     sid: &str,
     title: &str,
+    role: &str,
     is_selected: bool,
     sending: bool,
     unread: bool,
@@ -270,8 +275,10 @@ fn render_tab_chip(
         .fill(bg)
         .stroke(Stroke::new(1.0, border))
         .rounding(Rounding::same(9.0))
-        .inner_margin(egui::Margin::symmetric(8.0, 4.0))
+        .inner_margin(egui::Margin { left: 8.0, right: 8.0, top: 4.0, bottom: if role.is_empty() { 4.0 } else { 2.0 } })
         .show(ui, |ui| {
+          ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 paint_status_badge(ui, sending, unread, false, palette);
@@ -315,6 +322,19 @@ fn render_tab_chip(
                     del_clicked = true;
                 }
             });
+            if !role.is_empty() {
+                // 폴더 세션 탭 아래 역할 (안드로이드 test187·191)
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(role)
+                                .size(9.0)
+                                .line_height(Some(11.0))
+                                .color(palette.text_muted.linear_multiply(if is_selected { 1.0 } else { 0.7 })),
+                        )
+                        .truncate(),
+                    );
+            }
+          });
         });
 
     if del_clicked {

@@ -31,6 +31,7 @@ pub fn render_all_dialogs(
     render_rename_dialog(app, ctx, palette, actions);
     render_delete_dialog(app, ctx, palette, actions);
     render_permission_dialog(app, ctx, palette);
+    render_role_dialog(app, ctx, palette);
 
     // 내장 파일/폴더 탐색기
     if let Some(mut picker) = app.file_picker.take() {
@@ -93,6 +94,7 @@ fn close_top_dialog_on_escape(app: &mut MbtAApp, ctx: &egui::Context) {
     if app.file_picker.take().is_some()
         || app.pending_delete.take().is_some()
         || app.rename_session_id.take().is_some()
+        || app.role_session_id.take().is_some()
         || std::mem::take(&mut app.show_wiki)
         || app.orch_editor_session_id.take().is_some()
         || app.handoff_source_id.take().is_some()
@@ -139,6 +141,8 @@ fn render_new_session_dialog(
 
             ui.add_space(4.0);
             ui.checkbox(&mut app.new_skip_permissions, "권한 자동 승인 (확인 없이 실행)");
+            ui.checkbox(&mut app.new_use_worktree, "Git Worktree 분리")
+                .on_hover_text("작업 폴더의 git 저장소에서 새 가지를 ~/.cache/mbta-worktrees 에 따로 만들어 작업");
 
             // 최근 폴더 원클릭으로 바로 세션 생성
             if !app.settings.recent_dirs.is_empty() {
@@ -250,6 +254,21 @@ fn render_settings_dialog(
         .default_width(540.0)
         .show(ctx, |ui| {
             egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
+                ui.label(RichText::new("세션 정렬").strong());
+                ui.horizontal_wrapped(|ui| {
+                    use crate::model::SessionSortMode as M;
+                    for (mode, label) in [(M::Recent, "시간순 (최근 작업)"), (M::Name, "이름순"), (M::Manual, "유저 자유")] {
+                        if ui.selectable_value(&mut app.settings.session_sort_mode, mode, label).changed() {
+                            save_settings(&app.settings);
+                        }
+                    }
+                });
+                ui.label(
+                    RichText::new("고정한 세션은 항상 위에 둡니다. 유저 자유에서는 끌어서 순서를 바꿉니다.")
+                        .size(11.0)
+                        .color(palette.text_muted),
+                );
+                ui.separator();
                 ui.horizontal(|ui| {
                     ui.label("테마:");
                     ui.selectable_value(&mut app.settings.theme, AppThemeMode::Dark, "다크 (Mocha)");
@@ -817,6 +836,51 @@ fn render_rename_dialog(
         });
     if !open {
         app.rename_session_id = None;
+    }
+}
+
+/// 세션 역할 설정 (안드로이드 SessionPane 의 역할 창)
+fn render_role_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &Palette) {
+    let Some(sid) = app.role_session_id.clone() else {
+        return;
+    };
+    let mut open = true;
+    let mut done = false;
+    egui::Window::new("세션 역할 설정")
+        .open(&mut open)
+        .collapsible(false)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(ctx.screen_rect().center())
+        .default_width(360.0)
+        .show(ctx, |ui| {
+            ui.label(RichText::new("역할 (예: UI 수정, 백엔드)").size(11.5).color(palette.text_muted));
+            let r = singleline_input(ui, &mut app.role_draft, None, "비우면 대화 중 자동 입력");
+            ui.label(
+                RichText::new("직접 입력하면 자동 요약으로 덮어쓰지 않습니다. 비우고 저장하면 자동 입력으로 돌아갑니다.")
+                    .size(11.0)
+                    .color(palette.text_muted),
+            );
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if primary_button(ui, "저장", true, palette)
+                    || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                {
+                    let role = app.role_draft.trim().to_string();
+                    if let Some(s) = app.find_session_mut(&sid) {
+                        s.role_pinned_by_user = !role.is_empty();
+                        s.role = role;
+                        s.auto_role_version = crate::model::AUTO_ROLE_VERSION;
+                    }
+                    save_sessions(&app.sessions);
+                    done = true;
+                }
+                if chip_button(ui, "취소", None, palette.text_muted, palette) {
+                    done = true;
+                }
+            });
+        });
+    if !open || done {
+        app.role_session_id = None;
     }
 }
 

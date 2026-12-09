@@ -29,6 +29,7 @@ pub enum IconKind {
     Up,
     Minimize,
     Maximize,
+    Pin,
 }
 
 /// 원래 MbtA 안드로이드 앱과 같은 그림(Material 아이콘 + 앱 drawable)이 있으면 그것을 그린다.
@@ -215,6 +216,12 @@ pub fn draw_icon(painter: &Painter, rect: Rect, kind: IconKind, color: Color32) 
             painter.line_segment([pos2(c.x - r * 0.75, c.y), pos2(c.x + r * 0.75, c.y)], stroke);
             painter.line_segment([pos2(c.x, c.y - r * 0.75), pos2(c.x, c.y + r * 0.75)], stroke);
         }
+        IconKind::Pin => {
+            // 압정: 머리(원) + 바늘
+            painter.circle_filled(pos2(c.x, c.y - r * 0.38), r * 0.42, color);
+            painter.line_segment([pos2(c.x - r * 0.62, c.y + r * 0.04), pos2(c.x + r * 0.62, c.y + r * 0.04)], stroke);
+            painter.line_segment([pos2(c.x, c.y + r * 0.04), pos2(c.x, c.y + r * 0.95)], stroke);
+        }
         IconKind::Close => {
             let d = r * 0.62;
             painter.line_segment([pos2(c.x - d, c.y - d), pos2(c.x + d, c.y + d)], stroke);
@@ -344,4 +351,46 @@ pub fn paint_status_badge(
     } else if unread_done {
         ui.painter().circle_filled(c, 4.0, palette.success);
     }
+}
+
+/// 폴더 상태 배지 (안드로이드 FolderStatusBadge): 색이 하나면 원, 여럿이면 같은 크기로 나눈 원
+pub fn paint_folder_badge(ui: &mut Ui, colors: &[Color32]) {
+    if colors.is_empty() {
+        return;
+    }
+    let (rect, _) = ui.allocate_exact_size(vec2(11.0, 14.0), Sense::hover());
+    let c = rect.center();
+    let r = 5.5;
+    if colors.len() == 1 {
+        ui.painter().circle_filled(c, r, colors[0]);
+        return;
+    }
+    let sweep = std::f32::consts::TAU / colors.len() as f32;
+    for (i, col) in colors.iter().enumerate() {
+        let start = -std::f32::consts::FRAC_PI_2 + i as f32 * sweep;
+        let mut pts = vec![c];
+        for k in 0..=12 {
+            let a = start + sweep * k as f32 / 12.0;
+            pts.push(pos2(c.x + r * a.cos(), c.y + r * a.sin()));
+        }
+        ui.painter().add(egui::Shape::convex_polygon(pts, *col, Stroke::NONE));
+    }
+}
+
+/// 폴더 안 세션 상태 → 배지 색 (작업중 파랑, ? 노랑, ! 빨강, 완료 초록 순)
+pub fn folder_badge_colors(working: bool, question: bool, error: bool, unread: bool) -> Vec<Color32> {
+    let mut v = Vec::new();
+    if working {
+        v.push(Color32::from_rgb(0x3B, 0x82, 0xF6));
+    }
+    if question {
+        v.push(Color32::from_rgb(0xF5, 0x9E, 0x0B));
+    }
+    if error {
+        v.push(Color32::from_rgb(0xEF, 0x44, 0x44));
+    }
+    if unread {
+        v.push(Color32::from_rgb(0x22, 0xC5, 0x5E));
+    }
+    v
 }

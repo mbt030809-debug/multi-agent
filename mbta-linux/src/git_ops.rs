@@ -107,3 +107,56 @@ pub fn create_worktree(base_dir: &str, branch: &str, target_path: &str) -> Resul
         Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
     }
 }
+
+/// 새 세션용 Worktree 를 `<root>/<이름>-<6자>` 에 `mbta/<이름>-<6자>` 가지로 만든다 (안드로이드 브리지와 같은 규칙).
+pub fn create_session_worktree(base_dir: &str, title: &str, root: &Path) -> Result<String, String> {
+    let safe: String = title
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '-' })
+        .collect();
+    let safe = match safe.trim_matches('-') {
+        "" => "session".to_string(),
+        s => s.to_string(),
+    };
+    let suffix: String = uuid::Uuid::new_v4().simple().to_string().chars().take(6).collect();
+    std::fs::create_dir_all(root).map_err(|e| format!("폴더를 만들지 못했습니다: {}", e))?;
+    let path = root.join(format!("{}-{}", safe, suffix)).to_string_lossy().to_string();
+    let branch = format!("mbta/{}-{}", safe, suffix);
+    let out = Command::new("git")
+        .args(["-C", base_dir, "worktree", "add", "-b", &branch, &path])
+        .output()
+        .map_err(|e| format!("git 실행 실패: {}", e))?;
+    if out.status.success() {
+        Ok(path)
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_worktree_uses_safe_name_and_new_branch() {
+        if Command::new("git").arg("--version").output().is_err() {
+            eprintln!("git 이 없어 건너뜀");
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("bh-wt-{}", uuid::Uuid::new_v4().simple()));
+        let repo = base.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap().status.success()
+        };
+        assert!(git(&["init", "-q"]));
+        assert!(git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"]));
+        let path = create_session_worktree(repo.to_str().unwrap(), "UI 수정!", &base.join("wt")).unwrap();
+        let name = Path::new(&path).file_name().unwrap().to_str().unwrap().to_string();
+        assert!(name.starts_with("UI-") && name.len() == "UI-".len() + 6, "{}", name);
+        assert!(Path::new(&path).join(".git").exists());
+        assert!(git(&["rev-parse", "--verify", &format!("mbta/{}", name)]));
+        // git 저장소가 아니면 실패를 알린다
+        assert!(create_session_worktree(base.to_str().unwrap(), "x", &base.join("wt")).is_err());
+    }
+}

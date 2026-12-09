@@ -139,6 +139,45 @@ pub fn render_session_pane(
                             actions.push(AppAction::OpenGitDialog(session_id.to_string()));
                         }
 
+                        // 핀 고정 · 역할 (안드로이드 세션 헤더)
+                        let pinned = session.is_pinned();
+                        if icon_button(
+                            ui,
+                            IconKind::Pin,
+                            22.0,
+                            if pinned { palette.primary } else { palette.text_muted.linear_multiply(0.45) },
+                            Color32::TRANSPARENT,
+                            if pinned { "핀 고정 해제" } else { "위에 핀 고정" },
+                        ) {
+                            actions.push(AppAction::TogglePin(session_id.to_string()));
+                        }
+                        let has_role = !session.role.trim().is_empty();
+                        let role_resp = egui::Frame::none()
+                            .fill(if has_role {
+                                palette.primary.linear_multiply(0.18)
+                            } else {
+                                palette.surface_variant.linear_multiply(0.7)
+                            })
+                            .rounding(Rounding::same(4.0))
+                            .inner_margin(egui::Margin::symmetric(5.0, 1.0))
+                            .show(ui, |ui| {
+                                ui.set_max_width(88.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(if has_role { session.role.trim() } else { "+ 역할" })
+                                            .size(10.0)
+                                            .color(if has_role { palette.text } else { palette.text_muted }),
+                                    )
+                                    .truncate(),
+                                );
+                            })
+                            .response
+                            .interact(Sense::click())
+                            .on_hover_text("세션 역할");
+                        if role_resp.clicked() {
+                            actions.push(AppAction::OpenRoleDialog(session_id.to_string()));
+                        }
+
                         // 우측: ... 메뉴(재시도/초기화) · 자동승인 · 오케 · 전달 · 토큰
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 3.0;

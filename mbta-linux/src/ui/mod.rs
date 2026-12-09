@@ -9,16 +9,16 @@ pub mod pane;
 pub mod sidebar;
 pub mod topbar;
 
-use crate::claude::{RESULT_ERROR_MARK, 
+use crate::claude::{RESULT_ERROR_MARK, expand_tilde, run_claude_blocking,
     spawn_claude_turn, spawn_cli_probe, CancelHandle, ClaudeEvent, ClaudeTurnRequest,
 };
-use crate::git_ops::GitWorkspaceStatus;
+use crate::git_ops::{create_session_worktree, GitWorkspaceStatus};
 use crate::handoff::{build_handoff_payload, build_imported_preview_messages, HandoffMode};
 use crate::icons::{icon_button, IconKind};
 use crate::ui::common::{load_app_icon_texture, paint_app_icon};
 use crate::model::{
     AgentSession, AppSettings, ChatMessage, LayoutMode, MessageRole, SplitMode, SubAgentConfig,
-    SubagentRun,
+    SubagentRun, AUTO_ROLE_VERSION, clean_role_reply, fallback_role, reorder_by_drag, role_prompt, role_requests,
 };
 use crate::orch::spawn_orchestration_turn;
 use crate::storage::{backup_dir, backup_transcript, load_sessions, save_sessions, save_settings, ExistingClaudeSession};
@@ -54,6 +54,10 @@ pub enum AppAction {
     SendQueuedNow { session_id: String, index: usize },
     MoveSession { session_id: String, up: bool },
     SendPrompt { session_id: String, prompt: String },
+    ReorderDrag { from: String, to: String },
+    TogglePin(String),
+    OpenRoleDialog(String),
+    OpenNewSessionInFolder(String),
     StopSession(String),
     RetryLast(String),
     ClearMessages(String),
@@ -108,6 +112,7 @@ pub struct MbtAApp {
     pub rename_dir: String,
     pub send_now: HashSet<String>,
     pub new_skip_permissions: bool,
+    pub new_use_worktree: bool,
     pub new_sub_count: usize,
     pub existing_claude_sessions: Vec<ExistingClaudeSession>,
     pub existing_filter: String,
@@ -123,6 +128,12 @@ pub struct MbtAApp {
     pub orch_editor_session_id: Option<String>,
     pub rename_session_id: Option<String>,
     pub rename_draft: String,
+    pub role_session_id: Option<String>,
+    pub role_draft: String,
+    /// 자동 역할 결과 (세션 id, AI 가 정한 역할, 실패 시 쓸 역할)
+    pub role_tx: mpsc::Sender<(String, Option<String>, String)>,
+    pub role_rx: mpsc::Receiver<(String, Option<String>, String)>,
+    pub role_jobs: HashSet<String>,
     pub compacting_sessions: HashMap<String, String>, // 세션 id → 압축 전 원문 파일 경로
 
     pub git_dialog_session_id: Option<String>,
@@ -158,6 +169,7 @@ impl MbtAApp {
         let (event_tx, event_rx) = mpsc::channel();
         let (sub_tx, sub_rx) = mpsc::channel();
         let (probe_tx, probe_rx) = mpsc::channel();
+        let (role_tx, role_rx) = mpsc::channel();
 
         let app_icon = load_app_icon_texture(&ctx);
 
@@ -207,6 +219,12 @@ impl MbtAApp {
             rename_session_id: None,
             rename_draft: String::new(),
             compacting_sessions: HashMap::new(),
+            role_session_id: None,
+            role_draft: String::new(),
+            role_tx,
+            role_rx,
+            role_jobs: HashSet::new(),
+            new_use_worktree: false,
             git_dialog_session_id: None,
             git_status_cache: GitWorkspaceStatus::default(),
             git_new_branch: String::new(),
@@ -260,6 +278,23 @@ impl MbtAApp {
         while let Ok((sid, runs)) = self.sub_rx.try_recv() {
             if let Some(s) = self.find_session_mut(&sid) {
                 s.subagent_runs = runs;
+            }
+        }
+
+        while let Ok((sid, inferred, fallback)) = self.role_rx.try_recv() {
+            self.role_jobs.remove(&sid);
+            if let Some(s) = self.find_session_mut(&sid) {
+                // 실패하면 있던 역할은 두고 다음 답변 때 다시 시도
+                let role = match inferred {
+                    Some(r) => r,
+                    None if s.role.trim().is_empty() => fallback,
+                    None => String::new(),
+                };
+                if !role.is_empty() && !s.role_pinned_by_user {
+                    s.role = role;
+                    s.auto_role_version = AUTO_ROLE_VERSION;
+                    save_sessions(&self.sessions);
+                }
             }
         }
 
@@ -366,6 +401,9 @@ impl MbtAApp {
                         }
                     }
                     save_sessions(&self.sessions);
+                    if !result_error {
+                        self.maybe_auto_role(&session_id, ctx);
+                    }
                 }
                 ClaudeEvent::Failed {
                     session_id,
@@ -419,6 +457,59 @@ impl MbtAApp {
         if let Some(h) = self.cancel_handles.get(session_id) {
             h.cancel();
         }
+    }
+
+    /// 대화가 끝나면 세션의 요청 흐름으로 짧은 역할명을 정한다 (안드로이드 maybeAutoAssignRole).
+    /// 별도 Claude 대화로 묻고, 15초 안에 못 받으면 첫 요청 앞 14자를 쓴다.
+    fn maybe_auto_role(&mut self, session_id: &str, ctx: &egui::Context) {
+        if self.role_jobs.contains(session_id) {
+            return;
+        }
+        let Some(s) = self.find_session(session_id) else {
+            return;
+        };
+        if !s.needs_auto_role() {
+            return;
+        }
+        let requests = role_requests(&s.messages);
+        if requests.is_empty() {
+            return;
+        }
+        let fallback = fallback_role(&requests);
+        let req = ClaudeTurnRequest {
+            session_id: session_id.to_string(),
+            claude_bin: self.settings.claude_bin.clone(),
+            prompt: role_prompt(&requests),
+            cwd: s.effective_work_dir(&self.settings.default_work_dir),
+            model: if s.selected_model.is_empty() {
+                self.settings.default_model.clone()
+            } else {
+                s.selected_model.clone()
+            },
+            effort: String::new(),
+            permission_mode: String::new(),
+            skip_permissions: true,
+            cli_session_id: String::new(),
+            extra_system_prompt: String::new(),
+        };
+        self.role_jobs.insert(session_id.to_string());
+        let tx = self.role_tx.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let cancel = CancelHandle::new();
+            let timer = cancel.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(15));
+                timer.cancel();
+            });
+            let inferred = run_claude_blocking(&req, &cancel, |_, _| {})
+                .ok()
+                .filter(|r| !r.5.iter().any(|l| l == RESULT_ERROR_MARK))
+                .map(|r| clean_role_reply(&r.0))
+                .filter(|r| !r.is_empty());
+            let _ = tx.send((req.session_id.clone(), inferred, fallback));
+            ctx.request_repaint();
+        });
     }
 
     fn notice(&mut self, session_id: &str, text: &str, is_error: bool) {
@@ -670,6 +761,33 @@ impl MbtAApp {
                 AppAction::SendPrompt { session_id, prompt } => {
                     self.dispatch_prompt(&session_id, prompt, ctx);
                 }
+                AppAction::ReorderDrag { from, to } => {
+                    if reorder_by_drag(&mut self.sessions, &from, &to) {
+                        save_sessions(&self.sessions);
+                    }
+                }
+                AppAction::TogglePin(sid) => {
+                    let next = self
+                        .sessions
+                        .iter()
+                        .map(|s| s.pinned_order)
+                        .max()
+                        .unwrap_or(0)
+                        .max(chrono::Utc::now().timestamp_millis() - 1)
+                        + 1;
+                    if let Some(s) = self.find_session_mut(&sid) {
+                        s.pinned_order = if s.is_pinned() { 0 } else { next };
+                        save_sessions(&self.sessions);
+                    }
+                }
+                AppAction::OpenRoleDialog(sid) => {
+                    self.role_draft = self.find_session(&sid).map(|s| s.role.clone()).unwrap_or_default();
+                    self.role_session_id = Some(sid);
+                }
+                AppAction::OpenNewSessionInFolder(folder) => {
+                    self.apply_actions(vec![AppAction::OpenNewSessionDialog], ctx);
+                    self.new_work_dir = folder;
+                }
                 AppAction::StopSession(sid) => {
                     if let Some(h) = self.cancel_handles.get(&sid) {
                         h.cancel();
@@ -718,6 +836,7 @@ impl MbtAApp {
                 }
                 AppAction::OpenNewSessionDialog => {
                     self.show_new_session = true;
+                    self.new_use_worktree = false;
                     self.new_skip_permissions = self.settings.default_skip_permissions;
                     self.new_title.clear();
                     self.new_work_dir = self.settings.default_work_dir.clone();
@@ -782,6 +901,20 @@ impl MbtAApp {
             self.new_title.trim().to_string()
         };
         let mut s = AgentSession::new(title, self.new_work_dir.trim());
+        if self.new_use_worktree && !self.new_work_dir.trim().is_empty() {
+            let root = dirs::home_dir().unwrap_or_default().join(".cache/mbta-worktrees");
+            match create_session_worktree(&expand_tilde(self.new_work_dir.trim()), &s.title, &root) {
+                Ok(path) => s.worktree_path = path,
+                Err(e) => {
+                    let mut msg = ChatMessage::new(
+                        MessageRole::System,
+                        format!("Worktree 를 만들지 못해 작업 폴더에서 시작합니다: {}", e),
+                    );
+                    msg.is_error = true;
+                    s.messages.push(msg);
+                }
+            }
+        }
         s.selected_model = self.settings.default_model.clone();
         s.selected_effort = self.settings.default_effort.clone();
         s.permission_mode = self.settings.default_permission_mode.clone();

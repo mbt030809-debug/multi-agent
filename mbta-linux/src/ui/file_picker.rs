@@ -32,6 +32,7 @@ pub struct FilePickerState {
     pub selected_file: Option<PathBuf>,
     pub show_hidden: bool,
     pub error: String,
+    pub new_folder_name: String,
     // 프레임당 디스크 I/O를 없애기 위한 디렉토리 목록 캐시
     cached_dirs: Vec<PathBuf>,
     cached_files: Vec<PathBuf>,
@@ -60,6 +61,7 @@ impl FilePickerState {
             selected_file: None,
             show_hidden: target == FilePickerTarget::SettingsClaudeBin,
             error: String::new(),
+            new_folder_name: String::new(),
             cached_dirs: Vec::new(),
             cached_files: Vec::new(),
         };
@@ -100,6 +102,17 @@ impl FilePickerState {
         self.selected_file = None;
         self.reload_entries();
     }
+}
+
+/// 지금 폴더 안에 새 폴더를 만든다 (이미 있으면 실패)
+pub fn create_child_dir(parent: &Path, name: &str) -> Result<PathBuf, String> {
+    let name = name.trim();
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+        return Err("폴더 이름을 확인해 주세요".to_string());
+    }
+    let p = parent.join(name);
+    fs::create_dir(&p).map_err(|e| format!("새 폴더를 만들지 못했습니다: {}", e))?;
+    Ok(p)
 }
 
 pub fn expand_path(raw: &str) -> PathBuf {
@@ -199,6 +212,24 @@ pub fn render_file_picker(
                 }
             });
 
+            if picker.mode == FilePickerMode::Directory {
+                ui.horizontal(|ui| {
+                    let edit_w = (ui.available_width() - 80.0).max(160.0);
+                    let resp = singleline_input(ui, &mut picker.new_folder_name, Some(edit_w), "새 폴더 이름");
+                    let make = chip_button(ui, "새 폴더", Some(IconKind::Plus), palette.primary, palette)
+                        || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                    if make {
+                        match create_child_dir(&picker.current_dir, &picker.new_folder_name) {
+                            Ok(p) => {
+                                picker.new_folder_name.clear();
+                                picker.navigate(p);
+                            }
+                            Err(e) => picker.error = e,
+                        }
+                    }
+                });
+            }
+
             if !picker.error.is_empty() {
                 ui.label(RichText::new(&picker.error).size(11.5).color(palette.danger));
             }
@@ -286,4 +317,21 @@ fn render_picker_footer(
             *cancelled = true;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_folder_is_created_once_inside_parent() {
+        let base = std::env::temp_dir().join(format!("bh-mkdir-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&base).unwrap();
+        let p = create_child_dir(&base, " 새 폴더 ").unwrap();
+        assert_eq!(p, base.join("새 폴더"));
+        assert!(p.is_dir());
+        assert!(create_child_dir(&base, "새 폴더").is_err());
+        assert!(create_child_dir(&base, "../밖").is_err());
+        assert!(create_child_dir(&base, "").is_err());
+    }
 }

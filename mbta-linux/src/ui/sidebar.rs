@@ -1,4 +1,4 @@
-use crate::icons::{icon_button, paint_inline_icon, paint_status_badge, IconKind};
+use crate::icons::{folder_badge_colors, icon_button, paint_folder_badge, paint_inline_icon, paint_status_badge, IconKind};
 use crate::model::{group_sessions_by_folder, SessionNavEntry};
 use crate::quick_replies::detect_question_prompt;
 use crate::theme::Palette;
@@ -42,7 +42,7 @@ pub fn render_desktop_sidebar(
     ui.separator();
     ui.add_space(4.0);
 
-    let entries = group_sessions_by_folder(&app.sessions);
+    let entries = group_sessions_by_folder(&app.sessions, app.settings.session_sort_mode);
     let primary_id = app.primary_session_id.clone();
     let secondary_id = app.secondary_session_id.clone();
     egui::TopBottomPanel::bottom("sidebar_model_bar")
@@ -104,8 +104,8 @@ pub fn render_desktop_sidebar(
                         let has_active = session_ids
                             .iter()
                             .any(|id| primary_id.as_deref() == Some(id.as_str()));
-                        let any_sending = session_ids.iter().any(|id| app.is_sending(id));
-                        let any_unread = session_ids.iter().any(|id| app.unread_done.contains(id));
+                        let badge = folder_badge(app, &session_ids);
+                        let folder_drag_key = format!("f:{}", folder_key);
 
                         let bg = if has_active {
                             palette.surface_variant.linear_multiply(0.85)
@@ -132,7 +132,7 @@ pub fn render_desktop_sidebar(
                                 ui.set_min_width(ui.available_width());
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 5.0;
-                                    paint_status_badge(ui, any_sending, any_unread, false, palette);
+                                    paint_folder_badge(ui, &badge);
                                     paint_inline_icon(
                                         ui,
                                         if is_expanded { IconKind::FolderOpen } else { IconKind::FolderGroup },
@@ -156,7 +156,9 @@ pub fn render_desktop_sidebar(
                                 });
                             })
                             .response
-                            .interact(Sense::click());
+                            .interact(Sense::click_and_drag());
+                        drag_source(&resp, &folder_drag_key);
+                        drop_target(ui, resp.rect, &folder_drag_key, palette, actions);
 
                         if resp.clicked() {
                             app.expanded_folder_key = if is_expanded {
@@ -180,6 +182,13 @@ pub fn render_desktop_sidebar(
                                     true,
                                 );
                             }
+                            ui.horizontal(|ui| {
+                                ui.add_space(10.0);
+                                if icon_button(ui, IconKind::Plus, 20.0, palette.text_muted, Color32::TRANSPARENT, "이 폴더에 새 세션") {
+                                    actions.push(AppAction::OpenNewSessionInFolder(folder_key.clone()));
+                                }
+                            });
+                            ui.add_space(4.0);
                         }
                     }
                 }
@@ -252,22 +261,32 @@ fn render_sidebar_session_row(
 
     let mut delete_clicked = false;
     let mut row_clicked = false;
+    let drag_key = format!("s:{}", sid);
+    let role = s.role.trim();
+    let show_role = indented && !role.is_empty();
 
     ui.horizontal(|ui| {
         if indented {
             ui.add_space(10.0);
         }
         // 주의: 바깥 Frame에 interact(click)를 걸지 않아 내부 x 삭제 버튼 클릭을 가로채지 않음!
-        egui::Frame::none()
+        let row = egui::Frame::none()
             .fill(bg)
             .stroke(Stroke::new(1.0, border))
             .rounding(Rounding::same(9.0))
-            .inner_margin(egui::Margin::symmetric(8.0, 5.0))
+            // 역할이 있는 폴더 세션은 아래 여백을 줄인다 (안드로이드 4dp → 2dp)
+            .inner_margin(egui::Margin { left: 8.0, right: 8.0, top: 5.0, bottom: if show_role { 3.0 } else { 5.0 } })
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
+                // 바깥이 가로 배치라 역할 줄이 옆으로 붙지 않게 세로로 쌓는다
+                ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
                     paint_status_badge(ui, sending, unread, has_q, palette);
+                    if s.is_pinned() {
+                        paint_inline_icon(ui, IconKind::Pin, 11.0, palette.primary.linear_multiply(if is_selected { 1.0 } else { 0.6 }));
+                    }
                     if s.is_orchestration {
                         paint_inline_icon(
                             ui,
@@ -289,8 +308,9 @@ fn render_sidebar_session_row(
                                 .color(content_col),
                         )
                         .truncate()
-                        .sense(Sense::click()),
+                        .sense(Sense::click_and_drag()),
                     );
+                    drag_source(&title_resp, &drag_key);
                     if title_resp.clicked() {
                         row_clicked = true;
                     }
@@ -304,6 +324,14 @@ fn render_sidebar_session_row(
                                 session_id: sid.to_string(),
                                 secondary: true,
                             });
+                            ui.close_menu();
+                        }
+                        if ui.button(if s.is_pinned() { "핀 고정 해제" } else { "위에 핀 고정" }).clicked() {
+                            actions.push(AppAction::TogglePin(sid.to_string()));
+                            ui.close_menu();
+                        }
+                        if ui.button("역할 설정").clicked() {
+                            actions.push(AppAction::OpenRoleDialog(sid.to_string()));
                             ui.close_menu();
                         }
                         if ui.button("위로 이동").clicked() {
@@ -330,7 +358,21 @@ fn render_sidebar_session_row(
                         delete_clicked = true;
                     }
                 });
+                if show_role {
+                    // 세션 탭 아래 역할 (안드로이드 8sp·줄 높이 10sp 를 제목 12 기준으로 맞춤)
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(role)
+                                .size(9.0)
+                                .line_height(Some(11.0))
+                                .color(palette.text_muted.linear_multiply(if is_selected { 1.0 } else { 0.7 })),
+                        )
+                        .truncate(),
+                    );
+                }
+                });
             });
+        drop_target(ui, row.response.rect, &drag_key, palette, actions);
     });
 
     if delete_clicked {
@@ -342,4 +384,60 @@ fn render_sidebar_session_row(
         });
     }
     ui.add_space(4.0);
+}
+
+/// 끌어서 순서 바꾸기에 싣는 값 (`f:<폴더>` 또는 `s:<세션 id>`)
+struct NavDrag(String);
+
+fn drag_source(resp: &egui::Response, key: &str) {
+    if resp.drag_started() {
+        egui::DragAndDrop::set_payload(&resp.ctx, NavDrag(key.to_string()));
+    }
+    if resp.dragged() {
+        resp.ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+    }
+}
+
+/// 끌고 있는 항목을 이 자리에 놓으면 순서를 바꾼다
+fn drop_target(ui: &Ui, rect: egui::Rect, key: &str, palette: &Palette, actions: &mut Vec<AppAction>) {
+    let Some(p) = egui::DragAndDrop::payload::<NavDrag>(ui.ctx()) else {
+        return;
+    };
+    if p.0 == key || !ui.rect_contains_pointer(rect) {
+        return;
+    }
+    ui.painter().rect_stroke(rect, Rounding::same(9.0), Stroke::new(1.5, palette.primary));
+    if ui.input(|i| i.pointer.any_released()) {
+        if let Some(p) = egui::DragAndDrop::take_payload::<NavDrag>(ui.ctx()) {
+            actions.push(AppAction::ReorderDrag {
+                from: p.0.clone(),
+                to: key.to_string(),
+            });
+        }
+    }
+}
+
+/// 폴더 안 세션들의 상태를 모아 폴더 배지 색을 정한다
+pub fn folder_badge(app: &MbtAApp, ids: &[String]) -> Vec<Color32> {
+    let (mut working, mut question, mut error, mut unread) = (false, false, false, false);
+    for id in ids {
+        let Some(s) = app.find_session(id) else {
+            continue;
+        };
+        let last = s.messages.last();
+        if app.is_sending(id) {
+            working = true;
+        } else if last.map(|m| m.is_error).unwrap_or(false) {
+            error = true;
+        } else if last
+            .filter(|m| m.role == crate::model::MessageRole::Assistant)
+            .and_then(|m| detect_question_prompt(&m.content, 0))
+            .is_some()
+        {
+            question = true;
+        } else if app.unread_done.contains(id) {
+            unread = true;
+        }
+    }
+    folder_badge_colors(working, question, error, unread)
 }
