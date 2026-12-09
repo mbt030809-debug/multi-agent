@@ -1304,7 +1304,11 @@ fun MainScreen(
                                             modifier = Modifier
                                                 .padding(bottom = if (expandedGroup != null) 3.dp else 0.dp)
                                                 .reorderItem(tabReorder, entry.key, Orientation.Horizontal),
-                                            onClick = { selectSessionFromTab(sess) },
+                                            // 폴더와 같은 줄의 단독 세션을 고르면 펼친 폴더를 접음
+                                            onClick = {
+                                                expandedFolderKey = null
+                                                selectSessionFromTab(sess)
+                                            },
                                             shape = RoundedCornerShape(9.dp),
                                             color = if (isSelected) {
                                                 selectedCardBg

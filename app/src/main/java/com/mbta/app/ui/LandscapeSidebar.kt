@@ -140,7 +140,10 @@ internal fun LandscapeSidebar(
                                 sending = sendingMap[sess.id] == true,
                                 unreadDone = unreadDoneSessions[sess.id] == true,
                                 hasQuestion = sess.id in webQuestionMap,
-                                onSelect = { onSelectSession(sess) },
+                                onSelect = {
+                                    expandedFolderKey?.let(onToggleFolder)
+                                    onSelectSession(sess)
+                                },
                                 onDelete = { onDeleteSession(sess) },
                                 modifier = Modifier.fillMaxWidth().reorderItem(reorder, sess.id, Orientation.Vertical)
                             )
