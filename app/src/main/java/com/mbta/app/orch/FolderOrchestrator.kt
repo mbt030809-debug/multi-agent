@@ -19,6 +19,7 @@ import com.mbta.app.model.MessageRole
 import com.mbta.app.model.availableModelsFor
 import com.mbta.app.model.labelIn
 import com.mbta.app.model.modelWithEffort
+import com.mbta.app.model.stripAttMarker
 import com.mbta.app.model.usesHiddenWebBridge
 import com.mbta.app.model.webSessionKey
 import kotlinx.coroutines.CancellationException
@@ -172,6 +173,27 @@ class FolderOrchestrator(
             agentName = agentLabel
         )
         val baseHistory = mainSession.messages
+        // 직전 지시가 정지·대체로 중단됐으면 이번 지시와 함께 알려 줌 (이전 지시를 아예 잊지 않도록)
+        val promptText = kotlin.run {
+            val msgs = mainSession.messages
+            val lastUser = msgs.indexOfLast { it.role == MessageRole.USER }
+            val tail = if (lastUser >= 0) msgs.drop(lastUser) else emptyList()
+            val stopped = tail.any { it.content.contains(InterruptedMessages.CANCELLED) || it.content.contains(InterruptedMessages.REPLACED) }
+            if (stopped) {
+                val prev = stripAttMarker(msgs[lastUser].content).trim().take(300)
+                "[참고] 직전 지시는 사용자가 정지하거나 새 메시지로 대체해 중단됐습니다(일부 팀원은 이미 일부 작업을 했을 수 있음). 현재 상태를 확인하고 이번 지시에 반영하세요.\n직전 지시: $prev\n\n이번 지시: $text"
+            } else text
+        }
+        // 응답이 끝나면 대기열의 다음 글을 보냄 (정지·취소는 따로 처리)
+        fun drainQueue() {
+            val q = state.queuedPromptsMap[mainSession.id] ?: repo.sessions.find { it.id == mainSession.id }?.queuedPrompts.orEmpty()
+            if (q.isEmpty()) return
+            val rest = q.drop(1)
+            if (rest.isEmpty()) state.queuedPromptsMap.remove(mainSession.id) else state.queuedPromptsMap[mainSession.id] = rest
+            repo.updateSession(mainSession.id) { it.copy(queuedPrompts = rest) }
+            val latest = repo.sessions.find { it.id == mainSession.id } ?: return
+            env.sendNextQueued(latest, conn, q.first())
+        }
         repo.updateSession(mainSession.id) { it.copy(messages = it.messages + userMsg + placeholder) }
         state.sendingMap[mainSession.id] = true
 
@@ -249,12 +271,13 @@ class FolderOrchestrator(
 
                 // 하위 세션이 없으면 일반 대화처럼 메인 단독 응답
                 if (workers.isEmpty()) {
-                    val (ans, err) = askMain(text, baseHistory)
+                    val (ans, err) = askMain(promptText, baseHistory)
                     state.activeJobs.remove(mainSession.id)
                     state.sendingMap[mainSession.id] = false
                     val body = err ?: ans.ifBlank { "(응답 없음)" }
                     updatePlaceholder(body, isErr = err != null, inTok = totalIn, outTok = totalOut)
                     repo.save()
+                    drainQueue()
                     return@launch
                 }
 
@@ -269,7 +292,7 @@ class FolderOrchestrator(
                     append("아래 팀 세션 목록을 보고 사용자 지시를 각 세션의 역할에 맞게 배분하세요.\n")
                     append("필요한 세션에만 배분하고, JSON 객체 하나만 출력하세요(설명·마크다운 금지).\n\n")
                     append("[팀 세션 목록]\n").append(teamDesc).append("\n\n")
-                    append("[사용자 지시]\n").append(text).append("\n\n")
+                    append("[사용자 지시]\n").append(promptText).append("\n\n")
                     val chartNow = repo.sessions.find { it.id == mainSession.id }?.flowChart
                     append(FlowPatchParser.prompt(chartNow)).append("\n\n")
                     append("[출력 JSON 형식]\n")
@@ -282,6 +305,7 @@ class FolderOrchestrator(
                     state.sendingMap[mainSession.id] = false
                     updatePlaceholder("❌ 배분 계획 실패: $planErr", isErr = true, inTok = totalIn, outTok = totalOut)
                     repo.save()
+                    drainQueue()
                     return@launch
                 }
 
@@ -303,6 +327,7 @@ class FolderOrchestrator(
                     state.sendingMap[mainSession.id] = false
                     updatePlaceholder(direct, isErr = false, inTok = totalIn, outTok = totalOut)
                     repo.save()
+                    drainQueue()
                     return@launch
                 }
 
@@ -461,7 +486,7 @@ class FolderOrchestrator(
                 // 3. 메인 AI 취합 요약
                 val summaryPrompt = buildString {
                     append("아래는 팀 세션들이 각자 수행한 결과입니다. 사용자에게 최종 결과를 간결하게 종합 보고하세요.\n\n")
-                    append("원래 지시: ").append(text).append("\n\n")
+                    append("원래 지시: ").append(promptText).append("\n\n")
                     results.forEach { (item, res) ->
                         append("### ${item.title} (${item.role})\n").append(res.take(2500)).append("\n\n")
                     }
@@ -477,6 +502,7 @@ class FolderOrchestrator(
                 repo.save()
                 if (env.currentActiveSessionId() != mainSession.id) state.unreadDoneSessions[mainSession.id] = true
                 env.notifyEvent(mainSession.id, "✅ 폴더 오케스트레이션 완료", currentView.summary.take(120), false, emptyList())
+                drainQueue()
             } catch (_: CancellationException) {
                 // 하위 세션 하나만 중지해도 전체가 끝나므로, 이 실행의 카드와 차트를 여기서도 닫음
                 repo.updateSession(mainSession.id) { s ->
