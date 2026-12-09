@@ -1590,7 +1590,12 @@ fun MainScreen(
                                 ) {
                                     val subAlpha = if (isSelected) 1f else 0.52f
                                     Column(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.padding(
+                                            start = 8.dp,
+                                            end = 8.dp,
+                                            top = 4.dp,
+                                            bottom = if (sess.role.isNotBlank()) 2.dp else 4.dp
+                                        ),
                                         horizontalAlignment = Alignment.CenterHorizontally
                                     ) {
                                     Row(
@@ -1627,7 +1632,8 @@ fun MainScreen(
                                     if (sess.role.isNotBlank()) {
                                         Text(
                                             text = sess.role,
-                                            fontSize = 9.5.sp,
+                                            fontSize = 8.sp,
+                                            lineHeight = 10.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
