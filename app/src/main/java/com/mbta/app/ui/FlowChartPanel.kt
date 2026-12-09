@@ -3,9 +3,12 @@ package com.mbta.app.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,6 +33,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
@@ -45,10 +51,13 @@ import com.mbta.app.model.FlowChart
 import com.mbta.app.model.FlowStatus
 import com.mbta.app.model.FlowStep
 
-private val NODE_W = 132.dp
-private val NODE_H = 58.dp
-private val GAP_X = 20.dp
-private val GAP_Y = 8.dp
+/** 한 번에 보이는 작은 모양과 확대 창의 큰 모양 */
+private class FlowSpec(
+    val minW: Float, val maxW: Float, val nodeH: Float, val gapX: Float, val gapY: Float, val bandGap: Float, val compact: Boolean
+)
+private val SMALL = FlowSpec(minW = 64f, maxW = 110f, nodeH = 38f, gapX = 8f, gapY = 4f, bandGap = 8f, compact = true)
+private val ZOOM = FlowSpec(minW = 100f, maxW = 150f, nodeH = 64f, gapX = 14f, gapY = 8f, bandGap = 14f, compact = false)
+private const val LANE = 3f
 
 @Composable
 private fun statusStyle(status: FlowStatus): Pair<String, Color> = when (status) {
@@ -72,6 +81,8 @@ internal fun FlowChartPanel(
     modifier: Modifier = Modifier
 ) {
     var openedId by remember { mutableStateOf<String?>(null) }
+    var zoomed by remember { mutableStateOf(false) }
+    val stamp = formatFlowTime(chart.updatedAt)
     val running = chart.steps.firstOrNull { it.status() == FlowStatus.RUNNING }
     val attention = chart.steps.firstOrNull { it.status() == FlowStatus.ATTENTION }
     Surface(
@@ -82,25 +93,35 @@ internal fun FlowChartPanel(
     ) {
         Column {
             Row(
-                modifier = Modifier.fillMaxWidth().clickable { onToggle() }.padding(horizontal = 10.dp, vertical = 5.dp),
+                modifier = Modifier.fillMaxWidth().clickable { onToggle() }.padding(horizontal = 8.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val done = chart.steps.count { it.status() == FlowStatus.DONE }
                 Text(
-                    "${if (collapsed) "▶" else "▼"} 프로젝트 흐름  $done/${chart.steps.size}",
-                    fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f)
+                    "${if (collapsed) "▶" else "▼"} 프로젝트 흐름 $done/${chart.steps.size}",
+                    fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold
                 )
                 val note = running?.let { "진행: ${it.title}" } ?: attention?.let { "확인 필요: ${it.title}" }
-                if (note != null) {
+                Text(
+                    note.orEmpty(), fontSize = 10.sp, lineHeight = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    color = if (running != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f).padding(horizontal = 6.dp)
+                )
+                if (stamp.isNotEmpty()) {
+                    Text(stamp, fontSize = 9.sp, lineHeight = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (!collapsed) {
                     Text(
-                        note, fontSize = 10.sp, lineHeight = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        color = if (running != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                        "확대", fontSize = 10.sp, lineHeight = 14.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable { zoomed = true }.padding(start = 8.dp)
                     )
                 }
             }
-            if (!collapsed) FlowGraph(chart, sessionTitles, focusId = (running ?: attention)?.id) { openedId = it }
+            if (!collapsed) FlowGraph(chart, sessionTitles, SMALL, focusId = (running ?: attention)?.id) { openedId = it }
         }
+    }
+    if (zoomed) {
+        FlowZoomDialog(chart, sessionTitles, "프로젝트 흐름", stamp, onOpen = { openedId = it }, onDismiss = { zoomed = false })
     }
     openedId?.let { id ->
         val step = chart.step(id)
@@ -118,78 +139,158 @@ internal fun FlowChartPanel(
 }
 
 @Composable
-private fun FlowGraph(chart: FlowChart, sessionTitles: Map<String, String>, focusId: String?, onOpen: (String) -> Unit) {
+private fun FlowGraph(
+    chart: FlowChart, sessionTitles: Map<String, String>, spec: FlowSpec, focusId: String?,
+    modifier: Modifier = Modifier, onOpen: (String) -> Unit
+) {
     val columns = remember(chart) { chart.columns() }
-    val rows = columns.maxOfOrNull { it.size } ?: return
-    // 칸마다 세로 가운데에 놓음
-    val places = remember(columns) {
-        columns.flatMapIndexed { col, steps ->
-            steps.mapIndexed { row, step ->
-                step.id to ((NODE_W + GAP_X) * col to (NODE_H + GAP_Y) * (row + (rows - steps.size) / 2f))
-            }
-        }.toMap()
-    }
-    val scroll = rememberScrollState()
-    val density = LocalDensity.current
-    LaunchedEffect(focusId) {
-        val x = places[focusId]?.first ?: return@LaunchedEffect
-        scroll.animateScrollTo(with(density) { (x - GAP_X * 2).roundToPx() }.coerceAtLeast(0))
-    }
+    if (columns.isEmpty()) return
     val line = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)
-    Box(
-        modifier = Modifier
-            .heightIn(max = 200.dp)
-            .verticalScroll(rememberScrollState())
-            .horizontalScroll(scroll)
-            .padding(8.dp)
-    ) {
-        val width = (NODE_W + GAP_X) * columns.size - GAP_X
-        val height = (NODE_H + GAP_Y) * rows - GAP_Y
-        Box(modifier = Modifier.size(width, height)) {
-            Canvas(modifier = Modifier.size(width, height)) {
-                chart.steps.forEach { step ->
-                    val to = places[step.id] ?: return@forEach
-                    step.after.forEach { fromId ->
-                        val from = places[fromId]
-                        if (from != null) {
-                            val start = Offset((from.first + NODE_W).toPx(), (from.second + NODE_H / 2).toPx())
-                            val end = Offset(to.first.toPx(), (to.second + NODE_H / 2).toPx())
-                            val mid = end.x - (GAP_X / 2).toPx()
-                            val stroke = 1.5.dp.toPx()
-                            drawLine(line, start, Offset(mid, start.y), stroke)
-                            drawLine(line, Offset(mid, start.y), Offset(mid, end.y), stroke)
-                            drawLine(line, Offset(mid, end.y), end, stroke)
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val usable = maxWidth.value
+        val perBand = flowPerBand(columns.size, usable - 2 * LANE, spec.minW, spec.gapX)
+        val layout = remember(columns, perBand) { flowLayout(columns, perBand) }
+        val nodeW = flowNodeWidth(usable, LANE, spec.gapX, perBand.coerceAtMost(columns.size), spec.maxW)
+        val bandTops = remember(layout, spec) {
+            var y = 0f
+            layout.bandRows.map { rows -> y.also { y += rows * spec.nodeH + (rows - 1) * spec.gapY + spec.bandGap } }
+        }
+        val totalH = bandTops.last() + layout.bandRows.last() * spec.nodeH + (layout.bandRows.last() - 1) * spec.gapY
+        fun px(p: FlowPlace) = LANE + p.col * (nodeW + spec.gapX)
+        fun py(p: FlowPlace) = bandTops[p.band] + (p.row + (layout.bandRows[p.band] - p.colSize) / 2f) * (spec.nodeH + spec.gapY)
+        val scroll = rememberScrollState()
+        val density = LocalDensity.current
+        LaunchedEffect(focusId, layout) {
+            val place = layout.places[focusId] ?: return@LaunchedEffect
+            scroll.animateScrollTo(with(density) { (bandTops[place.band] - 4f).dp.roundToPx() }.coerceAtLeast(0))
+        }
+        // 작은 보기는 높이가 길어지면 세로로만 스크롤. 가로 스크롤은 없음
+        val scrollMod = if (spec.compact) Modifier.heightIn(max = 170.dp).verticalScroll(scroll) else Modifier
+        Box(modifier = scrollMod.padding(horizontal = 2.dp, vertical = 2.dp)) {
+            Box(modifier = Modifier.fillMaxWidth().height(totalH.dp)) {
+                Canvas(modifier = Modifier.fillMaxWidth().height(totalH.dp)) {
+                    val stroke = 1.2.dp.toPx()
+                    fun o(x: Float, y: Float) = Offset(x.dp.toPx(), y.dp.toPx())
+                    chart.steps.forEach { step ->
+                        val to = layout.places[step.id] ?: return@forEach
+                        step.after.forEach { fromId ->
+                            val from = layout.places[fromId] ?: return@forEach
+                            val sx = px(from) + nodeW
+                            val sy = py(from) + spec.nodeH / 2
+                            val ex = px(to)
+                            val ey = py(to) + spec.nodeH / 2
+                            val midX = ex - spec.gapX / 2
+                            if (from.band == to.band) {
+                                drawLine(line, o(sx, sy), o(midX, sy), stroke)
+                                drawLine(line, o(midX, sy), o(midX, ey), stroke)
+                                drawLine(line, o(midX, ey), o(ex, ey), stroke)
+                            } else {
+                                // 다른 줄로 넘어감: 오른쪽 틈으로 내려가 줄 사이 틈을 가로질러 목표 앞 틈으로 내려옴
+                                val outX = sx + spec.gapX / 2
+                                val gapY = bandTops[from.band] + layout.bandRows[from.band] * spec.nodeH +
+                                    (layout.bandRows[from.band] - 1) * spec.gapY + spec.bandGap / 2
+                                drawLine(line, o(sx, sy), o(outX, sy), stroke)
+                                drawLine(line, o(outX, sy), o(outX, gapY), stroke)
+                                drawLine(line, o(outX, gapY), o(midX, gapY), stroke)
+                                drawLine(line, o(midX, gapY), o(midX, ey), stroke)
+                                drawLine(line, o(midX, ey), o(ex, ey), stroke)
+                            }
                         }
                     }
                 }
-            }
-            chart.steps.forEach { step ->
-                val place = places[step.id]
-                if (place != null) FlowNode(step, sessionTitles, Modifier.offset(place.first, place.second)) { onOpen(step.id) }
+                chart.steps.forEach { step ->
+                    val place = layout.places[step.id] ?: return@forEach
+                    FlowNode(
+                        step, sessionTitles, spec.compact,
+                        Modifier.offset(px(place).dp, py(place).dp).size(nodeW.dp, spec.nodeH.dp)
+                    ) { onOpen(step.id) }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun FlowNode(step: FlowStep, sessionTitles: Map<String, String>, modifier: Modifier, onClick: () -> Unit) {
+private fun FlowNode(step: FlowStep, sessionTitles: Map<String, String>, compact: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val (label, color) = statusStyle(step.status())
     val who = step.tasks.map { sessionTitles[it.sessionId] ?: "닫힌 세션" }.distinct()
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(if (compact) 6.dp else 8.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(if (step.status() == FlowStatus.RUNNING) 2.dp else 1.dp, color.copy(alpha = 0.8f)),
-        modifier = modifier.size(NODE_W, NODE_H)
+        modifier = modifier
     ) {
-        Column(modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp), verticalArrangement = Arrangement.SpaceBetween) {
-            Text(step.title, fontSize = 11.sp, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(
-                if (who.isEmpty()) "담당 없음" else who.take(2).joinToString(", ") + if (who.size > 2) " +${who.size - 2}" else "",
-                fontSize = 9.sp, lineHeight = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Text(label, fontSize = 9.sp, lineHeight = 11.sp, color = color)
+        if (compact) {
+            // 작은 보기: 제목 최대 2줄 + 아래 한 줄(상태 기호·첫 담당 세션)
+            Column(modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp), verticalArrangement = Arrangement.SpaceBetween) {
+                Text(step.title, fontSize = 9.sp, lineHeight = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(label.substringBefore(' '), fontSize = 9.sp, lineHeight = 10.sp, color = color, fontWeight = FontWeight.Bold)
+                    if (who.isNotEmpty()) {
+                        Text(
+                            " " + who.first() + if (who.size > 1) " +${who.size - 1}" else "",
+                            fontSize = 8.sp, lineHeight = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                    }
+                }
+            }
+        } else {
+            Column(modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp), verticalArrangement = Arrangement.SpaceBetween) {
+                Text(step.title, fontSize = 11.sp, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    if (who.isEmpty()) "담당 없음" else who.take(2).joinToString(", ") + if (who.size > 2) " +${who.size - 2}" else "",
+                    fontSize = 9.sp, lineHeight = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(label, fontSize = 9.sp, lineHeight = 11.sp, color = color)
+            }
+        }
+    }
+}
+
+/** 전체 화면 확대 창: 한 손가락 이동, 두 손가락 확대·이동. 단계를 누르면 같은 단계 창이 열림 */
+@Composable
+private fun FlowZoomDialog(
+    chart: FlowChart, sessionTitles: Map<String, String>, title: String, stamp: String,
+    onOpen: (String) -> Unit, onDismiss: () -> Unit
+) {
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            var scale by remember { mutableStateOf(1f) }
+            var offset by remember { mutableStateOf(Offset.Zero) }
+            Column {
+                Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    if (stamp.isNotEmpty()) Text("최종 수정 $stamp", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton(onClick = { scale = 1f; offset = Offset.Zero }) { Text("원래대로", fontSize = 12.sp) }
+                    TextButton(onClick = onDismiss) { Text("닫기", fontSize = 12.sp) }
+                }
+                Text("두 손가락으로 확대·이동, 한 손가락으로 끌어 이동", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp))
+                Box(
+                    modifier = Modifier.fillMaxSize().clipToBounds().pointerInput(Unit) {
+                        detectTransformGestures { centroid, pan, zoom, _ ->
+                            val next = (scale * zoom).coerceIn(0.6f, 4f)
+                            offset = (offset - centroid) * (next / scale) + centroid + pan
+                            scale = next
+                        }
+                    }
+                ) {
+                    FlowGraph(
+                        chart, sessionTitles, ZOOM, focusId = null,
+                        modifier = Modifier.padding(8.dp).graphicsLayer(
+                            scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y,
+                            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
+                        ),
+                        onOpen = onOpen
+                    )
+                }
+            }
         }
     }
 }

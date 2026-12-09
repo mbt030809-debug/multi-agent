@@ -1714,7 +1714,7 @@ fun MainScreen(
                             }
                         }
                     }
-                    FolderFlow(expandedGroup.folderKey, Modifier.padding(start = 8.dp, end = 8.dp, bottom = 4.dp))
+                    FolderFlow(expandedGroup.folderKey, Modifier.padding(start = 4.dp, end = 4.dp, bottom = 2.dp))
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
             }
@@ -1825,7 +1825,7 @@ fun MainScreen(
                 val targetConn = enabledConnections.find { it.id == targetSess.connectionId }
                 Column(modifier = Modifier.fillMaxSize()) {
                     if (isLandscape && folderMainSess != null) {
-                        FolderFlow(folderMainSess.groupFolderKey(), Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                        FolderFlow(folderMainSess.groupFolderKey(), Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
                     }
                     Box(modifier = Modifier.weight(1f)) {
                 SessionPane(
