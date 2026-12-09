@@ -111,4 +111,12 @@ class FlowLayoutTest {
         assertEquals("", formatFlowTime(0L, seoul))
         assertEquals("12-09 14:32", formatFlowTime(java.time.ZonedDateTime.of(2026, 12, 9, 14, 32, 0, 0, java.time.ZoneId.of("Asia/Seoul")).toInstant().toEpochMilli(), seoul))
     }
+
+    @Test
+    fun `밝은 배경에서만 어두운 연결선을 쓴다`() {
+        assertTrue(flowLineOnLight(1.0f))
+        assertTrue(flowLineOnLight(0.8f))
+        assertTrue(!flowLineOnLight(0.5f))
+        assertTrue(!flowLineOnLight(0.05f))
+    }
 }

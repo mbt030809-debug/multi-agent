@@ -37,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.Offset
@@ -167,8 +168,8 @@ private fun FlowGraph(
 ) {
     val columns = remember(chart) { chart.columns() }
     if (columns.isEmpty()) return
-    // 연결선은 흰색 (사용자 지정). 밝은 테마에서는 배경과 대비가 약함
-    val line = Color.White
+    // 연결선은 흰색(사용자 지정). 단 밝은 테마에서는 안 보여 어두운 선 (사용자 지정)
+    val line = if (flowLineOnLight(MaterialTheme.colorScheme.background.luminance())) Color(0xFF333333) else Color.White
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val usable = maxWidth.value
         val perBand = flowPerBand(columns.size, usable - 2 * LANE, spec.minW, spec.gapX)

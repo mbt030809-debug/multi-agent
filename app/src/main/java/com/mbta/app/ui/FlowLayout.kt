@@ -50,3 +50,6 @@ internal fun formatFlowTime(ms: Long, zone: TimeZone = TimeZone.getDefault()): S
     if (ms <= 0L) return ""
     return SimpleDateFormat("MM-dd HH:mm", Locale.KOREA).apply { timeZone = zone }.format(Date(ms))
 }
+
+/** 밝은 테마(배경 밝기가 절반을 넘음)에서는 흰 연결선이 안 보여 어두운 선을 씀 */
+internal fun flowLineOnLight(backgroundLuminance: Float): Boolean = backgroundLuminance > 0.5f
