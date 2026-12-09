@@ -37,7 +37,7 @@ data class DirListResult(
 )
 
 object GitBridgeClient {
-    const val BASE_URL = "http://127.0.0.1:8765"
+    const val BASE_URL = com.mbta.app.model.LOCAL_BRIDGE_BASE
     private const val BASE = BASE_URL
     private val json = Json { ignoreUnknownKeys = true }
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()

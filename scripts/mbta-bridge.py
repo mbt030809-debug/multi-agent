@@ -2629,7 +2629,17 @@ def list_agy_sessions(limit=25):
 class BridgeHandler(http.server.BaseHTTPRequestHandler):
     timeout = 60
 
+    def _local_request_ok(self):
+        """웹페이지(브라우저)가 보낸 요청과 DNS 리바인딩을 막음: 브라우저는 Origin 을 붙이고, 리바인딩은 Host 가 127.0.0.1 이 아님"""
+        if self.headers.get("Origin"):
+            return False
+        host = (self.headers.get("Host", "") or "").strip().lower()
+        name = host.rsplit(":", 1)[0] if not host.startswith("[") else host.split("]")[0] + "]"
+        return name in ("127.0.0.1", "localhost", "[::1]", "")
+
     def _token_ok(self):
+        if not self._local_request_ok():
+            return False
         given = self.headers.get("X-MbtA-Token", "") or ""
         if BRIDGE_TOKEN and hmac.compare_digest(given.encode("utf-8"), BRIDGE_TOKEN.encode("utf-8")):
             return True

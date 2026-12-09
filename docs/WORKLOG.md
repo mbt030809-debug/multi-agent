@@ -43,6 +43,14 @@
 
 ## 작업 기록
 
+### 2026-12-09: 하위 계층 점검 후속 — 로컬 서버 보호·시험 범위·정리 (0.8.72-test210, 337)
+- `scripts/mbta-bridge.py`: `Origin` 이 붙은 요청(웹페이지)과 Host 가 127.0.0.1·localhost 가 아닌 요청(DNS 리바인딩)을 401 로 거부. 앱은 토큰을 보내지 않으므로 토큰 강제는 하지 않음. 시험 `tests/bridge/test_local_only.py`. 브리지 재시작 필요
+- `service/MbtAAccessibilityService.kt`(8766): 같은 기준으로 웹페이지 요청 403
+- `tests/injected-js/extract.js`: `WebHistoryQueries.kt`·`WebQuestionActions.kt`·`WebAccountUsage.kt` 도 읽음
+- 모델 이름 확인용 `console.log` 제거, 브리지 주소를 `model/Connections.kt` 의 `LOCAL_BRIDGE_BASE` 하나로 모음(`AiApiClient` 의 주소 판별 문자열은 그대로)
+- JS 콜백(`onChunk`/`onDone`)은 이미 `pending[requestId]` 일치 검사가 있어 그대로 둠. 기존 `tests/bridge/test_wiki*.py` 실패 9건은 이번 변경 전부터 있었음
+- 폰 확인 전
+
 ### 2026-12-09: 코드 점검 추천 5건 수정 — 예외 처리·바쁜 서브·폴더 정지 범위·질문 보류·세션 삭제 (0.8.72-test209, 336)
 - 예상 밖 예외: `ChatRunner` 일반 전송, `FolderOrchestrator.run`, `OrchRunner` 실행 코루틴이 `CancellationException` 외 예외도 잡아 전송 중 표시·`activeJobs`를 풀고 오류 말풍선을 남김. 문구는 `internalErrorText`(예외 종류 이름만)라 토큰·경로가 섞이지 않음. 화면의 `rememberCoroutineScope()` 는 SupervisorJob 이 아니어서(한 작업의 잡히지 않은 예외가 형제 작업을 취소하고 앱을 죽일 수 있음) 실행 코루틴 안에서 잡는 쪽으로 막음
 - 바쁜 서브: 이미 응답 중(`sendingMap`)인 서브에는 배분 글을 보내지 않고 그 단계를 실패로, 메인 취합에 '서브 사용 중'(`WORKER_BUSY`)으로 알림(기다리지 않음). 같은 서브에 두 번 배분하면 지시를 합쳐 한 번만 보냄(`mergeSameWorker`, 단계는 앞 항목 것)

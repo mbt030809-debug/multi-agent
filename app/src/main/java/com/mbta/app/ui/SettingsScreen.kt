@@ -1720,13 +1720,13 @@ private fun ConnectionEditorDialog(
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         TextButton(onClick = {
                             name = "Antigravity"
-                            endpointUrl = "http://127.0.0.1:8765/agy"
+                            endpointUrl = "${com.mbta.app.model.LOCAL_BRIDGE_BASE}/agy"
                             model = "Gemini 4 Neon (Medium)"
                             remoteMode = RemoteMode.BRIDGE_API
                         }) { Text("Agy 로컬", fontSize = 11.sp) }
                         TextButton(onClick = {
                             name = "Claude Code"
-                            endpointUrl = "http://127.0.0.1:8765/claude"
+                            endpointUrl = "${com.mbta.app.model.LOCAL_BRIDGE_BASE}/claude"
                             model = "sonnet"
                             remoteMode = RemoteMode.BRIDGE_API
                         }) { Text("Claude 로컬", fontSize = 11.sp) }

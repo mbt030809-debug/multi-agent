@@ -236,8 +236,8 @@ fun defaultEndpointFor(kind: ConnectionKind): String = when (kind) {
     ConnectionKind.CLAUDE_API -> "https://api.anthropic.com/v1/messages"
     ConnectionKind.OPENAI_API -> "https://api.openai.com/v1/chat/completions"
     ConnectionKind.GEMINI_API -> "https://generativelanguage.googleapis.com/v1beta"
-    ConnectionKind.TERMUX_CLI -> "http://127.0.0.1:8765/exec"
-    ConnectionKind.REMOTE_CONTROL -> "http://127.0.0.1:8765/claude"
+    ConnectionKind.TERMUX_CLI -> "$LOCAL_BRIDGE_BASE/exec"
+    ConnectionKind.REMOTE_CONTROL -> "$LOCAL_BRIDGE_BASE/claude"
 }
 
 fun defaultContextLimitForKind(kind: ConnectionKind): Long? = when (kind) {
@@ -370,3 +370,6 @@ fun claudeSupportsThinking(model: String): Boolean {
     val m = model.lowercase()
     return m.contains("claude") && !Regex("claude-3-(5|haiku|opus|sonnet)|claude-3\\.5|claude-2|claude-instant").containsMatchIn(m)
 }
+
+/** Termux CLI 브리지(scripts/mbta-bridge.py) 주소. 포트를 바꾸면 브리지의 ThreadingHTTPServer 주소도 함께 바꿈 */
+const val LOCAL_BRIDGE_BASE = "http://127.0.0.1:8765"
