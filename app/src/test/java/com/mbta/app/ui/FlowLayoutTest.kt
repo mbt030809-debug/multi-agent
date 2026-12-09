@@ -144,19 +144,21 @@ class FlowLayoutTest {
 
     @Test
     fun `최소 배율에서도 넘는 조합만 최소 배율에서 멈춘다`() {
-        assertEquals(minScale, scale(30, 354f), 0f)
-        assertTrue(scaledH(30, 354f, minScale) + 4f > maxHeight)
-        assertEquals(minScale, scale(20, 280f), 0f)
-        // 최소 배율 경계: 20단계 354dp 는 0.75 에서 딱 들어감
-        assertEquals(minScale, scale(20, 354f), 0f)
-        assertTrue(scaledH(20, 354f, minScale) + 4f <= maxHeight + 0.01f)
+        // 단계는 최대 12개(FLOW_MAX_STEPS). 폭 160dp 12단계는 0.75배로도 상한을 넘어 스크롤이 남음
+        assertEquals(minScale, scale(12, 160f), 0f)
+        assertTrue(scaledH(12, 160f, minScale) + 4f > maxHeight)
+        // 폭 200dp 12단계는 0.75배에서 상한에 딱 들어감
+        assertEquals(minScale, scale(12, 200f), 0f)
+        assertTrue(scaledH(12, 200f, minScale) + 4f <= maxHeight + 0.01f)
+        // 일반 폰 폭(280dp 이상)에서는 최소 배율에 닿지 않음
+        assertTrue(scale(12, 280f) > minScale)
         // 최소 글자: 작은 보기 가장 작은 글자 8sp x 최소 배율 = 6sp
         assertEquals(6f, 8f * minScale, 0f)
     }
 
     @Test
     fun `배율은 1을 넘지 않고 최소 배율 아래로 내려가지 않는다`() {
-        for (n in listOf(1, 2, 6, 12, 20, 30, 60)) for (u in listOf(200f, 280f, 354f, 760f)) {
+        for (n in listOf(1, 2, 6, 12)) for (u in listOf(200f, 280f, 354f, 760f)) {
             val s = scale(n, u)
             assertTrue("n=$n u=$u s=$s", s <= 1f && s >= minScale)
         }
