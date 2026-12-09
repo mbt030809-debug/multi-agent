@@ -955,17 +955,21 @@ fun MainScreen(
         }
         val askingCard = askingWorker?.let { webQuestionMap[it.id] }
         var laterCard by remember(folderKey) { mutableStateOf("") }
+        val workerAnswerer = remember { com.mbta.app.chat.WorkerQuestionAnswerer(chatState) { key, t, i, x, cb -> gateway.answerWebQuestion(key, t, i, x, cb) } }
         if (askingWorker != null && askingCard != null && askingCard != laterCard) {
             val askConn = connections.find { it.id == askingWorker.connectionId }
             WorkerQuestionDialog(
                 workerTitle = askingWorker.title,
                 cardJson = askingCard,
                 onAnswer = { title, idxs, text, done ->
-                    if (askConn == null) done(false)
-                    else gateway.answerWebQuestion(com.mbta.app.model.webSessionKey(askConn.id, askingWorker.id), title, idxs, text) { ok ->
-                        if (ok) chatRunner.onWebQuestion(askingWorker.id, null)
+                    // 메인 AI 를 거치지 않고 그 서브의 웹 질문 카드로 바로 보냄. 보내는 즉시 질문 표시가 지워져 서브가 진행 중으로 보이고, 실패하면 카드가 되살아남
+                    val sent = askConn != null && workerAnswerer.answer(
+                        askingWorker.id, com.mbta.app.model.webSessionKey(askConn.id, askingWorker.id), title, idxs, text
+                    ) { ok ->
+                        if (!ok) showToast("답하지 못함 · 다시 시도", true)
                         done(ok)
                     }
+                    if (!sent) done(false)
                 },
                 onLater = { laterCard = askingCard }
             )
