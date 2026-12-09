@@ -10,6 +10,7 @@ import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AiConnection
 import com.mbta.app.model.ChatMessage
 import com.mbta.app.model.ConnectionKind
+import com.mbta.app.model.FLOW_ASKING
 import com.mbta.app.model.FLOW_DONE
 import com.mbta.app.model.FLOW_FAILED
 import com.mbta.app.model.FLOW_STOPPED
@@ -120,6 +121,19 @@ class FolderOrchestrator(
 ) {
     fun runNow(mainSessionId: String) {
         state.folderPlanSkipSignals[mainSessionId]?.complete(Unit)
+    }
+
+    /** 웹에 질문 카드가 떠 있으면 새 지시를 보내지 못하므로, 답할 때까지(최대 [QUESTION_WAIT_MS]) 기다림 */
+    private suspend fun waitWebQuestion(sessionId: String, webKey: String) {
+        var waited = 0L
+        var card = runCatching { gateway.pendingQuestion(webKey) }.getOrNull()
+        while (card != null && waited < QUESTION_WAIT_MS) {
+            state.webQuestionMap[sessionId] = card
+            kotlinx.coroutines.delay(QUESTION_POLL_MS)
+            waited += QUESTION_POLL_MS
+            card = runCatching { gateway.pendingQuestion(webKey) }.getOrNull()
+        }
+        if (card == null) state.webQuestionMap.remove(sessionId)
     }
 
     fun cancelFolder(mainSession: AgentSession) {
@@ -399,6 +413,7 @@ class FolderOrchestrator(
 
                             var resultText = ""
                             var finalStatus = "done"
+                            var asked = false
                             val wJob = coroutineContext[kotlinx.coroutines.Job]
                             if (wJob != null) state.activeJobs[worker.id] = wJob
                             try {
@@ -421,15 +436,31 @@ class FolderOrchestrator(
                                     skipPermissions = worker.skipPermissions,
                                     wikiTools = !isWebW && env.wikiRagOn() && WikiLookup.hasNativeTools(effWConn)
                                 )
+                                // 웹 질문 카드는 그 세션 화면과 폴더 메인창의 질문창에 띄움 (일반 대화와 같은 방식)
+                                val wListener = object : AgentListener {
+                                    override fun onQuestion(json: String?) {
+                                        if (json == null) state.webQuestionMap.remove(worker.id) else state.webQuestionMap[worker.id] = json
+                                    }
+                                }
+                                if (isWebW) waitWebQuestion(worker.id, req.webKey)
                                 val reply = if (isWebW) {
-                                    webLock.withLock { gateway.ask(req, object : AgentListener {}) }
+                                    webLock.withLock { gateway.ask(req, wListener) }
                                 } else {
-                                    gateway.ask(req, object : AgentListener {})
+                                    gateway.ask(req, wListener)
                                 }
                                 env.recordReplyUsage(effWConn, reply)
-                                if (reply.error != null) {
+                                if (reply.heldForQuestion) {
+                                    // 앞서 남은 질문 카드에 답이 없어 보내지 못함 → 완료로 보지 않음
+                                    finalStatus = "error"
+                                    asked = true
+                                    resultText = "❓ 서브 세션의 질문에 답이 없어 작업을 보내지 못했습니다. 그 세션에서 질문에 답한 뒤 다시 지시하세요."
+                                } else if (reply.error != null) {
                                     finalStatus = "error"
                                     resultText = reply.error
+                                } else if (com.mbta.app.agent.askMarkerRegex.containsMatchIn(reply.text)) {
+                                    // 답이 질문으로 끝남: 완료가 아니라 사용자 답을 기다리는 중
+                                    asked = true
+                                    resultText = "❓ 서브 세션이 사용자 질문으로 멈췄습니다(사용자 답 필요, 완료 아님).\n" + reply.text
                                 } else {
                                     resultText = reply.text.ifBlank { "(응답 없음)" }
                                 }
@@ -465,9 +496,11 @@ class FolderOrchestrator(
                             } finally {
                                 state.activeJobs.remove(worker.id)
                                 state.sendingMap[worker.id] = false
-                                val flowStatus = when (finalStatus) {
-                                    "done" -> FLOW_DONE
-                                    "cancelled" -> FLOW_STOPPED
+                                if (finalStatus == "cancelled") state.webQuestionMap.remove(worker.id)
+                                val flowStatus = when {
+                                    asked && finalStatus != "cancelled" -> FLOW_ASKING
+                                    finalStatus == "done" -> FLOW_DONE
+                                    finalStatus == "cancelled" -> FLOW_STOPPED
                                     else -> FLOW_FAILED
                                 }
                                 updateChart { it.finish(item.stepId, item.sessionId, placeholderId, flowStatus) }
@@ -562,3 +595,6 @@ class FolderOrchestrator(
         )
     }
 }
+
+private const val QUESTION_WAIT_MS = 10 * 60_000L
+private const val QUESTION_POLL_MS = 1_500L

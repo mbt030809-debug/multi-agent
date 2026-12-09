@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mbta.app.model.FLOW_ASKING
 import com.mbta.app.model.FLOW_DONE
 import com.mbta.app.model.FLOW_FAILED
 import com.mbta.app.model.FLOW_RUNNING
@@ -230,6 +231,7 @@ private fun FlowStepDialog(
                         FLOW_RUNNING -> "●"
                         FLOW_DONE -> "✓"
                         FLOW_FAILED -> "! 실패"
+                        FLOW_ASKING -> "? 질문 대기"
                         else -> "– 중단"
                     }
                     Text(

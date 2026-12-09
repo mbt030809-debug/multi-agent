@@ -11,6 +11,8 @@ const val FLOW_RUNNING = "running"
 const val FLOW_DONE = "done"
 const val FLOW_FAILED = "failed"
 const val FLOW_STOPPED = "stopped"
+/** 서브 세션이 사용자 질문으로 멈춰 답을 기다림 (완료 아님, 확인 필요로 표시) */
+const val FLOW_ASKING = "asking"
 
 enum class FlowStatus { WAITING, RUNNING, DONE, ATTENTION }
 
@@ -110,7 +112,8 @@ data class FlowChart(val steps: List<FlowStep> = emptyList(), val updatedAt: Lon
         }), now)
     }
 
-    private fun FlowTask.stale(runId: String) = runId != this.runId && (status == FLOW_FAILED || status == FLOW_STOPPED)
+    private fun FlowTask.unfinished() = status == FLOW_FAILED || status == FLOW_STOPPED || status == FLOW_ASKING
+    private fun FlowTask.stale(runId: String) = runId != this.runId && unfinished()
 
     /**
      * 단계에 지시를 붙임. 같은 세션의 이전 지시와, 이전 실행에서 실패·중단한 기록은 정리.
@@ -136,7 +139,7 @@ data class FlowChart(val steps: List<FlowStep> = emptyList(), val updatedAt: Lon
 
     /** 사용자가 '확인 완료'를 누름: 실패·중단으로 남은 기록만 지움 (진행 중·완료 기록은 그대로) */
     fun clearAttention(stepId: String, now: Long = System.currentTimeMillis()): FlowChart = stamped(change(stepId) { s ->
-        s.copy(tasks = s.tasks.filterNot { it.status == FLOW_FAILED || it.status == FLOW_STOPPED })
+        s.copy(tasks = s.tasks.filterNot { it.unfinished() })
     }, now)
 
     /** 실행 중으로 남은 지시를 중단으로. [runId] 가 비면 전부. 바꿀 것이 없으면 같은 객체 */

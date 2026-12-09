@@ -120,4 +120,17 @@ class FlowChartTest {
         assertEquals(800L, renamed.delete("c", now = 800L).updatedAt)
         assertEquals(0L, Json { ignoreUnknownKeys = true }.decodeFromString<FlowChart>("""{"steps":[]}""").updatedAt)
     }
+
+    @Test
+    fun `서브 세션이 질문으로 멈추면 완료가 아니라 확인 필요이고 새 지시나 확인 완료로 풀린다`() {
+        var chart = base.assign("b", "s1", "일", "r1").finish("b", "s1", "r1", FLOW_ASKING)
+        assertEquals(FlowStatus.ATTENTION, chart.step("b")?.status())
+        // 같은 세션이 다음 실행에서 지시를 받으면 낡은 질문 기록이 사라진다
+        assertEquals(FlowStatus.WAITING, chart.assign("c", "s1", "다음", "r2").step("b")?.status())
+        // 사용자가 직접 확인 완료
+        assertEquals(FlowStatus.WAITING, chart.clearAttention("b").step("b")?.status())
+        // 질문 기록은 새 실행에서 성공하면 정리됨
+        chart = chart.assign("b", "s2", "다시", "r2").finish("b", "s2", "r2", FLOW_DONE)
+        assertEquals(FlowStatus.DONE, chart.step("b")?.status())
+    }
 }

@@ -949,6 +949,27 @@ fun MainScreen(
     /** 폴더의 프로젝트 흐름 차트. 단계가 없으면 아무것도 그리지 않음 */
     @Composable
     fun FolderFlow(folderKey: String, modifier: Modifier) {
+        // 하위 세션이 웹 질문 카드로 답을 기다리면 폴더 메인창에서도 답하게 함 (답하면 카드가 닫혀 하위 화면에서 중복 답이 눌리지 않음)
+        val askingWorker = sessions.firstOrNull { w ->
+            !w.isFolderMain && w.groupFolderKey() == folderKey && w.id in webQuestionMap && sendingMap[w.id] == true
+        }
+        val askingCard = askingWorker?.let { webQuestionMap[it.id] }
+        var laterCard by remember(folderKey) { mutableStateOf("") }
+        if (askingWorker != null && askingCard != null && askingCard != laterCard) {
+            val askConn = connections.find { it.id == askingWorker.connectionId }
+            WorkerQuestionDialog(
+                workerTitle = askingWorker.title,
+                cardJson = askingCard,
+                onAnswer = { title, idxs, text, done ->
+                    if (askConn == null) done(false)
+                    else gateway.answerWebQuestion(com.mbta.app.model.webSessionKey(askConn.id, askingWorker.id), title, idxs, text) { ok ->
+                        if (ok) chatRunner.onWebQuestion(askingWorker.id, null)
+                        done(ok)
+                    }
+                },
+                onLater = { laterCard = askingCard }
+            )
+        }
         val main = findFolderMain(folderKey) ?: return
         val chart = main.flowChart ?: return
         if (chart.steps.isEmpty()) return
