@@ -208,7 +208,7 @@ class FolderOrchestrator(
             val latest = repo.sessions.find { it.id == mainSession.id } ?: return
             env.sendNextQueued(latest, conn, q.first())
         }
-        repo.updateSession(mainSession.id) { it.copy(messages = it.messages + userMsg + placeholder) }
+        repo.updateSession(mainSession.id) { it.copy(messages = it.messages + userMsg + placeholder, flowChart = it.flowChart?.clearAsking()) }
         state.sendingMap[mainSession.id] = true
 
         var runJob: kotlinx.coroutines.Job? = null

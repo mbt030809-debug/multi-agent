@@ -137,6 +137,34 @@ data class FlowChart(val steps: List<FlowStep> = emptyList(), val updatedAt: Lon
         s.copy(tasks = if (status == FLOW_DONE) marked.filterNot { it.stale(runId) } else marked)
     }, now)
 
+    /** 질문으로 멈춘([FLOW_ASKING]) 세션들 */
+    fun askingSessions(): Set<String> =
+        steps.flatMap { it.tasks }.filter { it.status == FLOW_ASKING }.map { it.sessionId }.toSet()
+
+    /** 질문에 답을 보냄: 그 세션의 질문 대기 기록을 진행 중으로 */
+    fun resumeAsking(sessionId: String, now: Long = System.currentTimeMillis()): FlowChart = stamped(
+        copy(steps = steps.map { s ->
+            s.copy(tasks = s.tasks.map { if (it.sessionId == sessionId && it.status == FLOW_ASKING) it.copy(status = FLOW_RUNNING) else it })
+        }), now
+    )
+
+    /** 답을 보낸 뒤 끝난 세션의 진행 중 기록을 결과로. 성공하면 그 단계의 다른 실행에서 남은 실패·중단·질문 기록도 정리 */
+    fun settleSession(sessionId: String, status: String, now: Long = System.currentTimeMillis()): FlowChart = stamped(
+        copy(steps = steps.map { s ->
+            val mine = s.tasks.filter { it.sessionId == sessionId && it.status == FLOW_RUNNING }
+            if (mine.isEmpty()) s else {
+                val runs = mine.map { it.runId }.toSet()
+                val marked = s.tasks.map { if (it in mine) it.copy(status = status) else it }
+                s.copy(tasks = if (status == FLOW_DONE) marked.filterNot { it.unfinished() && it.runId !in runs } else marked)
+            }
+        }), now
+    )
+
+    /** 새 지시가 오면 낡은 질문 대기를 정리 */
+    fun clearAsking(now: Long = System.currentTimeMillis()): FlowChart = stamped(
+        copy(steps = steps.map { s -> s.copy(tasks = s.tasks.filterNot { it.status == FLOW_ASKING }) }), now
+    )
+
     /** 사용자가 '확인 완료'를 누름: 실패·중단으로 남은 기록만 지움 (진행 중·완료 기록은 그대로) */
     fun clearAttention(stepId: String, now: Long = System.currentTimeMillis()): FlowChart = stamped(change(stepId) { s ->
         s.copy(tasks = s.tasks.filterNot { it.unfinished() })

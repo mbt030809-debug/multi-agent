@@ -133,4 +133,38 @@ class FlowChartTest {
         chart = chart.assign("b", "s2", "다시", "r2").finish("b", "s2", "r2", FLOW_DONE)
         assertEquals(FlowStatus.DONE, chart.step("b")?.status())
     }
+
+    @Test
+    fun `질문 대기는 답을 보내면 진행이 되고 끝나면 결과로 정리된다`() {
+        var chart = base.assign("b", "s1", "일", "r1").finish("b", "s1", "r1", FLOW_ASKING)
+        assertEquals(setOf("s1"), chart.askingSessions())
+        chart = chart.resumeAsking("s1", now = 900L)
+        assertEquals(FlowStatus.RUNNING, chart.step("b")?.status())
+        assertEquals(emptySet<String>(), chart.askingSessions())
+        assertEquals(900L, chart.updatedAt)
+        assertEquals(FlowStatus.DONE, chart.settleSession("s1", FLOW_DONE).step("b")?.status())
+        assertEquals(FlowStatus.ATTENTION, chart.settleSession("s1", FLOW_FAILED).step("b")?.status())
+        assertEquals(FlowStatus.ATTENTION, chart.settleSession("s1", FLOW_ASKING).step("b")?.status())
+        // 진행 중인 기록이 없으면 같은 객체
+        assertSame(base, base.settleSession("s1", FLOW_DONE))
+        assertSame(base, base.resumeAsking("s1"))
+    }
+
+    @Test
+    fun `답이 성공하면 같은 단계의 낡은 중단 질문 기록도 정리한다`() {
+        var chart = base.assign("b", "s0", "옛", "r0").stopRunning("r0")
+            .assign("b", "s1", "일", "r1").finish("b", "s1", "r1", FLOW_ASKING).resumeAsking("s1")
+        assertEquals(FlowStatus.RUNNING, chart.step("b")?.status())
+        chart = chart.settleSession("s1", FLOW_DONE)
+        assertEquals(listOf("s1"), chart.step("b")?.tasks?.map { it.sessionId })
+    }
+
+    @Test
+    fun `새 지시가 오면 질문 대기만 정리하고 다른 기록은 둔다`() {
+        val chart = base.assign("b", "s1", "일", "r1").assign("b", "s2", "일", "r1").assign("b", "s3", "일", "r1")
+            .finish("b", "s1", "r1", FLOW_ASKING).finish("b", "s2", "r1", FLOW_FAILED).finish("b", "s3", "r1", FLOW_DONE)
+        val cleared = chart.clearAsking()
+        assertEquals(listOf("s2", "s3"), cleared.step("b")?.tasks?.map { it.sessionId })
+        assertSame(cleared, cleared.clearAsking())
+    }
 }

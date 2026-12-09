@@ -15,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -24,24 +25,30 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mbta.app.agent.withAskMarker
 import com.mbta.app.chat.parseAskMarker
+import com.mbta.app.chat.combineAskAnswers
+import com.mbta.app.chat.composeAskAnswer
 import com.mbta.app.chat.toggleChoice
 
 /**
- * 폴더 하위 세션의 웹 질문 카드를 폴더 메인창에서 답하는 창. 답은 그 세션의 웹 대화로 가며,
- * 카드가 이미 닫혔거나 다른 질문이면 눌리지 않아(answerWebQuestion 이 질문 제목을 대조) 두 번 답해지지 않음.
+ * 폴더 하위 세션의 질문(웹 질문 카드, CLI·API 의 `<<ASK>>` 질문)을 폴더 메인창에서 답하는 창. 답은 메인 AI 를 거치지 않고 그 세션으로 감.
+ * 질문이 여러 개(CLI·API)면 차례로 묻고 마지막에 한 번에 보냄. 웹 카드는 질문 제목을 대조해(answerWebQuestion) 두 번 답해지지 않음.
+ * [onAnswer] 인자: 마지막 질문 제목, 고른 선택지 번호, 직접 입력, 보낼 글(모은 답 포함), 결과 콜백
  */
 @Composable
 internal fun WorkerQuestionDialog(
     workerTitle: String,
     cardJson: String,
-    onAnswer: (title: String, indices: List<Int>, text: String, done: (Boolean) -> Unit) -> Unit,
+    onAnswer: (title: String, indices: List<Int>, custom: String, body: String, done: (Boolean) -> Unit) -> Unit,
     onLater: () -> Unit
 ) {
-    val q = remember(cardJson) { parseAskMarker(withAskMarker("", cardJson)) } ?: return
-    var selected by remember(cardJson) { mutableStateOf(setOf<Int>()) }
-    var custom by remember(cardJson) { mutableStateOf("") }
+    var step by remember(cardJson) { mutableStateOf(0) }
+    val parts = remember(cardJson) { mutableStateListOf<Pair<String, String>>() }
+    val q = remember(cardJson, step) { parseAskMarker(withAskMarker("", cardJson), step) } ?: return
+    var selected by remember(cardJson, step) { mutableStateOf(setOf<Int>()) }
+    var custom by remember(cardJson, step) { mutableStateOf("") }
     var failed by remember(cardJson) { mutableStateOf(false) }
     var sending by remember(cardJson) { mutableStateOf(false) }
+    val last = step >= q.total - 1
     AlertDialog(
         onDismissRequest = onLater,
         title = { Text("서브 세션 질문 · $workerTitle", fontSize = 15.sp) },
@@ -65,10 +72,17 @@ internal fun WorkerQuestionDialog(
             TextButton(
                 enabled = !sending && (selected.isNotEmpty() || custom.isNotBlank()),
                 onClick = {
-                    sending = true
-                    onAnswer(q.title, selected.sorted(), custom.trim()) { ok -> sending = false; failed = !ok }
+                    val one = composeAskAnswer(q.options, selected, custom)
+                    if (!last) {
+                        parts.add(q.title to one)
+                        step += 1
+                    } else {
+                        sending = true
+                        val all = parts + (q.title to one)
+                        onAnswer(q.title, selected.sorted(), custom.trim(), combineAskAnswers(all)) { ok -> sending = false; failed = !ok }
+                    }
                 }
-            ) { Text("답변 전송") }
+            ) { Text(if (last) "답변 전송" else "다음") }
         },
         dismissButton = { TextButton(onClick = onLater) { Text("나중에") } }
     )
