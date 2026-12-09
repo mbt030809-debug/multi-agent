@@ -205,6 +205,16 @@ pub struct AgentSession {
     /// 자동 역할을 만든 방식의 번호. 낮으면 다음 답변 때 다시 만든다
     #[serde(default)]
     pub auto_role_version: u32,
+    /// 폴더 전용 메인창 세션 (세션 목록·폴더 트리에 보이지 않음)
+    #[serde(default)]
+    pub is_folder_main: bool,
+    /// 폴더 메인창에만 있는 프로젝트 흐름 차트와 직전 모습
+    #[serde(default)]
+    pub flow_chart: Option<crate::flow::FlowChart>,
+    #[serde(default)]
+    pub prev_flow_chart: Option<crate::flow::FlowChart>,
+    #[serde(default)]
+    pub flow_collapsed: bool,
 }
 
 fn default_max_rounds() -> usize {
@@ -239,6 +249,10 @@ impl AgentSession {
             role: String::new(),
             role_pinned_by_user: false,
             auto_role_version: 0,
+            is_folder_main: false,
+            flow_chart: None,
+            prev_flow_chart: None,
+            flow_collapsed: false,
         }
     }
 
@@ -379,6 +393,9 @@ fn sort_session_refs<'a>(mut list: Vec<&'a AgentSession>, mode: SessionSortMode)
 /// 같은 폴더를 쓰는 세션이 2개 이상이면 폴더 묶음으로 합치고, 1개면 단독 세션으로 표시.
 /// 고정한 항목(폴더는 안에 고정 세션이 있으면)을 먼저 두고, 나머지는 [mode] 로 정렬한다.
 pub fn group_sessions_by_folder(sessions: &[AgentSession], mode: SessionSortMode) -> Vec<SessionNavEntry> {
+    // 폴더 메인창 세션은 목록에 보이지 않고 세션 수에도 넣지 않는다
+    let visible: Vec<AgentSession> = sessions.iter().filter(|s| !s.is_folder_main).cloned().collect();
+    let sessions = visible.as_slice();
     let mut counts: HashMap<String, usize> = HashMap::new();
     for s in sessions {
         let k = s.group_folder_key();

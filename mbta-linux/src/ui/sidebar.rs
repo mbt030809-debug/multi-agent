@@ -101,8 +101,14 @@ pub fn render_desktop_sidebar(
                         session_ids,
                     } => {
                         let is_expanded = app.expanded_folder_key.as_deref() == Some(&folder_key);
+                        let main_id = app
+                            .sessions
+                            .iter()
+                            .find(|s| s.is_folder_main && s.group_folder_key() == folder_key)
+                            .map(|s| s.id.clone());
                         let has_active = session_ids
                             .iter()
+                            .chain(main_id.iter())
                             .any(|id| primary_id.as_deref() == Some(id.as_str()));
                         let badge = folder_badge(app, &session_ids);
                         let folder_drag_key = format!("f:{}", folder_key);
@@ -161,11 +167,7 @@ pub fn render_desktop_sidebar(
                         drop_target(ui, resp.rect, &folder_drag_key, palette, actions);
 
                         if resp.clicked() {
-                            app.expanded_folder_key = if is_expanded {
-                                None
-                            } else {
-                                Some(folder_key.clone())
-                            };
+                            actions.push(AppAction::OpenFolderMain(folder_key.clone()));
                         }
                         ui.add_space(4.0);
 

@@ -139,6 +139,10 @@ pub fn render_session_pane(
                             actions.push(AppAction::OpenGitDialog(session_id.to_string()));
                         }
 
+                        if session.is_folder_main {
+                            ui.label(RichText::new("폴더 메인창").size(11.0).strong().color(palette.primary))
+                                .on_hover_text("지시하면 같은 폴더의 서브 세션들에 나눠 맡기고 결과를 모읍니다");
+                        }
                         // 핀 고정 · 역할 (안드로이드 세션 헤더)
                         let pinned = session.is_pinned();
                         if icon_button(
@@ -300,6 +304,18 @@ pub fn render_session_pane(
                     });
             }
 
+            // 폴더 메인창: 흐름 차트
+            if session.is_folder_main {
+                if let Some(chart) = &session.flow_chart {
+                    crate::ui::flow_panel::render_chart_panel(ui, session_id, chart, session.flow_collapsed, palette, actions);
+                }
+            }
+            let countdown_card = app
+                .folder_runs
+                .get(session_id)
+                .filter(|r| r.phase == crate::ui::folder_run::FolderPhase::Countdown)
+                .map(|r| r.placeholder_id.clone());
+
             // 하단 예약 높이 계산
             let last_assistant = session
                 .messages
@@ -316,9 +332,24 @@ pub fn render_session_pane(
                 }
             });
 
+            // 서브 세션 질문: 메인 자신의 질문이 없을 때 폴더 메인창 입력 위에 띄운다
+            let worker_question = if active_question.is_none() && session.is_folder_main {
+                app.worker_question(session_id).and_then(|(wid, title, mid)| {
+                    let w = app.find_session(&wid)?;
+                    let m = w.messages.iter().find(|m| m.id == mid)?;
+                    let q = detect_question_prompt(&m.content, pane_state.ask_step)?;
+                    (!pane_state.dismissed_questions.contains(&q.dismiss_key(&mid))).then_some((wid, title, mid, q))
+                })
+            } else {
+                None
+            };
+
             let mut bottom_reserve = 56.0;
             if active_question.is_some() {
                 bottom_reserve += 130.0;
+            }
+            if worker_question.is_some() {
+                bottom_reserve += 118.0;
             }
             if !session.queued_prompts.is_empty() {
                 bottom_reserve += 32.0;
@@ -361,6 +392,21 @@ pub fn render_session_pane(
                                     }
 
                                     for msg in &session.messages {
+                                        let (plan, rest) = crate::flow::extract_plan(&msg.content);
+                                        if let Some(view) = plan {
+                                            let can_run = countdown_card.as_deref() == Some(msg.id.as_str());
+                                            crate::ui::flow_panel::render_plan_card(ui, session_id, &view, can_run, palette, actions);
+                                            ui.add_space(4.0);
+                                            if !rest.is_empty() {
+                                                let mut m = msg.clone();
+                                                m.content = rest;
+                                                if let Some(act) = render_mbta_bubble(ui, &m, palette, &mut quote_to_input, &mut pane_state.raw_view, show_raw) {
+                                                    a2ui_reply = Some(act);
+                                                }
+                                            }
+                                            ui.add_space(8.0);
+                                            continue;
+                                        }
                                         if let Some(act) =
                                             render_mbta_bubble(ui, msg, palette, &mut quote_to_input, &mut pane_state.raw_view, show_raw)
                                         {
@@ -421,6 +467,11 @@ pub fn render_session_pane(
                     palette,
                     actions,
                 );
+            }
+
+            if let Some((wid, title, mid, q)) = worker_question {
+                ui.label(RichText::new(format!("서브 질문 · {}", title)).size(11.0).strong().color(palette.warning));
+                render_question_panel(ui, &wid, &mid, &q, &mut pane_state, palette, actions);
             }
 
             // 6. 대기열(Queue) 표시

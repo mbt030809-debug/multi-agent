@@ -4,6 +4,8 @@ pub mod mermaid;
 pub mod common;
 pub mod dialogs;
 pub mod file_picker;
+pub mod flow_panel;
+pub mod folder_run;
 pub mod markdown;
 pub mod pane;
 pub mod sidebar;
@@ -78,6 +80,19 @@ pub enum AppAction {
     OpenOrchEditor(String),
     OpenWikiDialog,
     OpenRenameDialog(String),
+    OpenFolderMain(String),
+    FolderRunNow(String),
+    FlowEdit { main_id: String, op: FlowOp },
+}
+
+#[derive(Debug, Clone)]
+pub enum FlowOp {
+    Rename(String, String),
+    Delete(String),
+    Ack(String),
+    ToggleCollapse,
+    OpenStep(String),
+    Zoom,
 }
 
 pub struct MbtAApp {
@@ -99,6 +114,13 @@ pub struct MbtAApp {
     pub status_lines: HashMap<String, String>,
     pub streaming_texts: HashMap<String, String>,
     pub unread_done: HashSet<String>,
+    pub folder_runs: HashMap<String, folder_run::FolderRun>,
+    pub worker_runs: HashMap<String, String>,
+    pub swallow_failed: HashSet<String>,
+    pub flow_zoom: Option<String>,
+    pub flow_step_dialog: Option<(String, String)>,
+    pub flow_rename_draft: String,
+    pub flow_delete_confirm: u8,
     pub pane_states: HashMap<String, PaneUiState>,
     pub claude_cli_status: Result<String, String>,
     pub discovered_models: Vec<String>,
@@ -154,6 +176,15 @@ pub struct MbtAApp {
 impl MbtAApp {
     pub fn new(settings: AppSettings, ctx: egui::Context) -> Self {
         let mut sessions = load_sessions();
+        // 폴더 오케 진행 상태는 저장되지 않으므로, 끝나지 못한 카드·차트 진행 기록은 중단으로 닫는다
+        for s in sessions.iter_mut().filter(|s| s.is_folder_main) {
+            for m in s.messages.iter_mut().filter(|m| crate::flow::is_open_card(&m.content)) {
+                m.content = crate::flow::close_folder(&m.content, crate::flow::INTERRUPTED);
+            }
+            if let Some(c) = &s.flow_chart {
+                s.flow_chart = Some(c.stop_running("", crate::flow::now_ms()));
+            }
+        }
         if sessions.is_empty() {
             let mut default_s = AgentSession::new("새 대화", &settings.default_work_dir);
             default_s.selected_model = settings.default_model.clone();
@@ -194,6 +225,13 @@ impl MbtAApp {
             status_lines: HashMap::new(),
             streaming_texts: HashMap::new(),
             unread_done: HashSet::new(),
+            folder_runs: HashMap::new(),
+            worker_runs: HashMap::new(),
+            swallow_failed: HashSet::new(),
+            flow_zoom: None,
+            flow_step_dialog: None,
+            flow_rename_draft: String::new(),
+            flow_delete_confirm: 0,
             pane_states: HashMap::new(),
             claude_cli_status: Err("확인 중...".to_string()),
             discovered_models: Vec::new(),
@@ -240,7 +278,7 @@ impl MbtAApp {
     }
 
     pub fn is_sending(&self, session_id: &str) -> bool {
-        self.cancel_handles.contains_key(session_id)
+        self.cancel_handles.contains_key(session_id) || self.folder_runs.contains_key(session_id)
     }
 
     pub fn find_session(&self, id: &str) -> Option<&AgentSession> {
@@ -299,6 +337,8 @@ impl MbtAApp {
         }
 
         let mut next_queued: Vec<(String, String)> = Vec::new();
+        let mut main_replies: Vec<(String, Result<String, String>, (u64, u64))> = Vec::new();
+        let mut worker_done: Vec<(String, &'static str, String)> = Vec::new();
         while let Ok(ev) = self.event_rx.try_recv() {
             match ev {
                 ClaudeEvent::Started { session_id } => {
@@ -334,6 +374,27 @@ impl MbtAApp {
                     let mut tool_logs = tool_logs;
                     let result_error = tool_logs.iter().any(|l| l == RESULT_ERROR_MARK);
                     tool_logs.retain(|l| l != RESULT_ERROR_MARK);
+                    // 폴더 메인의 배분·취합 답은 진행 카드로 받는다
+                    if self.folder_runs.get(&session_id).map(|r| r.awaiting_main()).unwrap_or(false) {
+                        if let Some(s) = self.find_session_mut(&session_id) {
+                            if !cli_session_id.is_empty() {
+                                s.cli_session_id = cli_session_id;
+                            }
+                        }
+                        let r = if result_error { Err(response) } else { Ok(response) };
+                        main_replies.push((session_id, r, (input_tokens, output_tokens)));
+                        continue;
+                    }
+                    if !self.compacting_sessions.contains_key(&session_id) {
+                        let status = if result_error {
+                            crate::flow::FLOW_FAILED
+                        } else if crate::quick_replies::detect_question_prompt(&response, 0).is_some() {
+                            crate::flow::FLOW_ASKING
+                        } else {
+                            crate::flow::FLOW_DONE
+                        };
+                        worker_done.push((session_id.clone(), status, response.clone()));
+                    }
                     if let Some(backup) = self.compacting_sessions.remove(&session_id) {
                         if result_error || response.trim().is_empty() {
                             let text = format!("요약하지 못해 압축하지 않았습니다. {}", response.trim());
@@ -416,6 +477,18 @@ impl MbtAApp {
                     let send_now = self.send_now.remove(&session_id);
                     // 압축 요청이 실패·중지되면 다음 답이 요약으로 취급되지 않게 표시를 지운다.
                     self.compacting_sessions.remove(&session_id);
+                    if self.swallow_failed.remove(&session_id) {
+                        continue;
+                    }
+                    if self.folder_runs.get(&session_id).map(|r| r.awaiting_main()).unwrap_or(false) {
+                        main_replies.push((session_id, Err(error), (0, 0)));
+                        continue;
+                    }
+                    worker_done.push((
+                        session_id.clone(),
+                        if cancelled { crate::flow::FLOW_STOPPED } else { crate::flow::FLOW_FAILED },
+                        error.clone(),
+                    ));
 
                     if let Some(s) = self.find_session_mut(&session_id) {
                         let mut msg = ChatMessage::new(
@@ -439,6 +512,12 @@ impl MbtAApp {
             }
         }
 
+        for (sid, r, tokens) in main_replies {
+            self.folder_main_reply(&sid, r, tokens, ctx);
+        }
+        for (sid, status, text) in worker_done {
+            self.folder_worker_done(&sid, status, text, ctx);
+        }
         for (sid, prompt) in next_queued {
             self.dispatch_prompt(&sid, prompt, ctx);
         }
@@ -446,6 +525,11 @@ impl MbtAApp {
 
     /// 진행 중이면 끊고 이 글을 바로 보낸다 (원래 앱의 '바로 보내기').
     fn send_now_prompt(&mut self, session_id: &str, prompt: String, ctx: &egui::Context) {
+        if self.folder_runs.contains_key(session_id) {
+            // 폴더 오케는 이번 실행을 '대체됨'으로 닫고 바로 새 지시를 시작한다
+            self.cancel_folder(session_id, crate::flow::REPLACED);
+            return self.dispatch_prompt(session_id, prompt, ctx);
+        }
         if !self.is_sending(session_id) {
             return self.dispatch_prompt(session_id, prompt, ctx);
         }
@@ -581,8 +665,19 @@ impl MbtAApp {
             return;
         }
 
-        let settings = self.settings.clone();
         let compacting = self.compacting_sessions.contains_key(session_id);
+        if !compacting && self.find_session(session_id).map(|s| s.is_folder_main).unwrap_or(false) {
+            if self.start_folder_run(session_id, &prompt, ctx) {
+                return;
+            }
+        }
+        // 질문으로 멈춘 서브에 답하면 흐름 차트에서 다시 진행 중으로
+        if let Some(main) = self.folder_main_of(session_id) {
+            let now = crate::flow::now_ms();
+            self.update_chart(&main, |c| c.resume_asking(session_id, now));
+        }
+
+        let settings = self.settings.clone();
         let Some(s) = self.find_session_mut(session_id) else {
             return;
         };
@@ -712,6 +807,11 @@ impl MbtAApp {
                     if secondary {
                         self.secondary_session_id = Some(session_id);
                     } else {
+                        // 폴더 밖 세션을 고르면 펼친 폴더를 접는다
+                        let key = self.find_session(&session_id).map(|s| s.group_folder_key()).unwrap_or_default();
+                        if self.expanded_folder_key.as_deref().map(|k| k != key).unwrap_or(false) {
+                            self.expanded_folder_key = None;
+                        }
                         self.primary_session_id = Some(session_id);
                     }
                 }
@@ -730,6 +830,9 @@ impl MbtAApp {
                     }
                 }
                 AppAction::ConfirmDeleteSession(sid) => {
+                    if self.folder_runs.contains_key(&sid) {
+                        self.cancel_folder(&sid, crate::flow::CANCELLED);
+                    }
                     if let Some(h) = self.cancel_handles.remove(&sid) {
                         h.cancel();
                     }
@@ -789,9 +892,42 @@ impl MbtAApp {
                     self.new_work_dir = folder;
                 }
                 AppAction::StopSession(sid) => {
-                    if let Some(h) = self.cancel_handles.get(&sid) {
+                    if self.find_session(&sid).map(|s| s.is_folder_main).unwrap_or(false) {
+                        self.cancel_folder(&sid, crate::flow::CANCELLED);
+                    } else if let Some(h) = self.cancel_handles.get(&sid) {
                         h.cancel();
                     }
+                }
+                AppAction::OpenFolderMain(key) => self.open_folder_main(&key),
+                AppAction::FolderRunNow(main) => {
+                    if let Some(r) = self.folder_runs.get_mut(&main) {
+                        r.run_now = true;
+                    }
+                    self.tick_folder_runs(ctx);
+                }
+                AppAction::FlowEdit { main_id, op } => {
+                    let now = crate::flow::now_ms();
+                    match op {
+                        FlowOp::Rename(step, title) => self.update_chart(&main_id, |c| c.rename(&step, &title, now)),
+                        FlowOp::Delete(step) => self.update_chart(&main_id, |c| c.delete(&step, now)),
+                        FlowOp::Ack(step) => self.update_chart(&main_id, |c| c.clear_attention(&step, now)),
+                        FlowOp::OpenStep(step) => {
+                            self.flow_rename_draft = self
+                                .find_session(&main_id)
+                                .and_then(|s| s.flow_chart.as_ref())
+                                .and_then(|c| c.step(&step).map(|x| x.title.clone()))
+                                .unwrap_or_default();
+                            self.flow_delete_confirm = 0;
+                            self.flow_step_dialog = Some((main_id.clone(), step));
+                        }
+                        FlowOp::Zoom => self.flow_zoom = Some(main_id.clone()),
+                        FlowOp::ToggleCollapse => {
+                            if let Some(s) = self.find_session_mut(&main_id) {
+                                s.flow_collapsed = !s.flow_collapsed;
+                            }
+                        }
+                    }
+                    save_sessions(&self.sessions);
                 }
                 AppAction::RetryLast(sid) => {
                     let last_user = self.find_session(&sid).and_then(|s| {
@@ -944,6 +1080,7 @@ impl eframe::App for MbtAApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(300));
         }
         self.drain_events(ctx);
+        self.tick_folder_runs(ctx);
         handle_frameless_resize(ctx);
 
         // 전역 단축키: Ctrl+M (데스크톱↔모바일 전환), Ctrl+N (새 세션), Ctrl+F (통합 검색)
@@ -1178,6 +1315,7 @@ impl eframe::App for MbtAApp {
         // 다이얼로그 렌더링
         let prev_theme = self.settings.theme;
         dialogs::render_all_dialogs(self, ctx, &palette, &mut actions);
+        flow_panel::render_flow_windows(self, ctx, &palette, &mut actions);
         if self.settings.theme != prev_theme {
             apply_theme(ctx, self.settings.theme);
         }

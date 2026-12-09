@@ -123,19 +123,7 @@ pub fn render_mobile_topbar(
                                             .response
                                             .interact(Sense::click());
                                         if resp.clicked() {
-                                            if is_expanded {
-                                                app.expanded_folder_key = None;
-                                            } else {
-                                                app.expanded_folder_key = Some(folder_key.clone());
-                                                if !contains_selected {
-                                                    if let Some(first) = session_ids.first() {
-                                                        actions.push(AppAction::SelectSession {
-                                                            session_id: first.clone(),
-                                                            secondary: false,
-                                                        });
-                                                    }
-                                                }
-                                            }
+                                            actions.push(AppAction::OpenFolderMain(folder_key.clone()));
                                         }
                                     }
                                 }

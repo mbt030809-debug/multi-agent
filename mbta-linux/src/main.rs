@@ -1,5 +1,6 @@
 mod claude;
 mod clipboard;
+mod flow;
 mod git_ops;
 mod handoff;
 mod icons;
