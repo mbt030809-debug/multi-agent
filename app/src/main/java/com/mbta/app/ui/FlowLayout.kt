@@ -110,36 +110,40 @@ internal fun flowRoutes(g: FlowGeom, places: Map<String, FlowPlace>, edges: List
     val out = LinkedHashMap<Pair<String, String>, FlowPath>()
     val placed = ArrayList<Seg>()
     val clrY = g.gapY / 2
-    fun rightLanes(col: Int): List<Float> {
+    // 통로 위치(틈에서의 비율). 기본은 1/3·2/3(노드와 gap/3 간격), 겹침을 못 피하면 5줄로 넓힘
+    fun fr(ext: Boolean) = if (ext) listOf(0.25f, 1f / 3, 0.5f, 2f / 3, 0.75f) else listOf(1f / 3, 2f / 3)
+    fun rightLanes(col: Int, ext: Boolean): List<Float> {
         val base = g.lane + col * (g.nodeW + g.gapX) + g.nodeW
-        return listOf(base + g.gapX / 3, base + 2 * g.gapX / 3)
+        return fr(ext).map { base + g.gapX * it }
     }
-    fun leftLanes(col: Int): List<Float> = if (col <= 0) listOf(g.lane / 2) else rightLanes(col - 1)
+    fun leftLanes(col: Int, ext: Boolean): List<Float> = if (col <= 0) listOf(g.lane / 2) else rightLanes(col - 1, ext)
     for ((a, b) in edges) {
         val f = places[a] ?: continue
         val t = places[b] ?: continue
         val sx = g.x(f) + g.nodeW; val sy = g.midY(f)
         val ex = g.x(t); val ey = g.midY(t)
-        val xs1 = rightLanes(f.col); val xs2 = leftLanes(t.col)
-        val ycs: List<Float> = if (f.band != t.band) {
-            val rows = g.bandRows[f.band]
-            val bottom = g.bandTops[f.band] + g.pad + rows * g.nodeH + (rows - 1) * g.gapY
-            listOf(bottom + g.bandGap / 3, bottom + 2 * g.bandGap / 3)
-        } else {
-            val tops = places.values.filter { it.band == f.band && it.col > f.col && it.col < t.col }.map { g.y(it) }
-            fun free(y: Float) = tops.all { top -> y <= top - clrY + 0.01f || y >= top + g.nodeH + clrY - 0.01f }
-            val cand = mutableListOf(sy, ey)
-            tops.forEach { cand += it - clrY; cand += it + g.nodeH + clrY }
-            cand.filter { it >= 0f && free(it) }.distinct()
-        }
+        val tops = places.values.filter { it.band == f.band && it.col > f.col && it.col < t.col }.map { g.y(it) }
+        fun free(y: Float) = tops.all { top -> y <= top - clrY + 0.01f || y >= top + g.nodeH + clrY - 0.01f }
         var best: FlowPath? = null
-        var bestCost = Float.MAX_VALUE
-        for (x1 in xs1) for (x2 in xs2) for (yc in ycs.ifEmpty { listOf(sy) }) {
-            val path: FlowPath = listOf(sx to sy, x1 to sy, x1 to yc, x2 to yc, x2 to ey, ex to ey)
-            val segs = segsOf(path, a, b)
-            val clashes = segs.sumOf { s -> placed.count { clash(s, it) } }
-            val cost = clashes * 1000f + lengthOf(path)
-            if (cost < bestCost) { bestCost = cost; best = path }
+        for (ext in listOf(false, true)) {
+            val ycs: List<Float> = if (f.band != t.band) {
+                val rows = g.bandRows[f.band]
+                val bottom = g.bandTops[f.band] + g.pad + rows * g.nodeH + (rows - 1) * g.gapY
+                fr(ext).map { bottom + g.bandGap * it }
+            } else {
+                val cand = mutableListOf(sy, ey)
+                tops.forEach { cand += it - clrY; cand += it + g.nodeH + clrY }
+                cand.filter { it >= 0f && free(it) }.distinct()
+            }
+            var bestCost = Float.MAX_VALUE
+            var bestClash = 0
+            for (x1 in rightLanes(f.col, ext)) for (x2 in leftLanes(t.col, ext)) for (yc in ycs.ifEmpty { listOf(sy) }) {
+                val path: FlowPath = listOf(sx to sy, x1 to sy, x1 to yc, x2 to yc, x2 to ey, ex to ey)
+                val clashes = segsOf(path, a, b).sumOf { s -> placed.count { clash(s, it) } }
+                val cost = clashes * 1000f + lengthOf(path)
+                if (cost < bestCost) { bestCost = cost; best = path; bestClash = clashes }
+            }
+            if (bestClash == 0) break
         }
         val path = best ?: listOf(sx to sy, ex to ey)
         placed += segsOf(path, a, b)
