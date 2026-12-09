@@ -6,8 +6,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+
 /** 흐름 차트 배치 계산 (화면과 무관한 순수 함수). 길이 단위는 dp */
-internal data class FlowLayout(val places: Map<String, FlowPlace>, val perBand: Int, val bandRows: List<Int>)
 
 /** 한 열(같은 깊이)에 세로로 쌓는 단계의 최대 개수. 넘으면 오른쪽 열로 보냄 */
 internal const val FLOW_MAX_STACK = 3
