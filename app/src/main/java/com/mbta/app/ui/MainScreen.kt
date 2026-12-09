@@ -200,6 +200,7 @@ fun MainScreen(
     /** 세로·가로에서 현재 펼쳐진 폴더 그룹 키 (null 이면 1줄 유지) */
     var expandedFolderKey by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     var activeFolderKey by remember { mutableStateOf<String?>(null) }
+    var mainPickerFolder by remember { mutableStateOf<String?>(null) }
     /** 특정 폴더 그룹의 '+' 버튼으로 새 세션을 열 때 미리 채울 폴더 경로 */
     var newSessionDefaultFolder by remember { mutableStateOf<String?>(null) }
 
@@ -883,36 +884,55 @@ fun MainScreen(
         }
     }
 
-    /** 폴더 전용 메인창의 숨겨진 백업 세션을 찾아오거나 생성 (세션 목록에는 표시되지 않음) */
-    fun folderMainSession(folderKey: String, preferredConn: AiConnection? = null): AgentSession? {
+    fun findFolderMain(folderKey: String): AgentSession? {
         val norm = normalizedFolderKey(folderKey)
-        if (norm.isBlank()) return null
-        sessionRepo.sessions.firstOrNull { it.isFolderMain && it.groupFolderKey() == norm }?.let { existing ->
-            return if (preferredConn != null && existing.connectionId != preferredConn.id) {
-                val updated = existing.copy(
-                    connectionId = preferredConn.id,
-                    selectedModel = com.mbta.app.model.initialModelFor(preferredConn)
+        return sessionRepo.sessions.firstOrNull { it.isFolderMain && it.groupFolderKey() == norm }
+    }
+
+    /** 고른 AI·모델로 폴더 메인창(세션 목록에는 안 보임)을 만들거나 바꿈 */
+    fun setFolderMain(folderKey: String, conn: AiConnection, model: String) {
+        val norm = normalizedFolderKey(folderKey)
+        if (norm.isBlank()) return
+        val existing = findFolderMain(norm)
+        if (existing != null) {
+            sessionRepo.updateSession(existing.id) {
+                val changedAi = it.connectionId != conn.id
+                it.copy(
+                    connectionId = conn.id,
+                    selectedModel = model,
+                    selectedEffort = if (changedAi) "" else it.selectedEffort,
+                    // 다른 AI 의 대화에 이어 붙지 않게 비움
+                    webConversationUrl = if (changedAi) "" else it.webConversationUrl,
+                    cliSessionId = if (changedAi) "" else it.cliSessionId,
+                    mainAiChosen = true
                 )
-                sessionRepo.updateSession(existing.id) { updated }
-                updated
-            } else existing
+            }
+            return
         }
-        val firstMember = validProjectSessions.firstOrNull { it.groupFolderKey() == norm }
-        val conn = preferredConn
-            ?: firstMember?.let { m -> enabledConnections.find { it.id == m.connectionId } }
-            ?: enabledConnections.firstOrNull()
-            ?: return null
-        val main = AgentSession(
-            id = java.util.UUID.randomUUID().toString(),
-            projectId = firstMember?.projectId ?: "default",
-            title = "${com.mbta.app.model.folderDisplayName(norm).ifBlank { "폴더" }} 메인창",
-            connectionId = conn.id,
-            selectedModel = com.mbta.app.model.initialModelFor(conn),
-            workDir = norm,
-            isFolderMain = true
-        )
-        sessionRepo.update { it + main }
-        return main
+        val firstMember = sessionRepo.sessions.firstOrNull { it.groupFolderKey() == norm }
+        sessionRepo.update {
+            it + AgentSession(
+                id = java.util.UUID.randomUUID().toString(),
+                projectId = firstMember?.projectId ?: "default",
+                title = "${com.mbta.app.model.folderDisplayName(norm).ifBlank { "폴더" }} 메인창",
+                connectionId = conn.id,
+                selectedModel = model,
+                workDir = norm,
+                isFolderMain = true,
+                mainAiChosen = true
+            )
+        }
+    }
+
+    /** 메인창을 열고, 아직 AI 를 고른 적 없는 빈 메인창이면 먼저 고르게 함 */
+    fun openFolderMain(folderKey: String) {
+        val main = findFolderMain(folderKey)
+        if (main == null || (!main.mainAiChosen && main.messages.isEmpty())) {
+            mainPickerFolder = folderKey
+            return
+        }
+        activeFolderKey = folderKey
+        unreadDoneSessions.remove(main.id)
     }
 
     /** 폴더를 누르면 전용 메인창을 띄우며 펼치고, 메인창을 보는 중에 다시 누르면 접음 */
@@ -922,8 +942,7 @@ fun MainScreen(
             return
         }
         expandedFolderKey = entry.folderKey
-        activeFolderKey = entry.folderKey
-        folderMainSession(entry.folderKey)?.let { unreadDoneSessions.remove(it.id) }
+        openFolderMain(entry.folderKey)
     }
 
     // 앱을 켜거나 백그라운드에서 돌아오면 종료되지 않은 모든 열려 있는 세션을 바로 리프레시
@@ -1685,7 +1704,7 @@ fun MainScreen(
                     .find { it.folderKey == fk }
             }
         }
-        val folderMainSess = activeFolderGroup?.let { folderMainSession(it.folderKey) }
+        val folderMainSess = activeFolderGroup?.let { findFolderMain(it.folderKey) }
         val displayedSession = folderMainSess ?: primarySession
         Box(
             modifier = Modifier
@@ -1744,7 +1763,8 @@ fun MainScreen(
                     Box(modifier = Modifier.weight(1f)) {
                 SessionPane(
                     drafts = sessionDrafts,
-                    showModelControls = !isLandscape,
+                    // 폴더 메인창은 사이드바에 없어 가로 화면에서도 여기서 모델을 바꿈
+                    showModelControls = !isLandscape || targetSess.isFolderMain,
                     session = targetSess,
                     connection = targetConn,
                     enabledConnections = enabledConnections,
@@ -1820,6 +1840,10 @@ fun MainScreen(
                         sessionRepo.updateSession(targetSess.id) {
                             it.copy(role = newRole, rolePinnedByUser = pinnedByUser, autoRoleVersion = AUTO_ROLE_VERSION)
                         }
+                    },
+                    onChangeMainAi = {
+                        if (sendingMap[targetSess.id] == true) showToast("답변이 끝난 뒤 바꿔 주세요", false)
+                        else mainPickerFolder = targetSess.groupFolderKey()
                     },
                     onRunFolderPlanNow = {
                         folderOrchestrator.runNow(targetSess.id)
@@ -1987,7 +2011,7 @@ fun MainScreen(
                     )
                 }
                 sessionRepo.update { it + workerSessions }
-                folderMainSession(norm, mainConn)
+                setFolderMain(norm, mainConn, com.mbta.app.model.initialModelFor(mainConn))
                 activeFolderKey = norm
                 expandedFolderKey = norm
             },
@@ -2007,7 +2031,7 @@ fun MainScreen(
                 sessionRepo.update { it + workerSess }
                 val totalInFolder = sessionRepo.sessions.count { !it.isFolderMain && it.groupFolderKey() == norm }
                 if (totalInFolder >= 2) {
-                    activeFolderKey = norm
+                    openFolderMain(norm)
                     expandedFolderKey = norm
                 } else {
                     activeFolderKey = null
@@ -2167,6 +2191,20 @@ fun MainScreen(
             pendingPhoneStart = null
             pendingTransfer = null
         }
+    }
+
+    mainPickerFolder?.let { fk ->
+        FolderMainPickerDialog(
+            folderLabel = com.mbta.app.model.folderDisplayName(fk).ifBlank { "폴더" },
+            sessionId = findFolderMain(fk)?.id ?: "folder_main_$fk",
+            connections = enabledConnections,
+            onConfirm = { conn, model ->
+                mainPickerFolder = null
+                setFolderMain(fk, conn, model)
+                activeFolderKey = fk
+            },
+            onDismiss = { mainPickerFolder = null }
+        )
     }
 
     if (showNewSessionDialog) {

@@ -317,6 +317,7 @@ fun SessionPane(
     onRetryLast: () -> Unit,
     onClearSession: () -> Unit,
     onSelectModel: (String) -> Unit,
+    onChangeMainAi: () -> Unit = {},
     onSelectEffort: (String) -> Unit = {},
     showModelControls: Boolean = true,
     /** 이 세션을 다른 세션에 전달하는 창을 엶 */
@@ -515,10 +516,11 @@ fun SessionPane(
                 Spacer(modifier = Modifier.size(4.dp))
                 Surface(
                     shape = RoundedCornerShape(4.dp),
-                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f)
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f),
+                    modifier = Modifier.clickable { onChangeMainAi() }
                 ) {
                     Text(
-                        text = "폴더 메인창",
+                        text = "폴더 메인창 ▾",
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onTertiaryContainer,

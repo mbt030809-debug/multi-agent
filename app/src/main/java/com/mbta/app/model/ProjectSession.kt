@@ -133,7 +133,9 @@ data class AgentSession(
     /** 폴더 전용 메인창의 숨겨진 백업 세션 여부 (세션 목록·폴더 트리에 표시하지 않음) */
     val isFolderMain: Boolean = false,
     /** 자동 역할을 만든 방식의 번호. 낮으면 다음 답변 때 다시 만듦 */
-    val autoRoleVersion: Int = 0
+    val autoRoleVersion: Int = 0,
+    /** 폴더 메인창의 AI·모델을 사용자가 골랐는지. 아니고 대화도 없으면 열 때 물어봄 */
+    val mainAiChosen: Boolean = false
 ) {
     val isPinned: Boolean get() = pinnedOrder > 0L
 
