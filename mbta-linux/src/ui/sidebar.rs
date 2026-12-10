@@ -389,9 +389,9 @@ fn render_sidebar_session_row(
 }
 
 /// 끌어서 순서 바꾸기에 싣는 값 (`f:<폴더>` 또는 `s:<세션 id>`)
-struct NavDrag(String);
+pub(crate) struct NavDrag(String);
 
-fn drag_source(resp: &egui::Response, key: &str) {
+pub(crate) fn drag_source(resp: &egui::Response, key: &str) {
     if resp.drag_started() {
         egui::DragAndDrop::set_payload(&resp.ctx, NavDrag(key.to_string()));
     }
@@ -401,7 +401,7 @@ fn drag_source(resp: &egui::Response, key: &str) {
 }
 
 /// 끌고 있는 항목을 이 자리에 놓으면 순서를 바꾼다
-fn drop_target(ui: &Ui, rect: egui::Rect, key: &str, palette: &Palette, actions: &mut Vec<AppAction>) {
+pub(crate) fn drop_target(ui: &Ui, rect: egui::Rect, key: &str, palette: &Palette, actions: &mut Vec<AppAction>) {
     let Some(p) = egui::DragAndDrop::payload::<NavDrag>(ui.ctx()) else {
         return;
     };

@@ -341,6 +341,7 @@ pub fn settings_section(app: &mut MbtAApp, ui: &mut Ui, palette: &Palette) {
 
 /// 전역 지침 창과 스킬 창
 pub fn render_tool_windows(app: &mut MbtAApp, ctx: &egui::Context, palette: &Palette) {
+    render_image_zoom(ctx);
     if app.tools.show_rules {
         let mut open = true;
         egui::Window::new("전역 지침 (CLAUDE.md)")
@@ -480,6 +481,53 @@ fn refs_for(msg: &ChatMessage) -> Vec<FileRef> {
     })
 }
 
+fn is_image(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    [".png", ".jpg", ".jpeg"].iter().any(|e| n.ends_with(e))
+}
+
+/// 로컬 이미지 텍스처 (실패도 기억해 매 프레임 다시 읽지 않음)
+fn image_texture(ctx: &egui::Context, path: &str) -> Option<egui::TextureHandle> {
+    let id = egui::Id::new(("file_ref_img", path));
+    if let Some(t) = ctx.data(|d| d.get_temp::<Option<egui::TextureHandle>>(id)) {
+        return t;
+    }
+    let tex = image::open(path).ok().map(|img| {
+        let img = img.thumbnail(2048, 2048).to_rgba8();
+        let color = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+        ctx.load_texture(format!("file_ref:{}", path), color, egui::TextureOptions::LINEAR)
+    });
+    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+    tex
+}
+
+const ZOOM_ID: &str = "file_ref_zoom";
+
+/// 누르면 크게 보는 이미지 창
+pub fn render_image_zoom(ctx: &egui::Context) {
+    let id = egui::Id::new(ZOOM_ID);
+    let Some(path) = ctx.data(|d| d.get_temp::<String>(id)) else { return };
+    let mut open = true;
+    let screen = ctx.screen_rect().size();
+    egui::Window::new(path.rsplit('/').next().unwrap_or("이미지").to_string())
+        .id(egui::Id::new("file_ref_zoom_win"))
+        .open(&mut open)
+        .collapsible(false)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(ctx.screen_rect().center())
+        .show(ctx, |ui| match image_texture(ui.ctx(), &path) {
+            Some(t) => {
+                ui.add(egui::Image::new(&t).max_size(egui::vec2(screen.x * 0.85, screen.y * 0.8)).maintain_aspect_ratio(true));
+            }
+            None => {
+                ui.label("이미지를 열 수 없습니다.");
+            }
+        });
+    if !open {
+        ctx.data_mut(|d| d.remove::<String>(id));
+    }
+}
+
 /// 답변 아래 파일 카드 (로컬 파일: 열기·폴더, 링크: 열기·내려받기)
 pub fn file_ref_cards(ui: &mut Ui, msg: &ChatMessage, downloads: &HashMap<String, String>, palette: &Palette, actions: &mut Vec<AppAction>) {
     if msg.role != MessageRole::Assistant {
@@ -487,6 +535,21 @@ pub fn file_ref_cards(ui: &mut Ui, msg: &ChatMessage, downloads: &HashMap<String
     }
     let refs = refs_for(msg);
     for r in refs {
+        // 이미지 미리보기: 로컬 파일, 또는 이번에 내려받은 링크 파일 (안드로이드는 링크도 바로 받아 보여 줌)
+        let local = r.path.clone().or_else(|| {
+            r.url.as_ref().and_then(|u| downloads.get(u)).and_then(|s| s.strip_prefix("저장됨 · ").map(String::from))
+        });
+        if let Some(p) = local.filter(|p| is_image(&r.name) || is_image(p)) {
+            if let Some(t) = image_texture(ui.ctx(), &p) {
+                let resp = ui
+                    .add(egui::Image::new(&t).max_size(egui::vec2(280.0, 240.0)).rounding(8.0).sense(egui::Sense::click()))
+                    .on_hover_text("눌러서 크게 보기");
+                if resp.clicked() {
+                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(ZOOM_ID), p.clone()));
+                }
+                ui.add_space(4.0);
+            }
+        }
         egui::Frame::none()
             .fill(palette.surface.linear_multiply(0.7))
             .stroke(Stroke::new(1.0, palette.outline.linear_multiply(0.35)))

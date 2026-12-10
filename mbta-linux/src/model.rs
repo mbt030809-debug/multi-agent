@@ -256,15 +256,32 @@ impl AgentSession {
         }
     }
 
-    /// /compact 성공 처리. 화면에는 요약만 남기고 새 대화에 실을 맥락을 보관한 뒤, 대기 중인 다음 글을 돌려준다.
+    /// /compact 처리 (안드로이드 ContextCompaction.applySummary). 화면에는 요약 1건과 최근 대화 2건을 남기고,
+    /// 새 대화에 실을 맥락을 보관한 뒤 대기 중인 다음 글을 돌려준다. [summary] 가 비면 로컬 요약을 쓴다.
     pub fn apply_compaction(&mut self, summary: &str, backup: &str) -> Option<String> {
-        let body = format!("{}\n\n압축 전 대화 원문 (필요할 때만 읽기): {}", summary.trim(), backup);
+        // 압축 요청 글 자체는 남기지 않는다
+        if self.messages.last().map(|m| m.role == MessageRole::User && m.content == COMPACT_PROMPT).unwrap_or(false) {
+            self.messages.pop();
+        }
+        let active: Vec<ChatMessage> = self
+            .messages
+            .iter()
+            .filter(|m| m.role != MessageRole::System && !m.is_imported())
+            .cloned()
+            .collect();
+        let keep = active.len().min(2);
+        let (older, recent) = active.split_at(active.len() - keep);
+        let (head, text) = if summary.trim().is_empty() {
+            (format!("[컨텍스트 압축 — 로컬 요약 · 이전 메시지 {}건 정리]", older.len()), local_summary(older))
+        } else {
+            (format!("[컨텍스트 압축 완료 · 이전 메시지 {}건 정리]", older.len()), summary.trim().to_string())
+        };
+        let body = format!("{}\n\n압축 전 대화 원문 (필요할 때만 읽기): {}", text, backup);
+        let recent = recent.to_vec();
         self.messages.clear();
         self.cli_session_id.clear();
-        self.messages.push(ChatMessage::new(
-            MessageRole::System,
-            format!("[컨텍스트 압축 완료]\n\n{}", body),
-        ));
+        self.messages.push(ChatMessage::new(MessageRole::System, format!("{}\n\n{}", head, body)));
+        self.messages.extend(recent);
         self.pending_context = format!("[이전 대화 요약]\n{}", body);
         (!self.queued_prompts.is_empty()).then(|| self.queued_prompts.remove(0))
     }
@@ -649,9 +666,55 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/review", "변경 사항 코드 리뷰 요청"),
 ];
 
+/// /compact 때 Claude 에게 보내는 요약 요청
+pub const COMPACT_PROMPT: &str = "지금까지의 대화 핵심 결정사항, 변경 파일, 남은 작업을 간결하게 요약해 주세요. 이 요약으로 새 컨텍스트를 이어갑니다.";
+
+/// AI 요약을 못 받았을 때 쓰는 로컬 요약: 한 줄에 한 메시지(260자), 전체 3200자 (안드로이드 compactMessages)
+pub fn local_summary(messages: &[ChatMessage]) -> String {
+    let mut out = String::new();
+    for m in messages {
+        let tag = if m.role == MessageRole::User {
+            "사용자".to_string()
+        } else if m.agent_name.trim().is_empty() {
+            "AI".to_string()
+        } else {
+            m.agent_name.clone()
+        };
+        let body = m.content.split_whitespace().collect::<Vec<_>>().join(" ");
+        let snippet: String = if body.chars().count() > 260 { format!("{}…", body.chars().take(260).collect::<String>()) } else { body };
+        let line = format!("- [{}] {}\n", tag, snippet);
+        if out.chars().count() + line.chars().count() > 3200 {
+            out.push_str("…(이하 이전 대화 생략)\n");
+            break;
+        }
+        out.push_str(&line);
+    }
+    out.trim().to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compaction_keeps_recent_two_and_falls_back_to_local_summary() {
+        let mut s = AgentSession::new("t", "");
+        for i in 0..4 {
+            s.messages.push(ChatMessage::new(MessageRole::User, format!("질문{}", i)));
+            s.messages.push(ChatMessage::new(MessageRole::Assistant, format!("답{}", i)));
+        }
+        s.messages.push(ChatMessage::new(MessageRole::User, COMPACT_PROMPT));
+        s.apply_compaction("", "/b.txt");
+        assert_eq!(s.messages.len(), 3);
+        assert!(s.messages[0].content.contains("로컬 요약 · 이전 메시지 6건"));
+        assert!(s.messages[0].content.contains("- [사용자] 질문0") && !s.messages[0].content.contains("질문3"));
+        assert_eq!(s.messages[1].content, "질문3");
+        assert_eq!(s.messages[2].content, "답3");
+        assert!(s.pending_context.contains("- [AI] 답2"));
+        let long: Vec<ChatMessage> = (0..40).map(|_| ChatMessage::new(MessageRole::User, "가".repeat(300))).collect();
+        let sum = local_summary(&long);
+        assert!(sum.chars().count() <= 3300 && sum.ends_with("생략)"));
+    }
 
     #[test]
     fn compaction_context_survives_restart_and_releases_queue() {
