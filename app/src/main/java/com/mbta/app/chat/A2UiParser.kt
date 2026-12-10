@@ -74,6 +74,18 @@ data class A2UiSurface(
  */
 object A2UiParser {
 
+    /**
+     * 코드 블록을 A2UI 로 그릴지. 언어가 a2ui 이거나, 웹 AI 처럼 언어 표시가 빠지거나 json 으로 바뀌어도
+     * 내용이 A2UI 메시지(version + createSurface/updateComponents)면 그림
+     */
+    fun isA2UiBlock(lang: String, body: String): Boolean {
+        if (lang.equals("a2ui", ignoreCase = true)) return true
+        if (!(lang.isBlank() || lang.equals("code", ignoreCase = true) || lang.equals("json", ignoreCase = true))) return false
+        val t = body.trim()
+        return t.startsWith("{") && t.contains("\"version\"") &&
+            (t.contains("\"createSurface\"") || t.contains("\"updateComponents\"")) && parse(t) != null
+    }
+
     fun parse(raw: String): A2UiSurface? {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return null

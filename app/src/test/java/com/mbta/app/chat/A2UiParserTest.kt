@@ -128,4 +128,15 @@ class A2UiParserTest {
         assertEquals("s1", s!!.surfaceId)
         assertEquals("OK", A2UiParser.resolveString(s.components["t1"]!!.text, s.initialData))
     }
+
+    @Test
+    fun webCodeBlockWithA2UiContentIsRenderedEvenWithoutLanguage() {
+        val json = """{"messages":[{"version":"1.0","createSurface":{"surfaceId":"s1"}},{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"root","component":"Text","text":"안녕"}]}}]}"""
+        assertTrue(A2UiParser.isA2UiBlock("a2ui", "아무거나"))
+        assertTrue(A2UiParser.isA2UiBlock("code", json))
+        assertTrue(A2UiParser.isA2UiBlock("json", json))
+        // 다른 언어나 A2UI 가 아닌 JSON 은 그대로 코드
+        assertTrue(!A2UiParser.isA2UiBlock("kotlin", json))
+        assertTrue(!A2UiParser.isA2UiBlock("json", """{"version":"1.0","name":"x"}"""))
+    }
 }

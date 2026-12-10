@@ -43,6 +43,11 @@
 
 ## 작업 기록
 
+### 2026-12-10: 웹 AI 답의 a2ui 블록도 A2UI 로 그림 (0.8.72-test212, 339)
+- 원인: A2UI 안내는 웹 연결에도 이미 붙고 있었음(`ChatRunner` 의 `[A2UI 안내]`, 셸 연결만 제외). 웹 답을 읽을 때 코드 블록이 ` ``` ` 펜스만 남고 언어(a2ui)가 빠지거나(Claude 웹), ChatGPT·Gemini 는 목록 등이 없으면 innerText 로 읽어 펜스 자체가 없어져, 앱이 a2ui 블록으로 알아보지 못함
+- 수정: 웹 답 읽기(`ROW_TEXT_JS`)가 `pre` 가 있으면 구조를 살려 읽고, `code.language-a2ui` 나 코드 블록 머리의 'a2ui' 이름을 ` ```a2ui ` 펜스로 남김. 렌더러는 언어가 비었거나 json 이어도 내용이 A2UI 메시지면 그림(`A2UiParser.isA2UiBlock`). ChatGPT·Gemini 의 다른 코드 블록도 이제 펜스가 붙은 코드 블록으로 보임
+- 시험: `reply-text.test.js` 3건, `A2UiParserTest` 1건. 실제 웹 사이트의 코드 블록 DOM(언어 표시 위치)은 폰에서 확인하지 않음
+
 ### 2026-12-10: 펼친 폴더 탭과 본문 세션 어긋남, 경로 복사 칩에 조사가 붙던 문제 (0.8.72-test211, 338)
 - 원인 1: 폴더 탭의 ▼(폴더 세션 보기)는 `expandedFolderKey` 만 바꾸고 본문(`activeSessionId`·`activeFolderKey`)은 그대로 둠. 폴더를 눌렀는데 메인창 AI 를 먼저 골라야 하면(선택창) 펼치기만 하고 본문은 그대로이며, 선택창을 닫으면 그대로 남음. 화면 회전 등으로 `activeFolderKey`(remember)만 사라져도 같은 어긋남
 - 수정: 탭을 펼칠 때 본문이 다른 폴더면 그 폴더의 마지막으로 보던 세션(없으면 첫 세션)으로 바꿈(`ui/FolderTabSync.kt` `folderBodyTarget`). 본문이 바뀌면 펼친 탭을 본문이 속한 폴더로 맞춤(`syncedExpandedFolder`, 펼친 탭이 없으면 그대로). 화면만 바뀌고 실행 중 작업은 취소하지 않음. 가로 화면 사이드바의 폴더 펼침(목록 열기)은 그대로

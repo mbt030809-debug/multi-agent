@@ -189,3 +189,25 @@ test('inline-flex 요소 뒤의 마침표가 다음 줄로 떨어지지 않음',
   const p = el('p', { text: '첨부된 ' }, chip, { nodeType: 3, nodeValue: '.' });
   assert.strictEqual(load().rowText(el('div', {}, p)), '첨부된 파일.');
 });
+
+// 웹 AI 의 a2ui 코드 블록: 앱이 A2UI 로 그리려면 ```a2ui 펜스로 읽어야 함
+const a2uiJson = '{"messages":[{"version":"1.0","createSurface":{"surfaceId":"s1"}}]}';
+
+test('a2ui: code 의 language-a2ui 를 펜스 언어로 남김', () => {
+  const pre = el('pre', {}, el('code', { cls: ['language-a2ui'], inline: true, text: a2uiJson }));
+  assert.strictEqual(load().rowText(el('div', {}, pre)), '```a2ui\n' + a2uiJson + '\n```');
+});
+
+test('a2ui: 코드 블록 머리의 언어 이름(블록 안 첫 줄·블록 앞)을 펜스 언어로', () => {
+  const inside = el('pre', {}, el('div', { text: 'a2ui' }, el('button', { text: 'Copy code' })), el('code', { inline: true, text: a2uiJson }));
+  assert.strictEqual(load().rowText(el('div', {}, inside)), '```a2ui\n' + a2uiJson + '\n```');
+  const before = el('div', {}, el('div', { text: 'a2ui' }), el('pre', {}, el('code', { inline: true, text: a2uiJson })));
+  assert.strictEqual(load().rowText(before), '```a2ui\n' + a2uiJson + '\n```');
+});
+
+test('ChatGPT·Gemini: 코드 블록이 있으면 innerText 대신 펜스를 살려 읽음', () => {
+  const body = el('div', {}, el('p', { text: '화면' }), el('pre', {}, el('code', { cls: ['language-a2ui'], inline: true, text: a2uiJson })));
+  body.querySelector = s => body.querySelectorAll(s)[0] || null;
+  body.innerText = '화면\na2ui\n' + a2uiJson;
+  assert.strictEqual(load().plainReplyText(body), '화면\n\n```a2ui\n' + a2uiJson + '\n```');
+});

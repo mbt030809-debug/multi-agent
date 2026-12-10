@@ -1044,7 +1044,8 @@ internal const val ROW_TEXT_JS = """
     }
     // innerText 로는 빠지거나 깨지는 것이 있는 답
     function needsRowText(node) {
-        return !!(node.querySelector && node.querySelector('ol, ul, h1, h2, h3, h4, table, blockquote, strong, b, a[href], .katex, math, [data-math]'));
+        // pre: 코드 블록(특히 a2ui)을 ``` 로 감싸 읽어야 앱이 코드·A2UI 로 그림
+        return !!(node.querySelector && node.querySelector('ol, ul, h1, h2, h3, h4, table, blockquote, strong, b, a[href], .katex, math, [data-math], pre'));
     }
     function rowWalk(node, out, inPre) {
         if (node.nodeType === 3) {
@@ -1146,7 +1147,11 @@ internal const val ROW_TEXT_JS = """
                        : /^(div|p|pre|li|ul|ol|h[1-6]|table|tr|blockquote)$/.test(tag);
         var hardBlock = /^(p|ul|ol|table)$/.test(tag) && !(/^(ul|ol)$/.test(tag) && listDepth(node) > 0);
         var BRK = hardBlock ? '\u0002' : '\u0001';
-        if (isPre) out.push('\n```\n'); else if (block) out.push(BRK);
+        // 코드의 언어가 a2ui 이면(class="language-a2ui") 펜스에 남김
+        var preLang = isPre && Array.prototype.some.call(node.querySelectorAll ? node.querySelectorAll('code') : [], function(c) {
+            return c.classList && c.classList.contains('language-a2ui');
+        }) ? 'a2ui' : '';
+        if (isPre) out.push('\n```' + preLang + '\n'); else if (block) out.push(BRK);
         var kids = node.shadowRoot ? node.shadowRoot.childNodes : node.childNodes;
         for (var i = 0; i < kids.length; i++) rowWalk(kids[i], out, inPre || isPre);
         if (isPre) out.push('\n```\n'); else if (block) out.push(BRK);
@@ -1199,6 +1204,9 @@ internal const val ROW_TEXT_JS = """
             .replace(/[ \t]+\n/g, '\n')
             .replace(/\n[ \t]+/g, '\n')
             .replace(/\n{3,}/g, '\n\n')
+            // 사이트가 코드 블록 머리에 보이는 언어 이름 a2ui (블록 바로 앞이나 첫 줄)를 펜스 언어로
+            .replace(/(^|\n)a2ui[ \t]*\n+```(?:a2ui)?[ \t]*\n/gi, '$1```a2ui\n')
+            .replace(/```(?:a2ui)?[ \t]*\n\s*a2ui[ \t]*\n/gi, '```a2ui\n')
             .replace(/\n(Text|text|plaintext|bash|shell|sh|json|kotlin|kt|python|py|js|javascript|ts|typescript|html|css|xml|yaml|yml|java|sql|diff|markdown|md)[ \t]*\n+```/g, '\n```')
             .trim()
             .replace(/\u0003/g, ' ');
