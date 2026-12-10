@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -93,6 +94,16 @@ internal fun FlowChartPanel(
     modifier: Modifier = Modifier
 ) {
     var openedId by remember { mutableStateOf<String?>(null) }
+    /** 여러 서브가 맡은 단계를 눌렀을 때 고를 세션들 */
+    var choosing by remember { mutableStateOf<List<String>>(emptyList()) }
+    /** 단계를 누르면 담당 서브로 이동. 여럿이면 고르는 창, 아직 담당이 없으면(대기) 반응 없음 */
+    fun tapStep(id: String) {
+        val ids = chart.step(id)?.let { flowStepSessions(it, sessionTitles.keys) }.orEmpty()
+        when {
+            ids.size == 1 -> onOpenSession(ids.first())
+            ids.size > 1 -> choosing = ids
+        }
+    }
     var zoomed by remember { mutableStateOf(false) }
     var overflow by remember { mutableStateOf(false) }
     val stamp = formatFlowTime(chart.updatedAt)
@@ -144,13 +155,39 @@ internal fun FlowChartPanel(
                             }
                         }
                     },
-                    onOverflow = { overflow = it }
-                ) { openedId = it }
+                    onOverflow = { overflow = it },
+                    onLongPress = { openedId = it }
+                ) { tapStep(it) }
             }
         }
     }
     if (zoomed) {
-        FlowZoomDialog(chart, sessionTitles, "프로젝트 흐름", stamp, onOpen = { openedId = it }, onDismiss = { zoomed = false })
+        FlowZoomDialog(
+            chart, sessionTitles, "프로젝트 흐름", stamp,
+            onOpen = { id ->
+                val ids = chart.step(id)?.let { flowStepSessions(it, sessionTitles.keys) }.orEmpty()
+                if (ids.isNotEmpty()) zoomed = false
+                tapStep(id)
+            },
+            onLongPress = { openedId = it },
+            onDismiss = { zoomed = false }
+        )
+    }
+    if (choosing.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { choosing = emptyList() },
+            title = { Text("열 서브 고르기", fontSize = 15.sp) },
+            text = {
+                Column {
+                    choosing.forEach { sid ->
+                        TextButton(onClick = { choosing = emptyList(); onOpenSession(sid) }) {
+                            Text(sessionTitles[sid] ?: sid, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { choosing = emptyList() }) { Text("닫기") } }
+        )
     }
     openedId?.let { id ->
         val step = chart.step(id)
@@ -170,7 +207,7 @@ internal fun FlowChartPanel(
 @Composable
 private fun FlowGraph(
     chart: FlowChart, sessionTitles: Map<String, String>, focusId: String?, capped: Boolean,
-    modifier: Modifier = Modifier, onOverflow: (Boolean) -> Unit = {}, onOpen: (String) -> Unit
+    modifier: Modifier = Modifier, onOverflow: (Boolean) -> Unit = {}, onLongPress: (String) -> Unit = {}, onOpen: (String) -> Unit
 ) {
     val columns = remember(chart) { chart.columns() }
     if (columns.isEmpty()) return
@@ -212,7 +249,8 @@ private fun FlowGraph(
                     val place = layout.places[step.id] ?: return@forEach
                     FlowNode(
                         step, sessionTitles, sc, full = !capped,
-                        Modifier.offset(geom.x(place).dp, geom.y(place).dp).size(plan.nodeW.dp, geom.nodeH.dp)
+                        Modifier.offset(geom.x(place).dp, geom.y(place).dp).size(plan.nodeW.dp, geom.nodeH.dp),
+                        onLongClick = { onLongPress(step.id) }
                     ) { onOpen(step.id) }
                 }
             }
@@ -221,16 +259,20 @@ private fun FlowGraph(
 }
 
 @Composable
-private fun FlowNode(step: FlowStep, sessionTitles: Map<String, String>, sc: Float, full: Boolean, modifier: Modifier, onClick: () -> Unit) {
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+private fun FlowNode(
+    step: FlowStep, sessionTitles: Map<String, String>, sc: Float, full: Boolean, modifier: Modifier,
+    onLongClick: () -> Unit, onClick: () -> Unit
+) {
     val (label, color) = statusStyle(step.status())
     val who = step.tasks.map { sessionTitles[it.sessionId] ?: "닫힌 세션" }.distinct()
     val stamp = formatFlowTime(step.updatedAt)
+    // 누르면 담당 서브로 이동, 길게 누르면 단계 창(이름 바꾸기·삭제 등)
     Surface(
-        onClick = onClick,
         shape = RoundedCornerShape(6.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(if (step.status() == FlowStatus.RUNNING) 2.dp else 1.dp, color.copy(alpha = 0.8f)),
-        modifier = modifier
+        modifier = modifier.clip(RoundedCornerShape(6.dp)).combinedClickable(onLongClick = onLongClick, onClick = onClick)
     ) {
         // 작은 보기: 제목 1줄 + 상태 기호·첫 담당 세션 줄. 확대 창: 제목 최대 3줄 + 같은 줄 + 날짜 줄(값이 없으면 '-')
         Column(
@@ -261,7 +303,7 @@ private fun FlowNode(step: FlowStep, sessionTitles: Map<String, String>, sc: Flo
 @Composable
 private fun FlowZoomDialog(
     chart: FlowChart, sessionTitles: Map<String, String>, title: String, stamp: String,
-    onOpen: (String) -> Unit, onDismiss: () -> Unit
+    onOpen: (String) -> Unit, onLongPress: (String) -> Unit, onDismiss: () -> Unit
 ) {
     androidx.compose.ui.window.Dialog(
         onDismissRequest = onDismiss,
@@ -305,6 +347,7 @@ private fun FlowZoomDialog(
                             scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y,
                             transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
                         ),
+                        onLongPress = onLongPress,
                         onOpen = onOpen
                     )
                 }

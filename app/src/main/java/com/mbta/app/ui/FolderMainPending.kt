@@ -71,3 +71,34 @@ internal fun FolderMainPendingPane(folderLabel: String, onPickMain: () -> Unit) 
         }
     }
 }
+
+/** 오케 서브 화면 맨 위: 눌러서 메인창으로 돌아감 (오케 폴더는 서브 탭이 없음) */
+@Composable
+internal fun SubBackBar(onBack: () -> Unit) {
+    Surface(
+        onClick = onBack,
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(
+            "← 메인", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+        )
+    }
+}
+
+/** 오케 메인창: 서브가 질문 대기 중이면 보이는 바로가기. 눌러서 그 서브로 가서 답함 */
+@Composable
+internal fun SubQuestionBar(title: String, onOpen: () -> Unit) {
+    Surface(
+        onClick = onOpen,
+        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(
+            "? $title 질문 대기 · 눌러서 답하기 →", fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onTertiaryContainer,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+        )
+    }
+}

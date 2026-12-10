@@ -57,4 +57,12 @@ class FolderTabSyncTest {
         // 일반 세션은 메인이 아님
         assertEquals(false, isFolderOrch(s("c1", "~/comic").copy(mainAiChosen = true)))
     }
+
+    @Test
+    fun `오케 폴더는 펼치지 않고 일반 폴더만 펼친다`() {
+        val orch = setOf("/a")
+        assertNull(visibleExpandedFolder("/a") { it in orch })
+        assertEquals("/b", visibleExpandedFolder("/b") { it in orch })
+        assertNull(visibleExpandedFolder(null) { true })
+    }
 }

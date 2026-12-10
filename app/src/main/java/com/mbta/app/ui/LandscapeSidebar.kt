@@ -189,7 +189,7 @@ internal fun LandscapeSidebar(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f)
                                         )
-                                        Icon(
+                                        if (!isFolderOrch(entry.folderKey)) Icon(
                                             Icons.Default.ArrowDropDown,
                                             contentDescription = if (isExpanded) "폴더 접기" else "폴더 펼치기",
                                             modifier = Modifier

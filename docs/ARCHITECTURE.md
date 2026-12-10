@@ -20,7 +20,7 @@
 | 오케를 앱에 연결 (서브 대화·상태) | `orch/OrchRunner.kt` (화면 연결은 `ui/MainScreen.kt` 의 `OrchEnv`) | 유지 | 3 완료 |
 | 폴더 오케 (배분·동시 실행·취합) | `orch/FolderOrchestrator.kt` (화면 연결은 `ui/MainScreen.kt`) | 유지 | - |
 | 폴더/오케 구분 (메인 있으면 오케) | 판정 `ui/FolderTabSync.kt` `isFolderOrch`, 아이콘·메인 없는 메인창 `ui/FolderMainPending.kt` | 유지 | - |
-| 폴더 탭 펼침 ↔ 본문 세션 맞추기 | `ui/FolderTabSync.kt`(`folderBodyTarget`, `syncedExpandedFolder`), 화면 연결은 `ui/MainScreen.kt` 의 `showFolderBody`·`clickFolder` | 유지 | - |
+| 폴더 탭 펼침 ↔ 본문 세션 맞추기 (오케 폴더는 펼치지 않음, 서브는 흐름도에서 엶) | `ui/FolderTabSync.kt`(`folderBodyTarget`, `syncedExpandedFolder`, `visibleExpandedFolder`), 서브 화면 '← 메인'·질문 바로가기 `ui/FolderMainPending.kt`, 화면 연결은 `ui/MainScreen.kt` 의 `showFolderBody`·`clickFolder` | 유지 | - |
 | 폴더 정지 범위 | `FolderOrchestrator.cancelFolder` → 순수 함수 `folderCancelTargets`(이번 오케 참여 서브 ∪ 흐름 차트에서 진행 중·질문 대기인 서브). 같은 폴더의 무관한 세션은 멈추지 않음. 이미 응답 중인 서브에는 배분하지 않고 메인 취합에 알림(`WORKER_BUSY`) | 유지 | - |
 | 세션 삭제 정리 | `ui/MainScreen.kt` `deleteSession` 이 실행 중이면 `ChatRunner.cancelSessionTask` 후 `ChatRunState.forgetSession`(작업 취소·세션별 상태 비움) | 유지 | - |
 | 예상 밖 예외 | `ChatRunner`(일반 전송)·`FolderOrchestrator.run`·`OrchRunner` 실행 코루틴이 취소는 다시 던지고 그 밖의 예외는 잡아 전송 중 표시를 풀고 `internalErrorText`(예외 종류 이름만, 메시지 미포함) 오류를 남김 | 유지 | - |
@@ -42,7 +42,7 @@
 | 새 리모트 세션의 폰 서버 켜기 (Termux `RUN_COMMAND`) | `util/TermuxRemote.kt`, 실행 스크립트 `assets/mbta-rc.sh`, 설정 화면 `ui/PhoneRemoteOption.kt` | 유지 | - |
 | 웹의 작업 중 상태 표시 | 읽기 `HeadlessWebBridge` 의 `ACTIVITY_JS`, 표시 `ui/WebActivityBar.kt`, 상태 `ChatRunState.webActivityMap` | 유지 | - |
 | 웹의 질문 카드 | 상태는 `ChatRunState.webQuestionMap` 하나 (대화 글에 저장하지 않음). 보내는 중에는 `agent/AgentGateway`, 그 밖에는 `ui/MainScreen.kt` 의 1초 확인이 읽음. 카드가 있으면 새 글은 `chat/ChatRunner` 가 대기열에 보관. 닫는 것은 사용자의 답·`건너뛰기`뿐 | 유지 | - |
-| 폴더 하위 세션의 질문 | 웹 카드는 워커가 `FolderOrchestrator` 에서 `webQuestionMap` 에 올리고(보내기 전 남은 카드는 답할 때까지 대기), CLI·API `<<ASK>>` 는 흐름 차트 `FLOW_ASKING`. 어느 것을 폴더 메인창에 보일지는 `chat/WorkerQuestionPick.kt`(이번 오케 참여 서브·차트 질문 대기만 통과, 메인 자신의 질문이 있으면 그 뒤로 미룸. 웹 질문도 차트에 질문 대기로 표시), 보이는 곳은 메인창 `SessionPane` 의 질문 패널(`workerQuestion`), 답은 `chat/WorkerQuestionAnswerer` 가 그 서브로 바로 보냄(메인 AI 를 거치지 않음). 팝업은 없음 |
+| 폴더 하위 세션의 질문 | 웹 카드는 워커가 `FolderOrchestrator` 에서 `webQuestionMap` 에 올리고(보내기 전 남은 카드는 답할 때까지 대기), CLI·API `<<ASK>>` 는 흐름 차트 `FLOW_ASKING`. 어느 것을 폴더 메인창에 보일지는 `chat/WorkerQuestionPick.kt`(이번 오케 참여 서브·차트 질문 대기만 통과, 메인 자신의 질문이 있으면 그 뒤로 미룸. 웹 질문도 차트에 질문 대기로 표시), 메인창에는 바로가기(`SubQuestionBar`)만 보이고 답은 그 서브 화면에서 함(CLI 는 `MainScreen.trackSubAnswer` 가 흐름도 단계 상태를 맞춤). `chat/WorkerQuestionAnswerer` 는 화면에서 쓰지 않음 |
 | 입력창 위 알림 줄의 모양 (연결 끊김·답변 멈춤·질문·권한) | `ui/NoticeBar.kt` — 새 알림 줄도 이것을 씀 | 유지 | - |
 | Antigravity(agy) 리모트 켜기·`재실행`·켜짐 확인 | `assets/mbta-agy.sh` (Claude Code 는 `mbta-rc.sh`), 호출은 `util/TermuxRemote.kt` | 유지 | - |
 | 로컬 브릿지 켜기 (`브릿지 꺼짐` 줄의 `켜기`) | `assets/mbta-bridge.sh`, `ui/ReconnectBar.kt` 의 `BridgeBar` | 유지 | - |

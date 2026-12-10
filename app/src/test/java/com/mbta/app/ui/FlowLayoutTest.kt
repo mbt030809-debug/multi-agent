@@ -216,4 +216,15 @@ class FlowLayoutTest {
         assertEquals(Color.White, flowLineColor(0.5f, ink))
         assertEquals(Color.White, flowLineColor(0.01f, Color(0xFFF0F2FA)))
     }
+
+    @Test
+    fun `단계를 누르면 담당 서브로 가고 여럿이면 모두, 없거나 닫힌 세션은 빠진다`() {
+        val c = chartOf(FlowNewStep("a", "가"))
+        val step = c.step("a")!!.copy(tasks = listOf(
+            com.mbta.app.model.FlowTask("w1", "일1"), com.mbta.app.model.FlowTask("w2", "일2"),
+            com.mbta.app.model.FlowTask("w1", "일3"), com.mbta.app.model.FlowTask("gone", "일4")
+        ))
+        assertEquals(listOf("w1", "w2"), flowStepSessions(step, setOf("w1", "w2")))
+        assertEquals(emptyList<String>(), flowStepSessions(c.step("a")!!, setOf("w1")))
+    }
 }

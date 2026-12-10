@@ -23,6 +23,9 @@ internal fun folderBodyTarget(
  * 본문이 바뀐 뒤의 펼친 폴더 탭. 펼친 탭이 없으면 그대로(null).
  * 있으면 본문이 속한 폴더로 맞춤 (폴더 메인창이면 그 폴더, 단독 세션이면 접음)
  */
+/** 화면에 펼쳐 보일 폴더. 오케 폴더는 펼치지 않음(서브 탭 없이 흐름도에서 서브를 엶) */
+internal fun visibleExpandedFolder(expanded: String?, isOrch: (String) -> Boolean): String? = expanded?.takeUnless(isOrch)
+
 internal fun syncedExpandedFolder(
     expanded: String?,
     activeFolderKey: String?,
