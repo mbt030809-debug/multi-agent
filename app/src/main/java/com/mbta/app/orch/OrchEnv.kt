@@ -1,0 +1,25 @@
+package com.mbta.app.orch
+
+import com.mbta.app.agent.AgentReply
+import com.mbta.app.model.AgentSession
+import com.mbta.app.model.AiConnection
+import com.mbta.app.model.Project
+
+/** 폴더 오케가 화면 값·기기 기능을 쓰는 통로 */
+interface OrchEnv {
+    fun connectionList(): List<AiConnection>
+    fun enabledConnections(): List<AiConnection>
+    fun projectFor(session: AgentSession): Project
+    fun projectContextOn(): Boolean
+    fun wikiRagOn(): Boolean
+    fun currentActiveSessionId(): String
+    fun toast(message: String, long: Boolean)
+    fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>)
+    fun recordReplyUsage(conn: AiConnection, reply: AgentReply)
+    fun sendNextQueued(session: AgentSession, conn: AiConnection, prompt: String)
+    suspend fun fetchGlobalRules(): String = ""
+    /** 폴더 오케가 새로 만들 서브들의 AI·모델을 사용자에게 고르게 함(순서대로). 기본은 메인 연결·모델 */
+    suspend fun pickNewWorkerModels(
+        mainSessionId: String, specs: List<NewWorkerSpec>, mainConn: AiConnection, mainModel: String
+    ): List<Pair<AiConnection, String>> = specs.map { mainConn to mainModel }
+}

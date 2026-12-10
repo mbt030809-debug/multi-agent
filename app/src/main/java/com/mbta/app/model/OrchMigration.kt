@@ -42,3 +42,10 @@ fun migrateSessionOrch(sessions: List<AgentSession>, newId: () -> String = { "se
     }
     return out
 }
+
+/** 오케 폴더의 서브인지 (같은 폴더에 다른 폴더 메인이 있음). 서브는 커밋·푸시·빌드를 못 함 */
+fun isOrchSub(session: AgentSession, sessions: List<AgentSession>): Boolean {
+    if (session.isFolderMain) return false
+    val key = session.groupFolderKey().ifBlank { return false }
+    return sessions.any { it.isFolderMain && it.id != session.id && it.groupFolderKey() == key }
+}

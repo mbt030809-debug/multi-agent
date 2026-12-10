@@ -1250,6 +1250,12 @@ def build_knowledge_graph(limit=40, center=""):
 
 
 WIKI_MCP_SERVER = "mbta_wiki"
+
+# 오케 서브(no_ship)는 커밋·푸시·빌드를 못 함: 여럿이 동시에 하면 로그가 꼬이므로 메인만 함
+NO_SHIP_RULE = ("[오케 서브 규칙] 너는 오케스트레이션의 서브다. git commit·push, gh workflow·release, gradle 빌드, APK 만들기는 하지 마라. "
+                "파일 수정까지만 하고, 커밋·빌드가 필요하면 결과 보고에 적어 메인에게 넘겨라.")
+NO_SHIP_TOOLS = ["Bash(git commit:*)", "Bash(git push:*)", "Bash(git tag:*)", "Bash(gh workflow:*)", "Bash(gh release:*)",
+                 "Bash(gradle:*)", "Bash(./gradlew:*)", "Bash(gradlew:*)"]
 WIKI_MCP_TOOLS = [
     {
         "name": "wiki_search",
@@ -3262,6 +3268,8 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             sys_prompt = ASK_SYSTEM_PROMPT + (("\n\n" + extra_sys) if extra_sys else "")
             if data.get("wiki_mcp"):
                 sys_prompt += "\n\n" + wiki_guide()
+            if data.get("no_ship"):
+                sys_prompt += "\n\n" + NO_SHIP_RULE
             # 아주 큰 프롬프트는 인자로 넘기면 OS 한도를 넘어 실행조차 안 되므로 표준입력으로 보냄
             via_stdin = prompt_too_big_for_argv(prompt)
             cmd = ["claude", "-p"] + ([] if via_stdin else [prompt]) + ["--output-format", "stream-json", "--verbose",
@@ -3275,6 +3283,9 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                 # 위키를 도구로 줌: 필요할 때만 AI 가 직접 부름 (읽기 전용이라 허용 목록에 넣어 권한 질문이 뜨지 않게 함)
                 cmd.extend(["--mcp-config", wiki_mcp_config(),
                             "--allowedTools", f"mcp__{WIKI_MCP_SERVER}__wiki_search", f"mcp__{WIKI_MCP_SERVER}__wiki_read", f"mcp__{WIKI_MCP_SERVER}__wiki_write"])
+            if data.get("no_ship"):
+                # 권한 건너뛰기 상태에서도 거부 규칙은 적용됨
+                cmd.extend(["--disallowedTools"] + NO_SHIP_TOOLS)
             if data.get("skip_permissions"):
                 cmd.append("--dangerously-skip-permissions")
             elif permission_mode in ("plan", "acceptEdits", "auto", "default", "bypassPermissions", "dontAsk"):
@@ -3333,6 +3344,8 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             model = normalize_agy_model(data.get("model") or "")
             permission_mode = (data.get("permission_mode") or "").strip()
             agy_sys = (data.get("system_prompt") or "").strip()
+            if data.get("no_ship"):
+                agy_sys = (agy_sys + "\n\n" + NO_SHIP_RULE).strip()
             if agy_sys:
                 prompt = agy_sys + "\n\n" + prompt
             if prompt_too_big_for_argv(prompt):

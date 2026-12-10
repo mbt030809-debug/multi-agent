@@ -17,7 +17,7 @@ Kotlin 빌드와 단위 테스트는 CI 에서 합니다. Termux 에는 `gradle`
 
 ```bash
 gradle testDebugUnitTest
-gradle testDebugUnitTest --tests 'com.mbta.app.orch.ConductorTest'
+gradle testDebugUnitTest --tests 'com.mbta.app.orch.FolderOrchestratorTest'
 gradle assembleRelease
 ```
 
@@ -49,7 +49,7 @@ gh run download <run-id> -n MbtA-release-apk -D _work/apk-<버전>
 메시지 한 건의 흐름:
 
 1. `ui/MainScreen.kt` 가 `SessionRepository`, `ChatRunState`, `AgentGateway` 를 만들고 `ChatEnv` 를 구현합니다.
-2. 일반 대화는 `chat/ChatRunner`(대기열·중지·재시도·알림), 오케스트레이션은 `orch/Conductor` + `ConductorProtocol` 이 처리합니다.
+2. 일반 대화는 `chat/ChatRunner`(대기열·중지·재시도·알림), 오케스트레이션은 폴더 메인 세션에서 `orch/FolderOrchestrator` 가 처리합니다(계획 → 서브 실행 → 취합, 라운드 반복).
 3. 모든 AI 요청은 `AgentGateway.ask(AgentRequest)` 를 지납니다. 연결 종류에 따라 `WebPort`(숨은 WebView) 또는 `DirectPort`(API·CLI 브리지)로 갑니다. 실제 구현은 `agent/AppAgentPorts.kt` 이고, 단위 테스트는 이 인터페이스들(`WebPort`, `DirectPort`, `ChatEnv`, `SessionStorage`)을 가짜로 바꿔 씁니다.
 
 상태에서 주의할 점:

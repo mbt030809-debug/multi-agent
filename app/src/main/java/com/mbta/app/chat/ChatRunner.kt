@@ -1,5 +1,6 @@
 package com.mbta.app.chat
 
+import com.mbta.app.model.isOrchSub
 import com.mbta.app.model.InterruptedMessages
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Mutex
@@ -28,7 +29,7 @@ import java.util.UUID
 
 /**
  * 일반 대화 실행: 전송·대기열·중지·자동 재시도·알림.
- * 화면 값과 안드로이드 기능은 [ChatEnv] 로만 받는다. 오케스트레이션 분기는 [ChatEnv.startOrchestration] 로 넘긴다.
+ * 화면 값과 안드로이드 기능은 [ChatEnv] 로만 받는다. 폴더 오케 분기는 [ChatEnv.startFolderOrchestration] 로 넘긴다.
  */
 class ChatRunner(
     private val repo: SessionRepository,
@@ -103,10 +104,6 @@ class ChatRunner(
         }
         if (session.isFolderMain && !text.startsWith("@")) {
             env.startFolderOrchestration(session, conn, textRaw, text)
-            return
-        }
-        if (session.isOrchestration && !text.startsWith("@")) {
-            env.startOrchestration(session, conn, textRaw, text)
             return
         }
         sendGeneral(session, conn, textRaw, text)
@@ -263,7 +260,8 @@ class ChatRunner(
             cliSessionId = session.cliSessionId,
             effort = session.selectedEffort,
             skipPermissions = session.skipPermissions,
-            requestId = requestId
+            requestId = requestId,
+            noShip = isOrchSub(session, repo.sessions)
         )
 
         val listener = object : AgentListener {
@@ -375,7 +373,7 @@ class ChatRunner(
             val rereadable = targetConn.kind == ConnectionKind.REMOTE_CONTROL
             val deferError = error != null && rereadable &&
                 (!env.isAppForeground() || env.currentActiveSessionId() != session.id)
-            val mismatch = if (com.mbta.app.orch.ConductorProtocol.modelMismatch(effectiveConn.model, reply.servedModel)) {
+            val mismatch = if (modelMismatch(effectiveConn.model, reply.servedModel)) {
                 "\n\n⚠️ 모델 불일치: 선택 ${effectiveConn.model} → 실제 ${reply.servedModel}"
             } else ""
             val assistantMsg = ChatMessage(
@@ -578,11 +576,6 @@ class ChatRunner(
                 return@launch
             }
             val shown = when {
-                error == null && session.isOrchestration -> {
-                    // 지휘 중 앱이 닫혀 되받은 메인의 답: 지침 블록은 숨기고, 지휘는 멈춘 것을 알림
-                    val visible = com.mbta.app.orch.ConductorProtocol.hideBlock(reply.text).ifBlank { "(응답 없음)" }
-                    visible + "\n\n⚠️ 앱이 중간에 닫혀 지휘가 멈췄습니다. 위는 메인이 그때까지 쓴 답입니다. 이어서 하려면 '계속'이라고 보내세요."
-                }
                 error == null -> reply.text.ifBlank { "(응답 없음)" }
                 // 브릿지가 작업을 잃은 경우(브릿지 재시작 등)에는 다시 보내도록 안내
                 else -> "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요."
@@ -765,4 +758,14 @@ internal fun roleRequests(messages: List<ChatMessage>): List<String> {
     val later = asked.drop(3)
     val step = (later.size / 5).coerceAtLeast(1)
     return summary + (asked.take(3) + later.filterIndexed { i, _ -> i % step == 0 }.take(5)).map { it.take(150) }
+}
+
+/** 선택한 모델과 실제 사용된 모델이 다른지 (패밀리 이름 기준) */
+internal fun modelMismatch(requested: String, served: String): Boolean {
+    val r = requested.trim().lowercase()
+    val s = served.trim().lowercase()
+    if (r.isEmpty() || s.isEmpty()) return false
+    if (s.contains(r) || r.contains(s)) return false
+    val family = listOf("opus", "sonnet", "haiku", "fable").firstOrNull { r.contains(it) } ?: return false
+    return !s.contains(family)
 }

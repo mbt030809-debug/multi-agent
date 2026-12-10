@@ -47,4 +47,16 @@ class OrchMigrationTest {
         val list = listOf(AgentSession(id = "a", title = "a"))
         assertSame(list, migrateSessionOrch(list, ids))
     }
+
+    @Test
+    fun `같은 폴더에 메인이 있는 다른 세션만 서브다`() {
+        val main = AgentSession(id = "m", title = "메인", workDir = "/f/a", isFolderMain = true)
+        val sub = AgentSession(id = "s", title = "서브", workDir = "/f/a")
+        val other = AgentSession(id = "o", title = "남", workDir = "/f/b")
+        val all = listOf(main, sub, other)
+        assertTrue(isOrchSub(sub, all))
+        assertFalse(isOrchSub(main, all))
+        assertFalse(isOrchSub(other, all))
+        assertFalse(isOrchSub(AgentSession(id = "n", title = "폴더 없음"), all))
+    }
 }

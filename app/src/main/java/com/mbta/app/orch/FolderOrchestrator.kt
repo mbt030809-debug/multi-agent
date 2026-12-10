@@ -498,6 +498,7 @@ class FolderOrchestrator(
                                     cliSessionId = worker.cliSessionId,
                                     effort = worker.selectedEffort,
                                     skipPermissions = worker.skipPermissions,
+                                    noShip = true,
                                     wikiTools = !isWebW && env.wikiRagOn() && WikiLookup.hasNativeTools(effWConn)
                                 )
                                 // 웹 질문 카드는 그 세션 화면과 폴더 메인창의 질문창에 띄움 (일반 대화와 같은 방식)

@@ -43,13 +43,19 @@
 
 ## 작업 기록
 
+### 2026-12-10: 오케 개편 D단계 — 빌드·커밋은 메인만, 예전 세션 오케 실행기 삭제 (0.8.72-test221, 348)
+
+- 삭제(사용자 지목): `orch/OrchRunner.kt`, `orch/Conductor.kt`, `orch/ConductorProtocol.kt`, `ConductorTest.kt`. `OrchEnv` 는 `orch/OrchEnv.kt` 로(워크트리 함수 뺌), `modelMismatch` 는 `ChatRunner.kt` 로. `ChatEnv.startOrchestration` 과 ChatRunner 의 세션 오케 분기 제거
+- 서브는 커밋·푸시·빌드 금지: 폴더 오케 워커 요청과 오케 폴더 서브의 일반 대화에 `noShip` → 브리지가 Claude CLI 에 `--disallowedTools`(git commit/push/tag, gh workflow/release, gradle) + 규칙 글, agy 는 규칙 글만(도구 차단 옵션 없음)
+- 시험: 브리지 `test_wiki_mcp.py` no_ship 2건 통과(위키 시험 9건 실패는 변경 전에도 같음), `OrchMigrationTest` isOrchSub, `ChatRunnerTest` modelMismatch. **브리지는 Termux 에서 다시 시작해야 적용**. 폰 확인 안 함
+- 남음: SessionPane 의 예전 세션 오케 화면(서브 연결 창·서브 실행 목록)은 진입점이 없어 죽은 코드
+
 ### 2026-12-10: 오케 개편 C단계 — 라운드 자동 반복, 한 단계 한 서브, 세션 오케 옮기기 (0.8.72-test220, 347)
 
 - 라운드: 메인 취합 답이 다음 배분 JSON 이면 자동으로 다음 라운드(최대 5). 질문 대기 서브가 있으면 멈추고, 사용자가 그 서브에서 답해 서브가 끝나면 메인에 결과를 보내 이어 감(`trackSubAnswer`, `subAnsweredNote`)
 - 한 단계 = 한 서브(사용자 규칙): 같은 단계를 두 서브가 맡지 않음, 한 서브는 여러 단계 가능. `FlowChart.assign` 이 담당을 교체, 계획은 기존 담당에게 몰아줌. 흐름도 탭의 "어느 서브로" 선택 창 없앰
 - 예전 세션 오케(세션 안 서브)는 앱 시작 시 폴더 오케로 옮김(폴더 메인 + 서브 세션, 대화 기록 유지). 새 세션 창·세션 화면 오케 버튼도 폴더 오케로
 - 시험: `FolderOrchestratorTest` 라운드 2건, `OrchMigrationTest`, `FlowChartTest` 담당 1명. 폰 확인 안 함
-- 남음: 진입점 없어진 `OrchRunner`·`Conductor`·`ConductorProtocol` 삭제(사용자 지목 필요), D단계(빌드·커밋은 메인만: 브리지 거부)
 
 ### 2026-12-10: 오케 개편 B단계 — 메인 계획대로 서브 자동 생성, 만들기 전 AI·모델 선택 (0.8.72-test219, 346)
 

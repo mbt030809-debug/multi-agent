@@ -63,7 +63,6 @@ class ChatRunnerTest {
     private class FakeEnv(private val conn: AiConnection) : ChatEnv {
         val notices = mutableListOf<String>()
         val usage = mutableListOf<AgentReply>()
-        val orchestrated = mutableListOf<String>()
         var projects = mapOf("p" to Project(id = "p", name = "내 프로젝트", memoryText = "세션 프로젝트 지침"))
         var contextOn = false
         var wiki = ""
@@ -91,7 +90,6 @@ class ChatRunnerTest {
             return acceptInsert
         }
         override suspend fun cancelBridgeSession(sessionId: String) {}
-        override fun startOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String) { orchestrated.add(text) }
         override val webCancelDelayMs = 0L
     }
 
@@ -117,11 +115,10 @@ class ChatRunnerTest {
     private class Fixture(
         scope: CoroutineScope,
         conn: AiConnection,
-        orchestration: Boolean = false,
         web: WebPort = NoWeb(),
         initial: AgentSession? = null
     ) {
-        val repo = SessionRepository(FakeStorage(listOf(initial ?: AgentSession(id = "s", projectId = "p", title = "t", connectionId = conn.id, isOrchestration = orchestration))))
+        val repo = SessionRepository(FakeStorage(listOf(initial ?: AgentSession(id = "s", projectId = "p", title = "t", connectionId = conn.id))))
         val state = ChatRunState()
         val direct = ManualDirect()
         val env = FakeEnv(conn)
@@ -445,15 +442,6 @@ class ChatRunnerTest {
     }
 
     @Test
-    fun orchestrationSessionIsHandedOverAndAttachmentMarkerIsRemoved() = runBlocking {
-        val f = Fixture(this, api, orchestration = true)
-        f.runner.send(f.session, api, "해줘<<ATT>>파일 본문<</ATT>>")
-        assertEquals(listOf("해줘"), f.env.orchestrated)
-        assertTrue(f.direct.requests.isEmpty())
-        assertFalse(f.state.sendingMap["s"] == true)
-    }
-
-    @Test
     fun bridgeSendCarriesRequestIdAndKeepsItUntilTheAnswerArrives() = runBlocking {
         val f = Fixture(this, bridge)
         f.runner.send(f.session, bridge, "안녕")
@@ -528,19 +516,6 @@ class ChatRunnerTest {
         assertEquals("", f.session.pendingRequestId)
         assertTrue(f.env.notices.any { it.contains("응답 완료") })
         assertEquals(1, f.direct.requests.size)
-    }
-
-    @Test
-    fun reattachOfOrchestrationShowsMainsAnswerWithoutBlockAndExplainsTheStop() = runBlocking {
-        val f = Fixture(this, bridge, initial = interruptedBridgeSession("req_o").copy(isOrchestration = true))
-        f.runner.reattach(f.session, bridge)
-        until { f.direct.replies.size == 1 }
-        f.direct.replies[0].complete(AgentReply("먼저 조사하겠습니다.\n[[SUBAGENTS]]\n[{\"id\":\"s1\",\"task\":\"조사\"}]\n[[/SUBAGENTS]]"))
-        until { f.state.sendingMap["s"] == false }
-        val shown = f.texts.last()
-        assertTrue(shown.startsWith("먼저 조사하겠습니다."))
-        assertTrue(!shown.contains("SUBAGENTS") && shown.contains("'계속'"))
-        assertEquals("", f.session.pendingRequestId)
     }
 
     @Test
@@ -820,5 +795,12 @@ class ChatRunnerTest {
         assertFalse(state.folderActiveWorkerIds.containsKey("s"))
         assertEquals(setOf("w"), state.folderActiveWorkerIds["m"])
         assertEquals(true, state.sendingMap["다른"])
+    }
+
+    @Test
+    fun modelMismatchComparesFamilies() {
+        assertTrue(modelMismatch("opus", "claude-sonnet-5-5"))
+        assertFalse(modelMismatch("sonnet", "claude-sonnet-5-5"))
+        assertFalse(modelMismatch("", "claude-sonnet-5-5"))
     }
 }

@@ -157,8 +157,6 @@ import com.mbta.app.network.GitBridgeClient
 import com.mbta.app.util.AppUpdater
 import com.mbta.app.util.UpdateInfo
 import com.mbta.app.orch.OrchEnv
-import com.mbta.app.orch.OrchRunner
-import com.mbta.app.orch.OrchWorktree
 import com.mbta.app.agent.WebDiagnostics
 import com.mbta.app.model.WebQueries
 import com.mbta.app.webview.HeadlessWebBridge
@@ -494,12 +492,6 @@ fun MainScreen(
         override fun recordReplyUsage(conn: AiConnection, reply: AgentReply) = recordUsage(conn, reply)
         override fun sendNextQueued(session: AgentSession, conn: AiConnection, prompt: String) =
             chatRunner.send(session, conn, prompt)
-        override suspend fun createWorktree(baseDir: String, name: String): OrchWorktree? =
-            GitBridgeClient.createWorktreeInfo(baseDir, name)?.let { OrchWorktree(it.worktreePath, it.branch, it.baseCwd) }
-        override suspend fun mergeWorktree(baseDir: String, wtPath: String, branch: String): Pair<Boolean, String> =
-            GitBridgeClient.mergeWorktree(baseDir, wtPath, branch, removeAfter = true)
-        override suspend fun removeWorktree(baseDir: String, wtPath: String, branch: String): Pair<Boolean, String> =
-            GitBridgeClient.removeWorktree(baseDir, wtPath, branch)
         override suspend fun fetchGlobalRules(): String = loadGlobalRulesForSend()
         override suspend fun pickNewWorkerModels(
             mainSessionId: String, specs: List<com.mbta.app.orch.NewWorkerSpec>, mainConn: AiConnection, mainModel: String
@@ -509,7 +501,6 @@ fun MainScreen(
             return try { req.result.await() } finally { workerPicks.remove(req) }
         }
     }
-    val orchRunner = OrchRunner(sessionRepo, chatState, gateway, scope, orchEnv)
     val sessionCompactor = com.mbta.app.chat.SessionCompactor(
         repo = sessionRepo,
         state = chatState,
@@ -537,14 +528,6 @@ fun MainScreen(
         compactor = sessionCompactor
     )
 
-    fun runOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String) =
-        orchRunner.run(session, conn, textRaw, text)
-
-    fun stopSubagentRun(sessionId: String, runId: String) = orchRunner.stopSubagentRun(sessionId, runId)
-    fun retrySubagentRun(sessionId: String, runId: String) = orchRunner.retrySubagentRun(sessionId, runId)
-    fun mergeSubagentWorktree(sessionId: String, runId: String) = orchRunner.mergeSubagentWorktree(sessionId, runId)
-    fun removeSubagentWorktree(sessionId: String, runId: String) = orchRunner.removeSubagentWorktree(sessionId, runId)
-
     var isAppForegroundState by remember { mutableStateOf(true) }
 
     // 일반 대화 러너가 화면 값·안드로이드 기능을 읽는 통로 (값은 호출 시점의 최신 값)
@@ -567,8 +550,6 @@ fun MainScreen(
         override suspend fun cancelBridgeSession(sessionId: String) {
             GitBridgeClient.cancelSession(sessionId)
         }
-        override fun startOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String) =
-            runOrchestration(session, conn, textRaw, text)
         override fun startFolderOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String) =
             folderOrchestrator.run(session, conn, textRaw, text)
         override fun cancelFolderOrchestration(session: AgentSession) =
@@ -1969,11 +1950,7 @@ fun MainScreen(
                     onRunFolderPlanNow = {
                         folderOrchestrator.runNow(targetSess.id)
                     },
-                    onStopSubagent = { runId -> stopSubagentRun(targetSess.id, runId) },
                     onResetSubagents = { resetSubConversations(targetSess.id) },
-                    onRetrySubagent = { runId -> retrySubagentRun(targetSess.id, runId) },
-                    onMergeSubagentWorktree = { runId -> mergeSubagentWorktree(targetSess.id, runId) },
-                    onRemoveSubagentWorktree = { runId -> removeSubagentWorktree(targetSess.id, runId) },
                     onCompactSession = { compactSession(targetSess.id) },
                     onCompactFolder = { compactFolderTeam(targetSess) },
                     compactingSince = compactingMap[targetSess.id] ?: 0L,

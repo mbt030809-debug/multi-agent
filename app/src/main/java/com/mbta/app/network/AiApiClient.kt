@@ -253,7 +253,8 @@ object AiApiClient {
         systemPrompt: String = "",
         requestId: String = "",
         reattach: Boolean = false,
-        wikiTools: Boolean = false
+        wikiTools: Boolean = false,
+        noShip: Boolean = false
     ): AiReply = withContext(Dispatchers.IO) {
         if (connection.kind != ConnectionKind.TERMUX_CLI &&
             connection.kind != ConnectionKind.REMOTE_CONTROL &&
@@ -271,7 +272,7 @@ object AiApiClient {
                 ConnectionKind.OPENAI_API -> sendOpenAi(connection, history, userMessage, effort, wikiTools && WikiTools.available(), systemPrompt)
                 ConnectionKind.GEMINI_API -> sendGemini(connection, history, userMessage, effort, wikiTools && WikiTools.available(), systemPrompt)
                 ConnectionKind.TERMUX_CLI -> sendTermuxCli(connection, userMessage)
-                ConnectionKind.REMOTE_CONTROL -> sendRemoteControl(connection, history, userMessage, sessionId, cwd, cliSessionId, effort, skipPermissions, systemPrompt, requestId, reattach, wikiTools)
+                ConnectionKind.REMOTE_CONTROL -> sendRemoteControl(connection, history, userMessage, sessionId, cwd, cliSessionId, effort, skipPermissions, systemPrompt, requestId, reattach, wikiTools, noShip)
                 else -> AiReply(text = "", error = "지원하지 않는 연결 형식입니다.")
             }
         } catch (e: CancellationException) {
@@ -630,7 +631,8 @@ object AiApiClient {
         systemPrompt: String = "",
         requestId: String = "",
         reattach: Boolean = false,
-        wikiTools: Boolean = false
+        wikiTools: Boolean = false,
+        noShip: Boolean = false
     ): AiReply {
         val url = connection.endpointUrl.ifBlank { defaultEndpointFor(ConnectionKind.REMOTE_CONTROL) }
         val isLocalBridge = (url.contains("127.0.0.1:8765/agy") || url.contains("127.0.0.1:8765/claude") ||
@@ -665,6 +667,7 @@ object AiApiClient {
             if (wikiTools && bridgeEndpoint == "/claude") {
                 put("wiki_mcp", JsonPrimitive(true))
             }
+            if (noShip) put("no_ship", JsonPrimitive(true))
             if (skipPermissions) {
                 put("skip_permissions", JsonPrimitive(true))
                 put("permission_mode", JsonPrimitive("auto"))

@@ -16,18 +16,18 @@
 | 중단된 작업의 진행 표시 정리 | `model/InterruptedMessages.kt` | 유지 | - |
 | 컨텍스트 압축 (세션 하나·폴더 팀 전체·오케 종료 뒤 자동) | 실행 `chat/SessionCompactor.kt`, 판정·요약 글 `chat/ContextCompaction.kt` | 유지 | - |
 | 일반 대화의 대기열·중지·재시도·알림 | `chat/ChatRunner.kt` (화면 연결은 `ui/MainScreen.kt` 의 `ChatEnv`) | 유지 | 3-2 완료 |
-| 오케 지휘 규칙·반복 | `orch/Conductor.kt`, `orch/ConductorProtocol.kt` | 유지 | - |
-| 오케를 앱에 연결 (서브 대화·상태) | `orch/OrchRunner.kt` (화면 연결은 `ui/MainScreen.kt` 의 `OrchEnv`) | 유지 | 3 완료 |
+| 오케를 앱에 연결 | `orch/OrchEnv.kt` (구현은 `ui/MainScreen.kt` 의 `orchEnv`) | 유지 | - |
 | 폴더 오케 (배분·동시 실행·취합) | `orch/FolderOrchestrator.kt` (화면 연결은 `ui/MainScreen.kt`) | 유지 | - |
 | 오케 라운드 반복 | `FolderOrchestrator.run(round, presetPlan)`: 취합 답이 배분 JSON 이면(`planHasAssignments`) 다음 라운드 자동 실행(최대 `MAX_ROUNDS`=5). 질문 대기 서브·대기열이 있으면 멈춤. 서브가 질문에 답을 받고 끝나면 `MainScreen.trackSubAnswer` 가 `subAnsweredNote` 로 메인에 이어서 보냄 | 유지 | - |
+| 빌드·커밋은 메인만 | 서브 요청에 `AgentRequest.noShip`(폴더 오케 워커는 항상, 일반 대화는 `model.isOrchSub`) → `AiApiClient` 가 `no_ship` 을 보냄 → `scripts/mbta-bridge.py` 가 Claude CLI 에 `--disallowedTools`(`NO_SHIP_TOOLS`)와 규칙 글(`NO_SHIP_RULE`)을, agy 에는 규칙 글만 붙임 | 유지 | - |
 | 한 단계 = 한 서브 | `FlowChart.assign`(단계 담당 1명으로 교체), 계획 단계에서 `stepOwners` 로 기존 담당에게 몰아줌, 흐름도 탭은 `flowStepOwner` 로 선택 창 없이 바로 이동 | 유지 | - |
-| 세션 오케 → 폴더 오케 옮기기 | `model/OrchMigration.kt`(`migrateSessionOrch`, `subSessionFrom`), 앱 시작 시 `MainScreen` 에서 1회. 새 세션 창·세션 화면의 오케 버튼도 폴더 오케로 감. 예전 `OrchRunner`·`Conductor` 경로는 진입점이 없음(삭제 대기) | 유지 | - |
+| 세션 오케 → 폴더 오케 옮기기 | `model/OrchMigration.kt`(`migrateSessionOrch`, `subSessionFrom`), 앱 시작 시 `MainScreen` 에서 1회. 새 세션 창·세션 화면의 오케 버튼도 폴더 오케로 감. 예전 세션 오케 실행기(`OrchRunner`·`Conductor`)는 삭제됨 | 유지 | - |
 | 서브 자동 생성 (메인 계획의 `newWorkers`) | 해석 `FolderOrchestrator.parseNewWorkers`, AI·모델 선택 통로 `OrchEnv.pickNewWorkerModels`, 선택 창 `ui/FolderMainPickerDialog.kt` `WorkerModelPickerDialogs`(요청 줄 `MainScreen.workerPicks`) | 유지 | - |
 | 폴더/오케 구분 (메인 있으면 오케) | 판정 `ui/FolderTabSync.kt` `isFolderOrch`, 아이콘·메인 없는 메인창 `ui/FolderMainPending.kt` | 유지 | - |
 | 폴더 탭 펼침 ↔ 본문 세션 맞추기 (오케 폴더는 펼치지 않음, 서브는 흐름도에서 엶) | `ui/FolderTabSync.kt`(`folderBodyTarget`, `syncedExpandedFolder`, `visibleExpandedFolder`), 서브 화면 '← 메인'·질문 바로가기 `ui/FolderMainPending.kt`, 화면 연결은 `ui/MainScreen.kt` 의 `showFolderBody`·`clickFolder` | 유지 | - |
 | 폴더 정지 범위 | `FolderOrchestrator.cancelFolder` → 순수 함수 `folderCancelTargets`(이번 오케 참여 서브 ∪ 흐름 차트에서 진행 중·질문 대기인 서브). 같은 폴더의 무관한 세션은 멈추지 않음. 이미 응답 중인 서브에는 배분하지 않고 메인 취합에 알림(`WORKER_BUSY`) | 유지 | - |
 | 세션 삭제 정리 | `ui/MainScreen.kt` `deleteSession` 이 실행 중이면 `ChatRunner.cancelSessionTask` 후 `ChatRunState.forgetSession`(작업 취소·세션별 상태 비움) | 유지 | - |
-| 예상 밖 예외 | `ChatRunner`(일반 전송)·`FolderOrchestrator.run`·`OrchRunner` 실행 코루틴이 취소는 다시 던지고 그 밖의 예외는 잡아 전송 중 표시를 풀고 `internalErrorText`(예외 종류 이름만, 메시지 미포함) 오류를 남김 | 유지 | - |
+| 예상 밖 예외 | `ChatRunner`(일반 전송)·`FolderOrchestrator.run` 실행 코루틴이 취소는 다시 던지고 그 밖의 예외는 잡아 전송 중 표시를 풀고 `internalErrorText`(예외 종류 이름만, 메시지 미포함) 오류를 남김 | 유지 | - |
 | 프로젝트 흐름 차트 (폴더당 1개) | 데이터·상태·변경 규칙 `model/FlowChart.kt`, 메인 AI 안내·답 읽기 `orch/FlowPatchParser.kt`, 화면 `ui/FlowChartPanel.kt`(작은 보기[제목 1줄 + 세션 줄 노드. 확대 창은 같은 나무 배치를 원래 크기·제목 3줄·날짜 줄로 그림, 폭·높이 상한 160dp 안에 아래 한도 없이 배율로 줄여 맞춤, 스크롤 없음]·두 손가락 확대 창·차트·단계별 수정 날짜·흰 연결선), 손그림 방식 나무 배치(`flowTreeLayout`: 첫 갈래는 같은 줄, 나머지는 아래 빈 줄)·연결선 경로(`flowRoutes`: 선마다 틈 통로 배정, 노드에서 간격 유지, 다른 관계 선분 비공유)·노드 높이·맞춤 배율·날짜 서식 계산 `ui/FlowLayout.kt`, 저장은 폴더 메인 세션 | 유지 | - |
 | 세션 전달 (요약 → 다른 세션에 전달, 원래 대화 유지) | `chat/HandoffRunner.kt`, `chat/HandoffText.kt`, 창은 새 세션 창 + `ui/TransferUi.kt` | 유지 | - |
 | 웹·CLI 에서 다시 읽은 대화를 앱 대화에 반영 | `chat/RemoteMerge.kt`, 읽는 시점은 `ui/MainScreen.kt` | 유지 | - |

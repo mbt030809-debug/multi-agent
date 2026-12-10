@@ -134,6 +134,19 @@ class ClaudeCommand(unittest.TestCase):
         self.assertNotIn("--mcp-config", cmd)
         self.assertNotIn("--allowedTools", cmd)
 
+    def test_no_ship_이면_커밋_푸시_빌드를_막고_규칙을_알린다(self):
+        cmd = self.claude(no_ship=True, skip_permissions=True)
+        i = cmd.index("--disallowedTools")
+        tools = cmd[i + 1:cmd.index("--dangerously-skip-permissions")]
+        self.assertIn("Bash(git commit:*)", tools)
+        self.assertIn("Bash(git push:*)", tools)
+        self.assertIn("Bash(gh workflow:*)", tools)
+        self.assertIn("오케 서브 규칙", cmd[cmd.index("--append-system-prompt") + 1])
+        self.assertEqual(cmd[2], "안녕")
+
+    def test_no_ship_이_없으면_막지_않는다(self):
+        self.assertNotIn("--disallowedTools", self.claude(skip_permissions=True))
+
 
 if __name__ == "__main__":
     unittest.main()
