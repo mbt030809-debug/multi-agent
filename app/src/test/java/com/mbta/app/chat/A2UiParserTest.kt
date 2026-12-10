@@ -117,4 +117,15 @@ class A2UiParserTest {
         assertEquals(25f, ch.points[1].value, 0.01f)
         assertEquals("음성 메모", A2UiParser.resolveString(s.components["audio"]!!.description, s.initialData))
     }
+
+    @Test
+    fun repairsMissingClosingBracesAndTrailingCommas() {
+        val raw = """
+            {"messages":[{"version":"1.0","createSurface":{"surfaceId":"s1"}},{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"root","component":"Column","children":["t1"],},{"id":"t1","component":"Text","text":"OK"}]}}
+        """.trimIndent()
+        val s = A2UiParser.parse(raw)
+        assertNotNull(s)
+        assertEquals("s1", s!!.surfaceId)
+        assertEquals("OK", A2UiParser.resolveString(s.components["t1"]!!.text, s.initialData))
+    }
 }

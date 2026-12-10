@@ -13,8 +13,18 @@ object AppPrefs {
     private const val KEY_GLOBAL_RULES_CACHE = "global_rules_cache"
     private const val KEY_A2UI_RENDER = "a2ui_render_enabled"
     private const val KEY_A2UI_AUTO_PROMPT = "a2ui_auto_prompt"
+    private const val KEY_SESSION_SORT_MODE = "session_sort_mode"
+    private const val KEY_RAW_VIEW = "raw_view_enabled"
+    private const val KEY_FLOW_COLLAPSED = "flow_chart_collapsed_folders"
 
     /** 새 Gemini 세션을 만들 때 '태스크' 로 시작하기로 고른 세션 ID 들 */
+    /** 프로젝트 흐름 차트를 접어 둔 폴더들 */
+    fun flowCollapsedFolders(context: Context): Set<String> =
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getStringSet(KEY_FLOW_COLLAPSED, emptySet()).orEmpty().toSet()
+    fun setFlowCollapsedFolders(context: Context, folders: Set<String>) {
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putStringSet(KEY_FLOW_COLLAPSED, folders).apply()
+    }
+
     fun isGeminiTaskSession(context: Context, sessionId: String): Boolean =
         sessionId.isNotBlank() && context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
             .getStringSet(KEY_GEMINI_TASK_SESSIONS, emptySet()).orEmpty().contains(sessionId)
@@ -55,10 +65,27 @@ object AppPrefs {
     fun setA2UiRenderEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_A2UI_RENDER, enabled).apply()
     }
-    /** AI 요청 시 A2UI 활용 안내를 자동으로 붙일지 (기본 꺼짐) */
+    /** AI 요청 시 A2UI 활용 안내를 자동으로 붙일지 (기본 켜짐) */
     fun isA2UiAutoPromptEnabled(context: Context): Boolean =
-        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_A2UI_AUTO_PROMPT, false)
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_A2UI_AUTO_PROMPT, true)
     fun setA2UiAutoPromptEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_A2UI_AUTO_PROMPT, enabled).apply()
+    }
+    /** 세션 목록 정렬 방식 (RECENT | NAME | MANUAL) */
+    fun getSessionSortMode(context: Context): com.mbta.app.model.SessionSortMode {
+        val raw = context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_SESSION_SORT_MODE, com.mbta.app.model.SessionSortMode.MANUAL.name)
+            ?: com.mbta.app.model.SessionSortMode.MANUAL.name
+        return runCatching { com.mbta.app.model.SessionSortMode.valueOf(raw) }
+            .getOrDefault(com.mbta.app.model.SessionSortMode.MANUAL)
+    }
+    fun setSessionSortMode(context: Context, mode: com.mbta.app.model.SessionSortMode) {
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putString(KEY_SESSION_SORT_MODE, mode.name).apply()
+    }
+    /** 채팅 말풍선에서 주고받는 대화의 가공 전 원문(RAW) 보기 버튼 표시 여부 (기본 꺼짐) */
+    fun isRawViewEnabled(context: Context): Boolean =
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_RAW_VIEW, false)
+    fun setRawViewEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_RAW_VIEW, enabled).apply()
     }
 }

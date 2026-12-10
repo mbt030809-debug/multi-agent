@@ -3,6 +3,7 @@ package com.mbta.app.chat
 import com.mbta.app.model.InterruptedMessages
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import com.mbta.app.agent.AgentGateway
 import com.mbta.app.agent.AgentListener
@@ -22,6 +23,7 @@ import com.mbta.app.model.webSessionKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
 /**
@@ -69,13 +71,16 @@ class ChatRunner(
         }
         if (state.sendingMap[sessionId] == true) {
             val job = state.activeJobs[sessionId]
+            val stopsBefore = state.stopCounts[sessionId] ?: 0
             val bridgeCancel = cancelSessionTask(session, conn, drainQueue = false, replaced = true)
             // 중지가 끝나기 전에는 다른 전송이 끼어들지 않게 함 (늦게 도착한 중지가 새 글까지 끊지 않도록)
             state.sendingMap[sessionId] = true
             job?.join()
             bridgeCancel?.join()
             if (conn.usesHiddenWebBridge()) delay(env.webCancelDelayMs)
-            if (state.sendingMap[sessionId] != true) {
+            // 멈춘 작업이 스스로 sendingMap 을 내리기도 하므로(오케 등) 그 값이 아니라 정지 횟수로 판단
+            if ((state.stopCounts[sessionId] ?: 0) != stopsBefore) {
+                state.sendingMap[sessionId] = false
                 // 기다리는 사이에 사용자가 중지를 누르면 보내지 않고 대기열 맨 앞에 남김
                 setQueue(sessionId, listOf(textRaw.trim()) + queueOf(sessionId))
                 return
@@ -94,6 +99,10 @@ class ChatRunner(
         // 응답 중이거나 질문 카드가 떠 있으면 대기열에 보관 (질문은 사용자가 질문창에서 답하거나 건너뜀)
         if (state.sendingMap[session.id] == true || state.webQuestionMap[session.id] != null) {
             hold(session.id, textRaw)
+            return
+        }
+        if (session.isFolderMain && !text.startsWith("@")) {
+            env.startFolderOrchestration(session, conn, textRaw, text)
             return
         }
         if (session.isOrchestration && !text.startsWith("@")) {
@@ -353,6 +362,7 @@ class ChatRunner(
             env.recordReplyUsage(targetConn, reply)
             if (env.currentActiveSessionId() != session.id) state.unreadDoneSessions[session.id] = true
             if (startWikiLookup(answer)) return
+            maybeAutoAssignRole(session.id, targetConn, text)
             val replies = quickRepliesOf(answer)
             notifyAnswered(answer, replies)
             // 응답이 끝나면 대기 큐의 다음 메시지를 바로 보냄. 글 모양으로 질문을 추측해 보류하지 않음
@@ -398,6 +408,7 @@ class ChatRunner(
             if (env.currentActiveSessionId() != session.id && !deferError) state.unreadDoneSessions[session.id] = true
             if (error == null) {
                 if (startWikiLookup(assistantMsg.content)) return
+                maybeAutoAssignRole(session.id, targetConn, text)
                 notifyAnswered(assistantMsg.content, quickRepliesOf(assistantMsg.content))
             } else if (!deferError) {
                 env.notifyEvent(session.id, "❌ ${targetConn.labelIn(env.connectionList())} 작업 오류", error.take(140), true, listOf("Keep going"))
@@ -408,48 +419,66 @@ class ChatRunner(
         val liveRun = if (isWeb) LiveWebRun(request.webKey, request.connection.kind, ::split) else null
         if (liveRun != null) state.liveWebRuns[session.id] = liveRun else state.liveWebRuns.remove(session.id)
         state.activeJobs[session.id] = scope.launch {
-            // API·웹 AI 에서 /<스킬명> 으로 호출하면 통합 스킬(SKILL.md) 본문을 자동 확장해 모든 AI 가 동일하게 사용
-            val expandedPrompt = if (!isBridgeKind && isSlashCommand) {
-                val trimmed = effectivePrompt.trim()
-                val firstSpace = trimmed.indexOfFirst { it.isWhitespace() }
-                val skillName = (if (firstSpace < 0) trimmed else trimmed.substring(0, firstSpace)).removePrefix("/")
-                val rest = if (firstSpace < 0) "" else trimmed.substring(firstSpace).trim()
-                val skillBody = if (skillName.isNotBlank()) runCatching { env.fetchSkillContent(skillName) }.getOrDefault("").trim() else ""
-                if (skillBody.isNotBlank()) {
-                    if (rest.isNotBlank()) "[스킬: $skillName]\n$skillBody\n\n$rest" else "[스킬: $skillName]\n$skillBody"
+            // 취소는 그대로 넘기고, 그 밖의 예외는 오류 답으로 바꿔 아래 마무리(전송 중 해제·오류 표시·저장)를 그대로 탐
+            val reply = try {
+                // API·웹 AI 에서 /<스킬명> 으로 호출하면 통합 스킬(SKILL.md) 본문을 자동 확장해 모든 AI 가 동일하게 사용
+                val expandedPrompt = if (!isBridgeKind && isSlashCommand) {
+                    val trimmed = effectivePrompt.trim()
+                    val firstSpace = trimmed.indexOfFirst { it.isWhitespace() }
+                    val skillName = (if (firstSpace < 0) trimmed else trimmed.substring(0, firstSpace)).removePrefix("/")
+                    val rest = if (firstSpace < 0) "" else trimmed.substring(firstSpace).trim()
+                    val skillBody = if (skillName.isNotBlank()) runCatching { env.fetchSkillContent(skillName) }.getOrDefault("").trim() else ""
+                    if (skillBody.isNotBlank()) {
+                        if (rest.isNotBlank()) "[스킬: $skillName]\n$skillBody\n\n$rest" else "[스킬: $skillName]\n$skillBody"
+                    } else effectivePrompt
                 } else effectivePrompt
-            } else effectivePrompt
-            val isUnexpandedSlash = isSlashCommand && expandedPrompt == effectivePrompt
-            // CLI(claude·agy)는 ~/.claude/CLAUDE.md · ~/.gemini/GEMINI.md 를 직접 읽으므로 중복 주입하지 않음.
-            // API 3종은 systemPrompt 필드로, 웹 AI는 세션 첫 일반 턴에 1회 [전역 지침]으로 주입.
-            val globalRules = if (!isBridgeKind && !isUnexpandedSlash) {
-                runCatching { env.fetchGlobalRules() }.getOrDefault("").trim()
-            } else ""
-            val webGlobalPrefix = if (isWeb && globalRules.isNotBlank() &&
-                historyBefore.none { it.role == MessageRole.USER } &&
-                state.globalRulesSent.add(session.id)
-            ) "[전역 지침]\n$globalRules\n\n" else ""
-            val apiSystemPrompt = if (!isWeb && !isBridgeKind && globalRules.isNotBlank()) globalRules else ""
-            // 웹·API 세션 첫 턴에는 작업 폴더의 프로젝트 규칙(CLAUDE.md/GEMINI.md 등)을 자동 주입
-            val projectRulesPrefix = if (!isUnexpandedSlash && historyBefore.isEmpty() && !isBridgeKind && effectiveDir.isNotBlank() && env.projectContextOn()) {
-                val rules = runCatching { env.fetchProjectRules(effectiveDir) }.getOrDefault("")
-                if (rules.isNotBlank()) "[프로젝트 규칙]\n$rules\n\n" else ""
-            } else ""
-            val finalPrompt = webGlobalPrefix + projectRulesPrefix + expandedPrompt
-            // 셸 명령(TERMUX_CLI)에는 글을 덧붙이면 안 됨. 도구를 직접 지원하는 연결(API·Claude Code)은 도구로 조회하고,
-            // 그 밖의 연결(웹·agy)에는 [[WIKI]] 표식 안내를 붙임. 웹·브릿지 세션은 한 번이면 되고, 웹 아닌 API 는 매번 대화를 다시 보냄
-            val wikiOn = env.wikiRagOn() && targetConn.kind != ConnectionKind.TERMUX_CLI
-            val native = wikiOn && !isWeb && WikiLookup.hasNativeTools(effectiveConn)
-            val hint = if (!wikiOn || native || isSlashCommand) ""
-            else if ((isWeb || isBridgeKind) && !state.wikiHinted.add(session.id)) ""
-            else WikiLookup.HINT
-            val ragPrompt = if (hint.isBlank()) finalPrompt else "$hint\n\n$finalPrompt"
-            val finalRequest = request.copy(
-                prompt = ragPrompt,
-                systemPrompt = apiSystemPrompt.ifBlank { request.systemPrompt },
-                wikiTools = native
-            )
-            val reply = gateway.ask(finalRequest, listener)
+                val isUnexpandedSlash = isSlashCommand && expandedPrompt == effectivePrompt
+                // CLI(claude·agy)는 ~/.claude/CLAUDE.md · ~/.gemini/GEMINI.md 를 직접 읽으므로 중복 주입하지 않음.
+                // API 3종은 systemPrompt 필드로, 웹 AI는 세션 첫 일반 턴에 1회 [전역 지침]으로 주입.
+                val globalRules = if (!isBridgeKind && !isUnexpandedSlash) {
+                    runCatching { env.fetchGlobalRules() }.getOrDefault("").trim()
+                } else ""
+                val webGlobalPrefix = if (isWeb && globalRules.isNotBlank() &&
+                    historyBefore.none { it.role == MessageRole.USER } &&
+                    state.globalRulesSent.add(session.id)
+                ) "[전역 지침]\n$globalRules\n\n" else ""
+                val apiSystemPrompt = if (!isWeb && !isBridgeKind && globalRules.isNotBlank()) globalRules else ""
+                // 웹·API 세션 첫 턴에는 작업 폴더의 프로젝트 규칙(CLAUDE.md/GEMINI.md 등)을 자동 주입
+                val projectRulesPrefix = if (!isUnexpandedSlash && historyBefore.isEmpty() && !isBridgeKind && effectiveDir.isNotBlank() && env.projectContextOn()) {
+                    val rules = runCatching { env.fetchProjectRules(effectiveDir) }.getOrDefault("")
+                    if (rules.isNotBlank()) "[프로젝트 규칙]\n$rules\n\n" else ""
+                } else ""
+                val finalPrompt = webGlobalPrefix + projectRulesPrefix + expandedPrompt
+                // 셸 명령(TERMUX_CLI)에는 글을 덧붙이면 안 됨. 도구를 직접 지원하는 연결(API·Claude Code)은 도구로 조회하고,
+                // 그 밖의 연결(웹·agy)에는 [[WIKI]] 표식 안내를 붙임. 웹·브릿지 세션은 한 번이면 되고, 웹 아닌 API 는 매번 대화를 다시 보냄
+                val wikiOn = env.wikiRagOn() && targetConn.kind != ConnectionKind.TERMUX_CLI
+                val native = wikiOn && !isWeb && WikiLookup.hasNativeTools(effectiveConn)
+                val hint = if (!wikiOn || native || isSlashCommand) ""
+                else if ((isWeb || isBridgeKind) && !state.wikiHinted.add(session.id)) ""
+                else WikiLookup.HINT
+                val ragPrompt = if (hint.isBlank()) finalPrompt else "$hint\n\n$finalPrompt"
+                val finalRequest = request.copy(
+                    prompt = ragPrompt,
+                    systemPrompt = apiSystemPrompt.ifBlank { request.systemPrompt },
+                    wikiTools = native
+                )
+                val fullSentRaw = if (finalRequest.systemPrompt.isNotBlank()) {
+                    "[System]\n${finalRequest.systemPrompt}\n\n[Prompt]\n$ragPrompt"
+                } else {
+                    ragPrompt
+                }
+                repo.updateUnsaved { list ->
+                    list.map { s ->
+                        if (s.id != session.id) s
+                        else s.copy(messages = s.messages.map { m -> if (m.id == userMsg.id) m.copy(rawPrompt = fullSentRaw) else m })
+                    }
+                }
+                gateway.ask(finalRequest, listener)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AgentReply(text = "", error = internalErrorText(e))
+            }
             listener.replyArrived = true
             if (liveRun != null) state.liveWebRuns.remove(session.id, liveRun)
             if (reply.heldForQuestion) {
@@ -458,10 +487,21 @@ class ChatRunner(
                 repo.update { list -> list.map { s -> if (s.id != session.id) s else s.copy(messages = s.messages.filterNot { it.id in added }) } }
                 setQueue(session.id, listOf(textRaw.trim()) + queueOf(session.id))
                 state.sendingMap[session.id] = false
+                state.activeJobs.remove(session.id)
                 return@launch
             }
             state.activeJobs.remove(session.id)
-            if (isWeb) finishWeb(reply) else finishDirect(reply)
+            try {
+                if (isWeb) finishWeb(reply) else finishDirect(reply)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 마무리 중 예외: 전송 중 표시만큼은 풀고 자리 말풍선에 오류를 남김
+                state.sendingMap[session.id] = false
+                repo.updateSession(session.id) { s ->
+                    s.copy(messages = s.messages.map { m -> if (m.id == placeholderId) m.copy(content = "⚠️ " + internalErrorText(e), isError = true) else m })
+                }
+            }
         }
     }
 
@@ -584,6 +624,7 @@ class ChatRunner(
     /** 실행 중인 전송·서브를 멈추고 중단 문구를 남김 (오케스트레이션 취소에도 씀) */
     fun cancelSessionTask(session: AgentSession, conn: AiConnection, drainQueue: Boolean = true, replaced: Boolean = false): Job? {
         val notice = if (replaced) InterruptedMessages.REPLACED else InterruptedMessages.CANCELLED
+        if (!replaced) state.stopCounts[session.id] = (state.stopCounts[session.id] ?: 0) + 1
         state.liveWebRuns.remove(session.id)
         var bridgeCancel: Job? = null
         val cancelledJob = state.activeJobs.remove(session.id)
@@ -597,6 +638,9 @@ class ChatRunner(
             env.cancelWebRequest(cancelKey)
         } else if (conn.kind == ConnectionKind.REMOTE_CONTROL || conn.kind == ConnectionKind.TERMUX_CLI) {
             bridgeCancel = scope.launch { env.cancelBridgeSession(session.id) }
+        }
+        if (session.isFolderMain) {
+            env.cancelFolderOrchestration(session)
         }
         repo.update { list ->
             list.map { s ->
@@ -635,6 +679,7 @@ class ChatRunner(
         scope.launch {
             lock.withLock {
                 val job = state.activeJobs[session.id]
+                val stopsBefore = state.stopCounts[session.id] ?: 0
                 // 바로 보낼 항목을 이어서 보내므로 대기열 자동 처리는 하지 않음
                 val bridgeCancel = cancelSessionTask(session, conn, drainQueue = false, replaced = true)
                 // 끊기가 끝나기 전에는 다른 전송이 끼어들지 않게 하고, 늦게 도착한 중지가 새 글을 끊지 않게 기다림
@@ -642,7 +687,8 @@ class ChatRunner(
                 job?.join()
                 bridgeCancel?.join()
                 if (conn.usesHiddenWebBridge()) delay(env.webCancelDelayMs)
-                if (state.sendingMap[session.id] != true) {
+                if ((state.stopCounts[session.id] ?: 0) != stopsBefore) {
+                    state.sendingMap[session.id] = false
                     // 기다리는 사이에 사용자가 중지를 누르면 보내지 않고 대기열 맨 앞에 남김
                     setQueue(session.id, listOf(msg) + queueOf(session.id))
                     return@withLock
@@ -652,4 +698,71 @@ class ChatRunner(
             }
         }
     }
+
+    /** 일반 세션 대화가 끝나면 세션 전체의 요청 흐름으로 짧은 역할명(예: UI 수정)을 정함 */
+    private fun maybeAutoAssignRole(sessionId: String, conn: AiConnection, userPrompt: String) {
+        if (!env.autoInferRoleOnReply()) return
+        val cur = repo.sessions.find { it.id == sessionId } ?: return
+        if (cur.isFolderMain || cur.rolePinnedByUser) return
+        if (cur.role.isNotBlank() && cur.autoRoleVersion >= AUTO_ROLE_VERSION) return
+        val requests = roleRequests(cur.messages).ifEmpty { listOf(userPrompt) }
+        val fallback = requests.first().replace(Regex("\\s+"), " ").trim().take(14)
+        fun assign(role: String) {
+            if (role.isBlank()) return
+            repo.updateSession(sessionId) { s ->
+                if (s.rolePinnedByUser) s else s.copy(role = role, autoRoleVersion = AUTO_ROLE_VERSION)
+            }
+        }
+        if (conn.usesHiddenWebBridge() || conn.kind == ConnectionKind.TERMUX_CLI) {
+            assign(fallback)
+            return
+        }
+        scope.launch {
+            val summaryPrompt = buildString {
+                append("아래는 한 세션에서 사용자가 보낸 요청들입니다(오래된 것부터). 마지막 작업이 아니라 이 세션이 맡은 근본 업무를 아주 짧은 한국어 명사구(2~5단어, 12자 이내, 예: 'MbtA 앱 개발', '브릿지 관리') 한 줄로만 답하세요. 따옴표나 설명 없이 역할명만 출력하세요.\n")
+                requests.forEach { append("\n- ").append(it) }
+            }
+            val reply = withTimeoutOrNull(15_000L) {
+                runCatching {
+                    gateway.ask(
+                        AgentRequest(
+                            connection = conn,
+                            prompt = summaryPrompt,
+                            webKey = "${conn.id}#role_$sessionId",
+                            conversationUrl = "",
+                            history = emptyList(),
+                            sessionId = "role_${sessionId}_${System.currentTimeMillis()}",
+                            cwd = cur.effectiveWorkDir(),
+                            skipPermissions = true
+                        ),
+                        object : AgentListener {}
+                    )
+                }.getOrNull()
+            }
+            val inferred = reply?.takeIf { it.error == null }?.text.orEmpty()
+                .lineSequence()
+                .firstOrNull { it.isNotBlank() }
+                ?.replace(Regex("[\"'`*_•-]"), "")
+                ?.trim()
+                ?.take(16)
+                .orEmpty()
+            // 실패하면 있던 역할은 두고 다음 답변 때 다시 시도
+            if (inferred.isNotBlank()) assign(inferred)
+            else if (cur.role.isBlank()) assign(fallback)
+        }
+    }
+}
+
+/** 자동 역할을 만드는 방식을 바꾸면 올림 */
+const val AUTO_ROLE_VERSION = 1
+
+/** 역할을 정할 때 보는 글: 압축 요약, 처음 요청 3개, 그 뒤에서 고르게 뽑은 5개 */
+internal fun roleRequests(messages: List<ChatMessage>): List<String> {
+    val summary = messages.filter { it.id.startsWith(ContextCompaction.COMPACT_ID_PREFIX) }.map { it.content.take(600) }
+    val asked = messages.filter { it.role == MessageRole.USER }
+        .map { it.content.trim() }
+        .filter { it.length >= 5 && !it.startsWith("/") && !it.startsWith(HandoffText.CONTEXT_PREFIX) }
+    val later = asked.drop(3)
+    val step = (later.size / 5).coerceAtLeast(1)
+    return summary + (asked.take(3) + later.filterIndexed { i, _ -> i % step == 0 }.take(5)).map { it.take(150) }
 }

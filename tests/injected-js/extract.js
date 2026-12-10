@@ -5,7 +5,7 @@ const path = require('path');
 const WEBVIEW_DIR = path.join(__dirname, '../../app/src/main/java/com/mbta/app/webview');
 
 function readSources() {
-  return ['HeadlessWebBridge.kt', 'WebScripts.kt']
+  return ['HeadlessWebBridge.kt', 'WebScripts.kt', 'WebHistoryQueries.kt', 'WebQuestionActions.kt', 'WebAccountUsage.kt']
     .map(name => fs.readFileSync(path.join(WEBVIEW_DIR, name), 'utf8'))
     .join('\n');
 }

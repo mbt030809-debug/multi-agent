@@ -63,6 +63,7 @@ import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.GppMaybe
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
@@ -162,38 +163,101 @@ import kotlin.math.roundToInt
 internal data class FileRef(val name: String, val url: String?, val path: String?)
 
 private const val FILE_EXTS = "apk|zip|pdf|png|jpe?g|gif|webp|mp4|mp3|csv|xlsx?|docx?|pptx?|tar|gz|7z|html?|txt|md|json|log"
+private val copyPathRegex = Regex("(?:~/|/(?:data|sdcard|storage|home|etc|usr|tmp)/)[^\\s<>)\"'`\\]]+")
+private val pathTailHangul = Regex("(?<=[A-Za-z0-9_.\\-])[가-힣]+$")
+
+/**
+ * 경로 끝에 붙은 문장부호와 한국어 조사(예: `/usr/local/bin/bh로`, `a.kt에서`)를 뗌.
+ * 영문·숫자 바로 뒤에 붙은 한글만 떼므로 한글 폴더·파일 이름(`~/문서/보고서`)은 그대로 둠
+ */
+internal fun cleanPathTail(raw: String): String {
+    var p = raw
+    while (true) {
+        val before = p
+        p = p.trimEnd('.', ',', ';', ':', '!', '?', '…', '。', '、')
+        pathTailHangul.find(p)?.let { p = p.substring(0, it.range.first) }
+        if (p == before) return p
+    }
+}
+
+/** 답 아래 복사 버튼으로 보일 경로 (주소 안의 경로는 뺌, 최대 4개) */
+internal fun extractCopyPaths(text: String, urls: List<String>): List<String> =
+    copyPathRegex.findAll(text).map { cleanPathTail(it.value) }
+        .filter { p -> urls.none { it.contains(p) } }
+        .distinct().take(4).toList()
+
 private val mdFileLinkRegex = Regex("\\[([^\\]\\n]+)]\\((https?://[^)\\s]+)\\)")
 // agy 는 기기의 파일을 [이름](file:///경로) 로 돌려줌
 private val fileSchemeLinkRegex = Regex("\\[([^\\]\\n]+)]\\(file://(/[^)\\s]+)\\)")
 private val plainFileUrlRegex = Regex("https?://[^\\s)\\]>\"']+?\\.(?:$FILE_EXTS)(?:\\?[^\\s)\\]>\"']*)?(?=[\\s)\\]>\"',;]|$)", RegexOption.IGNORE_CASE)
 private val localFilePathRegex = Regex("(?<![\\w:/.])(?:~|/storage|/sdcard|/data/data/com\\.termux)(?:/[\\w.\\-가-힣()+]+)+\\.(?:$FILE_EXTS)\\b", RegexOption.IGNORE_CASE)
 
+private fun canonicalLocalPath(raw: String): String {
+    val home = "/data/data/com.termux/files/home"
+    var p = raw.trim()
+    if (p.startsWith("~/")) p = "$home/${p.removePrefix("~/")}"
+    if (p.startsWith("$home/storage/downloads/")) {
+        p = "/storage/emulated/0/Download/${p.removePrefix("$home/storage/downloads/")}"
+    } else if (p.startsWith("$home/storage/shared/")) {
+        p = "/storage/emulated/0/${p.removePrefix("$home/storage/shared/")}"
+    } else if (p.startsWith("/sdcard/")) {
+        p = "/storage/emulated/0/${p.removePrefix("/sdcard/")}"
+    }
+    return p
+}
+
+private fun isLocalhostUrl(url: String): Boolean =
+    url.startsWith("http://127.0.0.1:", ignoreCase = true) ||
+        url.startsWith("http://localhost:", ignoreCase = true)
+
 /** AI 응답에서 내려받을 수 있는 파일(링크/기기 경로) 목록 추출 — 다운로드 버튼용 */
 internal fun extractFileRefs(text: String): List<FileRef> {
     if (text.isBlank()) return emptyList()
     val out = LinkedHashMap<String, FileRef>()
+    val localFileNames = mutableSetOf<String>()
+    val localhostUrlNames = mutableSetOf<String>()
     val noCode = text.replace(codeFenceRegex, " ")
+
+    fun addLocal(path: String) {
+        val canon = canonicalLocalPath(path)
+        val fname = canon.substringAfterLast('/')
+        val fnameKey = fname.lowercase()
+        // 같은 파일명의 localhost HTTP 링크가 이미 있으면 중복 추가하지 않음
+        if (fnameKey in localhostUrlNames) return
+        if (out.putIfAbsent("path:$canon", FileRef(fname, null, path)) == null) {
+            localFileNames.add(fnameKey)
+        }
+    }
+
+    fun addUrl(url: String, label: String) {
+        val last = url.substringBefore('?').substringAfterLast('/')
+        val name = label.ifBlank { last }
+        val fnameKey = last.lowercase()
+        // 같은 파일명의 기기 파일이 이미 있고 localhost 링크라면 중복 제거
+        if (isLocalhostUrl(url) && fnameKey in localFileNames) return
+        if (out.putIfAbsent("url:$url", FileRef(name, url, null)) == null && isLocalhostUrl(url)) {
+            localhostUrlNames.add(fnameKey)
+        }
+    }
+
     mdFileLinkRegex.findAll(noCode).forEach { m ->
         val url = m.groupValues[2]
         val label = m.groupValues[1].removePrefix("📎").trim()
-        val last = url.substringBefore('?').substringAfterLast('/')
         val isFile = Regex("\\.(?:$FILE_EXTS)$", RegexOption.IGNORE_CASE).containsMatchIn(url.substringBefore('?')) ||
             Regex("\\.(?:$FILE_EXTS)$", RegexOption.IGNORE_CASE).containsMatchIn(label) || url.contains("/download", true) || url.contains("/files/", true)
-        if (isFile) out.putIfAbsent(url, FileRef(label.ifBlank { last }, url, null))
+        if (isFile) addUrl(url, label)
     }
     fileSchemeLinkRegex.findAll(noCode).forEach { m ->
         val path = java.net.URLDecoder.decode(m.groupValues[2].replace("+", "%2B"), "UTF-8")
         if (Regex("\\.(?:$FILE_EXTS)$", RegexOption.IGNORE_CASE).containsMatchIn(path)) {
-            out.putIfAbsent(path, FileRef(path.substringAfterLast('/'), null, path))
+            addLocal(path)
         }
     }
     plainFileUrlRegex.findAll(noCode).forEach { m ->
-        val url = m.value
-        out.putIfAbsent(url, FileRef(url.substringBefore('?').substringAfterLast('/'), url, null))
+        addUrl(m.value, "")
     }
     localFilePathRegex.findAll(noCode).forEach { m ->
-        val path = m.value
-        out.putIfAbsent(path, FileRef(path.substringAfterLast('/'), null, path))
+        addLocal(m.value)
     }
     return out.values.take(6).toList()
 }
@@ -276,6 +340,7 @@ fun SessionPane(
     onRetryLast: () -> Unit,
     onClearSession: () -> Unit,
     onSelectModel: (String) -> Unit,
+    onChangeMainAi: () -> Unit = {},
     onSelectEffort: (String) -> Unit = {},
     showModelControls: Boolean = true,
     /** 이 세션을 다른 세션에 전달하는 창을 엶 */
@@ -293,6 +358,11 @@ fun SessionPane(
     /** 웹이 작업 중일 때의 상태(JSON). 아니면 null */
     webActivity: String? = null,
     onWebQuestionClosed: () -> Unit = {},
+    /** 폴더 메인창에서 답할 서브 세션의 질문(웹 카드 JSON 또는 `<<ASK>>` JSON). 없으면 null */
+    workerQuestion: String? = null,
+    workerQuestionTitle: String = "",
+    /** 서브 질문의 답: 마지막 질문 제목, 고른 번호, 직접 입력, 보낼 글(모은 답 포함), 결과 콜백. 메인 AI 를 거치지 않음 */
+    onWorkerAnswer: ((String, List<Int>, String, String, (Boolean) -> Unit) -> Unit)? = null,
     /** 다시 켠 리모트 세션의 원격 주소가 바뀌었을 때 (Antigravity) */
     onWebUrlChanged: (String) -> Unit = {},
     onCancelSending: () -> Unit = {},
@@ -300,8 +370,11 @@ fun SessionPane(
     onRemoveQueued: (Int) -> Unit = {},
     onSendQueuedNow: (Int) -> Unit = {},
     onRenameSession: (String) -> Unit = {},
+    onTogglePinSession: () -> Unit = {},
     availableFolders: List<String> = emptyList(),
     onUpdateSessionFolder: (String) -> Unit = {},
+    onUpdateSessionRole: (role: String, pinnedByUser: Boolean) -> Unit = { _, _ -> },
+    onRunFolderPlanNow: () -> Unit = {},
     drafts: SessionDraftStore? = null,
     onStopSubagent: (String) -> Unit = {},
     onRetrySubagent: (String) -> Unit = {},
@@ -344,6 +417,7 @@ fun SessionPane(
     var showModelMenu by remember { mutableStateOf(false) }
     var showCustomModelDialog by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
+    var showRoleDialog by remember { mutableStateOf(false) }
     var inspectingSubagentId by remember(session.id) { mutableStateOf<String?>(null) }
     var dismissedQuestionMsgId by remember(session.id) { mutableStateOf("") }
     var showQuotaDetail by remember { mutableStateOf(false) }
@@ -443,8 +517,67 @@ fun SessionPane(
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 120.dp)
+                    modifier = Modifier.widthIn(max = 110.dp)
                 )
+            }
+            IconButton(
+                onClick = {
+                    val willPin = !session.isPinned
+                    onTogglePinSession()
+                    android.widget.Toast.makeText(
+                        context,
+                        if (willPin) "📌 좌측 고정됨" else "핀 고정 해제",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                },
+                modifier = Modifier.size(22.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PushPin,
+                    contentDescription = if (session.isPinned) "핀 고정 해제" else "좌측에 핀 고정",
+                    tint = if (session.isPinned) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+            if (session.isFolderMain) {
+                Spacer(modifier = Modifier.size(4.dp))
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f),
+                    modifier = Modifier.clickable { onChangeMainAi() }
+                ) {
+                    Text(
+                        text = "폴더 메인창 ▾",
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                }
+            } else {
+                Spacer(modifier = Modifier.size(4.dp))
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = if (session.role.isNotBlank()) {
+                        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                    },
+                    modifier = Modifier.clickable { showRoleDialog = true }
+                ) {
+                    Text(
+                        text = session.role.ifBlank { "+ 역할" },
+                        fontSize = 9.sp,
+                        color = if (session.role.isNotBlank()) MaterialTheme.colorScheme.onSecondaryContainer
+                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .widthIn(max = 88.dp)
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                }
             }
             if (connection != null) {
                 val dyn = rememberDynamicModels(connection, session.id, showModelMenu)
@@ -827,7 +960,9 @@ fun SessionPane(
                         onQuoteToInput = { quoted ->
                             inputText = if (inputText.isBlank()) quoted else "$inputText\n$quoted"
                         },
-                        onA2UiAction = onSendMessage
+                        onA2UiAction = onSendMessage,
+                        onRunFolderPlanNow = onRunFolderPlanNow,
+                        onStopSending = onCancelSending
                     )
                 }
             }
@@ -1145,9 +1280,13 @@ fun SessionPane(
 
             val lastMsg = session.messages.lastOrNull()
             QuestionDismissals.load(context)
-            val detectedQuestion = remember(webQuestion, lastMsg?.id, lastMsg?.content, isSending, dismissedQuestionMsgId, askStep) {
+            var workerLater by remember(session.id) { mutableStateOf("") }
+            val workerMode = webQuestion == null && workerQuestion != null && onWorkerAnswer != null && workerQuestion != workerLater
+            val detectedQuestion = remember(webQuestion, workerQuestion, workerLater, lastMsg?.id, lastMsg?.content, isSending, dismissedQuestionMsgId, askStep) {
                 if (webQuestion != null) {
                     parseAskMarker(withAskMarker("", webQuestion))
+                } else if (workerMode && workerQuestion != null) {
+                    parseAskMarker(withAskMarker("", workerQuestion), askStep)
                 } else if (lastMsg == null || lastMsg.role != MessageRole.ASSISTANT || lastMsg.isError) {
                     null
                 } else {
@@ -1453,7 +1592,7 @@ fun SessionPane(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = if (detectedQuestion.isPermission) "⚠️ 권한 · 실행 확인" else "📋 AI 질문 답변",
+                                    text = if (detectedQuestion.isPermission) "⚠️ 권한 · 실행 확인" else if (workerMode) "📋 서브 질문 · $workerQuestionTitle" else "📋 AI 질문 답변",
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = if (detectedQuestion.isPermission) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
@@ -1471,7 +1610,10 @@ fun SessionPane(
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                                         onClick = {
                                             expandedQuestionMsgId = null
-                                            if (!detectedQuestion.webCard) {
+                                            if (workerMode) {
+                                                // 나중에 답함: 이 질문은 접어 두고 서브 세션 화면에서 답할 수 있음
+                                                workerLater = workerQuestion.orEmpty()
+                                            } else if (!detectedQuestion.webCard) {
                                                 dismissedQuestionMsgId = questionKey
                                                 QuestionDismissals.add(context, lastMsg?.id.orEmpty())
                                             }
@@ -1505,9 +1647,14 @@ fun SessionPane(
                                                     append(customAnswer.trim())
                                                 }
                                             }.trim()
-                                            if (!detectedQuestion.webCard) dismissedQuestionMsgId = questionKey
+                                            if (!detectedQuestion.webCard && !workerMode) dismissedQuestionMsgId = questionKey
                                             expandedQuestionMsgId = null
-                                            if (detectedQuestion.webCard && connection != null) {
+                                            if (workerMode && detectedQuestion.webCard) {
+                                                // 서브의 웹 질문 카드: 그 서브의 카드로 바로 보냄 (메인 AI 를 거치지 않음)
+                                                onWorkerAnswer?.invoke(detectedQuestion.title, selectedOpts.sorted(), customAnswer.trim(), "") { ok ->
+                                                    if (!ok) expandedQuestionMsgId = questionKey
+                                                }
+                                            } else if (detectedQuestion.webCard && connection != null) {
                                                 // 웹 화면의 질문 카드에서 직접 선택/입력 (원본이 답을 기다리며 멈춰 있음)
                                                 val webKey = com.mbta.app.model.webSessionKey(connection.id, session.id)
                                                 val idxs = selectedOpts.sorted()
@@ -1531,7 +1678,12 @@ fun SessionPane(
                                                     (askAnswers + "▪ ${detectedQuestion.title}\n→ $replyBody").joinToString("\n\n")
                                                 } else replyBody
                                                 askAnswers.clear()
-                                                onSendMessage(all)
+                                                if (workerMode) {
+                                                    askStep = 0
+                                                    onWorkerAnswer?.invoke(detectedQuestion.title, selectedOpts.sorted(), customAnswer.trim(), all) { ok ->
+                                                        if (!ok) expandedQuestionMsgId = questionKey
+                                                    }
+                                                } else onSendMessage(all)
                                             }
                                         }
                                     ) {
@@ -1951,6 +2103,43 @@ fun SessionPane(
         )
     }
 
+    if (showRoleDialog) {
+        var roleInput by remember(session.id) { mutableStateOf(session.role) }
+        AlertDialog(
+            onDismissRequest = { showRoleDialog = false },
+            title = { Text("세션 역할 설정") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = roleInput,
+                        onValueChange = { roleInput = it },
+                        label = { Text("역할 (예: UI 수정, 백엔드)") },
+                        placeholder = { Text("비우면 대화 중 자동 입력") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        "직접 입력하면 자동 요약으로 덮어쓰지 않습니다. 비우고 저장하면 자동 입력으로 돌아갑니다.",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = roleInput.trim()
+                        onUpdateSessionRole(trimmed, trimmed.isNotEmpty())
+                        showRoleDialog = false
+                    }
+                ) { Text("저장") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRoleDialog = false }) { Text("취소") }
+            }
+        )
+    }
+
     if (showCustomModelDialog) {
         var customModel by remember { mutableStateOf(session.selectedModel) }
         AlertDialog(
@@ -2062,6 +2251,7 @@ internal fun ActionSquareBadge(
         "C" -> androidx.compose.ui.graphics.Color(0xFF7B93A8)
         "P" -> androidx.compose.ui.graphics.Color(0xFF7D9A84)
         "I" -> androidx.compose.ui.graphics.Color(0xFFA89378)
+        "R" -> androidx.compose.ui.graphics.Color(0xFF9C7EA8)
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     Surface(
@@ -2229,8 +2419,69 @@ private fun ChatBubble(
     isStreaming: Boolean = false,
     onRetryLast: () -> Unit,
     onQuoteToInput: (String) -> Unit = {},
-    onA2UiAction: (String) -> Unit = {}
+    onA2UiAction: (String) -> Unit = {},
+    onRunFolderPlanNow: () -> Unit = {},
+    onStopSending: () -> Unit = {}
 ) {
+    val showRawButton = com.mbta.app.data.AppPrefs.isRawViewEnabled(LocalContext.current)
+    val clipboardForRaw = LocalClipboardManager.current
+    var rawDialogTitle by remember { mutableStateOf("") }
+    var rawDialogBody by remember { mutableStateOf<String?>(null) }
+
+    fun openRaw(msg: ChatMessage) {
+        when (msg.role) {
+            MessageRole.USER -> {
+                rawDialogTitle = "송신 원문 (RAW)"
+                rawDialogBody = buildString {
+                    append("[저장된 메시지]\n").append(msg.content)
+                    if (msg.rawPrompt.isNotBlank() && msg.rawPrompt != msg.content) {
+                        append("\n\n[실제 AI 전송 원문]\n").append(msg.rawPrompt)
+                    }
+                }
+            }
+            MessageRole.ASSISTANT -> {
+                rawDialogTitle = "수신 원문 (RAW)"
+                rawDialogBody = msg.content
+            }
+            MessageRole.SYSTEM -> {
+                rawDialogTitle = "시스템 원문 (RAW)"
+                rawDialogBody = msg.content
+            }
+        }
+    }
+
+    if (rawDialogBody != null) {
+        AlertDialog(
+            onDismissRequest = { rawDialogBody = null },
+            title = { Text(rawDialogTitle, fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState())
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = rawDialogBody.orEmpty(),
+                        fontSize = 10.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        clipboardForRaw.setText(AnnotatedString(rawDialogBody.orEmpty()))
+                        rawDialogBody = null
+                    }
+                ) { Text("복사") }
+            },
+            dismissButton = {
+                TextButton(onClick = { rawDialogBody = null }) { Text("닫기") }
+            }
+        )
+    }
     when (message.role) {
         MessageRole.SYSTEM -> {
             Surface(
@@ -2249,8 +2500,12 @@ private fun ChatBubble(
                     Text(
                         text = message.content,
                         fontSize = (9.5f * fontScale).sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
                     )
+                    if (showRawButton) {
+                        ActionSquareBadge("R") { openRaw(message) }
+                    }
                 }
             }
         }
@@ -2310,6 +2565,9 @@ private fun ChatBubble(
                         ) {
                             ActionSquareBadge("C") { clipboard.setText(AnnotatedString(stripAttMarker(message.content))) }
                             ActionSquareBadge("P") { onQuoteToInput(stripAttMarker(message.content)) }
+                            if (showRawButton) {
+                                ActionSquareBadge("R") { openRaw(message) }
+                            }
                         }
                     }
                 }
@@ -2361,7 +2619,18 @@ private fun ChatBubble(
                                     bodyLines.joinToString("\n").trim() to foundStatus
                                 }
                             }
-                            val progressSection = remember(displayBody) { CollapsibleMessageParser.parseProgressLog(displayBody) }
+                            val (folderPlan, cleanBody) = remember(displayBody) {
+                                com.mbta.app.orch.FolderPlanCodec.extract(displayBody)
+                            }
+                            if (folderPlan != null) {
+                                FolderPlanCard(
+                                    plan = folderPlan,
+                                    onRunNow = onRunFolderPlanNow,
+                                    onStop = onStopSending
+                                )
+                                if (cleanBody.isNotEmpty()) Spacer(modifier = Modifier.height(6.dp))
+                            }
+                            val progressSection = remember(cleanBody) { CollapsibleMessageParser.parseProgressLog(cleanBody) }
                             if (progressSection != null) {
                                 if (progressSection.prefixText.isNotEmpty()) {
                                     SelectionContainer {
@@ -2374,9 +2643,9 @@ private fun ChatBubble(
                                     section = progressSection,
                                     fontScale = fontScale
                                 )
-                            } else if (displayBody.isNotEmpty()) {
+                            } else if (cleanBody.isNotEmpty()) {
                                 SelectionContainer {
-                                    FormattedMessageContent(text = displayBody, isCli = isCli, fontScale = fontScale, onA2UiAction = onA2UiAction)
+                                    FormattedMessageContent(text = cleanBody, isCli = isCli, fontScale = fontScale, onA2UiAction = onA2UiAction)
                                 }
                             }
                             if (!isStreaming && !message.isError) {
@@ -2407,6 +2676,9 @@ private fun ChatBubble(
                         ) {
                             ActionSquareBadge("C") { clipboard.setText(AnnotatedString(message.content)) }
                             ActionSquareBadge("P") { onQuoteToInput(message.content) }
+                            if (showRawButton) {
+                                ActionSquareBadge("R") { openRaw(message) }
+                            }
                             if (message.inputTokens > 0L || message.outputTokens > 0L) {
                                 Text(
                                     text = "입력 ${formatTokens(message.inputTokens)} · 출력 ${formatTokens(message.outputTokens)}",
@@ -2496,12 +2768,7 @@ private fun FormattedMessageContent(text: String, isCli: Boolean, fontScale: Flo
         val urls = remember(text) {
             Regex("https?://[^\\s<>)\"'`\\]]+").findAll(text).map { it.value.trimEnd('.', ',', ';') }.distinct().take(4).toList()
         }
-        val paths = remember(text) {
-            Regex("(?:~/|/(?:data|sdcard|storage|home|etc|usr|tmp)/)[^\\s<>)\"'`\\]]+")
-                .findAll(text).map { it.value.trimEnd('.', ',', ';') }
-                .filter { p -> urls.none { it.contains(p) } }
-                .distinct().take(4).toList()
-        }
+        val paths = remember(text) { extractCopyPaths(text, urls) }
         urls.forEach { u ->
             Surface(
                 shape = RoundedCornerShape(6.dp),
@@ -2592,4 +2859,113 @@ private fun Modifier.softTapEffect(color: androidx.compose.ui.graphics.Color, on
                 }
             }
         }
+}
+
+@Composable
+private fun FolderPlanCard(
+    plan: com.mbta.app.orch.FolderPlanView,
+    onRunNow: () -> Unit,
+    onStop: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = when (plan.state) {
+                        "countdown" -> "⏳ 배분 미리보기 · 1초 후 자동 실행"
+                        "running" -> "🔄 세션별 동시 실행 중"
+                        "cancelled" -> "⛔ 중단됨"
+                        else -> "✅ 배분 작업 완료"
+                    },
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                if (plan.state == "countdown") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "지금 실행",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.clickable { onRunNow() }
+                        )
+                        Text(
+                            text = "정지",
+                            fontSize = 10.5.sp,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.clickable { onStop() }
+                        )
+                    }
+                } else if (plan.state == "running") {
+                    Text(
+                        text = "전체 정지",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.clickable { onStop() }
+                    )
+                }
+            }
+            if (plan.summary.isNotBlank()) {
+                Text(
+                    text = plan.summary,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            plan.items.forEach { item ->
+                val icon = when (item.status) {
+                    "running" -> "🔄"
+                    "done" -> "✅"
+                    "error" -> "❌"
+                    "cancelled" -> "⛔"
+                    else -> "⏳"
+                }
+                Surface(
+                    shape = RoundedCornerShape(7.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "$icon [${item.role}] ${item.title}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = item.aiLabel,
+                                fontSize = 9.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = item.task,
+                            fontSize = 10.5.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

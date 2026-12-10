@@ -13,7 +13,7 @@ object InterruptedMessages {
     const val CHECKING = "⏳ 답 이어받는 중"
 
     /** 앱이 만드는 진행 문구의 시작 (AI 답에 우연히 들어간 ⏳ 는 건드리지 않도록 구체적으로) */
-    private val progressStarts = listOf("⏳ 메인", "⏳ 서브", "⏳ 지침", "⏳ 작업", "Orch ·", "응답 대기 중...")
+    private val progressStarts = listOf("⏳ 메인", "⏳ 서브", "⏳ 지침", "⏳ 작업", "⏳ 폴더", "⏳ 1초", "🔄 팀", "Orch ·", "응답 대기 중...")
 
     /** 진행 문구(항상 글의 끝부분)를 안내 문구로 바꿈. 진행 문구가 없으면 null */
     fun close(content: String, notice: String): String? {
@@ -23,6 +23,23 @@ object InterruptedMessages {
         return (paragraphs.take(first) + notice).filter { it.isNotBlank() }.joinToString("\n\n")
     }
 
+    private val folderPlan = Regex("<<FOLDER_PLAN>>[\\s\\S]*?<</FOLDER_PLAN>>")
+    private val unfinishedPlan = Regex("\"state\":\"(countdown|running)\"")
+    private val unfinishedItem = Regex("\"status\":\"(pending|running)\"")
+
+    /** 폴더 배분 카드와 진행 문구를 중단 상태로 바꿈. 바꿀 것이 없으면 null */
+    fun closeFolder(content: String, notice: String): String? {
+        var stopped = false
+        val cards = folderPlan.replace(content) { m ->
+            if (!unfinishedPlan.containsMatchIn(m.value)) m.value else {
+                stopped = true
+                m.value.replace(unfinishedPlan, "\"state\":\"cancelled\"").replace(unfinishedItem, "\"status\":\"cancelled\"")
+            }
+        }
+        val closed = close(cards, notice)
+        return closed ?: if (stopped) "$cards\n\n$notice" else null
+    }
+
     fun isChecking(message: ChatMessage) = message.role == MessageRole.ASSISTANT && message.content.endsWith(CHECKING)
 
     /** 마지막 사용자 메시지 뒤의 진행 중 답변과 실행 중 서브를 중단 상태로 바꿈. 바꿀 것이 없으면 같은 객체 */
@@ -30,10 +47,10 @@ object InterruptedMessages {
         val lastUser = session.messages.indexOfLast { it.role == MessageRole.USER }
         var changed = false
         // 오케스트레이션과 API 대화는 앱이 돌리던 것이라 실제로 중단됨
-        val rereadable = notice == RESTARTED && !session.isOrchestration &&
+        val rereadable = notice == RESTARTED && !session.isOrchestration && !session.isFolderMain &&
             (session.webConversationUrl.isNotBlank() || session.cliSessionId.isNotBlank())
         val messages = session.messages.mapIndexed { i, m ->
-            val closed = if (i > lastUser && m.role == MessageRole.ASSISTANT) close(m.content, if (rereadable) CHECKING else notice) else null
+            val closed = if (i > lastUser && m.role == MessageRole.ASSISTANT) closeFolder(m.content, if (rereadable) CHECKING else notice) else null
             when {
                 closed != null -> {
                     changed = true
@@ -52,6 +69,8 @@ object InterruptedMessages {
                 r.copy(status = "cancelled", output = runNote, finishedAt = System.currentTimeMillis())
             }
         }
-        return if (changed) session.copy(messages = messages, subagentRuns = runs) else session
+        val chart = session.flowChart?.stopRunning()
+        if (chart !== session.flowChart) changed = true
+        return if (changed) session.copy(messages = messages, subagentRuns = runs, flowChart = chart) else session
     }
 }

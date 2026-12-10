@@ -158,6 +158,7 @@ object AiApiClient {
     suspend fun fetchAvailableModels(
         connection: AiConnection,
         webKey: String = connection.id,
+        forceRefresh: Boolean = false,
         onEarly: (List<String>) -> Unit = {}
     ): List<String> = withContext(Dispatchers.IO) {
         if (connection.usesHiddenWebBridge()) {
@@ -168,7 +169,8 @@ object AiApiClient {
             when (connection.kind) {
                 ConnectionKind.REMOTE_CONTROL -> {
                     val kind = if (connection.endpointUrl.lowercase().contains("/claude")) "claude" else "agy"
-                    val req = Request.Builder().url("${GitBridgeClient.BASE_URL}/models?kind=$kind").get().build()
+                    val forceQuery = if (forceRefresh) "&force=1" else ""
+                    val req = Request.Builder().url("${GitBridgeClient.BASE_URL}/models?kind=$kind$forceQuery").get().build()
                     client.newCall(req).await().use { resp ->
                         if (!resp.isSuccessful) return@withContext fallback
                         val arr = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["models"]?.jsonArray

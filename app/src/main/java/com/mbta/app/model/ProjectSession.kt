@@ -45,7 +45,9 @@ data class ChatMessage(
     val inputTokens: Long = 0L,
     val outputTokens: Long = 0L,
     val agentName: String = "",
-    val isError: Boolean = false
+    val isError: Boolean = false,
+    /** 실제 AI에게 전송된 최종 프롬프트 원문 (송신 RAW 보기용) */
+    val rawPrompt: String = ""
 )
 
 @Serializable
@@ -121,8 +123,27 @@ data class AgentSession(
     /** 로컬 브릿지에서 돌고 있는 작업의 요청 ID. 앱을 다시 켜면 이 값으로 브릿지에 물어 이어받음 (끝나면 비움) */
     val pendingRequestId: String = "",
     /** 응답 중 쌓인 대기열 명령. 앱을 꺼도 유지되도록 세션과 함께 디스크에 저장 */
-    val queuedPrompts: List<String> = emptyList()
+    val queuedPrompts: List<String> = emptyList(),
+    /** 좌측 핀 고정 순서 (0이면 미고정, >0이면 고정 시각 ms — 오름차순으로 유저가 고정한 순서 유지) */
+    val pinnedOrder: Long = 0L,
+    /** 세션의 역할(예: UI 수정, 백엔드). 자동 요약되거나 유저가 직접 지정한다 */
+    val role: String = "",
+    /** 유저가 역할을 직접 지정했는지 여부 (true면 자동 역할 요약으로 덮어쓰지 않음) */
+    val rolePinnedByUser: Boolean = false,
+    /** 폴더 전용 메인창의 숨겨진 백업 세션 여부 (세션 목록·폴더 트리에 표시하지 않음) */
+    val isFolderMain: Boolean = false,
+    /** 자동 역할을 만든 방식의 번호. 낮으면 다음 답변 때 다시 만듦 */
+    val autoRoleVersion: Int = 0,
+    /** 폴더 메인창의 AI·모델을 사용자가 골랐는지. 아니고 대화도 없으면 열 때 물어봄 */
+    val mainAiChosen: Boolean = false,
+    /** 폴더 메인창에만 있는 프로젝트 흐름 차트와 직전 모습 */
+    val flowChart: FlowChart? = null,
+    val prevFlowChart: FlowChart? = null
 ) {
+    val isPinned: Boolean get() = pinnedOrder > 0L
+
+    /** 최근 활동 시각 (마지막 메시지 시각, 없으면 생성 시각) */
+    fun lastActivityTimestamp(): Long = messages.lastOrNull()?.timestamp ?: createdAt
     /** 실제 작업 경로 (워크트리가 있으면 워크트리, 없으면 세션 작업 폴더) */
     fun effectiveWorkDir(fallback: String = ""): String =
         worktreePath.ifBlank { workDir.ifBlank { fallback } }.trim()
@@ -161,30 +182,76 @@ sealed class SessionNavEntry {
     }
 }
 
+enum class SessionSortMode {
+    /** 최근 작업(마지막 메시지) 순 */
+    RECENT,
+    /** 이름순 (가나다·ABC) */
+    NAME,
+    /** 유저 자유 (드래그앤드롭 순서) */
+    MANUAL
+}
+
+/** 세션 목록을 핀 우선(고정한 순서) + 선택한 정렬 방식으로 정렬 */
+fun sortSessions(sessions: List<AgentSession>, sortMode: SessionSortMode): List<AgentSession> {
+    val indexed = sessions.withIndex().toList()
+    val pinned = indexed.filter { it.value.isPinned }.sortedBy { it.value.pinnedOrder }
+    val unpinned = indexed.filterNot { it.value.isPinned }
+    val sortedUnpinned = when (sortMode) {
+        SessionSortMode.RECENT -> unpinned.sortedByDescending { it.value.lastActivityTimestamp() }
+        SessionSortMode.NAME -> unpinned.sortedBy { it.value.title.lowercase() }
+        SessionSortMode.MANUAL -> unpinned
+    }
+    return (pinned + sortedUnpinned).map { it.value }
+}
+
 /**
  * 같은 작업 폴더를 쓰는 세션이 2개 이상이면 하나의 폴더 그룹으로 묶고,
  * 1개이거나 폴더가 비어 있으면 최상단에 단독 세션 그대로 둔다.
+ * 핀 고정된 항목은 항상 좌측에 유저가 고정한 순서대로 배치되며, 나머지는 [sortMode] 에 따라 정렬된다.
  */
-fun groupSessionsByFolder(sessions: List<AgentSession>): List<SessionNavEntry> {
+fun groupSessionsByFolder(
+    sessions: List<AgentSession>,
+    sortMode: SessionSortMode = SessionSortMode.MANUAL
+): List<SessionNavEntry> {
+    val visibleSessions = sessions.filterNot { it.isFolderMain }
     val byFolder = LinkedHashMap<String, MutableList<AgentSession>>()
-    sessions.forEach { s ->
+    visibleSessions.forEach { s ->
         val fk = s.groupFolderKey()
         if (fk.isNotBlank()) byFolder.getOrPut(fk) { mutableListOf() }.add(s)
     }
     val emittedFolders = mutableSetOf<String>()
-    val result = mutableListOf<SessionNavEntry>()
-    sessions.forEach { s ->
+    val rawEntries = mutableListOf<SessionNavEntry>()
+    visibleSessions.forEach { s ->
         val fk = s.groupFolderKey()
         val group = if (fk.isNotBlank()) byFolder[fk] else null
         if (group != null && group.size >= 2) {
             if (emittedFolders.add(fk)) {
-                result.add(SessionNavEntry.FolderGroup(fk, folderDisplayName(fk), group.toList()))
+                rawEntries.add(SessionNavEntry.FolderGroup(fk, folderDisplayName(fk), sortSessions(group, sortMode)))
             }
         } else {
-            result.add(SessionNavEntry.Single(s))
+            rawEntries.add(SessionNavEntry.Single(s))
         }
     }
-    return result
+    fun entryPinOrder(e: SessionNavEntry): Long = when (e) {
+        is SessionNavEntry.Single -> if (e.session.isPinned) e.session.pinnedOrder else Long.MAX_VALUE
+        is SessionNavEntry.FolderGroup -> e.sessions.filter { it.isPinned }.minOfOrNull { it.pinnedOrder } ?: Long.MAX_VALUE
+    }
+    fun entryRecent(e: SessionNavEntry): Long = when (e) {
+        is SessionNavEntry.Single -> e.session.lastActivityTimestamp()
+        is SessionNavEntry.FolderGroup -> e.sessions.maxOfOrNull { it.lastActivityTimestamp() } ?: 0L
+    }
+    fun entryName(e: SessionNavEntry): String = when (e) {
+        is SessionNavEntry.Single -> e.session.title.lowercase()
+        is SessionNavEntry.FolderGroup -> e.label.lowercase()
+    }
+    val pinnedEntries = rawEntries.filter { entryPinOrder(it) != Long.MAX_VALUE }.sortedBy { entryPinOrder(it) }
+    val unpinnedEntries = rawEntries.filter { entryPinOrder(it) == Long.MAX_VALUE }
+    val sortedUnpinned = when (sortMode) {
+        SessionSortMode.RECENT -> unpinnedEntries.sortedByDescending { entryRecent(it) }
+        SessionSortMode.NAME -> unpinnedEntries.sortedBy { entryName(it) }
+        SessionSortMode.MANUAL -> unpinnedEntries
+    }
+    return pinnedEntries + sortedUnpinned
 }
 
 /**

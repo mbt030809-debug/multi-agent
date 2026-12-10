@@ -99,6 +99,8 @@ private const val TERMUX_BRIDGE_CMD = "nohup python3 ~/MbtA/scripts/mbta-bridge.
 @Composable
 fun SettingsScreen(
     themeMode: AppThemeMode,
+    sessionSortMode: com.mbta.app.model.SessionSortMode = com.mbta.app.model.SessionSortMode.MANUAL,
+    onSessionSortModeChanged: (com.mbta.app.model.SessionSortMode) -> Unit = {},
     connections: List<AiConnection>,
     customSkills: List<CustomSkill>,
     loginStatusMap: Map<String, Boolean>,
@@ -182,6 +184,44 @@ fun SettingsScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // 0. 최상단: 세션 정렬 방식 (핀 고정 세션은 항상 좌측 고정)
+            item {
+                SettingsSectionHeader("세션 정렬")
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                com.mbta.app.model.SessionSortMode.RECENT to "시간순 (최근 작업)",
+                                com.mbta.app.model.SessionSortMode.NAME to "이름순",
+                                com.mbta.app.model.SessionSortMode.MANUAL to "유저 자유"
+                            ).forEach { (mode, label) ->
+                                FilterChip(
+                                    selected = sessionSortMode == mode,
+                                    onClick = { onSessionSortModeChanged(mode) },
+                                    label = { Text(label, fontSize = 11.5.sp) }
+                                )
+                            }
+                        }
+                        Text(
+                            text = "핀(📌) 고정한 세션은 정렬 방식과 무관하게 좌측에 고정한 순서대로 표시됩니다.",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
             // 1. 최상단: AI 연결 관리 (한 번 연결하면 기본 접힘, 탭하면 목록 펼침)
             item {
                 Row(
@@ -1229,6 +1269,30 @@ fun SettingsScreen(
                                         Text(if (adbWifiEnabled) "설정" else "켜기", fontSize = 11.sp)
                                     }
                                 }
+
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+                                var rawViewOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isRawViewEnabled(context)) }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("대화 원문(RAW) 보기", fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                                        Text(
+                                            "주고받는 말풍선에 가공 전 원문 확인 버튼 표시",
+                                            fontSize = 10.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Switch(
+                                        checked = rawViewOn,
+                                        onCheckedChange = { enabled ->
+                                            rawViewOn = enabled
+                                            com.mbta.app.data.AppPrefs.setRawViewEnabled(context, enabled)
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -1656,13 +1720,13 @@ private fun ConnectionEditorDialog(
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         TextButton(onClick = {
                             name = "Antigravity"
-                            endpointUrl = "http://127.0.0.1:8765/agy"
+                            endpointUrl = "${com.mbta.app.model.LOCAL_BRIDGE_BASE}/agy"
                             model = "Gemini 4 Neon (Medium)"
                             remoteMode = RemoteMode.BRIDGE_API
                         }) { Text("Agy 로컬", fontSize = 11.sp) }
                         TextButton(onClick = {
                             name = "Claude Code"
-                            endpointUrl = "http://127.0.0.1:8765/claude"
+                            endpointUrl = "${com.mbta.app.model.LOCAL_BRIDGE_BASE}/claude"
                             model = "sonnet"
                             remoteMode = RemoteMode.BRIDGE_API
                         }) { Text("Claude 로컬", fontSize = 11.sp) }

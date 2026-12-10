@@ -16,6 +16,15 @@ class RemoteMergeTest {
     private fun List<ChatMessage>.texts() = map { it.content }
 
     @Test
+    fun replacedReplyKeepsItsTime() {
+        val local = listOf(user("하나"), ai("옛 답").copy(timestamp = 100L))
+        val merged = RemoteMerge.merge(local, listOf(user("하나"), ai("새 답")).map { logged(it) })
+
+        assertEquals("새 답", merged?.last()?.content)
+        assertEquals(100L, merged?.last()?.timestamp)
+    }
+
+    @Test
     fun appendsTurnsMadeElsewhere() {
         val local = listOf(user("하나"), ai("답1"))
         val merged = RemoteMerge.merge(local, listOf(user("하나"), ai("답1"), user("둘"), ai("답2")))

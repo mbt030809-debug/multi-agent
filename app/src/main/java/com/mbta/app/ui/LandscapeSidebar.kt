@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
@@ -68,8 +69,11 @@ import com.mbta.app.model.labelIn
 @Composable
 internal fun LandscapeSidebar(
     sessions: List<AgentSession>,
+    sortMode: com.mbta.app.model.SessionSortMode = com.mbta.app.model.SessionSortMode.MANUAL,
     expandedFolderKey: String?,
+    activeFolderKey: String? = null,
     onToggleFolder: (String) -> Unit,
+    onFolderClick: (SessionNavEntry.FolderGroup) -> Unit,
     onMoveSession: (String, String) -> Unit,
     onMoveSessionEnd: () -> Unit,
     enabledConnections: List<AiConnection>,
@@ -78,6 +82,7 @@ internal fun LandscapeSidebar(
     unreadDoneSessions: Map<String, Boolean>,
     webQuestionMap: Map<String, String>,
     onSearch: () -> Unit,
+    onOrchestration: () -> Unit = {},
     onSettings: () -> Unit,
     onSelectSession: (AgentSession) -> Unit,
     onDeleteSession: (AgentSession) -> Unit,
@@ -86,7 +91,7 @@ internal fun LandscapeSidebar(
     onSelectEffort: (AgentSession, AiConnection, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val navEntries = remember(sessions) { groupSessionsByFolder(sessions) }
+    val navEntries = remember(sessions, sortMode) { groupSessionsByFolder(sessions, sortMode) }
     Column(
         modifier = modifier
             .width(224.dp)
@@ -100,6 +105,9 @@ internal fun LandscapeSidebar(
         ) {
             IconButton(onClick = onSearch, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Default.Search, contentDescription = "통합 검색", modifier = Modifier.size(18.dp))
+            }
+            IconButton(onClick = onOrchestration, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Default.AccountTree, contentDescription = "폴더 오케스트레이션", modifier = Modifier.size(18.dp))
             }
             IconButton(onClick = onSettings, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Default.Settings, contentDescription = "설정", modifier = Modifier.size(18.dp))
@@ -128,11 +136,14 @@ internal fun LandscapeSidebar(
                             SidebarSessionRow(
                                 sess = sess,
                                 enabledConnections = enabledConnections,
-                                isSelected = sess.id == primarySession?.id,
+                                isSelected = activeFolderKey == null && sess.id == primarySession?.id,
                                 sending = sendingMap[sess.id] == true,
                                 unreadDone = unreadDoneSessions[sess.id] == true,
                                 hasQuestion = sess.id in webQuestionMap,
-                                onSelect = { onSelectSession(sess) },
+                                onSelect = {
+                                    expandedFolderKey?.let(onToggleFolder)
+                                    onSelectSession(sess)
+                                },
                                 onDelete = { onDeleteSession(sess) },
                                 modifier = Modifier.fillMaxWidth().reorderItem(reorder, sess.id, Orientation.Vertical)
                             )
@@ -140,10 +151,11 @@ internal fun LandscapeSidebar(
                     }
                     is SessionNavEntry.FolderGroup -> {
                         val isExpanded = expandedFolderKey == entry.folderKey
-                        val hasActive = entry.sessions.any { it.id == primarySession?.id }
+                        val isFolderSelected = activeFolderKey == entry.folderKey
+                        val hasActive = isFolderSelected || (activeFolderKey == null && entry.sessions.any { it.id == primarySession?.id })
                         item(key = entry.key) {
                             Surface(
-                                onClick = { onToggleFolder(entry.folderKey) },
+                                onClick = { onFolderClick(entry) },
                                 shape = RoundedCornerShape(9.dp),
                                 color = if (hasActive) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
                                 else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.20f),
@@ -187,7 +199,9 @@ internal fun LandscapeSidebar(
                                         Icon(
                                             Icons.Default.ArrowDropDown,
                                             contentDescription = if (isExpanded) "폴더 접기" else "폴더 펼치기",
-                                            modifier = Modifier.size(16.dp)
+                                            modifier = Modifier
+                                                .size(18.dp)
+                                                .clickable { onToggleFolder(entry.folderKey) }
                                         )
                                     }
                                 }
@@ -198,7 +212,7 @@ internal fun LandscapeSidebar(
                                 SidebarSessionRow(
                                     sess = sess,
                                     enabledConnections = enabledConnections,
-                                    isSelected = sess.id == primarySession?.id,
+                                    isSelected = activeFolderKey == null && sess.id == primarySession?.id,
                                     sending = sendingMap[sess.id] == true,
                                     unreadDone = unreadDoneSessions[sess.id] == true,
                                     hasQuestion = sess.id in webQuestionMap,

@@ -1561,6 +1561,7 @@ PROGRESS_LOCK = threading.Lock()
 PROGRESS_MAP = {}
 ACTIVE_PROCS = {}
 ACTIVE_STARTED = {}
+MODELS_LOCK = threading.Lock()
 MODELS_CACHE = {}
 JOBS_LOCK = threading.Lock()
 JOBS_MAP = {}
@@ -1710,6 +1711,7 @@ def cancel_session_jobs(session_id):
                 dispatch_note(f"CANCEL {_job_tag(job)} 실행 {int(time.time() - (job.get('started_at') or time.time()))}초 만에 취소됨")
                 JOBS_MAP[jid] = {**job, "status": "error", "error": "작업이 취소되었습니다 (cancelled)",
                                  "cancelled": True, "finished_at": time.time()}
+ASK_LOCK = threading.Lock()
 ASK_CAPTURE = {}
 
 BRIDGE_TOKEN_PATH = os.path.expanduser("~/.mbta-bridge-token")
@@ -1739,9 +1741,20 @@ ASK_SYSTEM_PROMPT = (
 )
 
 
-def fetch_agy_models():
+AGY_FALLBACK_MODELS = [
+    "Gemini 4 Neon (Medium)",
+    "Gemini 4 Neon (High)",
+    "Gemini 4 Neon (Low)",
+    "Gemini 4 Hydrogen (Low)",
+    "Claude Sonnet 5.5 (Medium)",
+    "Claude Opus 5.5 (Medium)",
+]
+
+
+def fetch_agy_models_live():
     try:
-        proc = subprocess.run(["agy", "models"], capture_output=True, text=True, timeout=15)
+        _ensure_shared_dbus()
+        proc = subprocess.run(["agy", "models"], capture_output=True, text=True, timeout=25)
         out = []
         for line in (proc.stdout or "").splitlines():
             line = line.strip()
@@ -1754,14 +1767,11 @@ def fetch_agy_models():
             return out
     except Exception:
         pass
-    return [
-        "Gemini 4 Neon (Medium)",
-        "Gemini 4 Neon (High)",
-        "Gemini 4 Neon (Low)",
-        "Gemini 4 Hydrogen (Low)",
-        "Claude Sonnet 5.5 (Medium)",
-        "Claude Opus 5.5 (Medium)",
-    ]
+    return None
+
+
+def fetch_agy_models():
+    return fetch_agy_models_live() or list(AGY_FALLBACK_MODELS)
 
 
 COMMANDS_CACHE = {}
@@ -2200,7 +2210,77 @@ def build_spilled_prompt(prompt, prefix="agy_prompt", upload_dir=None):
     ), fpath
 
 
+_DBUS_LOCK = threading.Lock()
+
+
+def _ensure_shared_dbus():
+    """agy 실행마다 dbus-daemon 이 새로 fork 되어 누적(안드로이드 32개 팬텀 프로세스 한도 초과)되는 것을 방지.
+    공용 세션 버스 1개만 띄워 DBUS_SESSION_BUS_ADDRESS 를 재사용한다."""
+    if os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+        return
+    with _DBUS_LOCK:
+        if os.environ.get("DBUS_SESSION_BUS_ADDRESS"):
+            return
+        import shutil
+        import socket as _sock
+        import tempfile
+        dbus_bin = shutil.which("dbus-daemon")
+        if not dbus_bin:
+            return
+        sock_path = os.path.join(tempfile.gettempdir(), "mbta-dbus.sock")
+        # 이미 살아 있는 공용 소켓이 있으면 그대로 재사용
+        if os.path.exists(sock_path):
+            try:
+                s = _sock.socket(_sock.AF_UNIX, _sock.SOCK_STREAM)
+                s.settimeout(0.3)
+                s.connect(sock_path)
+                s.close()
+                os.environ["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={sock_path}"
+                return
+            except Exception:
+                try:
+                    os.unlink(sock_path)
+                except Exception:
+                    pass
+        try:
+            res = subprocess.run(
+                [dbus_bin, "--session", f"--address=unix:path={sock_path}", "--fork"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+            if res.returncode == 0 and os.path.exists(sock_path):
+                os.environ["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={sock_path}"
+        except Exception:
+            pass
+
+
+def _kill_proc_group(proc):
+    """CLI 프로세스 종료/취소 시 MCP 서버·서브셸 등 자식 프로세스 그룹까지 함께 정리."""
+    import signal as _sig
+    try:
+        os.killpg(proc.pid, _sig.SIGTERM)
+    except Exception:
+        pass
+    try:
+        if proc.poll() is None:
+            proc.wait(timeout=0.4)
+    except Exception:
+        try:
+            os.killpg(proc.pid, _sig.SIGKILL)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        try:
+            proc.wait(timeout=0.5)
+        except Exception:
+            pass
+
+
 def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, session_key="", stdin_text=None):
+    _ensure_shared_dbus()
     expanded = os.path.expanduser(cwd.strip()) if isinstance(cwd, str) and cwd.strip() else ""
     work_dir = expanded if (expanded and os.path.isdir(expanded)) else None
     if not progress_key:
@@ -2215,6 +2295,7 @@ def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, ses
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        start_new_session=True,
     )
     with PROGRESS_LOCK:
         ACTIVE_PROCS[progress_key] = proc
@@ -2244,10 +2325,7 @@ def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, ses
 
     def _kill_on_timeout():
         # 스트림 루프는 readline 에서 블록되므로 전체 타임아웃은 워치독으로 강제한다.
-        try:
-            proc.kill()
-        except Exception:
-            pass
+        _kill_proc_group(proc)
 
     watchdog = threading.Timer(timeout, _kill_on_timeout)
     watchdog.daemon = True
@@ -2332,12 +2410,13 @@ def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, ses
                             if blk.get("type") == "tool_use":
                                 if blk.get("name") == "AskUserQuestion" and isinstance(blk.get("input"), dict):
                                     # 질문 도구를 여러 번 부르면 마지막 것만 남지 않게 질문을 모아 한 창에서 차례로 묻게 함
-                                    prev = ASK_CAPTURE.get(progress_key)
-                                    cur = blk["input"]
-                                    if isinstance(prev, dict) and isinstance(prev.get("questions"), list) and isinstance(cur.get("questions"), list):
-                                        seen = {str(q.get("question")) for q in prev["questions"] if isinstance(q, dict)}
-                                        cur = {**prev, "questions": prev["questions"] + [q for q in cur["questions"] if not (isinstance(q, dict) and str(q.get("question")) in seen)]}
-                                    ASK_CAPTURE[progress_key] = cur
+                                    with ASK_LOCK:
+                                        prev = ASK_CAPTURE.get(progress_key)
+                                        cur = blk["input"]
+                                        if isinstance(prev, dict) and isinstance(prev.get("questions"), list) and isinstance(cur.get("questions"), list):
+                                            seen = {str(q.get("question")) for q in prev["questions"] if isinstance(q, dict)}
+                                            cur = {**prev, "questions": prev["questions"] + [q for q in cur["questions"] if not (isinstance(q, dict) and str(q.get("question")) in seen)]}
+                                        ASK_CAPTURE[progress_key] = cur
                                 append_progress(progress_key, f"🔧 도구 실행: {blk.get('name', '')}")
                             elif blk.get("type") == "text" and blk.get("text"):
                                 append_progress(progress_key, f"💬 {blk['text'][:100].replace(chr(10), ' ')}")
@@ -2354,6 +2433,10 @@ def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, ses
                         proc.wait(timeout=1)
                     except subprocess.TimeoutExpired:
                         proc.kill()
+                        try:
+                            proc.wait(timeout=1)
+                        except Exception:
+                            pass
                 rc = 0
             else:
                 proc.wait(timeout=timeout)
@@ -2368,6 +2451,7 @@ def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, ses
         rc = proc.returncode
     finally:
         watchdog.cancel()
+        _kill_proc_group(proc)
         release_run_state(progress_key, proc)
     t.join(timeout=1)
     return subprocess.CompletedProcess(cmd, rc, out or "", "".join(stderr_lines))
@@ -2543,7 +2627,19 @@ def list_agy_sessions(limit=25):
 
 
 class BridgeHandler(http.server.BaseHTTPRequestHandler):
+    timeout = 60
+
+    def _local_request_ok(self):
+        """웹페이지(브라우저)가 보낸 요청과 DNS 리바인딩을 막음: 브라우저는 Origin 을 붙이고, 리바인딩은 Host 가 127.0.0.1 이 아님"""
+        if self.headers.get("Origin"):
+            return False
+        host = (self.headers.get("Host", "") or "").strip().lower()
+        name = host.rsplit(":", 1)[0] if not host.startswith("[") else host.split("]")[0] + "]"
+        return name in ("127.0.0.1", "localhost", "[::1]", "")
+
     def _token_ok(self):
+        if not self._local_request_ok():
+            return False
         given = self.headers.get("X-MbtA-Token", "") or ""
         if BRIDGE_TOKEN and hmac.compare_digest(given.encode("utf-8"), BRIDGE_TOKEN.encode("utf-8")):
             return True
@@ -2751,13 +2847,24 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             from urllib.parse import urlparse, parse_qs
             qs = parse_qs(urlparse(self.path).query)
             kind = (qs.get("kind") or ["agy"])[0]
+            force = (qs.get("force") or ["0"])[0] in ("1", "true", "yes")
             now = time.time()
-            cached = MODELS_CACHE.get(kind)
-            if cached and now - cached[0] < 600:
+            with MODELS_LOCK:
+                cached = MODELS_CACHE.get(kind)
+            if not force and cached and now - cached[0] < 600:
                 models = cached[1]
+            elif kind == "claude":
+                models = fetch_claude_models()
+                with MODELS_LOCK:
+                    MODELS_CACHE[kind] = (now, models)
             else:
-                models = fetch_claude_models() if kind == "claude" else fetch_agy_models()
-                MODELS_CACHE[kind] = (now, models)
+                live = fetch_agy_models_live()
+                if live:
+                    models = live
+                    with MODELS_LOCK:
+                        MODELS_CACHE[kind] = (now, models)
+                else:
+                    models = cached[1] if cached else list(AGY_FALLBACK_MODELS)
             self._send_json(200, {"models": models})
         elif self.path.startswith("/quota"):
             from urllib.parse import urlparse, parse_qs
@@ -2788,13 +2895,18 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             kind = "claude" if "kind=claude" in self.path else ("agy" if "kind=agy" in self.path else "all")
             items = []
             if kind in ("claude", "all"):
-                files = sorted(glob.glob(os.path.expanduser("~/.claude/projects/*/*.jsonl")), key=os.path.getmtime, reverse=True)
+                def _safe_mtime(p):
+                    try:
+                        return os.path.getmtime(p)
+                    except OSError:
+                        return 0.0
+                files = sorted(glob.glob(os.path.expanduser("~/.claude/projects/*/*.jsonl")), key=_safe_mtime, reverse=True)
                 for f in files:
                     title = extract_claude_session_title(f)
                     if not title:
                         continue
                     sid = os.path.splitext(os.path.basename(f))[0]
-                    updated_at = int(os.path.getmtime(f) * 1000)
+                    updated_at = int(_safe_mtime(f) * 1000)
                     items.append({"id": sid, "title": title, "kind": "claude", "updatedAt": updated_at})
                     if len(items) >= 25:
                         break
@@ -2811,8 +2923,19 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
         if not self._token_ok():
             self._send_json(401, {"error": "Unauthorized"})
             return
-        length = int(self.headers.get("Content-Length", 0))
-        raw = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+        except Exception:
+            self._send_json(400, {"error": "Invalid Content-Length"})
+            return
+        if length < 0 or length > 50 * 1024 * 1024:
+            self._send_json(400, {"error": "Invalid Content-Length"})
+            return
+        try:
+            raw = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
+        except Exception:
+            self._send_json(400, {"error": "Failed to read request body"})
+            return
         try:
             data = json.loads(raw)
         except Exception:
@@ -2825,10 +2948,7 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             with PROGRESS_LOCK:
                 proc = ACTIVE_PROCS.pop(sid, None)
             if proc is not None:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
+                _kill_proc_group(proc)
                 self._send_json(200, {"cancelled": True})
             else:
                 self._send_json(200, {"cancelled": False})
@@ -2908,7 +3028,7 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
         if self.path == "/exec":
             command = data.get("command", "")
             sid = (data.get("session_id") or data.get("mbta_session_id") or "").strip()
-            proc = subprocess.Popen(command, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            proc = subprocess.Popen(command, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
             if sid:
                 with PROGRESS_LOCK:
                     ACTIVE_PROCS[sid] = proc
@@ -2916,7 +3036,7 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                 try:
                     out, err = proc.communicate(timeout=120)
                 except subprocess.TimeoutExpired:
-                    proc.kill()
+                    _kill_proc_group(proc)
                     out, err = proc.communicate()
             finally:
                 with PROGRESS_LOCK:
@@ -2930,12 +3050,12 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             if not os.path.isdir(cwd):
                 self._send_json(200, {"isGit": False, "error": f"디렉토리를 찾을 수 없습니다: {cwd}"})
                 return
-            branch_p = subprocess.run(["git", "-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True)
+            branch_p = subprocess.run(["git", "-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True, timeout=15)
             if branch_p.returncode != 0:
                 self._send_json(200, {"isGit": False, "error": "Git 저장소가 아닙니다."})
                 return
-            status_p = subprocess.run(["git", "-C", cwd, "status", "--short"], capture_output=True, text=True)
-            diff_p = subprocess.run(["git", "-C", cwd, "diff"], capture_output=True, text=True)
+            status_p = subprocess.run(["git", "-C", cwd, "status", "--short"], capture_output=True, text=True, timeout=15)
+            diff_p = subprocess.run(["git", "-C", cwd, "diff"], capture_output=True, text=True, timeout=15)
             files = [l for l in status_p.stdout.splitlines() if l.strip()]
             ci_summary = ""
             try:
@@ -2973,7 +3093,7 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             branch_name = f"mbta/{safe}-{suffix}"
             p = subprocess.run(
                 ["git", "-C", cwd, "worktree", "add", "-b", branch_name, wt_path],
-                capture_output=True, text=True
+                capture_output=True, text=True, timeout=30
             )
             if p.returncode != 0:
                 self._send_json(200, {"ok": False, "error": p.stderr.strip()})
@@ -2991,27 +3111,27 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                 return
             # 워크트리에 미커밋 변경이 있으면 먼저 스냅샷 커밋
             if wt_path and os.path.isdir(wt_path):
-                st = subprocess.run(["git", "-C", wt_path, "status", "--porcelain"], capture_output=True, text=True)
+                st = subprocess.run(["git", "-C", wt_path, "status", "--porcelain"], capture_output=True, text=True, timeout=15)
                 if st.returncode == 0 and st.stdout.strip():
-                    subprocess.run(["git", "-C", wt_path, "add", "-A"], capture_output=True, text=True)
+                    subprocess.run(["git", "-C", wt_path, "add", "-A"], capture_output=True, text=True, timeout=15)
                     cm = subprocess.run(
                         ["git", "-C", wt_path, "commit", "-m", f"chore(mbta): {branch} 작업 반영"],
-                        capture_output=True, text=True
+                        capture_output=True, text=True, timeout=30
                     )
                     if cm.returncode != 0:
                         self._send_json(200, {"ok": False, "error": f"워크트리 자동 커밋 실패: {(cm.stdout + cm.stderr).strip()}"})
                         return
-            mg = subprocess.run(["git", "-C", base_cwd, "merge", "--no-edit", branch], capture_output=True, text=True)
+            mg = subprocess.run(["git", "-C", base_cwd, "merge", "--no-edit", branch], capture_output=True, text=True, timeout=30)
             if mg.returncode != 0:
-                subprocess.run(["git", "-C", base_cwd, "merge", "--abort"], capture_output=True, text=True)
+                subprocess.run(["git", "-C", base_cwd, "merge", "--abort"], capture_output=True, text=True, timeout=15)
                 self._send_json(200, {"ok": False, "error": f"병합 충돌로 중단됨: {(mg.stdout + mg.stderr).strip()}"})
                 return
             out = (mg.stdout + mg.stderr).strip() or "병합 완료"
             if remove_after:
                 if wt_path:
-                    subprocess.run(["git", "-C", base_cwd, "worktree", "remove", "--force", wt_path], capture_output=True, text=True)
+                    subprocess.run(["git", "-C", base_cwd, "worktree", "remove", "--force", wt_path], capture_output=True, text=True, timeout=15)
                 if branch.startswith("mbta/"):
-                    subprocess.run(["git", "-C", base_cwd, "branch", "-d", branch], capture_output=True, text=True)
+                    subprocess.run(["git", "-C", base_cwd, "branch", "-d", branch], capture_output=True, text=True, timeout=15)
             self._send_json(200, {"ok": True, "output": out})
             return
 
@@ -3021,16 +3141,16 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             branch = (data.get("branch") or "").strip()
             msgs = []
             if wt_path:
-                rm = subprocess.run(["git", "-C", base_cwd, "worktree", "remove", "--force", wt_path], capture_output=True, text=True)
+                rm = subprocess.run(["git", "-C", base_cwd, "worktree", "remove", "--force", wt_path], capture_output=True, text=True, timeout=15)
                 if rm.returncode != 0 and os.path.isdir(wt_path):
                     wt_root = os.path.realpath(os.path.expanduser("~/.cache/mbta-worktrees"))
                     real_wt = os.path.realpath(wt_path)
                     if real_wt.startswith(wt_root + os.sep):
                         shutil.rmtree(real_wt, ignore_errors=True)
-                        subprocess.run(["git", "-C", base_cwd, "worktree", "prune"], capture_output=True, text=True)
+                        subprocess.run(["git", "-C", base_cwd, "worktree", "prune"], capture_output=True, text=True, timeout=15)
                 msgs.append((rm.stdout + rm.stderr).strip())
             if branch.startswith("mbta/"):
-                br = subprocess.run(["git", "-C", base_cwd, "branch", "-D", branch], capture_output=True, text=True)
+                br = subprocess.run(["git", "-C", base_cwd, "branch", "-D", branch], capture_output=True, text=True, timeout=15)
                 msgs.append((br.stdout + br.stderr).strip())
             self._send_json(200, {"ok": True, "output": " ".join(m for m in msgs if m) or "워크트리 삭제 완료"})
             return
@@ -3038,8 +3158,8 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
         if self.path == "/git/commit":
             cwd = os.path.expanduser(data.get("cwd", "~"))
             msg = data.get("message", "chore: update via MbtA")
-            p1 = subprocess.run(["git", "-C", cwd, "add", "-A"], capture_output=True, text=True)
-            p2 = subprocess.run(["git", "-C", cwd, "commit", "-m", msg], capture_output=True, text=True)
+            p1 = subprocess.run(["git", "-C", cwd, "add", "-A"], capture_output=True, text=True, timeout=15)
+            p2 = subprocess.run(["git", "-C", cwd, "commit", "-m", msg], capture_output=True, text=True, timeout=30)
             ok = p1.returncode == 0 and p2.returncode == 0
             self._send_json(200, {"ok": ok, "output": (p2.stdout + p2.stderr).strip()})
             return
@@ -3094,10 +3214,13 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             def _worker():
                 try:
                     req_body = json.dumps(data).encode("utf-8")
+                    req_headers = {"Content-Type": "application/json"}
+                    if BRIDGE_TOKEN:
+                        req_headers["X-MbtA-Token"] = BRIDGE_TOKEN
                     req = urllib.request.Request(
                         f"http://127.0.0.1:{port}{endpoint}",
                         data=req_body,
-                        headers={"Content-Type": "application/json"},
+                        headers=req_headers,
                         method="POST",
                     )
                     with urllib.request.urlopen(req, timeout=1850) as resp:
@@ -3137,6 +3260,8 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             permission_mode = (data.get("permission_mode") or "").strip()
             extra_sys = (data.get("system_prompt") or "").strip()
             sys_prompt = ASK_SYSTEM_PROMPT + (("\n\n" + extra_sys) if extra_sys else "")
+            if data.get("wiki_mcp"):
+                sys_prompt += "\n\n" + wiki_guide()
             # 아주 큰 프롬프트는 인자로 넘기면 OS 한도를 넘어 실행조차 안 되므로 표준입력으로 보냄
             via_stdin = prompt_too_big_for_argv(prompt)
             cmd = ["claude", "-p"] + ([] if via_stdin else [prompt]) + ["--output-format", "stream-json", "--verbose",
@@ -3150,7 +3275,6 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                 # 위키를 도구로 줌: 필요할 때만 AI 가 직접 부름 (읽기 전용이라 허용 목록에 넣어 권한 질문이 뜨지 않게 함)
                 cmd.extend(["--mcp-config", wiki_mcp_config(),
                             "--allowedTools", f"mcp__{WIKI_MCP_SERVER}__wiki_search", f"mcp__{WIKI_MCP_SERVER}__wiki_read", f"mcp__{WIKI_MCP_SERVER}__wiki_write"])
-                sys_prompt += "\n\n" + wiki_guide()
             if data.get("skip_permissions"):
                 cmd.append("--dangerously-skip-permissions")
             elif permission_mode in ("plan", "acceptEdits", "auto", "default", "bypassPermissions", "dontAsk"):
@@ -3162,7 +3286,8 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                     cli_sid = str(data.get("cli_session_id")).strip()
                 if cli_sid:
                     cmd.extend(["--resume", cli_sid])
-            ASK_CAPTURE.pop(mbta_session_id, None)
+            with ASK_LOCK:
+                ASK_CAPTURE.pop(mbta_session_id, None)
             try:
                 extra = {"stdin_text": prompt} if via_stdin else {}
                 proc = run_cli(cmd, cwd=cwd, progress_key=mbta_session_id, stream_mode=True, session_key=key, **extra)
@@ -3174,7 +3299,8 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                 return
             parsed = extract_json_payload(proc.stdout)
             if parsed:
-                ask = ASK_CAPTURE.pop(mbta_session_id, None)
+                with ASK_LOCK:
+                    ask = ASK_CAPTURE.pop(mbta_session_id, None)
                 if ask and "<<ASK>>" not in str(parsed.get("result", "")):
                     parsed["result"] = (str(parsed.get("result", "")).rstrip() + "\n\n<<ASK>>"
                                         + json.dumps(ask, ensure_ascii=False) + "<</ASK>>")
@@ -3235,10 +3361,17 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             proc = run_cli(cmd, cwd=cwd, progress_key=mbta_session_id, stream_mode=True, session_key=key)
             model_warning = ""
             if proc.returncode != 0 and "invalid model selection" in ((proc.stderr or "") + (proc.stdout or "")).lower():
-                fallback_cmd = ["agy", "-p", prompt, "--output-format", "json"]
-                if key and cli_sid:
-                    fallback_cmd.extend(["--resume", cli_sid])
-                proc = run_cli(fallback_cmd, cwd=cwd)
+                fallback_cmd = []
+                skip_next = False
+                for arg in cmd:
+                    if skip_next:
+                        skip_next = False
+                        continue
+                    if arg == "--model":
+                        skip_next = True
+                        continue
+                    fallback_cmd.append(arg)
+                proc = run_cli(fallback_cmd, cwd=cwd, progress_key=mbta_session_id, stream_mode=True, session_key=key)
                 # 조용히 바꾸면 모델 전환이 된 것처럼 보이므로 답에 알림
                 model_warning = f"⚠️ 모델 전환 실패: agy 가 '{model}' 모델을 받지 않아 기본 모델로 답했습니다.\n\n"
             if proc.returncode != 0:
@@ -3307,7 +3440,9 @@ if __name__ == "__main__" and "--wiki-mcp" in sys.argv:
 elif __name__ == "__main__" and "--import-vault" in sys.argv:
     print(f"볼트에서 노트 {import_vault()}건 가져옴")
 elif __name__ == "__main__":
+    _ensure_shared_dbus()
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 8765), BridgeHandler)
+    server.daemon_threads = True
     _jobs_load()
     try:
         with open(DISPATCH_LOG, "a", encoding="utf-8") as _f:

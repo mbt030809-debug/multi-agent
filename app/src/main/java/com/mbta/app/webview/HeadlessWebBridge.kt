@@ -1237,7 +1237,6 @@ class HeadlessWebBridge(
                 var picker = findPicker();
                 if (!picker) return null;
                 var shown = modelMatcher($quoted)(pickerLabel(picker)) > 0;
-                if (!shown) console.log('MbtAModel label=' + pickerLabel(picker).replace(/\s+/g, ' ').slice(0, 60));
                 return shown;
             })();
         """.trimIndent()

@@ -119,6 +119,7 @@ import com.mbta.app.agent.isSavableConversationUrl
 import com.mbta.app.chat.ChatEnv
 import com.mbta.app.chat.ChatRunState
 import com.mbta.app.chat.ChatRunner
+import com.mbta.app.chat.AUTO_ROLE_VERSION
 import com.mbta.app.chat.HandoffEnv
 import com.mbta.app.chat.HandoffRequest
 import com.mbta.app.chat.HandoffRunner
@@ -195,8 +196,14 @@ fun MainScreen(
     val sessionRepo = remember { SessionRepository(store) }
     val sessions by sessionRepo.state
     var activeSessionId by remember { mutableStateOf(store.loadActiveSessionId()) }
+    var sessionSortMode by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getSessionSortMode(context)) }
     /** 세로·가로에서 현재 펼쳐진 폴더 그룹 키 (null 이면 1줄 유지) */
-    var expandedFolderKey by remember { mutableStateOf<String?>(null) }
+    var expandedFolderKey by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    var activeFolderKey by remember { mutableStateOf<String?>(null) }
+    /** 폴더별로 마지막에 본 세션 (폴더 탭을 펼칠 때 본문을 그 폴더로 맞추는 데 씀) */
+    val lastSeenInFolder = remember { mutableStateMapOf<String, String>() }
+    var mainPickerFolder by remember { mutableStateOf<String?>(null) }
+    var flowCollapsed by remember { mutableStateOf(com.mbta.app.data.AppPrefs.flowCollapsedFolders(context)) }
     /** 특정 폴더 그룹의 '+' 버튼으로 새 세션을 열 때 미리 채울 폴더 경로 */
     var newSessionDefaultFolder by remember { mutableStateOf<String?>(null) }
 
@@ -213,6 +220,7 @@ fun MainScreen(
     var viewWebSession by remember { mutableStateOf<AgentSession?>(null) }
     var showTokenDashboard by remember { mutableStateOf(false) }
     var showGlobalSearch by remember { mutableStateOf(false) }
+    var showFolderOrchDialog by remember { mutableStateOf(false) }
     // 세션 전달의 요약이 실패하면 (요청, 실패한 AI, 이유) → 다른 AI 선택 창
     var handoffFailure by remember { mutableStateOf<Triple<HandoffRequest, AiConnection?, String>?>(null) }
     // 일반 대화 실행 상태 (ChatRunner 와 화면이 같은 인스턴스를 씀)
@@ -308,6 +316,7 @@ fun MainScreen(
 
     val enabledConnections = connections.filter { it.enabled }
     val validProjectSessions = sessions.filter { sess ->
+        !sess.isFolderMain &&
         sess.connectionId != null &&
             enabledConnections.any { c -> c.id == sess.connectionId }
     }
@@ -488,6 +497,15 @@ fun MainScreen(
         override suspend fun fetchGlobalRules(): String = loadGlobalRulesForSend()
     }
     val orchRunner = OrchRunner(sessionRepo, chatState, gateway, scope, orchEnv)
+    val folderOrchestrator = com.mbta.app.orch.FolderOrchestrator(
+        repo = sessionRepo,
+        state = chatState,
+        gateway = gateway,
+        scope = scope,
+        env = orchEnv,
+        cancelWeb = { key -> gateway.cancelWebRequest(key) },
+        cancelBridge = { sid -> GitBridgeClient.cancelSession(sid) }
+    )
 
     fun runOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String) =
         orchRunner.run(session, conn, textRaw, text)
@@ -506,6 +524,7 @@ fun MainScreen(
         override fun projectFor(session: AgentSession): Project = projectOf(session)
         override fun projectContextOn(): Boolean = true
         override fun a2uiAutoPromptOn(): Boolean = com.mbta.app.data.AppPrefs.isA2UiAutoPromptEnabled(context)
+        override fun autoInferRoleOnReply(): Boolean = true
         override fun currentActiveSessionId(): String = activeSessionId
         override fun isAppForeground(): Boolean = isAppForegroundState
         override fun toast(message: String, long: Boolean) = showToast(message, long)
@@ -520,6 +539,10 @@ fun MainScreen(
         }
         override fun startOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String) =
             runOrchestration(session, conn, textRaw, text)
+        override fun startFolderOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String) =
+            folderOrchestrator.run(session, conn, textRaw, text)
+        override fun cancelFolderOrchestration(session: AgentSession) =
+            folderOrchestrator.cancelFolder(session)
         override suspend fun fetchProjectRules(cwd: String): String =
             GitBridgeClient.fetchProjectRules(cwd)
         override suspend fun fetchGlobalRules(): String = loadGlobalRulesForSend()
@@ -540,17 +563,29 @@ fun MainScreen(
             return
         }
         val conn = enabledConnections.find { it.id == sess.connectionId } ?: enabledConnections.firstOrNull()
-        if (conn == null) {
-            val compacted = com.mbta.app.chat.ContextCompaction.compactMessages(sess.messages)
-            sessionRepo.update { list ->
-                list.map { s -> if (s.id != sessionId) s else s.copy(messages = compacted, webConversationUrl = "", cliSessionId = "") }
-            }
-            return
-        }
         sendingMap[sessionId] = true
         compactingMap[sessionId] = System.currentTimeMillis()
         scope.launch {
             try {
+                // 압축은 말풍선을 지우므로 원문부터 저장. 저장하지 못하면 압축하지 않음
+                val original = com.mbta.app.chat.HandoffText.transcript(sess.messages.filter { it.role != MessageRole.SYSTEM })
+                val backupPath = gateway.uploadBridgeFile(
+                    com.mbta.app.chat.HandoffText.txtFilename(sess.title).replaceFirst("handoff_", "compact_"),
+                    original.toByteArray(Charsets.UTF_8)
+                )
+                if (backupPath.isNullOrBlank()) {
+                    showToast("원문을 저장하지 못해 압축하지 않았습니다. Termux 브리지를 확인해 주세요", true)
+                    return@launch
+                }
+                if (conn == null) {
+                    val local = com.mbta.app.chat.ContextCompaction.withBackupPath(
+                        com.mbta.app.chat.ContextCompaction.compactMessages(sess.messages), backupPath
+                    )
+                    sessionRepo.update { list ->
+                        list.map { s -> if (s.id != sessionId) s else s.copy(messages = local, webConversationUrl = "", cliSessionId = "") }
+                    }
+                    return@launch
+                }
                 val prompt = com.mbta.app.chat.ContextCompaction.buildSummarizePrompt(sess.messages)
                 val modelFinal = com.mbta.app.model.modelWithEffort(sess.selectedModel, sess.selectedEffort, availableModelsFor(conn))
                 val effectiveConn = if (modelFinal.isNotBlank()) conn.copy(model = modelFinal) else conn
@@ -576,7 +611,9 @@ fun MainScreen(
                 }.getOrNull()
                 val aiText = if (reply != null && reply.error == null && reply.text.isNotBlank()) reply.text.trim() else null
                 val latest = sessions.find { it.id == sessionId } ?: sess
-                val compacted = com.mbta.app.chat.ContextCompaction.applySummary(latest.messages, aiText)
+                val compacted = com.mbta.app.chat.ContextCompaction.withBackupPath(
+                    com.mbta.app.chat.ContextCompaction.applySummary(latest.messages, aiText), backupPath
+                )
                 sessionRepo.update { list ->
                     list.map { s ->
                         if (s.id != sessionId) s else s.copy(
@@ -613,6 +650,7 @@ fun MainScreen(
         override fun onDelivering(sourceId: String, targetId: String) {
             // 기다리는 동안 다른 세션으로 옮겼으면 화면은 그대로 둠
             if (activeSessionId == sourceId) {
+                activeFolderKey = null
                 activeSessionId = targetId
                 store.saveActiveSessionId(targetId)
             }
@@ -663,12 +701,19 @@ fun MainScreen(
     /** 새로 만든 세션을 보여줌. 세션 전달이면 원래 화면에서 요약을 진행하고 전달할 때 옮겨 감 */
     fun openCreated(session: AgentSession, transfer: PendingTransfer?) {
         if (transfer == null) {
+            activeFolderKey = null
             activeSessionId = session.id
             store.saveActiveSessionId(session.id)
         } else deliverHandoff(transfer, session.id)
     }
 
     fun deleteSession(session: AgentSession) {
+        // 실행 중이면 먼저 멈춤 (웹 창 중지·브릿지 취소·폴더 메인이면 이번 오케 서브 정지 포함). 대기열은 보내지 않음
+        val conn = connections.find { it.id == session.connectionId }
+        if (conn != null && (chatState.sendingMap[session.id] == true || chatState.activeJobs.containsKey(session.id))) {
+            chatRunner.cancelSessionTask(session, conn, drainQueue = false)
+        }
+        chatState.forgetSession(session.id)
         val releasedKey = com.mbta.app.model.webSessionKey(session.connectionId.orEmpty(), session.id)
         webHost.releaseWebView(releasedKey)
         forgetWebApplied(releasedKey)
@@ -761,6 +806,7 @@ fun MainScreen(
     /** 알림을 눌렀을 때: 그 세션을 열고, 알림 버튼 답이 있으면 바로 보냄 */
     fun applyNotificationAction(targetSid: String, replyText: String?) {
         val targetSess = sessions.find { it.id == targetSid } ?: return
+        activeFolderKey = null
         activeSessionId = targetSess.id
         store.saveActiveSessionId(targetSess.id)
         unreadDoneSessions.remove(targetSess.id)
@@ -845,6 +891,200 @@ fun MainScreen(
                 mergeFetched(fetched.messages)
             }
         }
+    }
+
+    fun findFolderMain(folderKey: String): AgentSession? {
+        val norm = normalizedFolderKey(folderKey)
+        return sessionRepo.sessions.firstOrNull { it.isFolderMain && it.groupFolderKey() == norm }
+    }
+
+    /** 고른 AI·모델로 폴더 메인창(세션 목록에는 안 보임)을 만들거나 바꿈 */
+    fun setFolderMain(folderKey: String, conn: AiConnection, model: String) {
+        val norm = normalizedFolderKey(folderKey)
+        if (norm.isBlank()) return
+        val existing = findFolderMain(norm)
+        if (existing != null) {
+            sessionRepo.updateSession(existing.id) {
+                val changedAi = it.connectionId != conn.id
+                it.copy(
+                    connectionId = conn.id,
+                    selectedModel = model,
+                    selectedEffort = if (changedAi) "" else it.selectedEffort,
+                    // 다른 AI 의 대화에 이어 붙지 않게 비움
+                    webConversationUrl = if (changedAi) "" else it.webConversationUrl,
+                    cliSessionId = if (changedAi) "" else it.cliSessionId,
+                    mainAiChosen = true
+                )
+            }
+            return
+        }
+        val firstMember = sessionRepo.sessions.firstOrNull { it.groupFolderKey() == norm }
+        sessionRepo.update {
+            it + AgentSession(
+                id = java.util.UUID.randomUUID().toString(),
+                projectId = firstMember?.projectId ?: "default",
+                title = "${com.mbta.app.model.folderDisplayName(norm).ifBlank { "폴더" }} 메인창",
+                connectionId = conn.id,
+                selectedModel = model,
+                workDir = norm,
+                isFolderMain = true,
+                mainAiChosen = true
+            )
+        }
+    }
+
+    /** 메인창을 열고, 아직 AI 를 고른 적 없는 빈 메인창이면 먼저 고르게 함 */
+    fun openFolderMain(folderKey: String) {
+        val main = findFolderMain(folderKey)
+        if (main == null || (!main.mainAiChosen && main.messages.isEmpty())) {
+            mainPickerFolder = folderKey
+            return
+        }
+        activeFolderKey = folderKey
+        unreadDoneSessions.remove(main.id)
+    }
+
+    /** 펼친 폴더 탭과 본문이 어긋나지 않게, 본문이 다른 폴더를 보이면 이 폴더의 세션으로 바꿈 (작업은 취소하지 않음) */
+    fun showFolderBody(entry: SessionNavEntry.FolderGroup) {
+        val id = folderBodyTarget(entry.folderKey, entry.sessions, activeFolderKey, primarySession?.id, lastSeenInFolder[entry.folderKey]) ?: return
+        unreadDoneSessions.remove(id)
+        activeFolderKey = null
+        activeSessionId = id
+        store.saveActiveSessionId(id)
+    }
+
+    /** 폴더를 누르면 전용 메인창을 띄우며 펼치고, 메인창을 보는 중에 다시 누르면 접음 */
+    fun clickFolder(entry: SessionNavEntry.FolderGroup) {
+        if (expandedFolderKey == entry.folderKey && activeFolderKey == entry.folderKey) {
+            expandedFolderKey = null
+            return
+        }
+        expandedFolderKey = entry.folderKey
+        openFolderMain(entry.folderKey)
+        // 메인창 AI 를 먼저 골라야 하면(선택창) 그동안 본문은 이 폴더의 세션을 보임
+        if (activeFolderKey != entry.folderKey) showFolderBody(entry)
+    }
+
+    // 본문이 바뀌면(검색·알림·세션 선택 등) 펼쳐 둔 폴더 탭을 본문이 속한 폴더로 맞추고, 폴더별 마지막 세션을 기억
+    LaunchedEffect(primarySession?.id, activeFolderKey) {
+        val cur = primarySession
+        if (activeFolderKey == null && cur != null) lastSeenInFolder[cur.groupFolderKey()] = cur.id
+        val groups = groupSessionsByFolder(validProjectSessions, sessionSortMode).filterIsInstance<SessionNavEntry.FolderGroup>()
+        expandedFolderKey = syncedExpandedFolder(expandedFolderKey, activeFolderKey, cur?.id, groups)
+    }
+
+    // 폴더 하위 세션의 질문은 폴더 메인창의 질문 패널(SessionPane)에서 답함. 답은 메인 AI 를 거치지 않고 그 서브로 감
+    //  - 웹: 이번 오케에 참여 중인 서브의 질문 카드 / CLI·API: 오케 결과가 `<<ASK>>` 질문으로 끝나 '질문 대기'로 남은 서브
+    fun lastAskJson(w: com.mbta.app.model.AgentSession): String? =
+        w.messages.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }?.let { com.mbta.app.chat.askJsonOf(it.content) }
+    val cliAnswerer = remember {
+        com.mbta.app.chat.WorkerAskAnswerer(
+            chatState,
+            current = { id -> sessions.find { it.id == id }?.let { lastAskJson(it) } },
+            send = { id, text ->
+                val sess = sessions.find { it.id == id }
+                val conn = sess?.let { s -> connections.find { it.id == s.connectionId && it.enabled } }
+                if (sess != null && conn != null) { chatRunner.send(sess, conn, text); true } else false
+            }
+        )
+    }
+    val workerAnswerer = remember { com.mbta.app.chat.WorkerQuestionAnswerer(chatState) { key, t, i, x, cb -> gateway.answerWebQuestion(key, t, i, x, cb) } }
+    /** [folderMain] 메인창에 보일 서브 질문 (없으면 null) */
+    fun workerQuestionFor(folderMain: com.mbta.app.model.AgentSession): com.mbta.app.chat.WorkerQ? {
+        val folderKey = folderMain.groupFolderKey()
+        val candidates = sessions.map { w ->
+            val wConn = connections.find { it.id == w.connectionId }
+            val restored = cliAnswerer.restored[w.id]
+            val last = w.messages.lastOrNull()
+            com.mbta.app.chat.WorkerQCandidate(
+                id = w.id, title = w.title, folderKey = w.groupFolderKey(), isFolderMain = w.isFolderMain,
+                sending = sendingMap[w.id] == true, usesWeb = wConn?.usesHiddenWebBridge() != false,
+                webCard = webQuestionMap[w.id],
+                askJson = restored ?: lastAskJson(w),
+                askMsgTime = if (restored != null) 0L else last?.timestamp ?: 0L
+            )
+        }
+        return com.mbta.app.chat.pickWorkerQuestion(
+            folderKey, chatState.folderActiveWorkerIds[folderMain.id].orEmpty(),
+            folderMain.flowChart?.askingSince().orEmpty(), candidates
+        )
+    }
+    fun answerWorkerQuestion(
+        folderMain: com.mbta.app.model.AgentSession, wq: com.mbta.app.chat.WorkerQ,
+        title: String, idxs: List<Int>, custom: String, body: String, done: (Boolean) -> Unit
+    ) {
+        if (wq.web) {
+            // 웹: 보내는 즉시 질문 표시가 지워져 서브가 진행 중으로 보이고, 실패하면 카드가 되살아남
+            val askConn = sessions.find { it.id == wq.workerId }?.let { w -> connections.find { it.id == w.connectionId } }
+            val sent = askConn != null && workerAnswerer.answer(
+                wq.workerId, com.mbta.app.model.webSessionKey(askConn.id, wq.workerId), title, idxs, custom
+            ) { ok ->
+                if (!ok) showToast("답하지 못함 · 다시 시도", true)
+                else sessionRepo.updateSession(folderMain.id) { m -> m.flowChart?.let { m.copy(flowChart = it.resumeAsking(wq.workerId)) } ?: m }
+                done(ok)
+            }
+            if (!sent) done(false)
+            return
+        }
+        val wid = wq.workerId
+        if (!cliAnswerer.answer(wid, wq.json, body)) {
+            showToast("답하지 못함 · 다시 시도", true)
+            done(false)
+            return
+        }
+        // 전송 즉시 단계를 '진행'으로, 서브가 끝나면 결과(완료·질문 대기·오류)로
+        sessionRepo.updateSession(folderMain.id) { m -> m.flowChart?.let { m.copy(flowChart = it.resumeAsking(wid)) } ?: m }
+        done(true)
+        scope.launch {
+            var waited = 0
+            while (sendingMap[wid] != true && waited < 20) { kotlinx.coroutines.delay(250L); waited++ }
+            while (sendingMap[wid] == true) kotlinx.coroutines.delay(1000L)
+            val last = sessions.find { it.id == wid }?.messages?.lastOrNull()
+            val failed = last == null || last.isError
+            val status = when {
+                failed -> com.mbta.app.model.FLOW_FAILED
+                last?.role != MessageRole.ASSISTANT -> com.mbta.app.model.FLOW_STOPPED
+                com.mbta.app.chat.askJsonOf(last?.content.orEmpty()) != null -> com.mbta.app.model.FLOW_ASKING
+                else -> com.mbta.app.model.FLOW_DONE
+            }
+            sessionRepo.updateSession(folderMain.id) { m -> m.flowChart?.let { m.copy(flowChart = it.settleSession(wid, status)) } ?: m }
+            cliAnswerer.settled(wid, wq.json, failed)
+            if (failed) showToast("답하지 못함 · 다시 시도", true)
+        }
+    }
+    /** 폴더의 프로젝트 흐름 차트. 단계가 없으면 아무것도 그리지 않음 */
+    @Composable
+    fun FolderFlow(folderKey: String, modifier: Modifier) {
+        val main = findFolderMain(folderKey) ?: return
+        val chart = main.flowChart ?: return
+        if (chart.steps.isEmpty()) return
+        fun edit(change: (com.mbta.app.model.FlowChart) -> com.mbta.app.model.FlowChart) {
+            sessionRepo.updateSession(main.id) { s ->
+                s.flowChart?.let { s.copy(flowChart = change(it), prevFlowChart = it) } ?: s
+            }
+        }
+        FlowChartPanel(
+            chart = chart,
+            sessionTitles = sessions.filterNot { it.isFolderMain }.associate { it.id to it.title },
+            collapsed = folderKey in flowCollapsed,
+            onToggle = {
+                flowCollapsed = if (folderKey in flowCollapsed) flowCollapsed - folderKey else flowCollapsed + folderKey
+                com.mbta.app.data.AppPrefs.setFlowCollapsedFolders(context, flowCollapsed)
+            },
+            onOpenSession = { id ->
+                sessions.find { it.id == id }?.let { sess ->
+                    unreadDoneSessions.remove(sess.id)
+                    activeFolderKey = null
+                    activeSessionId = sess.id
+                    store.saveActiveSessionId(sess.id)
+                    refreshSessionFromRemote(sess)
+                }
+            },
+            onRename = { stepId, title -> edit { it.rename(stepId, title) } },
+            onDelete = { stepId -> edit { it.delete(stepId) } },
+            onClearAttention = { stepId -> edit { it.clearAttention(stepId) } },
+            modifier = modifier
+        )
     }
 
     // 앱을 켜거나 백그라운드에서 돌아오면 종료되지 않은 모든 열려 있는 세션을 바로 리프레시
@@ -1099,6 +1339,11 @@ fun MainScreen(
             if (showSettings) {
                 SettingsScreen(
                     themeMode = themeMode,
+                    sessionSortMode = sessionSortMode,
+                    onSessionSortModeChanged = { mode ->
+                        sessionSortMode = mode
+                        com.mbta.app.data.AppPrefs.setSessionSortMode(context, mode)
+                    },
                     connections = connections,
                     customSkills = customSkills,
                     loginStatusMap = loginStatusMap,
@@ -1162,7 +1407,9 @@ fun MainScreen(
                 Scaffold(
         topBar = {
             if (!isLandscape) Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
-                val navEntries = remember(validProjectSessions) { groupSessionsByFolder(validProjectSessions) }
+                val navEntries = remember(validProjectSessions, sessionSortMode) {
+                    groupSessionsByFolder(validProjectSessions, sessionSortMode)
+                }
                 val expandedGroup = navEntries.filterIsInstance<SessionNavEntry.FolderGroup>()
                     .find { it.folderKey == expandedFolderKey }
                 val tabListState = rememberLazyListState()
@@ -1173,11 +1420,11 @@ fun MainScreen(
                         sessionRepo.updateUnsaved { list -> reorderSessionsByNavKey(list, fromKey, toKey) }
                     }
                 )
-                fun selectSessionFromTab(sess: AgentSession, collapseFolder: Boolean) {
+                fun selectSessionFromTab(sess: AgentSession) {
                     unreadDoneSessions.remove(sess.id)
+                    activeFolderKey = null
                     activeSessionId = sess.id
                     store.saveActiveSessionId(sess.id)
-                    if (collapseFolder) expandedFolderKey = null
                     refreshSessionFromRemote(sess)
                 }
 
@@ -1213,12 +1460,16 @@ fun MainScreen(
                                     is SessionNavEntry.Single -> {
                                         val sess = entry.session
                                         val conn = enabledConnections.find { it.id == sess.connectionId }
-                                        val isSelected = sess.id == primarySession?.id
+                                        val isSelected = activeFolderKey == null && sess.id == primarySession?.id
                                         Surface(
                                             modifier = Modifier
                                                 .padding(bottom = if (expandedGroup != null) 3.dp else 0.dp)
                                                 .reorderItem(tabReorder, entry.key, Orientation.Horizontal),
-                                            onClick = { selectSessionFromTab(sess, collapseFolder = true) },
+                                            // 폴더와 같은 줄의 단독 세션을 고르면 펼친 폴더를 접음
+                                            onClick = {
+                                                expandedFolderKey = null
+                                                selectSessionFromTab(sess)
+                                            },
                                             shape = RoundedCornerShape(9.dp),
                                             color = if (isSelected) {
                                                 selectedCardBg
@@ -1269,7 +1520,8 @@ fun MainScreen(
                                     }
                                     is SessionNavEntry.FolderGroup -> {
                                         val isExpanded = expandedFolderKey == entry.folderKey
-                                        val containsSelected = entry.sessions.any { it.id == primarySession?.id }
+                                        val isFolderSelected = activeFolderKey == entry.folderKey
+                                        val containsSelected = isFolderSelected || (activeFolderKey == null && entry.sessions.any { it.id == primarySession?.id })
                                         val folderShape = if (isExpanded) {
                                             RoundedCornerShape(topStart = 9.dp, topEnd = 9.dp, bottomStart = 0.dp, bottomEnd = 0.dp)
                                         } else {
@@ -1302,18 +1554,7 @@ fun MainScreen(
                                                             }
                                                     } else Modifier
                                                 ),
-                                            onClick = {
-                                                if (isExpanded) {
-                                                    expandedFolderKey = null
-                                                } else {
-                                                    expandedFolderKey = entry.folderKey
-                                                    if (!containsSelected) {
-                                                        entry.sessions.firstOrNull()?.let { first ->
-                                                            selectSessionFromTab(first, collapseFolder = false)
-                                                        }
-                                                    }
-                                                }
-                                            },
+                                            onClick = { clickFolder(entry) },
                                             shape = folderShape,
                                             color = when {
                                                 isExpanded -> folderTrayBg
@@ -1365,7 +1606,15 @@ fun MainScreen(
                                                     Icon(
                                                         Icons.Default.ArrowDropDown,
                                                         contentDescription = "폴더 세션 보기",
-                                                        modifier = Modifier.size(14.dp)
+                                                        modifier = Modifier
+                                                            .size(16.dp)
+                                                            .clickable {
+                                                                if (isExpanded) expandedFolderKey = null
+                                                                else {
+                                                                    expandedFolderKey = entry.folderKey
+                                                                    showFolderBody(entry)
+                                                                }
+                                                            }
                                                     )
                                                 }
                                             }
@@ -1392,6 +1641,12 @@ fun MainScreen(
                             modifier = Modifier.padding(bottom = if (expandedGroup != null) 3.dp else 0.dp).size(28.dp)
                         ) {
                             Icon(Icons.Default.Search, contentDescription = "통합 검색", modifier = Modifier.size(17.dp))
+                        }
+                        IconButton(
+                            onClick = { showFolderOrchDialog = true },
+                            modifier = Modifier.padding(bottom = if (expandedGroup != null) 3.dp else 0.dp).size(28.dp)
+                        ) {
+                            Icon(Icons.Default.AccountTree, contentDescription = "폴더 오케스트레이션", modifier = Modifier.size(17.dp))
                         }
                         IconButton(
                             onClick = { showSettings = true },
@@ -1466,10 +1721,10 @@ fun MainScreen(
                             ) {
                             items(expandedGroup.sessions, key = { it.id }) { sess ->
                                 val conn = enabledConnections.find { it.id == sess.connectionId }
-                                val isSelected = sess.id == primarySession?.id
+                                val isSelected = activeFolderKey == null && sess.id == primarySession?.id
                                 Surface(
                                     modifier = Modifier.reorderItem(subReorder, sess.id, Orientation.Horizontal),
-                                    onClick = { selectSessionFromTab(sess, collapseFolder = false) },
+                                    onClick = { selectSessionFromTab(sess) },
                                     shape = RoundedCornerShape(9.dp),
                                     color = if (isSelected) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
                                     else MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
@@ -1480,8 +1735,16 @@ fun MainScreen(
                                     )
                                 ) {
                                     val subAlpha = if (isSelected) 1f else 0.52f
+                                    Column(
+                                        modifier = Modifier.padding(
+                                            start = 8.dp,
+                                            end = 8.dp,
+                                            top = 4.dp,
+                                            bottom = if (sess.role.isNotBlank()) 2.dp else 4.dp
+                                        ),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
@@ -1512,6 +1775,18 @@ fun MainScreen(
                                             )
                                         }
                                     }
+                                    if (sess.role.isNotBlank()) {
+                                        Text(
+                                            text = sess.role,
+                                            fontSize = 8.sp,
+                                            lineHeight = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(max = 150.dp).alpha(subAlpha)
+                                        )
+                                    }
+                                    }
                                 }
                             }
                             item {
@@ -1528,6 +1803,7 @@ fun MainScreen(
                             }
                         }
                     }
+                    FolderFlow(expandedGroup.folderKey, Modifier.padding(start = 4.dp, end = 4.dp, bottom = 2.dp))
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
             }
@@ -1542,8 +1818,11 @@ fun MainScreen(
         if (isLandscape) {
             LandscapeSidebar(
                 sessions = validProjectSessions,
+                sortMode = sessionSortMode,
                 expandedFolderKey = expandedFolderKey,
+                activeFolderKey = activeFolderKey,
                 onToggleFolder = { fk -> expandedFolderKey = if (expandedFolderKey == fk) null else fk },
+                onFolderClick = { clickFolder(it) },
                 onMoveSession = { from, to -> sessionRepo.updateUnsaved { list -> list.moved(from, to) } },
                 onMoveSessionEnd = { sessionRepo.save() },
                 enabledConnections = enabledConnections,
@@ -1552,9 +1831,11 @@ fun MainScreen(
                 unreadDoneSessions = unreadDoneSessions,
                 webQuestionMap = webQuestionMap,
                 onSearch = { showGlobalSearch = true },
+                onOrchestration = { showFolderOrchDialog = true },
                 onSettings = { showSettings = true },
                 onSelectSession = { sess ->
                     unreadDoneSessions.remove(sess.id)
+                    activeFolderKey = null
                     activeSessionId = sess.id
                     store.saveActiveSessionId(sess.id)
                     refreshSessionFromRemote(sess)
@@ -1569,12 +1850,21 @@ fun MainScreen(
             )
             VerticalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
         }
+        val activeFolderGroup = remember(validProjectSessions, sessionSortMode, activeFolderKey) {
+            activeFolderKey?.let { fk ->
+                groupSessionsByFolder(validProjectSessions, sessionSortMode)
+                    .filterIsInstance<SessionNavEntry.FolderGroup>()
+                    .find { it.folderKey == fk }
+            }
+        }
+        val folderMainSess = activeFolderGroup?.let { findFolderMain(it.folderKey) }
+        val displayedSession = folderMainSess ?: primarySession
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
         ) {
-            if (primarySession == null) {
+            if (displayedSession == null) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1620,11 +1910,18 @@ fun MainScreen(
                     }
                 }
             } else {
-                val targetSess = primarySession
+                val targetSess = displayedSession
+                val workerQ = if (targetSess.isFolderMain) com.mbta.app.chat.questionForPanel(webQuestionMap[targetSess.id], workerQuestionFor(targetSess)) else null
                 val targetConn = enabledConnections.find { it.id == targetSess.connectionId }
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (isLandscape && folderMainSess != null) {
+                        FolderFlow(folderMainSess.groupFolderKey(), Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
+                    }
+                    Box(modifier = Modifier.weight(1f)) {
                 SessionPane(
                     drafts = sessionDrafts,
-                    showModelControls = !isLandscape,
+                    // 폴더 메인창은 사이드바에 없어 가로 화면에서도 여기서 모델을 바꿈
+                    showModelControls = !isLandscape || targetSess.isFolderMain,
                     session = targetSess,
                     connection = targetConn,
                     enabledConnections = enabledConnections,
@@ -1660,6 +1957,11 @@ fun MainScreen(
                     webQuestion = webQuestionMap[targetSess.id],
                     webActivity = webActivityMap[targetSess.id],
                     onWebQuestionClosed = { chatRunner.onWebQuestion(targetSess.id, null) },
+                    workerQuestion = workerQ?.json,
+                    workerQuestionTitle = workerQ?.title.orEmpty(),
+                    onWorkerAnswer = if (workerQ != null && targetSess.isFolderMain) {
+                        { t, i, x, body, done -> answerWorkerQuestion(targetSess, workerQ, t, i, x, body, done) }
+                    } else null,
                     onWebUrlChanged = { url -> sessionRepo.update { list -> list.map { if (it.id == targetSess.id) it.copy(webConversationUrl = url) else it } } },
                     onCancelSending = { if (targetConn != null) chatRunner.cancelSessionTask(targetSess, targetConn) },
                     onRetryStalled = { if (targetConn != null) retryStalledSession(targetSess, targetConn) },
@@ -1668,6 +1970,17 @@ fun MainScreen(
                         if (targetConn != null) chatRunner.sendQueuedNow(targetSess, targetConn, idx)
                     },
                     onRenameSession = { newTitle -> renameSession(targetSess, newTitle) },
+                    onTogglePinSession = {
+                        sessionRepo.update { list ->
+                            val nextOrder = (list.maxOfOrNull { it.pinnedOrder } ?: 0L)
+                                .coerceAtLeast(System.currentTimeMillis() - 1L) + 1L
+                            list.map { s ->
+                                if (s.id == targetSess.id) {
+                                    s.copy(pinnedOrder = if (s.isPinned) 0L else nextOrder)
+                                } else s
+                            }
+                        }
+                    },
                     availableFolders = validProjectSessions.map { it.groupFolderKey() }.filter { it.isNotBlank() }.distinct(),
                     onUpdateSessionFolder = { newDir ->
                         val norm = normalizedFolderKey(newDir)
@@ -1682,8 +1995,20 @@ fun MainScreen(
                             }
                         }
                         // 변경 후 새 폴더가 2개 이상 묶였으면 펼치고, 1개 이하면 접음
-                        val newCount = if (norm.isBlank()) 0 else sessionRepo.sessions.count { it.groupFolderKey() == norm }
+                        val newCount = if (norm.isBlank()) 0 else sessionRepo.sessions.count { !it.isFolderMain && it.groupFolderKey() == norm }
                         expandedFolderKey = if (newCount >= 2) norm else null
+                    },
+                    onUpdateSessionRole = { newRole, pinnedByUser ->
+                        sessionRepo.updateSession(targetSess.id) {
+                            it.copy(role = newRole, rolePinnedByUser = pinnedByUser, autoRoleVersion = AUTO_ROLE_VERSION)
+                        }
+                    },
+                    onChangeMainAi = {
+                        if (sendingMap[targetSess.id] == true) showToast("답변이 끝난 뒤 바꿔 주세요", false)
+                        else mainPickerFolder = targetSess.groupFolderKey()
+                    },
+                    onRunFolderPlanNow = {
+                        folderOrchestrator.runNow(targetSess.id)
                     },
                     onStopSubagent = { runId -> stopSubagentRun(targetSess.id, runId) },
                     onResetSubagents = { resetSubConversations(targetSess.id) },
@@ -1698,6 +2023,8 @@ fun MainScreen(
                     onToggleSkipPermissions = { toggleSkipPermissions(targetSess) },
                     modifier = Modifier.fillMaxSize()
                 )
+                    }
+                }
             }
         }
         }
@@ -1809,14 +2136,71 @@ fun MainScreen(
 
     if (showGlobalSearch) {
         GlobalSearchDialog(
-            activeFolderKey = primarySession?.groupFolderKey().orEmpty(),
-            sessions = sessions,
+            activeFolderKey = activeFolderKey ?: primarySession?.groupFolderKey().orEmpty(),
+            sessions = validProjectSessions,
             onSelectHit = { sessId ->
+                activeFolderKey = null
                 activeSessionId = sessId
                 store.saveActiveSessionId(sessId)
                 unreadDoneSessions.remove(sessId)
             },
             onDismiss = { showGlobalSearch = false }
+        )
+    }
+
+    if (showFolderOrchDialog) {
+        val existingFolders = validProjectSessions.map { it.groupFolderKey() }.filter { it.isNotBlank() }.distinct()
+        val targetProjId = primarySession?.projectId ?: "default"
+        FolderOrchestrationDialog(
+            enabledConnections = enabledConnections,
+            existingFolders = existingFolders,
+            defaultWorkDir = activeFolderKey ?: primarySession?.groupFolderKey().orEmpty().ifBlank { activeWorkDir },
+            onDismiss = { showFolderOrchDialog = false },
+            onCreateBatch = { workDir, mainConn, workers ->
+                val norm = normalizedFolderKey(workDir)
+                val workerSessions = workers.mapIndexed { idx, w ->
+                    val wConn = enabledConnections.find { it.id == w.connectionId } ?: mainConn
+                    val cleanRole = w.role.trim()
+                    AgentSession(
+                        id = java.util.UUID.randomUUID().toString(),
+                        projectId = targetProjId,
+                        title = cleanRole.ifBlank { "팀원 ${idx + 1}" },
+                        connectionId = wConn.id,
+                        selectedModel = com.mbta.app.model.initialModelFor(wConn),
+                        workDir = norm,
+                        role = cleanRole,
+                        rolePinnedByUser = cleanRole.isNotBlank()
+                    )
+                }
+                sessionRepo.update { it + workerSessions }
+                setFolderMain(norm, mainConn, com.mbta.app.model.initialModelFor(mainConn))
+                activeFolderKey = norm
+                expandedFolderKey = norm
+            },
+            onAddToFolder = { workDir, role, conn ->
+                val norm = normalizedFolderKey(workDir)
+                val newId = java.util.UUID.randomUUID().toString()
+                val workerSess = AgentSession(
+                    id = newId,
+                    projectId = targetProjId,
+                    title = role.ifBlank { "세션 ${validProjectSessions.size + 1}" },
+                    connectionId = conn.id,
+                    selectedModel = com.mbta.app.model.initialModelFor(conn),
+                    workDir = norm,
+                    role = role,
+                    rolePinnedByUser = role.isNotBlank()
+                )
+                sessionRepo.update { it + workerSess }
+                val totalInFolder = sessionRepo.sessions.count { !it.isFolderMain && it.groupFolderKey() == norm }
+                if (totalInFolder >= 2) {
+                    openFolderMain(norm)
+                    expandedFolderKey = norm
+                } else {
+                    activeFolderKey = null
+                    activeSessionId = newId
+                    store.saveActiveSessionId(newId)
+                }
+            }
         )
     }
 
@@ -1913,6 +2297,7 @@ fun MainScreen(
         )
         sessionRepo.update { list -> list + newSess }
         if (transfer == null) {
+            activeFolderKey = null
             activeSessionId = newSess.id
             store.saveActiveSessionId(newSess.id)
         } else showToast("기존 세션의 대화를 불러온 뒤 전달합니다", false)
@@ -1968,6 +2353,20 @@ fun MainScreen(
             pendingPhoneStart = null
             pendingTransfer = null
         }
+    }
+
+    mainPickerFolder?.let { fk ->
+        FolderMainPickerDialog(
+            folderLabel = com.mbta.app.model.folderDisplayName(fk).ifBlank { "폴더" },
+            sessionId = findFolderMain(fk)?.id ?: "folder_main_$fk",
+            connections = enabledConnections,
+            onConfirm = { conn, model ->
+                mainPickerFolder = null
+                setFolderMain(fk, conn, model)
+                activeFolderKey = fk
+            },
+            onDismiss = { mainPickerFolder = null }
+        )
     }
 
     if (showNewSessionDialog) {

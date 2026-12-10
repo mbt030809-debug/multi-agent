@@ -107,29 +107,33 @@ internal fun A2UiBlock(
     onAction: (String) -> Unit = {}
 ) {
     val surface = remember(rawJson) { A2UiParser.parse(rawJson) }
-    var showRaw by remember(rawJson) { mutableStateOf(false) }
 
     DisableSelection {
         if (surface == null) {
+            var showErrorRaw by remember(rawJson) { mutableStateOf(false) }
             Surface(
                 shape = RoundedCornerShape(8.dp),
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-                modifier = Modifier.fillMaxWidth()
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showErrorRaw = !showErrorRaw }
             ) {
-                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = "A2UI (불러오는 중 또는 JSON 형식 오류)",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary
+                        text = if (showErrorRaw) "A2UI (JSON 형식 오류 — 탭하여 접기)" else "A2UI (불러오는 중 또는 형식 오류 — 탭하여 원문 보기)",
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                     )
-                    Text(
-                        text = rawJson.take(400),
-                        fontSize = 10.5.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    if (showErrorRaw) {
+                        Text(
+                            text = rawJson.take(400),
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
             return@DisableSelection
@@ -156,53 +160,25 @@ internal fun A2UiBlock(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
-                modifier = Modifier.padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 5.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "A2UI",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = if (showRaw) "UI 보기" else "JSON",
-                        fontSize = 10.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.clickable { showRaw = !showRaw }
-                    )
-                }
-
-                if (showRaw) {
-                    Text(
-                        text = rawJson,
-                        fontSize = (10.5f * fontScale).sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    // dataVersion 을 읽어 중첩 데이터 모델 변경 시 재렌더
-                    @Suppress("UNUSED_EXPRESSION")
-                    dataVersion
-                    A2UiNode(
-                        surface = surface,
-                        componentId = surface.rootId,
-                        dataModel = dataModel,
-                        fontScale = fontScale,
-                        depth = 0,
-                        onWrite = ::writePath,
-                        onFireAction = { act ->
-                            val msg = A2UiParser.formatActionMessage(act, dataModel)
-                            lastActionLabel = act.name
-                            onAction(msg)
-                        }
-                    )
-                }
+                // dataVersion 을 읽어 중첩 데이터 모델 변경 시 재렌더
+                @Suppress("UNUSED_EXPRESSION")
+                dataVersion
+                A2UiNode(
+                    surface = surface,
+                    componentId = surface.rootId,
+                    dataModel = dataModel,
+                    fontScale = fontScale,
+                    depth = 0,
+                    onWrite = ::writePath,
+                    onFireAction = { act ->
+                        val msg = A2UiParser.formatActionMessage(act, dataModel)
+                        lastActionLabel = act.name
+                        onAction(msg)
+                    }
+                )
 
                 lastActionLabel?.let { actName ->
                     Text(
@@ -211,6 +187,15 @@ internal fun A2UiBlock(
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
+
+                Text(
+                    text = "A2UI",
+                    fontSize = 7.sp,
+                    lineHeight = 8.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+                    modifier = Modifier.align(Alignment.End)
+                )
             }
         }
     }

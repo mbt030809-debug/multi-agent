@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mbta.app.model.AiConnection
+import com.mbta.app.model.ConnectionKind
 import com.mbta.app.model.usesHiddenWebBridge
 import com.mbta.app.model.webSessionKey
 import com.mbta.app.network.AiApiClient
@@ -48,15 +49,18 @@ internal fun rememberDynamicModels(
     var loadingModels by remember(connection.id, sessionId) { mutableStateOf(false) }
     var staleModels by remember(connection.id, sessionId) { mutableStateOf(false) }
     val isWeb = connection.usesHiddenWebBridge()
-    LaunchedEffect(connection.id, connection.endpointUrl, if (isWeb) menuOpen else true) {
-        if (!isWeb || menuOpen) {
+    val isBridge = connection.kind == ConnectionKind.REMOTE_CONTROL
+    LaunchedEffect(connection.id, connection.endpointUrl, if (isWeb || isBridge) menuOpen else true) {
+        if ((!isWeb && !isBridge) || menuOpen || (isBridge && dynamicModels.isEmpty())) {
             loadingModels = true
             staleModels = false
             val read = AiApiClient.fetchAvailableModels(
-                connection, webSessionKey(connection.id, sessionId)
+                connection,
+                webSessionKey(connection.id, sessionId),
+                forceRefresh = isBridge && menuOpen
             ) { dynamicModels = it }
             staleModels = read.isEmpty() && dynamicModels.isNotEmpty() && isWeb
-            if (!staleModels) dynamicModels = read
+            if (!staleModels && (read.isNotEmpty() || !isBridge)) dynamicModels = read
             loadingModels = false
         }
     }
@@ -103,6 +107,8 @@ internal fun ModelDropdownMenu(
         val listStatus = AiApiClient.webListStatus(loading, stale)
         if (isWeb && models.isNotEmpty() && listStatus != null) {
             DropdownMenuItem(text = { Text(listStatus, fontSize = 11.sp) }, enabled = false, onClick = {})
+        } else if (connection.kind == ConnectionKind.REMOTE_CONTROL && loading) {
+            DropdownMenuItem(text = { Text("모델 목록 갱신 중…", fontSize = 11.sp) }, enabled = false, onClick = {})
         }
         models.forEach { m ->
             DropdownMenuItem(

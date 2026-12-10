@@ -66,12 +66,24 @@ class MbtAAccessibilityService : AccessibilityService() {
             val method = parts[0]
             val path = parts[1].substringBefore("?")
             var contentLength = 0
+            var fromWebPage = false
             while (true) {
                 val line = reader.readLine() ?: break
                 if (line.isEmpty()) break
-                if (line.lowercase().startsWith("content-length:")) {
+                val lower = line.lowercase()
+                if (lower.startsWith("content-length:")) {
                     contentLength = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                } else if (lower.startsWith("origin:")) {
+                    // 브라우저 웹페이지가 보낸 요청은 거부 (화면 읽기·조작은 이 기기의 도구만 쓰게)
+                    fromWebPage = true
+                } else if (lower.startsWith("host:")) {
+                    val h = lower.substringAfter(":").trim().substringBeforeLast(":")
+                    if (h != "127.0.0.1" && h != "localhost" && h != "[::1]") fromWebPage = true
                 }
+            }
+            if (fromWebPage) {
+                s.getOutputStream().write("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                return
             }
             val body = if (method == "POST" && contentLength > 0) {
                 val buf = CharArray(contentLength)

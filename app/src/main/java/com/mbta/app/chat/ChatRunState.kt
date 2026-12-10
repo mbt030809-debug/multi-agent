@@ -2,6 +2,7 @@ package com.mbta.app.chat
 
 import androidx.compose.runtime.mutableStateMapOf
 import com.mbta.app.model.ConnectionKind
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.sync.Mutex
 
@@ -20,6 +21,8 @@ class ChatRunState {
     internal val globalRulesSent = mutableSetOf<String>()
     /** 바로 보내기를 누른 순서대로 처리 */
     internal val sendNowLocks = mutableMapOf<String, Mutex>()
+    /** 사용자가 정지를 누른 횟수 (세션별). '바로 보내기'가 기다리는 사이 정지가 눌렸는지 가리는 데 씀 */
+    internal val stopCounts = mutableMapOf<String, Int>()
     /** 세션별 전송 중 여부 */
     val sendingMap = mutableStateMapOf<String, Boolean>()
     /** 세션별 대기열 (전송 중에 들어온 메시지) */
@@ -28,6 +31,10 @@ class ChatRunState {
     val activeJobs = mutableStateMapOf<String, Job>()
     /** 서브 실행 작업 (실행 id 별) */
     val subagentJobsMap = mutableStateMapOf<String, Job>()
+    /** 폴더 배분 1초 카운트다운 즉시 실행 신호 (메인 세션 ID별) */
+    internal val folderPlanSkipSignals = mutableMapOf<String, CompletableDeferred<Unit>>()
+    /** 폴더 오케스트레이션 실행 중인 하위 세션 ID 집합 (메인 세션 ID -> 하위 세션 ID 집합) */
+    val folderActiveWorkerIds = mutableStateMapOf<String, Set<String>>()
     /** 웹 AI 의 질문 카드 (세션별 카드 JSON) */
     val webQuestionMap = mutableStateMapOf<String, String>()
     /** 웹이 작업 중인 세션과 그 상태(JSON). 화면에 보이는 세션만 갱신 */
@@ -35,4 +42,26 @@ class ChatRunState {
     /** 답이 끝났지만 화면에서 보지 않은 세션 */
     val unreadDoneSessions = mutableStateMapOf<String, Boolean>()
     /** 일시 오류로 자동 재시도한 횟수 (세션별, 성공하면 0) */
+
+    /** 지운 세션의 실행 작업을 멈추고 세션별 상태를 모두 비움 */
+    fun forgetSession(id: String) {
+        activeJobs.remove(id)?.cancel()
+        sendingMap.remove(id)
+        queuedPromptsMap.remove(id)
+        webQuestionMap.remove(id)
+        webActivityMap.remove(id)
+        unreadDoneSessions.remove(id)
+        liveWebRuns.remove(id)
+        stopCounts.remove(id)
+        sendNowLocks.remove(id)
+        wikiHinted.remove(id)
+        globalRulesSent.remove(id)
+        folderPlanSkipSignals.remove(id)
+        folderActiveWorkerIds.remove(id)
+        // 다른 폴더 오케의 참여 서브 목록에서도 뺌
+        folderActiveWorkerIds.entries.filter { id in it.value }.forEach { (main, ids) -> folderActiveWorkerIds[main] = ids - id }
+    }
 }
+
+/** 사용자에게 보일 앱 내부 오류 문구. 예외 메시지에는 토큰·키·경로가 섞일 수 있어 종류 이름만 씀 */
+internal fun internalErrorText(e: Throwable): String = "앱 내부 오류로 작업을 마치지 못했습니다 (${e.javaClass.simpleName})"
