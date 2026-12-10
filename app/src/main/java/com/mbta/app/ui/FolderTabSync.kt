@@ -32,3 +32,10 @@ internal fun syncedExpandedFolder(
     if (expanded == null) return null
     return activeFolderKey ?: groups.find { g -> g.sessions.any { it.id == currentId } }?.folderKey
 }
+
+/**
+ * 폴더가 오케인지: 폴더 메인창이 있고 메인 AI 를 골랐으면(또는 예전 대화가 있으면) 오케.
+ * 메인이 없으면 같은 폴더 세션 모음일 뿐이고, 메인창 입력은 메인을 정하기 전까지 막힘
+ */
+internal fun isFolderOrch(main: AgentSession?): Boolean =
+    main != null && main.isFolderMain && (main.mainAiChosen || main.messages.isNotEmpty())

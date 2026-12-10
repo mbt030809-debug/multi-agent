@@ -886,15 +886,10 @@ fun MainScreen(
         }
     }
 
-    /** 메인창을 열고, 아직 AI 를 고른 적 없는 빈 메인창이면 먼저 고르게 함 */
+    /** 메인창을 엶. 메인이 없으면(그냥 폴더) 입력이 막힌 빈 메인창을 보이고, 입력창을 누르면 메인 AI 를 고름 */
     fun openFolderMain(folderKey: String) {
-        val main = findFolderMain(folderKey)
-        if (main == null || (!main.mainAiChosen && main.messages.isEmpty())) {
-            mainPickerFolder = folderKey
-            return
-        }
         activeFolderKey = folderKey
-        unreadDoneSessions.remove(main.id)
+        findFolderMain(folderKey)?.let { unreadDoneSessions.remove(it.id) }
     }
 
     /** 펼친 폴더 탭과 본문이 어긋나지 않게, 본문이 다른 폴더를 보이면 이 폴더의 세션으로 바꿈 (작업은 취소하지 않음) */
@@ -1537,15 +1532,7 @@ fun MainScreen(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                                 ) {
-                                                    Icon(
-                                                        painter = androidx.compose.ui.res.painterResource(
-                                                            id = if (isExpanded) com.mbta.app.R.drawable.ic_folder_open_navy
-                                                            else com.mbta.app.R.drawable.ic_folder_navy
-                                                        ),
-                                                        contentDescription = null,
-                                                        tint = androidx.compose.ui.graphics.Color.Unspecified,
-                                                        modifier = Modifier.size(15.dp)
-                                                    )
+                                                    FolderKindIcon(isFolderOrch(findFolderMain(entry.folderKey)), isExpanded, 15.dp)
                                                     Text(
                                                         text = "${entry.label} (${entry.sessions.size})",
                                                         fontSize = 11.5.sp,
@@ -1776,6 +1763,7 @@ fun MainScreen(
                 activeFolderKey = activeFolderKey,
                 onToggleFolder = { fk -> expandedFolderKey = if (expandedFolderKey == fk) null else fk },
                 onFolderClick = { clickFolder(it) },
+                isFolderOrch = { fk -> isFolderOrch(findFolderMain(fk)) },
                 onMoveSession = { from, to -> sessionRepo.updateUnsaved { list -> list.moved(from, to) } },
                 onMoveSessionEnd = { sessionRepo.save() },
                 enabledConnections = enabledConnections,
@@ -1810,14 +1798,21 @@ fun MainScreen(
                     .find { it.folderKey == fk }
             }
         }
-        val folderMainSess = activeFolderGroup?.let { findFolderMain(it.folderKey) }
+        val folderMainSess = activeFolderGroup?.let { findFolderMain(it.folderKey) }?.takeIf { isFolderOrch(it) }
+        // 메인이 없는 폴더의 메인창: 입력을 막고, 누르면 메인 AI 를 골라 오케로 바꿈
+        val pendingFolder = activeFolderGroup?.takeIf { folderMainSess == null }
         val displayedSession = folderMainSess ?: primarySession
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
         ) {
-            if (displayedSession == null) {
+            if (pendingFolder != null) {
+                FolderMainPendingPane(
+                    folderLabel = pendingFolder.label,
+                    onPickMain = { mainPickerFolder = pendingFolder.folderKey }
+                )
+            } else if (displayedSession == null) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()

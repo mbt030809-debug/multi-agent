@@ -43,6 +43,12 @@
 
 ## 작업 기록
 
+### 2026-12-10: 폴더와 오케를 아이콘으로 구분, 메인 없는 폴더는 입력을 막고 눌러서 오케 시작 (0.8.72-test215, 342)
+- 규칙(사용자 확정): 메인이 없는 폴더는 같은 폴더 세션 모음일 뿐 오케가 아님. 메인 AI 를 고르면 오케. 서브 질문 패널은 오케 메인창에서만
+- 판정 `ui/FolderTabSync.kt` `isFolderOrch`(폴더 메인창 + 메인 AI 고름 또는 예전 대화 있음). 세로 탭·가로 사이드바 아이콘: 오케 `AccountTree`(강조색), 폴더는 기존 폴더 아이콘(`ui/FolderMainPending.kt` `FolderKindIcon`). 툴바의 폴더 오케스트레이션 버튼은 그대로
+- 메인 없는 폴더 탭을 누르면 AI 선택 창이 바로 뜨지 않고 빈 메인창(제목만) + 막힌 입력창 'Tap to start orchestration'(`FolderMainPendingPane`). 누르면 기존 메인창 AI 선택 창 → 확인하면 오케로 바뀌고 평소 채팅창
+- 시험: `FolderTabSyncTest.folderIsOrchOnlyWithChosenMain`. 폰에서 확인하지 않음
+
 ### 2026-12-10: 폴더 오케 컨텍스트 압축 자동화 + 팀 압축 버튼 (0.8.72-test214, 341)
 - 압축 실행을 `ui/MainScreen.kt` 에서 `chat/SessionCompactor.kt` 로 옮김(화면이 AI 를 직접 부르던 곳 하나 정리). 진행 표시는 `ChatRunState.compactingSince`
 - 자동: 폴더 오케가 끝나고 대기열이 비면, 압축 기준(2만4천 자)을 넘은 메인·팀 세션만 동시 2개씩 압축. 다음 오케가 압축 중인 팀원에게 배분하면 최대 3분 기다린 뒤 보냄

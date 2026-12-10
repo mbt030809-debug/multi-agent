@@ -19,6 +19,7 @@
 | 오케 지휘 규칙·반복 | `orch/Conductor.kt`, `orch/ConductorProtocol.kt` | 유지 | - |
 | 오케를 앱에 연결 (서브 대화·상태) | `orch/OrchRunner.kt` (화면 연결은 `ui/MainScreen.kt` 의 `OrchEnv`) | 유지 | 3 완료 |
 | 폴더 오케 (배분·동시 실행·취합) | `orch/FolderOrchestrator.kt` (화면 연결은 `ui/MainScreen.kt`) | 유지 | - |
+| 폴더/오케 구분 (메인 있으면 오케) | 판정 `ui/FolderTabSync.kt` `isFolderOrch`, 아이콘·메인 없는 메인창 `ui/FolderMainPending.kt` | 유지 | - |
 | 폴더 탭 펼침 ↔ 본문 세션 맞추기 | `ui/FolderTabSync.kt`(`folderBodyTarget`, `syncedExpandedFolder`), 화면 연결은 `ui/MainScreen.kt` 의 `showFolderBody`·`clickFolder` | 유지 | - |
 | 폴더 정지 범위 | `FolderOrchestrator.cancelFolder` → 순수 함수 `folderCancelTargets`(이번 오케 참여 서브 ∪ 흐름 차트에서 진행 중·질문 대기인 서브). 같은 폴더의 무관한 세션은 멈추지 않음. 이미 응답 중인 서브에는 배분하지 않고 메인 취합에 알림(`WORKER_BUSY`) | 유지 | - |
 | 세션 삭제 정리 | `ui/MainScreen.kt` `deleteSession` 이 실행 중이면 `ChatRunner.cancelSessionTask` 후 `ChatRunState.forgetSession`(작업 취소·세션별 상태 비움) | 유지 | - |
