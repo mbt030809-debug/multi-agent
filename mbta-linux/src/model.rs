@@ -587,6 +587,8 @@ pub struct AppSettings {
     pub raw_view_enabled: bool,
     #[serde(default)]
     pub session_sort_mode: SessionSortMode,
+    #[serde(default = "default_true")]
+    pub notify_enabled: bool,
 }
 
 fn default_claude_bin() -> String {
@@ -618,6 +620,7 @@ impl Default for AppSettings {
             a2ui_auto_prompt: true,
             raw_view_enabled: false,
             session_sort_mode: SessionSortMode::Manual,
+            notify_enabled: true,
         }
     }
 }

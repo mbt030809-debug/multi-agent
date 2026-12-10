@@ -9,6 +9,7 @@ mod orch;
 mod quick_replies;
 mod storage;
 mod theme;
+mod tools;
 mod ui;
 mod wiki;
 

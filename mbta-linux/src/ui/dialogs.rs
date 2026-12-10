@@ -24,7 +24,7 @@ pub fn render_all_dialogs(
     render_settings_dialog(app, ctx, palette, actions);
     render_search_dialog(app, ctx, palette, actions);
     render_token_dialog(app, ctx, palette);
-    render_git_dialog(app, ctx, palette);
+    render_git_dialog(app, ctx, palette, actions);
     render_handoff_dialog(app, ctx, palette);
     render_orch_editor_dialog(app, ctx, palette);
     render_wiki_dialog(app, ctx, palette, actions);
@@ -417,6 +417,9 @@ fn render_settings_dialog(
                     .on_hover_text("요청 시 폼·차트·카드에 A2UI 사용을 권장");
                 ui.checkbox(&mut app.settings.raw_view_enabled, "대화 원문(RAW) 보기")
                     .on_hover_text("주고받는 말풍선에 가공 전 원문 확인 버튼 표시");
+
+                ui.separator();
+                crate::ui::tools_ui::settings_section(app, ui, palette);
 
                 ui.separator();
                 ui.label("추가 시스템 프롬프트");
@@ -1029,6 +1032,8 @@ fn render_token_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &Palette
                 .color(palette.primary),
             );
             ui.separator();
+            crate::ui::tools_ui::quota_section(app, ui, palette);
+            ui.separator();
             egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
                 for s in &app.sessions {
                     let (i, o) = s.total_tokens();
@@ -1050,7 +1055,7 @@ fn render_token_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &Palette
     }
 }
 
-fn render_git_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &Palette) {
+fn render_git_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &Palette, actions: &mut Vec<AppAction>) {
     let Some(sid) = app.git_dialog_session_id.clone() else {
         return;
     };
@@ -1107,6 +1112,8 @@ fn render_git_dialog(app: &mut MbtAApp, ctx: &egui::Context, palette: &Palette) 
                 ui.label(RichText::new("작업 트리 깨끗함").color(palette.success));
             }
 
+            ui.separator();
+            crate::ui::tools_ui::git_section(app, ui, &sid, &dir, palette, actions);
             ui.separator();
             ui.label(RichText::new("워크트리 목록").strong());
             let wts = app.git_status_cache.worktrees.clone();

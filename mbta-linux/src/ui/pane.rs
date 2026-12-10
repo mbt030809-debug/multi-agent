@@ -233,6 +233,20 @@ pub fn render_session_pane(
                                 actions.push(AppAction::OpenHandoffDialog(session_id.to_string()));
                             }
 
+                            // Claude 사용 한도 (5시간 남은 비율, 누르면 토큰 창)
+                            if let Some(q) = app.tools.quota.as_ref().filter(|q| q.five_left.is_some() || q.week_left.is_some()) {
+                                let left = q.five_left.or(q.week_left).unwrap_or(0);
+                                let btn = egui::Button::new(
+                                    RichText::new(format!("한도 {}%", left)).size(10.0).color(crate::ui::tools_ui::quota_color(left, palette)),
+                                )
+                                .fill(palette.bg.linear_multiply(0.75))
+                                .stroke(Stroke::NONE)
+                                .rounding(Rounding::same(6.0));
+                                if ui.add(btn).on_hover_text(format!("남은 사용 한도: {}", q.label())).clicked() {
+                                    actions.push(AppAction::OpenTokenDialog);
+                                }
+                            }
+
                             // 대화 추정 토큰 배지
                             let est_tokens: usize =
                                 session.messages.iter().map(|m| m.content.len() / 3).sum();
@@ -412,6 +426,7 @@ pub fn render_session_pane(
                                         {
                                             a2ui_reply = Some(act);
                                         }
+                                        crate::ui::tools_ui::file_ref_cards(ui, msg, &app.tools.downloads, palette, actions);
                                         ui.add_space(8.0);
                                     }
 

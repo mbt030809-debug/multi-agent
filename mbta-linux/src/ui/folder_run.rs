@@ -400,6 +400,9 @@ impl MbtAApp {
     /// 실행을 끝내고 대기열의 다음 글을 보냄
     fn finish_folder(&mut self, main_id: &str, content: String, is_error: bool, ctx: &egui::Context) {
         let Some(pid) = self.folder_runs.get(main_id).map(|r| r.placeholder_id.clone()) else { return };
+        if !is_error {
+            self.notify_done(ctx, main_id, &extract_plan(&content).1);
+        }
         self.set_placeholder(main_id, &pid, content, is_error);
         self.folder_runs.remove(main_id);
         if self.primary_session_id.as_deref() != Some(main_id) && self.secondary_session_id.as_deref() != Some(main_id) {

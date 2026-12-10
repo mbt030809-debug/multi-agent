@@ -10,6 +10,7 @@ pub mod markdown;
 pub mod pane;
 pub mod sidebar;
 pub mod topbar;
+pub mod tools_ui;
 
 use crate::claude::{RESULT_ERROR_MARK, expand_tilde, run_claude_blocking,
     spawn_claude_turn, spawn_cli_probe, CancelHandle, ClaudeEvent, ClaudeTurnRequest,
@@ -81,6 +82,7 @@ pub enum AppAction {
     OpenWikiDialog,
     OpenRenameDialog(String),
     OpenFolderMain(String),
+    DownloadFile { url: String, name: String },
     FolderRunNow(String),
     FlowEdit { main_id: String, op: FlowOp },
 }
@@ -115,6 +117,9 @@ pub struct MbtAApp {
     pub streaming_texts: HashMap<String, String>,
     pub unread_done: HashSet<String>,
     pub folder_runs: HashMap<String, folder_run::FolderRun>,
+    pub tools: tools_ui::ToolsState,
+    pub tool_tx: mpsc::Sender<tools_ui::ToolMsg>,
+    pub tool_rx: mpsc::Receiver<tools_ui::ToolMsg>,
     pub worker_runs: HashMap<String, String>,
     pub swallow_failed: HashSet<String>,
     pub flow_zoom: Option<String>,
@@ -201,6 +206,7 @@ impl MbtAApp {
         let (sub_tx, sub_rx) = mpsc::channel();
         let (probe_tx, probe_rx) = mpsc::channel();
         let (role_tx, role_rx) = mpsc::channel();
+        let (tool_tx, tool_rx) = mpsc::channel();
 
         let app_icon = load_app_icon_texture(&ctx);
 
@@ -226,6 +232,9 @@ impl MbtAApp {
             streaming_texts: HashMap::new(),
             unread_done: HashSet::new(),
             folder_runs: HashMap::new(),
+            tools: Default::default(),
+            tool_tx,
+            tool_rx,
             worker_runs: HashMap::new(),
             swallow_failed: HashSet::new(),
             flow_zoom: None,
@@ -309,6 +318,7 @@ impl MbtAApp {
     }
 
     fn drain_events(&mut self, ctx: &egui::Context) {
+        self.drain_tools();
         while let Ok((status, models)) = self.probe_rx.try_recv() {
             self.claude_cli_status = status;
             self.discovered_models = models;
@@ -439,6 +449,9 @@ impl MbtAApp {
                         && self.secondary_session_id.as_deref() != Some(&session_id)
                     {
                         self.unread_done.insert(session_id.clone());
+                    }
+                    if !result_error {
+                        self.notify_done(ctx, &session_id, &response);
                     }
 
                     if let Some(s) = self.find_session_mut(&session_id) {
@@ -899,6 +912,12 @@ impl MbtAApp {
                     }
                 }
                 AppAction::OpenFolderMain(key) => self.open_folder_main(&key),
+                AppAction::DownloadFile { url, name } => {
+                    // 이름에 확장자가 없으면 주소 끝 파일명을 쓴다
+                    let last = url.split('?').next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string();
+                    let name = if name.contains('.') || last.is_empty() { name } else { last };
+                    self.start_download(url, name, ctx);
+                }
                 AppAction::FolderRunNow(main) => {
                     if let Some(r) = self.folder_runs.get_mut(&main) {
                         r.run_now = true;
@@ -994,6 +1013,7 @@ impl MbtAApp {
                         .unwrap_or_default();
                     self.git_status_cache = crate::git_ops::inspect_git_workspace(&dir);
                     self.git_feedback.clear();
+                    self.load_git_panel(dir, ctx);
                     self.git_dialog_session_id = Some(sid);
                 }
                 AppAction::OpenHandoffDialog(sid) => {
@@ -1081,6 +1101,7 @@ impl eframe::App for MbtAApp {
         }
         self.drain_events(ctx);
         self.tick_folder_runs(ctx);
+        self.refresh_quota(ctx, false);
         handle_frameless_resize(ctx);
 
         // 전역 단축키: Ctrl+M (데스크톱↔모바일 전환), Ctrl+N (새 세션), Ctrl+F (통합 검색)
@@ -1316,6 +1337,7 @@ impl eframe::App for MbtAApp {
         let prev_theme = self.settings.theme;
         dialogs::render_all_dialogs(self, ctx, &palette, &mut actions);
         flow_panel::render_flow_windows(self, ctx, &palette, &mut actions);
+        tools_ui::render_tool_windows(self, ctx, &palette);
         if self.settings.theme != prev_theme {
             apply_theme(ctx, self.settings.theme);
         }
