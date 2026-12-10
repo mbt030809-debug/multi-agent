@@ -1,0 +1,34 @@
+package com.mbta.app.ui
+
+import com.mbta.app.model.AgentSession
+import com.mbta.app.model.SessionNavEntry
+
+/**
+ * 폴더 탭을 펼칠 때 본문에 보일 세션 ID. 본문이 이미 이 폴더(메인창 포함)를 보이면 null(그대로 둠).
+ * 마지막으로 보던 이 폴더의 세션, 없으면 첫 세션. 실행 중인 다른 세션은 화면만 바뀌고 작업은 그대로 둠
+ */
+internal fun folderBodyTarget(
+    folderKey: String,
+    folderSessions: List<AgentSession>,
+    activeFolderKey: String?,
+    currentId: String?,
+    lastSeenId: String?
+): String? {
+    if (activeFolderKey == folderKey) return null
+    if (activeFolderKey == null && folderSessions.any { it.id == currentId }) return null
+    return folderSessions.find { it.id == lastSeenId }?.id ?: folderSessions.firstOrNull()?.id
+}
+
+/**
+ * 본문이 바뀐 뒤의 펼친 폴더 탭. 펼친 탭이 없으면 그대로(null).
+ * 있으면 본문이 속한 폴더로 맞춤 (폴더 메인창이면 그 폴더, 단독 세션이면 접음)
+ */
+internal fun syncedExpandedFolder(
+    expanded: String?,
+    activeFolderKey: String?,
+    currentId: String?,
+    groups: List<SessionNavEntry.FolderGroup>
+): String? {
+    if (expanded == null) return null
+    return activeFolderKey ?: groups.find { g -> g.sessions.any { it.id == currentId } }?.folderKey
+}

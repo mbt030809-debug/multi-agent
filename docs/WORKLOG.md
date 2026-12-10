@@ -1,0 +1,1160 @@
+# MbtA 작업 기록
+
+작업 내용은 이 파일에 기록합니다. 코드 구조는 [ARCHITECTURE.md](ARCHITECTURE.md)를 봅니다.
+
+- **현재 상태·남은 일:** 항상 최신 내용으로 고쳐 씁니다. 끝난 항목은 지웁니다.
+- **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
+- 날짜는 한국 시간입니다.
+
+## 현재 상태 (2026-12-06)
+
+- 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
+- 폰: `0.8.71-test141` (`versionCode` 268) 설치됨 (2026-12-06, ADB 확인), 로컬 브리지 v27 실행 중
+- 최신 시험판: `0.8.71-test166` (`versionCode` 293) — `restructure-3-2` GitHub Actions 빌드 (`~/storage/downloads/MbtA-0.8.71-test166.apk`)
+- 로컬 작업 브랜치: `restructure-3-2` (v0.8.70은 [PR #24](https://github.com/mbt030809-debug/multi-agent/pull/24)로 `main`에 병합됨)
+
+## 앞으로 할 일
+
+### 1. 무선 디버깅 · 폰 확인 필요 (우선순위 순)
+
+- [ ] **최근 수정 검증 (`test45`~`test47`)**:
+  - `test47` 덮어 설치 후 본문 `[이름](file:///...)` 링크가 원문 URL 없이 링크로 보이는지, 선택지 패널에서 `` `코드` ``·마크다운 링크 글자가 빠지지 않는지
+  - 세션 전달(`test45`) 연쇄 전달 시 중첩·중복 없이 넘어가는지, `agy` 브릿지 첫 턴 중단 후에도 같은 대화로 이어지는지 (`v4`)
+  - `inline-flex` 뒤 마침표 줄바꿈 해결 여부, Gemini 응답 멈춤 시 60초 후 멈춤 안내 표시 (`test46`)
+- [ ] **무선 디버깅 실기기 재현·구조 확인 필요**:
+  - Gemini 웹 스트림 자체가 멈추는 근본 원인 재현 (본문 비고 `사고하는 중` + `대답 생성 중지` 잔류)
+  - Claude Code 웹 `파일 2개 생성됨`에 파일별 이름이 표시되는지 실기기 DOM/API 확인
+  - [AI_DISPLAY.md](AI_DISPLAY.md): `antigravity.google.com` 웹 화면 구조, ChatGPT·Claude 채팅 중지 버튼 이름 확인
+  - 웹 첫 로딩·모델 목록·기존 세션 목록 속도 측정 (브라우저 대비)
+- [ ] **이전 미확인 기능 실기기 점검 (`test1`~`test41`)**:
+  - 선택지 패널 (`test41`): 입력창 위 배치, `✎ 기타` 시에만 키보드 표시, 단일/다중 선택, 웹 질문 카드, 가로 화면
+  - 세션 전달 (`test12`·`test40`): 말풍선 복사본 표시, 접기/펼치기, 재시작 유지, 요약 실패 시 다른 AI 요약
+  - `agy` 이미지·Mermaid (`test39`), 백그라운드 대기열 (`test38`), `agy`/Claude 브릿지 `/` 스킬 목록 (`test36`), `agy` 리모트 `이 폰에서 실행`·`재실행` (`test34`)
+  - 수식 그리기 (`test15`), 1초 폴링·대화 갱신 (`test16`~`test20`), 앱 재시작·복귀 (`test30`), Keep going·화면 분할·사진 첨부(Claude/ChatGPT/여러 장)·배터리 최적화 표시
+
+### 2. 수동 정리 · 보안
+
+- [ ] 폰의 시험용 항목 정리: `세션 3`·`4`·`5`, `최근 세션 이어받기…` 탭, `mbta_attach_test.png`
+- [ ] 예전 인수인계 메모의 "채팅에 노출된 토큰 폐기 후 재발급": 처리 여부 확인 및 기록
+
+### 3. 정책 결정 필요
+
+- [ ] 보고 있지 않은 세션이나 다른 앱에 30초 넘게 다녀오면 웹이 닫혀 다시 불러올 수 있음 (유지 시 메모리·배터리 증가와 트레이드오프)
+
+## 작업 기록
+
+### 2026-12-10: 웹 AI 답의 a2ui 블록도 A2UI 로 그림 (0.8.72-test212, 339)
+- 원인: A2UI 안내는 웹 연결에도 이미 붙고 있었음(`ChatRunner` 의 `[A2UI 안내]`, 셸 연결만 제외). 웹 답을 읽을 때 코드 블록이 ` ``` ` 펜스만 남고 언어(a2ui)가 빠지거나(Claude 웹), ChatGPT·Gemini 는 목록 등이 없으면 innerText 로 읽어 펜스 자체가 없어져, 앱이 a2ui 블록으로 알아보지 못함
+- 수정: 웹 답 읽기(`ROW_TEXT_JS`)가 `pre` 가 있으면 구조를 살려 읽고, `code.language-a2ui` 나 코드 블록 머리의 'a2ui' 이름을 ` ```a2ui ` 펜스로 남김. 렌더러는 언어가 비었거나 json 이어도 내용이 A2UI 메시지면 그림(`A2UiParser.isA2UiBlock`). ChatGPT·Gemini 의 다른 코드 블록도 이제 펜스가 붙은 코드 블록으로 보임
+- 시험: `reply-text.test.js` 3건, `A2UiParserTest` 1건. 실제 웹 사이트의 코드 블록 DOM(언어 표시 위치)은 폰에서 확인하지 않음
+
+### 2026-12-10: 펼친 폴더 탭과 본문 세션 어긋남, 경로 복사 칩에 조사가 붙던 문제 (0.8.72-test211, 338)
+- 원인 1: 폴더 탭의 ▼(폴더 세션 보기)는 `expandedFolderKey` 만 바꾸고 본문(`activeSessionId`·`activeFolderKey`)은 그대로 둠. 폴더를 눌렀는데 메인창 AI 를 먼저 골라야 하면(선택창) 펼치기만 하고 본문은 그대로이며, 선택창을 닫으면 그대로 남음. 화면 회전 등으로 `activeFolderKey`(remember)만 사라져도 같은 어긋남
+- 수정: 탭을 펼칠 때 본문이 다른 폴더면 그 폴더의 마지막으로 보던 세션(없으면 첫 세션)으로 바꿈(`ui/FolderTabSync.kt` `folderBodyTarget`). 본문이 바뀌면 펼친 탭을 본문이 속한 폴더로 맞춤(`syncedExpandedFolder`, 펼친 탭이 없으면 그대로). 화면만 바뀌고 실행 중 작업은 취소하지 않음. 가로 화면 사이드바의 폴더 펼침(목록 열기)은 그대로
+- 원인 2: 답 아래 경로 복사 칩 정규식이 공백까지 이어 읽어 `/usr/local/bin/bh로` 처럼 조사가 붙음. 영문·숫자 바로 뒤에 붙은 한글과 끝 문장부호를 뗌(`cleanPathTail`, `extractCopyPaths`). 한글 폴더·파일 이름은 그대로. 본문 목록에 있는 경로가 아래 칩으로 다시 나오는 것은 원래 동작(본문 전체에서 경로를 모아 복사 버튼으로 보임, 최대 4개)
+- 시험: `FolderTabSyncTest`, `FileRefTest` 추가분. 폰에서 확인하지 않음
+
+### 2026-12-09: 하위 계층 점검 후속 — 로컬 서버 보호·시험 범위·정리 (0.8.72-test210, 337)
+- `scripts/mbta-bridge.py`: `Origin` 이 붙은 요청(웹페이지)과 Host 가 127.0.0.1·localhost 가 아닌 요청(DNS 리바인딩)을 401 로 거부. 앱은 토큰을 보내지 않으므로 토큰 강제는 하지 않음. 시험 `tests/bridge/test_local_only.py`. 브리지 재시작 필요
+- `service/MbtAAccessibilityService.kt`(8766): 같은 기준으로 웹페이지 요청 403
+- `tests/injected-js/extract.js`: `WebHistoryQueries.kt`·`WebQuestionActions.kt`·`WebAccountUsage.kt` 도 읽음
+- 모델 이름 확인용 `console.log` 제거, 브리지 주소를 `model/Connections.kt` 의 `LOCAL_BRIDGE_BASE` 하나로 모음(`AiApiClient` 의 주소 판별 문자열은 그대로)
+- JS 콜백(`onChunk`/`onDone`)은 이미 `pending[requestId]` 일치 검사가 있어 그대로 둠. 기존 `tests/bridge/test_wiki*.py` 실패 9건은 이번 변경 전부터 있었음
+- 폰 확인 전
+
+### 2026-12-09: 코드 점검 추천 5건 수정 — 예외 처리·바쁜 서브·폴더 정지 범위·질문 보류·세션 삭제 (0.8.72-test209, 336)
+- 예상 밖 예외: `ChatRunner` 일반 전송, `FolderOrchestrator.run`, `OrchRunner` 실행 코루틴이 `CancellationException` 외 예외도 잡아 전송 중 표시·`activeJobs`를 풀고 오류 말풍선을 남김. 문구는 `internalErrorText`(예외 종류 이름만)라 토큰·경로가 섞이지 않음. 화면의 `rememberCoroutineScope()` 는 SupervisorJob 이 아니어서(한 작업의 잡히지 않은 예외가 형제 작업을 취소하고 앱을 죽일 수 있음) 실행 코루틴 안에서 잡는 쪽으로 막음
+- 바쁜 서브: 이미 응답 중(`sendingMap`)인 서브에는 배분 글을 보내지 않고 그 단계를 실패로, 메인 취합에 '서브 사용 중'(`WORKER_BUSY`)으로 알림(기다리지 않음). 같은 서브에 두 번 배분하면 지시를 합쳐 한 번만 보냄(`mergeSameWorker`, 단계는 앞 항목 것)
+- 폴더 정지: 같은 폴더 전체가 아니라 이번 오케 참여 서브 ∪ 흐름 차트에서 진행 중·질문 대기인 서브만(`folderCancelTargets`). 그 서브들의 질문 카드 상태를 지우고 차트 기록을 중단으로(`FlowChart.stopSessions`). 실행이 끝나 참여 목록이 비었으면 차트 기준만 적용
+- 질문 보류로 보내지 못한 경로에서도 `activeJobs` 를 지움(끝난 Job 이 남아 폴더 정지가 쉬는 세션에 중단 문구를 남기던 문제)
+- 세션 삭제: 실행 중이면 먼저 멈추고(웹 창 중지·브릿지 취소·폴더 메인이면 오케 서브 정지) `ChatRunState.forgetSession` 으로 세션별 상태를 비움
+- 시험: `FolderOrchestratorTest`(정지 대상·무관 세션 유지·바쁜 서브 건너뜀·예외 복구·중복 배분 합침), `ChatRunnerTest`(질문 보류 뒤 activeJobs 없음·예외 뒤 전송 해제·forgetSession). 폰에서 확인하지 않음
+
+### 2026-12-09: 흐름 차트 선 겹침·제목 잘림·날짜 줄 개선 (0.8.72-test208, 335)
+- 연결선(`flowRoutes`): 칸 사이 틈에 세로 통로 2줄(틈의 1/3·2/3), 줄 사이 틈에 가로 통로 2줄. 선마다 겹침이 가장 적은 통로를 골라, 서로 다른 관계(앞·뒤 단계가 모두 다름)의 선이 같은 선분을 쓰지 않음(한 앞 단계의 갈래·한 뒤 단계로의 합류만 겹침 허용). 가로로 길게 가는 선은 노드에서 `gapY/2`(4dp) 이상 띄운 틈으로만 지남. 위·아래에 선 길 여백(`flowPad`) 추가.
+- 노드: 제목 3줄(`FLOW_TITLE_LINES`), 날짜 줄은 모든 노드에 확보(없으면 흐린 '-'), 아래 여백. 노드 높이 46→56dp, 행 간격 4→8dp, 줄 간격 8→12dp. 나뉜 열의 남은 단계도 가운데 정렬. 전체 제목은 단계 창에 이미 있음
+- 확대 창에 상태 범례(○ 대기 ● 진행 ✓ 완료 ! 확인 필요, '?' 질문 대기 설명) 추가. 작은 보기에는 안 넣음
+- 영향: 노드가 커져 배율이 줄어듦. 실제 8단계(354dp) 0.78배, 12단계 사슬 354dp 0.78배, 1+11병렬 0.8배. 폭 280dp 이하의 실제 8단계·1+11병렬 등은 최소 0.75배로도 상한을 넘어 스크롤이 남음(사용자 확인 대기). 폰에서 확인하지 않음
+
+### 2026-12-09: 서브 질문 필터 보완 — 웹 질문도 차트에 '질문 대기', 메인 질문 우선 (0.8.72-test207, 334)
+- 웹 서브가 질문 카드를 띄우면 흐름 차트 단계가 '질문 대기'(`askSession`), 답하면 진행(`resumeAsking`). 실행이 끝나 `folderActiveWorkerIds` 가 비어도 차트에 질문 대기로 남은 웹 서브의 카드는 메인창에 보임(조사 F).
+- 메인 자신의 질문이 있으면 서브 질문은 뒤로 미룸(`questionForPanel`). 서브 질문은 패널 제목에 서브 이름 표시. 폰에서 확인하지 않음
+- 남은 것: 질문 전용 알림(조사 E), 정지·큐 우선순위 규칙(승인 대기)
+
+### 2026-12-09: 서브 질문 팝업을 없애고 메인창 질문 패널로 (0.8.72-test206, 333)
+- `WorkerQuestionDialog` 팝업 삭제. 폴더 메인창의 입력창 위 질문 패널(`SessionPane`, 기존 선택지 패널 재사용)에 서브 질문을 보임('나중에'는 무시 버튼, 서브 세션 화면에서도 그대로 답할 수 있음). 답 경로는 그대로 `WorkerQuestionAnswerer`·`WorkerAskAnswerer`(메인 AI 를 거치지 않음).
+- 오케 대상이 아닌 세션 질문이 뜨던 버그: 거르는 조건이 '같은 폴더'뿐이었음 → `pickWorkerQuestion`: 웹은 이번 오케 참여 서브(`folderActiveWorkerIds`)·전송 중·카드 있음, CLI·API 는 차트 '질문 대기'이면서 질문 시각이 단계 수정 시각 이하(오케 결과)일 때만. 폰에서 확인하지 않음
+
+### 2026-12-09: 흐름 차트 확대 창을 작은 보기와 같은 그림으로 (0.8.72-test205, 332)
+- 확대 창이 별도 상수(노드 100~150×72, 간격 28/8/14)로 배치를 새로 계산해 작은 보기와 모양이 달랐음 → `ZOOM` 상수·큰 노드 모양 삭제. 확대 창은 작은 보기가 잰 폭(`smallW`)을 그대로 받아 같은 `flowPlan`(배율·열·줄바꿈·좌표) 으로 그리고 `graphicsLayer` 로 0.6~4배만 키움. '원래대로' 는 배율 1.0(작은 보기와 같은 모양)로 복귀. 높이 상한 스크롤만 확대 창에서 뺌.
+- 이전 확대 창(12단계, 360dp): 2열씩 4줄, 높이 약 650dp / 지금: 작은 보기와 같은 5열 1줄. 비교 그림은 다운로드 폴더 flowchart-*.png. 폰에서 확인하지 않음
+
+### 2026-12-09: 흐름 차트 한 열 최대 3개 쌓기 (0.8.72-test204, 331)
+- 같은 깊이(앞 단계 기준 열)에 병렬 단계가 4개 이상이면 3개씩 끊어 오른쪽 열로 보냄(`flowLayout` maxStack=3, 이후 열은 오른쪽으로 밀림). 단계 데이터·연결 관계는 그대로.
+- 연결선은 `flowRoute` 순수 함수로 새 위치에 맞춰 다시 계산: 나뉜 열 사이는 행 사이 틈(길)으로 지나 노드를 가로지르지 않음. 나뉜 깊이가 있으면 위·아래에 `gapY/2` 길 여백(높이 +gapY). 배율·줄바꿈 계산은 나뉜 열 수 기준.
+- 계산값(배율·줄 수·높이): 1+7병렬+끝(9단계) 354dp 이전 0.75+스크롤 260dp → 0.94배 1줄 141dp, 280dp 0.76배 2줄; 12단계(1+11병렬) 354dp 이전 410dp 스크롤 → 0.94배 141dp, 280dp 는 0.75배 2줄 190dp 로 스크롤 남음. 폰에서 확인하지 않음
+
+### 2026-12-09: 흐름 차트를 높이 상한에 맞춰 비례 축소 (0.8.72-test203, 330)
+- 작은 보기가 상한(160dp)을 넘으면 스크롤하던 것을, 노드 크기·간격·글자·연결선·날짜를 같은 배율로 줄여 상한 안에 맞춤(`flowFitScale`: 1.0 에서 0.01 씩 내려 가장 큰 배율, 줄어든 폭으로 줄 수 재계산). 이미 들어가면 1.0.
+- 최소 배율 0.75(8sp 글자 → 6sp, 노드 높이 34.5dp). 단계는 최대 12개라 폭 약 200dp 이하(12단계)에서만 0.75 에 닿고, 160dp 급에서만 상한을 넘어 스크롤·머리글 '전체 보기' 유지. 확대 창·두 손가락 확대·단계 누르기 그대로
+- 배율 예(계산값): 12단계 354dp 1.0, 280dp 0.93, 240dp 0.8, 200dp 0.75; 6단계 280dp 이상 1.0. 폰에서 확인하지 않음
+
+### 2026-12-09: 밝은 테마에서만 흐름 차트 연결선을 어둡게 (0.8.72-test202, 329)
+- 배경 밝기(`colorScheme.background.luminance()`)가 0.5 를 넘는 테마에서만 연결선을 테마 본문색(`onBackground`, 라이트 `#4C4F69`)으로, 어두운 테마는 그대로 흰색. `flowLineColor` 로 시험. 앱 `MbtATheme`(themeMode)가 정한 MaterialTheme 을 따라 앱 설정 변경이 바로 반영됨. 대비: `#4C4F69` 대 라이트 배경 `#EFF1F5` 7.06:1(임의색 `#333333` 은 11.2:1 이지만 새 색이라 기존 색 채택). 흰색 대 다크 배경 18.8:1. 폰에서 확인하지 않음
+
+### 2026-12-09: 흐름 차트 단계별 수정 날짜·흰 연결선·높이 절반 (0.8.72-test200, 327)
+- 수정 날짜: `FlowStep.updatedAt`(없는 예전 저장분은 0) 추가. 단계가 실제로 바뀐 때(추가·이름·연결·지시 배정·결과·확인 완료·중단)에 바뀐 단계에만 찍음. 노드 안에 `MM-dd HH:mm`(작은 보기 8sp, 확대 창 9sp), 0 이면 숨김. 머리글의 차트 전체 날짜는 요청이 없어 유지
+- 연결선: 흰색, 굵기 1.2→1.5dp, 노드 사이 간격 6→12dp(확대 창 14→28dp). 밝은 테마(라이트·시스템 라이트)에서는 패널 배경이 밝아 흰 선이 거의 안 보임 → 제안만(차트 배경을 어둡게)
+- 높이: 작은 보기 상한 320→160dp(정확히 절반). 노드는 폭에 맞춰 늘리지 않고(폭 64~72dp·높이 46dp·제목 2줄) 폭이 모자라면 줄을 나눔. 세로 354dp 기준 6단계 100dp(2줄), 12단계 154dp(3줄)로 상한 안. 280dp 같은 좁은 폭의 12단계는 208dp 라 상한을 넘어 세로 스크롤 + 머리글 '전체 보기'(확대 창은 상한 없이 전체 표시)
+- 시험: `FlowLayoutTest`(간격 2배·상한 절반·6/12단계·좁은 폭·가로·1~2단계), `FlowChartTest`(단계별 시각). 화면은 폰·가상 화면에서 확인하지 않음 (글자 겹침·흰 선 가시성 미확인)
+
+### 2026-12-09: CLI·API 서브 질문도 메인창에서 서브로 바로 답 (0.8.72-test199, 326)
+- 감지(코드 확인): 폴더 워커의 답에 `<<ASK>>` 표식이 있으면 `FolderOrchestrator` 가 완료로 보지 않고 단계에 `asking`('? 질문 대기', 확인 필요)으로 기록하고, 질문은 서브 세션의 마지막 답 메시지에 그대로 남음(선택지 파싱은 `parseAskMarker`)
+- 메인창 '서브 세션 질문' 창이 웹 카드뿐 아니라 이 질문도 띄움: 질문·선택지·직접 입력, 질문이 여러 개면 차례로 묻고 마지막에 모아 한 글로 보냄. 조건: 차트에 '질문 대기'로 남은 CLI·API 서브가 전송 중이 아닐 때(폴더 오케 실행이 끝난 뒤에도 가능)
+- 답은 `WorkerAskAnswerer` 가 그 서브 세션 대화에 이어지는 사용자 글로 보냄(`ChatRunner.send`, 같은 세션 ID·브리지 세션). 메인 AI·메인 전송 상태·메인 대기열 미사용. 서브가 이미 다음 질문으로 넘어갔거나 바쁘거나 같은 서브에 처리 중인 답이 있으면 보내지 않음. 전송 즉시 질문 표시가 사라져 서브가 진행 중으로 보이고 차트는 '진행'으로, 서브가 끝나면 완료·질문 대기·오류(확인 필요)로 이어짐. 응답이 오류로 끝나면 같은 질문이 되살아나고 '답하지 못함 · 다시 시도'
+- 새 폴더 지시를 보내면 낡은 '질문 대기'는 차트에서 정리됨(`FlowChart.clearAsking`). 메인 입력창으로 답하는 기존 경로는 그대로(메인이 처리)
+- 사용자가 확인한 폴더 오케스트레이션 단계 '확인 필요'의 원인은 앱 저장소를 읽을 수 없어 확인하지 못함. 브리지 작업 기록상 서브 세션 `sess_9c838d3…` 의 마지막 답이 `<<ASK>>` 질문으로 끝났음(이 지시의 질문). 폰에서 확인하지 않음
+
+### 2026-12-09: 서브 질문 답을 메인 AI 를 거치지 않고 바로 전달 (0.8.72-test198, 325)
+- 경로 확인(코드): test195 의 메인창 '서브 세션 질문' 창은 이미 `gateway.answerWebQuestion(서브 웹 키)` 로 그 서브의 질문 카드에 직접 답하며 메인 AI·메인 큐를 쓰지 않음. 메인을 거치는 곳은 사용자가 메인 입력창에 답을 쳐 보낼 때(`ChatRunner.send` → `startFolderOrchestration` 이 새 지시로 취급해 메인을 한 번 돌림). 이 창은 웹 질문 카드에만 뜨므로 CLI·API 서브 질문이나 창을 '나중에'로 닫은 경우가 그 경로로 감(추정: 사용자가 겪은 지연의 원인)
+- 수정: 답변 창의 전송을 `chat/WorkerQuestionAnswerer` 로 옮김. 보내는 즉시 서브의 질문 표시를 지워 서브가 진행 중(파란색)으로 보이고, 실패하면 같은 카드를 되살려 토스트 '답하지 못함 · 다시 시도'. 같은 서브에 처리 중인 답이 있으면 두 번째는 보내지 않음. 질문 제목 대조(`answerWebQuestion`)는 그대로. 흐름 차트 단계는 서브가 답을 기다리는 동안 이미 '진행'이라 변경 없음
+- CLI·API 서브 질문(메인창 답변 창 없음)은 그대로: 그 세션 화면에서 답하거나 메인 입력창에 치면 메인이 처리함. 이쪽까지 바로 전달하려면 답변 창을 확장해야 함(사용자 결정 대기). 폰에서 확인하지 않음
+
+### 2026-12-09: 흐름 차트 '전체가 다 보이게' 맞춤 보기·직접 확대 (0.8.72-test197, 324)
+- test196 은 노드 최소 폭 64dp 라 칸이 일찍 줄바꿈되고 높이 170dp 상한에서 세로 스크롤이 생겨 전체가 안 보였음. 작은 보기를 최소 폭 50dp·높이 44dp(제목 최대 3줄 9sp)로 바꿔 세로 화면에서 6단계는 한 줄, 12단계는 두 줄(좁은 폭 280dp 는 세 줄)로 모두 표시. 높이 상한은 320dp 로 올리고, 넘을 때만 세로 스크롤 + 머리글 '확대'가 '전체 보기'로 바뀜
+- 확대: 머리글 버튼은 그대로, 차트 위에 두 손가락을 대면 확대 창이 열림(이벤트를 가로채지 않는 `Initial` 패스 감시라 단계 누르기·스크롤·폴더 카드 줄의 가로 스크롤과 안 겹침). 두 번 눌러 확대는 단계 누르기와 겹쳐 넣지 않음
+- 단계 1~2개는 한 줄·최대 130dp 폭, 가로 화면은 12단계도 한 줄(계산 시험). 접힘은 머리글만
+- 계산은 `FlowLayoutTest`(6·12단계, 280·354·760dp, 1~2단계, 쌓인 단계)로 시험. 화면은 폰·가상 화면에서 확인하지 않음
+- 차트 바로 위 폴더 트레이의 '+'(새 세션, 아이콘 16dp·버튼 26dp)는 차트와 별개라 그대로 둠. 줄일지는 사용자 결정 대기
+
+### 2026-12-09: 흐름 차트 작게 보기·확대·최종 수정 날짜 (0.8.72-test196, 323)
+- 기본 보기: 가로 스크롤 없이 폭에 맞춰 칸을 줄(밴드)로 나눠 12단계까지 모두 표시. 노드는 폭 64~110dp·높이 38dp(제목 9sp 2줄 + 상태 기호·첫 담당 세션 8sp). 다른 줄로 넘어가는 연결선은 오른쪽 틈→줄 사이 틈→목표 앞 틈으로 그림. 높이가 170dp 를 넘으면 세로 스크롤만
+- 여백: 머리글 8/3dp, 차트 안쪽 2dp, 바깥 4/2dp(예전 8/4). 차트 안에 '+' 요소는 없었음(폴더 트레이의 새 세션 '+' 버튼은 차트와 별개라 그대로)
+- 확대: 머리글의 '확대'를 누르면 전체 화면 창, 두 손가락 확대(0.6~4배)·이동, 한 손가락 이동, '원래대로'. 창 안에서도 단계를 누르면 기존 단계 창(지시 목록·세션 열기·이름 바꾸기·삭제·확인 완료). 가장 단순하고 기존 누르기·접기와 안 겹쳐서 고름
+- 최종 수정 날짜: 머리글(`MM-dd HH:mm`)과 확대 창에 표시. 값이 0 인 예전 저장분은 숨김(다음 변경 때부터 표시). 모든 변경(배정·결과·중단·이름·삭제·확인 완료)이 `FlowChart` 메서드를 지나 단계가 실제로 바뀔 때만 시각을 찍음
+- 계산은 `ui/FlowLayout.kt` 와 `FlowLayoutTest` 로 시험. 화면은 폰·가상 화면에서 확인하지 않음 (글자 크기·연결선 겹침 미확인)
+
+### 2026-12-09: 폴더 하위 세션의 질문이 무시되던 문제 (0.8.72-test195, 322)
+- 원인(코드 확인): 폴더 워커가 `AgentListener {}` 로 호출해 웹 질문 카드(`onQuestion`)를 버렸고, `pollSession` 은 전송 중 세션을 건너뛰어 카드가 어느 화면에도 안 떴음. 이전 지시 중단으로 카드가 남아 있으면 `askWeb` 이 `heldForQuestion`(오류 문구)으로 즉시 돌려보내 워커가 오류로 끝나고 취합으로 넘어감. CLI·API 질문(`<<ASK>>` 표식이 든 답)은 완료로 처리됨
+- 수정: 워커가 웹 질문 카드를 `webQuestionMap` 에 올리고, 보내기 전에 남은 카드가 있으면 답할 때까지(최대 10분) 기다림. 폴더 메인창에 서브 세션 질문 답변 창(`WorkerQuestionDialog`, 웹 카드만) 추가 — 답은 그 세션 웹 대화로 가고 질문 제목을 대조해 중복 답을 막음
+- 질문으로 멈춘 워커는 완료가 아닌 새 상태 `asking`(흐름 차트 '? 질문 대기', 확인 필요)로 기록. 새 지시·`확인 완료`로 풀림
+- 아직 안 한 것: CLI·API 질문은 메인창에서 답하는 창 없음(그 세션 화면에서 답). 폰에서 확인하지 않음
+- 이 버전에 test194 변경(큐 바로 보내기·확인 필요 정리)도 포함 (test194 빌드는 취소하고 합쳐 빌드)
+
+### 2026-12-09: 큐 '바로 보내기' 한 번에 동작, 흐름 차트 '확인 필요' 풀기 (0.8.72-test194, 321)
+- 큐 항목의 바로 보내기(`sendQueuedNow`·`sendNow` 경로): 멈춘 작업(오케 등)이 취소를 받으며 스스로 `sendingMap` 을 내리면 '사용자가 정지를 눌렀다'로 오인해 글을 큐 맨 앞에 되돌려 두 번 눌러야 했음 → `ChatRunState.stopCounts`(사용자 정지 횟수)로 판정. 일반 대화에서도 같은 원인인지는 추정(시험은 오케식 취소를 흉내 냄)
+- `FlowChart.assign`: 같은 세션의 낡은 중단·실패 기록은 다른 단계·단계 없는 지시에서도 지움. `finish`(성공): 그 단계의 이전 실행 중단·실패 기록 정리. 같은 실행 안의 실패는 그대로 '확인 필요'
+- 이미 저장된 '확인 필요'용으로 단계 창에 '확인 완료' 버튼 1개 추가(중단·실패 기록만 지움). 사용자가 승인한 이름 변경·삭제 외의 새 버튼이므로 보고에 밝힘
+- `FlowChart.updatedAt`(수정 시각, 단계가 실제로 바뀔 때만 찍음) 모델·시험만 포함. 차트 화면 표시·축소·확대는 아직 미구현 (이어서 할 일)
+- 폰에서 확인하지 않음. 정지·큐 우선순위 규칙 변경은 미승인이라 하지 않음
+
+### 2026-12-09: 폴더 오케의 프로젝트 흐름 차트 (0.8.72-test192, 319)
+- 폴더당 차트 1개(최대 12단계, 왼→오른쪽). 메인 AI 는 `chart` 의 add·rename·link 만 보내며 삭제 불가, 잘못된 항목은 무시. 직전 차트를 `prevFlowChart` 에 보관(되돌리기 버튼은 없음)
+- 세로: 폴더의 세션 카드 줄 아래, 가로: 폴더 메인창 위. 접힘은 폴더별 저장. 단계를 누르면 지시 목록·세션 열기·이름 바꾸기·삭제
+- 상태: 대기·진행·완료·확인 필요. 실행은 지금처럼 동시. 하위 세션 단독 작업은 반영하지 않음
+- 폴더 오케를 취소·재시작해도 `진행 중` 표시가 남던 문제 수정
+- 폰·가상 화면에서 화면 확인 안 함
+
+### 2026-12-09: 폴더 하위 세션 카드의 역할 글자·여백 축소 (0.8.72-test191, 318)
+- 시안 3안 확정: 역할 8sp·줄 높이 10sp(기존 9.5sp·기본 24sp), 역할이 있는 카드의 아래 여백 2dp(기존 4dp)
+- 폰에서 확인하지 않음
+
+### 2026-12-09: 메인창 AI 선택 창의 모델 버튼이 가려지던 문제 (0.8.72-test190, 317)
+- 모델 버튼을 AI 목록 스크롤 밖에 고정. 모델을 안 골라 `시작`이 꺼진 이유가 보이게 `모델 선택 (필수)` 표시
+- 폰에서 확인하지 않음
+
+### 2026-12-09: 폴더 메인창 AI·모델 직접 선택 (0.8.72-test189, 316)
+- 메인창을 처음 열 때(대화 없는 기존 자동 지정 메인 포함) `ui/FolderMainPickerDialog` 에서 AI·모델을 고름. 미리 선택해 두지 않음
+- `폴더 메인창 ▾` 배지로 AI·모델 다시 선택. AI 를 바꾸면 웹 대화 주소·CLI 세션 id 를 비움. 모델 칩은 가로 화면 메인창에도 표시
+- 폴더 오케스트레이션 창에서 만든 메인은 거기서 고른 AI 를 그대로 씀
+- 폰에서 확인하지 않음
+
+### 2026-12-09: 단독 세션을 고르면 폴더 접기 (0.8.72-test188, 315)
+- 폴더와 같은 줄의 단독 세션을 고르면 펼친 폴더를 접음(세로·가로). 폴더 안 세션은 고르면 그대로 유지
+- 폰에서 확인하지 않음
+
+### 2026-12-09: 폴더 메인창 요약 행 제거·세션 탭 아래 역할·폴더 접힘 수정 (0.8.72-test187, 314)
+- `FolderMainHeaderBanner`(`메인창 · N개 세션 · + 세션` 행과 칩 목록) 제거. 원래 폴더 세션 탭을 쓰고 이름 아래에 역할 표시(세로 화면)
+- 폴더를 누르면 메인창 + 펼침, 메인창에서 다시 누르면 접음. 다른 세션을 골라도 접지 않음(▾ 는 그대로 접기/펼치기)
+- 폰에서 확인하지 않음
+
+### 2026-12-08: 폴더 열기·메인 대화창·시간순·자동 역할 수정 (0.8.71-test185, 312)
+- 접힌 폴더를 누르면 펼치면서 메인을 열고, 다시 누르면 접음(세로·가로 공통, `clickFolder`)
+- 메인이 없는 폴더(자동 묶음)를 누르면 빈 메인 세션을 만듦. 분배는 메인 세션에서만 동작
+- 폴더 안 정렬은 설정을 따름(기존 동작). `RemoteMerge`: 새로고침이 있던 답을 바꿀 때 시각 유지
+- 자동 역할: 마지막 한 번의 대화 대신 압축 요약·처음 요청·중간 요청으로 정함. 직접 고정하지 않은 기존 역할은 다음 답변 때 한 번 다시 만듦(`autoRoleVersion`). 웹·Termux CLI 는 첫 요청 앞 14자
+- 폰에서 확인하지 않음
+
+### 2026-12-08: 컨텍스트 압축 전 원문 보관 (0.8.71-test184, 311)
+- `ui/MainScreen.kt` `compactSession`: 압축 전에 대화 원문을 브리지 `/upload`로 `~/mbta-uploads/<시각>_compact_<세션>.txt`에 저장. 저장 실패(브리지 꺼짐 등)면 압축하지 않고 안내
+- `chat/ContextCompaction.withBackupPath`: 요약 말풍선 끝에 원문 경로 표시
+- 폰에서 확인하지 않음
+
+### 2026-12-10 — bh 실제 claude 확인 (v0.3.6, 코드 변경 없음)
+
+- proot Ubuntu + Xvfb 에서 bh v0.3.6 을 실제 claude(haiku, Termux 의 claude 2.1.337)로 돌림. 설정·세션은 시험 폴더(XDG_CONFIG_HOME)에 두고 로그인은 실제 홈을 읽기만 함.
+- `/compact`: AI 요약 성공 경로 확인 — "[컨텍스트 압축 완료 · 이전 메시지 2건 정리]" 머리말 + 최근 2건 유지, 원문은 `~/mbta-uploads/<시각>_compact_chat.txt` 에 저장.
+- 폴더 메인창: 실제 계획 JSON 으로 흐름 차트 2단계 생성 → 서브 2개 실행 → 둘 다 완료 표시 → 메인 요약까지 확인.
+- 사용 한도: 실제 usage API 로 "한도 74%" 칩 표시 확인.
+- 확인 안 함: notify-send·xdg-open(proot 에 없음).
+- 합치기 준비: 이 브랜치는 restructure-3-2 의 test175 에서 갈라짐(이 브랜치만 22개 = 리눅스만, restructure-3-2 만 44개). main 에 바로 합치면 안드로이드 코드가 test175 상태로 들어가므로 restructure-3-2 에 먼저 합치는 쪽을 권함. 충돌은 docs/WORKLOG.md 하나. `scripts/__pycache__/*.pyc` 가 이전 커밋에 들어가 있음.
+
+### 2026-12-10 bh v0.3.6 (보류 항목 마무리)
+
+- 압축: 안드로이드 ContextCompaction 처럼 요약 1건 + 최근 대화 2건을 남김(압축 요청 글은 빼고, System·가져온 글 제외). AI 요약이 오류·빈 답·실행 실패면 로컬 요약(한 줄 260자, 전체 3200자)으로 압축하고 대기열을 이어 보냄(v0.3.2 미수정 2건 해결). 중지하면 압축하지 않음. 대화 3개 이하면 '압축할 이전 대화가 부족합니다'.
+- 파일 카드 이미지 미리보기: 로컬 png·jpg(이미지 크레이트가 gif·webp 미지원)와 이번에 내려받은 링크 이미지, 최대 280×240, 누르면 확대 창. 링크 이미지를 자동으로 받지는 않음(안드로이드는 바로 받아 보여 줌).
+- 모바일 탭 끌어서 순서 바꾸기: 세션 탭은 제목 글자를, 폴더 탭은 탭 전체를 끌어 놓음(사이드바와 같은 `ReorderDrag`). 처음엔 탭 전체에 끌기를 걸어 제목 클릭이 막혀(회귀) 제목에서만 받게 고침.
+- 이미 있음: 흐름 차트 축소·확대·단계 날짜(v0.3.4).
+- 확인: CI 시험 45건, Xvfb + 가짜 claude(압축 요청에 오류 응답)로 로컬 요약 압축·최근 2건·대기열 이어 보내기·짧은 대화 거부, 이미지 썸네일·확대 창, 모바일 탭 끌기 2회·탭 클릭. 실제 claude 요약 성공 경로의 최근 2건 유지는 시험(단위)만.
+
+### 2026-12-10 bh v0.3.5 (포팅 4순위: 도구·설정)
+
+- 포팅: 안드로이드에서 브리지가 하던 일을 앱이 직접 함(`src/tools.rs`, 화면 `ui/tools_ui.rs`). Git 창에 변경 파일·색 diff(200줄)·최근 CI(`gh run list`)·커밋(`add -A`)·푸시(`GITHUB_TOKEN` 뺌)·Diff 수정 피드백 전송, 커밋·푸시 뒤 상태 다시 읽기, 결과는 3줄(전체는 마우스 올림).
+- 사용 한도: `~/.claude/.credentials.json` 토큰으로 `/api/oauth/usage` 를 curl 로 읽음(토큰은 표준입력 머리글로), 5분마다. 헤더 `한도 N%` 칩 → 토큰 창에 5시간·주간 남음·초기화 시각(지난 초기화는 100%).
+- 설정 › 도구: 전역 지침 창(CLAUDE.md·GEMINI.md 중 최신을 읽고 CLAUDE.md 에 저장, `~/.gemini` 가 있을 때만 GEMINI.md 동기화), 스킬 창(목록·새로·고치기·두 번 눌러 `~/.trash` 로, `~/.gemini` 있을 때만 링크), 답변 완료 알림(창이 비활성일 때 notify-send, 기본 켬), 업데이트 확인(bt-harness 최신 릴리즈, 숫자 같으면 정식판이 -test 보다 새것) → 내 아키텍처 파일을 `~/Downloads/<이름>-v<버전>` 에 실행 권한으로 내려받음(실행 중인 파일은 바꾸지 않음).
+- 파일 카드(177): 답변 속 로컬 파일(있는 것만)·파일 링크 최대 6개, 로컬은 열기·폴더(xdg-open), 링크는 열기·내려받기(`~/Downloads`, 같은 이름이면 (1) 붙임). 같은 파일이 ~·절대 경로·localhost 주소로 겹치면 하나만이며, 리눅스엔 브리지 파일 서버가 없어 로컬 경로를 남김(안드로이드는 링크 우선).
+- 해당 없음: 브리지 수정(183 등)·agy 모델 갱신·웹 새로고침 시각·A2UI 머리글 모양(179·180). 보류: 파일 카드 이미지 미리보기.
+- 확인: CI 시험 44건, Xvfb + 가짜 curl 로 한도 칩·토큰 창, Git diff·피드백 전송·커밋·푸시 실패 표시·상태 갱신, 업데이트 확인·내려받기, 지침 저장, 스킬 새로 만들기·휴지통, 파일 카드·내려받기. 실제 사용량 API, 알림 표시(proot 에 notify-send 없음), xdg-open 열기는 미확인.
+
+### 2026-12-09 bh v0.3.4 (포팅 3순위: 폴더 오케·흐름 차트·서브 질문)
+
+- 포팅: 폴더 메인창(`is_folder_main` 숨은 세션, 폴더를 누르면 열림·메인창에서 다시 누르면 접힘·폴더 밖 세션 선택 시 접힘), 배분 계획(메인 Claude JSON)→배분 카드 1초 카운트다운·바로 실행→서브 동시 실행(`[메인 배분 · 역할]` 표시, 빈 역할이면 배분 역할 18자)→메인 취합. `src/flow.rs`(차트·배분 파싱), `ui/folder_run.rs`(실행 상태), `ui/flow_panel.rs`(차트·카드·창).
+- 흐름 차트: 단계 칸 최대 3개, 최대 160px·0.75배까지 축소 후 스크롤, 단계별 날짜·차트 수정 시각, 칸을 건너뛰는 선은 아래 통로로 우회(선마다 5줄 통로), 확대 창(배율·원래대로·범례), 접기(저장), 단계 창(세션 열기·이름 바꾸기·확인 완료·두 번 눌러 삭제).
+- 서브 질문: 차트에서 '질문 대기'이고 쉬는 서브의 마지막 질문을 메인창 입력 위에 띄우고, 답은 그 서브로 바로 보냄(답하면 차트에서 다시 진행 중). 메인 자신의 질문이 우선.
+- 대기열·정지: 실행 중 지시는 대기열 → 실행 뒤 이어 보냄, 정지는 이번 오케 서브와 차트 진행 서브만, 바로 보내기는 '↪ 새 메시지로 대체되었습니다.'로 닫고 즉시 새 지시, 직전 지시가 중단됐으면 다음 배분에 알림, 바쁜 서브는 보내지 않고 취합에 알림, 세션 삭제 시 실행 정리, 앱을 다시 켜면 끝나지 못한 카드·차트 진행을 중단으로 닫음.
+- 해당 없음: 모델 선택(189/190, Claude 전용이라 기존 모델 칩), 예외 복구(209) 중 안드로이드 코루틴 관련 부분.
+- 확인: CI 시험 38건, Xvfb + 가짜 claude(fakeclaude5)로 배분·카운트다운·실행·취합, 서브 질문 패널→답→차트 재진행, 정지, 대기열 이어 보내기, 바로 보내기(대체), 직접 답, 재시작 복구, 단계 창·확인 완료, 확대 창, 차트 접기, 폴더 접힘 규칙. 실제 claude 로 배분 JSON 품질, '바쁜 서브' 화면, 세션 삭제 중 실행 정리 화면은 미확인.
+
+### 2026-12-09 bh v0.3.3 (포팅 2순위: 세션·폴더)
+
+- 목록 갱신: 안드로이드 test193~209 는 모두 폴더 오케·흐름 차트·서브 질문 → 3순위에 추가(193 대기열 이어 보내기·정지 알림, 194 큐 바로 보내기·확인 완료, 195·198·199·206·207 서브 질문 패널, 196~208 흐름 차트 축소·날짜·연결선·통로, 209 예외 복구·바쁜 서브 배분 방지·이번 오케 서브만 정지·세션 삭제 정리).
+- 포팅: 세션 정렬(설정 맨 위, 기본 유저 자유)·핀 고정(헤더 압정·우클릭), 역할(헤더 `+ 역할`·우클릭 → 역할 창)·자동 역할(답변 뒤 별도 Claude 대화, 15초 넘으면 첫 요청 앞 14자, `AUTO_ROLE_VERSION`=1), 폴더 세션 탭 아래 역할(9px·줄 11px·아래 여백 3px), 폴더 상태 배지(나눈 원), 이 폴더에 새 세션(+), 새 세션 Worktree 분리(`~/.cache/mbta-worktrees/<이름>-<6자>`, 가지 `mbta/…`), 끌어서 순서 바꾸기(사이드바), 폴더 선택 창의 새 폴더.
+- 이미 있음: Git 창의 Worktree 만들기·연결, 위아래 이동.
+- 확인: CI 시험 32건(Worktree 시험은 CI 에 git 이 없으면 건너뜀), Xvfb + 가짜 claude 로 핀·정렬 3종·배지·역할 표시·자동 역할·+ 새 세션·Worktree 생성·드래그·새 폴더·모바일 탭 역할. 실제 claude 자동 역할, 역할 창 저장 화면, 모바일 탭 드래그(구현 안 함)는 미확인.
+
+### 2026-12-09 bh v0.3.2 (v0.3.1 발견 3건 수정)
+
+- 압축 맥락: `AgentSession.pending_context`(저장됨)에 요약·원문 경로를 두고 다음 전송 앞에 붙임(슬래시 명령은 뒤에). 전송 성공(오류 응답 아님) 시에만 비움 → 실패·중지·앱 종료 후에도 다음 전송에 다시 실림. 오케 응답의 오류 표시도 전달하도록 `orch.rs` 수정.
+- `/` 입력: 입력칸 ID 고정 + 명령 목록 높이를 본문 예약에 반영. 원인은 목록이 끼며 자동 ID 가 바뀌어 포커스를 잃고 입력창이 화면 밖으로 밀린 것.
+- 대기 메시지: 압축 성공 경로가 대기열을 건너뛰던 것을 수정.
+- 확인: CI 시험 26건, Xvfb + 가짜 claude(대기 전송·종료/오류 후 재전송·재시작), 실제 claude(haiku)로 압축 후 맥락 포함 시에만 비밀 코드를 기억. bh 앱 화면에서 실제 claude 는 미확인(proot 에 claude 없음).
+- 미수정: 요약 오류(is_error)로 압축이 취소되면 대기열이 자동 전송되지 않음(압축 성공만 범위). 안드로이드와 달리 압축 시 최근 2개를 남기지 않음.
+
+### 2026-12-09 bh v0.3.1 (포팅 1순위: test178·181·182·184)
+
+- `/compact`: 전에 `~/mbta-uploads/<시각>_compact_<제목>.txt` 저장(덮어쓰지 않음), 저장 실패·요약 오류·응답 중이면 압축하지 않음. 압축 요청은 오케를 거치지 않음.
+- A2UI 자동 안내(기본 켜짐, `--append-system-prompt`. 안드로이드는 CLI 연결 제외·본문 앞에 붙이나 bh 는 CLI 전용이라 시스템 지시로 넣음), 깨진 JSON 복구, 원문 보기 설정(기본 꺼짐).
+- 확인: CI 시험 23건, Xvfb + 가짜 claude 로 압축 성공·저장 실패·요약 오류, R 버튼 켬/끔, 복구, 설정 항목. 실제 claude·Termux:X11 은 미확인.
+- 발견(미수정): ① `/` 입력 시 명령 목록이 뜨며 포커스가 빠져 뒤 글자가 안 들어감(항목 클릭 후 전송은 됨). ② 압축 후 `cli_session_id` 를 비우는데 요약을 새 Claude 대화에 보내지 않아 맥락이 이어지지 않음. ③ 안드로이드는 압축 후 최근 2개를 남기고 요약 실패 시 로컬 요약을 쓰나 bh 는 아님.
+
+### 2026-12-09 bh 포팅 목록 갱신 (안드로이드 aeb8ebb..32dc5a4, test176~192) — 정리만, 구현 전
+
+- 순위 1(작고 중요): 압축 전 원문 보관(184, bh `/compact` 는 대화를 지움), A2UI 자동 안내 기본 켜짐(178), A2UI 깨진 JSON 복구(181, `repairJsonClosures`), 원문 보기 설정 토글(182, bh 는 R 항상 표시).
+- 순위 2(③ 세션·폴더): 정렬 방식·고정(176), 세션 역할·자동 역할(181·185)·탭 아래 표시(187·191: 8sp/10sp/2dp), 이 폴더에 새 세션, 새 Worktree 분리, 드래그 순서, 새 폴더, 폴더 상태 배지(161).
+- 순위 3(폴더 오케, 순위 2의 역할이 먼저): 폴더 오케스트레이션(181), 폴더 메인창·모델 선택(185~190), 접힘 동작(187·188), 흐름 차트·중단 표시 수정(192).
+- 순위 4(④ 도구·설정): Git diff·커밋·푸시·CI, 사용 한도, 전역 지침, 스킬, 알림, 업데이트 확인, 파일 참조 카드(177 중복 제거 포함).
+- 해당 없음: 브리지 수정(2090da1·183), agy 모델 갱신(180), 웹 새로고침 시각 유지(185 일부), A2UI 머리글·JSON 토글 모양(179·180).
+- 보류: 흐름 차트 전체 축소·확대, 여백 축소, 최종 수정 날짜(시안 단계, 확정 전 포팅 금지).
+- 차이: 안드로이드는 화면 분할을 없앴으나(163) bh 는 유지.
+
+### 2026-12-09 bh v0.3.0 (안드로이드 앱 대비 누락 기능 ①②)
+
+- ① 삭제 확인, 권한 허용/거부(`--input-format stream-json --permission-prompt-tool stdio`, `can_use_tool`), 바로 보내기, 모델 직접 입력, 폴더 변경(바꾸면 `cli_session_id` 초기화). 폴더 변경은 세션 우클릭 "이름 변경" 안.
+- ② A2UI 컴포넌트 보강, `{"messages":[...]}` 를 읽지 못하던 버그 수정, Mermaid 는 graph/flowchart 만, 수식은 유니코드 근사, 원문 보기(R).
+- 확인: CI 시험, Xvfb + 가짜 claude 로 화면 동작, 실제 claude 2.1.337 로 허용/거부 프로토콜. bh 에서 실제 claude 로 대화하는 것과 Termux:X11 실화면은 미확인.
+- 주의: 권한 모드 `acceptEdits`(기본값)는 작업 폴더 안의 touch·rm 같은 파일 명령을 묻지 않고 실행한다.
+- 남은 것: ③ 세션·폴더·오케스트레이션, ④ Git·사용 한도·전역 지침·스킬·알림·업데이트 확인.
+
+### 2026-12-09 bh v0.2.8·v0.2.9
+
+- v0.2.8: 방패(자동 승인 토글) 제거. 새 세션 창의 체크박스로 선택하며, 설정의 기본값은 초기 체크 상태로만 쓴다. 만든 뒤에는 바꿀 수 없다.
+- v0.2.9: 버튼 아이콘을 안드로이드 앱과 동일하게 (`mbta-linux/assets/icons/`: Material PNG(Apache 2.0) + 앱 drawable).
+- 확인(Xvfb): 아이콘, 폴더 묶음, 체크 여부가 `skip_permissions` 에 저장됨. Termux:X11 실화면, 세션 전달·중지 버튼 표시는 미확인.
+
+### 2026-12-08 bh(mbta-linux) v0.2.7 UI 점검
+
+- 배포: `mbt030809-debug/bt-harness` 릴리즈 v0.2.7 (`mbta-linux/` 를 그대로 복사해 푸시하면 CI 빌드), Termux proot `/usr/local/bin/bh` 교체.
+- 수정: 사이드바 폭 증가, 모델 칩 하단 고정, Esc 닫기, 창 가운데 열기, 위키 아이콘, 아이콘 모서리, 헤더 이중선, 빈 분할 창.
+- 확인: proot Ubuntu 의 Xvfb(1240x800)에서 첫 화면·설정·위키·분할·Esc·사이드바 폭. 실제 Termux:X11 화면에서는 미확인.
+- 미확인: 실제 로그인 상태의 응답·대기열·중지, 세션 전달, 오케스트레이션 실행, 모바일 모드(v0.2.7).
+- 남은 점: 방패 아이콘은 한 번 누르면 확인 없이 자동 승인이 켜짐.
+
+
+### 2026-12-07: 질문창 손잡이·무시 저장·여러 질문 합치기·알림 정리·브리지 시작 로그
+- `ui/SessionPane.kt`: 질문창 맨 위 손잡이(드래그·탭으로 접기/열기), 높이가 손가락을 따라가고 채팅 위를 덮음(채팅은 안 움직임). `닫기`→`무시`
+- `ui/QuestionDismissals.kt`(새): `무시`한 AI 메시지 id 를 저장해 탭 이동·재시작 후에도 질문창과 `?` 배지(`SessionStatusBadge`)가 다시 뜨지 않음(0.8.71-test155에서 폰 확인). 무시는 메시지 전체 단위
+- `MainActivity.onResume`: 앱을 켜면 쌓인 알림 모두 지움
+- `scripts/mbta-bridge.py`: `AskUserQuestion` 을 여러 번 부르면 질문을 합쳐 한 창에서 차례로 묻고 마지막에 한 번에 전송(폰 확인: 3개 질문 정상). 브리지 시작 시 `dispatch.log` 에 `BRIDGE-START` 한 줄(재시작 필요)
+- 빌드는 GitHub CI(`~/.claude/CLAUDE.md` 5-1). 손잡이 드래그 느낌·알림 정리는 와이파이 연결 때 화면 확인 필요
+
+### 2026-12-07: 세션·폴더 포커스를 파란 테두리 대신 밝은 면 대비로 전환 (0.8.71-test166, 293)
+- `ui/MainScreen.kt`·`ui/LandscapeSidebar.kt`: 선택된 세션·폴더 및 연결 폴더 프레임의 파란(`primary`) 테두리를 제거하고 차분한 뉴트럴 테두리 + 밝은 면(`surfaceVariant`/`onSurface` 톤 대비)으로 강조
+
+### 2026-12-07: 비선택 탭에서도 상태 배지(`?`·`!`·작업중·완료·분할 원) 밝기 100% 유지 (0.8.71-test165, 292)
+- `ui/MainScreen.kt`·`ui/LandscapeSidebar.kt`: 카드 전체 `alpha` 대신 `SessionStatusBadge`·`FolderStatusBadge`를 제외한 아이콘·제목 영역만 어둡게(`0.52f`) 처리해 알림 상태가 뚜렷하게 보이도록 개선
+
+### 2026-12-07: 폴더 펼침 시 상단 폴더 탭과 하위 세션 트레이가 하나로 이어지는 연결 폴더 프레임 구현 (0.8.71-test164, 291)
+- `ui/MainScreen.kt`: 폴더 그룹을 펼쳤을 때 상단 폴더 탭의 하단 테두리를 열고, 바로 아래 하위 세션 영역을 같은 배경·테두리로 하나의 연속된 폴더 형태로 감싸 소속감 시각화
+
+### 2026-12-07: 상단/하위 카드 크기 통일·비선택 탭 어둡게 처리·화면분할 기능 제거 (0.8.71-test163, 290)
+- `ui/MainScreen.kt`·`ui/LandscapeSidebar.kt`: 최상단 탭(단독 세션·폴더 그룹) 카드 크기를 폴더 하위 카드 크기(`9dp`, `padding 8x4dp`, `11.5sp`, 48dp 강제 터치 여백 제거)로 통일하고 비선택 세션·폴더는 어둡게(`alpha 0.52f`) 처리
+- `ui/MainScreen.kt`·`ui/SessionPane.kt`: 화면 분할 버튼 및 분할 모드 제거(단일 화면 고정)
+
+### 2026-12-07: 탭 드래그앤드롭 복구(단독·폴더·하위 세션) 및 세션 이름·폴더 변경 기능 추가 (0.8.71-test162, 289)
+- `model/ProjectSession.kt`·`ui/MainScreen.kt`: `navEntry.key` 기반 드래그 순서 변경(`reorderSessionsByNavKey`)으로 상단 단독 세션·폴더 그룹 및 폴더 하위 세션 드래그앤드롭 이동 복구 (+ `FolderGroupTest` 단위 테스트)
+- `ui/SessionPane.kt`·`ui/MainScreen.kt`: 세션 이름 변경 다이얼로그에 작업 폴더 변경(`WorkDirField` + 기존 폴더 빠른 선택·`폴더 없음`) 추가, 변경 즉시 폴더 묶음 자동 재구성(해제·합류)
+
+### 2026-12-07: 폴더 왼쪽 멀티컬러 분할 원 상태 배지·상단 `<>` 제거·화면분할 버튼 세션 상태바로 이동 (0.8.71-test161, 288)
+- `ui/SessionStatusBadge.kt`: `FolderStatusBadge` 추가 — 대기(달)를 제외한 하위 세션 활성 상태 색상(파랑 작업중·노랑 `?`·빨강 `!`·초록 완료)을 1색 원 / 2색 반반원 / 3색 3등분원으로 폴더 왼쪽에 표시, 오른쪽 점 제거
+- `ui/MainScreen.kt`·`ui/LandscapeSidebar.kt`·`ui/SessionPane.kt`: 상단 `<>` (Git·Diff·CI) 버튼 제거, 화면 분할 버튼을 세션 상태바의 `세션 전달` 옆으로 이동
+
+### 2026-12-07: 폴더 선택 시 중복 강조 버그 수정 및 하위 세션 바 여백 8dp 축소 (0.8.71-test160, 287)
+- `ui/MainScreen.kt`·`ui/LandscapeSidebar.kt`: 폴더 그룹 선택 시 내부 첫 세션으로 전환하고 `containsSelected` 기준으로만 강조해 단독 세션·폴더 2개 동시 선택 버그 수정
+- `ui/MainScreen.kt`: 폴더 하위 세션 줄에서 Material3 최소 48dp 터치 여백을 제거하고 위아래 `4dp`씩(총 `8dp`)으로 슬림하게 축소
+
+### 2026-12-07: 입력창 위 폴더 ON/OFF 칩 제거(항상 ON) 및 톤다운 네이비 폴더 벡터 아이콘 적용 (0.8.71-test159, 286)
+- `ui/SessionPane.kt`: 입력창 위 `📁 경로 ON/OFF` 칩 제거(작업 폴더 컨텍스트 항상 자동 주입 유지)
+- `res/drawable/ic_folder_navy.xml`·`ic_folder_open_navy.xml`, `ui/MainScreen.kt`·`ui/LandscapeSidebar.kt`: 노란 이모지(`📁`/`📂`)를 직접 제작한 톤다운 네이비 2톤 벡터 아이콘으로 교체
+
+### 2026-12-07: 프로젝트 개념 제거·상단 1줄 통합·같은 폴더 자동 묶음·동시 비교 삭제 (0.8.71-test158, 285)
+- `model/ProjectSession.kt`: `AgentSession` 에 `workDir` 추가 및 같은 폴더(2개 이상) 자동 묶음(`groupSessionsByFolder`, 1개 또는 폴더 미지정은 최상단 단독 유지) 구현 + `FolderGroupTest` 단위 테스트 추가
+- `ui/MainScreen.kt`·`ui/LandscapeSidebar.kt`: 프로젝트 드롭다운·`ProjectEditorDialog`·동시 비교(`FanOutDialog.kt` 삭제) 제거, 세로 상단 바를 세션 탭 1줄로 올리고 폴더 그룹 칩(`📁 MbtA (N)`) 탭 시에만 아래 줄에 해당 폴더 세션 표시 (기존 프로젝트 세션 `workDir` 자동 이관)
+- `ui/GlobalSearchDialog.kt`·`ui/SessionPane.kt`: 프로젝트 필터·공용 메모리 문구를 폴더 기준으로 정리
+
+### 2026-12-07: 세션 상단 바에 사용자–AI 대화 기록 토큰 추정치(`대화 <토큰수>`) 표시 (0.8.71-test157, 284)
+- `ui/SessionPane.kt`: API/CLI 사용 토큰 대신 이 세션의 사용자·AI 대화 기록 본문 기준 토큰 추정치(`대화 <토큰수>`)를 한도 배지 옆에 표시 (100K↑ 주황, 160K↑ 빨강, 탭 시 토큰 대시보드 열림)
+
+### 2026-12-07: 세션 상단 바에 현재 컨텍스트 토큰 수(`ctx`) 상시 표시 (0.8.71-test156, 283)
+- `ui/SessionPane.kt`: 기존에 한도 `%` 가 있으면 가려지던 현재 세션 컨텍스트 사용량(`sessionCtxTokens`)을 한도 배지 옆에 `ctx <토큰수>` 칩으로 항상 표시 (100K↑ 주황, 160K↑ 빨강, 탭 시 토큰 대시보드 열림)
+
+### 2026-12-06: 통합 스킬 관리·중복 병합 및 모든 AI 스킬 자동 확장 (브리지 v32, 0.8.71-test148, 275)
+- 중복 스킬 정리: `~/.gemini/config/skills/` 의 별도 복사본 `seed-design`(추가 자료 `assets·references·rules` 합침)·`impeccable` 을 `~/.trash/` 로 백업 이동하고 `~/.claude/skills/` 단일 원본으로 심볼릭 링크 통일
+- 브리지(`scripts/mbta-bridge.py`, v32): `GET /global/skills` (전체·단건 조회), `POST /global/skills` (`~/.claude/skills/<name>/SKILL.md` 저장 + `~/.gemini/config/skills/<name>` 심볼릭 링크 동기화), `POST /global/skills/delete` (`~/.trash/` 안전 이동 + 링크 해제) 추가
+- 설정 UI(`ui/SettingsScreen.kt`): 하단 기존 `커스텀 / 스킬` 섹션을 **통합 스킬 (모든 AI 공통)** 관리로 대체 (기존 앱 전용 커스텀 스킬 자동 이관, 목록·추가·편집·삭제 확인 다이얼로그 포함)
+- 모든 AI 공통 적용(`ui/SessionPane.kt`, `chat/ChatRunner.kt`): API 3종·웹 AI 에서도 `/` 팝업에 통합 스킬 표시, `/<스킬명>` 전송 시 `SKILL.md` 본문 자동 확장 (CLI 는 네이티브 로더 유지)
+- 시험: 브리지 단위 테스트(`test_agy_spill.py` +1), 경계 테스트 9건, Gradle `testDebugUnitTest`(`ChatRunnerTest` +1)·`assembleRelease` 로컬 빌드 통과. `test148` 설치·브리지 v32 재시작 후 실기기 확인 전
+
+### 2026-12-06: 전역 지침 통합(CLAUDE.md·GEMINI.md) 및 모든 AI 자동 적용·설정 편집기 (브리지 v30, 0.8.71-test146, 273)
+- 로컬 파일 통합: `~/.claude/CLAUDE.md` 와 `~/.gemini/GEMINI.md` (`~/.gemini/config/rules/global.md` 심볼릭 링크)를 1~14번 통합 규칙으로 동기화 (`GEMINI.md` 는 `trigger: always_on` frontmatter 유지)
+- 브리지(`scripts/mbta-bridge.py`, v30): `GET /global/rules` (두 파일 중 최신 수정본 읽기 → AI 가 파일을 수정해도 즉시 반영), `POST /global/rules` (양쪽 파일 동시 동기화 저장) 추가
+- 모든 AI 적용:
+  - API 3종(`network/AiApiClient.kt`): `sendClaude`(`system`), `sendOpenAi`(`role: system`), `sendGemini`(`systemInstruction`)에 `systemPrompt` 전달
+  - 웹 AI(`chat/ChatRunner.kt`): 세션 첫 일반 턴에 `[전역 지침]` 1회 주입 (슬래시 명령·이후 턴 제외), CLI 는 로컬 파일 자동 로드로 중복 생략
+  - 오케스트레이션(`orch/OrchRunner.kt`): API 메인·서브 호출에도 전역 지침 `systemPrompt` 적용
+- 설정 UI(`ui/SettingsScreen.kt`, `data/AppPrefs.kt`): `전역 지침 (모든 AI 공통)` 켜기/끄기 스위치 + `보기·편집` 실시간 동기화 다이얼로그 추가 (브리지 미연결 시 로컬 캐시 폴백)
+- 시험: 브리지 단위 테스트 63건(`test_agy_spill.py` +1), 경계 테스트 9건, Gradle `testDebugUnitTest`(`ChatRunnerTest` +1)·`assembleRelease` 로컬 빌드 통과. `test146` 설치·브리지 v30 재시작 후 실기기 확인 전
+
+### 2026-12-06: `HeadlessWebBridge.kt` 2차 역할별 분할 완료 (동작 변경 없음, APK 미빌드)
+- `webview/HeadlessWebBridge.kt` 에서 3개 역할을 확장 함수 파일로 분리:
+  - `webview/WebHistoryQueries.kt` (591줄): 대화·세션 목록·사이드바 진단·오프라인 상태
+  - `webview/WebAccountUsage.kt` (324줄): 사용량 3종·계정명·로그인 상태
+  - `webview/WebQuestionActions.kt` (205줄): 질문 카드 읽기/답변/건너뛰기·동작 버튼 클릭
+- `HeadlessWebBridge.kt`: 최초 4,293줄 → 1차 2,676줄 → **1,755줄** (총 -2,538줄, -59%)
+- `docs/ARCHITECTURE.md` 표 갱신(4단계 완료), JS·경계 126건 및 Gradle `testDebugUnitTest` 통과
+
+### 2026-12-07: 질문창이 뜨면 채팅 입력창 숨김, 질문창의 제목·닫기·답변 전송을 아래로 (0.8.71-test145, 272)
+- 요청(사용자): 질문창이 오면 채팅 입력창은 가리고, 상단의 `AI 질문`·`보내기` 줄은 질문창 하단에 위치
+- `ui/SessionPane.kt`: `questionPanelOpen`(질문창이 열려 있음)일 때 입력창 `Row`(첨부·입력·전송)를 그리지 않음. 질문창 안의 제목 줄(`📋 AI 질문 답변`, `닫기`, `답변 전송`)을 `Column` 맨 아래로 이동(권한 확인 패널도 같은 위치)
+- 시험: Gradle `compileDebugKotlin`·`assembleRelease` 로컬 빌드 통과. 단위 테스트는 이번에 돌리지 않음. 폰 확인 전
+- 참고: 다른 에이전트의 미커밋 변경(`ChatRunner`·`MainScreen` 등)이 작업 폴더에 있는 상태에서 빌드함. 이 APK 에는 그 변경도 들어감
+
+### 2026-12-06: 슬래시 스킬 로딩 단순화·즉시 스캔 및 WebView 간섭 제거 (브리지 v29, 0.8.71-test144, 271)
+- 증상(사용자): 스킬이 있는데도 목록에 안 뜨고, 스킬 전송이 꼬이거나 강제되는 느낌
+- 수정:
+  - `scripts/mbta-bridge.py` (v29): `fetch_commands` 에서 10초 걸리던 `agy` 서브프로세스(`_tab_lines`)를 제거하고 순수 파일 시스템 스캔(<10ms) + 기본 CLI 명령(`/compact`, `/usage`, `/plan` 등) 즉시 반환, 프로젝트 `cwd` 하위 `.gemini/skills`·`.claude/skills`·`.claude/commands` 포함, 600초 캐시 제거
+  - `network/GitBridgeClient.kt`·`ui/SessionPane.kt`: `/` 입력 중 숨은 WebView 입력창을 건드리던 `listWebCommands` 호출 제거, `cwd` 포함 브리지 조회로 통일, 실제 CLI 명령·스킬이 앱 내장 문장 템플릿(`/plan` 등)보다 우선하도록 정렬
+- 시험: 브리지 단위 테스트 59건(`test_agy_spill.py` +1), 경계 테스트 9건, Gradle `testDebugUnitTest`·`assembleRelease` 로컬 빌드 통과. `test144` 설치·브리지 v29 재시작 후 실기기 확인 전
+
+### 2026-12-06: 슬래시 스킬 중복 입력(`/compact/compact`) 및 접두사 오염 수정 (0.8.71-test143, 270)
+- 증상(사용자): 스킬 선택 시 `/compact/compact`처럼 두 번 붙어 슬래시 명령으로 인식되지 않음
+- 수정:
+  - `ui/SessionPane.kt`: `BasicTextField` 를 `TextFieldValue` 로 전환해 코드로 입력값을 바꿀 때(스킬 선택·인용·초기화) IME 조합 버퍼(`composition = null`)를 비우고 커서를 끝으로 이동. `slashOpen` 에 `!inputText.contains(" ")` 추가
+  - `chat/ChatRunner.kt`: `/` 로 시작하는 슬래시 명령은 `[프로젝트 컨텍스트]` 와 `[작업 위키 안내]` 접두사를 생략해 CLI·웹이 슬래시 명령을 그대로 인식하게 수정
+- 시험: `ChatRunnerTest` 1건 추가(`slashCommandSkipsProjectContextAndWikiHint`), 경계 테스트 9건·Gradle `testDebugUnitTest`·`assembleRelease` 로컬 빌드 통과. 폰 확인 전
+
+### 2026-12-06: 실기기 로그 점검 및 기존 브리지 세션 새로고침 보강 (브리지 v28, 0.8.71-test142, 269)
+- 실기기 확인(ADB, `test141` + 브리지 `v27`):
+  - `MbtARefresh`: 새 응답을 받은 브리지 세션(`MbtA(1696eb)`, `키보드(79ef23)`)은 `cli=true` 로 자동 저장 확인
+  - `WikiGraph`: 캔버스 터치(`touchstart`/`touchend`) 및 렌더 루프(`프레임=236`, `터치=2`) 정상 동작 확인
+- 보강(기존 `cliSessionId` 가 비어 있는 과거 브리지 세션 새로고침):
+  - `scripts/mbta-bridge.py` (v28): `/session_messages` 가 `mbta_session_id` 로 `bridge-sessions.json` 매핑을 찾아 조회하고 `cli_session_id` 를 함께 반환
+  - `network/GitBridgeClient.kt`·`ui/MainScreen.kt`: `cliSessionId` 가 비어 있는 브리지 세션도 `mbta_session_id` 로 새로고침하고 반환된 `cli_session_id` 를 세션에 자동 저장
+- 시험: 브리지 단위 테스트 58건(`test_agy_spill.py` +1), 경계 테스트 9건, Gradle `testDebugUnitTest`·`assembleRelease` 로컬 빌드 통과. `test142` 설치·브리지 v28 재시작 후 실기기 확인 전
+
+### 2026-12-06: 명령 바로보내기 즉시 중단·전송 복원 및 대기열 디스크 영속화 (0.8.71-test141, 268)
+- 버그 1(`chat/ChatRunner.kt`): `sendNow`·`sendQueuedNow` 가 실행 중인 요청을 `replaced = true` 로 중단한 뒤 즉시 새 명령을 전송하도록 복원 (대기열 최우선 배치만 하던 `test138` 동작 되돌림)
+- 버그 2(`model/ProjectSession.kt`, `chat/ChatRunner.kt`, `orch/OrchRunner.kt`, `ui/MainScreen.kt`): `AgentSession.queuedPrompts` 필드 추가, 대기열 추가·삭제·전송 시 `SessionRepository` 로 디스크에 영속화하고 앱 시작 시 `ChatRunState.queuedPromptsMap` 으로 복원
+- 시험: `ChatRunnerTest` 갱신 및 재시작 영속화 테스트 1건 추가, 경계 테스트 9건·Gradle `testDebugUnitTest`·`assembleRelease` 로컬 빌드 통과. 폰 확인 전
+
+### 2026-12-06: `HeadlessWebBridge.kt` 에서 JS 주입 스크립트를 `webview/WebScripts.kt` 로 분리 (동작 변경 없음, APK 미빌드)
+- `webview/HeadlessWebBridge.kt` 의 `buildInsertJs`, `buildAutomationJs` 및 `companion object` JS 주입 상수(1,621줄)를 `webview/WebScripts.kt` 로 분리 (`HeadlessWebBridge.kt` 4,293줄 → 2,676줄)
+- `tests/injected-js/extract.js` 가 `HeadlessWebBridge.kt` 와 `WebScripts.kt` 를 함께 읽도록 연동
+- `docs/ARCHITECTURE.md` 표 갱신, JS·경계 126건 및 Gradle `testDebugUnitTest` 통과
+
+### 2026-12-06: `NewSessionDialog.kt` 분리 및 `ui/common/ModelPicker.kt` 공통화 (동작 변경 없음, APK 미빌드)
+- `ui/MainScreen.kt` 하단의 `NewSessionDialog` (480줄)를 `ui/NewSessionDialog.kt` 로 분리 (`MainScreen.kt` 3,311줄 → 2,141줄, 총 -1,170줄)
+- `ui/common/ModelPicker.kt` 신설(`rememberDynamicModels`, `ModelDropdownMenu`, `EffortDropdownChip`)로 `SessionPane.kt`·`LandscapeSidebar.kt` 의 중복 모델·effort 선택 UI 통합
+- `docs/ARCHITECTURE.md` 표 갱신, 경계 테스트 9건 및 Gradle `testDebugUnitTest` 통과
+
+### 2026-12-06: `SessionPane` 5곳 중복 호출을 `ui/common/PaneHost.kt` 로 통합 (동작 변경 없음, APK 미빌드)
+- `ui/common/PaneHost.kt` 신설: `SplitMode`(단일·세로 분할·가로 분할) 배치를 한 곳에서 처리하고 `MainScreen.kt` 의 `SessionPane(...)` 5곳 중복을 1곳으로 축소 (`MainScreen.kt` -308줄)
+- `docs/ARCHITECTURE.md` 표 갱신(`ui/common/PaneHost` 5단계 완료), 경계 테스트 9건 및 Gradle `testDebugUnitTest` 통과
+
+### 2026-12-06: 오케스트레이션 실행기를 `orch/OrchRunner.kt` 로 분리 (동작 변경 없음, APK 미빌드)
+- `ui/MainScreen.kt` 의 `runOrchestration` 및 서브에이전트 실행·중지·재시도·워크트리 병합/삭제 로직(약 420줄)을 `orch/OrchRunner.kt` (`OrchEnv` + `OrchRunner`)로 분리 (`MainScreen.kt` -388줄)
+- `docs/ARCHITECTURE.md` 표 갱신(`orch/OrchRunner` 3단계 완료), 경계 테스트 9건 및 Gradle `testDebugUnitTest` 통과
+
+### 2026-12-06: 웹 브리지 경계 정리 3·4단계 완료 (동작 변경 없음, APK 미빌드) — `WebHost`·`WebDiagnostics` 분리로 `ui` 직접 호출 0곳 달성
+- 4단계(`agent/AgentTypes.kt`, `AppAgentPorts.kt`, `AgentGateway.kt`): 진단 3종(`getLogsText`, `dumpDom`, `dumpSidebar`)을 `WebDiagnostics` 인터페이스로 묶고 `AgentGateway.diagnostics()` 로 노출. `skipWebQuestion` 도 `AgentGateway` 로, `fetchCodeSessionOffline` 은 `WebQueries` 로 이전
+- 3단계(`webview/WebHost.kt`, `HeadlessWebBridge.kt`): 창 수명·표시 14종을 `WebHost` 인터페이스로 분리. `SessionPane`, `ReconnectBar`, `ExistingSessionDialog`, `NewSessionDialog` 에서 `HeadlessWebBridge` 의존을 완전히 제거하고 `WebQueries`·`WebHost`·`WebDiagnostics`·`AgentGateway` 만 받도록 정리
+- 경계 시험(`tests/architecture/boundaries.test.js`) 기준 `23 → 0` 으로 하향, `docs/ARCHITECTURE.md` 1~4단계 완료 반영
+- 시험: `AgentGatewayTest` 진단·skip 검증 추가, Gradle `testDebugUnitTest` 및 `tests/architecture` 9건 통과
+
+### 2026-12-06: 웹 브리지 경계 정리 2단계 (동작 변경 없음, APK 미빌드) — 진행 중 요청 조작을 `AgentGateway` 로 이동
+- `agent/AgentTypes.kt` (`WebPort`), `AppAgentPorts.kt` (`HiddenWebPort`), `AgentGateway.kt` 에 진행 중 웹 조작 5종(`cancelWebRequest`, `insertWhileAnswering`, `answerWebQuestion`, `clickWebActionButton`, `attachWebFile` + `contentUri` 지원) 이전
+- `ui/MainScreen.kt` (3곳)·`ui/SessionPane.kt` (4곳)의 `headlessWebBridge` 직접 호출 7곳을 `gateway.*` 로 교체하고, `SessionPane` 에 `gateway: AgentGateway` 전달
+- 경계 시험(`tests/architecture/boundaries.test.js`) 기준 `30 → 23` 으로 하향, `docs/ARCHITECTURE.md` 표 갱신
+- 시험: `AgentGatewayTest` 1건 추가, Gradle `testDebugUnitTest` 및 `tests/architecture` 9건 통과. 리팩터링 전용 커밋이라 실기기 확인·APK 빌드는 다음 기능 빌드와 함께 진행
+
+### 2026-12-06: 인수인계 요약 txt 전환·브리지 /agy 자동 txt 우회·cliSessionId 저장 (브리지 v27, 0.8.71-test140, 267)
+- P0 (긴 프롬프트·요약 60,000바이트 한도 해소):
+  - `scripts/mbta-bridge.py` (v27): `/agy` 프롬프트가 60,000바이트를 넘으면 HTTP 413 대신 `~/mbta-uploads/agy_prompt_*.txt`로 저장하고 경로 안내 프롬프트만 `argv`로 전달(`build_spilled_prompt`). `sync_vault` 622행 미닫힘 파일 핸들도 `with open`으로 정리
+  - `chat/HandoffRunner.kt`·`HandoffText.kt`: 다른 AI로 인수인계 요약 시 대화 원문이 `6,000자`를 넘으면 웹 연결은 `.txt` 첨부, 브리지 연결은 `.txt` 업로드 경로(`summaryFilePrompt`)로 전달
+- P1 (브리지 세션 복귀 시 자동 새로고침 누락 해소):
+  - `scripts/mbta-bridge.py`: `/agy` 응답과 `/start_job`의 `finish_job`에 `session_id` 포함
+  - `network/AiApiClient.kt`·`agent/AgentTypes.kt`·`AppAgentPorts.kt`·`chat/ChatRunner.kt`: 브리지가 반환한 `session_id`를 `AgentSession.cliSessionId`에 저장해 앱 복귀 시 전체 새로고침이 동작하게 수정
+- 시험: 브리지 단위 테스트 57건(`test_agy_spill.py` 추가), 경계 테스트 9건, Gradle `testDebugUnitTest`(`HandoffRunnerTest` +2, `ChatRunnerTest` +1), `assembleRelease` 로컬 빌드 통과. 폰 설치·브리지 v27 재시작 후 실기기 확인 전
+
+### 2026-12-06: 세션 전달 본문이 6,000자를 넘으면 .txt 파일로 전달 (0.8.71-test139, 266)
+- 요청(사용자): 세션 전달 시 6,000자가 넘으면 전달이 안 되므로, 긴 텍스트는 `.txt` 문서로 전달하는 기능 추가
+- 변경(`agent/AgentTypes.kt`, `AppAgentPorts.kt`, `AgentGateway.kt`, `chat/HandoffText.kt`, `HandoffRunner.kt`):
+  - `WebPort.attachFile` / `DirectPort.uploadFile` → `AgentGateway.attachWebFile` / `uploadBridgeFile` 경로 추가(화면의 웹 브리지 직접 호출을 늘리지 않음)
+  - `HandoffRunner`: `바로 전송` 상태에서 본문이 `6,000자`(`HandoffText.TXT_THRESHOLD`)를 넘으면 웹 연결은 `handoff_*.txt` 파일 첨부 + 짧은 안내 프롬프트 전송, CLI·원격 브리지 연결은 `~/mbta-uploads/`에 업로드 후 파일 경로를 프롬프트로 전달. API 연결은 기존 텍스트 전송 유지
+  - 웹 세션이 응답 중이거나 첨부·업로드에 실패하면 토스트 안내 후 전달 중단(받는 세션 변경 없음), 배너에 `txt 첨부` 표시
+- 시험: `HandoffRunnerTest` 7건 추가, Gradle `testDebugUnitTest` 통과, 경계 테스트 9건 통과, `assembleRelease` 로컬 빌드 완료. 폰 확인 전
+
+### 2026-12-06: 자동 재전송 제거·진행 중 요청 끊지 않고 대기열 최우선 배치 (0.8.71-test138, 265)
+- 변경(`chat/ChatRunner.kt`, `ChatEnv.kt`, `ChatRunState.kt`, `data/AppPrefs.kt`, `ui/MainScreen.kt`, `ui/SettingsScreen.kt`, `ui/SessionPane.kt`):
+  - 일시 오류 시 자동으로 `"Keep going"` 을 재전송하던 로직과 설정의 `멈춤 감지 & 자동 재개` 스위치, 오류 세션 진입 시 1회 자동 재가동(`onRetryLast`)을 제거
+  - `sendNow`·`sendQueuedNow` 가 실행 중인 요청을 취소(`cancelSessionTask`)하지 않고 대기열 맨 앞에 넣어 현재 작업이 끝난 직후 바로 이어 보내도록 변경
+- 시험: `ChatRunnerTest`·`HandoffRunnerTest` 갱신, Gradle `testDebugUnitTest` 통과, JS·경계 126건 통과, `assembleRelease` 로컬 빌드 완료. 폰 확인 전
+
+### 2026-12-06: 앱을 켜도 세션을 눌러야 이어받던 문제 (0.8.71-test136, 263)
+- 증상(사용자): 앱을 켜면 완료 세션 말고는 전체 세션이 바로 새로고침돼야 하는데 세션을 눌러야 함
+- 확인(폰 logcat `MbtARefresh`, 설치한 test135 로그): 앱을 켜면 세션 10개 중 9개를 새로고침한다고 하나 2개는 '연결 없음'으로 건너뛰고, 브릿지 세션 6개는 `cliSessionId` 가 비어(앱에서 새로 만든 세션은 이 번호가 채워지지 않음, '이전 세션 불러오기' 세션만 채워짐) 새로고침이 할 일이 없음. 앱을 닫은 사이 온 답은 되받기(`reattach`, `pendingRequestId`)로만 채워지는데, 시작 때 한 번만 시도했고 클릭해야 `activeSessionId` 효과가 다시 시도함
+- 수정(`ui/MainScreen.kt`): 되받기를 시작 때 한 번이 아니라 앱이 앞으로 돌아올 때(`returnCount`)와 연결 목록이 준비될 때(`connections.size`)마다 다시 시도. 전체 새로고침은 한꺼번에 하지 않고 400ms 간격으로 하나씩. 두 곳에 `MbtARefresh` 진단 로그 추가
+- 확인 못 한 것: 대기 중인 세션이 실제로 클릭 없이 채워지는지 화면으로는 못 봄(로그로 '대기 1개 중 1개 시도'까지 확인). 'cliSessionId 가 빈 브릿지 세션은 새로고침이 하는 일이 없음' 은 그대로이고, 완료 세션을 건너뛰는 규칙은 넣지 않음
+### 2026-12-06: 질문창이 여러 개일 때 하나만 보내지고 나머지가 무시되던 문제 (0.8.71-test134, 261)
+- 증상(사용자): AI 질문창이 3개인데 1개를 보내면 나머지 2개가 씹힘
+- 원인: `chat/QuickReplies.kt` 의 `parseAskMarker` 가 AskUserQuestion 의 질문 배열에서 첫 질문만 읽고(`qs.getJSONObject(0)`) 나머지는 안내 글 한 줄로만 언급해서, 첫 답만 전송됨
+- 수정: `parseAskMarker(raw, index)` 로 질문을 차례로 읽고 `DetectedQuestion` 에 `step`·`total` 추가. `ui/SessionPane.kt` 가 단계별로 같은 창에 다음 질문을 띄우며 답을 모으고, 마지막 질문에서 한 번에 보냄(제목에 (1/3) 표시, 질문마다 키가 달라 선택·입력 칸이 초기화됨). 웹 질문 카드(`web`)는 예전처럼 한 개씩. 질문이 하나면 예전과 동일
+- 시험: `QuestionKeyTest` 3건 추가, 단위 테스트 전체 202건 통과. 폰 확인 전, 디버깅은 와이파이 연결 뒤
+### 2026-12-06: 오케스트레이션 메인 호출에 요청 번호를 붙여 앱이 닫혀도 이어받기 (0.8.71-test133, 260)
+- 요청: 문자 주고받듯 단순하게 — 보내면 브릿지가 받아 보관하고, 앱은 열 때 가져감
+- `ui/MainScreen.kt`: 오케스트레이션 메인 호출(브릿지 연결)에 `requestId` 를 붙이고 `pendingRequestId` 에 저장, 답이 정상으로 돌아오면 비움. 번호가 있는 요청은 화면 재생성 등으로 취소돼도 브릿지가 `claude` 를 죽이지 않음(`detachOnCancel`), 사용자가 누른 중지는 그대로 `/cancel`
+- `chat/ChatRunner.kt` `reattach`: 오케스트레이션 세션이면 되받은 메인의 답에서 지침 블록을 숨기고 '지휘가 멈췄으니 계속 보내라' 안내를 붙임
+- 서브·검토 호출은 번호를 붙이지 않음(시간 초과 취소로 서브가 실제로 멈춰야 하므로). 서브 도중 앱이 닫히면 그 서브 결과는 여전히 잃음
+- 시험: `chat`·`orch` 단위 102건 통과(신규 1건). 폰 확인 전, 디버깅은 와이파이 연결 뒤
+### 2026-12-06: 브릿지 연결 문제 로그 분석 + 종료·취소 기록 추가 (브릿지 v26)
+- 분석(dispatch 로그 85건, 12-06 00:27~17:42): 전부 code=200 → 브릿지가 오류로 거절한 요청은 없음. 같은 세션 같은 글 반복 5건: 'Keep going' 5회(직전 요청과 간격 35분·4.6분·9.6분·20초·5분), DUP-SUSPECT 1건(13:56, 20초 간격으로 다른 request_id 로 두 번). 100초 넘게 걸린 턴 다수(12~35분 구간). request_id 없는 요청 39/85건(서브·검토 등 앱 내부 호출)은 앱이 다시 시작되면 되받을 수 없음
+- 한계: 로그에 '시작'만 있고 끝난 방식(소요 시간·빈 응답·취소)이 없어 끊김의 직접 원인은 확정 못 함
+- 변경: dispatch 로그에 `END`(상태·소요 시간·응답 길이, 빈 응답이면 BLANK, 오류 문구)와 `CANCEL`(앱이 /cancel 로 중지한 시점) 줄을 추가. 다음에 끊기면 어느 쪽인지 바로 보임
+- 시험: 브릿지 56건 통과(2건 추가). 브릿지 재시작 필요
+### 2026-12-06: 브릿지 세션 파일 위치 이동·서브 중단 문구 (브릿지 v25, 0.8.71-test132, 259)
+- 브릿지의 세션 연결 파일(`bridge-sessions.json`)과 dispatch 로그를 `~/.cache` 에서 `~/.local/share/mbta/` 로 옮김(캐시 정리에 지워져 앱 세션과 Claude 대화 연결이 끊기는 것 방지). 예전 파일이 더 새로우면 복사만 함, 지우지 않음. 브릿지 재시작 필요
+- `ui/MainScreen.kt`: 서브가 시간 초과로 취소돼도 '사용자가 중단했습니다' 로 보이던 문구를 '중단했습니다(사용자 중단 또는 시간 초과)' 로 바꿈(사용자가 직접 중지한 경우는 그대로)
+- 조사만 한 것(미수정, 근거는 코드): 검토 턴이 끊기면 지휘 전체가 처음부터 다시 시작돼 서브가 중복 실행됨, 앱이 요청을 포기하면 `/cancel` 로 `claude` 가 죽음, 되받기(`reattach`)는 Remote Control 연결에만 있음, 진행 중 작업은 브릿지 재시작 때 사라짐. 시스템 로그(팬텀 프로세스·절전)는 와이파이 없이 확인 못 함
+### 2026-12-06: 오케스트레이션 1~3단계 — 체크리스트·결과 판정·안전장치 (0.8.71-test131, 258)
+- 요청: 타 하네스처럼 오케스트레이션 발전, 단계 1→2→3 먼저(4 위키 연동·5 작업 폴더 격리/재개는 써 본 뒤 결정)
+- 1단계 `orch/ConductorProtocol.kt`·`Conductor.kt`: 지침 블록에 선택 필드 `title`, 서브 상태 체크리스트(⬜ ⏳ ✅ ❌ ⛔)를 상태가 바뀔 때마다 갱신해 화면(`showProgress`)과 지휘 기록에 남김. 예전의 `▶ id: task` 줄을 대체
+- 2단계: 서브 프롬프트가 마지막 줄 `[결과] 완료|막힘|실패 — 요약` 을 요구하고 앱이 읽음(`interpret`). 막힘·실패는 ok=false 라서 뒤따르는 작업을 보내지 않고, 메인 검토 글에 판정이 표시됨. 줄이 없으면 예전처럼 동작
+- 3단계: `Conductor` 의 서브 시간 제한(앱에서 20분)·통신 실패 1회 재시도(시간 초과·막힘은 재시도 안 함)·전체 시간 예산(90분, 넘으면 새 위임 없이 '계속' 안내). 값은 `ui/MainScreen.kt` 의 `Conductor(...)` 호출에 있음
+- 시험: `ConductorTest` 23건(신규 10건) 통과. 폰 실사용 확인 전. 시간 초과는 서브 대화를 취소할 뿐 웹 화면에서 이미 시작된 생성을 멈추는지는 확인 못 함
+### 2026-12-06: 한도 상세 창도 5시간 초기화 후 100% (0.8.71-test130, 257)
+- `ui/SessionPane.kt`: 상세 창의 5시간 `남음` 값도 초기화 시각이 지나면 100%. 주간 한도는 그대로. 폰 확인 전
+- 로컬 빌드: `gradle assembleRelease -x lintVitalRelease -x lintVitalReportRelease` (린트가 폰에서 매우 느림). 호출 하나가 약 100초를 넘으면 세션이 끊기므로 빌드는 백그라운드로 돌리고 짧게 확인
+### 2026-12-06: 압축 '작업 완료' 제안 줄 숨김, 5시간 한도 초기화 후 100% (0.8.71-test129, 256)
+- `ui/SessionPane.kt`: 컨텍스트 압축은 진행 중(`컨텍스트 압축 중`) 줄만 보이고 `작업이 완료되었습니다 · 컨텍스트 압축` 제안 줄(FeatureDone)은 숨김. 길이 초과 제안 줄은 그대로
+- 한도 배지: 5시간 초기화 시각(`quotaResetFiveHourMs`)이 지나면 저장된 값과 상관없이 100% 로 표시(다시 읽어 오기 전까지). 상세 창은 그대로. 폰 확인 전
+### 2026-12-06: 위키를 옵시디언처럼 — md 원본·자동 동기화·AI 쓰기 (브릿지 v24, 0.8.71-test128, 255)
+- 사용자 요청: 위키가 옵시디언처럼 작동, AI 가 "이 앱은" 만으로는 위치를 모름, 웹 AI 제외·쓰기 가능
+- 브릿지: 볼트 md 가 원본(`sync_vault`): 새 글·직접 고친 글을 노트로 반영(이력 남김), 모든 글의 `[[링크]]` 를 다시 이음(앞머리 없는 글·`[[이름|별칭]]` 도 읽음). 1분마다·검색/읽기/그래프 때 바뀐 경우만 동기화. DB 가 더 새로우면 옛 파일로 덮지 않음
+- AI 쓰기: MCP `wiki_write`(Claude Code), `/knowledge/write` + 앱 API 도구 `wiki_write`(Claude·OpenAI·Gemini). 같은 프로젝트·제목은 덮어쓰고 이력에 남김, 삭제 도구는 없음
+- AI 안내: Claude Code 요청에 볼트 경로·쓰는 법(`wiki_guide`)을 시스템 프롬프트로 붙임. API 모델은 도구 설명으로 안내
+- 시험: 브릿지 54건(위키 3건 추가), JS 126건, Gradle `testDebugUnitTest` 통과. 폰 실사용 확인 전. 브릿지는 Termux 에서 다시 시작해야 적용
+### 2026-12-06: 질문 선택창 버튼을 제목 줄로, 접기 버튼 대신 아래로 스와이프 (0.8.71-test127, 254)
+- `ui/SessionPane.kt`: `닫기`·`답변 전송` 을 제목 줄 오른쪽으로 옮기고 `접기` 버튼 삭제, 패널을 아래로 120px 이상 끌면 접힘(`detectVerticalDragGestures`). 선택지 목록 위에서 시작한 끌기는 목록 스크롤이 먼저 받아 접히지 않을 수 있음
+- 폰에서 Termux 로 직접 빌드함(Gradle 8.10.2 를 `~/tools/` 에, `~/.gradle/gradle.properties` 에 Termux aapt2 지정). 폰 화면 확인 전
+### 2026-12-06: AI 질문 선택창 여백 축소·버튼 상단 이동 (0.8.71-test126, 253)
+- 사용자 요청: 질문 선택창의 상하 여백이 커서 대화창을 가림 → 여백 축소, `닫기`·`답변 전송` 버튼을 창 상단(제목 줄 아래)으로 이동
+- 변경: `ui/SessionPane.kt` 의 질문 패널 안쪽 패딩·간격·선택지 카드 패딩 축소, 버튼 높이 34dp, 최소 터치 영역(48dp) 해제. 권한 확인 패널은 그대로
+- 확인 전: 컴파일(CI)·폰 화면 확인은 아직 안 함
+
+### 2026-12-06: 위키 DB 유실 복구·재발 방지 (브릿지 v23, 앱 변경 없음)
+- 원인: 위키 DB(`~/.cache/mbta-knowledge.db`)가 캐시 정리로 지워짐(업데이트와 무관). 볼트 .md 52건만 남아 있었음
+- 변경: DB 를 `~/.local/share/mbta/knowledge.db` 로 이동(예전 파일이 있으면 복사만), `--import-vault` 로 볼트 → DB 복구(이미 있는 id 는 건드리지 않음), 브릿지가 6시간마다 볼트를 git 커밋(`_db/knowledge.db` 사본 포함, origin 이 있으면 푸시)
+- 한계: 볼트에 내보내지 않은 예전 노트·이력·링크는 복구 불가. 폰의 브릿지는 다시 시작해야 새 코드가 적용됨(확인 전)
+
+### 2026-12-05: 위키 그래프 먹통 보강 — 애니메이션 의존 제거·루프 깨우기 (0.8.71-test125, 252)
+- 증상(사용자): 맞춤 버튼을 누르기 전에는 확대·축소·터치가 모두 안 되고, 맞춤을 누르면 그 뒤로 터치가 됨(화면은 초기 상태로 멈춰 있음)
+- 확인: 가상 화면에서는 같은 앱이 정상(버튼·핀치·이동). 폰에서는 test124 진단 로그를 얻지 못함(폰에 test123 설치 상태, adb 연결도 한 번 끊겨 재연결). 라이브러리 코드상 확대·맞춤(`centerAt`·`zoom` 의 지속시간 있는 호출)은 tween 이 그리기 루프에서 돌아야 진행됨 → 루프가 안 돌면 화면이 초기 상태로 멈추는 것과 일치(추정, 미확정)
+- 변경: ① 버튼·맞춤·엔진 정지 시 맞춤을 모두 즉시 적용(애니메이션 없음) ② `resumeAnimation()` 으로 루프를 깨움(시작 직후, 첫 터치, 버튼, 화면 보임 전환) ③ 손대기 전까지 150·500·1200·2500·5000ms 에 즉시 맞춤 재시도 ④ WebView 포커스·`onResume`·`resumeTimers`
+- 시험: JS 9건, 빌드. 폰·가상 화면 모두 설치해 확인하지 못함(설치는 작업 중인 앱을 끊어 `--force` 가 필요해 사용자 확인 대기)
+
+### 2026-12-05: 위키 그래프가 폰에서만 먹통 — 진단 로그 (0.8.71-test124, 251)
+- 증상(사용자): test123 에서 `＋ － 맞춤` 버튼도 안 눌리고 확대·이동도 안 됨(화면이 초기 상태로 멈춤)
+- 재현 시도: 가상 화면(같은 앱 프로세스)에서는 버튼이 동작(확대 0.54→0.86→0.54)하고 자동 맞춤·이동·핀치도 정상. 즉 코드 논리는 맞고 폰 실제 화면에서만 페이지가 죽거나 터치가 안 닿는 것으로 보임. 이전 로그에는 흔적 없음
+- 추가: 원인 추측 대신 진단. 앱 로그 태그 `WikiGraph` 에 ① 페이지 JS 오류·콘솔 ② 2초마다 박동(프레임 수·확대·보임 여부·크기) ③ 페이지에 닿은 touchstart/touchend/click ④ 네이티브가 받은 터치(액션·포인터 수·창 크기·보임) ⑤ 렌더러 종료 기록. 위키 창을 열고 만져 본 뒤 `adb logcat -d -s WikiGraph` 로 확인
+- 시험: JS 9건, 빌드. 아직 폰에서 확인 안 함
+
+### 2026-12-05: 위키 그래프가 초기 화면에 멈춤 — 맞춤 판정·버튼·진단 표시 (0.8.71-test123, 250)
+- 증상(사용자 캡처): 확대·축소가 안 되고 점 3개만 보이는 화면에 멈춰 있음. 이 구도는 가상 화면에서 열자마자 본 "맞춤 전" 상태와 같음(가상 화면에서는 몇 초 뒤 `onEngineStop` 맞춤으로 전체가 보였음)
+- 추정(미확정): 열자마자 손을 대면 `pointerdown` 만으로 `touched=true` 가 되어 자동 맞춤이 영영 안 돌았음. 한 손가락 이동·핀치는 가상 화면(주입 터치·DevTools)에서 정상이라 제스처 자체의 문제인지는 모름
+- 변경: ① 손댐은 12px 이상 끌었을 때만(눌렀다 뗀 것은 맞춤을 막지 않음) ② 초기 배치를 300틱 미리 돌림 ③ 그래프 오른쪽 위에 `＋ － 맞춤` 버튼(제스처가 안 먹어도 확대·축소) ④ 아래 줄에 `확대 ×k · 터치 n` 표시(터치가 페이지까지 오는지, 확대값이 바뀌는지 폰에서 바로 보임)
+- 시험: JS 126건(눌렀다 뗀 것은 맞춤 유지, 끈 뒤엔 유지 안 함), 빌드. 폰에서 확인 안 함
+
+### 2026-12-05: 위키 창 전체 화면에 가깝게, 그래프 크게 (0.8.71-test122, 249)
+- 요청(사용자): 위키 그래프에서 점을 누르거나 상호작용은 되는데 좀 이상함, 애초에 창(dialog)이 전체 화면이 아님
+- 원인: `AlertDialog` 기본 너비 제한(`usePlatformDefaultWidth`)으로 화면의 약 2/3 폭, 그래프 300dp 고정
+- 수정: `KnowledgeDialog` 너비 제한 해제(좌우 12dp), 내용 높이를 화면 높이−190dp 로, 전체 그래프 높이를 화면의 절반으로
+- 확인: 컴파일만. 폰·가상 화면에서 못 봄. "상호작용이 좀 이상함"의 구체적 증상은 아직 모름(창이 좁아 그래프가 작아서였을 수 있음)
+
+### 2026-12-05: 위키 그래프 확대·이동 점검 (0.8.71-test121, 248)
+- 증상(사용자): 위키 그래프 확대·축소·이동이 또 안 됨(앞서 한 번은 "잘된다"고 했다가 다시)
+- 점검(가상 화면, CDP): 큰 그래프·노트 안 작은 그래프(스크롤 가능한 창 안) 모두 `adb input` 드래그로 이동됨, CDP 두 손가락 핀치(`Input.dispatchTouchEvent`)로 확대(0.386→1.67)·이동됨. 즉 라이브러리·페이지·한 손가락 경로는 정상. 실제 손가락(특히 두 손가락)에서만 생기는 문제는 재현하지 못함
+- 보강(원인 미확정, 부모 스크롤 충돌 가능성 차단): WebView `isNestedScrollingEnabled=false`, 오버스크롤 끔, 터치 중(두 번째 손가락·움직임 포함) 부모가 가로채지 못하게 계속 요청, 손을 떼면 해제. 점 이름 글자를 10→8로 줄여 겹침 완화
+- 시험: `wikigraph.test.js` 9건, 빌드. 폰에서 확인 안 함. 또 안 되면 어디서(전체 연결관계/노트 안)·어떤 동작(한 손가락 이동/핀치)인지 필요
+
+### 2026-12-05: 위키 그래프 점 이름 항상 표시 (0.8.71-test120, 247)
+- 요청(사용자): 전체 연결관계 그래프의 점에 이름도 보이게. 확대해야만(1.6배↑) 보이던 것을 항상 표시(화면 10px 고정, 14자 초과는 …)
+- 확대·이동: 사용자가 "잘된다"고 확인. 가상 화면에서 배경 드래그 이동은 재현되어 정상(핀치는 시험 못 함). 이 건으로 코드를 바꾼 것은 없음
+- 시험: `wikigraph.test.js` 9건(이름은 확대 정도와 선택에 상관없이 그림), Gradle 빌드. 폰에서 이름이 겹쳐 읽기 어렵지 않은지 확인 안 함(노트 77개 기준)
+
+### 2026-12-05: 웹 브리지 경계 정리 1단계 (APK `0.8.71-test119`(246) 빌드, 폰 확인 안 함) — 읽기 조회를 `WebQueries` 로 모음 (동작 변경 없음)
+- `model/WebQueries.kt` 신설(현재 URL·로그인·계정·사용량 3종·대화/세션 읽기·활동·명령 목록·모델 표시 이름·멈춤 초). `HeadlessWebBridge` 가 구현하고 `queries` 로 내놓음. 화면 호출 18곳을 `headlessWebBridge.queries.x()` 로 바꿈
+- `ExternalSessionItem` 을 `webview` → `model` 로 이동(인터페이스가 `agent`·`webview` 를 몰라도 되게)
+- 경계 시험의 화면 직접 호출 기준 48 → 30. 남은 것: 요청 조작(2단계)·창 수명(3단계)·진단(4단계)
+- 시험: Gradle `testDebugUnitTest`, `tests/architecture` 9건 통과. 실기기 확인 안 함(웹 대화 불러오기·사용량·로그인 확인·`/` 명령·멈춤 표시)
+- 한계: 화면이 아직 `HeadlessWebBridge` 타입을 인자로 받아 `.queries` 는 이름 약속임. 인자 타입 교체는 3단계
+
+### 2026-12-05: 구조 점검 — 데드 코드 삭제, 역방향 의존 해소, 경계 시험 보강, 웹 브리지 정리 계획 (동작 변경 없음)
+- 지운 것: `AgentGateway.switchNow`, `GitBridgeClient.checkHealth`, `defaultContextLimitFor(AiConnection)`, `WorkspaceStore.defaultSessions` (호출처 없음 확인)
+- 의존 정리: `InterruptedMessages` 를 `chat` → `model` 로 이동(`data` 가 쓰므로), 인수인계 진행 문구 상수 `HANDOFF_PROGRESS_PREFIX` 를 `model` 에 둠, `claudeSupportsThinking` 을 `network` → `model` 로 이동
+- 중복 합침: 사용량 남은 % 계산을 `model/TokenUsage.kt` `customRemainingPercent` 로 (`SessionPane`, `TokenDashboardDialog`), 시험 추가
+- 시험: `boundaries.test.js` 에 아래 계층→위 계층 참조 금지, 화면의 웹 브리지 직접 호출 48곳 이하(늘리지 않기) 추가. JS 125건, Gradle `testDebugUnitTest` 통과
+- 계획: `docs/ARCHITECTURE.md` 에 웹 브리지 경계 정리 4단계 계획 추가(실행은 아직 안 함)
+- 남김: `ProjectSession` 의 `timestamp`·`createdAt` 는 저장 호환 때문에 그대로, `legacyBlock` 등 예전 형식 수용 코드도 그대로. APK 는 새로 안 만듦(폰 확인 안 함)
+
+### 2026-12-05: 시스템이 보내는 지침 점검 — 위키 자동 주입 정밀도 (브릿지 v22)
+- 지휘 요청에 위키 주입을 빼고(`MainScreen.kt`), 도구 호출이 되는 메인은 `wikiTools` 로 직접 찾게 함.
+- 브릿지 `wiki_context` 자동 주입은 검색어 6자 미만이면 주입하지 않고, 프로젝트가 있으면 다른 프로젝트 노트를 제외(`strict`). `Keep going` 노트는 검색에서 빼고, 6자 미만 짧은 명령("푸시" 등)은 `_auto_record` 가 노트로 저장하지 않음(이미 저장된 짧은 노트는 그대로).
+- 같은 세션이 동시에 `claude -p` 두 개로 돈 것을 확인: 같은 질문이 두 번 전달된 증거. 원인은 v21 `~/.cache/mbta-dispatch.log` 로 확인 필요(브릿지 재시작 필요).
+- 시험: 브릿지 51개, JS, Gradle `testDebugUnitTest` 통과. APK `0.8.71-test118`(245)로 빌드, 폰 확인 안 함. 브릿지 v22 재시작 필요.
+
+### 2026-12-05: 사용자가 모르고 보낸 메시지 검토 — 지침 블록 파서 수정, 중복 전송 진단 기록 (브릿지 v21)
+
+- 검토(이 세션 기록의 사용자 메시지 121건): ① 같은 글이 3~32초 간격으로 두 번 도착한 곳이 있음(`중간 사고과정도 업데이트가 안되네` 3초, `Keep going` 9초 등) ② `Keep going` 은 앱이 글을 채워 보내는 경로가 셋 있음: 채찍 버튼(`SessionPane.kt`, 사용자가 누르는 의도된 기능), 오류 알림 버튼(`MainScreen.kt`), 일시 오류 자동 재시도(`ChatRunner.finishDirect`, `autoResume` 설정, 5초 뒤 최대 2회). 세션 기록의 `Keep going` 이 이 중 어느 것인지는 구분되지 않으며, 사용자가 직접 보냈다고 확인한 것도 있음(이상한 요청 아님) ③ `[지침 블록 오류]` 는 앱 파서 버그, `인덱싱과 관계 ⏎ ㅣ` 는 끝에 한글 조합 글자 하나가 붙은 것
+- 중복 전송 원인: 확정하지 못함. 확인된 것 — test96(`launchMode=singleTask`) 이전에는 MainActivity 가 여러 개 쌓여 `ChatRunner` 가 화면마다 따로 돌았음(`duplicate-mainactivity-cause`). 현재 기기에는 MainActivity 1개. 그 뒤에도 몇 분 간격의 같은 글 반복이 남았지만 사용자가 선택지 칩을 다시 누른 것과 구분되지 않음. 코드의 재전송 경로(`sendNow`·`interrupt`·`sendQueuedNow`·`sendNextQueued`·`reattach`·알림 답장)는 읽어서 같은 글을 두 번 보내는 곳을 찾지 못함. 추측으로 막지 않고 진단 기록을 넣음
+- 수정: `ConductorProtocol` 의 블록 정규식이 여는 표시 `[[SUBAGENTS]]` 가 설명 글에 먼저 나오면 첫 표시부터 잡아 `Value ["SUBAGENTS"] … JSONArray` 오류가 나던 것. 몸통 안에 여는 표시가 다시 나오면 안 되게 해 마지막 블록을 씀(`<<SUBAGENTS>>` 도 같음). `ConductorTest` 1건 추가
+- 진단: 브릿지 v21 이 작업 요청마다 `~/.cache/mbta-dispatch.log` 에 시각·세션·request_id·글 해시를 남기고, 같은 세션에 같은 글이 120초 안에 다른 request_id 로 오면 `DUP-SUSPECT` 로 표시. 같은 request_id 는 `duplicate`(응답 유실 재시도, 정상). 다음에 중복이 생기면 이 파일로 앱이 두 번 보낸 것인지 브릿지가 못 걸러낸 것인지 갈림
+- 확인: 브릿지 시험 47건 통과(`test_dispatch_log.py` 2건 추가), Gradle `testDebugUnitTest` 통과. 앱 APK 는 아직 빌드하지 않음(파서 수정은 다음 빌드부터 반영). 브릿지 v21 은 Termux 에서 재시작해야 적용
+
+### 2026-12-05: 위키 도구 여러 환경 시험 (브릿지 v20 코드 임시 포트, API 가짜 서버)
+
+- Claude Code(실제 `claude`, 브릿지 v20 코드를 임시 포트에 띄워 `/claude` 로 호출): plan·acceptEdits·auto(skip)·default 권한 모드, haiku·sonnet, 작업 폴더 `~/MbtA`·`~`·tmp 에서 모두 위키를 찾아 정답(test48) 답함. `wiki_mcp` 를 끄면 `도구없음`(대조), 세션을 이어받아(`cli_session_id`) 다시 물어도 동작
+- API 3종: `AiApiToolLoopTest`(가짜 서버, 순수 ServerSocket)로 Claude(생각 블록 그대로 되돌림)·OpenAI(`role=tool`)·Gemini(`thoughtSignature` 보존) 도구 루프, 토큰 합산, 도구 요청이 계속돼도 3회 뒤 마지막 회차는 도구 없이 답, 설정 꺼짐·브릿지 미지원 시 도구 미전송 5건 통과. `WikiTools.available` 을 바꿔 끼울 수 있게 함
+- 미확인: 실제 Claude·OpenAI·Gemini 서버(가짜 서버는 우리가 짠 응답 형식 기준), 폰에서 앱을 거친 전체 경로, 브릿지 v20 재시작 후 실제 브릿지
+
+### 2026-12-05: 위키 RAG 직접 시험 — plan 모드에서 MCP 위키 도구가 막히던 것 수정 (브릿지 v20)
+
+- 시험(실제 브릿지 v19, 실제 DB): `/knowledge/context` 5개 질문(ChatGPT 구조·Gemini 태스크·리모트 재실행·경로 확장·RAG 다이어그램)이 모두 관련 노트를 앞에 가져옴, 없는 주제는 0자. 단 `[프로젝트 컨텍스트]`·`라이브러리(force-graph)로…` 같은 예전 원문 노트가 검색에 섞임
+- 발견: `/claude` 에 `wiki_mcp` 를 보내도 `permission_mode: plan` 이면 Claude Code 가 MCP 도구를 막아 `도구없음` 으로 답함(`acceptEdits` 는 정상). 원인은 MCP 도구에 읽기 전용 표시가 없어서
+- 수정: `wiki_search`·`wiki_read` 에 `annotations.readOnlyHint: true` 추가 → plan 모드에서도 CLI 가 위키를 찾아 답함(수동 확인). `[프로젝트 컨텍스트]` 로 시작하는 예전 원문 노트는 노이즈로 숨김. 브릿지 v20
+- 확인: `tests/bridge` 45건 통과(읽기 전용 표시 검사 추가). 앱 → 브릿지 → CLI 전체 경로는 v20 으로 재시작한 뒤 다시 확인해야 함
+- 남은 일: 위 원문 노트는 DB 에 그대로 있음(숨기기만 함). 지울지는 사용자 결정 대기
+
+### 2026-12-05: 전체 연결 그래프를 force-graph 라이브러리로 교체 (0.8.71-test117)
+
+- 이유: 직접 짠 캔버스 그래프(test114~116)가 폰에서 보이지 않는다는 보고. 모의 시험만 통과했을 뿐 실제 WebView 에서는 한 번도 확인하지 못했고 원인도 못 찾음. 검증된 라이브러리로 바꿈
+- 변경: `force-graph` 1.52.1(MIT, `app/src/main/assets/force-graph.min.js`·`force-graph.LICENSE.txt`)을 페이지에 인라인(오프라인). `ui/WikiGraphView.kt` 의 웹 글은 색(프로젝트별)·선택 이웃 강조·한 번 누르면 선택/한 번 더 누르면 열기·자동 맞춤(손대기 전까지)·크기 0 시작 대응만 담당. 그리기·힘 배치·확대·이동·끌기는 라이브러리가 함
+- 시험: `wikigraph.test.js` 8건(가짜 `ForceGraph` 로 선택·열기·강조·크기 0·자동 맞춤). 실제 라이브러리 렌더는 Node 에서 시험하지 못함
+- 미확인: 폰 WebView 에서 실제로 그려지는지, 터치 조작감, 큰 그래프 성능 (`autoPauseRedraw(false)` 라 대화창이 열려 있는 동안 계속 그림)
+
+### 2026-12-05: wiki-connect 를 도구로 제공 — Claude Code 는 MCP, API 는 앱 도구 호출 루프 (0.8.71-test116, 브릿지 v19)
+
+- 변경: 브릿지 `--wiki-mcp` 인자로 stdio MCP 서버(`wiki_search`·`wiki_read`)가 뜸. `/claude` 요청에 `wiki_mcp` 가 있으면 `--mcp-config`·`--allowedTools` 를 붙임. 앱 `network/WikiTools.kt` 가 Claude·OpenAI·Gemini API 의 도구 스키마·호출 해석·결과 되돌리기를 맡고, `AiApiClient` 의 `sendClaude/sendOpenAi/sendGemini` 가 최대 3회 도구 루프(마지막 회차는 도구 없이)를 돔. `ChatRunner` 는 도구를 직접 지원하는 연결(API 3종·`/claude` 브릿지)에 `AgentRequest.wikiTools` 를 켜고 텍스트 안내를 생략. 웹·agy 는 기존 `[[WIKI: 검색어]]` 표식 유지. 오케스트레이션 지휘자는 기존 주입 방식 유지
+- 확인: `node --test` 124/124, `python3 -m unittest discover -s tests/bridge` 통과(`test_idempotent_jobs` 가 병렬 실행 중 한 번 실패했으나 재실행 2회 통과), Gradle `testDebugUnitTest` 통과. 실제 `claude -p --model haiku --mcp-config … --allowedTools …` 로 임시 DB 의 노트를 도구로 찾아 답함
+- 미확인: 앱 → 브릿지 `wiki_mcp` 경로 실기기, 실제 Claude·OpenAI·Gemini API 도구 루프(특히 Gemini 스키마 대문자 type·thought signature), agy 의 MCP 지원 여부. 브릿지는 Termux 에서 다시 시작해야 v19 가 적용됨 (구버전 브릿지는 `wiki_mcp` 를 무시하므로 그동안 `/claude` 연결에서는 위키 조회가 안 됨)
+
+### 2026-12-05: wiki-connect 창 배치(그래프 맨 위, 폴더·노트 접힘)와 그래프가 안 보이던 원인 후보 수정 (0.8.71-test115, 브릿지 v18)
+
+- 배치: 지식 창 맨 위에 `전체 연결관계` 그래프, 그 아래 통계·검색·태그 칩·버튼, 그 아래 `폴더`(프로젝트) 목록. 폴더는 접혀 있다가 누르면 노트 제목이 펼쳐지고, 노트를 누르면 상세. 검색하면 폴더 목록 대신 검색 결과가 나오고 `닫기` 로 폴더 목록으로 돌아감. 그래프를 못 받으면 이유를 글로 보여줌(예전에는 아무것도 안 보였음).
+- 그래프가 안 보이던 원인 후보(폰에서 확인 못 함): 웹 창이 아직 크기가 정해지기 전(`innerWidth` 0)에 노드 위치를 계산해, 점들이 화면 왼쪽 위 밖에 몰렸을 가능성. 위치를 원점 기준으로 바꾸고 `fit()` 으로 크기가 정해지면 화면에 맞춰 자동 배치(손으로 움직이기 전까지). 그래프가 목록 맨 아래에 있어 안 보였을 가능성도 같이 해소.
+- 브릿지 v18: 폴더 목록·검색에서 앱 내부 노트(지휘 지시문·압축 요청 등)를 뺌, 프로젝트가 없는 노트는 `-` 폴더로 모음.
+- 시험: `wikigraph.test.js` 9건(크기 0 으로 시작해도 모든 노드가 화면 안, 손으로 움직인 뒤엔 자동 맞춤이 되돌리지 않음), `test_wiki.py` 20건.
+- adb 확인 시도: 설치된 앱은 test114, 브릿지 그래프 데이터는 정상(노드 32·링크 40). 가상 화면(`vd`)으로 지식 창을 열려 했으나 폰 화면이 꺼지고 잠금 상태(`Dozing`)라 앱이 멈춰 화면을 보지 못함. 폰을 깨우지는 않음. **그래프가 실제로 보이는지는 미확인.**
+
+### 2026-12-05: wiki-connect 그래프 뷰(옵시디언 식) + AI가 필요할 때만 조회 (0.8.71-test114, 브릿지 v17)
+
+- 전체 연결도: Mermaid 도식을 지우고 캔버스 그래프 뷰(`ui/WikiGraphView.kt`)로 바꿈. 힘 기반 배치, 연결 많은 노드가 더 큼, 프로젝트별 색, 끌기·이동·두 손가락 확대, 점을 누르면 이웃 강조과 제목 표시, 같은 점을 한 번 더 누르면 노트 열기. 노트 상세의 `이웃 그래프`도 같은 화면(중심 노트는 흰색). 브릿지 `/knowledge/graph` 는 `{nodes, links}` JSON 을 돌려줌(`build_knowledge_graph`, 예전 `mermaid` 응답과 `build_knowledge_mermaid` 는 삭제).
+- 필요할 때만 조회: v16 의 "매 메시지마다 관련 노트 붙이기"를 없애고, 짧은 안내(`WikiLookup.HINT`)만 붙임. AI 가 과거 기록이 필요하다고 판단하면 답 전체를 `[[WIKI: 검색어]]` 한 줄로 쓰고, 앱(`ChatRunner.startWikiLookup`)이 위키를 찾아 `[위키 조회 결과: …]` 글로 자동 전송(점수 기준 1점, 노트 4개). 한 턴에 한 번만 조회하고, 기록이 없으면 `관련 기록 없음` 을 보내 답하게 함. 웹·API·브릿지 어느 연결이든 글만으로 동작. 안내는 웹·브릿지 세션은 앱을 켠 뒤 세션당 한 번, API 는 매번(대화를 다시 보내므로). 셸 연결(`TERMUX_CLI`)에는 붙이지 않음. 설정 `AI가 요청마다 위키 참고` 스위치로 끔(기본 켜짐).
+- 오케스트레이션 지휘 메인은 답을 지침 블록 규약으로 해석해서 `[[WIKI]]` 규약을 쓸 수 없으므로, 질문과 맞는 노트가 있을 때만 앞에 붙이는 방식(v16)을 그대로 둠. 서브에이전트에는 붙이지 않음.
+- 브릿지는 안내 머리말과 `[위키 조회 결과` 되돌림을 노트로 기록하지 않음.
+- 시험: `tests/bridge/test_wiki.py` 19건, `tests/injected-js/wikigraph.test.js` 7건(가짜 캔버스에서 누르기·한 번 더 누르면 열기·끌기·확대·크기·색·겹침), `ChatRunnerTest`·`WikiLookupTest`(안내·조회·한 턴 한 번·꺼짐·세션당 한 번). 실기기 미확인: 웹 창 안의 그래프 터치(끌기가 바깥 스크롤과 겹치는지), AI 가 실제로 `[[WIKI: …]]` 규약을 지키는지(모델마다 다를 수 있음).
+
+### 2026-12-05: wiki-connect 를 AI가 실제로 쓰게 함(RAG), 전체 연결 그래프 (0.8.71-test113, 브릿지 v16)
+
+- 문제 확인: 지금까지 `search_knowledge` 는 지식 창의 검색 버튼에서만 불렸고 AI 요청에는 위키가 한 번도 들어가지 않았음. 기본 그래프는 `edges` 앞 25줄이라 프로젝트 파편만 보였음. 실제 DB 노트 제목이 지휘 지시문·압축 요청문·`[프로젝트 컨텍스트]` 머리말이었음.
+- RAG: `GET /knowledge/context` (`wiki_context`)가 질문과 맞는 노트 3개 + 그와 이어진 노트 2개를 `[작업 위키: …]` 글로 돌려줌(1400자 이내). 점수 2 미만이면 빈 글, 노트 대부분(40%+)에 나오는 흔한 단어는 검색어에서 제외, 지금 세션의 노트는 제외, 같은 프로젝트 +1. 앱은 `ChatRunner` 가 셸(`TERMUX_CLI`)을 뺀 모든 연결의 요청 앞에, 오케스트레이션은 지휘 메인의 프로젝트 컨텍스트 뒤에 붙임(`ChatEnv.wikiContext`). 화면 말풍선에는 원문만 보임. 브릿지가 없거나 2.5초 안에 못 받으면 그냥 보냄. 설정 `AI가 요청마다 위키 참고` 로 끌 수 있음(기본 켜짐). 서브에이전트 요청에는 붙이지 않음.
+- 기록 품질: 브리지가 노트를 만들기 전 `[사용자 요청]` 뒤 또는 `[프로젝트 컨텍스트]`·`[작업 위키]` 머리말을 걷어 실제 사용자 말만 남김. 지휘 지시문·서브 지시문·압축 요청 같은 앱 내부 요청은 기록하지 않음. 검색·RAG·그래프에서도 이미 저장된 그런 노트는 제외.
+- 전체 연결 그래프(`/knowledge/graph` 중심 없음): 최근 노트 60개 사이의 관련 3점 이상 + 링크·전달 연결을 프로젝트별 묶음으로, 강한 순 40개. 파일·커밋 노드는 넣지 않음. 지식 창 상단에 `노트 N · 색인 파일 a 태그 b 커밋 c 핵심어 d` 표시.
+- 시험: `test_wiki.py` 17건(머리말 제거, RAG 글 내용·제외·흔한 단어, 전체 그래프, 통계), `ChatRunnerTest` 2건(위키 글이 요청 앞에 붙고 말풍선엔 안 보임 / 빈 글이면 그대로). 실기기 미확인.
+- 남은 문제: 이미 저장된 노트 106건에는 시험용(`SLEEP:0.5 job…`, `안녕`, `구앱`)과 `docs/WORKLOG.md` 에서 가져온 긴 노트가 섞여 있어 검색 결과가 길고 지저분함(지울지 사용자 확인 대기). 의미는 같은데 단어가 다른 질문은 못 찾음(임베딩 없음). 가중치·점수 기준은 추정값.
+
+### 2026-12-05: wiki-connect 색인·관련 노트·이웃 그래프 (0.8.71-test112, 브릿지 v15)
+
+- 브릿지: 노트 저장 때 파일·커밋·태그·프로젝트·핵심어(조사 뗀 2자 이상 단어 12개)를 역색인 `note_index` 에 넣음. 색인 도입 전 노트는 처음 열 때 한 번에 색인.
+- 관련 노트(`_related`): 색인을 공유하는 노트를 점수순으로. 커밋 4·파일 3·태그 2·핵심어 2개 이상 겹치면 최대 4·같은 프로젝트 +0.5(프로젝트만 같으면 이어지지 않음). 근거(`파일 x.kt` 등)를 함께 돌려줌. `/knowledge/note` 의 `related`, 마크다운 `## 관련 노트`. 새 노트가 생기면 관련 노트 5개 파일도 다시 씀.
+- `/knowledge/graph?center=<id>`: 그 노트의 직접 연결 + 관련 6개 + 각 관련 노트의 관련 2개를 그림(선 30개 제한). 파일·커밋 노드와 중심 노트는 색으로 구분. 중심이 없으면 예전 전체 그래프.
+- 앱: 노트 상세에 `관련 노트`(눌러서 이동, 점수·근거)와 `이웃 그래프 보기`.
+- 시험: `test_wiki.py` 12건. 같은 날 `test_idempotent_jobs`·`test_scenarios` 가 실제 지식 DB 와 위키 폴더에 쓰던 것을 임시 폴더로 격리. 실기기 미확인.
+- 한계: 핵심어 겹침은 단어 빈도 기반이라 의미가 같고 단어가 다른 노트는 이어지지 않음. 점수 가중치는 추정값이라 실제 노트로 확인 필요. 관계 종류를 AI 가 판정하는 것은 하지 않음.
+
+### 2026-12-05: wiki-connect (작업 지식 → 위키) 확장 (0.8.71-test111, 브릿지 v14)
+
+- 이름을 `작업 지식 · 연결관계` 에서 `wiki-connect` 로 바꿈(설정 항목·창 제목).
+- 브릿지(`scripts/mbta-bridge.py`): ① 노트를 덮어쓰지 않고 `note_revisions` 에 이력을 쌓음(같은 내용은 안 늘림) ② 본문 `[[제목]]` 을 `링크` edge 로 잇고 `/knowledge/note` 가 링크·백링크·이력을 돌려줌 ③ 검색을 FTS5 단어 일치에서 부분 문자열 점수 검색으로 바꿈(조사 붙은 한국어 대응, 제목>태그>본문·파일 가중, `#태그` 필터), `notes_fts` 는 삭제 ④ 노트마다 `<볼트>/<프로젝트>/<제목>--<id8>.md` (YAML 프로퍼티·링크·백링크·이력) 를 씀. 볼트는 `~/storage/shared/MbtA-Vault/wiki-connect` (환경변수 `MBTA_VAULT`), 쓰기 실패는 기록을 막지 않음. `POST /knowledge/export` 로 기존 노트 전체를 다시 씀 ⑤ `/knowledge/tags` 로 태그·프로젝트별 개수. 태그 없이 다시 기록해도 기존 태그를 지우지 않음.
+- 앱: 창에서 검색·태그/프로젝트 칩·노트 상세(링크·백링크 누르면 이동, 이력)·마크다운 내보내기 버튼.
+- 시험: `tests/bridge/test_wiki.py` 8건. 실기기 미확인. 새 기능은 브릿지를 다시 시작해야 반영(`MIN_BRIDGE_VERSION` 은 그대로 11).
+- 이번에 하지 않음: 앱에서 노트 직접 편집·삭제, 사용자가 `[[링크]]` 를 직접 쓰는 입력 화면(AI 가 쓴 본문에 `[[ ]]` 가 있을 때만 이어짐).
+
+### 2026-12-05: 압축 완료·시작 팝업 제거, 알림 줄은 `컨텍스트 압축 중 · N초` 만 (0.8.71-test110)
+
+- 압축 시작("AI로 컨텍스트 요약 중...")·완료("압축 완료 N → M건", 로컬 압축 완료) 토스트를 없앰. 알림 줄이 나타났다 사라지는 것으로 대신함. AI 요약 실패 토스트는 알려야 하므로 유지.
+- 알림 줄 글자를 `컨텍스트 압축 중 · N초` 로 줄임(`끝나면 자동으로 닫힘` 삭제). 폰에서 확인하지 못함.
+
+### 2026-12-05: AI 컨텍스트 압축 중 알림 줄 표시 (0.8.71-test109)
+
+- 압축(`압축` 버튼)을 누르면 채팅창 위에 `대화가 길어졌습니다 · 컨텍스트 압축` 과 같은 `NoticeBar` 로 `컨텍스트 압축 중 · N초째 · 끝나면 자동으로 닫힘` 을 로딩 표시와 함께 보여 주고, 압축이 끝나면(성공·실패 모두) 저절로 사라짐. 이전에는 토스트만 떴음.
+- 구현: `MainScreen.compactingMap`(세션 → 시작 시각)을 `compactSession` 이 채우고 `finally` 에서 비움 → `SessionPane(compactingSince)` 가 1초마다 경과 시간을 갱신.
+- 예상 소요 시간(몇 초)은 실측값이 없어 표시하지 않고 경과 시간만 보여 줌. 폰에서 확인하지 못함.
+
+### 2026-12-05: 오케스트레이션 메인이 지휘 지시문을 못 받던 문제 (0.8.71-test108)
+
+- 증상: 오케스트레이션을 켠 세션에서 메인이 서브에게 맡기지 않고 직접 처리(`앱 서브 실행 0개`). 메인은 지휘 지시문을 본 적이 없다고 함(대화 기록에도 렌더된 지시문 없음).
+- 원인(브릿지 `/claude` 로 직접 확인): Claude CLI 는 `--append-system-prompt` 를 세션을 처음 만들 때 한 번만 적용하고, `--resume` 때 넘긴 값은 무시함. 첫 호출 `APPLE` → 재개 호출 `BANANA` 로 물으면 `APPLE` 이 답으로 나옴. 지휘 지시문을 시스템 프롬프트로만 보내서, 오케스트레이션을 중간에 켠 세션·서브나 기준을 바꾼 세션에서는 메인에게 전달되지 않았음.
+- 수정: `MainScreen.runOrchestration` 이 지휘 지시문을 항상 사용자 명령 앞에 붙임(`sysChannel` 제거). 서브 지시(`subPrompt`)는 원래 프롬프트에 포함됨.
+- 폰에서 확인하지 못함. 설치 후 오케스트레이션 세션에서 큰 작업을 맡겨 `앱 서브 실행 N개`(N≥1) 가 나오는지 확인 필요.
+
+### 2026-12-05: AI 질문 줄 숨김과 알림 줄·질문 창 여백 10dp (0.8.71-test107)
+
+- 질문 답변 창(선택지)을 열면 같은 질문의 `AI 질문 · 선택지 N` 줄은 숨김(접으면 다시 보임) (`SessionPane`).
+- `NoticeBar`(알림 줄 공통)의 위아래 여백을 10dp 로 하고, 글자 버튼의 기본 터치 높이(48dp)가 줄을 키우지 않게 20dp 로 줄임(`NoticeAction`). 질문 창 안쪽 위아래 여백도 14dp → 10dp, `접기` 버튼도 24dp.
+- 폰에서 확인하지 못함(화면 크기만 바뀜). 줄 전체를 눌러도 열리므로 버튼이 작아져도 조작은 가능.
+
+### 2026-12-05: Gemini 태스크 시작을 새 세션 만들 때 1회 선택으로 변경 (0.8.71-test106)
+
+- 설정의 전역 스위치(test105)를 없애고, 새 세션 대화상자에서 Gemini 를 고르면 `채팅 | 태스크` 를 고르게 함(기본 채팅). 태스크를 고른 세션 ID 는 `AppPrefs.setGeminiTaskSession` 에 저장됨.
+- 그 세션의 창이 새 대화 화면(`gemini.google.com`, `/app`)으로 열리면 '태스크' 를 한 번 누름(`webview/GeminiTaskMode.kt`, `HeadlessWebBridge.applyGeminiTaskMode`). 첫 답 뒤 주소가 `/app/<id>` 가 되면 다시 누르지 않음. 2.5·5·8초에 나눠 시도.
+- **폰에서 확인하지 못함**: adb 가 꺼져 화면 구조를 못 봤고, 글자(`태스크`/`Tasks`/`Task`)로 찾음. 태스크 모드에서 보내기·답 읽기가 되는지도 미확인. 이미 만든 세션은 바꿀 수 없음(새로 만들어야 함).
+
+### 2026-12-05: 알림 버튼 답이 세션을 열 때까지 안 보내지던 문제 (0.8.71-test104)
+
+- 증상(사용자 보고): 알림의 답변 버튼(허용·선택지 등)을 눌렀는데 앱이 안 열리고, 나중에 세션을 열 때까지 답이 안 보내짐
+- 원인 추정(실기기에서 재현·확인하지 못함): 기기는 Android SDK 37, 앱 targetSdk 35. 알림 버튼은 `PendingIntent.getActivity` 로 `MainActivity` 를 여는데, 만든 쪽의 백그라운드 실행 허용(`setPendingIntentCreatorBackgroundActivityStartMode`)이 없어 인텐트만 `onNewIntent` 로 전달되고 화면은 앞으로 오지 않은 것으로 보임. 그러면 답을 보내는 코드가 `MainScreen` 의 `LaunchedEffect` 안에 있어 화면이 다시 그려질 때(세션을 열 때)에야 돌았음
+- 수정 2가지: ① `NotificationHelper` 의 PendingIntent 에 백그라운드 실행 허용 옵션(API 34+) ② 화면과 무관하게 바로 처리 — `NotificationActionBridge.handler` 를 `MainScreen` 이 등록하고 `MainActivity.handleNotificationIntent` 가 앱이 떠 있으면 그 핸들러를 즉시 호출(세션 열기 + 답 전송). 앱이 꺼져 있다가 알림으로 시작된 경우는 기존처럼 `LaunchedEffect` 가 처리
+- 시험: 단위·구조 테스트 통과(알림·PendingIntent 동작은 단위 테스트로 확인할 수 없음). **실기기 미확인** — 설치 후 알림 버튼을 눌러 ① 앱이 앞으로 오는지 ② 앱이 안 와도 답이 바로 전송되는지 확인 필요
+
+### 2026-12-05: 브릿지 업데이트 — 디스크 스크립트가 더 새로우면 교체, 설정에 '업데이트' 버튼 (0.8.71-test103, 브릿지 v13)
+
+- 원인: 앱의 재시작 기능(`BridgeBar`·`mbta-bridge.sh`)은 '앱이 요구하는 최소 버전'만 비교해, 떠 있는 브릿지가 최소 버전 이상이면 디스크에 더 새 스크립트가 있어도 교체하지 않았음. 브릿지만 고친 변경(v12 큰 프롬프트 수정)은 앱 빌드를 올리지 않으면 재시작 수단이 없었음
+- `assets/mbta-bridge.sh`: 디스크 스크립트의 `BRIDGE_VERSION` 을 읽어, 떠 있는 버전이 더 낮으면 끄고 새 스크립트로 다시 켬. 인자 `status` 는 아무것도 바꾸지 않고 `running=N disk=M` 출력. 끌 때 `/health` 의 `pid` 로 그 프로세스만 끔(옛 버전은 이름으로 찾던 방식 유지 — 같은 이름의 다른 브릿지를 끄지 않게)
+- 브릿지 v13: `/health` 에 `pid` 추가
+- 앱: `TermuxRemote.bridgeVersions`(두 버전 확인)·설정 화면 브릿지 행에 `v11 → v12 업데이트 가능` 배지와 `업데이트` 버튼(확인 창: 진행 중인 작업이 끊김을 알림). 자동으로 재시작하지 않음(작업을 끊을 수 있어서). `BridgeBar` 의 자동 재시작은 꺼져 있을 때만 동작하도록 그대로
+- 시험: `tests/bridge/test_restart_script.py` 4건(status 출력, 꺼져 있을 때, 이미 최신이면 그대로, 디스크가 새로우면 pid 로 교체) + `TermuxRemoteTest` 추가, 모두 통과. 실제 8765 브릿지는 건드리지 않음
+- 미확인: 실기기에서 Termux RUN_COMMAND 로 `status`·재시작이 도는지. 지금 떠 있는 브릿지(v11)는 `/health` 에 pid 가 없어, 첫 업데이트는 이름으로 찾는 옛 방식으로 끔
+
+### 2026-12-05: 재접속 일시 실패 뒤 대기열 글이 멈추던 문제 + 연속 전송·취소 시나리오 시험 (0.8.71-test102)
+
+- 찾은 버그(test100 에서 내가 만든 것): 재접속이 일시 실패하면 `return@launch` 로 끝나 `sendNextInQueue` 를 부르지 않아, 재접속 중 대기열에 쌓인 글이 다음 조작 전까지 멈춰 있었음. 실패 경로에서도 대기열을 이어서 보내도록 수정
+- 시험 추가(`ChatRunnerTest`): 재접속 중 쌓인 글이 일시 실패 뒤에도 나감 / 취소 직후 새 글을 보내면 새 요청만 실행되고 취소된 요청의 늦은 답이 새 상태를 건드리지 않음 / 연속 3건은 순서대로 한 번에 하나씩 전송. 모두 통과
+- 실기기 미확인
+
+### 2026-12-05: 시나리오 시험으로 찾은 구조 버그 — 큰 프롬프트가 브릿지 연결을 끊음 (브릿지 v12)
+
+- 방법: `tests/bridge/test_scenarios.py` — 가짜 `claude` 실행 파일을 PATH 앞에 두고 **진짜 `run_cli`·프로세스 실행/취소**로 큰 프롬프트(한글 10만 자), 취소 직후 새 작업, 실행 중 연속 전송(busy), 같은 요청 중복, 8세션 병렬, 종료 후 상태 정리를 시험
+- 찾은 버그: 프롬프트를 `claude -p <프롬프트>` 인자로 넘겨서, 한 인자 128KB 를 넘으면 `OSError: Argument list too long` 이 처리되지 않은 예외가 되어 브릿지가 응답 없이 연결을 끊음(앱에는 `Remote end closed connection without response` 로 보임). 컨텍스트 압축(76건 요약)·세션 전달처럼 긴 글에서 실제로 닿는 경로
+- 수정: 60KB(UTF-8 바이트)를 넘는 프롬프트는 표준입력으로 전달(`run_cli(stdin_text=)`), 실행 실패(OSError)는 명확한 오류로 응답, agy 는 인자로만 받으므로 너무 크면 실행 전에 413 과 안내를 돌려줌. 실제 `claude -p` 가 264KB 를 표준입력으로 받는 것을 직접 확인
+- 같이 고침: 진행 표시 첫 줄 `▶ claude -p …` 이 프롬프트 본문을 그대로 담던 것을 `claude -p` 까지만 표시
+- 확인 결과: 취소 직후 새 작업·연속 전송(busy → 이후 성공)·중복 요청 1회 실행·병렬 8세션·상태 정리는 문제 없음(통과)
+- 시험 중 실수: 첫 시험이 가짜 대신 진짜 `claude` 를 실행함(Termux 에 `/usr/bin/env` 가 없어 가짜 shebang 이 실패하고 PATH 의 다음 `claude` 로 넘어감). 가짜 shebang 을 `sys.executable` 로 고쳐 해결. 저장소 파일은 바뀌지 않았음
+- 미확인: 실제 앱에서 큰 컨텍스트 압축이 이제 끝까지 가는지. 브릿지를 Termux 에서 다시 시작해야 반영(앱 변경 없음, `MIN_BRIDGE_VERSION` 11 유지)
+
+### 2026-12-05: 브릿지 busy(409)면 오류 대신 앞 작업이 끝날 때까지 기다렸다 다시 보내기 (0.8.71-test101)
+
+- 증상 근거: 브릿지 로그에 같은 세션의 `start_job` 409(busy)가 연속으로 찍힘. 앱이 이를 오류로 처리해 보내기를 포기했음
+- 수정: `AiApiClient.startBridgeJobWaitingIfBusy` — busy 면 같은 요청(같은 `request_id`)을 2초마다 다시 보냄(최대 90분, 취소되면 즉시 멈춤). 앞 작업의 진행은 세션 기준 `/progress` 로 이미 화면에 나옴
+- 한계: '앞 작업 끝나길 기다리는 중' 문구를 따로 띄우지는 않음(진행 표시줄만). Kotlin 단위 테스트는 네트워크 계층이라 추가하지 못함. 실기기 미확인
+- 2026-12-05 10:25 가상 화면으로 앱을 직접 확인: 세션은 정상으로 보이고 진행 중 작업 표시(`프로세스 활성 · N초 경과`)도 나옴. 앞서 안 보이던 설치 완료 답은 사용자가 누른 컨텍스트 압축(10:22)이 이전 76건을 요약으로 바꿔서 확인할 수 없음
+
+### 2026-12-05: 재접속이 일시 실패해도 요청 ID 유지, 세션 열 때 다시 붙기 (0.8.71-test100)
+
+- 증상: 앱을 설치·재시작한 뒤 `답 이어받는 중`에서 멈춤. 브릿지에는 답이 `done` 으로 남아 있었고(요청 ID 로 조회하면 본문이 나옴) 앱이 그 요청을 조회한 흔적은 로그에 없었음. 구버전 브릿지가 응답하던 시점에 재접속이 실패했을 것으로 추정(앱 화면 상태는 직접 보지 못해 미확인)
+- 원인으로 확인된 허점: `ChatRunner.reattach` 가 어떤 오류든 요청 ID(`pendingRequestId`)를 지워, 브릿지에 답이 남아 있어도 다시 붙을 길이 없었음
+- 수정: `job not found`(브릿지가 작업을 잃음)일 때만 요청 ID 를 지우고 안내 문구를 남김. 그 밖의 실패는 요청 ID 를 유지하고 답 칸을 `답 이어받는 중` 으로 되돌림(오류 알림 없음). `MainScreen` 은 세션을 열 때마다(`LaunchedEffect(activeSessionId)`) 요청 ID 가 남은 세션이면 다시 붙음
+- 시험: `ChatRunnerTest` 에 '일시 실패 → 요청 ID 유지 → 다시 붙어 답 수신' 추가, 단위 테스트 통과. 실기기 미확인
+- 한계: 앱을 켜 두고 세션을 열지 않으면 자동 재시도는 없음
+
+### 2026-12-05: 작업 지식 'AI 심화 정리' 자동 주기 선택 (0.8.71-test99)
+
+- 설정 → 작업 지식 · 연결관계에 `자동 정리 주기` 추가: 수동(기본) / 작업 끝날 때마다 / N시간마다(1·3·6·12·24, 기본 6)
+- `KnowledgeRefineScheduler`: 작업 끝날 때마다는 답 하나가 끝난 직후(`recordReplyUsage`) 호출하며 최소 1분 간격. N시간마다는 앱이 켜진 동안 10분마다 확인(시작 직후 포함). 시도 시각을 먼저 저장해 실패해도 바로 다시 돌지 않음. 정리 모델은 기존 선택값 사용
+- 한계: 앱이 꺼져 있으면 주기가 돌지 않음. 브릿지가 꺼져 있으면 시도만 하고 실패(다음 주기까지 재시도 없음)
+- 시험: `KnowledgeRefineSchedulerTest` 3건, 단위 테스트 통과. 실기기 미확인
+- N시간 선택지(1·3·6·12·24)는 제가 정한 기본값. 필요하면 조정
+
+### 2026-12-05: 대기열 글 바로 보내기 — 실행 중 작업을 '취소됨'이 아니라 '대체됨'으로 표시 (0.8.71-test98)
+
+- 사용자 결정: 취소는 사용자가 중지 버튼을 누를 때만. 대기열 글을 바로 보낼 때는 실행 중 작업을 끊되 `↪️ 새 메시지로 대체되었습니다.` 로 남김 (`claude -p` 는 세션당 프로세스 하나라 실행 중인 작업에 입력을 넣을 수 없어 끊고 이어서 보내는 방식)
+- `InterruptedMessages.REPLACED` 추가(오류 표시 아님), `ChatRunner.cancelSessionTask(replaced=)`. `sendQueuedNow` 와 실행 중 끼워 보내기(`interrupt`)가 `replaced=true` 로 호출
+- `sendQueuedNow` 는 끊기(작업·브릿지 취소)가 끝난 뒤에 새 글을 보내도록 바꿈. 이전에는 브릿지 취소를 기다리지 않아 늦게 도착한 취소가 새 작업을 끊거나 `busy` 가 날 수 있었음
+- 시험: `ChatRunnerTest` 에 '대체됨 문구가 남고 취소됨은 없음' 검사 추가, 단위 테스트 통과. 실기기는 미확인
+- 브릿지 쪽 `cancel_session_jobs` 는 대체와 취소를 구분하지 않음(앱이 표시를 정함)
+
+### 2026-12-05: 브릿지 전송을 멱등으로 — request_id 중복 방지·앱 재시작 후 같은 작업에 다시 붙기 (0.8.71-test97)
+
+- 배경: 앱을 내렸다 켜면 `⏳ 답 이어받는 중`에서 못 넘어가고, 같은 글에 브릿지 작업이 2건 도는 것이 의심됨(대화 기록상 프롬프트 13건 대 `start_job` 14건). 진행 표시 `활성 0초`는 같은 세션에 새 프로세스가 떠서 시작 시각이 덮인 것
+- `mbta-bridge.py`(v11): 앱이 보내는 `request_id` 로 같은 요청은 한 번만 실행(재전송이면 기존 작업을 돌려줌), 세션당 실행 중 작업은 1개(`409 busy`), `/job_status` 는 `request_id` 로도 조회, 끝난 작업은 `~/.mbta-bridge-jobs.json` 에 저장해 브릿지를 다시 시작해도 조회 가능, 취소는 해당 세션 작업을 취소 상태로 표시, 프로세스 상태는 소유한 프로세스만 지움(`release_run_state`)
+- 앱: `ChatRunner` 가 브릿지(REMOTE_CONTROL) 전송마다 `request_id` 를 만들어 세션 `pendingRequestId` 에 저장, 답이 오면 비움. `AiApiClient` 는 `start_job` 실패 시 같은 `request_id` 로만 재시도하고 직접 호출로 되돌아가지 않음(구버전 브릿지 404 일 때만 예전 방식). 앱 시작 시 `pendingRequestId` 가 있는 세션은 `ChatRunner.reattach` 로 그 작업을 이어받음. `MIN_BRIDGE_VERSION` 11
+- 시험: `tests/bridge`(`python3 -m unittest discover -s tests/bridge`, 9건), `ChatRunnerTest` 20건(추가 7건), `node --test` 115건 통과. 브릿지 시험은 node 시험과 동시에 돌렸을 때 1회 오류가 났으나 단독 5회 재실행은 모두 통과(원인 미확인, 부하 때문으로 추정)
+- 미확인: 실기기 동작, 같은 글이 두 번 실행되던 원래 경로가 막혔는지. 브릿지를 Termux 에서 다시 시작해야 새 기능이 켜짐(구버전 브릿지에서도 동작은 하되 중복 방지·재접속 없음)
+
+### 2026-12-05: 알림은 완료인데 세션에 답이 없는 문제 — MainActivity 인스턴스 하나로 고정 (0.8.71-test96)
+
+- 원인(폰 `dumpsys activity`·이벤트 로그·사용자 캡처로 확인): `MainActivity` 에 `launchMode` 가 없어 런처(삼성 `LAUNCH_MULTIPLE`)로 열 때마다 한 태스크에 새 인스턴스가 쌓임 (실측 6개). `SessionRepository`·`ChatRunner`·`HeadlessWebBridge` 가 인스턴스마다 따로 생기고, `saveSessions` 는 전체 목록을 덮어써서 옛 인스턴스가 받은 답은 보는 화면에 없고(알림만 뜸) 새 인스턴스가 저장하면 사라질 수 있음. 전역 `AiApiClient.webModelSource` 등은 가장 나중 인스턴스를 가리킴
+- `AndroidManifest.xml`: `MainActivity` 에 `launchMode="singleTask"` (알림 탭은 기존 `onNewIntent` → `handleNotificationIntent` 로 받음)
+- `tests/architecture/single-instance.test.js` 추가: `singleTask` 선언과 `onNewIntent` 처리를 검사 (수정 전 매니페스트에서는 실패함을 확인)
+- 확인: `node --test` 통과. Kotlin 빌드·단위 테스트(CI)와 실기기 동작은 미확인 (GitHub 토큰 403 으로 푸시·CI 불가, 로컬 커밋만 있음)
+- 미확인: 옛 인스턴스가 알림을 보내는 순간·저장 덮어쓰기를 앱 로그로 직접 보지는 못함 (로그가 메모리 전용). 한 글에 브릿지 작업이 2건 돈 이유도 미확인
+- 검증 방법: 설치 후 `adb shell dumpsys activity activities | grep "ActivityRecord.*MainActivity"` 가 1건인지, 런처로 여러 번 열어도 늘지 않는지, 백그라운드에서 답이 온 뒤 알림을 눌렀을 때 세션에 답이 보이는지
+
+### 2026-12-04: 답 수신 지연·알림 후 답 누락 방어·세션 전달 이름 통일 (0.8.71-test95)
+
+- `HandoffRunner.kt`: 세션 전달 시 받는 세션 제목을 원래 세션 제목과 똑같이 맞춤 (`HandoffRunnerTest` 추가)
+- `ChatRunner.kt`: 답이 왔는데 답 칸(placeholder)이 사라졌으면 버리지 않고 대화 끝에 붙임 (알림은 뜨는데 세션에 답이 없던 증상의 방어책. 원인은 실기기에서 재현하지 못함)
+- `MainScreen.kt`: 세션에 들어갈 때 마지막이 내 글이거나 `답 이어받는 중`이면 바로 새로고침해 읽음. `답 이어받는 중`인 웹 세션은 열린 화면만 읽던 것을 10초마다 새로고침해 읽도록 변경 (멈춘 화면에서 못 벗어나던 원인 추정)
+- `AiApiClient.kt`·`mbta-bridge.py`: 브릿지 작업 상태 확인 2.5초 → 1초(연속 실패 허용 25회), CLI 결과 뒤 종료 대기 2초 → 0.5초. 브릿지는 Termux 에서 다시 시작해야 반영
+- 확인: `node --test` 113/113 통과. Kotlin 빌드·단위 테스트(CI)와 실기기 동작은 미확인
+### 2026-12-05: 컨텍스트 압축 AI 의미 요약 + 로컬 폴백 전환 (0.8.71-test84)
+
+- `ContextCompaction.kt`·`MainScreen.kt`: 컨텍스트 압축을 단순 로컬 문자열 자르기에서 `gateway.ask` 기반 AI 의미 요약(목표·변경 파일·결정 사항·남은 작업 4항목)으로 전환하고, AI 요약 실패·오프라인 시에만 로컬 압축으로 자동 폴백하도록 변경
+- 확인: `node --test tests/architecture/*.test.js` 5/5 통과. Kotlin 빌드·단위 테스트(CI) 및 실기기 동작은 미확인
+
+### 2026-12-05: 오케스트레이션 서브에이전트 Git 워크트리 격리·병합/삭제 및 컨텍스트 압축·규칙 자동 주입 (0.8.71-test83)
+
+- `scripts/mbta-bridge.py` (`BRIDGE_VERSION = 10`)·`GitBridgeClient.kt`: `/git/worktree/create`(UUID 충돌 방지)·`/git/worktree/merge`(미커밋 자동 스냅샷·충돌 시 abort)·`/git/worktree/remove` 및 `GET /project/rules`(작업 폴더 `CLAUDE.md`/`GEMINI.md`/`AGENTS.md` 읽기) 추가
+- `ProjectSession.kt`·`MainScreen.kt`·`SessionPane.kt`: 오케스트레이션 CLI 서브에이전트 실행 시 Git 워크트리 자동 생성·격리, 상단 Orch 바 `🌿` 배지 및 서브에이전트 상세 다이얼로그 `병합`/`삭제` 버튼 추가
+- `ContextCompaction.kt`·`ChatEnv.kt`·`ChatRunner.kt`·`SessionPane.kt`: 대화 24,000자 이상 또는 기능 구현 완료 감지 시 `NoticeBar`로 컨텍스트 압축 제안(`압축`/`무시`), 웹·API 세션 첫 턴에 프로젝트 규칙 자동 주입
+- 확인: `py_compile` 및 `node --test tests/injected-js/*.test.js tests/architecture/*.test.js` 통과. Kotlin 빌드·단위 테스트(CI) 및 실기기 동작은 미확인
+
+### 2026-12-03: 작업 지식 RAG 검색·연결관계 다이어그램·정리 모델 선택 (0.8.71-test53)
+
+- `scripts/mbta-bridge.py` (`BRIDGE_VERSION = 6`): SQLite FTS5 기반 로컬 지식 DB(`~/.cache/mbta-knowledge.db`) 추가. `/claude`·`/agy` 작업 완료 시 백그라운드 자동 저장 및 `수정`/`커밋`/`전달`/`연관` 엣지 추출, `/knowledge/search`·`/knowledge/graph`(Mermaid)·`/knowledge/refine`(agy 모델 선택 지원) 구현
+- `GitBridgeClient.kt`·`KnowledgeDialog.kt`·`SettingsScreen.kt`: 설정 화면에서 심화 정리 모델(`기본 (최고 성능)`/`gemini-2.5-pro`/`gemini-2.5-flash`) 선택 및 `검색 · 다이어그램` 다이얼로그(`MermaidBlock` 렌더링) 추가
+
+### 2026-12-03: 글머리 선택지 뒤 예·아니오 확인 질문 오인 방지 (0.8.71-test52)
+
+- 증상(실기기 스크린샷 확인): 글머리(`-`)로 여러 선택지를 나열한 뒤 `"어디까지 적용해 드릴까요?"`로 끝나면, `QuickReplies.kt`가 예·아니오 확인 질문으로 오인해 `네, 진행해줘` / `아니요` 2개짜리 질문창을 띄움
+- 수정: `QuickReplies.kt`에서 꼬리 영역에 글머리(`- `, `* `, `• `) 항목이 2개 이상 있을 때는 4번(예·아니오 확인 질문)으로 감지하지 않도록 수정 (`QuestionKeyTest` 추가)
+
+### 2026-12-03: Antigravity 스킬 디스크 즉시 읽기 및 Remote 스킬 조회·프리로드 (0.8.71-test51)
+
+- `scripts/mbta-bridge.py`: `fetch_commands("agy")`가 `agy -p /skills` 대신 `~/.gemini/config/skills/*/SKILL.md` 및 `builtin/skills/*/SKILL.md`에서 즉시 읽도록 변경
+- `~/.claude/skills/*`를 `~/.gemini/config/skills/`에 심볼릭 링크로 연결
+- `SessionPane.kt`: Antigravity Remote 세션도 `bridgeCliKind = "agy"`로 브릿지 `/commands?kind=agy`를 조회하고, `/` 입력 전 세션 진입 시 미리 불러오도록 개선
+
+### 2026-12-03: 배터리 사용량 절감 최적화 (0.8.71-test50)
+
+- 요청(사용자): 앱 배터리 사용량이 큰 원인을 전체 점검하고 개선 사항 전체 적용
+- 수정:
+  - `MainScreen.kt`: 포그라운드 `pollViewed`를 고정 1초 → 가변 간격(작업 중 1.5초 / 유휴 4초)으로 변경해 유휴 시 WebView JS 주입 75% 절감
+  - `AgentGateway.kt`·`AiApiClient.kt`: 브릿지 진행률(`/progress`)·작업 상태(`/job_status`) 폴링 간격을 각각 1.2초·1.5초 → 2.5초로 완화
+  - `ReconnectBar.kt`: 연결 상태 체크 간격을 10초 → 20초, `agy` Termux 생존 체크(`isAgyAlive`)를 20초 → 45초로 완화
+  - `HeadlessWebBridge.kt`·`MainActivity.kt`: 백그라운드 전환(`onPause`) 시 응답 대기 중이 아닌 유휴 WebView에 `onPause()` 호출해 렌더링 절전
+  - `mbta-bridge.sh`·`mbta-rc.sh`·`mbta-agy.sh`: 해제되지 않던 `termux-wake-lock` 영구 점유 제거 (`MBTA_WAKE_LOCK=1` 지정 시에만 사용)
+
+### 2026-12-03: 브릿지·리모트 세션 진입 시 자동 재실행 및 X 취소·재시도 (0.8.71-test49)
+
+- 요청(사용자): 앱을 껐다 켜거나 연결이 끊겼을 때 세션을 보면 자동으로 브릿지 켜기·리모트 재실행이 바로 시작되고, 진행 중 `X` 버튼으로 취소, 취소·실패 뒤 `재시도` 버튼으로 재시도. 다른 세션 탭에 갔다 돌아오면 다시 자동 실행
+- 수정:
+  - `ReconnectBar.kt`: `ReconnectBar`·`BridgeBar`가 끊김 감지 + Termux 권한 보유 시 자동으로 켜기/재실행 시작. 진행 중 `NoticeBar(working = true)` + `Close(X)` 취소 버튼, 취소·실패 시 `재시도` 버튼 표시. 탭 전환 시 `remember(key, remoteKey)` / `remember(sessionKey)` 초기화로 재진입 시 다시 자동 실행
+  - `SessionPane.kt`: `BridgeBar(sessionKey = session.id)` 전달
+  - `ReconnectAutoTest.kt`: `shouldAutoReconnect` 조건 단위 테스트 추가
+
+### 2026-12-03: 브릿지 ~ 경로 확장 및 새 세션 작업 폴더 입력칸 추가 (0.8.71-test48)
+
+- `scripts/mbta-bridge.py` (`BRIDGE_VERSION = 5`): `run_cli`가 `os.path.expanduser`로 `~` 경로를 확장하도록 수정 (`~/MbtA` 같은 경로가 홈 폴더로 빠지던 문제 해결), `mbta-bridge.sh` 요구 버전을 5로 상향
+- `MainScreen.kt` (`NewSessionDialog`): 브릿지(`REMOTE_CONTROL`)·Termux CLI 새 세션 생성 창에 `작업 폴더 (예: ~/MbtA)` 입력칸 추가 (기본값은 프로젝트 경로, 입력 시 세션별 `worktreePath`로 저장돼 `cwd`로 전달)
+
+### 2026-12-03: 본문 file:// 마크다운 링크 표시 및 선택지 백틱·링크 문구 보존 (0.8.71-test47)
+
+- 증상(실기기 확인 중 발견): 본문의 `[AI_DISPLAY.md](file:///...)` 링크가 원문 그대로 노출되고, 선택지 패널이 번호 목록을 추출할 때 백틱(`` `...` ``) 안 글자를 통째로 지워 `(, )`처럼 빈 문구가 만들어짐
+- 수정:
+  - `Markdown.kt`: 인라인 링크 정규식이 `https?://` 외에 `file://`도 인식하도록 확장 (`MarkdownTest` 검증 추가)
+  - `QuickReplies.kt`: `inlineCodeRegex`와 마크다운 링크(`[이름](url)`)를 삭제 대신 안쪽 글자(`$1`)로 풀어 유지 (`QuestionKeyTest` 검증 추가)
+  - `WORKLOG.md`: 앞으로 할 일을 무선 디버깅/폰 확인·수동 정리·정책 결정으로 재정리
+
+### 2026-12-03: inline-flex 마침표 줄바꿈 및 Gemini 멈춤 안내 보강 (0.8.71-test46)
+
+- `HeadlessWebBridge.kt` (`ROW_TEXT_JS`): `display: inline-flex`·`inline-grid`·`inline-table`·`ruby`를 블록으로 오판해 뒤따르는 마침표 등이 다음 줄로 떨어지던 문제 수정 (`reply-text.test.js` 20개 통과)
+- `WebActivityBar.kt`·`SessionPane.kt`: 작업 수·이름·경과 시간 없이 중지 버튼만 남고 60초 이상 변화가 없으면(예: Gemini 스트림 멈춤) 멈춤 안내(`재시도`/`중지`)가 뜨도록 보강
+- `.gitignore`: `__pycache__/`, `*.pyc` 추가
+
+### 2026-12-03: 세션 전달 중첩 방지 및 브릿지 초기 세션 ID 즉시 저장 (0.8.71-test45)
+
+- 증상(실기기 재현): Claude Code Remote → Antigravity 세션 전달 시 과거 인수인계 전문이 3중 중첩(약 4.8만 자)되어 전달됐고, 첫 전달 턴이 완료되기 전 중단되자 다음 메시지가 같은 MbtA 세션인데도 새 Antigravity 대화로 분리됨
+- 원인:
+  1. `HandoffRunner`/`HandoffText`가 이전 대화 복사본(`imp_`)과 기존 `[세션 인수인계 — ...]` 사용자 말풍선을 둘 다 다시 포함하고, 웹에서 다시 읽은 중첩 인수인계 머리말도 그대로 감쌈
+  2. `scripts/mbta-bridge.py`가 `agy`/`claude`의 `conversation_id`/`session_id`를 프로세스 정상 종료(`returncode == 0`) 뒤에만 저장해, 첫 턴이 취소·오류로 끝나면 다음 메시지가 `--resume`하지 못함
+- 수정:
+  - `HandoffText.withoutRedundantHandoffs`·`unwrapNestedHandoff` 추가 및 `HandoffRunner` 적용, `HandoffRunnerTest`에 연쇄 전달·중첩 해제 시험 2개 추가
+  - `scripts/mbta-bridge.py` (`BRIDGE_VERSION = 4`)가 `stream-json`의 `init`·`result` 이벤트에서 세션 ID를 즉시 저장하도록 수정, `mbta-bridge.sh` 요구 버전을 4로 올리고 `~/MbtA/scripts/mbta-bridge.py`를 우선 탐색하도록 정리
+- 확인: `scripts/mbta-bridge.py` 문법·초기 `init` 이벤트 저장 단위 검증 통과, JS 시험 107개 통과. Kotlin 단위 시험 및 CI 빌드는 커밋·푸시 후 확인 필요, 로컬 브릿지 재시작(v4 반영)은 앱의 `브릿지 켜기` 또는 수동 재시작 필요
+
+### 2026-12-02: 오류 화면이 앱을 다시 죽이던 것 (0.8.71-test44)
+
+- 증상(사용자): test43 을 설치해도 안 열림. 다운로드 폴더에 같은 오류 기록이 10개 쌓임
+- 원인: 내가 만든 오류 화면. 이전 버전이 남긴 기록이 앱 데이터에 남아 있으면 `onCreate` 가 앱 본체(웹 브리지)를 만들지 않고 오류 화면만 띄우는데, `onResume`·`onPause`·`onDestroy` 가 만들어지지 않은 `headlessWebBridge`(lateinit)를 써서 죽고, 그 오류가 다시 기록되어 반복됨. 그래서 test43 의 파일 카드 수정은 한 번도 실행되지 못했음
+- 수정: 생명주기 함수가 브리지가 없을 때를 견딤. 이전 버전의 오류 기록은 새 버전에서 지움. 같은 기록을 다운로드 폴더에 한 번만 저장
+- 교훈: 새 안전장치(오류 화면)를 폰 없이 넣어 오히려 열리지 않게 만들었음. 오류 화면 경로를 시험하지 않았음
+
+### 2026-12-02: 앱이 열리지 않던 원인 (0.8.71-test43)
+
+- 증상(사용자): 갑자기 앱이 열리지 않고 꺼짐. test42 의 오류 기록(`mbta-crash.txt`)이 원인을 남김: 화면을 다시 그리는 중 `ClassCastException: String cannot be cast to CompositionScopedCoroutineScopeCanceller` (`SessionPane`)
+- 이름은 R8 으로 난독화돼 있어 빌드가 올리는 `mapping.txt`(`MbtA-mapping` 아티팩트)로 되돌려 읽음
+- 원인: `FileRefCards` 가 `if (!exists) return@forEach` 로 건너뛴 뒤 `rememberCoroutineScope()` 를 호출. 기기 파일 카드는 `exists` 가 false → true 로 바뀌면서 기억 칸이 늘어 화면을 다시 그릴 때 깨짐. 숨김 폴더 이미지가 막혀 있어 전환이 없다가, test39 에서 agy 이미지(`file://`)를 허용하자 처음으로 일어남
+- 수정: 카드마다 `FileRefCard` 함수로 나눠 그 안에서 `return`. `return@forEach` 가 SessionPane.kt 에 없도록 시험 추가
+- 빌드가 `mapping.txt` 를 함께 올림
+
+### 2026-12-02: 앱이 열리지 않을 때 원인을 남기는 기능 (0.8.71-test42)
+
+- 증상(사용자): 갑자기 앱이 안 열림. 와이파이가 없어 폰 로그를 못 봄. 앱에는 오류를 남기는 코드가 없었음
+- 추가: `util/CrashReport.kt` 가 죽을 때 원인을 파일에 남기고, 다음 시작에서 앱 화면 대신 기본 화면(`MainActivity.showCrashScreen`)에 보여주며 다운로드 폴더에 `mbta-crash.txt` 로 저장. `그래도 다시 시작` 으로 기록을 지우고 시작
+- 원인을 고친 것은 아님. 이 기능은 확인되지 않았고, 앱이 JVM 오류로 죽을 때만 잡음(시스템이 강제 종료하거나 설치가 안 된 경우는 못 잡음)
+
+### 2026-12-02: 선택지 창을 아래로, 키보드는 기타일 때만 (0.8.71-test41)
+
+- 요청(사용자): 선택지는 아래에 뜨고 위의 대화를 볼 수 있게, 키보드는 접혀 있다가 기타를 고를 때만
+- 가운데 대화상자를 입력창 위에 붙는 패널(최대 300dp)로 바꿈. 직접 입력 칸은 `✎ 기타` 를 고를 때만 열리고 그때 키보드가 올라옴. 질문이 뜰 때 키보드·포커스를 내림
+- 화면 시험 없음(CI 컴파일·단위 테스트만)
+
+### 2026-12-02: 세션 전달 때 이전 대화를 화면에 그대로 (0.8.71-test40)
+
+- 요청(사용자): AI 에게는 대화 전문을 보내도, 내 대화창에는 이전 대화가 그대로 보이게
+- 받는 세션에 이전 대화를 말풍선(같은 순서·글·말하는 사람)으로 복사(`imp_` id). AI 에게 가는 글은 그대로(전문 또는 요약 + 최근 원문). 복사본은 API 연결의 대화 기록에서 뺌. 전문이 담긴 전달 말풍선은 접어서 한 줄로 보이고 누르면 펼침
+- 웹 대화를 다시 읽어 맞추는 코드는 마지막 내 글 기준이라 복사본에 영향 없다고 봤음(코드로만 확인, 폰 미확인)
+- 한계: `스마트 압축` 에서도 요약 전의 전체 대화가 화면에 복사됨(AI 에게 가는 것과 다름)
+
+### 2026-12-02: agy 이미지가 경로만 보임, mermaid (0.8.71-test39)
+
+- 증상(사용자): 안티그래비티 브릿지에서 이미지를 줬는데 경로만 보이고 이미지가 안 보임, mermaid 도 안 됨
+- 원인(실제 agy 로 재현): agy 는 이미지를 `~/.gemini/antigravity-cli/brain/<대화>/` 에 저장하고 답에 `[이름](file:///경로)` 로 알림. 브릿지의 내려받기 허용 규칙이 이름이 `.` 으로 시작하는 폴더를 통째로 막아 파일 확인이 실패 → 앱이 파일 카드를 숨기고 경로 글자만 남김. mermaid 는 코드 상자로만 그리던 것
+- 수정: 브릿지가 agy 의 `brain` 폴더만 허용(사용자가 올린 파일과 생성 미디어만, 로그·기록·인증 토큰은 계속 막음, 시험·실제 확인). `file://` 링크 인식. mermaid 블록을 웹 창에서 mermaid.js(jsDelivr CDN)로 그림, 못 그리면 코드. 브릿지 버전 3
+- 확인 못 함: 앱 화면(와이파이 없어 adb 불가), mermaid 가 앱에서 그려지는 것
+
+### 2026-12-02: 대기열이 앱을 안 보면 안 나가던 것 (0.8.71-test38)
+
+- 요청(사용자): 대기열은 앱을 안 보고 있어도 답이 오면 바로 보내야 함
+- 원인 둘(코드): 답이 끝났을 때 `quickRepliesOf`(답 글 모양으로 질문·선택지를 추측)가 비어 있어야만 다음 글을 보냈음 → 답이 `…할까요?` 로 끝나면 영영 안 나감. 앱이 화면에 없으면 웹 확인 간격이 3초가 아니라 15초
+- 수정: 글 모양 보류 삭제(웹 질문 카드가 실제로 있을 때만 보관). 대기열이 있는 웹 세션은 안 보고 있어도 3초 간격. 앞의 것은 시험으로 확인, 뒤의 것은 폰에서 미확인
+- 남은 것: 대기열은 앱을 완전히 끄면 사라짐(저장하지 않음)
+
+### 2026-12-02: 웹 작업 줄에 고정 문구·틀린 시간 (0.8.71-test37)
+
+- 증상(사용자 캡처): 앱 줄에 `Clauding…` 이 항상 나옴(웹은 그런 문구를 항상 띄우지 않음), 시간이 웹은 `10분 3초`, 앱은 `349분 58초`. 요청은 웹의 진행 표시처럼 보이게 하라는 것이었지 고정 문구가 아니었음
+- 원인: `Clauding…` 을 내가 박아 넣음. 작업 이름은 문서 전체의 마지막 실행 버튼, 시간은 마지막 busy 줄에서 따로 읽어 서로 다른 줄의 값이 섞임
+- 수정: 고정 문구 삭제, 이름·시간을 busy 줄 하나에서만 읽음, 작업 줄이 없으면 `작업 중`. 이름 버튼이 줄 안에 있다는 것은 가정이고 실제 구조는 못 봄(와이파이 없어 adb 불가)
+
+### 2026-12-02: agy 브릿지의 스킬·사용량 (0.8.71-test36)
+
+- 증상(사용자): agy 브릿지에서 스킬이 안 뜨고 사용량도 안 뜸 (agy 에서 `/usage` 하면 다 보임)
+- 스킬: 앱이 CLI 의 명령·스킬을 가져오는 곳은 웹 연결뿐이었음. 브릿지에 `/commands` 추가(agy 는 `/help`·`/skills` 출력, Claude Code 는 `~/.claude` 의 스킬·명령 파일) 하고 `/` 목록에 넣음
+- 사용량: 브릿지는 값을 주고 있었음(`/quota?kind=agy` → 99%). 앱이 시작 때 한 번만 읽어 그때 브릿지가 꺼져 있으면 비어 있었음 → 보는 동안 60초마다 읽음. 실제 화면에서 안 뜬 이유는 확인 못 함
+- 옛 브릿지: 켜져 있던 것은 `~/multi-agent` 의 11월 28일 복사본이었고, 앞서 만든 `브릿지 켜기` 는 응답만 있으면 그대로 뒀음 → `/health` 에 버전을 넣고, 낮으면 끄고 가장 최근에 고친 스크립트로 다시 켬 (이 폰에서 실제로 교체 확인)
+- `scripts/__pycache__` 를 git 에서 지움
+
+### 2026-12-02: 세션 탭 이름이 순서로 바뀌던 것 (0.8.71-test35)
+
+- 증상(사용자): 세션 이름이 `세션 7` 인데 탭에는 `3`
+- 원인: 이름이 `세션 N`·연결 이름·`기본 세션` 이면 저장된 이름 대신 만든 순서 번호(`creationNumbers`)로 다시 계산해 보였음. 가로 화면 목록은 연결 이름으로 보였음
+- 수정: 탭·목록 모두 저장된 이름만 보임 (비었을 때만 `세션`). 계산 함수와 시험을 지움. 이미 저장된 이름은 그대로라 데이터 이전 없음
+
+### 2026-12-02: agy 리모트와 브릿지 켜기 (0.8.71-test34)
+
+- 요청: agy 도 Claude Code 처럼 폴더에서 리모트로 켜고, 브릿지는 Claude Code 도 되며 리모트처럼 세션을 이어가게
+- 정정: 앞서 "agy 에는 리모트가 없다" 고 한 것은 틀렸음 (도움말을 잘라 봄). `agy --remote-control` 이 있고 `https://antigravity.google.com/r/<ID>-v2` 주소를 줌
+- agy: 다시 켜면(`agy --resume <대화> --remote-control`) 같은 대화가 이어지지만 원격 주소는 새로 만들어짐. 주소와 대화·폴더의 연결은 `~/.gemini/antigravity-cli/log/cli-*.log` 에만 있음. `assets/mbta-agy.sh` (start·resume·alive) 를 이 폰의 실제 agy 로 확인(새 폴더 신뢰 자동, 켜짐 확인, 강제 종료 뒤 재실행에서 새 주소와 이전 대화 유지)
+- 버그 수정: 새 세션의 `이 폰에서 실행` 이 Antigravity Remote 연결에서도 `claude remote-control` 을 켜던 것
+- 브릿지: `assets/mbta-bridge.sh` 가 꺼져 있으면 켬(이 폰에서 실제로 확인, 한 번만 켜짐, Claude Code·agy 세션 목록 응답 확인). 앱은 `브릿지 꺼짐` 줄에서 켬. 대화 이어가기는 브릿지가 저장한 CLI 세션 ID 로 이미 됨
+- 확인 못 함: 앱에서의 동작 (와이파이가 없어 adb 불가), antigravity 웹 화면 구조
+
+### 2026-12-02: 앱을 직접 보며 ChatGPT·Claude 채팅 구조 확인 (0.8.71-test33)
+
+- 가상 화면에서 새 Gemini·ChatGPT·Claude 채팅 세션에 짧은 글을 보내 확인. 보내기·답 받기는 셋 다 정상 (test32)
+- 발견: ChatGPT 는 `data-message-author-role`·`.markdown`·`#prompt-textarea` 가 없어졌고(내 글 `data-user-message-bubble`, 답 `data-response-body`, 작업 중 `data-talvt-turn-state`, 중지 `중지`), Claude 채팅은 `.font-claude-response` 가 없어졌음(답 `assistant-message`, 생성 중 `data-is-streaming`, 중지 `응답 중지`). 다시 읽기가 ChatGPT 는 전부, Claude 채팅은 답을 못 읽던 상태
+- 수정: `web-sites.js` 에 두 웹의 새 구조 규칙 추가, 새 구조 표시가 없으면 예전 규칙
+- 확인 못 함: 앱을 껐다 켠 뒤 두 웹의 대화를 다시 읽는지(test33 설치 뒤 확인 필요)
+
+### 2026-12-02: AI 웹별 규칙을 한 파일로 (0.8.71-test32)
+
+- 요청: AI 마다 고유한 규칙으로 읽고 간격 같은 공통 규칙은 묶기, 단순하고 근본적으로
+- `assets/web-sites.js` 에 웹별 대화 읽기·작업 중 판정·중지 버튼. 구조를 확인한 곳은 Claude Code·Gemini, 나머지는 예전 규칙 그대로 옮김
+- Gemini 실기기 구조로 확인해 고친 것: 내 글이 낭독용 제목까지 두 번 읽히던 것(짧은 글은 앱 대화와 짝을 못 찾음), 다시 읽을 때 생각 과정이 섞일 수 있던 것
+- 작업 중 판정을 하나로. 중지는 Claude Code·Gemini 에서 이름이 정확한 버튼. 앱이 시작하지 않은 작업도 생성 중에는 새로고침하지 않음
+
+### 2026-12-02: 웹의 작업 중 상태를 앱에 표시 (0.8.71-test31)
+
+- 요청: Claude 웹처럼 `Clauding`, `실행 중 작업 1개` 를 앱에도
+- Claude Code 웹 구조(가상 화면, 실행 중인 이 대화에서 4번 읽음): `code-working-line` 의 `data-turn-working`, busy `TurnStatus`
+- 웹의 상태를 보는 동안 1초마다 읽어 입력창 위에 표시. 앱이 보낸 요청이 아니어도 보임. 작업 중이면 `초째 멈춤` 을 띄우지 않음
+
+### 2026-12-02: 앱 재시작을 작업 중단으로 보지 않음 (0.8.71-test30)
+
+- 사용자 지적: 앱이 다시 시작해도 작업은 중단된 것이 아님
+- test29 는 다시 읽었을 때 답이 없으면 중단으로 바꿨음. 아직 생성 중일 수 있어 웹·CLI 대화의 중단 판정을 없앰
+- 남은 것: 다시 켠 뒤에는 중지 버튼 등 `보내는 중` 상태까지 되살리지는 않음
+
+### 2026-12-02: 다시 읽기 전에 뜨던 빨간 경고 (0.8.71-test29)
+
+- 증상(사용자): 앱을 다시 켜면 새로고침 전에 `응답 없음 …초` 같은 빨간 경고. 실제로는 다시 읽는 중이고 예전 글이 남은 것
+- 원인(코드): 켜지는 순간 끝나지 않은 답을 중단 오류로 확정. `…초째 멈춤` 은 앱이 화면에 없던 시간도 셈
+- 수정: 웹·CLI 대화는 `이전 답 확인 중` 으로 두고, 다시 읽었는데도 답이 없을 때만 중단 오류. 멈춤 시간은 화면에 돌아온 때부터 다시 셈. 사용자가 본 문구 자체는 재현하지 않음
+
+### 2026-12-02: 글 모양으로 답을 지우던 규칙 제거 (0.8.71-test28)
+
+- 같은 줄, 앞부분이 같은 문단, 시간 표시처럼 보이는 줄, `작업 중` 같은 줄을 지우던 규칙은 실제 답도 지움. 아이콘 글자와 낱자 한자 줄 제거만 남김
+- 가상 화면에서 앱의 읽기 함수로 원본을 뽑아 비교: Claude Code 웹의 화면에 그려진 답(페이지 2곳, 각 2개), Gemini 답 8개에서 지운 규칙에 걸리는 줄 없음
+- 확인 못 함: ChatGPT, Claude 일반 채팅, 받는 중인 답. 시험 중 사용자가 폰에서 앱을 열어 조작을 멈춤
+
+### 2026-12-02: 권한 자동 승인이 추측만으로 승인하던 것 수정 (0.8.71-test27)
+
+- 요청: 근본 대신 겉만 고친 것 찾아 해결
+- 문제(코드 확인): 답 글 모양으로 권한 질문을 추측한 뒤, `run` 등이 글자 일부로 든 버튼도 누르고, 버튼이 없으면 `허용` 을 글로 보냄. 누르기 전에 승인됐다고 표시
+- 수정: 웹에 이름이 정확히 같은 승인 버튼이 있을 때만 누르고, 눌렸을 때만 표시. 글은 보내지 않음. 버튼 선택은 JS 를 따로 실행해 확인, 폰 확인 전
+- test26: 앱을 다시 설치한 뒤 띄운 질문에 답이 돌아옴 (앱에서 답했는지는 사용자 확인 필요)
+- 남은 후보: `webview/WebTextCleaner.kt` (같은 줄·앞부분이 같은 문단·시간처럼 보이는 줄을 지워 실제 답도 지울 수 있음. 사이트별 화면 구조 확인 필요), `chat/QuickReplies.kt` 의 글 모양 권한·선택지 추측 (실제 승인 카드의 화면 구조 필요), CLI `프로세스 활성` 줄을 글에서 골라냄
+
+### 2026-12-02: 질문 카드를 웹 대화의 상태로 다룸 (0.8.71-test26)
+
+- 증상(사용자): 앱이 꺼졌다 켜지면 질문창이 안 뜨고, 보내려 하면 `웹에서 답하라` 며 막음
+- 원인: 질문 카드를 보내는 요청에 딸린 것으로 처리. 보내는 동안만 읽고 답 글에 `<<ASK>>` 로 끼워 저장
+- 수정: 세션별 상태 하나로 두고 보는 동안 1초 확인이 계속 읽음. 차단 안내, 새 글·중지·`×` 때의 자동 건너뛰기, 건너뛰기 확인창을 없앰. 질문 중의 글은 대기열에 보관
+- 확인 못 함: 위 안내가 글이 전달된 뒤에 나온 경위
+
+### 2026-12-01: 알림 줄 모양 통일, 설명 문구 줄임 (0.8.71-test25)
+
+- test25 는 설치만 확인. 가상 화면에서 터치가 먹지 않아 새 모양은 보지 못함
+- test23 방식으로 사용자의 약 25만 토큰 터미널 세션이 22:23 에 다시 켜져 `connected` 상태이고 그 뒤 답을 마친 것을 기록으로 확인
+- 요청: UI 일관성, 불필요한 설명을 줄이고 배치와 짧은 표시로 알 수 있게
+- 입력창 위 알림(연결 끊김·답변 멈춤·질문·권한)을 `NoticeBar` 한 모양으로(짧은 상태 + 오른쪽 버튼)
+- 화면의 긴 안내 문구를 줄임. 전부 허용·재시도 중복·질문 닫힘·삭제·앱 설치 권한·Termux 외부 앱 허용의 경고는 짧게 남김. AI 에게 보내는 글은 그대로
+
+### 2026-12-01: `재실행` 줄 위치와 로딩 표시 (0.8.71-test24)
+
+- 요청: 다른 경고처럼 아래에 두고, 진행 문구 대신 버튼에 로딩 표시
+- 입력창 위 `답변이 …초째 그대로예요` 자리에 같은 모양으로 옮김. 누르면 연결이 돌아올 때까지 버튼이 로딩 표시(그동안 2초마다 확인, 켜진 뒤 60초가 지나도 안 바뀌면 버튼 복귀). 실패 이유는 계속 보여줌
+
+### 2026-12-01: 터미널에서 켠 리모트 세션도 `재실행` (0.8.71-test23)
+
+- 증상(사용자 캡처): `재실행` 이 `Session … has no environment` 로 실패
+- 원인: Termux 에서 `claude` 를 켜고 `/remote-control` 한 세션은 `claude remote-control` 서버 세션이 아니라 `--session-id` 로 열 수 없음. test22 는 서버 세션만 시험했음
+- 수정: 기록의 `entrypoint` 가 `cli` 면 `script` 가상 터미널에서 `claude --resume <대화 ID> --remote-control`. 요약 선택창은 환경 변수로 끔. 다른 터미널에서 실행 중인 대화는 열지 않음. 보관(archived) 상태도 끊김으로 봄
+- 실제 대화형 시험 세션으로 확인: 정상 종료(보관)·강제 종료 뒤에 같은 세션 주소로 다시 연결, 암호 단어를 답함, 실행 중이면 열지 않음
+- test23 를 설치해 가상 화면에서 확인: `/exit` 10초 뒤 `재실행` 줄이 뜸, 누르면 Termux 에서 가상 터미널로 켜지고 줄이 사라짐, 앱에서 보낸 글에 이전 대화를 바탕으로 답함
+- 확인 못 함: 큰 대화에서 선택창이 실제로 안 뜨는지, 사용자의 실패했던 세션, Termux 앱 자체를 종료한 상태
+
+### 2026-12-01: 끊긴 Claude Code 리모트 세션 `재실행` (0.8.71-test22)
+
+- 요청: 앱에서 작업하다 Termux 나 리모트가 꺼지면 `재실행` 버튼으로 같은 경로·대화를 이어서 작업
+- 끊김 확인: 보이는 Claude Code 웹 세션만 10초마다 `/v1/sessions/{ID}` 의 `connection_status` 를 읽음
+- 실행: `mbta-rc.sh --resume <ID>` 가 `~/.claude` 의 기록에서 작업 폴더·마지막 권한 모드를 찾아 `claude remote-control --session-id` 실행. 서버 없이 남은 작업 프로세스는 끔
+- Termux 에서 실제 시험 세션으로 확인: 연결 중이면 새로 안 켬, 서버·작업 프로세스를 강제 종료한 뒤와 서버만 죽인 뒤에 같은 폴더·같은 로컬 대화 ID 로 다시 연결됨. 서버를 죽인 뒤 `connection_status` 가 약 2분 안에 `disconnected` 로 바뀜 (claude-code-remote 도구로 확인)
+- test22 를 설치해 가상 화면에서 시험 세션으로 확인: 프로세스를 강제 종료하면 `재실행` 줄이 뜸(한 번 재서 75초), 누르면 Termux 에서 다시 켜지고 줄이 사라짐, 다시 연결한 세션이 끊기 전에 알려 준 암호 단어를 답함
+- 확인 못 함: Termux 앱 자체를 종료한 상태, 같은 폴더에 다른 서버가 정상으로 켜진 경우, 정상 종료(Ctrl+C)한 서버의 세션, 오래(몇 시간 이상) 지난 세션
+
+### 2026-12-01: 기록에서 읽은 답으로 앞 턴의 답도 바로잡음 (0.8.71-test21)
+
+- 증상(사용자 캡처, 가상 화면에서 앱 직접 확인): `근본적으로 살펴서 고쳐` 의 답에 작업 알림 뒤에 이어진 답 세 개가 없음. 그 답은 test19 로 보내던 중 test20 설치로 앱이 다시 켜져, 앱에 저장된 앞부분은 화면에서 읽은 글이었음
+- 원인: 합치기는 앱의 답이 읽은 답의 앞부분일 때만, 그리고 마지막 턴만 바꿈. 글 모양이 다르거나 그 뒤에 턴이 더 있으면 영영 반영되지 않음
+- 기록에서 읽은 글(id `log_`)은 빠짐없는 원본으로 보고, 마지막 사용자 글부터 뒤로 사용자 글끼리 짝지어 답이 다르면 기록의 답으로 바꿈(짝이 안 맞는 곳에서 멈춤, 기록에 답이 없는 턴은 앱의 글 유지). 화면에서 읽은 글은 예전 규칙 그대로
+
+### 2026-12-01: Claude Code 웹 대화를 화면 대신 기록 API 로 읽음 (0.8.71-test20)
+
+- 증상(사용자 화면 캡처): 작업 알림 뒤에 이어진 답 "맞습니다. 폰에서 직접 재 봤습니다…"가 웹에는 있는데 앱에는 없음. 1초 확인은 돌고 있었음
+- 원인: Claude Code 웹은 보이는 곳 근처의 줄(약 10개)만 화면에 그림. 도구 줄이 많은 답에서는 마지막 내 글이 그려지지 않아, 앱이 화면에서 읽은 답의 뒷부분을 앱 대화의 어디에 붙일지 찾지 못하고 버림. 보내는 중에 읽은 답도 같은 이유로 앞부분이 빠질 수 있음
+- 웹이 대화를 받아 오는 `/v1/sessions/<세션>/events` 를 페이지 안에서 같은 로그인으로 부름(헤더 `anthropic-beta: ccr-byoc-2025-07-29`, `x-organization-uuid` 는 쿠키 `lastActiveOrg`). 사람이 보낸 글과 답의 글만 남기고(도구 실행·결과, 하위 작업, `isSynthetic`, 중단 표시 제외) 한 답은 하나로 합침. 지난번 뒤의 기록만 이어서 받음
+- 1초 확인·새로고침은 이 기록을 먼저 쓰고, 못 읽으면 예전처럼 화면을 읽음. 보낸 답은 끝났을 때 마지막 내 글이 보낸 글이면 그 뒤의 답 전체를 최종 답으로 씀(8초 안에 못 읽으면 화면 글)
+- 답에 도구 단계 이름(`Read measurement result` 등)은 더 이상 들어가지 않음. 웹 화면이 진행 중에 바꿔 보여 주는 글 대신 실제 답 글이 들어옴
+- 폰의 실제 페이지에서 코드를 실행해, 앱에 빠졌던 답까지 18개 글(사용자 9)로 읽히는 것을 확인. 앱 설치 시험은 아님. 이미 앱에 저장된 예전 답(단계 이름 포함)은 글이 달라 자동으로 바뀌지 않을 수 있음
+
+### 2026-12-01: Claude Code 웹 보내기 버튼 찾기, 전송 실패 진단 (0.8.71-test19)
+
+- 전송 실패 안내(입력창에 글 19자가 남고 `보내기` 버튼이 30초 내내 비활성)를 조사. 폰 앱의 현재 세션 페이지에서 앱과 같은 방법으로 글을 넣어 보니 편집기에 들어가고 버튼은 활성(빈 입력에서도 활성). 따라서 그때는 웹이 그 세션의 전송을 막은 상태였던 것으로 보임. 실패한 세션 페이지는 이미 닫혀 있어 원인은 미확인
+- 진단에 웹의 안내 문구(`role=alert`·`status`)를 덧붙여 다음 실패 때 막힌 이유를 볼 수 있게 함
+- 도구 버튼 `백그라운드에서 실행: <명령 설명>` 은 설명에 send·run 이 들어가면 보내기 버튼으로 잡힐 수 있어 제외하고, 이름이 정확히 `보내기`·`Send` 인 버튼을 먼저 찾게 함. 폰 확인 전
+
+### 2026-12-01: 진행 표시를 화면 구조로 제외, 배터리 최적화 표시 (0.8.71-test18)
+
+- adb·CDP로 폰 앱의 Claude Code 웹 창을 직접 봄: 진행 중인 단계는 `data-cds="TurnStatus"` `data-state="busy"` 요소이고, 같은 글 두 줄은 반짝이 효과 복제본(`data-cds-shimmer-clone`), 시간은 그 안의 경과 시간 표시였음. 아래쪽 작업 줄(`code-working-line`)은 이미 빼고 있었음
+- 진행 중인 `TurnStatus`, 반짝이 복제본, `TurnStatus` 안의 낭독 알림(`role=status`)을 읽지 않게 하고, test17의 글자 모양으로 지우던 코드는 삭제. 고친 코드를 폰의 실제 페이지에 넣어 진행 줄은 빈 글, 끝난 단계는 이름 한 번으로 읽히는 것을 확인 (앱 설치 시험은 아님)
+- 설정의 배터리 최적화: 허용 창 직후에 상태를 읽던 것을 앱 화면으로 돌아올 때마다 다시 읽게 함. 폰 확인 전
+- 같은 시각 폰에서 Claude Code 웹 전송 실패 안내(보내기 버튼 비활성, 59회 시도)가 한 번 나옴 (test19 항목 참고)
+- test18 을 adb 로 설치함 (versionCode 145 확인)
+
+### 2026-12-01: 보고 있는 세션을 1초마다 확인 (0.8.71-test17, 사용자 요청)
+
+- 앱이 화면에 있을 때 보고 있는 세션(분할 화면은 두 창)을 앞의 확인이 끝나고 1초 뒤 다시 확인. 웹은 새로고침 없이 열린 화면을 읽고, 화면 글의 길이가 같으면 대화를 다시 읽지 않음. 보내는 중·웹 창 작업 중·오케스트레이션 세션은 제외. 창이 없으면 한 번 열어 읽음
+- 쓰는 중인 답은 조금 늘어도 반영
+- 같은 버전에 포함: Claude Code 웹의 진행 표시(`생각 중` 두 줄 + `11초`, 사용자 화면 캡처)가 답 본문에 섞이던 것을 제외. 웹 화면 구조는 보지 못해 글 모양이 정확히 같을 때만 지움
+- 한계: 다른 기기에서 바뀐 내용이 새로고침 없이 웹 화면에 나타나는지는 사이트에 달려 있고 확인하지 못함. 새로고침은 앱 시작·30초 뒤 복귀·탭 누를 때만. 폰 확인 전
+
+### 2026-12-01: 앱을 다시 켰을 때 대화가 갱신되지 않던 문제 (0.8.71-test16, 사용자 보고)
+
+- 원인(코드 기준, 폰에서 재현하지 않음): 갱신이 탭을 눌렀을 때만 실행됨 / 웹은 최근 40개만 읽는데 읽은 수가 저장된 수보다 많아야 붙여서 긴 대화는 갱신 불가 / 중단 표시가 된 답은 개수가 같아 그대로 / 새로 연 화면은 다 뜨기 전에 읽을 수 있음
+- 수정: 앱 시작·30초 넘게 나갔다 돌아올 때 보고 있는 세션을 다시 읽음. 개수 대신 마지막 사용자 글의 위치를 맞춰 반영(`chat/RemoteMerge.kt`, 위치를 못 찾으면 바꾸지 않음). 새로 연 화면은 두 번 같게 읽힐 때까지 대기. Claude 불러오기도 받을 때와 같은 방식으로 읽음
+- 한계: 읽는 순간 웹이 아직 답하는 중이면 그때까지의 글만 반영되고, 다시 탭을 누르거나 돌아올 때 이어서 갱신. 마지막 내 글이 웹의 최근 40개 안에 없으면 바꾸지 않음
+
+### 2026-12-01: 목록·인용·제목 안의 수식 (0.8.71-test15, 코드 검토에서 발견)
+
+- test14 는 따로 한 줄인 수식이 목록 첫 내용·인용·제목에 있으면 `\[ \]` 글자로 보였음(추출 스크립트를 실행해 출력 확인). 이 위치에서는 문장 속 수식 `\( \)` 으로 넘기게 수정. 폰 확인 전
+
+### 2026-12-01: 답변의 수식을 그림으로 표시 (0.8.71-test14, 사용자 요청)
+
+- 추출: 웹의 `data-math` 또는 KaTeX `annotation` 에 LaTeX 원문이 있으면 `\(…\)`·`\[…\]` 로 넘기고, 없으면 test13 의 한 줄 글자. `data-math` 는 공개된 Gemini 용 스크립트가 읽는 속성이며 이 폰의 화면에서는 직접 확인하지 못함
+- 표시: `ru.noties:jlatexmath-android:0.2.0` (`ui/MathText.kt`). 해석하지 못한 식은 원문을 글자로 보여줌. 복사하면 LaTeX 원문. 터미널(CLI) 출력은 바꾸지 않음
+- 라이선스: 라이브러리는 GPLv2, 소스 머리말에 링크 예외 조항이 있음. R8 에서 라이브러리 클래스는 제외(`proguard-rules.pro`)
+- 한글은 라이브러리 소스상 폰 글꼴로 그림. 실제 화면은 확인하지 못함
+- 이미 저장된 메시지는 바뀌지 않음. Claude 일반 채팅의 대화 불러오기는 이전 방식 그대로
+
+### 2026-12-01: Gemini 수식·링크 (0.8.71-test13, 사용자 보고)
+
+- 증상: Gemini 답의 수식이 기호마다 줄이 바뀌고 두 번 나옴(화면 캡처), 링크가 잘 안 됨
+- 원인(코드 기준): 수식은 낭독용 MathML 과 화면용 글자 조각을 `innerText` 등으로 둘 다 읽음. 목록·굵은 글씨가 없는 답과 대화 불러오기는 `innerText` 로 읽어 링크 주소가 빠짐
+- 수정: 수식은 MathML 을 한 줄 유니코드로 변환(없으면 `data-math` 의 LaTeX 원문), 링크·수식이 있는 답과 표의 칸, 불러온 ChatGPT·Gemini 답을 구조대로 읽음
+- JS 시험 81개 통과. 폰에서 2026-12-01 사용자 확인("된다"). 불러오기·ChatGPT 를 따로 확인했는지는 모름. 이미 저장된 메시지는 바뀌지 않음
+
+### 2026-12-01: 세션 전달 화면을 탭으로 구분 (0.8.71-test12, 사용자 요청)
+
+- 사용자 의견: 위의 열린 세션 목록이 아래 새 세션 목록보다 눈에 띄지 않아 사용법이 모호함. 설명 대신 배치로 보여줄 것
+- `열린 세션` / `새 세션` 탭으로 나누고, 두 탭에 공통인 전달 방식은 아래에 고정. 설명 글 삭제
+- 열린 세션도 눌러서 고른 뒤 `전달` 버튼 (이전에는 누르면 바로 전달). 열린 세션이 없으면 `새 세션` 탭으로 열림
+- CI 빌드까지만 확인, 화면은 폰에서 미확인
+
+### 2026-12-01: 세션 전달을 새 세션 만들기와 같은 방식으로 (0.8.71-test11, 사용자 요청)
+
+- 전달 버튼이 새 세션 창을 그대로 엶: 일반·Orch 생성, 기존 세션 불러오기, 폰에서 실행이 같은 코드. 위에 전달 방식과 `열린 세션에 전달` 목록(같은 프로젝트)이 붙음
+- 사용자 선택: **원래 세션은 그대로 남김**. 현재 세션의 AI를 바꾸고 대화를 비우던 방식과 AI 선택 목록은 삭제. 받는 세션의 기존 대화 뒤에 붙고, 응답 중이면 대기열에 들어감
+- 요약하는 동안은 원래 세션에 머물고 전달할 때 받는 세션으로 이동 (그 사이 다른 세션으로 옮겼으면 그대로). 기존 세션 불러오기는 대화를 다 읽은 뒤 전달
+- 새 세션을 만든 뒤 요약에 실패하거나 중지하면 빈 새 세션은 남음
+- Kotlin 단위 시험은 CI, 화면은 폰에서 미확인
+
+### 2026-12-01: 받은 답을 전달 실패로 알리던 문제 (0.8.71-test10)
+
+- 폰에서 확인 (test9 로 받은 화면·진단 로그, 설치 버전은 따로 확인하지 않음): 앱에서 `~/testremote` 폰 세션이 만들어지고 답을 받음, 웹 화면에 `권한 무시` 표시
+- 같은 시험에서 새 대화의 `ㅎㅇㅎㅇ` 는 웹이 답했는데 앱은 `NOT_DELIVERED`
+- 원인: 전달 확인 때 영문·숫자·완성형 한글만 남겨 낱자 한글이 모두 지워짐 (다른 나라 글자·기호만 보낸 글도 같음). JS 시험으로 재현 후 수정. 폰 재확인 전
+
+### 2026-12-01: 앱에서 권한·설정 안내 (0.8.71-test9, 사용자 요청)
+
+- 요청은 앱이 권한까지 주는 것. 앱이 혼자 할 수 없음: 안드로이드 권한은 사용자가 허용 창에서 승인해야 하고, `allow-external-apps` 는 Termux 전용 저장소의 파일
+- 구현: 허용하면 `생성` 을 다시 누르지 않고 이어서 진행, 거부하면 `앱 설정 열기`, 설정 때문에 실패하면 `설정 명령 복사하고 Termux 열기` (붙여넣고 Enter 는 사용자가 함)
+- 설정 명령은 JS 시험으로 확인(두 번 실행해도 한 줄). 버튼 화면은 폰에서 미확인
+- 이 폰은 2026-12-01 사용자 요청으로 `allow-external-apps = true` 를 켬
+
+### 2026-12-01: 작업 폴더가 없으면 만들기 (0.8.71-test8, 사용자 요청)
+
+- 새 빈 폴더에서는 실제 claude 가 `Workspace not trusted` 로 거부함. 사용자 선택: **앱이 새로 만든 폴더만 자동 신뢰** (`~/.claude.json`). 원래 있던 폴더의 신뢰 설정은 바꾸지 않고, 신뢰 전이면 승인 방법을 안내
+- 기록 실패(설정 파일이 깨짐 등)면 덮어쓰지 않고 방금 만든 빈 폴더를 지움
+- Termux 에서 실제 claude 로 확인: 새 폴더 생성 → 신뢰 기록 → 서버 주소 수신. 시험 서버·폴더·신뢰 기록은 삭제함
+- test7 폰 시도: 앱의 요청이 Termux 까지 갔으나 `allow-external-apps` 가 꺼져 있어 거부됨. 설정 뒤 앱에서의 동작은 미확인
+
+### 2026-12-01: 새 리모트 세션에서 폰 서버 자동 시작 (0.8.71-test7, 사용자 요청)
+
+- Claude Code 웹 새 세션에 `이 폰에서 실행` 추가: 작업 폴더와 권한 모드를 고르면 Termux 에서 `claude remote-control` 서버를 확인·시작하고, 그 서버 주소로 새 세션을 만듦. 서버를 끄는 버튼은 없음
+- 처음 한 번 필요: `~/.termux/termux.properties` 의 `allow-external-apps=true`, MbtA 의 Termux 명령 실행 권한
+- 실제 claude 로 확인: 직접 켠 서버가 `폰-MbtA` 로 연결됨. **한 폴더에는 서버 하나만** 켜져 충돌을 바로 안내 (스크립트로 확인)
+- 가짜 claude 로만 확인: 스크립트의 정상 시작·재사용. 앱 → Termux 실행, 서버 주소로 연 화면에서 폰 세션이 만들어지는지는 미확인
+
+### 2026-12-01: 질문 카드 전체 재작성 (사용자 결정)
+
+코드 점검에서 확인한 구조 문제:
+
+- `removeCardLines` 가 답변 전체에서 선택지와 같은 줄·숫자만 있는 줄을 지움
+- 답할 때 순번만 보내 같은 질문인지 확인하지 않음
+- 단일·복수 선택을 읽지 않고 앱은 항상 복수 선택
+- 선택 상태를 확인하지 않고 눌러 해제될 수 있음
+- 카드를 해석 방법 5개로 추측하며 같은 코드가 읽기·답 전송에 두 벌, 실제 카드 해석 시험 없음
+- 새 메시지·중지 때 남은 질문을 확인 없이 건너뜀
+- 질문 감시는 `REMOTE_WEB` 응답 중에만 함. CLI 질문은 첫 질문만 선택창으로 표시
+
+계획: ① 실제 카드 구조 확보(단일·복수·질문 2개) ② 해석 코드 하나로 통합 ③ 같은 질문인지 확인하고 원하는 선택 상태로 맞춤 ④ 단일 선택은 하나만 ⑤ 답변 줄 삭제 제거 ⑥ 건너뛰기 전에 확인
+
+- 0.8.71-test6: ②~⑥ 구현. 읽기·답 전송이 같은 해석 코드를 씀, 사용자가 본 질문과 다르면 누르지 않음, 선택 상태를 맞춤, 단일 선택은 하나만, 답변 줄 삭제 처리 제거(웹에서 읽을 때 질문 카드 영역만 제외), 새 메시지·Keep going 전에 건너뛸지 확인, 남은 카드가 있으면 닫지 않고 보내지 않음. 작업 중지는 이전처럼 카드를 닫음
+  - 2026-12-01 사용자 폰 확인: "잘되네" (시험 항목별 결과는 따로 받지 않음)
+  - 실제 구조를 본 것은 **단일 선택 카드뿐**. 복수 선택 구분(radio 표시가 없으면 복수)과 `기타` 입력칸은 추정
+  - 남은 것: CLI 질문의 첫 질문만 선택창 표시, 일반 Claude 채팅은 질문 감시 안 함
+- 0.8.71-test5: ①용 진단판. 질문 카드가 뜨면 구조를 저장해 진단 로그에 붙임 (동작 수정 없음)
+
+### 2026-12-01: 0.8.71-test4
+
+- 중간에 한자 질문창이 뜨는 문제: 질문 카드를 읽을 때 아이콘 글꼴 글자·낱자 한자 줄을 거르지 않았고(일반 답변은 거름), 답을 누르는 중의 카드를 새 질문으로 읽었을 것으로 판단. 글자를 거르고, 답을 누르는 동안에는 카드를 읽지 않음
+- 단일·복수 선택 구분을 위해 답할 때 선택지 화면 구조를 진단 로그에 남김
+
+### 2026-12-01: 0.8.71-test3
+
+- test2 진단 로그로 원인 확인: ① 복수 선택은 첫 선택 뒤 그 버튼의 이름을 읽을 수 없어, 다음 질문으로 넘어간 것으로 잘못 판단하고 중단 (test2 의 판정 방식 결함) ② `기타`는 글자 없는 `aria-label=기타` 버튼인데 다른 요소를 누름
+- 수정: 처음 카드에 질문 글과 건너뛰기 버튼이 남았는지로 판단, `기타` 버튼을 aria-label 로 찾음, 선택+직접 입력은 선택지를 누른 뒤 입력칸에 글만 넣음
+- `기타`를 누른 뒤 열리는 입력칸의 구조는 아직 못 봄. 폰 확인 아직
+
+### 2026-12-01: 0.8.71-test2
+
+- 웹 질문 카드 답 전송 (원인 미확인, 실제 화면 구조는 못 봄): 누를 때마다 카드를 다시 읽고, 카드가 넘어간 것을 확인해야 성공으로 알림. 실패하면 단계와 카드 구조를 진단 로그에 남김. 가짜 카드 시험 6개 추가
+- 폰 확인 아직
+
+### 2026-12-01: 0.8.71-test1
+
+- 세션을 길게 눌러 끌어 순서 이동 (세로 상단 탭, 가로 왼쪽 목록). 순서는 저장됨
+- 이름 없는 세션의 번호는 위치가 아니라 만든 순서로 표시해 옮겨도 따라감. 세션을 삭제하면 이전처럼 번호가 당겨짐
+- 수정: 웹 질문 카드에 질문이 2개면 첫 답을 보낸 뒤 두 번째 질문창이 앱에 안 뜸. 코드에서 질문창을 메시지 단위로 숨기던 것을 확인하고, 질문 내용까지 구분하게 바꿈 (실제 웹 카드로는 미재현)
+- CI 에서 JS 시험, Kotlin 단위 테스트, 릴리즈 APK 빌드 성공. 설치와 폰 확인은 아직 (와이파이가 없어 adb 연결 못 함)
+
+### 2026-11-30 ~ 12-01: v0.8.70 ([#24](https://github.com/mbt030809-debug/multi-agent/pull/24))
+
+- Keep going을 대기열 없이 바로 보냄. Claude Code 웹은 작업을 멈추지 않고 끼워넣음
+- Claude 웹의 명령·스킬을 `/` 뒤에 입력한 이름으로 실시간 검색
+- Gemini·Claude effort 선택. Gemini는 용도 이름 대신 모델 이름 표시
+- 눈알 버튼은 지금 세션의 웹을 열고, 보고 있는 세션의 웹은 닫지 않음
+- 답변의 제목·목록·표·굵은 글씨를 살려 표시
+- 수정: Gemini 새 대화의 질문이 답처럼 보임, 웹 화면이 뜨기 전에 사진 첨부, 화면 분할 두 번째 창의 동작이 첫 번째 세션에 적용됨
+- 내부 정리: 대화 실행·상태 저장 구조 분리, 단위 테스트 추가
+- Gemini 모델 이름의 `()` 안쪽이 빠져 모델을 구분할 수 없던 문제: `4 Neon`·`4 Hydrogen` 표시로 해결 (2026-12-01 사용자 확인)
+- 보류했던 답 잘림(이전 Gemini 답이 `PyTorch`만 남음)과 설치 링크가 앱에 안 뜨던 문제: 해결 (2026-12-01 사용자 확인)
+- 폰에서 확인: Gemini 모델 이름·effort, Gemini 사진 첨부 1장, 스킬 검색, 눈알, Claude Code 웹 effort, Keep going 끼워넣기 1회
+
+### 2026-11-29: v0.8.68 ~ v0.8.69
+
+- v0.8.68 ([#20](https://github.com/mbt030809-debug/multi-agent/pull/20)): 메인이 지휘하고 서브 결과를 검토하는 방식으로 오케스트레이션 개편. 작업이 끝난 웹 창 닫기, ChatGPT·Claude 웹 답변 읽기 수정, 상태 마크 새 디자인, AI 요청 통로 통합, 자동 검사 추가
+- v0.8.69 ([#21](https://github.com/mbt030809-debug/multi-agent/pull/21)~[#23](https://github.com/mbt030809-debug/multi-agent/pull/23)): 앱 아이콘 교체
+
+### 2026-11-28: v0.8.47 무렵 ~ v0.8.67 ([#1](https://github.com/mbt030809-debug/multi-agent/pull/1)~[#19](https://github.com/mbt030809-debug/multi-agent/pull/19))
+
+- 웹 세션 분리·동시 실행, 기존 세션 불러오기, 설정 화면 개편, 가로모드 사이드바
+- 웹 질문 카드 연동, 모델·effort 전환, 사용 한도 표시, 대기열
+- 오케스트레이션 웹 자동화, Gemini 전송 문제 수정, 백그라운드 실행 유지
+- v0.8.67: API effort 전달, 중지·오류 처리 개선, 브리지 토큰 지원 (기본값에서는 강제하지 않음)
+
+### 2026-11-27: v0.8.x 초기
+
+- 로컬 브리지(Claude Code·Antigravity), 모델 선택, WebView 입력 수정, `main` 푸시 시 APK 릴리즈 자동 게시
+
+버전별 상세 내용은 `git log`와 [GitHub 릴리즈](https://github.com/mbt030809-debug/multi-agent/releases)에 있습니다.

@@ -15,15 +15,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ViewAgenda
@@ -45,6 +47,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,32 +55,34 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AiConnection
-import com.mbta.app.model.Project
-import com.mbta.app.model.SplitMode
+import com.mbta.app.model.SessionNavEntry
+import com.mbta.app.model.groupSessionsByFolder
+import com.mbta.app.ui.common.EffortDropdownChip
+import com.mbta.app.ui.common.ModelDropdownMenu
+import com.mbta.app.ui.common.rememberDynamicModels
 import com.mbta.app.model.availableEffortsFor
 import com.mbta.app.model.availableModelsFor
 import com.mbta.app.model.defaultModelFor
 import com.mbta.app.model.labelIn
 
-/** 가로모드 좌측 패널: 프로젝트 · 도구 · 세션 목록 · 모델/effort 선택 */
+/** 가로모드 좌측 패널: 도구 · 폴더 자동 묶음 세션 목록 · 모델/effort 선택 */
 @Composable
 internal fun LandscapeSidebar(
-    projects: List<Project>,
-    activeProject: Project,
     sessions: List<AgentSession>,
+    sortMode: com.mbta.app.model.SessionSortMode = com.mbta.app.model.SessionSortMode.MANUAL,
+    expandedFolderKey: String?,
+    activeFolderKey: String? = null,
+    onToggleFolder: (String) -> Unit,
+    onFolderClick: (SessionNavEntry.FolderGroup) -> Unit,
+    onMoveSession: (String, String) -> Unit,
+    onMoveSessionEnd: () -> Unit,
     enabledConnections: List<AiConnection>,
     primarySession: AgentSession?,
-    secondarySession: AgentSession?,
-    splitMode: SplitMode,
     sendingMap: Map<String, Boolean>,
     unreadDoneSessions: Map<String, Boolean>,
-    onSelectProject: (Project) -> Unit,
-    onNewProject: () -> Unit,
-    onEditProject: () -> Unit,
+    webQuestionMap: Map<String, String>,
     onSearch: () -> Unit,
-    onGit: () -> Unit,
-    onFanOut: () -> Unit,
-    onCycleSplit: () -> Unit,
+    onOrchestration: () -> Unit = {},
     onSettings: () -> Unit,
     onSelectSession: (AgentSession) -> Unit,
     onDeleteSession: (AgentSession) -> Unit,
@@ -86,135 +91,140 @@ internal fun LandscapeSidebar(
     onSelectEffort: (AgentSession, AiConnection, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var showProjectMenu by remember { mutableStateOf(false) }
+    val navEntries = remember(sessions, sortMode) { groupSessionsByFolder(sessions, sortMode) }
     Column(
         modifier = modifier
             .width(224.dp)
             .fillMaxHeight()
             .background(MaterialTheme.colorScheme.surface)
     ) {
-        // 프로젝트
-        Box(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { showProjectMenu = true }
-            ) {
-                Text(
-                    text = activeProject.name,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                Icon(Icons.Default.ArrowDropDown, contentDescription = "프로젝트 선택", modifier = Modifier.size(18.dp))
-            }
-            DropdownMenu(expanded = showProjectMenu, onDismissRequest = { showProjectMenu = false }) {
-                projects.forEach { proj ->
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                proj.name,
-                                fontWeight = if (proj.id == activeProject.id) FontWeight.Bold else FontWeight.Normal
-                            )
-                        },
-                        onClick = {
-                            showProjectMenu = false
-                            onSelectProject(proj)
-                        }
-                    )
-                }
-                HorizontalDivider()
-                DropdownMenuItem(text = { Text("+ 새 프로젝트") }, onClick = { showProjectMenu = false; onNewProject() })
-                DropdownMenuItem(text = { Text("현재 프로젝트 편집") }, onClick = { showProjectMenu = false; onEditProject() })
-            }
-        }
-
-        // 도구 아이콘
+        // 도구 아이콘 (검색·설정)
         Row(
-            modifier = Modifier.padding(horizontal = 4.dp),
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onSearch, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Default.Search, contentDescription = "통합 검색 · 핀", modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.Search, contentDescription = "통합 검색", modifier = Modifier.size(18.dp))
             }
-            if (activeProject.workDir.isNotBlank()) {
-                IconButton(onClick = onGit, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Default.Code, contentDescription = "Git · Diff · CI", modifier = Modifier.size(18.dp))
-                }
-            }
-            if (enabledConnections.size >= 2) {
-                IconButton(onClick = onFanOut, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Default.CompareArrows, contentDescription = "동시 비교", modifier = Modifier.size(18.dp))
-                }
-            }
-            IconButton(onClick = onCycleSplit, modifier = Modifier.size(32.dp)) {
-                val icon = when (splitMode) {
-                    SplitMode.SINGLE -> Icons.Default.ViewAgenda
-                    SplitMode.SPLIT_VERTICAL -> Icons.Default.ViewStream
-                    SplitMode.SPLIT_HORIZONTAL -> Icons.Default.ViewColumn
-                }
-                Icon(icon, contentDescription = "화면 분할", modifier = Modifier.size(18.dp))
+            IconButton(onClick = onOrchestration, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Default.AccountTree, contentDescription = "폴더 오케스트레이션", modifier = Modifier.size(18.dp))
             }
             IconButton(onClick = onSettings, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Default.Settings, contentDescription = "설정", modifier = Modifier.size(18.dp))
             }
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f), modifier = Modifier.padding(top = 4.dp))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
 
-        // 세션 목록
+        // 세션 목록 (같은 폴더 2개 이상 자동 묶음, 1개면 단독 세션)
+        val listState = rememberLazyListState()
+        val reorder = rememberDragReorderState(
+            listState = listState,
+            canMove = { key -> sessions.any { it.id == key } },
+            onMove = onMoveSession
+        )
         LazyColumn(
-            modifier = Modifier.weight(1f),
+            state = listState,
+            modifier = Modifier.weight(1f).reorderContainer(reorder, Orientation.Vertical, onMoveSessionEnd),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            itemsIndexed(sessions, key = { _, s -> s.id }) { idx, sess ->
-                val conn = enabledConnections.find { it.id == sess.connectionId }
-                val isSelected = if (splitMode == SplitMode.SINGLE) {
-                    sess.id == primarySession?.id
-                } else {
-                    sess.id == primarySession?.id || sess.id == secondarySession?.id
-                }
-                Surface(
-                    onClick = { onSelectSession(sess) },
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    border = BorderStroke(
-                        1.dp,
-                        if (isSelected) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        SessionStatusBadge(sess, conn, sendingMap[sess.id] == true, unreadDoneSessions[sess.id] == true)
-                        ProviderMarkIcon(connection = conn, size = 19.dp)
-                        val t = sess.title.trim()
-                        val isDefault = t.isBlank() || t.matches(Regex("^세션\\s*\\d+$")) || t == "기본 세션" ||
-                            (conn != null && t == conn.name.trim())
-                        Text(
-                            text = if (isDefault) (conn?.labelIn(enabledConnections) ?: "${idx + 1}") else t,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Icon(
-                            Icons.Default.Close,
-                            contentDescription = "세션 삭제",
-                            modifier = Modifier.size(15.dp).clickable { onDeleteSession(sess) },
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
-                        )
+            navEntries.forEach { entry ->
+                when (entry) {
+                    is SessionNavEntry.Single -> {
+                        val sess = entry.session
+                        item(key = sess.id) {
+                            SidebarSessionRow(
+                                sess = sess,
+                                enabledConnections = enabledConnections,
+                                isSelected = activeFolderKey == null && sess.id == primarySession?.id,
+                                sending = sendingMap[sess.id] == true,
+                                unreadDone = unreadDoneSessions[sess.id] == true,
+                                hasQuestion = sess.id in webQuestionMap,
+                                onSelect = {
+                                    expandedFolderKey?.let(onToggleFolder)
+                                    onSelectSession(sess)
+                                },
+                                onDelete = { onDeleteSession(sess) },
+                                modifier = Modifier.fillMaxWidth().reorderItem(reorder, sess.id, Orientation.Vertical)
+                            )
+                        }
+                    }
+                    is SessionNavEntry.FolderGroup -> {
+                        val isExpanded = expandedFolderKey == entry.folderKey
+                        val isFolderSelected = activeFolderKey == entry.folderKey
+                        val hasActive = isFolderSelected || (activeFolderKey == null && entry.sessions.any { it.id == primarySession?.id })
+                        item(key = entry.key) {
+                            Surface(
+                                onClick = { onFolderClick(entry) },
+                                shape = RoundedCornerShape(9.dp),
+                                color = if (hasActive) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.20f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (hasActive) MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    FolderStatusBadge(entry.sessions, sendingMap, unreadDoneSessions, webQuestionMap)
+                                    Row(
+                                        modifier = Modifier.weight(1f).alpha(if (hasActive) 1f else 0.52f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            painter = androidx.compose.ui.res.painterResource(
+                                                id = if (isExpanded) com.mbta.app.R.drawable.ic_folder_open_navy
+                                                else com.mbta.app.R.drawable.ic_folder_navy
+                                            ),
+                                            contentDescription = null,
+                                            tint = Color.Unspecified,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "${entry.label} (${entry.sessions.size})",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (hasActive) MaterialTheme.colorScheme.onPrimaryContainer
+                                            else MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Icon(
+                                            Icons.Default.ArrowDropDown,
+                                            contentDescription = if (isExpanded) "폴더 접기" else "폴더 펼치기",
+                                            modifier = Modifier
+                                                .size(18.dp)
+                                                .clickable { onToggleFolder(entry.folderKey) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (isExpanded) {
+                            items(entry.sessions, key = { it.id }) { sess ->
+                                SidebarSessionRow(
+                                    sess = sess,
+                                    enabledConnections = enabledConnections,
+                                    isSelected = activeFolderKey == null && sess.id == primarySession?.id,
+                                    sending = sendingMap[sess.id] == true,
+                                    unreadDone = unreadDoneSessions[sess.id] == true,
+                                    hasQuestion = sess.id in webQuestionMap,
+                                    onSelect = { onSelectSession(sess) },
+                                    onDelete = { onDeleteSession(sess) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 10.dp)
+                                        .reorderItem(reorder, sess.id, Orientation.Vertical)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -231,7 +241,7 @@ internal fun LandscapeSidebar(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = "새 하위 세션", modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.Add, contentDescription = "새 세션", modifier = Modifier.size(16.dp))
                         Text("새 세션", fontSize = 12.sp)
                     }
                 }
@@ -249,41 +259,90 @@ internal fun LandscapeSidebar(
 }
 
 @Composable
+private fun SidebarSessionRow(
+    sess: AgentSession,
+    enabledConnections: List<AiConnection>,
+    isSelected: Boolean,
+    sending: Boolean,
+    unreadDone: Boolean,
+    hasQuestion: Boolean,
+    onSelect: () -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val conn = enabledConnections.find { it.id == sess.connectionId }
+    Surface(
+        onClick = onSelect,
+        shape = RoundedCornerShape(9.dp),
+        color = if (isSelected) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.92f)
+        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.20f),
+        border = BorderStroke(
+            1.dp,
+            if (isSelected) MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+            else MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)
+        ),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            SessionStatusBadge(sess, conn, sending, unreadDone, hasQuestion)
+            Row(
+                modifier = Modifier.weight(1f).alpha(if (isSelected) 1f else 0.52f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ProviderMarkIcon(connection = conn, size = 19.dp)
+                Text(
+                    text = sess.title.trim().ifBlank { "세션" },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    Icons.Default.Close,
+                    contentDescription = "세션 삭제",
+                    modifier = Modifier.size(15.dp).clickable { onDelete() },
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun SidebarModelPicker(
     session: AgentSession,
     connection: AiConnection,
     onSelectModel: (AgentSession, AiConnection, String) -> Unit,
     onSelectEffort: (AgentSession, AiConnection, String) -> Unit
 ) {
-    var dynamicModels by remember(connection.id) { mutableStateOf<List<String>>(emptyList()) }
     var showModel by remember { mutableStateOf(false) }
-    var loadingModels by remember(connection.id) { mutableStateOf(false) }
-    var staleModels by remember(connection.id) { mutableStateOf(false) }
     val isWeb = connection.usesHiddenWebBridge()
-    // 웹은 메뉴를 열 때마다 읽음 (그리기만 해도 웹 메뉴가 열리지 않게)
-    LaunchedEffect(connection.id, showModel) {
-        if (!isWeb || showModel) {
-            if (isWeb) dynamicModels = emptyList()
-            loadingModels = true
-            staleModels = false
-            val read = com.mbta.app.network.AiApiClient.fetchAvailableModels(
-                connection, com.mbta.app.model.webSessionKey(connection.id, session.id)
-            ) { dynamicModels = it }
-            staleModels = read.isEmpty() && dynamicModels.isNotEmpty() && isWeb
-            if (!staleModels) dynamicModels = read
-            loadingModels = false
-        }
-    }
-    val models = dynamicModels.ifEmpty { availableModelsFor(connection) }
+    val dyn = rememberDynamicModels(connection, session.id, showModel)
+    val models = dyn.models.ifEmpty { availableModelsFor(connection) }
     if (models.isEmpty() && !isWeb) return
     val activeModel = session.selectedModel.ifBlank { connection.model.ifBlank { defaultModelFor(connection) } }
     val efforts = availableEffortsFor(connection, activeModel, models)
+    val displayModel = if (isWeb && session.selectedModel.isBlank()) {
+        "웹 기본"
+    } else if (efforts.isNotEmpty() && com.mbta.app.model.extractParenEffort(activeModel).isNotBlank()) {
+        com.mbta.app.model.stripParenEffort(activeModel)
+    } else {
+        activeModel
+    }
     val activeEffort = when {
         session.selectedEffort.isNotBlank() && efforts.any { it.equals(session.selectedEffort, ignoreCase = true) } -> session.selectedEffort
+        com.mbta.app.model.extractParenEffort(activeModel).isNotBlank() -> com.mbta.app.model.extractParenEffort(activeModel)
         efforts.any { it.equals("medium", ignoreCase = true) } -> "medium"
         else -> efforts.firstOrNull().orEmpty()
     }
-    var showEffort by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -296,7 +355,7 @@ private fun SidebarModelPicker(
                 modifier = Modifier.clickable { showModel = true }
             ) {
                 Text(
-                    text = "${if (isWeb && session.selectedModel.isBlank()) "웹 기본" else activeModel} ▾",
+                    text = "$displayModel ▾",
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.primary,
                     maxLines = 1,
@@ -304,73 +363,32 @@ private fun SidebarModelPicker(
                     modifier = Modifier.widthIn(max = 130.dp).padding(horizontal = 7.dp, vertical = 3.dp)
                 )
             }
-            DropdownMenu(expanded = showModel, onDismissRequest = { showModel = false }) {
-                if (isWeb) {
-                    DropdownMenuItem(
-                        text = { Text("웹 기본", fontSize = 13.sp) },
-                        onClick = { showModel = false; onSelectModel(session, connection, "") }
-                    )
-                    if (models.isEmpty()) {
-                        DropdownMenuItem(text = { Text(
-                            com.mbta.app.network.AiApiClient.webListNotice(
-                                com.mbta.app.model.webSessionKey(connection.id, session.id), loadingModels, "웹에서 모델 목록을 읽지 못함"
-                            ),
-                            fontSize = 12.sp
-                        ) }, enabled = false, onClick = {})
-                    }
-                }
-                val listStatus = com.mbta.app.network.AiApiClient.webListStatus(loadingModels, staleModels)
-                if (isWeb && models.isNotEmpty() && listStatus != null) {
-                    DropdownMenuItem(text = { Text(listStatus, fontSize = 11.sp) }, enabled = false, onClick = {})
-                }
-                models.forEach { m ->
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                m,
-                                fontWeight = if (m == activeModel) FontWeight.Bold else FontWeight.Normal,
-                                fontSize = 13.sp
-                            )
-                        },
-                        onClick = { showModel = false; onSelectModel(session, connection, m) }
-                    )
-                }
-            }
+            ModelDropdownMenu(
+                expanded = showModel,
+                onDismiss = { showModel = false },
+                connection = connection,
+                sessionId = session.id,
+                models = models,
+                activeModel = activeModel,
+                loading = dyn.loading,
+                stale = dyn.stale,
+                onSelectModel = { onSelectModel(session, connection, it) }
+            )
         }
         if (connection.readsWebEffort()) {
             WebEffortChip(connection, com.mbta.app.model.webSessionKey(connection.id, session.id), session.selectedEffort, 11.sp) {
                 onSelectEffort(session, connection, it)
             }
         } else if (efforts.isNotEmpty()) {
-            Box {
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
-                    modifier = Modifier.clickable { showEffort = true }
-                ) {
-                    Text(
-                        text = "$activeEffort ▾",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
-                    )
-                }
-                DropdownMenu(expanded = showEffort, onDismissRequest = { showEffort = false }) {
-                    efforts.forEach { ef ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    ef,
-                                    fontWeight = if (ef.equals(activeEffort, ignoreCase = true)) FontWeight.Bold else FontWeight.Normal,
-                                    fontSize = 13.sp
-                                )
-                            },
-                            onClick = { showEffort = false; onSelectEffort(session, connection, ef) }
-                        )
-                    }
-                }
-            }
+            EffortDropdownChip(
+                efforts = efforts,
+                activeEffort = activeEffort,
+                fontSize = 11.sp,
+                cornerRadius = 6.dp,
+                horizontalPadding = 7.dp,
+                verticalPadding = 3.dp,
+                onSelectEffort = { onSelectEffort(session, connection, it) }
+            )
         }
     }
 }

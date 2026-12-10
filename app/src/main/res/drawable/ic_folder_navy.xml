@@ -1,0 +1,18 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- 뒤쪽 탭 (깊은 네이비) -->
+    <path
+        android:fillColor="#2B3A55"
+        android:pathData="M3,6C3,4.9 3.9,4 5,4H9.6C10.1,4 10.6,4.2 11,4.6L12.4,6H19C20.1,6 21,6.9 21,8V10H3V6Z" />
+    <!-- 앞쪽 몸체 (톤다운 네이비) -->
+    <path
+        android:fillColor="#415A77"
+        android:pathData="M2.5,9.5C2.5,8.4 3.4,7.5 4.5,7.5H19.5C20.6,7.5 21.5,8.4 21.5,9.5V18C21.5,19.1 20.6,20 19.5,20H4.5C3.4,20 2.5,19.1 2.5,18V9.5Z" />
+    <!-- 은은한 상단 하이라이트 -->
+    <path
+        android:fillColor="#5C7696"
+        android:pathData="M4.5,7.5H19.5C20.6,7.5 21.5,8.4 21.5,9.5V10.1C21.5,9.2 20.6,8.5 19.5,8.5H4.5C3.4,8.5 2.5,9.2 2.5,10.1V9.5C2.5,8.4 3.4,7.5 4.5,7.5Z" />
+</vector>

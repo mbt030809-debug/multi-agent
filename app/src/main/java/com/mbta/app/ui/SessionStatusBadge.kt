@@ -87,24 +87,39 @@ private fun StatusIcon(description: String, color: Color, mark: Mark, rotation: 
     }
 }
 
+private fun isSessionWorking(sess: AgentSession, sending: Boolean): Boolean {
+    val last = sess.messages.lastOrNull()
+    return sending || (last != null && com.mbta.app.model.InterruptedMessages.isChecking(last))
+}
+
+private fun hasPendingQuestion(sess: AgentSession, isWorking: Boolean, webQuestion: Boolean): Boolean {
+    if (webQuestion) return true
+    if (isWorking) return false
+    val last = sess.messages.lastOrNull() ?: return false
+    if (QuestionDismissals.contains(last.id)) return false
+    return last.role == MessageRole.ASSISTANT && !last.isError &&
+        detectQuestionPrompt(last.content, structuredOnly = true)?.webCard == false
+}
+
 /** 세션 상태 마크(배경 없이 색을 마크에 넣음): 진행중(파랑 회전 화살표) / 오류(빨강 !) / 질문(주황 ?) / 완료 미확인(초록 체크) / 확인함(회색 초승달) */
 @Composable
 internal fun SessionStatusBadge(
     sess: AgentSession,
     conn: AiConnection?,
     sending: Boolean,
-    unreadDone: Boolean
+    unreadDone: Boolean,
+    webQuestion: Boolean = false
 ) {
     val last = sess.messages.lastOrNull()
-    val hasQuestion = remember(last?.id, last?.content, sending) {
-        !sending && last != null && last.role == MessageRole.ASSISTANT && !last.isError &&
-            detectQuestionPrompt(
-                last.content,
-                structuredOnly = conn?.endpointUrl?.lowercase()?.let { it.contains("/claude") || it.contains("claude.ai") } == true
-            ) != null
+    val isWorking = isSessionWorking(sess, sending)
+    QuestionDismissals.load(androidx.compose.ui.platform.LocalContext.current)
+    // '무시'한 질문은 ? 표시도 내림
+    val ignored = last != null && QuestionDismissals.contains(last.id)
+    val hasQuestion = remember(last?.id, last?.content, isWorking, ignored, webQuestion) {
+        hasPendingQuestion(sess, isWorking, webQuestion)
     }
     when {
-        sending -> {
+        isWorking -> {
             val rot by rememberInfiniteTransition(label = "spin").animateFloat(
                 initialValue = 0f,
                 targetValue = 360f,
@@ -118,5 +133,59 @@ internal fun SessionStatusBadge(
         hasQuestion -> StatusIcon("질문", Color(0xFFF59E0B), QuestionMark)
         unreadDone -> StatusIcon("완료", Color(0xFF22C55E), CheckMark)
         else -> StatusIcon("대기", Color(0xFF8B90A5), MoonMark)
+    }
+}
+
+/**
+ * 폴더 그룹 왼쪽 상태 배지: 하위 세션 중 대기(달)를 제외한 활성 상태 색상을 원으로 분할 표시.
+ * - 활성 없음: 미표시 / 1개: 단색 원 / 2개(?·!): 반반 원 / 3개(작업중·?·!): 3등분 원
+ */
+@Composable
+internal fun FolderStatusBadge(
+    sessions: List<AgentSession>,
+    sendingMap: Map<String, Boolean>,
+    unreadDoneSessions: Map<String, Boolean>,
+    webQuestionMap: Map<String, String>
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    QuestionDismissals.load(context)
+    val colors = remember(sessions, sendingMap.toMap(), unreadDoneSessions.toMap(), webQuestionMap.keys.toSet()) {
+        var hasWorking = false
+        var hasQuestion = false
+        var hasError = false
+        var hasUnread = false
+        sessions.forEach { sess ->
+            val last = sess.messages.lastOrNull()
+            val isWorking = isSessionWorking(sess, sendingMap[sess.id] == true)
+            val hasQ = hasPendingQuestion(sess, isWorking, sess.id in webQuestionMap)
+            when {
+                isWorking -> hasWorking = true
+                last?.isError == true -> hasError = true
+                hasQ -> hasQuestion = true
+                unreadDoneSessions[sess.id] == true -> hasUnread = true
+            }
+        }
+        buildList {
+            if (hasWorking) add(Color(0xFF3B82F6))   // 작업중: 파랑
+            if (hasQuestion) add(Color(0xFFF59E0B))  // ?: 노랑
+            if (hasError) add(Color(0xFFEF4444))     // !: 빨강
+            if (hasUnread) add(Color(0xFF22C55E))    // 완료 미읽음: 초록
+        }
+    }
+    if (colors.isEmpty()) return
+    androidx.compose.foundation.Canvas(modifier = Modifier.size(11.dp)) {
+        if (colors.size == 1) {
+            drawCircle(color = colors[0])
+        } else {
+            val sweep = 360f / colors.size
+            colors.forEachIndexed { idx, color ->
+                drawArc(
+                    color = color,
+                    startAngle = -90f + idx * sweep,
+                    sweepAngle = sweep,
+                    useCenter = true
+                )
+            }
+        }
     }
 }

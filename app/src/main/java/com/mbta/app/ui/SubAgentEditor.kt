@@ -173,7 +173,7 @@ internal fun OrchLimits(maxRounds: Int, onMaxRounds: (Int) -> Unit, sensitivity:
             }
         }
         Text(
-            "작은 작업은 메인이 직접 처리합니다. 웹 서브는 하나씩 실행합니다.",
+            "웹 서브는 하나씩 실행",
             fontSize = 10.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

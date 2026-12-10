@@ -37,40 +37,41 @@ import androidx.compose.ui.unit.sp
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.ChatMessage
 import com.mbta.app.model.MessageRole
-import com.mbta.app.model.Project
+import com.mbta.app.model.folderDisplayName
+import com.mbta.app.model.normalizedFolderKey
 
 private data class SearchHit(
-    val project: Project?,
+    val folderLabel: String,
     val session: AgentSession,
     val message: ChatMessage
 )
 
 @Composable
 fun GlobalSearchDialog(
-    projects: List<Project>,
-    activeProjectId: String,
+    activeFolderKey: String,
     sessions: List<AgentSession>,
-    onSelectHit: (projectId: String, sessionId: String) -> Unit,
+    onSelectHit: (sessionId: String) -> Unit,
     onDismiss: () -> Unit
 ) {
     var query by remember { mutableStateOf("") }
-    var filterMode by remember { mutableStateOf(0) } // 0 = 전체, 2 = 현재 프로젝트
+    var filterMode by remember { mutableStateOf(0) } // 0 = 전체, 2 = 현재 폴더
 
-    val projectById = remember(projects) { projects.associateBy { it.id } }
-    val hits = remember(query, filterMode, sessions, activeProjectId) {
+    val hits = remember(query, filterMode, sessions, activeFolderKey) {
         val q = query.trim().lowercase()
         val out = mutableListOf<SearchHit>()
         sessions.forEach { sess ->
-            if (filterMode == 2 && sess.projectId != activeProjectId) return@forEach
-            val proj = projectById[sess.projectId]
+            val sessFolder = sess.groupFolderKey()
+            if (filterMode == 2 && activeFolderKey.isNotBlank() && sessFolder != normalizedFolderKey(activeFolderKey)) return@forEach
+            val folderName = folderDisplayName(sessFolder)
             sess.messages.asReversed().forEach { msg ->
                 if (msg.role == MessageRole.SYSTEM) return@forEach
                 val matchesQuery = q.isEmpty() ||
                     msg.content.lowercase().contains(q) ||
                     sess.title.lowercase().contains(q) ||
+                    folderName.lowercase().contains(q) ||
                     msg.agentName.lowercase().contains(q)
                 if (matchesQuery) {
-                    out.add(SearchHit(proj, sess, msg))
+                    out.add(SearchHit(folderName, sess, msg))
                 }
             }
         }
@@ -96,11 +97,13 @@ fun GlobalSearchDialog(
                         onClick = { filterMode = 0 },
                         label = { Text("전체", fontSize = 11.sp) }
                     )
-                    FilterChip(
-                        selected = filterMode == 2,
-                        onClick = { filterMode = 2 },
-                        label = { Text("현재 프로젝트", fontSize = 11.sp) }
-                    )
+                    if (activeFolderKey.isNotBlank()) {
+                        FilterChip(
+                            selected = filterMode == 2,
+                            onClick = { filterMode = 2 },
+                            label = { Text("현재 폴더 (${folderDisplayName(activeFolderKey)})", fontSize = 11.sp) }
+                        )
+                    }
                 }
                 if (hits.isEmpty()) {
                     Text(
@@ -124,7 +127,7 @@ fun GlobalSearchDialog(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
-                                        onSelectHit(hit.session.projectId, hit.session.id)
+                                        onSelectHit(hit.session.id)
                                         onDismiss()
                                     }
                             ) {
@@ -134,7 +137,7 @@ fun GlobalSearchDialog(
                                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
                                         Text(
-                                            text = "${hit.project?.name ?: "프로젝트"} · ${hit.session.title}",
+                                            text = if (hit.folderLabel.isNotBlank()) "📁 ${hit.folderLabel} · ${hit.session.title}" else hit.session.title,
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = MaterialTheme.colorScheme.primary,

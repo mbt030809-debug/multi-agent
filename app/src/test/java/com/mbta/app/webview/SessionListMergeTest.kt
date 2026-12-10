@@ -1,5 +1,6 @@
 package com.mbta.app.webview
 
+import com.mbta.app.model.ExternalSessionItem
 import org.junit.Assert.assertEquals
 import org.junit.Test
 

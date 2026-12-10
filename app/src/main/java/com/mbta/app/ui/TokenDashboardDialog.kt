@@ -85,7 +85,7 @@ fun TokenDashboardDialog(
 
                 if (connections.isEmpty()) {
                     Text(
-                        text = "설정에서 AI 또는 CLI 연결을 등록하면 에이전트별 토큰 사용량이 표시됩니다.",
+                        text = "연결 없음",
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -104,8 +104,7 @@ fun TokenDashboardDialog(
                             val customLim = usage.customLimit
                             val remPctFloat: Float? = when {
                                 usage.quotaPercent != null -> usage.quotaPercent.toFloat().coerceIn(0f, 100f)
-                                customLim != null && customLim > 0L -> (((customLim - usage.totalTokens).coerceAtLeast(0L).toDouble() / customLim.toDouble()) * 100.0).toFloat().coerceIn(0f, 100f)
-                                else -> null
+                                else -> com.mbta.app.model.customRemainingPercent(customLim, usage.totalTokens)?.toFloat()
                             }
                             val weeklyPct: Int? = remember(usage.quotaLabel) {
                                 Regex("주간\\s*(\\d{1,3})%").find(usage.quotaLabel)?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 100)

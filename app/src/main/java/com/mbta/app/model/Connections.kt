@@ -151,17 +151,13 @@ fun availableModelsFor(connection: AiConnection): List<String> {
     return availableModelsFor(connection.kind)
 }
 
-private val parenEffortRegex = Regex("\\s*\\((Low|Medium|High|Max)\\)\\s*$", RegexOption.IGNORE_CASE)
+private val parenEffortRegex = Regex("\\s*\\((Low|Medium|High|XHigh|Max)\\)\\s*$", RegexOption.IGNORE_CASE)
 
 fun stripParenEffort(model: String): String = model.replace(parenEffortRegex, "").trim()
 
 fun extractParenEffort(model: String): String =
     parenEffortRegex.find(model)?.groupValues?.getOrNull(1)?.trim().orEmpty()
 
-/**
- * effort가 모델 이름의 "(Low/Medium/High)" 변형으로 표현되는 연결(Antigravity 등)에서,
- * 별도로 고른 effort를 모델 이름에 반영한다. 변형이 없으면 모델을 그대로 돌려준다.
- */
 /** 새 설정의 기본 모델. 웹 연결은 비워서 웹 화면에 설정된 모델을 그대로 사용 (앱의 모델 이름은 웹과 다를 수 있음) */
 fun initialModelFor(connection: AiConnection): String =
     if (connection.usesHiddenWebBridge()) "" else connection.model.ifBlank { defaultModelFor(connection) }
@@ -170,6 +166,10 @@ fun initialModelFor(connection: AiConnection): String =
 fun unsetModelLabel(connection: AiConnection): String =
     if (connection.usesHiddenWebBridge()) "웹 기본" else "기본"
 
+/**
+ * effort가 모델 이름의 "(Low/Medium/High)" 변형으로 표현되는 연결(Antigravity 등)에서,
+ * 별도로 고른 effort를 모델 이름에 반영한다. 변형이 없으면 모델을 그대로 돌려준다.
+ */
 fun modelWithEffort(model: String, effort: String, available: List<String>): String {
     if (model.isBlank() || effort.isBlank()) return model
     if (extractParenEffort(model).isNotBlank()) return model
@@ -192,7 +192,7 @@ fun availableEffortsFor(
         .mapNotNull { extractParenEffort(it).ifBlank { null } }
         .distinct()
     if (variantEfforts.size >= 2) {
-        val order = listOf("Low", "Medium", "High", "Max")
+        val order = listOf("Low", "Medium", "High", "XHigh", "Max")
         return variantEfforts.sortedBy { e -> order.indexOfFirst { it.equals(e, ignoreCase = true) }.let { if (it < 0) 99 else it } }
     }
     val urlLower = connection.endpointUrl.lowercase()
@@ -213,8 +213,8 @@ fun availableEffortsFor(
             } else emptyList()
         }
         ConnectionKind.CLAUDE_API -> {
-            // 모든 Claude 모델이 thinking budget 을 지원한다고 가정 (AiApiClient.claudeThinkingBudget 와 일치)
-            if (com.mbta.app.network.AiApiClient.claudeSupportsThinking(mLower)) {
+            // thinking budget 지원 모델만 칩을 표시 (AiApiClient.claudeThinkingBudget 와 일치)
+            if (claudeSupportsThinking(mLower)) {
                 listOf("low", "medium", "high")
             } else emptyList()
         }
@@ -236,8 +236,8 @@ fun defaultEndpointFor(kind: ConnectionKind): String = when (kind) {
     ConnectionKind.CLAUDE_API -> "https://api.anthropic.com/v1/messages"
     ConnectionKind.OPENAI_API -> "https://api.openai.com/v1/chat/completions"
     ConnectionKind.GEMINI_API -> "https://generativelanguage.googleapis.com/v1beta"
-    ConnectionKind.TERMUX_CLI -> "http://127.0.0.1:8765/exec"
-    ConnectionKind.REMOTE_CONTROL -> "http://127.0.0.1:8765/claude"
+    ConnectionKind.TERMUX_CLI -> "$LOCAL_BRIDGE_BASE/exec"
+    ConnectionKind.REMOTE_CONTROL -> "$LOCAL_BRIDGE_BASE/claude"
 }
 
 fun defaultContextLimitForKind(kind: ConnectionKind): Long? = when (kind) {
@@ -246,16 +246,6 @@ fun defaultContextLimitForKind(kind: ConnectionKind): Long? = when (kind) {
     ConnectionKind.GEMINI_WEB, ConnectionKind.GEMINI_API -> 1_000_000L
     ConnectionKind.REMOTE_CONTROL, ConnectionKind.REMOTE_WEB -> 1_000_000L
     else -> null
-}
-
-fun defaultContextLimitFor(connection: AiConnection): Long? {
-    val lower = connection.endpointUrl.lowercase()
-    if ((connection.kind == ConnectionKind.REMOTE_CONTROL || connection.kind == ConnectionKind.REMOTE_WEB) &&
-        (lower.contains("/claude") || lower.contains("claude.ai"))
-    ) {
-        return 200_000L
-    }
-    return defaultContextLimitForKind(connection.kind)
 }
 
 data class DetectedConnection(
@@ -342,7 +332,44 @@ fun autoDetectConnection(rawInput: String): DetectedConnection {
     }
 }
 
+/** 로컬 브릿지 연결의 CLI 종류 ("agy" 또는 "claude") */
+fun AiConnection.bridgeKind(): String =
+    if (endpointUrl.lowercase().contains("/agy")) "agy" else "claude"
+
+/** AI 브랜드별 그룹 이름 (Claude / Gemini · Antigravity / ChatGPT / 기타 · CLI) */
+fun AiConnection.brandGroup(): String {
+    val lowerUrl = endpointUrl.lowercase()
+    val lowerName = name.lowercase()
+    return when {
+        kind == ConnectionKind.CLAUDE_WEB || kind == ConnectionKind.CLAUDE_API ||
+            lowerUrl.contains("claude") || lowerUrl.contains("/claude") || lowerName.contains("claude") -> "Claude"
+        kind == ConnectionKind.GEMINI_WEB || kind == ConnectionKind.GEMINI_API ||
+            lowerUrl.contains("gemini") || lowerUrl.contains("antigravity") || lowerUrl.contains("/agy") ||
+            lowerName.contains("gemini") || lowerName.contains("antigravity") || lowerName.contains("agy") -> "Gemini · Antigravity"
+        kind == ConnectionKind.CHATGPT_WEB || kind == ConnectionKind.OPENAI_API ||
+            lowerUrl.contains("chatgpt") || lowerUrl.contains("openai") ||
+            lowerName.contains("chatgpt") || lowerName.contains("openai") || lowerName.contains("gpt") -> "ChatGPT"
+        else -> "기타 · CLI"
+    }
+}
+
+private val BRAND_GROUP_ORDER = listOf("Claude", "Gemini · Antigravity", "ChatGPT", "기타 · CLI")
+
+fun List<AiConnection>.groupedByBrand(): List<Pair<String, List<AiConnection>>> {
+    val map = groupBy { it.brandGroup() }
+    return BRAND_GROUP_ORDER.mapNotNull { g -> map[g]?.takeIf { it.isNotEmpty() }?.let { g to it } }
+}
+
 private fun normalizeUrl(raw: String, defaultScheme: String = "https://"): String {
     if (raw.isBlank()) return defaultScheme
     return if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "$defaultScheme$raw"
 }
+
+/** thinking 미지원 구형 Claude(3.5 이하) 제외 */
+fun claudeSupportsThinking(model: String): Boolean {
+    val m = model.lowercase()
+    return m.contains("claude") && !Regex("claude-3-(5|haiku|opus|sonnet)|claude-3\\.5|claude-2|claude-instant").containsMatchIn(m)
+}
+
+/** Termux CLI 브리지(scripts/mbta-bridge.py) 주소. 포트를 바꾸면 브리지의 ThreadingHTTPServer 주소도 함께 바꿈 */
+const val LOCAL_BRIDGE_BASE = "http://127.0.0.1:8765"

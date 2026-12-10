@@ -21,6 +21,24 @@ class MarkdownTest {
     }
 
     @Test
+    fun formulasBecomeBlocksAndSpans() {
+        assertEquals(
+            listOf(
+                MdBlock.Paragraph("식"),
+                MdBlock.Formula("a = \\frac{1}{2}"),
+                MdBlock.Formula("b\n+ c"),
+                MdBlock.Paragraph("\\[1] 참고")
+            ),
+            Markdown.blocks("식\n\\[a = \\frac{1}{2}\\]\n\\[\nb\n+ c\n\\]\n\\[1] 참고")
+        )
+        assertEquals(listOf(MdBlock.Paragraph("\\[a\\] 와 \\[b\\]")), Markdown.blocks("\\[a\\] 와 \\[b\\]"))
+        assertEquals(
+            listOf(MdSpan("값 "), MdSpan("R_{보정}", bold = true, math = true), MdSpan(" 임", bold = true)),
+            Markdown.spans("값 **\\(R_{보정}\\) 임**")
+        )
+    }
+
+    @Test
     fun tableNeedsDividerLine() {
         assertEquals(
             listOf(MdBlock.Table(listOf(listOf("A", "B"), listOf("1", "2")))),
@@ -37,9 +55,11 @@ class MarkdownTest {
                 MdSpan("굵게 ", bold = true),
                 MdSpan("a_b", bold = true, code = true),
                 MdSpan(" "),
-                MdSpan("링크", link = "https://a.com/x")
+                MdSpan("링크", link = "https://a.com/x"),
+                MdSpan(" "),
+                MdSpan("파일", link = "file:///sdcard/a.txt")
             ),
-            Markdown.spans("앞 **굵게 `a_b`** [링크](https://a.com/x)")
+            Markdown.spans("앞 **굵게 `a_b`** [링크](https://a.com/x) [파일](file:///sdcard/a.txt)")
         )
         assertEquals(listOf(MdSpan("2 ** 3 ** 4")), Markdown.spans("2 ** 3 ** 4"))
     }

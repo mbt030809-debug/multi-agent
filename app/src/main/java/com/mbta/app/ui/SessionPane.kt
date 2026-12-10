@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.StartOffset
 import androidx.compose.animation.core.animateFloat
@@ -14,6 +15,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.border
@@ -34,11 +36,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -50,17 +54,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.GppMaybe
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.ViewAgenda
+import androidx.compose.material.icons.filled.ViewColumn
+import androidx.compose.material.icons.filled.ViewStream
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -79,6 +89,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -93,6 +104,8 @@ import androidx.compose.ui.res.painterResource
 import com.mbta.app.chat.attMarkerRegex
 import com.mbta.app.chat.codeFenceRegex
 import com.mbta.app.chat.detectQuestionPrompt
+import com.mbta.app.chat.dismissKey
+import com.mbta.app.chat.toggleChoice
 import com.mbta.app.chat.parseAskMarker
 import com.mbta.app.chat.stripAttMarker
 import com.mbta.app.R
@@ -104,8 +117,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.repeatOnLifecycle
+import com.mbta.app.agent.AgentGateway
 import com.mbta.app.agent.stripAskMarker
+import com.mbta.app.model.InterruptedMessages
+import com.mbta.app.agent.withAskMarker
+import com.mbta.app.chat.AttachmentEntry
+import com.mbta.app.chat.CollapsibleMessageParser
 import com.mbta.app.chat.HandoffText
+import com.mbta.app.chat.ProgressLogSection
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AgentTokenUsage
 import com.mbta.app.model.AiConnection
@@ -115,8 +135,12 @@ import com.mbta.app.model.ConnectionKind
 import com.mbta.app.model.CustomSkill
 import com.mbta.app.model.MessageRole
 import com.mbta.app.model.Project
+import com.mbta.app.ui.common.EffortDropdownChip
+import com.mbta.app.ui.common.ModelDropdownMenu
+import com.mbta.app.ui.common.rememberDynamicModels
 import com.mbta.app.model.availableEffortsFor
 import com.mbta.app.model.availableModelsFor
+import com.mbta.app.model.bridgeKind
 import com.mbta.app.model.defaultModelFor
 import com.mbta.app.model.displayLabel
 import com.mbta.app.model.extractParenEffort
@@ -127,188 +151,113 @@ import com.mbta.app.model.readsWebEffort
 import com.mbta.app.model.stripParenEffort
 import com.mbta.app.model.usesHiddenWebBridge
 import com.mbta.app.network.GitBridgeClient
-import com.mbta.app.webview.HeadlessWebBridge
+import com.mbta.app.model.WebQueries
+import com.mbta.app.webview.WebHost
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.IntOffset
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-internal data class MsgAttachment(val name: String, val mime: String, val size: Long, val thumbPath: String)
-
-internal fun parseAttMarker(text: String): List<MsgAttachment> {
-    val body = attMarkerRegex.find(text)?.groupValues?.getOrNull(1) ?: return emptyList()
-    return runCatching {
-        val arr = org.json.JSONArray(body)
-        (0 until arr.length()).map { i ->
-            val o = arr.getJSONObject(i)
-            MsgAttachment(o.optString("n"), o.optString("m"), o.optLong("s"), o.optString("t"))
-        }
-    }.getOrDefault(emptyList())
-}
-
-internal fun buildAttMarker(list: List<MsgAttachment>): String {
-    if (list.isEmpty()) return ""
-    val arr = org.json.JSONArray()
-    list.forEach { a ->
-        arr.put(org.json.JSONObject().put("n", a.name).put("m", a.mime).put("s", a.size).put("t", a.thumbPath))
-    }
-    return "\n<<ATT>>$arr<</ATT>>"
-}
-
-/** 이미지 첨부는 앱 내부 저장소에 작은 썸네일을 만들어 말풍선에 보여줌 */
-private fun makeAttachmentThumb(context: android.content.Context, bytes: ByteArray): String {
-    return runCatching {
-        val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-        var sample = 1
-        while (opts.outWidth / sample > 1024 || opts.outHeight / sample > 1024) sample *= 2
-        val bmp = android.graphics.BitmapFactory.decodeByteArray(
-            bytes, 0, bytes.size,
-            android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
-        ) ?: return ""
-        val dir = java.io.File(context.filesDir, "att_thumbs").apply { mkdirs() }
-        val f = java.io.File(dir, "${java.util.UUID.randomUUID()}.jpg")
-        f.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, it) }
-        // 확대 보기용 원본 보관 (같은 이름 + .orig)
-        runCatching { java.io.File(dir, f.nameWithoutExtension + ".orig").writeBytes(bytes) }
-        f.absolutePath
-    }.getOrDefault("")
-}
-
-@Composable
-private fun MessageAttachmentStrip(atts: List<MsgAttachment>) {
-    var zoomPath by remember { mutableStateOf<String?>(null) }
-    Column(
-        modifier = Modifier.padding(bottom = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        atts.forEach { a ->
-            val bmp = remember(a.thumbPath) {
-                if (a.thumbPath.isNotBlank()) {
-                    runCatching { android.graphics.BitmapFactory.decodeFile(a.thumbPath)?.asImageBitmap() }.getOrNull()
-                } else null
-            }
-            if (bmp != null) {
-                androidx.compose.foundation.Image(
-                    bitmap = bmp,
-                    contentDescription = a.name,
-                    contentScale = androidx.compose.ui.layout.ContentScale.Fit,
-                    modifier = Modifier
-                        .widthIn(max = 240.dp)
-                        .heightIn(max = 220.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { zoomPath = a.thumbPath }
-                )
-            } else {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f)
-                ) {
-                    Text(
-                        text = "📎 ${a.name}${if (a.size > 0) " · ${formatBytes(a.size)}" else ""}",
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                }
-            }
-        }
-    }
-    val zp = zoomPath
-    if (zp != null) {
-        val orig = java.io.File(zp.removeSuffix(".jpg") + ".orig")
-        val zb = remember(zp) { decodeSampled(if (orig.exists()) orig.absolutePath else zp, null, 4096) }
-        if (zb != null) ZoomImageDialog(zb) { zoomPath = null }
-    }
-}
-
-/** 큰 이미지는 긴 변이 maxSide 이하가 되도록 샘플링해 디코딩 (파일 경로 또는 바이트) */
-internal fun decodeSampled(path: String?, bytes: ByteArray?, maxSide: Int): androidx.compose.ui.graphics.ImageBitmap? = runCatching {
-    val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    if (path != null) android.graphics.BitmapFactory.decodeFile(path, o) else android.graphics.BitmapFactory.decodeByteArray(bytes!!, 0, bytes.size, o)
-    var sample = 1
-    while (o.outWidth / sample > maxSide || o.outHeight / sample > maxSide) sample *= 2
-    val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
-    (if (path != null) android.graphics.BitmapFactory.decodeFile(path, opts) else android.graphics.BitmapFactory.decodeByteArray(bytes!!, 0, bytes.size, opts))?.asImageBitmap()
-}.getOrNull()
-
-/** 전체 화면 이미지 보기: 핀치 확대·이동, 더블탭 초기화, 바깥 탭으로 닫기 */
-@Composable
-internal fun ZoomImageDialog(bmp: androidx.compose.ui.graphics.ImageBitmap, onDismiss: () -> Unit) {
-    var scale by remember { mutableStateOf(1f) }
-    var offset by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
-    androidx.compose.ui.window.Dialog(
-        onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.92f))
-                .pointerInput(Unit) {
-                    detectTransformGestures { _, pan, zoom, _ ->
-                        scale = (scale * zoom).coerceIn(1f, 8f)
-                        offset = if (scale <= 1f) androidx.compose.ui.geometry.Offset.Zero else offset + pan
-                    }
-                }
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onDoubleTap = { if (scale > 1f) { scale = 1f; offset = androidx.compose.ui.geometry.Offset.Zero } else scale = 3f },
-                        onTap = { if (scale <= 1f) onDismiss() }
-                    )
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            androidx.compose.foundation.Image(
-                bitmap = bmp,
-                contentDescription = null,
-                contentScale = androidx.compose.ui.layout.ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y)
-            )
-            Text(
-                "✕",
-                color = androidx.compose.ui.graphics.Color.White,
-                fontSize = 22.sp,
-                modifier = Modifier.align(Alignment.TopEnd).padding(16.dp).clickable { onDismiss() }
-            )
-        }
-    }
-}
-
-private fun formatBytes(n: Long): String = when {
-    n >= 1_048_576L -> String.format(java.util.Locale.US, "%.1fMB", n / 1_048_576.0)
-    n >= 1024L -> "${n / 1024}KB"
-    else -> "${n}B"
-}
 
 internal data class FileRef(val name: String, val url: String?, val path: String?)
 
 private const val FILE_EXTS = "apk|zip|pdf|png|jpe?g|gif|webp|mp4|mp3|csv|xlsx?|docx?|pptx?|tar|gz|7z|html?|txt|md|json|log"
+private val copyPathRegex = Regex("(?:~/|/(?:data|sdcard|storage|home|etc|usr|tmp)/)[^\\s<>)\"'`\\]]+")
+private val pathTailHangul = Regex("(?<=[A-Za-z0-9_.\\-])[가-힣]+$")
+
+/**
+ * 경로 끝에 붙은 문장부호와 한국어 조사(예: `/usr/local/bin/bh로`, `a.kt에서`)를 뗌.
+ * 영문·숫자 바로 뒤에 붙은 한글만 떼므로 한글 폴더·파일 이름(`~/문서/보고서`)은 그대로 둠
+ */
+internal fun cleanPathTail(raw: String): String {
+    var p = raw
+    while (true) {
+        val before = p
+        p = p.trimEnd('.', ',', ';', ':', '!', '?', '…', '。', '、')
+        pathTailHangul.find(p)?.let { p = p.substring(0, it.range.first) }
+        if (p == before) return p
+    }
+}
+
+/** 답 아래 복사 버튼으로 보일 경로 (주소 안의 경로는 뺌, 최대 4개) */
+internal fun extractCopyPaths(text: String, urls: List<String>): List<String> =
+    copyPathRegex.findAll(text).map { cleanPathTail(it.value) }
+        .filter { p -> urls.none { it.contains(p) } }
+        .distinct().take(4).toList()
+
 private val mdFileLinkRegex = Regex("\\[([^\\]\\n]+)]\\((https?://[^)\\s]+)\\)")
+// agy 는 기기의 파일을 [이름](file:///경로) 로 돌려줌
+private val fileSchemeLinkRegex = Regex("\\[([^\\]\\n]+)]\\(file://(/[^)\\s]+)\\)")
 private val plainFileUrlRegex = Regex("https?://[^\\s)\\]>\"']+?\\.(?:$FILE_EXTS)(?:\\?[^\\s)\\]>\"']*)?(?=[\\s)\\]>\"',;]|$)", RegexOption.IGNORE_CASE)
 private val localFilePathRegex = Regex("(?<![\\w:/.])(?:~|/storage|/sdcard|/data/data/com\\.termux)(?:/[\\w.\\-가-힣()+]+)+\\.(?:$FILE_EXTS)\\b", RegexOption.IGNORE_CASE)
+
+private fun canonicalLocalPath(raw: String): String {
+    val home = "/data/data/com.termux/files/home"
+    var p = raw.trim()
+    if (p.startsWith("~/")) p = "$home/${p.removePrefix("~/")}"
+    if (p.startsWith("$home/storage/downloads/")) {
+        p = "/storage/emulated/0/Download/${p.removePrefix("$home/storage/downloads/")}"
+    } else if (p.startsWith("$home/storage/shared/")) {
+        p = "/storage/emulated/0/${p.removePrefix("$home/storage/shared/")}"
+    } else if (p.startsWith("/sdcard/")) {
+        p = "/storage/emulated/0/${p.removePrefix("/sdcard/")}"
+    }
+    return p
+}
+
+private fun isLocalhostUrl(url: String): Boolean =
+    url.startsWith("http://127.0.0.1:", ignoreCase = true) ||
+        url.startsWith("http://localhost:", ignoreCase = true)
 
 /** AI 응답에서 내려받을 수 있는 파일(링크/기기 경로) 목록 추출 — 다운로드 버튼용 */
 internal fun extractFileRefs(text: String): List<FileRef> {
     if (text.isBlank()) return emptyList()
     val out = LinkedHashMap<String, FileRef>()
+    val localFileNames = mutableSetOf<String>()
+    val localhostUrlNames = mutableSetOf<String>()
     val noCode = text.replace(codeFenceRegex, " ")
+
+    fun addLocal(path: String) {
+        val canon = canonicalLocalPath(path)
+        val fname = canon.substringAfterLast('/')
+        val fnameKey = fname.lowercase()
+        // 같은 파일명의 localhost HTTP 링크가 이미 있으면 중복 추가하지 않음
+        if (fnameKey in localhostUrlNames) return
+        if (out.putIfAbsent("path:$canon", FileRef(fname, null, path)) == null) {
+            localFileNames.add(fnameKey)
+        }
+    }
+
+    fun addUrl(url: String, label: String) {
+        val last = url.substringBefore('?').substringAfterLast('/')
+        val name = label.ifBlank { last }
+        val fnameKey = last.lowercase()
+        // 같은 파일명의 기기 파일이 이미 있고 localhost 링크라면 중복 제거
+        if (isLocalhostUrl(url) && fnameKey in localFileNames) return
+        if (out.putIfAbsent("url:$url", FileRef(name, url, null)) == null && isLocalhostUrl(url)) {
+            localhostUrlNames.add(fnameKey)
+        }
+    }
+
     mdFileLinkRegex.findAll(noCode).forEach { m ->
         val url = m.groupValues[2]
         val label = m.groupValues[1].removePrefix("📎").trim()
-        val last = url.substringBefore('?').substringAfterLast('/')
         val isFile = Regex("\\.(?:$FILE_EXTS)$", RegexOption.IGNORE_CASE).containsMatchIn(url.substringBefore('?')) ||
             Regex("\\.(?:$FILE_EXTS)$", RegexOption.IGNORE_CASE).containsMatchIn(label) || url.contains("/download", true) || url.contains("/files/", true)
-        if (isFile) out.putIfAbsent(url, FileRef(label.ifBlank { last }, url, null))
+        if (isFile) addUrl(url, label)
+    }
+    fileSchemeLinkRegex.findAll(noCode).forEach { m ->
+        val path = java.net.URLDecoder.decode(m.groupValues[2].replace("+", "%2B"), "UTF-8")
+        if (Regex("\\.(?:$FILE_EXTS)$", RegexOption.IGNORE_CASE).containsMatchIn(path)) {
+            addLocal(path)
+        }
     }
     plainFileUrlRegex.findAll(noCode).forEach { m ->
-        val url = m.value
-        out.putIfAbsent(url, FileRef(url.substringBefore('?').substringAfterLast('/'), url, null))
+        addUrl(m.value, "")
     }
     localFilePathRegex.findAll(noCode).forEach { m ->
-        val path = m.value
-        out.putIfAbsent(path, FileRef(path.substringAfterLast('/'), null, path))
+        addLocal(m.value)
     }
     return out.values.take(6).toList()
 }
@@ -319,121 +268,25 @@ private fun FileRefCards(refs: List<FileRef>, fromWeb: Boolean) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     Column(modifier = Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         refs.forEach { ref ->
-            var state by remember(ref.url, ref.path) { mutableStateOf("idle") } // idle / loading / done / failed / missing
-            var savedLoc by remember(ref.url, ref.path) { mutableStateOf("") }
-            var savedUri by remember(ref.url, ref.path) { mutableStateOf<android.net.Uri?>(null) }
-            var savedMime by remember(ref.url, ref.path) { mutableStateOf("") }
-            var exists by remember(ref.path) { mutableStateOf(ref.path == null) }
-            androidx.compose.runtime.LaunchedEffect(ref.path) {
-                if (ref.path != null) exists = com.mbta.app.network.FileDownloader.bridgeFileExists(ref.path)
-            }
-            if (!exists) return@forEach
-            val scope = androidx.compose.runtime.rememberCoroutineScope()
-            val isImage = Regex("\\.(png|jpe?g|gif|webp)$", RegexOption.IGNORE_CASE).containsMatchIn(ref.name)
-            var previewBytes by remember(ref.url, ref.path) { mutableStateOf<ByteArray?>(null) }
-            var showZoom by remember(ref.url, ref.path) { mutableStateOf(false) }
-            if (isImage) {
-                androidx.compose.runtime.LaunchedEffect(ref.url, ref.path) {
-                    val u = ref.url ?: com.mbta.app.network.FileDownloader.bridgeUrl(ref.path.orEmpty())
-                    previewBytes = com.mbta.app.network.FileDownloader.fetchBytes(u, useWebCookies = ref.url != null && fromWeb)
-                }
-                val pb = previewBytes
-                if (pb != null) {
-                    val thumb = remember(pb) { decodeSampled(null, pb, 1024) }
-                    if (thumb != null) {
-                        androidx.compose.foundation.Image(
-                            bitmap = thumb,
-                            contentDescription = ref.name,
-                            contentScale = androidx.compose.ui.layout.ContentScale.Fit,
-                            modifier = Modifier
-                                .widthIn(max = 280.dp)
-                                .heightIn(max = 240.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { showZoom = true }
-                        )
-                    }
-                    if (showZoom) {
-                        val full = remember(pb) { decodeSampled(null, pb, 4096) }
-                        if (full != null) ZoomImageDialog(full) { showZoom = false }
-                    }
-                }
-            }
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text("📄", fontSize = 18.sp)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(ref.name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        val sub = when (state) {
-                            "loading" -> "내려받는 중..."
-                            "done" -> "저장됨 · $savedLoc"
-                            "failed" -> "다운로드 실패 · 다시 시도"
-                            else -> if (ref.path != null) "기기 파일" else "링크"
-                        }
-                        Text(sub, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    if (state == "done" && savedUri != null) {
-                        TextButton(onClick = {
-                            runCatching {
-                                ctx.startActivity(
-                                    android.content.Intent(android.content.Intent.ACTION_VIEW)
-                                        .setDataAndType(savedUri, savedMime)
-                                        .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                                )
-                            }.onFailure {
-                                android.widget.Toast.makeText(ctx, "열 수 있는 앱이 없습니다. Download 폴더를 확인하세요.", android.widget.Toast.LENGTH_SHORT).show()
-                            }
-                        }) { Text("열기", fontSize = 12.sp) }
-                    }
-                    Button(
-                        enabled = state != "loading",
-                        onClick = {
-                            state = "loading"
-                            scope.launch {
-                                val url = ref.url ?: com.mbta.app.network.FileDownloader.bridgeUrl(ref.path.orEmpty())
-                                val saved = com.mbta.app.network.FileDownloader.download(ctx, url, ref.name, useWebCookies = ref.url != null && fromWeb)
-                                if (saved != null) {
-                                    savedLoc = saved.location; savedUri = saved.uri; savedMime = saved.mime
-                                    state = "done"
-                                    android.widget.Toast.makeText(ctx, "저장됨: ${saved.location}", android.widget.Toast.LENGTH_SHORT).show()
-                                } else {
-                                    state = "failed"
-                                }
-                            }
-                        },
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                    ) { Text(if (state == "done") "다시 받기" else "다운로드", fontSize = 12.sp) }
-                }
-            }
+            // 카드마다 따로 만든 함수: 파일이 있는지 확인되기 전에는 그리지 않고 건너뛰는데, 건너뛴 자리에서 기억 칸이 늘면 화면이 깨지므로 함수 경계 안에서 건너뜀
+            androidx.compose.runtime.key(ref.url ?: ref.path ?: ref.name) { FileRefCard(ref, fromWeb, ctx) }
         }
     }
 }
 
 /** 앱에서 질문을 '무시/닫기' 하면 웹 화면의 질문 카드도 '건너뛰기'로 닫음 */
-private fun skipWebCardIfNeeded(
+private fun skipWebCard(
     context: android.content.Context,
-    bridge: HeadlessWebBridge?,
+    gateway: AgentGateway,
     connection: AiConnection?,
     sessionId: String,
-    webCard: Boolean
-): Boolean {
-    if (!webCard || bridge == null || connection == null || !connection.usesHiddenWebBridge()) return false
-    bridge.skipWebQuestion(com.mbta.app.model.webSessionKey(connection.id, sessionId)) { ok ->
-        android.widget.Toast.makeText(
-            context,
-            if (ok) "⏭ 질문을 건너뛰었습니다 (웹에서도 닫음)" else "웹 질문 카드를 닫지 못했습니다. 웹 화면에서 직접 건너뛰어 주세요.",
-            android.widget.Toast.LENGTH_SHORT
-        ).show()
+    onClosed: () -> Unit
+) {
+    if (connection == null || !connection.usesHiddenWebBridge()) return
+    gateway.skipWebQuestion(com.mbta.app.model.webSessionKey(connection.id, sessionId)) { ok ->
+        if (ok) onClosed()
+        else android.widget.Toast.makeText(context, "건너뛰지 못함 · 다시 시도", android.widget.Toast.LENGTH_SHORT).show()
     }
-    return true
 }
 
 /** 로그인 경고를 이미 닫은 연결 (앱이 켜진 동안만 기억) */
@@ -475,43 +328,61 @@ private val builtInSkills = listOf(
 
 @Composable
 fun SessionPane(
-    project: Project,
     session: AgentSession,
     connection: AiConnection?,
     enabledConnections: List<AiConnection>,
     customSkills: List<CustomSkill>,
-    useProjectContext: Boolean,
     tokenUsage: AgentTokenUsage?,
     isLoggedIn: Boolean,
     isSending: Boolean,
-    isFocused: Boolean,
-    showFocusBorder: Boolean,
-    onFocus: () -> Unit,
-    onToggleProjectContext: () -> Unit,
     onSendMessage: (String) -> Unit,
     onSendNow: (String) -> Unit = onSendMessage,
     onRetryLast: () -> Unit,
     onClearSession: () -> Unit,
-    onShareMarkdown: () -> Unit,
     onSelectModel: (String) -> Unit,
+    onChangeMainAi: () -> Unit = {},
     onSelectEffort: (String) -> Unit = {},
     showModelControls: Boolean = true,
-    onHandoffTo: (target: AiConnection, smartSummary: Boolean, includeGit: Boolean, autoSend: Boolean) -> Unit,
-    onDeleteSession: () -> Unit,
+    /** 이 세션을 다른 세션에 전달하는 창을 엶 */
+    onHandoff: () -> Unit,
     onOpenTokenDashboard: () -> Unit,
     onOpenSettings: () -> Unit,
     onLoginConnection: (AiConnection) -> Unit,
     onViewWeb: (AiConnection) -> Unit,
-    headlessWebBridge: HeadlessWebBridge,
+    webQueries: WebQueries,
+    webHost: WebHost,
+    gateway: AgentGateway,
     queuedMessages: List<String> = emptyList(),
+    /** 웹에 지금 떠 있는 AI 질문 카드(JSON). 없으면 null */
+    webQuestion: String? = null,
+    /** 웹이 작업 중일 때의 상태(JSON). 아니면 null */
+    webActivity: String? = null,
+    onWebQuestionClosed: () -> Unit = {},
+    /** 폴더 메인창에서 답할 서브 세션의 질문(웹 카드 JSON 또는 `<<ASK>>` JSON). 없으면 null */
+    workerQuestion: String? = null,
+    workerQuestionTitle: String = "",
+    /** 서브 질문의 답: 마지막 질문 제목, 고른 번호, 직접 입력, 보낼 글(모은 답 포함), 결과 콜백. 메인 AI 를 거치지 않음 */
+    onWorkerAnswer: ((String, List<Int>, String, String, (Boolean) -> Unit) -> Unit)? = null,
+    /** 다시 켠 리모트 세션의 원격 주소가 바뀌었을 때 (Antigravity) */
+    onWebUrlChanged: (String) -> Unit = {},
     onCancelSending: () -> Unit = {},
     onRetryStalled: () -> Unit = {},
     onRemoveQueued: (Int) -> Unit = {},
     onSendQueuedNow: (Int) -> Unit = {},
     onRenameSession: (String) -> Unit = {},
+    onTogglePinSession: () -> Unit = {},
+    availableFolders: List<String> = emptyList(),
+    onUpdateSessionFolder: (String) -> Unit = {},
+    onUpdateSessionRole: (role: String, pinnedByUser: Boolean) -> Unit = { _, _ -> },
+    onRunFolderPlanNow: () -> Unit = {},
     drafts: SessionDraftStore? = null,
     onStopSubagent: (String) -> Unit = {},
     onRetrySubagent: (String) -> Unit = {},
+    onMergeSubagentWorktree: (String) -> Unit = {},
+    onRemoveSubagentWorktree: (String) -> Unit = {},
+    onCompactSession: () -> Unit = {},
+    /** AI 가 컨텍스트를 압축하는 중이면 시작 시각(ms), 아니면 0 */
+    compactingSince: Long = 0L,
     onAttachOrchestration: (enabled: Boolean, subs: List<com.mbta.app.model.SubAgentConfig>, maxRounds: Int, sensitivity: String) -> Unit = { _, _, _, _ -> },
     onResetSubagents: () -> Unit = {},
     onToggleSkipPermissions: () -> Unit = {},
@@ -523,9 +394,9 @@ fun SessionPane(
     var inputText by inputState
     var attachments by attachmentsState
     // 팬딩으로 닫힌 웹 창은 글을 쓰기 시작하면 미리 열어 전송 대기를 줄임 (입력 중에는 닫히지 않음)
-    LaunchedEffect(session.id, inputText, isFocused) {
-        if (isFocused && inputText.isNotBlank() && connection != null && connection.kind.isHiddenWebBridge()) {
-            headlessWebBridge.prewake(
+    LaunchedEffect(session.id, inputText) {
+        if (inputText.isNotBlank() && connection != null && connection.kind.isHiddenWebBridge()) {
+            webHost.prewake(
                 com.mbta.app.model.webSessionKey(connection.id, session.id),
                 session.webConversationUrl.ifBlank { connection.endpointUrl }
             )
@@ -534,23 +405,21 @@ fun SessionPane(
     // 세션을 열면 웹 창을 미리 열어 모델 메뉴·첫 전송 대기를 줄임 (쓰지 않으면 잠시 뒤 다시 닫힘)
     LaunchedEffect(session.id, connection?.id) {
         if (connection != null && connection.kind.isHiddenWebBridge()) {
-            headlessWebBridge.prewake(
+            webHost.prewake(
                 com.mbta.app.model.webSessionKey(connection.id, session.id),
                 session.webConversationUrl.ifBlank { connection.endpointUrl }
             )
         }
     }
-    var showHandoffDialog by remember { mutableStateOf(false) }
     // 인수인계 요약 중인 세션
     val isSummarizing = session.messages.any { it.role == MessageRole.SYSTEM && it.content.startsWith(HandoffText.PROGRESS_PREFIX) }
     var showAttachOrchDialog by remember { mutableStateOf(false) }
     var showModelMenu by remember { mutableStateOf(false) }
-    var showEffortMenu by remember { mutableStateOf(false) }
     var showCustomModelDialog by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
+    var showRoleDialog by remember { mutableStateOf(false) }
     var inspectingSubagentId by remember(session.id) { mutableStateOf<String?>(null) }
     var dismissedQuestionMsgId by remember(session.id) { mutableStateOf("") }
-    var skippedQuestionMsgId by remember(session.id) { mutableStateOf("") }
     var showQuotaDetail by remember { mutableStateOf(false) }
     // 로그인이 필요한 웹 연결이면 팝업으로 경고 (시작 직후 로그인 확인 중 깜빡임을 피하려고 잠깐 기다린 뒤 표시)
     var showLoginWarning by remember { mutableStateOf(false) }
@@ -564,12 +433,15 @@ fun SessionPane(
         }
     }
     var expandedQuestionMsgId by remember(session.id) { mutableStateOf<String?>(null) }
+    // 질문이 여러 개일 때: 지금 몇 번째 질문인지와 앞에서 모은 답 (마지막 질문에서 한 번에 보냄). 새 메시지가 오면 처음부터
+    var askStep by remember(session.id, session.messages.lastOrNull()?.id) { mutableStateOf(0) }
+    val askAnswers = remember(session.id, session.messages.lastOrNull()?.id) { mutableStateListOf<String>() }
     var autoOpenedQuestionMsgId by remember(session.id) { mutableStateOf("") }
     var autoApprovedMsgId by remember(session.id) { mutableStateOf("") }
     val listState = remember(session.id) {
         androidx.compose.foundation.lazy.LazyListState(
-            firstVisibleItemIndex = (session.messages.size - 1).coerceAtLeast(0),
-            firstVisibleItemScrollOffset = 100000
+            firstVisibleItemIndex = 0,
+            firstVisibleItemScrollOffset = 0
         )
     }
     val context = LocalContext.current
@@ -581,6 +453,10 @@ fun SessionPane(
         uiPrefs.edit().putFloat("chat_zoom_scale", clamped).apply()
     }
     val paneScope = rememberCoroutineScope()
+    // 질문창 손잡이를 끄는 동안: 질문창이 대화창 위를 덮어 그리고, 대화창은 같은 자리를 유지(아래 여백만큼 비워 둠)
+    val sheetStartPx = remember { floatArrayOf(0f) }
+    var sheetDragging by remember { mutableStateOf(false) }
+    val sheetDensity = androidx.compose.ui.platform.LocalDensity.current
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         val added = mutableListOf<PendingAttachment>()
@@ -611,36 +487,19 @@ fun SessionPane(
 
     LaunchedEffect(session.id, session.messages.size) {
         if (session.messages.isNotEmpty()) {
-            listState.scrollToItem(session.messages.lastIndex, 100000)
+            listState.scrollToItem(0)
         }
-    }
-
-    val borderColor = if (showFocusBorder && isFocused) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
     }
 
     Column(
         modifier = modifier
-            .border(
-                width = if (showFocusBorder && isFocused) 1.5.dp else 0.dp,
-                color = borderColor
-            )
             .background(MaterialTheme.colorScheme.background)
-            .softTapEffect(MaterialTheme.colorScheme.onSurface, onFocus)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(30.dp)
-                .background(
-                    if (isFocused && showFocusBorder) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                    }
-                )
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -658,29 +517,71 @@ fun SessionPane(
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 120.dp)
+                    modifier = Modifier.widthIn(max = 110.dp)
                 )
             }
-            if (connection != null) {
-                var dynamicModels by remember(connection.id, connection.endpointUrl) { mutableStateOf<List<String>>(emptyList()) }
-                var loadingModels by remember(connection.id) { mutableStateOf(false) }
-                var staleModels by remember(connection.id) { mutableStateOf(false) }
-                LaunchedEffect(showModelMenu, connection.id) {
-                    if (showModelMenu) {
-                        loadingModels = true
-                        // 웹은 이 세션의 창에서 읽음. 이전에 읽은 목록은 남기지 않고 새로 받음
-                        if (connection.usesHiddenWebBridge()) dynamicModels = emptyList()
-                        staleModels = false
-                        val read = com.mbta.app.network.AiApiClient.fetchAvailableModels(
-                            connection, com.mbta.app.model.webSessionKey(connection.id, session.id)
-                        ) { dynamicModels = it }
-                        // 갱신에 실패하면 먼저 보여준 목록을 남기고 알림
-                        staleModels = read.isEmpty() && dynamicModels.isNotEmpty() && connection.usesHiddenWebBridge()
-                        if (!staleModels) dynamicModels = read
-                        loadingModels = false
-                    }
+            IconButton(
+                onClick = {
+                    val willPin = !session.isPinned
+                    onTogglePinSession()
+                    android.widget.Toast.makeText(
+                        context,
+                        if (willPin) "📌 좌측 고정됨" else "핀 고정 해제",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                },
+                modifier = Modifier.size(22.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PushPin,
+                    contentDescription = if (session.isPinned) "핀 고정 해제" else "좌측에 핀 고정",
+                    tint = if (session.isPinned) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+            if (session.isFolderMain) {
+                Spacer(modifier = Modifier.size(4.dp))
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f),
+                    modifier = Modifier.clickable { onChangeMainAi() }
+                ) {
+                    Text(
+                        text = "폴더 메인창 ▾",
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
                 }
-                val models = dynamicModels.ifEmpty { availableModelsFor(connection) }
+            } else {
+                Spacer(modifier = Modifier.size(4.dp))
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = if (session.role.isNotBlank()) {
+                        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                    },
+                    modifier = Modifier.clickable { showRoleDialog = true }
+                ) {
+                    Text(
+                        text = session.role.ifBlank { "+ 역할" },
+                        fontSize = 9.sp,
+                        color = if (session.role.isNotBlank()) MaterialTheme.colorScheme.onSecondaryContainer
+                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .widthIn(max = 88.dp)
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                }
+            }
+            if (connection != null) {
+                val dyn = rememberDynamicModels(connection, session.id, showModelMenu)
+                val models = dyn.models.ifEmpty { availableModelsFor(connection) }
                 // 웹 연결은 목록을 메뉴를 열 때 읽으므로 항상 보여줌
                 if ((models.isNotEmpty() || session.selectedModel.isNotBlank() || connection.usesHiddenWebBridge()) && showModelControls) {
                     val activeModel = session.selectedModel.ifBlank {
@@ -692,7 +593,7 @@ fun SessionPane(
                         // 세션에 지정한 모델이 없으면 웹 화면 현재 설정을 그대로 쓰므로, 실제와 다른 기본 모델명을 보이지 않음
                         session.selectedModel.isBlank() && connection.usesHiddenWebBridge() -> "웹 기본"
                         parenEffort.isNotBlank() && efforts.isNotEmpty() -> stripParenEffort(activeModel)
-                        else -> headlessWebBridge.modelDisplayName(
+                        else -> webQueries.modelDisplayName(
                             com.mbta.app.model.webSessionKey(connection.id, session.id), activeModel
                         )
                     }
@@ -712,60 +613,19 @@ fun SessionPane(
                                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                             )
                         }
-                        DropdownMenu(
+                        ModelDropdownMenu(
                             expanded = showModelMenu,
-                            onDismissRequest = { showModelMenu = false }
-                        ) {
-                            if (connection.usesHiddenWebBridge()) {
-                                // 앱이 모델을 바꾸지 않고 웹 화면의 설정을 그대로 쓰는 상태로 되돌림
-                                DropdownMenuItem(
-                                    text = { Text("웹 기본", fontSize = 13.sp) },
-                                    onClick = {
-                                        showModelMenu = false
-                                        onSelectModel("")
-                                    }
-                                )
-                            }
-                            if (connection.usesHiddenWebBridge() && models.isEmpty()) {
-                                DropdownMenuItem(
-                                    text = { Text(
-                                            com.mbta.app.network.AiApiClient.webListNotice(
-                                                com.mbta.app.model.webSessionKey(connection.id, session.id), loadingModels, "웹에서 모델 목록을 읽지 못함"
-                                            ),
-                                            fontSize = 12.sp
-                                        ) },
-                                    enabled = false,
-                                    onClick = {}
-                                )
-                            }
-                            val listStatus = com.mbta.app.network.AiApiClient.webListStatus(loadingModels, staleModels)
-                            if (connection.usesHiddenWebBridge() && models.isNotEmpty() && listStatus != null) {
-                                DropdownMenuItem(text = { Text(listStatus, fontSize = 11.sp) }, enabled = false, onClick = {})
-                            }
-                            models.forEach { m ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            m,
-                                            fontWeight = if (m == activeModel || m == modelBadgeLabel) FontWeight.Bold else FontWeight.Normal,
-                                            fontSize = 13.sp
-                                        )
-                                    },
-                                    onClick = {
-                                        showModelMenu = false
-                                        onSelectModel(m)
-                                    }
-                                )
-                            }
-                            HorizontalDivider()
-                            DropdownMenuItem(
-                                text = { Text("직접 입력...", fontSize = 13.sp) },
-                                onClick = {
-                                    showModelMenu = false
-                                    showCustomModelDialog = true
-                                }
-                            )
-                        }
+                            onDismiss = { showModelMenu = false },
+                            connection = connection,
+                            sessionId = session.id,
+                            models = models,
+                            activeModel = activeModel,
+                            activeBadgeLabel = modelBadgeLabel,
+                            loading = dyn.loading,
+                            stale = dyn.stale,
+                            onSelectModel = onSelectModel,
+                            onCustomInput = { showCustomModelDialog = true }
+                        )
                     }
                     if (connection.readsWebEffort()) {
                         Spacer(modifier = Modifier.size(4.dp))
@@ -779,41 +639,15 @@ fun SessionPane(
                             else -> efforts.first()
                         }
                         Spacer(modifier = Modifier.size(4.dp))
-                        Box {
-                            Surface(
-                                shape = RoundedCornerShape(4.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
-                                modifier = Modifier.clickable { showEffortMenu = true }
-                            ) {
-                                Text(
-                                    text = "$activeEffort ▾",
-                                    fontSize = 9.5.sp,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    maxLines = 1,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = showEffortMenu,
-                                onDismissRequest = { showEffortMenu = false }
-                            ) {
-                                efforts.forEach { ef ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                ef,
-                                                fontWeight = if (ef.equals(activeEffort, ignoreCase = true)) FontWeight.Bold else FontWeight.Normal,
-                                                fontSize = 13.sp
-                                            )
-                                        },
-                                        onClick = {
-                                            showEffortMenu = false
-                                            onSelectEffort(ef)
-                                        }
-                                    )
-                                }
-                            }
-                        }
+                        EffortDropdownChip(
+                            efforts = efforts,
+                            activeEffort = activeEffort,
+                            fontSize = 9.5.sp,
+                            cornerRadius = 4.dp,
+                            horizontalPadding = 5.dp,
+                            verticalPadding = 1.dp,
+                            onSelectEffort = onSelectEffort
+                        )
                     }
                 }
             }
@@ -821,42 +655,60 @@ fun SessionPane(
 
             if (connection != null) {
                 val customLim = tokenUsage?.customLimit
-                val lastTracked = session.messages.lastOrNull { it.inputTokens > 0L || it.outputTokens > 0L }
-                val sessionCtxTokens = if (lastTracked != null) {
-                    lastTracked.inputTokens + lastTracked.outputTokens
-                } else {
-                    session.messages.sumOf { (it.content.length / 3L).coerceAtLeast(0L) }
+                // 이 세션의 사용자·AI 대화 기록 본문 기준 컨텍스트 토큰 추정치
+                val historyCtxTokens = session.messages.sumOf { (it.content.length / 3L).coerceAtLeast(0L) }
+                val totalTok = tokenUsage?.totalTokens ?: historyCtxTokens
+                // 5시간 한도의 초기화 시각이 지났으면 새 창이 열린 것이므로 100%
+                val remPct = tokenUsage?.let { u ->
+                    u.quotaPercent?.let { p -> if (u.quotaResetFiveHourMs > 0L && System.currentTimeMillis() >= u.quotaResetFiveHourMs) 100 else p }
                 }
-                val totalTok = tokenUsage?.totalTokens ?: sessionCtxTokens
-                val remPct = tokenUsage?.quotaPercent
-                val customRemPct = if (customLim != null && customLim > 0L) {
-                    (((customLim - totalTok).coerceAtLeast(0L).toDouble() / customLim.toDouble()) * 100.0).coerceIn(0.0, 100.0)
-                } else null
+                val customRemPct = com.mbta.app.model.customRemainingPercent(customLim, totalTok)
                 val effectiveRemPct = remPct?.toDouble() ?: customRemPct
                 val badgeText = when {
                     remPct != null -> "$remPct%"
                     customRemPct != null -> "남음 ${customRemPct.roundToInt()}%"
-                    else -> formatTokens(totalTok)
+                    else -> null
                 }
-                val badgeColor = when {
-                    effectiveRemPct != null && effectiveRemPct <= 15.0 -> MaterialTheme.colorScheme.error
-                    effectiveRemPct != null && effectiveRemPct <= 35.0 -> androidx.compose.ui.graphics.Color(0xFFFF9800)
-                    else -> MaterialTheme.colorScheme.primary
+                val ctxColor = when {
+                    historyCtxTokens >= 160_000L -> MaterialTheme.colorScheme.error
+                    historyCtxTokens >= 100_000L -> androidx.compose.ui.graphics.Color(0xFFFF9800)
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
                 }
                 Surface(
                     shape = RoundedCornerShape(6.dp),
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
                     modifier = Modifier
                         .padding(end = 4.dp)
-                        // 실제 한도 정보가 있으면 상세(5시간·주간 남은 양과 초기화 시각)를, 없으면 토큰 대시보드를 염
-                        .clickable { if (remPct != null) showQuotaDetail = true else onOpenTokenDashboard() }
+                        .clickable { onOpenTokenDashboard() }
                 ) {
                     Text(
-                        text = badgeText,
+                        text = "대화 ${formatTokens(historyCtxTokens)}",
                         fontSize = 9.5.sp,
-                        color = badgeColor,
+                        color = ctxColor,
                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                     )
+                }
+                if (badgeText != null) {
+                    val badgeColor = when {
+                        effectiveRemPct != null && effectiveRemPct <= 15.0 -> MaterialTheme.colorScheme.error
+                        effectiveRemPct != null && effectiveRemPct <= 35.0 -> androidx.compose.ui.graphics.Color(0xFFFF9800)
+                        else -> MaterialTheme.colorScheme.primary
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
+                        modifier = Modifier
+                            .padding(end = 4.dp)
+                            // 실제 한도 정보가 있으면 상세(5시간·주간 남은 양과 초기화 시각)를, 없으면 토큰 대시보드를 염
+                            .clickable { if (remPct != null) showQuotaDetail = true else onOpenTokenDashboard() }
+                    ) {
+                        Text(
+                            text = badgeText,
+                            fontSize = 9.5.sp,
+                            color = badgeColor,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
                 }
             }
 
@@ -881,7 +733,7 @@ fun SessionPane(
             ) {
                 if (session.messages.isNotEmpty() && enabledConnections.isNotEmpty()) {
                     Surface(
-                        onClick = { showHandoffDialog = true },
+                        onClick = onHandoff,
                         shape = RoundedCornerShape(6.dp),
                         color = androidx.compose.ui.graphics.Color.Transparent,
                         modifier = Modifier.size(26.dp)
@@ -925,7 +777,7 @@ fun SessionPane(
                         onToggleSkipPermissions()
                         android.widget.Toast.makeText(
                             context,
-                            if (nextOn) "⚡ 자동 승인 ON (--dangerously-skip-permissions)" else "🔒 자동 승인 OFF",
+                            if (nextOn) "⚡ 자동 승인 켬" else "🔒 자동 승인 끔",
                             android.widget.Toast.LENGTH_SHORT
                         ).show()
                     },
@@ -1005,7 +857,7 @@ fun SessionPane(
                             modifier = Modifier.clickable { inspectingSubagentId = run.id }
                         ) {
                             Text(
-                                text = "$icon ${run.label}",
+                                text = "$icon ${if (run.worktreePath.isNotBlank()) "🌿 " else ""}${run.label}",
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = fgColor,
@@ -1042,7 +894,7 @@ fun SessionPane(
                     ) {
                         Text("연결된 AI / CLI가 없습니다", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                         Text(
-                            text = "설정에서 Claude, ChatGPT, Gemini, Termux CLI 또는 Remote Control을 등록한 뒤 새 세션을 만들어 주세요.",
+                            text = "설정에서 AI를 연결해 주세요.",
                             fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1057,6 +909,7 @@ fun SessionPane(
         } else {
             LazyColumn(
                 state = listState,
+                reverseLayout = true,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
@@ -1074,21 +927,9 @@ fun SessionPane(
                             } while (event.changes.any { it.pressed })
                         }
                     },
-                contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 3.dp, bottom = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
+                contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 3.dp, bottom = 6.dp + (if (sheetDragging) with(sheetDensity) { sheetStartPx[0].toDp() } else 0.dp)),
+                verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.Top)
             ) {
-                itemsIndexed(session.messages, key = { _, m -> m.id }) { idx, msg ->
-                    ChatBubble(
-                        message = msg,
-                        isCli = connection.kind == ConnectionKind.TERMUX_CLI,
-                        fontScale = zoomScale,
-                        isStreaming = isSending && idx == session.messages.lastIndex && msg.role == MessageRole.ASSISTANT,
-                        onRetryLast = onRetryLast,
-                        onQuoteToInput = { quoted ->
-                            inputText = if (inputText.isBlank()) quoted else "$inputText\n$quoted"
-                        }
-                    )
-                }
                 if (isSending && !isSummarizing && session.messages.lastOrNull()?.role != MessageRole.ASSISTANT) {
                     item(key = "waiting_spinner") {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
@@ -1107,6 +948,22 @@ fun SessionPane(
                             }
                         }
                     }
+                }
+                val lastMsgId = session.messages.lastOrNull()?.id
+                items(session.messages.asReversed(), key = { it.id }) { msg ->
+                    ChatBubble(
+                        message = msg,
+                        isCli = connection.kind == ConnectionKind.TERMUX_CLI,
+                        fontScale = zoomScale,
+                        isStreaming = isSending && msg.id == lastMsgId && msg.role == MessageRole.ASSISTANT,
+                        onRetryLast = onRetryLast,
+                        onQuoteToInput = { quoted ->
+                            inputText = if (inputText.isBlank()) quoted else "$inputText\n$quoted"
+                        },
+                        onA2UiAction = onSendMessage,
+                        onRunFolderPlanNow = onRunFolderPlanNow,
+                        onStopSending = onCancelSending
+                    )
                 }
             }
 
@@ -1144,47 +1001,56 @@ fun SessionPane(
                 }
             }
 
-            // Claude 웹은 입력한 글자를 그 세션 웹의 / 메뉴에 넣어 명령·스킬을 실시간으로 검색. null 은 읽는 중
-            val slashOpen = inputText.startsWith("/") && !inputText.contains("\n")
-            // 웹에 넣어 검색할 수 있는 글자일 때만 (띄어쓰기 뒤는 명령의 인자)
-            val webQuery = if (slashOpen) inputText.drop(1).takeIf { q ->
-                q.all { it.code < 128 && (it.isLetterOrDigit() || it in "_:.-") }
-            } else null
-            val readsCommands = webQuery != null && connection != null && connection.readsWebEffort() &&
-                connection.kind != ConnectionKind.GEMINI_WEB
-            var webCommands by remember(session.id, connection?.id, webQuery) { mutableStateOf<List<String>?>(null) }
-            LaunchedEffect(session.id, connection?.id, webQuery) {
-                val query = webQuery
-                if (query != null && connection != null && readsCommands) {
-                    // 글자를 치는 동안에는 읽지 않고 잠시 멈추면 읽음
-                    kotlinx.coroutines.delay(400L)
-                    webCommands = headlessWebBridge.listWebCommands(
-                        com.mbta.app.model.webSessionKey(connection.id, session.id),
-                        session.webConversationUrl.ifBlank { connection.endpointUrl },
-                        query
-                    )
+            // 단순화된 슬래시 메뉴: 로컬 브리지(/commands)에서 즉시 스캔하고, 숨은 WebView 입력창은 건드리지 않음
+            val slashOpen = inputText.startsWith("/") && !inputText.contains(" ") && !inputText.contains("\n")
+            val bridgeCliKind = connection?.let { conn ->
+                when {
+                    conn.kind == ConnectionKind.REMOTE_CONTROL -> conn.bridgeKind()
+                    conn.kind == ConnectionKind.REMOTE_WEB &&
+                        (conn.endpointUrl.lowercase().contains("antigravity.google.com") ||
+                            session.webConversationUrl.lowercase().contains("antigravity.google.com")) -> "agy"
+                    conn.kind == ConnectionKind.REMOTE_WEB || conn.kind == ConnectionKind.CLAUDE_WEB -> "claude"
+                    else -> null
+                }
+            }
+            val effectiveSkillCwd = session.effectiveWorkDir()
+            var cliCommands by remember(connection?.id, bridgeCliKind, effectiveSkillCwd) {
+                mutableStateOf<List<GitBridgeClient.CliCommand>>(emptyList())
+            }
+            LaunchedEffect(connection?.id, bridgeCliKind, effectiveSkillCwd, slashOpen) {
+                if (cliCommands.isEmpty() || slashOpen) {
+                    val fetched = if (bridgeCliKind != null) {
+                        GitBridgeClient.fetchCommands(bridgeCliKind, effectiveSkillCwd)
+                    } else {
+                        // API·웹 AI 에서도 통합 스킬 목록을 / 팝업에 표시 (전송 시 ChatRunner 가 SKILL.md 본문으로 확장)
+                        GitBridgeClient.fetchGlobalSkills().orEmpty().map {
+                            GitBridgeClient.CliCommand("/${it.name}", it.description, true)
+                        }
+                    }
+                    if (fetched.isNotEmpty()) cliCommands = fetched
                 }
             }
             if (slashOpen) {
                 val query = inputText.lowercase()
-                val appSkills = builtInSkills + customSkills.map {
+                val actionSkills = builtInSkills.filter { it.isAction }
+                val userSkills = customSkills.map {
                     SlashSkill(it.command, it.title, it.description, it.promptTemplate)
                 }
-                // 웹 항목은 웹이 검색한 결과 그대로 위에 둠. 이름이 겹치면 앱 항목만 씀
-                val appCommands = appSkills.map { it.command }.toSet()
-                val webSkills = webCommands.orEmpty().map { "/$it" }.filter { it !in appCommands }
-                    .map { SlashSkill(it, "웹", "", "$it ") }
-                val matched = webSkills + appSkills.filter {
-                    it.command.lowercase().contains(query) || it.title.lowercase().contains(query.removePrefix("/"))
+                val cliSkills = cliCommands.map {
+                    SlashSkill(it.command, if (it.isSkill) "스킬" else "명령", it.description, "${it.command} ")
                 }
-                val webNotice = when {
-                    !readsCommands -> null
-                    webCommands == null -> "웹에서 명령·스킬을 찾는 중…"
-                    webCommands.orEmpty().isEmpty() -> "웹에서 찾지 못함 (답변 중이거나 웹 입력칸에 글이 있으면 읽지 않음)"
-                    webQuery.isNullOrEmpty() -> "스킬은 이름을 이어서 입력하면 웹에서 검색"
-                    else -> null
+                val templateSkills = builtInSkills.filterNot { it.isAction }
+                // 우선순위: 앱 액션(/clear·/orchestrate) → 사용자 스킬 → 실제 CLI 명령·스킬 → 앱 기본 템플릿
+                val merged = LinkedHashMap<String, SlashSkill>()
+                (actionSkills + userSkills + cliSkills + templateSkills).forEach { s ->
+                    merged.putIfAbsent(s.command, s)
                 }
-                if (matched.isNotEmpty() || webNotice != null) {
+                val matched = merged.values.filter {
+                    it.command.lowercase().contains(query) ||
+                        it.title.lowercase().contains(query.removePrefix("/")) ||
+                        it.description.lowercase().contains(query.removePrefix("/"))
+                }
+                if (matched.isNotEmpty()) {
                     Surface(
                         shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -1195,16 +1061,6 @@ fun SessionPane(
                             .heightIn(max = 260.dp)
                     ) {
                         LazyColumn(contentPadding = PaddingValues(6.dp)) {
-                            if (webNotice != null) {
-                                item(key = "web-notice") {
-                                    Text(
-                                        webNotice,
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                    )
-                                }
-                            }
                             items(matched, key = { it.command }) { skill ->
                                 Row(
                                     modifier = Modifier
@@ -1249,62 +1105,66 @@ fun SessionPane(
                 }
             }
 
-            if (project.workDir.isNotBlank() || project.memoryText.isNotBlank()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface)
-                        .padding(horizontal = 10.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (useProjectContext) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.clickable { onToggleProjectContext() }
-                    ) {
-                        val label = buildString {
-                            if (project.workDir.isNotBlank()) append("📁 ${project.workDir}")
-                            if (project.workDir.isNotBlank() && project.memoryText.isNotBlank()) append(" · ")
-                            if (project.memoryText.isNotBlank()) append("공용 메모리")
-                            append(if (useProjectContext) " ON" else " OFF")
-                        }
-                        Text(
-                            text = label,
-                            fontSize = 10.sp,
-                            color = if (useProjectContext) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
-                    }
-                }
+            // 작업 폴더 컨텍스트는 항상 자동 적용 (입력창 위 ON/OFF 칩 제거)
+
+            if (connection.kind == ConnectionKind.REMOTE_CONTROL || connection.kind == ConnectionKind.TERMUX_CLI) {
+                BridgeBar(sessionKey = session.id)
+            }
+            if (connection.usesHiddenWebBridge()) {
+                ReconnectBar(
+                    webQueries, com.mbta.app.model.webSessionKey(connection.id, session.id), session.webConversationUrl,
+                    onUrlChanged = onWebUrlChanged
+                )
             }
 
             // 웹 답변이 한동안 멈추면 알려주고, 어떻게 할지는 사용자가 정함
             var stalledSec by remember(session.id) { mutableStateOf(0L) }
-            LaunchedEffect(session.id, isSending) {
-                stalledSec = 0L
-                while (isSending) {
-                    kotlinx.coroutines.delay(5000L)
-                    stalledSec = headlessWebBridge.stalledSeconds(session.id)
+            val stallLifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
+            LaunchedEffect(session.id, isSending, stallLifecycle) {
+                // 화면에 돌아오면 예전 값을 지우고 다시 확인
+                stallLifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+                    stalledSec = 0L
+                    while (isSending) {
+                        kotlinx.coroutines.delay(5000L)
+                        stalledSec = webQueries.stalledSeconds(session.id)
+                    }
                 }
             }
-            if (isSending && !isSummarizing && stalledSec > 0L && parseAskMarker(session.messages.lastOrNull()?.content.orEmpty()) == null) {
-                Surface(
-                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "답변이 ${stalledSec}초째 그대로예요. 다시 보내면 웹 대화에 같은 글이 두 번 남을 수 있어요.",
-                            fontSize = 10.5.sp,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(onClick = onRetryStalled) { Text("재시도", fontSize = 11.sp) }
-                        TextButton(onClick = onCancelSending) { Text("중지", fontSize = 11.sp) }
+            if (webActivity != null && webQuestion == null) {
+                WebActivityBar(webActivity, connection)
+            }
+            // 웹이 작업 이름·시간 등을 보여주면 멈춘 것이 아님. 단 중지 버튼만 남고 60초 이상 변화가 없으면 멈춤 안내
+            val stalledWithNoDetail = webActivity == null || (!hasDetailedWebActivity(webActivity) && stalledSec >= 60L)
+            if (isSending && !isSummarizing && stalledSec > 0L && webQuestion == null && stalledWithNoDetail) {
+                NoticeBar("${stalledSec}초째 멈춤 · 재시도 시 중복 가능") {
+                    NoticeAction("재시도", onClick = onRetryStalled)
+                    NoticeAction("중지", onClick = onCancelSending)
+                }
+            }
+            if (compactingSince > 0L) {
+                // 압축이 끝나면 compactingSince 가 0 이 되어 이 줄은 저절로 사라짐
+                var nowMs by remember(compactingSince) { mutableStateOf(System.currentTimeMillis()) }
+                androidx.compose.runtime.LaunchedEffect(compactingSince) {
+                    while (true) {
+                        kotlinx.coroutines.delay(1000L)
+                        nowMs = System.currentTimeMillis()
                     }
+                }
+                NoticeBar("컨텍스트 압축 중 · ${((nowMs - compactingSince) / 1000L).coerceAtLeast(0L)}초", alert = false, working = true) {}
+            }
+            var dismissedCompactAtCount by remember(session.id) { mutableStateOf(-1) }
+            val compactReason = if (!isSending && !isSummarizing && webQuestion == null && session.messages.size != dismissedCompactAtCount) {
+                com.mbta.app.chat.ContextCompaction.shouldSuggest(session.messages)
+                    ?.takeIf { it !is com.mbta.app.chat.CompactionReason.FeatureDone }  // '작업 완료' 제안 줄은 숨김
+            } else null
+            if (compactReason != null) {
+                val compactLabel = when (compactReason) {
+                    is com.mbta.app.chat.CompactionReason.Length -> "대화가 길어졌습니다 (${compactReason.totalChars / 1000}k자) · 컨텍스트 압축"
+                    com.mbta.app.chat.CompactionReason.FeatureDone -> "작업이 완료되었습니다 · 컨텍스트 압축"
+                }
+                NoticeBar(compactLabel, alert = false) {
+                    NoticeAction("압축", onClick = onCompactSession)
+                    NoticeAction("무시", onClick = { dismissedCompactAtCount = session.messages.size })
                 }
             }
 
@@ -1419,133 +1279,156 @@ fun SessionPane(
             }
 
             val lastMsg = session.messages.lastOrNull()
-            val detectedQuestion = remember(lastMsg?.id, lastMsg?.content, isSending, dismissedQuestionMsgId) {
-                if (lastMsg == null || lastMsg.role != MessageRole.ASSISTANT || lastMsg.isError || lastMsg.id == dismissedQuestionMsgId) {
+            QuestionDismissals.load(context)
+            var workerLater by remember(session.id) { mutableStateOf("") }
+            val workerMode = webQuestion == null && workerQuestion != null && onWorkerAnswer != null && workerQuestion != workerLater
+            val detectedQuestion = remember(webQuestion, workerQuestion, workerLater, lastMsg?.id, lastMsg?.content, isSending, dismissedQuestionMsgId, askStep) {
+                if (webQuestion != null) {
+                    parseAskMarker(withAskMarker("", webQuestion))
+                } else if (workerMode && workerQuestion != null) {
+                    parseAskMarker(withAskMarker("", workerQuestion), askStep)
+                } else if (lastMsg == null || lastMsg.role != MessageRole.ASSISTANT || lastMsg.isError) {
                     null
                 } else {
-                    val q = detectQuestionPrompt(lastMsg.content, structuredOnly = connection?.endpointUrl?.lowercase()?.let { it.contains("/claude") || it.contains("claude.ai") } == true)
-                    if (q != null && (!isSending || q.isPermission || q.webCard)) q else null
+                    val q = detectQuestionPrompt(lastMsg.content, structuredOnly = true, askStep = askStep)
+                    // 웹 카드는 webQuestion 으로만 보여줌 (예전에 대화에 저장된 카드는 무시)
+                    if (q != null && !q.webCard && (!isSending || q.isPermission) && q.dismissKey(lastMsg.id) != dismissedQuestionMsgId && !QuestionDismissals.contains(lastMsg.id)) q else null
                 }
             }
-            LaunchedEffect(lastMsg?.id, detectedQuestion?.isPermission, session.skipPermissions) {
-                if (detectedQuestion != null && lastMsg != null) {
-                    if (detectedQuestion.isPermission && session.skipPermissions && autoApprovedMsgId != lastMsg.id) {
-                        autoApprovedMsgId = lastMsg.id
-                        dismissedQuestionMsgId = lastMsg.id
-                        expandedQuestionMsgId = null
-                        android.widget.Toast.makeText(context, "⚡ 권한 자동 승인됨", android.widget.Toast.LENGTH_SHORT).show()
-                        if (connection != null && connection.usesHiddenWebBridge() && headlessWebBridge != null) {
-                            headlessWebBridge.clickWebActionButton(com.mbta.app.model.webSessionKey(connection.id, session.id), "허용") { clicked ->
-                                if (!clicked) onSendMessage("허용")
+            val questionKey = detectedQuestion?.dismissKey(if (detectedQuestion.webCard) "web" else lastMsg?.id.orEmpty()).orEmpty()
+            LaunchedEffect(lastMsg?.id, questionKey, detectedQuestion?.isPermission, session.skipPermissions) {
+                if (detectedQuestion != null) {
+                    if (detectedQuestion.isPermission && session.skipPermissions && autoApprovedMsgId != questionKey &&
+                        connection != null && connection.usesHiddenWebBridge()
+                    ) {
+                        // 권한 질문인지는 글을 보고 추측하므로, 웹에 실제 승인 버튼이 있을 때만 누름. 글을 대신 보내지 않음
+                        autoApprovedMsgId = questionKey
+                        gateway.clickWebActionButton(com.mbta.app.model.webSessionKey(connection.id, session.id), "허용") { clicked ->
+                            if (clicked) {
+                                dismissedQuestionMsgId = questionKey
+                                expandedQuestionMsgId = null
+                                android.widget.Toast.makeText(context, "⚡ 권한 자동 승인됨", android.widget.Toast.LENGTH_SHORT).show()
                             }
-                        } else {
-                            onSendMessage("허용")
                         }
-                    } else if (autoOpenedQuestionMsgId != lastMsg.id) {
-                        autoOpenedQuestionMsgId = lastMsg.id
-                        expandedQuestionMsgId = lastMsg.id
+                    } else if (autoOpenedQuestionMsgId != questionKey) {
+                        autoOpenedQuestionMsgId = questionKey
+                        expandedQuestionMsgId = questionKey
                     }
                 }
             }
-            if (detectedQuestion != null && lastMsg != null) {
-                Surface(
-                    color = if (detectedQuestion.isPermission) {
-                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
-                    } else {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                    },
+            // 질문창(접힘·펼침 같은 모양): 손잡이를 끄는 만큼 질문 본문 높이가 바뀜. 끄는 동안 대화창은 움직이지 않음
+            val sheetOpen = expandedQuestionMsgId == questionKey
+            val sheetFrac = remember(questionKey) { Animatable(if (sheetOpen) 1f else 0f) }
+            val sheetScope = rememberCoroutineScope()
+            val sheetHeightPx = remember { floatArrayOf(520f) }
+            val sheetDrawnPx = remember { floatArrayOf(0f) }
+            androidx.compose.runtime.LaunchedEffect(questionKey, sheetOpen) {
+                sheetFrac.animateTo(if (sheetOpen) 1f else 0f)
+            }
+
+            // 질문창이 떠 있는 동안에는 아래의 채팅 입력창을 가림
+            val questionPanelOpen = detectedQuestion != null && expandedQuestionMsgId == questionKey
+            if (detectedQuestion != null) {
+                var selectedOpts by remember(questionKey) { mutableStateOf<Set<Int>>(emptySet()) }
+                var customAnswer by remember(questionKey) { mutableStateOf("") }
+                // 위의 대화를 볼 수 있게 가운데 창이 아니라 입력창 위에 붙여 보여줌. 키보드는 '기타' 를 고를 때만 엶
+                var otherOpen by remember(questionKey) { mutableStateOf(false) }
+                val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+                val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+                val otherFocus = remember(questionKey) { androidx.compose.ui.focus.FocusRequester() }
+                androidx.compose.runtime.LaunchedEffect(questionKey) {
+                    keyboard?.hide()
+                    focusManager.clearFocus()
+                }
+                androidx.compose.runtime.LaunchedEffect(otherOpen) {
+                    if (otherOpen) otherFocus.requestFocus() else keyboard?.hide()
+                }
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { expandedQuestionMsgId = lastMsg.id }
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = if (detectedQuestion.isPermission) "⚠️ 권한 확인이 필요합니다" else "📋 AI 질문에 답변하기 (${detectedQuestion.options.size}개 선택지)",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (detectedQuestion.isPermission) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = "열기",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (detectedQuestion.isPermission) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                        )
-                        Icon(
-                            Icons.Default.Close,
-                            contentDescription = "질문창 닫기",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f),
-                            modifier = Modifier
-                                .size(17.dp)
-                                .clickable {
-                                    dismissedQuestionMsgId = lastMsg.id
-                                    expandedQuestionMsgId = null
-                                    if (skipWebCardIfNeeded(context, headlessWebBridge, connection, session.id, detectedQuestion.webCard)) {
-                                        skippedQuestionMsgId = lastMsg.id
-                                    }
-                                }
-                        )
-                    }
-                }
-            }
-
-            if (detectedQuestion != null && lastMsg != null && expandedQuestionMsgId == lastMsg.id) {
-                var selectedOpts by remember(lastMsg.id) { mutableStateOf<Set<Int>>(emptySet()) }
-                var customAnswer by remember(lastMsg.id) { mutableStateOf("") }
-                Dialog(
-                    onDismissRequest = { expandedQuestionMsgId = null },
-                    properties = DialogProperties(usePlatformDefaultWidth = false)
+                        .layout { measurable, constraints ->
+                            val placeable = measurable.measure(constraints)
+                            sheetDrawnPx[0] = placeable.height.toFloat()
+                            // 끄는 동안은 자리를 차지하지 않고 대화창 위를 덮음(대화창은 그만큼 아래 여백을 두어 그대로 있음)
+                            val reported = if (sheetDragging) 0 else placeable.height
+                            layout(placeable.width, reported) { placeable.placeRelative(0, reported - placeable.height) }
+                        }
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
                         color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-                        modifier = Modifier
-                            .fillMaxWidth(0.94f)
-                            .heightIn(min = 320.dp, max = 620.dp)
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            // 손잡이: 위아래로 끌거나 탭해서 여닫음
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(24.dp)
+                                    .clickable { expandedQuestionMsgId = if (expandedQuestionMsgId == questionKey) null else questionKey }
+                                    .pointerInput(questionKey) {
+                                        detectVerticalDragGestures(
+                                            onDragStart = {
+                                                sheetStartPx[0] = sheetDrawnPx[0]
+                                                sheetDragging = true
+                                            },
+                                            onDragEnd = {
+                                                sheetDragging = false
+                                                sheetScope.launch {
+                                                    val wasOpen = expandedQuestionMsgId == questionKey
+                                                    val open = if (wasOpen) sheetFrac.value > 0.65f else sheetFrac.value > 0.35f
+                                                    expandedQuestionMsgId = if (open) questionKey else null
+                                                    sheetFrac.animateTo(if (open) 1f else 0f)
+                                                }
+                                            },
+                                            onDragCancel = {
+                                                sheetDragging = false
+                                                sheetScope.launch { sheetFrac.animateTo(if (expandedQuestionMsgId == questionKey) 1f else 0f) }
+                                            },
+                                            onVerticalDrag = { change, dy ->
+                                                change.consume()
+                                                sheetScope.launch {
+                                                    sheetFrac.snapTo((sheetFrac.value - dy / sheetHeightPx[0]).coerceIn(0f, 1f))
+                                                }
+                                            }
+                                        )
+                                    },
+                                contentAlignment = Alignment.Center
                             ) {
-                                Text(
-                                    text = if (detectedQuestion.isPermission) "⚠️ 권한 · 실행 확인" else "📋 AI 질문 답변",
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (detectedQuestion.isPermission) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                                Box(
+                                    modifier = Modifier
+                                        .width(44.dp)
+                                        .height(5.dp)
+                                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f), RoundedCornerShape(3.dp))
                                 )
-                                TextButton(onClick = { expandedQuestionMsgId = null }) {
-                                    Text("접기", fontSize = 12.sp)
-                                }
                             }
-
+                            if (sheetOpen || sheetFrac.value > 0.01f) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 300.dp)
+                                    .clipToBounds()
+                                    .layout { measurable, constraints ->
+                                        val placeable = measurable.measure(constraints)
+                                        sheetHeightPx[0] = placeable.height.toFloat()
+                                        val h = (placeable.height * sheetFrac.value).roundToInt()
+                                        layout(placeable.width, h) { placeable.placeRelative(0, 0) }
+                                    }
+                                    .padding(horizontal = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(max = 150.dp)
+                                    .heightIn(max = 80.dp)
                             ) {
                                 Column(
                                     modifier = Modifier
                                         .verticalScroll(rememberScrollState())
-                                        .padding(10.dp)
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
                                 ) {
                                     Text(
                                         text = detectedQuestion.title,
@@ -1566,10 +1449,10 @@ fun SessionPane(
                                         val isDeny = choice == "허용 안 함" || choice == "거부"
                                         Surface(
                                             onClick = {
-                                                dismissedQuestionMsgId = lastMsg.id
+                                                dismissedQuestionMsgId = questionKey
                                                 expandedQuestionMsgId = null
-                                                if ((isApprove || isDeny) && connection != null && connection.usesHiddenWebBridge() && headlessWebBridge != null) {
-                                                    headlessWebBridge.clickWebActionButton(com.mbta.app.model.webSessionKey(connection.id, session.id), choice) { clicked ->
+                                                if ((isApprove || isDeny) && connection != null && connection.usesHiddenWebBridge()) {
+                                                    gateway.clickWebActionButton(com.mbta.app.model.webSessionKey(connection.id, session.id), choice) { clicked ->
                                                         if (clicked) {
                                                             android.widget.Toast.makeText(context, "'$choice' 버튼을 클릭했습니다.", android.widget.Toast.LENGTH_SHORT).show()
                                                         } else {
@@ -1612,10 +1495,10 @@ fun SessionPane(
                                         .fillMaxWidth()
                                         .weight(1f, fill = false)
                                         .verticalScroll(rememberScrollState()),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Text(
-                                        text = "선택지 (복수 선택 가능)",
+                                        text = if (detectedQuestion.multiSelect) "선택지 (복수 선택 가능)" else "선택지 (하나만 선택)",
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1624,7 +1507,10 @@ fun SessionPane(
                                         val isSel = idx in selectedOpts
                                         Surface(
                                             onClick = {
-                                                selectedOpts = if (isSel) selectedOpts - idx else selectedOpts + idx
+                                                selectedOpts = toggleChoice(selectedOpts, idx, detectedQuestion.multiSelect)
+                                                if (!detectedQuestion.multiSelect) otherOpen = false
+                                                // 웹의 단일 선택 질문은 선택지와 직접 입력 중 하나만 보낼 수 있음
+                                                if (detectedQuestion.webCard && !detectedQuestion.multiSelect && selectedOpts.isNotEmpty()) customAnswer = ""
                                             },
                                             shape = RoundedCornerShape(10.dp),
                                             color = if (isSel) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
@@ -1635,12 +1521,15 @@ fun SessionPane(
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
                                             Row(
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                                 verticalAlignment = Alignment.Top,
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
                                                 Text(
-                                                    text = if (isSel) "☑" else "☐",
+                                                    text = when {
+                                                        detectedQuestion.multiSelect -> if (isSel) "☑" else "☐"
+                                                        else -> if (isSel) "◉" else "○"
+                                                    },
                                                     fontSize = 14.sp,
                                                     color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
@@ -1655,33 +1544,92 @@ fun SessionPane(
                                             }
                                         }
                                     }
+                                    // 선택지에 없는 답: 고르면 직접 입력 칸이 열리고 키보드가 올라옴
+                                    Surface(
+                                        onClick = {
+                                            otherOpen = !otherOpen
+                                            if (otherOpen && detectedQuestion.webCard && !detectedQuestion.multiSelect) selectedOpts = emptySet()
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (otherOpen) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                                        border = BorderStroke(
+                                            if (otherOpen) 1.5.dp else 1.dp,
+                                            if (otherOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
+                                        ),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = "✎ 기타 (직접 입력)",
+                                            fontSize = 13.sp,
+                                            fontWeight = if (otherOpen) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                        )
+                                    }
                                 }
 
-                                OutlinedTextField(
-                                    value = customAnswer,
-                                    onValueChange = { customAnswer = it },
-                                    label = { Text("세부 답변 · 추가 요청 (선택/직접 입력)", fontSize = 12.sp) },
-                                    minLines = 3,
-                                    maxLines = 6,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
+                                if (otherOpen) {
+                                    OutlinedTextField(
+                                        value = customAnswer,
+                                        onValueChange = {
+                                            customAnswer = it
+                                            if (detectedQuestion.webCard && !detectedQuestion.multiSelect && it.isNotBlank()) selectedOpts = emptySet()
+                                        },
+                                        label = { Text("직접 입력", fontSize = 12.sp) },
+                                        minLines = 2,
+                                        maxLines = 4,
+                                        modifier = Modifier.fillMaxWidth().focusRequester(otherFocus)
+                                    )
+                                }
 
+                            }
+                            }
+                            }
+                            // 제목 줄과 무시·답변 전송(접혀 있으면 열기)은 질문창 맨 아래. 접힘·펼침 모양이 같음
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = if (detectedQuestion.isPermission) "⚠️ 권한 · 실행 확인" else if (workerMode) "📋 서브 질문 · $workerQuestionTitle" else "📋 AI 질문 답변",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (detectedQuestion.isPermission) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                                )
+                                if (!detectedQuestion.isPermission) {
+                                androidx.compose.runtime.CompositionLocalProvider(
+                                    androidx.compose.material3.LocalMinimumInteractiveComponentSize provides androidx.compose.ui.unit.Dp.Unspecified
+                                ) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.End,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     TextButton(
+                                        modifier = Modifier.height(34.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                                         onClick = {
-                                            dismissedQuestionMsgId = lastMsg.id
                                             expandedQuestionMsgId = null
-                                            if (skipWebCardIfNeeded(context, headlessWebBridge, connection, session.id, detectedQuestion.webCard)) {
-                                                skippedQuestionMsgId = lastMsg.id
+                                            if (workerMode) {
+                                                // 나중에 답함: 이 질문은 접어 두고 서브 세션 화면에서 답할 수 있음
+                                                workerLater = workerQuestion.orEmpty()
+                                            } else if (!detectedQuestion.webCard) {
+                                                dismissedQuestionMsgId = questionKey
+                                                QuestionDismissals.add(context, lastMsg?.id.orEmpty())
                                             }
+                                            else skipWebCard(context, gateway, connection, session.id, onWebQuestionClosed)
                                         }
-                                    ) { Text("무시") }
+                                    ) { Text(if (detectedQuestion.webCard) "건너뛰기" else "무시", fontSize = 13.sp) }
                                     Spacer(modifier = Modifier.size(6.dp))
-                                    Button(
+                                    if (!sheetOpen && sheetFrac.value < 0.5f) {
+                                        Button(
+                                            modifier = Modifier.height(34.dp),
+                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                                            onClick = { expandedQuestionMsgId = questionKey }
+                                        ) { Text("열기") }
+                                    } else Button(
+                                        modifier = Modifier.height(34.dp),
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
                                         enabled = selectedOpts.isNotEmpty() || customAnswer.isNotBlank(),
                                         onClick = {
                                             val chosenText = selectedOpts.sorted().mapNotNull { detectedQuestion.options.getOrNull(it) }
@@ -1699,27 +1647,50 @@ fun SessionPane(
                                                     append(customAnswer.trim())
                                                 }
                                             }.trim()
-                                            dismissedQuestionMsgId = lastMsg.id
+                                            if (!detectedQuestion.webCard && !workerMode) dismissedQuestionMsgId = questionKey
                                             expandedQuestionMsgId = null
-                                            if (detectedQuestion.webCard && connection != null && headlessWebBridge != null) {
+                                            if (workerMode && detectedQuestion.webCard) {
+                                                // 서브의 웹 질문 카드: 그 서브의 카드로 바로 보냄 (메인 AI 를 거치지 않음)
+                                                onWorkerAnswer?.invoke(detectedQuestion.title, selectedOpts.sorted(), customAnswer.trim(), "") { ok ->
+                                                    if (!ok) expandedQuestionMsgId = questionKey
+                                                }
+                                            } else if (detectedQuestion.webCard && connection != null) {
                                                 // 웹 화면의 질문 카드에서 직접 선택/입력 (원본이 답을 기다리며 멈춰 있음)
                                                 val webKey = com.mbta.app.model.webSessionKey(connection.id, session.id)
                                                 val idxs = selectedOpts.sorted()
-                                                headlessWebBridge.answerWebQuestion(webKey, idxs, customAnswer.trim()) { ok ->
+                                                gateway.answerWebQuestion(webKey, detectedQuestion.title, idxs, customAnswer.trim()) { ok ->
                                                     if (!ok) {
                                                         // 실패하면 질문창을 다시 살려 재시도/수동 선택이 가능하게 함
-                                                        dismissedQuestionMsgId = ""
-                                                        expandedQuestionMsgId = lastMsg.id
-                                                        android.widget.Toast.makeText(context, "웹 질문 카드에 답하지 못했습니다. 다시 시도하거나 웹 화면에서 직접 선택해 주세요.", android.widget.Toast.LENGTH_LONG).show()
+                                                        expandedQuestionMsgId = questionKey
+                                                        android.widget.Toast.makeText(context, "답하지 못함 · 다시 시도", android.widget.Toast.LENGTH_LONG).show()
                                                     } else {
-                                                        android.widget.Toast.makeText(context, "웹 질문 카드에 답을 전달했습니다.", android.widget.Toast.LENGTH_SHORT).show()
+                                                        onWebQuestionClosed()
                                                     }
                                                 }
-                                            } else if (replyBody.isNotEmpty()) onSendMessage(replyBody)
+                                            } else if (replyBody.isNotEmpty() && detectedQuestion.step < detectedQuestion.total - 1) {
+                                                // 아직 남은 질문이 있음: 이 답을 모아 두고 다음 질문을 같은 창에 띄움 (아직 보내지 않음)
+                                                askAnswers.add("▪ ${detectedQuestion.title}\n→ $replyBody")
+                                                dismissedQuestionMsgId = ""
+                                                askStep = detectedQuestion.step + 1
+                                                expandedQuestionMsgId = "${lastMsg?.id.orEmpty()}#${detectedQuestion.step + 1}"
+                                            } else if (replyBody.isNotEmpty()) {
+                                                val all = if (detectedQuestion.total > 1) {
+                                                    (askAnswers + "▪ ${detectedQuestion.title}\n→ $replyBody").joinToString("\n\n")
+                                                } else replyBody
+                                                askAnswers.clear()
+                                                if (workerMode) {
+                                                    askStep = 0
+                                                    onWorkerAnswer?.invoke(detectedQuestion.title, selectedOpts.sorted(), customAnswer.trim(), all) { ok ->
+                                                        if (!ok) expandedQuestionMsgId = questionKey
+                                                    }
+                                                } else onSendMessage(all)
+                                            }
                                         }
                                     ) {
                                         Text("답변 전송")
                                     }
+                                }
+                                }
                                 }
                             }
                         }
@@ -1727,17 +1698,6 @@ fun SessionPane(
                 }
             }
 
-            if (skippedQuestionMsgId.isNotBlank() && lastMsg?.id == skippedQuestionMsgId) {
-                Text(
-                    text = "⏭ AI 질문을 건너뛰었습니다",
-                    fontSize = 10.5.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface)
-                        .padding(horizontal = 12.dp, vertical = 2.dp)
-                )
-            }
             // 입력칸의 글과 첨부를 deliver 로 보냄
             fun submitInput(deliver: (String) -> Unit) {
                 val text = inputText.trim()
@@ -1756,15 +1716,14 @@ fun SessionPane(
                             if ((att.mimeType.startsWith("text/") || ext in textExts) && att.bytes.size <= 65536) {
                                 extra.append("\n\n[📎 첨부: ${att.name}]\n```\n${att.bytes.toString(Charsets.UTF_8)}\n```")
                             } else if (connection.usesHiddenWebBridge()) {
-                                val b64 = android.util.Base64.encodeToString(att.bytes, android.util.Base64.NO_WRAP)
-                                val attached = headlessWebBridge.attachFileToWebInputSuspend(
+                                val attached = gateway.attachWebFile(
                                     key = com.mbta.app.model.webSessionKey(connection.id, session.id),
                                     url = connection.endpointUrl,
                                     conversationUrl = session.webConversationUrl,
                                     filename = att.name,
                                     mimeType = att.mimeType,
-                                    base64Data = b64,
-                                    contentUri = att.uri
+                                    bytes = att.bytes,
+                                    contentUri = att.uri?.toString()
                                 )
                                 if (attached) {
                                     webAttached = true
@@ -1793,11 +1752,12 @@ fun SessionPane(
                     }
                 }
             }
+            if (!questionPanelOpen) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surface)
-                    .padding(start = 8.dp, end = 8.dp, top = 1.dp, bottom = 3.dp),
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -1825,9 +1785,23 @@ fun SessionPane(
                                 maxLines = 1
                             )
                         }
+                        var inputFieldValue by remember(session.id) {
+                            mutableStateOf(TextFieldValue(inputText, TextRange(inputText.length)))
+                        }
+                        if (inputFieldValue.text != inputText) {
+                            // 스킬 선택·인용·전송 초기화 등 코드로 글자를 바꿀 때 IME 조합 버퍼를 비워 중복 입력(/compact/compact)을 방지
+                            inputFieldValue = TextFieldValue(
+                                text = inputText,
+                                selection = TextRange(inputText.length),
+                                composition = null
+                            )
+                        }
                         BasicTextField(
-                            value = inputText,
-                            onValueChange = { inputText = it },
+                            value = inputFieldValue,
+                            onValueChange = { next ->
+                                inputFieldValue = next
+                                if (inputText != next.text) inputText = next.text
+                            },
                             maxLines = 4,
                             textStyle = TextStyle(
                                 fontSize = 12.sp,
@@ -1838,30 +1812,49 @@ fun SessionPane(
                         )
                     }
                 }
-                IconButton(
-                    onClick = {
-                        // 대기열 없이 바로 보냄. 적어둔 글이나 첨부가 있으면 그것을, 없으면 Keep going
-                        if (inputText.isBlank() && attachments.isEmpty()) onSendNow("Keep going") else submitInput(onSendNow)
-                    },
-                    modifier = Modifier.size(34.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Icon(
-                        painter = painterResource(id = R.drawable.ic_whip_keep),
-                        contentDescription = "Keep going",
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-                if (isSending) {
-                    IconButton(onClick = onCancelSending) {
-                        Icon(Icons.Default.Stop, contentDescription = "작업 취소", tint = MaterialTheme.colorScheme.error)
+                    IconButton(
+                        onClick = {
+                            // 대기열 없이 바로 보냄. 적어둔 글이나 첨부가 있으면 그것을, 없으면 Keep going
+                            if (inputText.isBlank() && attachments.isEmpty()) onSendNow("Keep going") else submitInput(onSendNow)
+                        },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(id = R.drawable.ic_whip_keep),
+                            contentDescription = "Keep going",
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    if (isSending) {
+                        IconButton(
+                            onClick = onCancelSending,
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Stop,
+                                contentDescription = "작업 취소",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    IconButton(
+                        enabled = inputText.isNotBlank() || attachments.isNotEmpty(),
+                        onClick = { submitInput(onSendMessage) },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Send,
+                            contentDescription = "전송",
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 }
-                IconButton(
-                    enabled = inputText.isNotBlank() || attachments.isNotEmpty(),
-                    onClick = { submitInput(onSendMessage) }
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "전송")
-                }
+            }
             }
         }
     }
@@ -1873,7 +1866,7 @@ fun SessionPane(
                 showLoginWarning = false
             },
             title = { Text("로그인이 필요합니다", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
-            text = { Text("${connection.labelIn(enabledConnections)}에 로그인되어 있지 않아 대화를 보내거나 한도를 확인할 수 없습니다.", fontSize = 13.sp) },
+            text = { Text("${connection.labelIn(enabledConnections)} 로그인이 필요합니다.", fontSize = 13.sp) },
             confirmButton = {
                 Button(onClick = {
                     showLoginWarning = false
@@ -1901,7 +1894,8 @@ fun SessionPane(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("5시간 한도", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        Text("남음 ${tokenUsage.quotaPercent ?: "?"}%", fontSize = 13.sp)
+                        val fiveRem = if (tokenUsage.quotaResetFiveHourMs > 0L && nowMs >= tokenUsage.quotaResetFiveHourMs) 100 else tokenUsage.quotaPercent
+                        Text("남음 ${fiveRem ?: "?"}%", fontSize = 13.sp)
                         val r5 = formatResetSummary(tokenUsage.quotaResetFiveHourMs, nowMs)
                         Text(
                             if (r5.isNotBlank()) "초기화: $r5" else "초기화 시각 정보 없음",
@@ -1954,6 +1948,32 @@ fun SessionPane(
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.primary
                     )
+                    if (inspectedRun.worktreePath.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "🌿 격리 워크트리: ${inspectedRun.worktreeBranch.ifBlank { "mbta" }}",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                Text(
+                                    text = inspectedRun.worktreePath,
+                                    fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
                     Text("지시 내용", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                     Surface(
                         shape = RoundedCornerShape(6.dp),
@@ -1999,6 +2019,20 @@ fun SessionPane(
                             }
                         ) { Text("중단", color = MaterialTheme.colorScheme.error) }
                     } else {
+                        if (inspectedRun.worktreePath.isNotBlank()) {
+                            TextButton(
+                                onClick = {
+                                    onMergeSubagentWorktree(inspectedRun.id)
+                                    inspectingSubagentId = null
+                                }
+                            ) { Text("병합", color = androidx.compose.ui.graphics.Color(0xFF15803D)) }
+                            TextButton(
+                                onClick = {
+                                    onRemoveSubagentWorktree(inspectedRun.id)
+                                    inspectingSubagentId = null
+                                }
+                            ) { Text("삭제", color = MaterialTheme.colorScheme.error) }
+                        }
                         TextButton(
                             onClick = {
                                 onRetrySubagent(inspectedRun.id)
@@ -2014,29 +2048,94 @@ fun SessionPane(
 
     if (showRenameDialog) {
         var newTitle by remember(session.id, session.title) { mutableStateOf(session.title) }
+        var newWorkDir by remember(session.id, session.workDir) { mutableStateOf(session.workDir) }
         AlertDialog(
             onDismissRequest = { showRenameDialog = false },
-            title = { Text("세션 이름 변경") },
+            title = { Text("세션 이름 · 폴더 변경") },
             text = {
-                OutlinedTextField(
-                    value = newTitle,
-                    onValueChange = { newTitle = it },
-                    label = { Text("세션 이름") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newTitle,
+                        onValueChange = { newTitle = it },
+                        label = { Text("세션 이름") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    WorkDirField(
+                        value = newWorkDir,
+                        onValueChange = { newWorkDir = it },
+                        placeholder = "비우면 폴더 묶음 해제"
+                    )
+                    val quickDirs = (availableFolders + listOf("")).distinct()
+                    if (quickDirs.size > 1) {
+                        androidx.compose.foundation.lazy.LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(quickDirs.size) { idx ->
+                                val dir = quickDirs[idx]
+                                val label = if (dir.isBlank()) "폴더 없음" else com.mbta.app.model.folderDisplayName(dir)
+                                val selected = com.mbta.app.model.normalizedFolderKey(newWorkDir) == dir
+                                androidx.compose.material3.FilterChip(
+                                    selected = selected,
+                                    onClick = { newWorkDir = dir },
+                                    label = { Text(label, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                    }
+                }
             },
             confirmButton = {
                 Button(
                     enabled = newTitle.isNotBlank(),
                     onClick = {
                         onRenameSession(newTitle.trim())
+                        if (com.mbta.app.model.normalizedFolderKey(newWorkDir) != com.mbta.app.model.normalizedFolderKey(session.workDir)) {
+                            onUpdateSessionFolder(newWorkDir)
+                        }
                         showRenameDialog = false
                     }
                 ) { Text("변경") }
             },
             dismissButton = {
                 TextButton(onClick = { showRenameDialog = false }) { Text("취소") }
+            }
+        )
+    }
+
+    if (showRoleDialog) {
+        var roleInput by remember(session.id) { mutableStateOf(session.role) }
+        AlertDialog(
+            onDismissRequest = { showRoleDialog = false },
+            title = { Text("세션 역할 설정") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = roleInput,
+                        onValueChange = { roleInput = it },
+                        label = { Text("역할 (예: UI 수정, 백엔드)") },
+                        placeholder = { Text("비우면 대화 중 자동 입력") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        "직접 입력하면 자동 요약으로 덮어쓰지 않습니다. 비우고 저장하면 자동 입력으로 돌아갑니다.",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = roleInput.trim()
+                        onUpdateSessionRole(trimmed, trimmed.isNotEmpty())
+                        showRoleDialog = false
+                    }
+                ) { Text("저장") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRoleDialog = false }) { Text("취소") }
             }
         )
     }
@@ -2066,118 +2165,6 @@ fun SessionPane(
             },
             dismissButton = {
                 TextButton(onClick = { showCustomModelDialog = false }) { Text("취소") }
-            }
-        )
-    }
-
-    if (showHandoffDialog) {
-        var smartSummary by remember { mutableStateOf(true) }
-        var includeGit by remember { mutableStateOf(project.workDir.isNotBlank()) }
-        var autoSend by remember { mutableStateOf(true) }
-        AlertDialog(
-            onDismissRequest = { showHandoffDialog = false },
-            title = { Text("세션 통째로 이관", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "새 탭을 만들지 않고 현재 세션에서 AI/세션을 바로 교체해 이어서 작업합니다.",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Surface(
-                            onClick = { smartSummary = true },
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (smartSummary) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, if (smartSummary) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(
-                                text = "⚡ 스마트 압축",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (smartSummary) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                            )
-                        }
-                        Surface(
-                            onClick = { smartSummary = false },
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (!smartSummary) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, if (!smartSummary) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(
-                                text = "📄 전체 원문",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (!smartSummary) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
-                            )
-                        }
-                    }
-                    Text(
-                        text = if (smartSummary) "기존 AI가 핵심 내용과 파일 경로를 요약하고, 최근 대화 ${HandoffText.RECENT_COUNT}개는 원문으로 보냅니다. AI 사용량이 추가로 듭니다."
-                        else "앱에 저장된 대화 전체를 요약 없이 보냅니다.",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    if (project.workDir.isNotBlank()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("Git 현재 상태(수정 파일·diff) 포함", fontSize = 12.sp)
-                            androidx.compose.material3.Switch(checked = includeGit, onCheckedChange = { includeGit = it })
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text("교체 후 새 AI에 즉시 인수인계 전송", fontSize = 12.sp)
-                        androidx.compose.material3.Switch(checked = autoSend, onCheckedChange = { autoSend = it })
-                    }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-                    Text("이관할 AI 선택", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    enabledConnections.forEach { target ->
-                        val isSameAi = target.id == connection?.id
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (isSameAi) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    showHandoffDialog = false
-                                    onHandoffTo(target, smartSummary, includeGit, autoSend)
-                                }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(target.name, fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                                Text(
-                                    text = if (isSameAi) "새 세션 리프레시" else target.kind.displayLabel(),
-                                    fontSize = 10.5.sp,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showHandoffDialog = false }) {
-                    Text("닫기")
-                }
             }
         )
     }
@@ -2255,7 +2242,7 @@ fun SessionPane(
 }
 
 @Composable
-private fun ActionSquareBadge(
+internal fun ActionSquareBadge(
     letter: String,
     tint: androidx.compose.ui.graphics.Color? = null,
     onClick: () -> Unit
@@ -2264,6 +2251,7 @@ private fun ActionSquareBadge(
         "C" -> androidx.compose.ui.graphics.Color(0xFF7B93A8)
         "P" -> androidx.compose.ui.graphics.Color(0xFF7D9A84)
         "I" -> androidx.compose.ui.graphics.Color(0xFFA89378)
+        "R" -> androidx.compose.ui.graphics.Color(0xFF9C7EA8)
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     Surface(
@@ -2282,6 +2270,104 @@ private fun ActionSquareBadge(
             )
         }
     }
+}
+
+@Composable
+private fun FileRefCard(ref: FileRef, fromWeb: Boolean, ctx: android.content.Context) {
+            var state by remember(ref.url, ref.path) { mutableStateOf("idle") } // idle / loading / done / failed / missing
+            var savedLoc by remember(ref.url, ref.path) { mutableStateOf("") }
+            var savedUri by remember(ref.url, ref.path) { mutableStateOf<android.net.Uri?>(null) }
+            var savedMime by remember(ref.url, ref.path) { mutableStateOf("") }
+            var exists by remember(ref.path) { mutableStateOf(ref.path == null) }
+            androidx.compose.runtime.LaunchedEffect(ref.path) {
+                if (ref.path != null) exists = com.mbta.app.network.FileDownloader.bridgeFileExists(ref.path)
+            }
+            if (!exists) return
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            val isImage = Regex("\\.(png|jpe?g|gif|webp)$", RegexOption.IGNORE_CASE).containsMatchIn(ref.name)
+            var previewBytes by remember(ref.url, ref.path) { mutableStateOf<ByteArray?>(null) }
+            var showZoom by remember(ref.url, ref.path) { mutableStateOf(false) }
+            if (isImage) {
+                androidx.compose.runtime.LaunchedEffect(ref.url, ref.path) {
+                    val u = ref.url ?: com.mbta.app.network.FileDownloader.bridgeUrl(ref.path.orEmpty())
+                    previewBytes = com.mbta.app.network.FileDownloader.fetchBytes(u, useWebCookies = ref.url != null && fromWeb)
+                }
+                val pb = previewBytes
+                if (pb != null) {
+                    val thumb = remember(pb) { decodeSampled(null, pb, 1024) }
+                    if (thumb != null) {
+                        androidx.compose.foundation.Image(
+                            bitmap = thumb,
+                            contentDescription = ref.name,
+                            contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                            modifier = Modifier
+                                .widthIn(max = 280.dp)
+                                .heightIn(max = 240.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { showZoom = true }
+                        )
+                    }
+                    if (showZoom) {
+                        val full = remember(pb) { decodeSampled(null, pb, 4096) }
+                        if (full != null) ZoomImageDialog(full) { showZoom = false }
+                    }
+                }
+            }
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("📄", fontSize = 18.sp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(ref.name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val sub = when (state) {
+                            "loading" -> "내려받는 중..."
+                            "done" -> "저장됨 · $savedLoc"
+                            "failed" -> "다운로드 실패 · 다시 시도"
+                            else -> if (ref.path != null) "기기 파일" else "링크"
+                        }
+                        Text(sub, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (state == "done" && savedUri != null) {
+                        TextButton(onClick = {
+                            runCatching {
+                                ctx.startActivity(
+                                    android.content.Intent(android.content.Intent.ACTION_VIEW)
+                                        .setDataAndType(savedUri, savedMime)
+                                        .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }.onFailure {
+                                android.widget.Toast.makeText(ctx, "여는 앱 없음 · Download 폴더 확인", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }) { Text("열기", fontSize = 12.sp) }
+                    }
+                    Button(
+                        enabled = state != "loading",
+                        onClick = {
+                            state = "loading"
+                            scope.launch {
+                                val url = ref.url ?: com.mbta.app.network.FileDownloader.bridgeUrl(ref.path.orEmpty())
+                                val saved = com.mbta.app.network.FileDownloader.download(ctx, url, ref.name, useWebCookies = ref.url != null && fromWeb)
+                                if (saved != null) {
+                                    savedLoc = saved.location; savedUri = saved.uri; savedMime = saved.mime
+                                    state = "done"
+                                    android.widget.Toast.makeText(ctx, "저장됨: ${saved.location}", android.widget.Toast.LENGTH_SHORT).show()
+                                } else {
+                                    state = "failed"
+                                }
+                            }
+                        },
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    ) { Text(if (state == "done") "다시 받기" else "다운로드", fontSize = 12.sp) }
+                }
+            }
 }
 
 @Composable
@@ -2332,8 +2418,70 @@ private fun ChatBubble(
     fontScale: Float = 1f,
     isStreaming: Boolean = false,
     onRetryLast: () -> Unit,
-    onQuoteToInput: (String) -> Unit = {}
+    onQuoteToInput: (String) -> Unit = {},
+    onA2UiAction: (String) -> Unit = {},
+    onRunFolderPlanNow: () -> Unit = {},
+    onStopSending: () -> Unit = {}
 ) {
+    val showRawButton = com.mbta.app.data.AppPrefs.isRawViewEnabled(LocalContext.current)
+    val clipboardForRaw = LocalClipboardManager.current
+    var rawDialogTitle by remember { mutableStateOf("") }
+    var rawDialogBody by remember { mutableStateOf<String?>(null) }
+
+    fun openRaw(msg: ChatMessage) {
+        when (msg.role) {
+            MessageRole.USER -> {
+                rawDialogTitle = "송신 원문 (RAW)"
+                rawDialogBody = buildString {
+                    append("[저장된 메시지]\n").append(msg.content)
+                    if (msg.rawPrompt.isNotBlank() && msg.rawPrompt != msg.content) {
+                        append("\n\n[실제 AI 전송 원문]\n").append(msg.rawPrompt)
+                    }
+                }
+            }
+            MessageRole.ASSISTANT -> {
+                rawDialogTitle = "수신 원문 (RAW)"
+                rawDialogBody = msg.content
+            }
+            MessageRole.SYSTEM -> {
+                rawDialogTitle = "시스템 원문 (RAW)"
+                rawDialogBody = msg.content
+            }
+        }
+    }
+
+    if (rawDialogBody != null) {
+        AlertDialog(
+            onDismissRequest = { rawDialogBody = null },
+            title = { Text(rawDialogTitle, fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState())
+                        .horizontalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = rawDialogBody.orEmpty(),
+                        fontSize = 10.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        clipboardForRaw.setText(AnnotatedString(rawDialogBody.orEmpty()))
+                        rawDialogBody = null
+                    }
+                ) { Text("복사") }
+            },
+            dismissButton = {
+                TextButton(onClick = { rawDialogBody = null }) { Text("닫기") }
+            }
+        )
+    }
     when (message.role) {
         MessageRole.SYSTEM -> {
             Surface(
@@ -2352,8 +2500,12 @@ private fun ChatBubble(
                     Text(
                         text = message.content,
                         fontSize = (9.5f * fontScale).sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
                     )
+                    if (showRawButton) {
+                        ActionSquareBadge("R") { openRaw(message) }
+                    }
                 }
             }
         }
@@ -2373,16 +2525,38 @@ private fun ChatBubble(
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)) {
                         val msgAtts = remember(message.content) { parseAttMarker(message.content) }
-                        val shownText = remember(message.content) { stripAttMarker(message.content) }
-                        // 첨부 파일/이미지는 위에, 내 명령은 아래에 배치
-                        if (msgAtts.isNotEmpty()) MessageAttachmentStrip(msgAtts)
-                        SelectionContainer {
-                            Text(
-                                text = if (isCli) "$ $shownText" else shownText,
-                                fontSize = (11.5f * fontScale).sp,
-                                fontFamily = if (isCli) FontFamily.Monospace else FontFamily.Default,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                        val fullText = remember(message.content) { stripAttMarker(message.content) }
+                        val parsedUser = remember(fullText, msgAtts) {
+                            CollapsibleMessageParser.parseUserMessageAttachments(
+                                fullText,
+                                msgAtts.map { AttachmentEntry(name = it.name, size = it.size, thumbPath = it.thumbPath) }
                             )
+                        }
+                        val bodyText = parsedUser.bodyText
+                        // 새 AI 에게 보낸 인수인계 전문은 화면에서 접어 둠 (이전 대화는 위에 말풍선으로 복사돼 있음)
+                        val isHandoffBody = bodyText.startsWith(HandoffText.CONTEXT_PREFIX)
+                        var expandedHandoff by remember(message.id) { mutableStateOf(false) }
+                        val shownText = if (isHandoffBody && !expandedHandoff) {
+                            bodyText.lineSequence().first() + "\n📜 이전 대화 전문을 함께 보냈습니다 (${bodyText.length}자) · 눌러서 펼치기"
+                        } else bodyText
+                        // 첨부 파일은 기본 접힘(첨부파일 N개), 누르면 이름·경로·썸네일 표시
+                        if (parsedUser.attachments.isNotEmpty()) {
+                            CollapsibleAttachmentSection(
+                                messageId = message.id,
+                                atts = parsedUser.attachments,
+                                fontScale = fontScale,
+                                textColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                        if (shownText.isNotEmpty()) {
+                            SelectionContainer(modifier = if (isHandoffBody) Modifier.clickable { expandedHandoff = !expandedHandoff } else Modifier) {
+                                Text(
+                                    text = if (isCli) "$ $shownText" else shownText,
+                                    fontSize = (11.5f * fontScale).sp,
+                                    fontFamily = if (isCli) FontFamily.Monospace else FontFamily.Default,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
                         }
                         Row(
                             modifier = Modifier.padding(top = 4.dp),
@@ -2391,6 +2565,9 @@ private fun ChatBubble(
                         ) {
                             ActionSquareBadge("C") { clipboard.setText(AnnotatedString(stripAttMarker(message.content))) }
                             ActionSquareBadge("P") { onQuoteToInput(stripAttMarker(message.content)) }
+                            if (showRawButton) {
+                                ActionSquareBadge("R") { openRaw(message) }
+                            }
                         }
                     }
                 }
@@ -2430,7 +2607,7 @@ private fun ChatBubble(
                                 } else {
                                     val statusRegex = Regex("^(?:🟢\\s*)?(프로세스 활성\\s*·\\s*.+경과)$")
                                     var foundStatus: String? = null
-                                    val bodyLines = stripAskMarker(message.content).lines().filter { line ->
+                                    val bodyLines = stripAskMarker(message.content).removeSuffix(InterruptedMessages.CHECKING).lines().filter { line ->
                                         val m = statusRegex.matchEntire(line.trim())
                                         if (m != null) {
                                             foundStatus = m.groupValues[1]
@@ -2442,9 +2619,33 @@ private fun ChatBubble(
                                     bodyLines.joinToString("\n").trim() to foundStatus
                                 }
                             }
-                            if (displayBody.isNotEmpty()) {
+                            val (folderPlan, cleanBody) = remember(displayBody) {
+                                com.mbta.app.orch.FolderPlanCodec.extract(displayBody)
+                            }
+                            if (folderPlan != null) {
+                                FolderPlanCard(
+                                    plan = folderPlan,
+                                    onRunNow = onRunFolderPlanNow,
+                                    onStop = onStopSending
+                                )
+                                if (cleanBody.isNotEmpty()) Spacer(modifier = Modifier.height(6.dp))
+                            }
+                            val progressSection = remember(cleanBody) { CollapsibleMessageParser.parseProgressLog(cleanBody) }
+                            if (progressSection != null) {
+                                if (progressSection.prefixText.isNotEmpty()) {
+                                    SelectionContainer {
+                                        FormattedMessageContent(text = progressSection.prefixText, isCli = isCli, fontScale = fontScale, onA2UiAction = onA2UiAction)
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                }
+                                CollapsibleProgressSection(
+                                    messageId = message.id,
+                                    section = progressSection,
+                                    fontScale = fontScale
+                                )
+                            } else if (cleanBody.isNotEmpty()) {
                                 SelectionContainer {
-                                    FormattedMessageContent(text = displayBody, isCli = isCli, fontScale = fontScale)
+                                    FormattedMessageContent(text = cleanBody, isCli = isCli, fontScale = fontScale, onA2UiAction = onA2UiAction)
                                 }
                             }
                             if (!isStreaming && !message.isError) {
@@ -2453,6 +2654,8 @@ private fun ChatBubble(
                             }
                             if (isStreaming) {
                                 WavingDotsIndicator(statusText = processStatus)
+                            } else if (InterruptedMessages.isChecking(message)) {
+                                WavingDotsIndicator(statusText = "답 이어받는 중")
                             }
                         }
                         if (message.isError) {
@@ -2473,6 +2676,9 @@ private fun ChatBubble(
                         ) {
                             ActionSquareBadge("C") { clipboard.setText(AnnotatedString(message.content)) }
                             ActionSquareBadge("P") { onQuoteToInput(message.content) }
+                            if (showRawButton) {
+                                ActionSquareBadge("R") { openRaw(message) }
+                            }
                             if (message.inputTokens > 0L || message.outputTokens > 0L) {
                                 Text(
                                     text = "입력 ${formatTokens(message.inputTokens)} · 출력 ${formatTokens(message.outputTokens)}",
@@ -2489,7 +2695,7 @@ private fun ChatBubble(
 }
 
 @Composable
-private fun FormattedMessageContent(text: String, isCli: Boolean, fontScale: Float = 1f) {
+private fun FormattedMessageContent(text: String, isCli: Boolean, fontScale: Float = 1f, onA2UiAction: (String) -> Unit = {}) {
     val clipboard = LocalClipboardManager.current
     val segments = remember(text) {
         val result = mutableListOf<Triple<Boolean, String, String>>()
@@ -2525,6 +2731,10 @@ private fun FormattedMessageContent(text: String, isCli: Boolean, fontScale: Flo
                 )
             } else if (!isCode) {
                 MarkdownText(body, fontScale)
+            } else if (lang.equals("mermaid", ignoreCase = true)) {
+                MermaidBlock(body)
+            } else if (com.mbta.app.chat.A2UiParser.isA2UiBlock(lang, body) && com.mbta.app.data.AppPrefs.isA2UiRenderEnabled(LocalContext.current)) {
+                A2UiBlock(body, fontScale = fontScale, onAction = onA2UiAction)
             } else {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
@@ -2558,12 +2768,7 @@ private fun FormattedMessageContent(text: String, isCli: Boolean, fontScale: Flo
         val urls = remember(text) {
             Regex("https?://[^\\s<>)\"'`\\]]+").findAll(text).map { it.value.trimEnd('.', ',', ';') }.distinct().take(4).toList()
         }
-        val paths = remember(text) {
-            Regex("(?:~/|/(?:data|sdcard|storage|home|etc|usr|tmp)/)[^\\s<>)\"'`\\]]+")
-                .findAll(text).map { it.value.trimEnd('.', ',', ';') }
-                .filter { p -> urls.none { it.contains(p) } }
-                .distinct().take(4).toList()
-        }
+        val paths = remember(text) { extractCopyPaths(text, urls) }
         urls.forEach { u ->
             Surface(
                 shape = RoundedCornerShape(6.dp),
@@ -2654,4 +2859,113 @@ private fun Modifier.softTapEffect(color: androidx.compose.ui.graphics.Color, on
                 }
             }
         }
+}
+
+@Composable
+private fun FolderPlanCard(
+    plan: com.mbta.app.orch.FolderPlanView,
+    onRunNow: () -> Unit,
+    onStop: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = when (plan.state) {
+                        "countdown" -> "⏳ 배분 미리보기 · 1초 후 자동 실행"
+                        "running" -> "🔄 세션별 동시 실행 중"
+                        "cancelled" -> "⛔ 중단됨"
+                        else -> "✅ 배분 작업 완료"
+                    },
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                if (plan.state == "countdown") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "지금 실행",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.clickable { onRunNow() }
+                        )
+                        Text(
+                            text = "정지",
+                            fontSize = 10.5.sp,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.clickable { onStop() }
+                        )
+                    }
+                } else if (plan.state == "running") {
+                    Text(
+                        text = "전체 정지",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.clickable { onStop() }
+                    )
+                }
+            }
+            if (plan.summary.isNotBlank()) {
+                Text(
+                    text = plan.summary,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            plan.items.forEach { item ->
+                val icon = when (item.status) {
+                    "running" -> "🔄"
+                    "done" -> "✅"
+                    "error" -> "❌"
+                    "cancelled" -> "⛔"
+                    else -> "⏳"
+                }
+                Surface(
+                    shape = RoundedCornerShape(7.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "$icon [${item.role}] ${item.title}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = item.aiLabel,
+                                fontSize = 9.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = item.task,
+                            fontSize = 10.5.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

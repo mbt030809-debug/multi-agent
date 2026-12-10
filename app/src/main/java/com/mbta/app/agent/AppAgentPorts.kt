@@ -16,9 +16,6 @@ class HiddenWebPort(private val bridge: HeadlessWebBridge) : WebPort {
 
     override suspend fun readQuestion(key: String): String? = await { done -> bridge.readWebQuestion(key) { done(it) } }
 
-    override suspend fun skipQuestion(key: String): Boolean =
-        await<Boolean> { done -> bridge.skipWebQuestion(key) { done(it) } } == true
-
     override suspend fun switchSetting(isModel: Boolean, key: String, value: String): String =
         bridge.whileActive(key) {
             val result = CompletableDeferred<String>()
@@ -45,6 +42,52 @@ class HiddenWebPort(private val bridge: HeadlessWebBridge) : WebPort {
 
     override fun checkIntervalMs(key: String): Long = bridge.checkIntervalFor(key)
 
+    override fun cancelRequest(key: String) = bridge.cancelActiveRequest(key)
+
+    override suspend fun insertWhileAnswering(key: String, kindName: String, text: String): Boolean =
+        bridge.insertWhileAnswering(key, kindName, text)
+
+    override fun answerQuestion(
+        key: String,
+        title: String,
+        indices: List<Int>,
+        customText: String,
+        onResult: (Boolean) -> Unit
+    ) = bridge.answerWebQuestion(key, title, indices, customText, onResult)
+
+    override fun skipQuestion(key: String, onResult: (Boolean) -> Unit) =
+        bridge.skipWebQuestion(key, onResult)
+
+    override fun clickActionButton(key: String, label: String, onResult: (Boolean) -> Unit) =
+        bridge.clickWebActionButton(key, label, onResult)
+
+    override fun diagnostics(): WebDiagnostics = object : WebDiagnostics {
+        override fun getLogsText(): String = bridge.getLogsText()
+        override fun dumpDom(key: String, onResult: (String) -> Unit) = bridge.dumpDomDiagnostics(key, onResult)
+        override fun dumpSidebar(key: String, onResult: (String) -> Unit) = bridge.dumpSidebarDiagnostics(key, onResult)
+    }
+
+    override suspend fun attachFile(
+        key: String,
+        url: String,
+        conversationUrl: String,
+        filename: String,
+        mimeType: String,
+        bytes: ByteArray,
+        contentUri: String?
+    ): Boolean {
+        val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+        return bridge.attachFileToWebInputSuspend(
+            key = key,
+            url = url,
+            conversationUrl = conversationUrl,
+            filename = filename,
+            mimeType = mimeType,
+            base64Data = b64,
+            contentUri = contentUri?.let(android.net.Uri::parse)
+        )
+    }
+
     /** 창이 닫혔거나 페이지가 응답하지 않으면 콜백이 오지 않을 수 있어 기다리는 시간을 제한 */
     private suspend fun <T> await(call: ((T?) -> Unit) -> Unit): T? {
         val result = CompletableDeferred<T?>()
@@ -68,7 +111,10 @@ class AppDirectPort : DirectPort {
             cliSessionId = request.cliSessionId,
             effort = request.effort,
             skipPermissions = request.skipPermissions,
-            systemPrompt = request.systemPrompt
+            systemPrompt = request.systemPrompt,
+            requestId = request.requestId,
+            reattach = request.reattach,
+            wikiTools = request.wikiTools
         )
         return AgentReply(
             text = reply.text,
@@ -77,9 +123,13 @@ class AppDirectPort : DirectPort {
             outputTokens = reply.outputTokens,
             servedModel = reply.servedModel,
             quotaPercent = reply.quotaPercent,
-            quotaLabel = reply.quotaLabel
+            quotaLabel = reply.quotaLabel,
+            cliSessionId = reply.cliSessionId
         )
     }
 
     override suspend fun progress(sessionId: String): List<String> = GitBridgeClient.fetchProgress(sessionId)
+
+    override suspend fun uploadFile(filename: String, bytes: ByteArray): String? =
+        GitBridgeClient.uploadFile(filename, bytes)
 }

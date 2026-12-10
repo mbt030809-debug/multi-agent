@@ -1,6 +1,7 @@
 package com.mbta.app.network
 
 import com.mbta.app.model.usesHiddenWebBridge
+import com.mbta.app.model.claudeSupportsThinking
 import com.mbta.app.model.AiConnection
 import com.mbta.app.model.ChatMessage
 import com.mbta.app.model.ConnectionKind
@@ -14,6 +15,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -41,7 +44,9 @@ data class AiReply(
     val quotaLabel: String = "",
     val error: String? = null,
     /** 브리지가 알려준 실제 사용 모델 (선택 모델과 다른지 비교용) */
-    val servedModel: String = ""
+    val servedModel: String = "",
+    /** 브리지가 알려준 CLI 대화 ID (새로고침·재개용) */
+    val cliSessionId: String = ""
 )
 
 object AiApiClient {
@@ -51,16 +56,13 @@ object AiApiClient {
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    private val attMarker = Regex("<<ATT>>[\\s\\S]*?<</ATT>>")
-    private fun stripAtt(text: String): String = text.replace(attMarker, "").trim()
+    private fun stripAtt(text: String): String = com.mbta.app.model.stripAttMarker(text)
 
     private val json = Json { ignoreUnknownKeys = true }
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     /** 로컬 브릿지 작업 최대 대기 시간 (초과 시 작업을 취소하고 오류로 종료) */
     private const val BRIDGE_MAX_WAIT_MS = 90L * 60L * 1000L
-    /** 브릿지 작업 취소 요청 전용 클라이언트 (짧은 타임아웃) */
-    private val cancelClient: OkHttpClient by lazy { client.newBuilder().callTimeout(5, TimeUnit.SECONDS).build() }
     private const val TRUNCATED_NOTE = "\n\n(⚠️ 최대 길이에 도달해 응답이 잘렸습니다)"
     private val GEMINI_BLOCKED_FINISH = setOf("SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "RECITATION", "IMAGE_SAFETY")
 
@@ -86,12 +88,6 @@ object AiApiClient {
         "extra", "xhigh" -> 24576
         "max" -> 32000
         else -> null
-    }
-
-    /** thinking 미지원 구형 Claude(3.5 이하) 제외 */
-    fun claudeSupportsThinking(model: String): Boolean {
-        val m = model.lowercase()
-        return m.contains("claude") && !Regex("claude-3-(5|haiku|opus|sonnet)|claude-3\\.5|claude-2|claude-instant").containsMatchIn(m)
     }
 
     /** Gemini thinkingBudget. thinking 미지원 모델(2.0 등)이면 null. */
@@ -122,17 +118,7 @@ object AiApiClient {
 
     /** 로컬 브릿지 작업 취소 (best-effort). 코루틴 취소 중에도 실행되도록 NonCancellable 에서 호출한다. */
     private suspend fun cancelBridgeSession(sessionId: String) = withContext(NonCancellable + Dispatchers.IO) {
-        if (sessionId.isNotBlank()) {
-            runCatching {
-                val body = buildJsonObject { put("session_id", JsonPrimitive(sessionId)) }.toString()
-                val req = Request.Builder()
-                    .url("http://127.0.0.1:8765/cancel")
-                    .addHeader("content-type", "application/json")
-                    .post(body.toRequestBody(jsonMediaType))
-                    .build()
-                cancelClient.newCall(req).execute().close()
-            }
-        }
+        if (sessionId.isNotBlank()) runCatching { GitBridgeClient.cancelSession(sessionId) }
         Unit
     }
 
@@ -172,6 +158,7 @@ object AiApiClient {
     suspend fun fetchAvailableModels(
         connection: AiConnection,
         webKey: String = connection.id,
+        forceRefresh: Boolean = false,
         onEarly: (List<String>) -> Unit = {}
     ): List<String> = withContext(Dispatchers.IO) {
         if (connection.usesHiddenWebBridge()) {
@@ -182,7 +169,8 @@ object AiApiClient {
             when (connection.kind) {
                 ConnectionKind.REMOTE_CONTROL -> {
                     val kind = if (connection.endpointUrl.lowercase().contains("/claude")) "claude" else "agy"
-                    val req = Request.Builder().url("http://127.0.0.1:8765/models?kind=$kind").get().build()
+                    val forceQuery = if (forceRefresh) "&force=1" else ""
+                    val req = Request.Builder().url("${GitBridgeClient.BASE_URL}/models?kind=$kind$forceQuery").get().build()
                     client.newCall(req).await().use { resp ->
                         if (!resp.isSuccessful) return@withContext fallback
                         val arr = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["models"]?.jsonArray
@@ -262,7 +250,10 @@ object AiApiClient {
         cliSessionId: String = "",
         effort: String = "",
         skipPermissions: Boolean = false,
-        systemPrompt: String = ""
+        systemPrompt: String = "",
+        requestId: String = "",
+        reattach: Boolean = false,
+        wikiTools: Boolean = false
     ): AiReply = withContext(Dispatchers.IO) {
         if (connection.kind != ConnectionKind.TERMUX_CLI &&
             connection.kind != ConnectionKind.REMOTE_CONTROL &&
@@ -276,11 +267,11 @@ object AiApiClient {
 
         try {
             when (connection.kind) {
-                ConnectionKind.CLAUDE_API -> sendClaude(connection, history, userMessage, effort)
-                ConnectionKind.OPENAI_API -> sendOpenAi(connection, history, userMessage, effort)
-                ConnectionKind.GEMINI_API -> sendGemini(connection, history, userMessage, effort)
+                ConnectionKind.CLAUDE_API -> sendClaude(connection, history, userMessage, effort, wikiTools && WikiTools.available(), systemPrompt)
+                ConnectionKind.OPENAI_API -> sendOpenAi(connection, history, userMessage, effort, wikiTools && WikiTools.available(), systemPrompt)
+                ConnectionKind.GEMINI_API -> sendGemini(connection, history, userMessage, effort, wikiTools && WikiTools.available(), systemPrompt)
                 ConnectionKind.TERMUX_CLI -> sendTermuxCli(connection, userMessage)
-                ConnectionKind.REMOTE_CONTROL -> sendRemoteControl(connection, history, userMessage, sessionId, cwd, cliSessionId, effort, skipPermissions, systemPrompt)
+                ConnectionKind.REMOTE_CONTROL -> sendRemoteControl(connection, history, userMessage, sessionId, cwd, cliSessionId, effort, skipPermissions, systemPrompt, requestId, reattach, wikiTools)
                 else -> AiReply(text = "", error = "지원하지 않는 연결 형식입니다.")
             }
         } catch (e: CancellationException) {
@@ -294,236 +285,296 @@ object AiApiClient {
         connection: AiConnection,
         history: List<ChatMessage>,
         userMessage: String,
-        effort: String = ""
+        effort: String = "",
+        wikiTools: Boolean = false,
+        systemPrompt: String = ""
     ): AiReply {
         val url = connection.endpointUrl.ifBlank { defaultEndpointFor(ConnectionKind.CLAUDE_API) }
         val model = connection.model.ifBlank { defaultModelFor(ConnectionKind.CLAUDE_API) }
-        val systemText = history.filter { it.role == MessageRole.SYSTEM }
-            .joinToString("\n\n") { stripAtt(it.content) }
+        val systemText = listOfNotNull(
+            systemPrompt.trim().takeIf { it.isNotBlank() },
+            history.filter { it.role == MessageRole.SYSTEM }
+                .joinToString("\n\n") { stripAtt(it.content) }
+                .takeIf { it.isNotBlank() }
+        ).joinToString("\n\n")
 
-        val messagesArray = buildJsonArray {
-            history.filter { it.role != MessageRole.SYSTEM }.forEach { msg ->
-                add(buildJsonObject {
-                    put("role", JsonPrimitive(if (msg.role == MessageRole.USER) "user" else "assistant"))
-                    put("content", JsonPrimitive(stripAtt(msg.content)))
-                })
-            }
-            add(buildJsonObject {
-                put("role", JsonPrimitive("user"))
-                put("content", JsonPrimitive(userMessage))
+        val msgs = mutableListOf<JsonElement>()
+        history.filter { it.role != MessageRole.SYSTEM }.forEach { msg ->
+            msgs.add(buildJsonObject {
+                put("role", JsonPrimitive(if (msg.role == MessageRole.USER) "user" else "assistant"))
+                put("content", JsonPrimitive(stripAtt(msg.content)))
             })
         }
+        msgs.add(buildJsonObject {
+            put("role", JsonPrimitive("user"))
+            put("content", JsonPrimitive(userMessage))
+        })
 
         val budget = claudeThinkingBudget(model, effort)
-        val payload = buildJsonObject {
-            put("model", JsonPrimitive(model))
-            if (budget != null) {
-                put("max_tokens", JsonPrimitive(budget + 8192))
-                put("thinking", buildJsonObject {
-                    put("type", JsonPrimitive("enabled"))
-                    put("budget_tokens", JsonPrimitive(budget))
-                })
-            } else {
-                put("max_tokens", JsonPrimitive(4096))
-            }
-            if (systemText.isNotBlank()) {
-                put("system", JsonPrimitive(systemText))
-            }
-            put("messages", messagesArray)
-        }.toString()
+        var inSum = 0L
+        var outSum = 0L
+        for (round in 0..WikiTools.MAX_ROUNDS) {
+            val useTools = wikiTools && round < WikiTools.MAX_ROUNDS
+            val payload = buildJsonObject {
+                put("model", JsonPrimitive(model))
+                if (budget != null) {
+                    put("max_tokens", JsonPrimitive(budget + 8192))
+                    put("thinking", buildJsonObject {
+                        put("type", JsonPrimitive("enabled"))
+                        put("budget_tokens", JsonPrimitive(budget))
+                    })
+                } else {
+                    put("max_tokens", JsonPrimitive(4096))
+                }
+                if (systemText.isNotBlank()) {
+                    put("system", JsonPrimitive(systemText))
+                }
+                if (useTools) put("tools", WikiTools.claudeTools())
+                put("messages", JsonArray(msgs))
+            }.toString()
 
-        val request = Request.Builder()
-            .url(url)
-            .addHeader("x-api-key", connection.apiKey.trim())
-            .addHeader("anthropic-version", "2023-06-01")
-            .addHeader("content-type", "application/json")
-            .post(payload.toRequestBody(jsonMediaType))
-            .build()
+            val request = Request.Builder()
+                .url(url)
+                .addHeader("x-api-key", connection.apiKey.trim())
+                .addHeader("anthropic-version", "2023-06-01")
+                .addHeader("content-type", "application/json")
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
 
-        client.newCall(request).await().use { response ->
-            val bodyStr = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                return AiReply(text = "", error = "Claude API 오류 (${response.code}): ${extractError(bodyStr)}")
+            val done: AiReply? = client.newCall(request).await().use { response ->
+                val bodyStr = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@use AiReply(text = "", error = "Claude API 오류 (${response.code}): ${extractError(bodyStr)}")
+                }
+                val root = json.parseToJsonElement(bodyStr).jsonObject
+                val usage = root["usage"]?.jsonObject
+                inSum += usage?.get("input_tokens")?.jsonPrimitive?.longOrNull ?: 0L
+                outSum += usage?.get("output_tokens")?.jsonPrimitive?.longOrNull ?: 0L
+                val content = root["content"]?.jsonArray
+                val calls = if (useTools) WikiTools.claudeCalls(content) else emptyList()
+                if (calls.isNotEmpty()) {
+                    // 생각 블록 포함 content 를 그대로 되돌려 보내야 함
+                    msgs.add(buildJsonObject { put("role", JsonPrimitive("assistant")); put("content", content!!) })
+                    msgs.add(WikiTools.claudeResults(calls))
+                    return@use null
+                }
+                val text = content
+                    ?.filter { it.jsonObject["type"]?.jsonPrimitive?.contentOrNull == "text" }
+                    ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
+                    ?.joinToString("")
+                    .orEmpty()
+                    .let { if (root["stop_reason"]?.jsonPrimitive?.contentOrNull == "max_tokens") it + TRUNCATED_NOTE else it }
+                val rlLimit = response.header("anthropic-ratelimit-tokens-limit")?.toLongOrNull()
+                val rlRem = response.header("anthropic-ratelimit-tokens-remaining")?.toLongOrNull()
+                val quotaPct = if (rlLimit != null && rlRem != null && rlLimit > 0L) {
+                    ((rlRem * 100L) / rlLimit).toInt().coerceIn(0, 100)
+                } else null
+                AiReply(
+                    text = text,
+                    inputTokens = inSum,
+                    outputTokens = outSum,
+                    quotaPercent = quotaPct,
+                    quotaLabel = if (quotaPct != null) "Claude API" else ""
+                )
             }
-            val root = json.parseToJsonElement(bodyStr).jsonObject
-            val text = root["content"]?.jsonArray
-                ?.filter { it.jsonObject["type"]?.jsonPrimitive?.contentOrNull == "text" }
-                ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
-                ?.joinToString("")
-                .orEmpty()
-                .let { if (root["stop_reason"]?.jsonPrimitive?.contentOrNull == "max_tokens") it + TRUNCATED_NOTE else it }
-            val usage = root["usage"]?.jsonObject
-            val inTok = usage?.get("input_tokens")?.jsonPrimitive?.longOrNull ?: 0L
-            val outTok = usage?.get("output_tokens")?.jsonPrimitive?.longOrNull ?: 0L
-            val rlLimit = response.header("anthropic-ratelimit-tokens-limit")?.toLongOrNull()
-            val rlRem = response.header("anthropic-ratelimit-tokens-remaining")?.toLongOrNull()
-            val quotaPct = if (rlLimit != null && rlRem != null && rlLimit > 0L) {
-                ((rlRem * 100L) / rlLimit).toInt().coerceIn(0, 100)
-            } else null
-            return AiReply(
-                text = text,
-                inputTokens = inTok,
-                outputTokens = outTok,
-                quotaPercent = quotaPct,
-                quotaLabel = if (quotaPct != null) "Claude API" else ""
-            )
+            if (done != null) return done
         }
+        return AiReply(text = "", error = "위키 조회가 끝나지 않았습니다.")
     }
 
     private suspend fun sendOpenAi(
         connection: AiConnection,
         history: List<ChatMessage>,
         userMessage: String,
-        effort: String = ""
+        effort: String = "",
+        wikiTools: Boolean = false,
+        systemPrompt: String = ""
     ): AiReply {
         val url = connection.endpointUrl.ifBlank { defaultEndpointFor(ConnectionKind.OPENAI_API) }
         val model = connection.model.ifBlank { defaultModelFor(ConnectionKind.OPENAI_API) }
 
-        val messagesArray = buildJsonArray {
-            history.forEach { msg ->
-                val roleStr = when (msg.role) {
-                    MessageRole.SYSTEM -> "system"
-                    MessageRole.USER -> "user"
-                    MessageRole.ASSISTANT -> "assistant"
-                }
-                add(buildJsonObject {
-                    put("role", JsonPrimitive(roleStr))
-                    put("content", JsonPrimitive(stripAtt(msg.content)))
-                })
-            }
-            add(buildJsonObject {
-                put("role", JsonPrimitive("user"))
-                put("content", JsonPrimitive(userMessage))
+        val msgs = mutableListOf<JsonElement>()
+        if (systemPrompt.isNotBlank()) {
+            msgs.add(buildJsonObject {
+                put("role", JsonPrimitive("system"))
+                put("content", JsonPrimitive(systemPrompt.trim()))
             })
         }
-
-        val payload = buildJsonObject {
-            put("model", JsonPrimitive(model))
-            openAiReasoningEffort(model, effort)?.let { put("reasoning_effort", JsonPrimitive(it)) }
-            put("messages", messagesArray)
-        }.toString()
-
-        val request = Request.Builder()
-            .url(url)
-            .addHeader("Authorization", "Bearer ${connection.apiKey.trim()}")
-            .addHeader("content-type", "application/json")
-            .post(payload.toRequestBody(jsonMediaType))
-            .build()
-
-        client.newCall(request).await().use { response ->
-            val bodyStr = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                return AiReply(text = "", error = "OpenAI API 오류 (${response.code}): ${extractError(bodyStr)}")
+        history.forEach { msg ->
+            val roleStr = when (msg.role) {
+                MessageRole.SYSTEM -> "system"
+                MessageRole.USER -> "user"
+                MessageRole.ASSISTANT -> "assistant"
             }
-            val root = json.parseToJsonElement(bodyStr).jsonObject
-            val choice = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject
-            val text = choice?.get("message")?.jsonObject?.get("content")
-                ?.jsonPrimitive?.contentOrNull.orEmpty()
-                .let { if (choice?.get("finish_reason")?.jsonPrimitive?.contentOrNull == "length") it + TRUNCATED_NOTE else it }
-            val usage = root["usage"]?.jsonObject
-            val inTok = usage?.get("prompt_tokens")?.jsonPrimitive?.longOrNull ?: 0L
-            val outTok = usage?.get("completion_tokens")?.jsonPrimitive?.longOrNull ?: 0L
-            val rlLimit = response.header("x-ratelimit-limit-tokens")?.toLongOrNull()
-                ?: response.header("x-ratelimit-limit-requests")?.toLongOrNull()
-            val rlRem = response.header("x-ratelimit-remaining-tokens")?.toLongOrNull()
-                ?: response.header("x-ratelimit-remaining-requests")?.toLongOrNull()
-            val quotaPct = if (rlLimit != null && rlRem != null && rlLimit > 0L) {
-                ((rlRem * 100L) / rlLimit).toInt().coerceIn(0, 100)
-            } else null
-            return AiReply(
-                text = text,
-                inputTokens = inTok,
-                outputTokens = outTok,
-                quotaPercent = quotaPct,
-                quotaLabel = if (quotaPct != null) "OpenAI API" else ""
-            )
+            msgs.add(buildJsonObject {
+                put("role", JsonPrimitive(roleStr))
+                put("content", JsonPrimitive(stripAtt(msg.content)))
+            })
         }
+        msgs.add(buildJsonObject {
+            put("role", JsonPrimitive("user"))
+            put("content", JsonPrimitive(userMessage))
+        })
+
+        var inSum = 0L
+        var outSum = 0L
+        for (round in 0..WikiTools.MAX_ROUNDS) {
+            val useTools = wikiTools && round < WikiTools.MAX_ROUNDS
+            val payload = buildJsonObject {
+                put("model", JsonPrimitive(model))
+                openAiReasoningEffort(model, effort)?.let { put("reasoning_effort", JsonPrimitive(it)) }
+                if (useTools) put("tools", WikiTools.openAiTools())
+                put("messages", JsonArray(msgs))
+            }.toString()
+
+            val request = Request.Builder()
+                .url(url)
+                .addHeader("Authorization", "Bearer ${connection.apiKey.trim()}")
+                .addHeader("content-type", "application/json")
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
+
+            val done: AiReply? = client.newCall(request).await().use { response ->
+                val bodyStr = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@use AiReply(text = "", error = "OpenAI API 오류 (${response.code}): ${extractError(bodyStr)}")
+                }
+                val root = json.parseToJsonElement(bodyStr).jsonObject
+                val choice = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject
+                val usage = root["usage"]?.jsonObject
+                inSum += usage?.get("prompt_tokens")?.jsonPrimitive?.longOrNull ?: 0L
+                outSum += usage?.get("completion_tokens")?.jsonPrimitive?.longOrNull ?: 0L
+                val message = choice?.get("message")?.jsonObject
+                val calls = if (useTools) WikiTools.openAiCalls(message) else emptyList()
+                if (calls.isNotEmpty()) {
+                    msgs.add(message!!)
+                    msgs.addAll(WikiTools.openAiResults(calls))
+                    return@use null
+                }
+                val text = message?.get("content")
+                    ?.jsonPrimitive?.contentOrNull.orEmpty()
+                    .let { if (choice?.get("finish_reason")?.jsonPrimitive?.contentOrNull == "length") it + TRUNCATED_NOTE else it }
+                val rlLimit = response.header("x-ratelimit-limit-tokens")?.toLongOrNull()
+                    ?: response.header("x-ratelimit-limit-requests")?.toLongOrNull()
+                val rlRem = response.header("x-ratelimit-remaining-tokens")?.toLongOrNull()
+                    ?: response.header("x-ratelimit-remaining-requests")?.toLongOrNull()
+                val quotaPct = if (rlLimit != null && rlRem != null && rlLimit > 0L) {
+                    ((rlRem * 100L) / rlLimit).toInt().coerceIn(0, 100)
+                } else null
+                AiReply(
+                    text = text,
+                    inputTokens = inSum,
+                    outputTokens = outSum,
+                    quotaPercent = quotaPct,
+                    quotaLabel = if (quotaPct != null) "OpenAI API" else ""
+                )
+            }
+            if (done != null) return done
+        }
+        return AiReply(text = "", error = "위키 조회가 끝나지 않았습니다.")
     }
 
     private suspend fun sendGemini(
         connection: AiConnection,
         history: List<ChatMessage>,
         userMessage: String,
-        effort: String = ""
+        effort: String = "",
+        wikiTools: Boolean = false,
+        systemPrompt: String = ""
     ): AiReply {
         val baseUrl = connection.endpointUrl.ifBlank { defaultEndpointFor(ConnectionKind.GEMINI_API) }.trimEnd('/')
         val model = connection.model.ifBlank { defaultModelFor(ConnectionKind.GEMINI_API) }
         val url = "$baseUrl/models/$model:generateContent?key=${connection.apiKey.trim()}"
 
-        val systemText = history.filter { it.role == MessageRole.SYSTEM }
-            .joinToString("\n\n") { stripAtt(it.content) }
+        val systemText = listOfNotNull(
+            systemPrompt.trim().takeIf { it.isNotBlank() },
+            history.filter { it.role == MessageRole.SYSTEM }
+                .joinToString("\n\n") { stripAtt(it.content) }
+                .takeIf { it.isNotBlank() }
+        ).joinToString("\n\n")
 
-        val contentsArray = buildJsonArray {
-            history.filter { it.role != MessageRole.SYSTEM }.forEach { msg ->
-                add(buildJsonObject {
-                    put("role", JsonPrimitive(if (msg.role == MessageRole.USER) "user" else "model"))
-                    put("parts", buildJsonArray {
-                        add(buildJsonObject { put("text", JsonPrimitive(stripAtt(msg.content))) })
-                    })
-                })
-            }
-            add(buildJsonObject {
-                put("role", JsonPrimitive("user"))
+        val contents = mutableListOf<JsonElement>()
+        history.filter { it.role != MessageRole.SYSTEM }.forEach { msg ->
+            contents.add(buildJsonObject {
+                put("role", JsonPrimitive(if (msg.role == MessageRole.USER) "user" else "model"))
                 put("parts", buildJsonArray {
-                    add(buildJsonObject { put("text", JsonPrimitive(userMessage)) })
+                    add(buildJsonObject { put("text", JsonPrimitive(stripAtt(msg.content))) })
                 })
             })
         }
+        contents.add(buildJsonObject {
+            put("role", JsonPrimitive("user"))
+            put("parts", buildJsonArray {
+                add(buildJsonObject { put("text", JsonPrimitive(userMessage)) })
+            })
+        })
 
-        val payload = buildJsonObject {
-            if (systemText.isNotBlank()) {
-                put("systemInstruction", buildJsonObject {
-                    put("parts", buildJsonArray {
-                        add(buildJsonObject { put("text", JsonPrimitive(systemText)) })
+        var inSum = 0L
+        var outSum = 0L
+        for (round in 0..WikiTools.MAX_ROUNDS) {
+            val useTools = wikiTools && round < WikiTools.MAX_ROUNDS
+            val payload = buildJsonObject {
+                if (systemText.isNotBlank()) {
+                    put("systemInstruction", buildJsonObject {
+                        put("parts", buildJsonArray {
+                            add(buildJsonObject { put("text", JsonPrimitive(systemText)) })
+                        })
                     })
-                })
-            }
-            put("contents", contentsArray)
-            geminiThinkingBudget(model, effort)?.let { budget ->
-                put("generationConfig", buildJsonObject {
-                    put("thinkingConfig", buildJsonObject {
-                        put("thinkingBudget", JsonPrimitive(budget))
+                }
+                put("contents", JsonArray(contents))
+                if (useTools) put("tools", WikiTools.geminiTools())
+                geminiThinkingBudget(model, effort)?.let { budget ->
+                    put("generationConfig", buildJsonObject {
+                        put("thinkingConfig", buildJsonObject {
+                            put("thinkingBudget", JsonPrimitive(budget))
+                        })
                     })
-                })
-            }
-        }.toString()
+                }
+            }.toString()
 
-        val request = Request.Builder()
-            .url(url)
-            .addHeader("content-type", "application/json")
-            .post(payload.toRequestBody(jsonMediaType))
-            .build()
+            val request = Request.Builder()
+                .url(url)
+                .addHeader("content-type", "application/json")
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
 
-        client.newCall(request).await().use { response ->
-            val bodyStr = response.body?.string().orEmpty()
-            if (!response.isSuccessful) {
-                return AiReply(text = "", error = "Gemini API 오류 (${response.code}): ${extractError(bodyStr)}")
+            val done: AiReply? = client.newCall(request).await().use { response ->
+                val bodyStr = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@use AiReply(text = "", error = "Gemini API 오류 (${response.code}): ${extractError(bodyStr)}")
+                }
+                val root = json.parseToJsonElement(bodyStr).jsonObject
+                val cand = root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
+                val finish = cand?.get("finishReason")?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (cand == null) {
+                    val block = root["promptFeedback"]?.jsonObject?.get("blockReason")?.jsonPrimitive?.contentOrNull
+                    val why = listOfNotNull(block, finish.ifBlank { null }).joinToString(", ").ifBlank { "응답 후보 없음" }
+                    return@use AiReply(text = "", error = "Gemini가 응답을 차단했습니다: $why")
+                }
+                val usage = root["usageMetadata"]?.jsonObject
+                inSum += usage?.get("promptTokenCount")?.jsonPrimitive?.longOrNull ?: 0L
+                outSum += usage?.get("candidatesTokenCount")?.jsonPrimitive?.longOrNull ?: 0L
+                val candContent = cand["content"]?.jsonObject
+                val parts = candContent?.get("parts")?.jsonArray
+                val calls = if (useTools) WikiTools.geminiCalls(parts) else emptyList()
+                if (calls.isNotEmpty()) {
+                    // thought signature 보존을 위해 모델 응답을 그대로 되돌려 보냄
+                    contents.add(candContent!!)
+                    contents.add(WikiTools.geminiResults(calls))
+                    return@use null
+                }
+                val text = parts
+                    ?.filter { it.jsonObject["thought"]?.jsonPrimitive?.contentOrNull != "true" }
+                    ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
+                    ?.joinToString("").orEmpty()
+                if (text.isBlank() && finish in GEMINI_BLOCKED_FINISH) {
+                    return@use AiReply(text = "", error = "Gemini가 응답을 차단했습니다: $finish")
+                }
+                AiReply(text = text, inputTokens = inSum, outputTokens = outSum)
             }
-            val root = json.parseToJsonElement(bodyStr).jsonObject
-            val cand = root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
-            val finish = cand?.get("finishReason")?.jsonPrimitive?.contentOrNull.orEmpty()
-            if (cand == null) {
-                val block = root["promptFeedback"]?.jsonObject?.get("blockReason")?.jsonPrimitive?.contentOrNull
-                val why = listOfNotNull(block, finish.ifBlank { null }).joinToString(", ").ifBlank { "응답 후보 없음" }
-                return AiReply(text = "", error = "Gemini가 응답을 차단했습니다: $why")
-            }
-            val parts = cand["content"]?.jsonObject?.get("parts")?.jsonArray
-            val text = parts
-                ?.filter { it.jsonObject["thought"]?.jsonPrimitive?.contentOrNull != "true" }
-                ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
-                ?.joinToString("").orEmpty()
-            if (text.isBlank() && finish in GEMINI_BLOCKED_FINISH) {
-                return AiReply(text = "", error = "Gemini가 응답을 차단했습니다: $finish")
-            }
-            val usage = root["usageMetadata"]?.jsonObject
-            val inTok = usage?.get("promptTokenCount")?.jsonPrimitive?.longOrNull ?: 0L
-            val outTok = usage?.get("candidatesTokenCount")?.jsonPrimitive?.longOrNull ?: 0L
-            return AiReply(
-                text = text,
-                inputTokens = inTok,
-                outputTokens = outTok
-            )
+            if (done != null) return done
         }
+        return AiReply(text = "", error = "위키 조회가 끝나지 않았습니다.")
     }
 
     private suspend fun sendTermuxCli(
@@ -576,7 +627,10 @@ object AiApiClient {
         cliSessionId: String = "",
         effort: String = "",
         skipPermissions: Boolean = false,
-        systemPrompt: String = ""
+        systemPrompt: String = "",
+        requestId: String = "",
+        reattach: Boolean = false,
+        wikiTools: Boolean = false
     ): AiReply {
         val url = connection.endpointUrl.ifBlank { defaultEndpointFor(ConnectionKind.REMOTE_CONTROL) }
         val isLocalBridge = (url.contains("127.0.0.1:8765/agy") || url.contains("127.0.0.1:8765/claude") ||
@@ -586,6 +640,8 @@ object AiApiClient {
             put("prompt", JsonPrimitive(prompt))
             if (isLocalBridge) {
                 put("endpoint", JsonPrimitive(bridgeEndpoint))
+                // 브릿지가 같은 글을 두 번 실행하지 않게 하는 식별자 (응답을 잃고 다시 보내도 같은 작업으로 처리됨)
+                if (requestId.isNotBlank()) put("request_id", JsonPrimitive(requestId))
             }
             if (connection.model.isNotBlank()) {
                 put("model", JsonPrimitive(connection.model))
@@ -605,6 +661,10 @@ object AiApiClient {
             if (systemPrompt.isNotBlank()) {
                 put("system_prompt", JsonPrimitive(systemPrompt))
             }
+            // Claude Code 만 브릿지의 위키 MCP 서버를 붙임 (agy 는 [[WIKI]] 표식 방식)
+            if (wikiTools && bridgeEndpoint == "/claude") {
+                put("wiki_mcp", JsonPrimitive(true))
+            }
             if (skipPermissions) {
                 put("skip_permissions", JsonPrimitive(true))
                 put("permission_mode", JsonPrimitive("auto"))
@@ -622,73 +682,20 @@ object AiApiClient {
         }.toString()
 
         if (isLocalBridge) {
-            val startReq = Request.Builder()
-                .url("http://127.0.0.1:8765/start_job")
-                .addHeader("content-type", "application/json")
-                .post(payload.toRequestBody(jsonMediaType))
-                .build()
-            val jobId = try {
-                client.newCall(startReq).await().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val bodyStr = resp.body?.string().orEmpty()
-                    json.parseToJsonElement(bodyStr).jsonObject["job_id"]?.jsonPrimitive?.contentOrNull
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
+            // 이어받기: 이미 브릿지에서 돌고 있는 작업(request_id)에 다시 붙음. 새로 시작하지 않음
+            if (reattach && requestId.isNotBlank()) {
+                return pollBridgeJob("request_id=${java.net.URLEncoder.encode(requestId, "UTF-8")}", sessionId, cliSessionId, history, bridgeEndpoint, detachOnCancel = true)
             }
-
-            if (!jobId.isNullOrBlank()) {
-                val startedAt = System.currentTimeMillis()
-                var consecutiveFailures = 0
-                var finished = false
-                try {
-                    while (true) {
-                        // delay 는 취소를 감지한다. 취소되면 아래 finally 에서 브릿지 작업을 중지한다.
-                        delay(1500L)
-                        if (System.currentTimeMillis() - startedAt > BRIDGE_MAX_WAIT_MS) {
-                            return AiReply(text = "", error = "로컬 브릿지 작업이 최대 대기 시간(90분)을 초과해 중단했습니다.")
-                        }
-                        val pollReq = Request.Builder()
-                            .url("http://127.0.0.1:8765/job_status?job_id=$jobId")
-                            .get()
-                            .build()
-                        val pollResult = try {
-                            client.newCall(pollReq).await().use { resp ->
-                                if (!resp.isSuccessful) null
-                                else json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                            }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (_: Exception) {
-                            null
-                        }
-                        if (pollResult == null) {
-                            consecutiveFailures++
-                            if (consecutiveFailures >= 10) {
-                                return AiReply(text = "", error = "로컬 브릿지 상태 조회가 연속 10회 실패해 중단했습니다.")
-                            }
-                            continue
-                        }
-                        consecutiveFailures = 0
-                        val status = pollResult["status"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                        if (status == "done") {
-                            finished = true
-                            val text = pollResult["response"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                            val inTok = pollResult["input_tokens"]?.jsonPrimitive?.longOrNull ?: 0L
-                            val outTok = pollResult["output_tokens"]?.jsonPrimitive?.longOrNull ?: 0L
-                            val served = pollResult["model"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                            return AiReply(text = text, inputTokens = inTok, outputTokens = outTok, servedModel = served)
-                        } else if (status == "error") {
-                            finished = true
-                            val err = pollResult["error"]?.jsonPrimitive?.contentOrNull ?: "로컬 브릿지 실행 오류"
-                            return AiReply(text = "", error = err)
-                        }
-                    }
-                } finally {
-                    if (!finished) cancelBridgeSession(sessionId)
+            when (val start = startBridgeJobWaitingIfBusy(payload)) {
+                is JobStart.Failed -> return AiReply(text = "", error = start.error)
+                is JobStart.Started -> {
+                    // request_id 를 돌려주는 브릿지(v11~)는 그 값으로, 아니면 job_id 로 조회
+                    val query = if (start.pollByRequest) "request_id=${java.net.URLEncoder.encode(start.requestId, "UTF-8")}" else "job_id=${start.jobId}"
+                    // 요청 ID 를 붙여 보낸 작업은 앱 화면이 사라져도(다시 시작 등) 중지하지 않고 다시 붙을 수 있게 둠. 사용자가 누른 중지는 따로 브릿지에 전달됨
+                    return pollBridgeJob(query, sessionId, cliSessionId, history, bridgeEndpoint, detachOnCancel = requestId.isNotBlank())
                 }
+                JobStart.Busy -> return AiReply(text = "", error = "이 세션의 앞 작업이 끝나지 않아 보내지 못했습니다. (busy)")
+                JobStart.Unsupported -> Unit // 작업 API 가 없는 아주 오래된 브릿지만 아래 직접 호출로 보냄
             }
         }
 
@@ -734,11 +741,166 @@ object AiApiClient {
         }
     }
 
+    /** 로컬 브릿지 작업 시작 결과 */
+    private sealed class JobStart {
+        data class Started(val jobId: String, val requestId: String, val pollByRequest: Boolean) : JobStart()
+        data class Failed(val error: String) : JobStart()
+        /** 작업 API(/start_job)가 없는 오래된 브릿지 */
+        object Unsupported : JobStart()
+        /** 같은 세션에서 앞 작업이 아직 실행 중(409). 끝나길 기다렸다가 다시 보냄 */
+        object Busy : JobStart()
+    }
+
+    /**
+     * 브릿지에 작업을 시작시킴. 응답을 못 받아도 같은 request_id 로 다시 보내므로 글이 두 번 실행되지 않음
+     * (브릿지가 같은 request_id 는 기존 작업을 돌려줌). 직접 호출로 대신 보내지 않음.
+     */
+    /** 앞 작업이 실행 중(busy)이면 오류로 끝내지 않고, 끝날 때까지 같은 요청을 2초마다 다시 보냄 (취소되면 즉시 멈춤) */
+    private suspend fun startBridgeJobWaitingIfBusy(payload: String): JobStart {
+        val startedAt = System.currentTimeMillis()
+        while (true) {
+            val result = startBridgeJob(payload)
+            if (result !is JobStart.Busy) return result
+            if (System.currentTimeMillis() - startedAt > BRIDGE_MAX_WAIT_MS) {
+                return JobStart.Failed("이 세션의 앞 작업이 최대 대기 시간(90분) 안에 끝나지 않아 보내지 못했습니다. (busy)")
+            }
+            delay(2000L)
+        }
+    }
+
+    private suspend fun startBridgeJob(payload: String): JobStart {
+        var lastError = ""
+        for (wait in longArrayOf(0L, 400L, 1000L, 2000L)) {
+            if (wait > 0L) delay(wait)
+            val req = Request.Builder()
+                .url("${GitBridgeClient.BASE_URL}/start_job")
+                .addHeader("content-type", "application/json")
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
+            try {
+                val outcome: JobStart? = client.newCall(req).await().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    when {
+                        resp.code == 404 -> JobStart.Unsupported
+                        resp.code == 409 -> JobStart.Busy
+                        resp.isSuccessful -> {
+                            val obj = json.parseToJsonElement(body).jsonObject
+                            val jid = obj["job_id"]?.jsonPrimitive?.contentOrNull
+                            if (jid.isNullOrBlank()) {
+                                lastError = "job_id 없음"
+                                null
+                            } else {
+                                JobStart.Started(jid, obj["request_id"]?.jsonPrimitive?.contentOrNull.orEmpty(), obj.containsKey("request_id"))
+                            }
+                        }
+                        else -> {
+                            lastError = "HTTP ${resp.code}"
+                            null
+                        }
+                    }
+                }
+                if (outcome != null) return outcome
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e.message ?: e.javaClass.simpleName
+            }
+        }
+        return JobStart.Failed("로컬 브릿지 작업을 시작하지 못했습니다 (connection): $lastError")
+    }
+
+    /**
+     * 브릿지 작업이 끝날 때까지 1초마다 확인. [query] 는 job_id=… 또는 request_id=….
+     * [detachOnCancel] 이면 호출한 쪽이 취소돼도(앱 화면 재생성 등) 브릿지 작업은 중지하지 않음
+     */
+    private suspend fun pollBridgeJob(
+        query: String,
+        sessionId: String,
+        cliSessionId: String,
+        history: List<ChatMessage>,
+        bridgeEndpoint: String,
+        detachOnCancel: Boolean
+    ): AiReply {
+        val startedAt = System.currentTimeMillis()
+        var consecutiveFailures = 0
+        var finished = false
+        try {
+            while (true) {
+                // delay 는 취소를 감지한다
+                delay(1000L)
+                if (System.currentTimeMillis() - startedAt > BRIDGE_MAX_WAIT_MS) {
+                    finished = true
+                    cancelBridgeSession(sessionId)
+                    return AiReply(text = "", error = "로컬 브릿지 작업이 최대 대기 시간(90분)을 초과해 중단했습니다.")
+                }
+                val pollReq = Request.Builder()
+                    .url("${GitBridgeClient.BASE_URL}/job_status?$query")
+                    .get()
+                    .build()
+                val pollResult = try {
+                    client.newCall(pollReq).await().use { resp ->
+                        if (!resp.isSuccessful) null
+                        else json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (pollResult == null) {
+                    consecutiveFailures++
+                    if (consecutiveFailures >= 25) {
+                        finished = true
+                        return AiReply(text = "", error = "로컬 브릿지 상태 조회가 연속 25회 실패해 중단했습니다.")
+                    }
+                    continue
+                }
+                consecutiveFailures = 0
+                val status = pollResult["status"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (status == "done") {
+                    finished = true
+                    val text = pollResult["response"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val inTok = pollResult["input_tokens"]?.jsonPrimitive?.longOrNull ?: 0L
+                    val outTok = pollResult["output_tokens"]?.jsonPrimitive?.longOrNull ?: 0L
+                    val served = pollResult["model"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val sid = pollResult["session_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    return AiReply(text = text, inputTokens = inTok, outputTokens = outTok, servedModel = served, cliSessionId = sid)
+                } else if (status == "error") {
+                    finished = true
+                    val err = pollResult["error"]?.jsonPrimitive?.contentOrNull ?: "로컬 브릿지 실행 오류"
+                    // 브릿지 재시작 등으로 job not found 가 떴을 때, 이미 디스크 세션 기록에 새 답이 있으면 재전송 없이 복구
+                    if (err.contains("job not found", ignoreCase = true) && cliSessionId.isNotBlank()) {
+                        val kind = if (bridgeEndpoint == "/claude") "claude" else "agy"
+                        val saved = runCatching {
+                            GitBridgeClient.fetchSessionMessages(kind, cliSessionId, "")
+                        }.getOrDefault(emptyList())
+                        val latest = saved.lastOrNull()
+                        val prevAssistant = history.lastOrNull { it.role == MessageRole.ASSISTANT }?.content?.trim()
+                        if (latest != null && latest.role == MessageRole.ASSISTANT &&
+                            latest.content.isNotBlank() && latest.content.trim() != prevAssistant
+                        ) {
+                            return AiReply(text = latest.content)
+                        }
+                    }
+                    return AiReply(text = "", error = err)
+                }
+            }
+        } finally {
+            if (!finished && !detachOnCancel) cancelBridgeSession(sessionId)
+        }
+    }
+
     private fun extractError(bodyStr: String): String {
         return runCatching {
             val obj = json.parseToJsonElement(bodyStr)
             if (obj is JsonObject) {
-                obj["error"]?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
+                val errEl = obj["error"]
+                val errMsg = when (errEl) {
+                    is JsonObject -> errEl["message"]?.jsonPrimitive?.contentOrNull
+                    is JsonPrimitive -> errEl.contentOrNull
+                    else -> null
+                }
+                errMsg
                     ?: obj["message"]?.jsonPrimitive?.contentOrNull
                     ?: bodyStr.take(200)
             } else {

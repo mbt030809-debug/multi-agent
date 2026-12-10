@@ -7,6 +7,7 @@ import com.mbta.app.data.SessionRepository
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AiConnection
 import com.mbta.app.model.ChatMessage
+import com.mbta.app.model.IMPORTED_ID_PREFIX
 import com.mbta.app.model.ConnectionKind
 import com.mbta.app.model.MessageRole
 import com.mbta.app.model.availableModelsFor
@@ -23,8 +24,10 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 
 data class HandoffRequest(
+    /** 인수인계를 만드는 원래 세션 */
     val sessionId: String,
-    val target: AiConnection,
+    /** 인수인계를 받는 세션. 새로 만든 것, 불러온 것, 이미 열려 있던 것 */
+    val targetSessionId: String,
     /** true 면 AI 요약 + 최근 원문, false 면 전체 원문 */
     val smartSummary: Boolean,
     val includeGit: Boolean,
@@ -39,14 +42,16 @@ interface HandoffEnv {
     suspend fun gitSnapshot(dir: String): String
     /** 요약용으로 만든 임시 웹 창을 닫음 */
     fun releaseWeb(key: String)
-    /** 세션을 새 AI로 바꾼 직후 (웹 창 준비) */
-    fun onReplaced(session: AgentSession, target: AiConnection)
-    /** 요약 실패. 대화는 바뀌지 않았음 */
+    /** 받는 세션에 인수인계를 넣기 직전 (화면을 그 세션으로 옮김) */
+    fun onDelivering(sourceId: String, targetId: String)
+    /** 요약 실패. 아무것도 전달하지 않았음 */
     fun onSummaryFailed(request: HandoffRequest, failed: AiConnection?, reason: String)
+    /** 웹 파일 첨부 후 전송 전 대기 시간(ms) */
+    val webAttachDelayMs: Long get() = 500L
 }
 
 /**
- * 현재 세션의 AI를 바꿔 이어서 작업. 요약에 성공한 뒤에만 기존 대화를 교체한다.
+ * 원래 세션의 맥락을 다른 세션에 전달. 원래 대화는 바꾸지 않고, 요약에 성공한 뒤에만 전달한다.
  * 진행 중에는 일반 전송과 같은 실행 상태를 써서 중지 버튼과 대기열이 그대로 동작한다.
  */
 class HandoffRunner(
@@ -64,6 +69,7 @@ class HandoffRunner(
     }
 
     fun start(request: HandoffRequest) {
+        if (request.sessionId == request.targetSessionId) return
         val session = find(request.sessionId) ?: return
         val previous = chatEnv.enabledConnections().find { it.id == session.connectionId }
         var stopped: Job? = null
@@ -86,7 +92,9 @@ class HandoffRunner(
 
     private suspend fun run(request: HandoffRequest, previous: AiConnection?) {
         val source = find(request.sessionId) ?: return finish(request.sessionId)
-        val messages = source.messages.filter { it.role != MessageRole.SYSTEM }
+        val messages = HandoffText.withoutRedundantHandoffs(
+            source.messages.filter { it.role != MessageRole.SYSTEM }
+        )
 
         var summary: Summary.Ok? = null
         if (request.smartSummary && messages.isNotEmpty()) {
@@ -104,11 +112,16 @@ class HandoffRunner(
         val dir = source.worktreePath.ifBlank { project.workDir }
         val git = if (request.includeGit && dir.isNotBlank()) env.gitSnapshot(dir) else ""
 
-        // 요약하는 동안 바뀐 이름 등을 잃지 않도록 지금 저장된 세션을 바꿈
+        // 요약하는 동안 받는 세션이 닫혔거나 AI가 꺼졌을 수 있어 지금 저장된 값을 씀
         val current = find(request.sessionId) ?: return finish(request.sessionId)
-        val target = request.target
+        val receiving = find(request.targetSessionId)
+        val target = chatEnv.enabledConnections().find { it.id == receiving?.connectionId }
+        if (receiving == null || target == null) {
+            finish(current.id)
+            chatEnv.toast("받을 세션이 닫혔거나 AI 연결이 없어 인수인계를 보내지 않았습니다", true)
+            return
+        }
         val connections = chatEnv.connectionList()
-        val isSameAi = target.id == current.connectionId
         val body = HandoffText.context(
             sessionTitle = current.title,
             fromName = previous?.name ?: "이전 AI",
@@ -120,29 +133,90 @@ class HandoffRunner(
             summaryAuthor = summary?.author.orEmpty(),
             gitSnapshot = git
         )
-        val modeLabel = if (request.smartSummary) "스마트 압축" else "전체 원문"
-        val title = if (isSameAi) {
-            "🔄 ${target.labelIn(connections)} 새 세션으로 리프레시 이관 ($modeLabel)"
-        } else {
-            "🔄 ${previous?.labelIn(connections) ?: "이전 AI"} → ${target.labelIn(connections)} 세션 이관 ($modeLabel)"
+        val isWebTarget = target.usesHiddenWebBridge()
+        val isBridgeTarget = !isWebTarget && (target.kind == ConnectionKind.REMOTE_CONTROL || target.kind == ConnectionKind.TERMUX_CLI)
+        var promptToSend = body
+        var deliveredAsTxt = false
+        if (request.autoSend && body.length > HandoffText.TXT_THRESHOLD && (isWebTarget || isBridgeTarget)) {
+            val filename = HandoffText.txtFilename(current.title)
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            if (isWebTarget) {
+                if (state.sendingMap[receiving.id] == true) {
+                    finish(current.id)
+                    chatEnv.toast("받는 웹 세션이 응답 중이라 txt 파일 첨부 전달을 할 수 없습니다. 응답이 끝난 뒤 다시 시도해 주세요", true)
+                    if (previous != null) chat.sendNextInQueue(current.id, previous)
+                    return
+                }
+                val targetWebKey = webSessionKey(target.id, receiving.id)
+                val attached = gateway.attachWebFile(
+                    key = targetWebKey,
+                    url = target.endpointUrl,
+                    conversationUrl = receiving.webConversationUrl,
+                    filename = filename,
+                    mimeType = "text/plain",
+                    bytes = bytes
+                )
+                if (!attached) {
+                    finish(current.id)
+                    chatEnv.toast("인수인계 txt 파일 웹 첨부에 실패해 전달을 중단했습니다", true)
+                    if (previous != null) chat.sendNextInQueue(current.id, previous)
+                    return
+                }
+                if (env.webAttachDelayMs > 0L) delay(env.webAttachDelayMs)
+                promptToSend = HandoffText.fileContext(
+                    sessionTitle = current.title,
+                    fromName = previous?.name ?: "이전 AI",
+                    toName = target.name,
+                    projectName = project.name,
+                    workDir = dir,
+                    filename = filename,
+                    charCount = body.length
+                )
+                deliveredAsTxt = true
+            } else {
+                val savedPath = gateway.uploadBridgeFile(filename, bytes)
+                if (savedPath.isNullOrBlank()) {
+                    finish(current.id)
+                    chatEnv.toast("인수인계 txt 파일 브리지 업로드에 실패해 전달을 중단했습니다", true)
+                    if (previous != null) chat.sendNextInQueue(current.id, previous)
+                    return
+                }
+                promptToSend = HandoffText.fileContext(
+                    sessionTitle = current.title,
+                    fromName = previous?.name ?: "이전 AI",
+                    toName = target.name,
+                    projectName = project.name,
+                    workDir = dir,
+                    filename = filename,
+                    charCount = body.length,
+                    filePath = savedPath
+                )
+                deliveredAsTxt = true
+            }
         }
+        finish(current.id)
+        val modeLabel = buildString {
+            append(if (request.smartSummary) "스마트 압축" else "전체 원문")
+            if (deliveredAsTxt) append(" · txt 첨부")
+        }
+        val title = "🔄 '${current.title}' (${previous?.labelIn(connections) ?: "이전 AI"}) → " +
+            "${target.labelIn(connections)} 세션 전달 ($modeLabel)"
         val banner = ChatMessage(
             id = "msg_${UUID.randomUUID()}",
             role = MessageRole.SYSTEM,
             content = if (request.autoSend) title else "$title\n\n$body"
         )
-        val replaced = current.copy(
-            connectionId = target.id,
-            selectedModel = if (isSameAi) current.selectedModel else "",
-            selectedEffort = if (isSameAi) current.selectedEffort else "",
-            webConversationUrl = "",
-            cliSessionId = "",
-            messages = listOf(banner)
-        )
-        repo.update { list -> list.map { if (it.id == replaced.id) replaced else it } }
-        finish(replaced.id)
-        env.onReplaced(replaced, target)
-        if (request.autoSend) chat.send(replaced, target, body)
+        // AI 에게는 전문을 한 글로 보내지만, 받는 세션 화면에는 이전 대화가 말풍선 그대로 보이게 복사해 둠
+        val copies = messages.map {
+            it.copy(id = IMPORTED_ID_PREFIX + UUID.randomUUID(), inputTokens = 0L, outputTokens = 0L)
+        }
+        env.onDelivering(current.id, receiving.id)
+        // 받는 세션 이름은 원래 세션 이름과 똑같이 맞춤
+        repo.update { list -> list.map { if (it.id == receiving.id) it.copy(title = current.title, messages = it.messages + banner + copies) else it } }
+        // 받는 세션이 응답 중이면 대기열에 들어감
+        if (request.autoSend) find(receiving.id)?.let { chat.send(it, target, promptToSend) }
+        // 요약하는 동안 원래 세션에 쌓인 대기열은 이어서 보냄
+        if (previous != null) chat.sendNextInQueue(current.id, previous)
     }
 
     private suspend fun summarize(
@@ -169,9 +243,39 @@ class HandoffRunner(
         val effective = if (useOldConversation && !isWeb && session.selectedModel.isNotBlank()) {
             conn.copy(model = modelWithEffort(session.selectedModel, session.selectedEffort, availableModelsFor(conn)))
         } else conn
+        val rawTranscript = if (needsTranscript) HandoffText.transcript(messages) else ""
+        val isBridgeSummarizer = !isWeb && conn.kind == ConnectionKind.REMOTE_CONTROL
+        val summaryPromptText = if (rawTranscript.length > HandoffText.TXT_THRESHOLD && (isWeb || isBridgeSummarizer)) {
+            val filename = HandoffText.txtFilename("${session.title}_summary")
+            val bytes = rawTranscript.toByteArray(Charsets.UTF_8)
+            if (isWeb) {
+                val attached = gateway.attachWebFile(
+                    key = webKey,
+                    url = conn.endpointUrl,
+                    conversationUrl = if (useOldConversation) session.webConversationUrl else "",
+                    filename = filename,
+                    mimeType = "text/plain",
+                    bytes = bytes
+                )
+                if (!attached) {
+                    if (!useOldConversation) env.releaseWeb(webKey)
+                    return Summary.Failed(conn, "요약용 대화 원문 txt 파일 웹 첨부에 실패했습니다.")
+                }
+                if (env.webAttachDelayMs > 0L) delay(env.webAttachDelayMs)
+                HandoffText.summaryFilePrompt(filename = filename, charCount = rawTranscript.length)
+            } else {
+                val savedPath = gateway.uploadBridgeFile(filename, bytes)
+                if (savedPath.isNullOrBlank()) {
+                    return Summary.Failed(conn, "요약용 대화 원문 txt 파일 브리지 업로드에 실패했습니다.")
+                }
+                HandoffText.summaryFilePrompt(filename = filename, charCount = rawTranscript.length, filePath = savedPath)
+            }
+        } else {
+            HandoffText.summaryPrompt(rawTranscript)
+        }
         val agentRequest = AgentRequest(
             connection = effective,
-            prompt = HandoffText.summaryPrompt(if (needsTranscript) HandoffText.transcript(messages) else ""),
+            prompt = summaryPromptText,
             webKey = webKey,
             conversationUrl = if (useOldConversation) session.webConversationUrl else "",
             webModel = if (useOldConversation) session.selectedModel else "",

@@ -1,33 +1,13 @@
 package com.mbta.app.agent
 
 /** 웹·CLI 응답을 다루는 순수 함수 */
-private val askMarkerRegex = Regex("<<ASK>>([\\s\\S]*?)<</ASK>>")
+val askMarkerRegex = Regex("<<ASK>>\\s*(\\{(?:(?!<<ASK>>)[\\s\\S])*?\\})\\s*<</ASK>>")
 
 fun stripAskMarker(text: String): String = text.replace(askMarkerRegex, "").trim()
 
 /** 메시지 끝에 질문 카드 표시를 붙임 (화면이 이 표시를 읽어 질문창을 그림) */
 fun withAskMarker(text: String, cardJson: String?): String =
     if (cardJson == null) text else "$text\n\n<<ASK>>$cardJson<</ASK>>"
-
-/** 웹 화면에서 긁은 응답 텍스트에서 질문 카드(질문/선택지/기타/건너뛰기/제출) 줄을 제거 */
-fun removeCardLines(text: String, cardJson: String?): String {
-    if (cardJson.isNullOrBlank()) return text
-    return runCatching {
-        val obj = org.json.JSONObject(cardJson)
-        val drop = mutableSetOf("기타", "건너뛰기", "제출", "skip", "submit", "other")
-        obj.optString("question").trim().takeIf { it.isNotEmpty() }?.let { drop.add(it) }
-        val arr = obj.optJSONArray("options")
-        if (arr != null) {
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                o.optString("label").trim().takeIf { it.isNotEmpty() }?.let { drop.add(it) }
-                o.optString("description").trim().takeIf { it.isNotEmpty() }?.let { drop.add(it) }
-            }
-        }
-        text.lines().filter { it.trim() !in drop && !it.trim().matches(Regex("^\\d+$")) }
-            .joinToString("\n").replace(Regex("\\n{3,}"), "\n\n").trim()
-    }.getOrDefault(text)
-}
 
 /** CLI 진행 줄에서 끝난 도구 표시와 중복을 걸러냄 */
 fun filterProgressLines(lines: List<String>): List<String> {

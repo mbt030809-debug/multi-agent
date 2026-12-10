@@ -4,9 +4,9 @@ const assert = require('node:assert');
 const vm = require('node:vm');
 const { sharedScript } = require('./extract');
 
-function el(tag, { cls = [], attrs = {}, text, inline = false } = {}, ...children) {
+function el(tag, { cls = [], attrs = {}, text, inline = false, display } = {}, ...children) {
   const node = {
-    nodeType: 1, tagName: tag.toUpperCase(), shadowRoot: null, inline,
+    nodeType: 1, tagName: tag.toUpperCase(), shadowRoot: null, inline, display,
     classList: { contains: c => cls.includes(c) },
     getAttribute: n => (n in attrs ? attrs[n] : null),
     childNodes: text === undefined ? children : [{ nodeType: 3, nodeValue: text }, ...children],
@@ -22,7 +22,7 @@ function el(tag, { cls = [], attrs = {}, text, inline = false } = {}, ...childre
 }
 
 function load() {
-  const context = { window: { getComputedStyle: n => ({ display: n.inline ? 'inline' : 'block', visibility: 'visible' }) } };
+  const context = { window: { getComputedStyle: n => ({ display: n.display || (n.inline ? 'inline' : 'block'), visibility: 'visible' }) } };
   vm.createContext(context);
   vm.runInContext(sharedScript('ROW_TEXT_JS'), context);
   return context;
@@ -107,4 +107,107 @@ test('제목·굵은 글씨·인라인 코드·링크·인용·구분선을 마�
 test('코드 블록 안에는 기호를 붙이지 않음', () => {
   const pre = el('pre', {}, el('code', { inline: true }, el('b', { text: 'x = 1', inline: true })));
   assert.strictEqual(load().rowText(el('div', {}, pre)), '```\nx = 1\n```');
+});
+
+// KaTeX 가 만드는 구조: 낭독용 MathML 과 화면용 글자 조각이 함께 있음
+const m = (tag, ...kids) => el(tag, typeof kids[0] === 'string' ? { text: kids[0] } : {}, ...(typeof kids[0] === 'string' ? [] : kids));
+const katex = (...row) => el('span', { cls: ['katex'], inline: true },
+  el('span', { cls: ['katex-mathml'], inline: true }, m('math', m('semantics', m('mrow', ...row), m('annotation', 'TEX')))),
+  el('span', { cls: ['katex-html'], inline: true }, el('span', { text: '조각' }), el('span', { text: '조각' })));
+const rm = sub => m('msub', m('mtext', '1RM'), m('mn', sub));
+
+test('수식: 화면용 조각 없이 첨자를 살려 한 줄로 읽음', () => {
+  const f = katex(rm('0'), m('mo', '×'), m('mo', '('), m('mn', '1'), m('mo', '+'), m('mi', 'x'), m('mi', '/'), m('mn', '100'),
+    m('msup', m('mo', ')'), m('mi', 'k')));
+  const block = el('div', { cls: ['math-block'] }, el('span', { cls: ['katex-display'] }, f));
+  const body = el('div', {}, el('p', { text: '공식' }), block, el('p', { text: '끝' }));
+  assert.strictEqual(load().rowText(body), '공식\n\n1RM₀ × (1 + x/100)ᵏ\n\n끝');
+});
+
+test('수식: 문장 안의 수식은 줄을 나누지 않고, 분수·제곱근·음수를 읽음', () => {
+  const f = katex(m('mi', 'y'), m('mo', '='), m('mo', '−'), m('mfrac', m('mrow', m('mi', 'a'), m('mo', '+'), m('mi', 'b')), m('mn', '2')),
+    m('mo', '+'), m('msqrt', m('mi', 'x')), m('msup', m('mi', 'e'), m('mi', 'θ')));
+  const body = el('p', {}, el('span', { text: '값 ', inline: true }), f, el('span', { text: ' 임', inline: true }));
+  assert.strictEqual(load().rowText(el('div', {}, body)), '값 y = −(a + b)/2 + √xe^θ 임');
+});
+
+test('수식: data-math 가 있으면 LaTeX 원문을 넘기고, 따로 한 줄인 수식은 \\[ \\] 로 감쌈', () => {
+  const inline = el('span', { cls: ['math-inline'], inline: true, attrs: { 'data-math': 'R_{보정}' } }, katex(m('mi', 'R')));
+  const block = el('div', { cls: ['math-block'], attrs: { 'data-math': 'W = \\frac{a}{b}\n \\times U' } }, el('span', { cls: ['katex-display'] }, katex(m('mi', 'W'))));
+  const body = el('div', {}, el('p', {}, el('span', { text: '횟수 ', inline: true }), inline), block);
+  assert.strictEqual(load().rowText(body), '횟수 \\(R_{보정}\\)\n\n\\[W = \\frac{a}{b} \\times U\\]');
+});
+
+test('수식: data-math 가 없으면 KaTeX annotation 의 원문을 씀', () => {
+  const tex = el('annotation', { text: 'x^2', attrs: { encoding: 'application/x-tex' } });
+  const k = el('span', { cls: ['katex'], inline: true }, m('math', m('semantics', m('mi', 'x'), tex)));
+  assert.strictEqual(load().rowText(el('div', {}, el('span', { cls: ['katex-display'] }, k))), '\\[x^2\\]');
+});
+
+test('표의 칸에 있는 수식의 | 는 칸 구분으로 바뀌지 않음', () => {
+  const cell = el('td', {}, el('span', { inline: true, attrs: { 'data-math': '|x|' } }));
+  cell.querySelector = () => cell;
+  const table = el('table', {}, el('tr', {}, el('th', { text: '값' })), el('tr', {}, cell));
+  assert.strictEqual(load().rowText(el('div', {}, table)), '| 값 |\n| --- |\n| \\(\\vert x\\vert \\) |');
+});
+
+test('ChatGPT·Gemini: 링크나 수식만 있는 답도 구조대로 읽음', () => {
+  for (const selector of ['a[href]', '.katex', '[data-math]']) {
+    const node = el('div', {}, el('p', {}, el('a', { text: '문서', inline: true, attrs: { href: 'https://a.com/x' } })));
+    node.querySelector = s => (s.split(',').map(x => x.trim()).includes(selector) ? node : null);
+    node.innerText = '문서';
+    assert.strictEqual(load().plainReplyText(node), '[문서](https://a.com/x)');
+  }
+});
+
+test('따로 한 줄인 수식이 목록 첫 줄·인용·제목에 있으면 문장 속 수식으로, 글 뒤에 있으면 그대로 넘김', () => {
+  const block = () => el('div', { cls: ['math-block'], attrs: { 'data-math': 'a = b' } });
+  const read = tree => load().rowText(el('div', {}, tree));
+  assert.strictEqual(read(el('ul', {}, el('li', {}, block()))), '- \\(a = b\\)');
+  assert.strictEqual(read(el('ul', {}, el('li', {}, block(), el('p', { text: '설명' })))), '- \\(a = b\\)\n\n설명');
+  assert.strictEqual(read(el('ul', {}, el('li', {}, el('p', { text: '글' }), block()))), '- 글\n\n\\[a = b\\]');
+  assert.strictEqual(read(el('blockquote', {}, block())), '> \\(a = b\\)');
+  assert.strictEqual(read(el('h3', {}, block())), '### \\(a = b\\)');
+});
+
+test('Claude Code 웹: 진행 중인 단계 표시는 빼고, 끝난 단계는 이름을 한 번만 읽음 (실기기 구조)', () => {
+  // 진행 중: 이름 + 반짝이 복제본 + 경과 시간 + 낭독 알림
+  const step = (state, name, ...extra) => el('div', { attrs: { 'data-cds': 'TurnStatus', 'data-state': state } },
+    el('div', { attrs: { role: 'group' } },
+      el('span', {}, el('span', { text: name, inline: true }, el('span', { text: name, inline: true, attrs: { 'data-cds-shimmer-clone': '', 'aria-hidden': 'true' } }))),
+      ...extra),
+    el('span', { text: name, attrs: { role: 'status', 'aria-live': 'polite' } }));
+  const row = (...c) => load().rowText(el('div', {}, el('p', { text: '확인하겠습니다.' }), ...c));
+  assert.strictEqual(row(step('busy', '생각 중', el('span', { text: '11초' }))), '확인하겠습니다.');
+  assert.strictEqual(row(step('done', '실행됨 명령 2개')), '확인하겠습니다.\n\n실행됨 명령 2개');
+  // 같은 글 두 줄과 시간처럼 보이는 실제 답은 그대로
+  assert.strictEqual(load().rowText(el('div', {}, ...['네', '네', '11초'].map(text => el('p', { text })))), '네\n\n네\n\n11초');
+});
+
+test('inline-flex 요소 뒤의 마침표가 다음 줄로 떨어지지 않음', () => {
+  const chip = el('span', { text: '파일', display: 'inline-flex' });
+  const p = el('p', { text: '첨부된 ' }, chip, { nodeType: 3, nodeValue: '.' });
+  assert.strictEqual(load().rowText(el('div', {}, p)), '첨부된 파일.');
+});
+
+// 웹 AI 의 a2ui 코드 블록: 앱이 A2UI 로 그리려면 ```a2ui 펜스로 읽어야 함
+const a2uiJson = '{"messages":[{"version":"1.0","createSurface":{"surfaceId":"s1"}}]}';
+
+test('a2ui: code 의 language-a2ui 를 펜스 언어로 남김', () => {
+  const pre = el('pre', {}, el('code', { cls: ['language-a2ui'], inline: true, text: a2uiJson }));
+  assert.strictEqual(load().rowText(el('div', {}, pre)), '```a2ui\n' + a2uiJson + '\n```');
+});
+
+test('a2ui: 코드 블록 머리의 언어 이름(블록 안 첫 줄·블록 앞)을 펜스 언어로', () => {
+  const inside = el('pre', {}, el('div', { text: 'a2ui' }, el('button', { text: 'Copy code' })), el('code', { inline: true, text: a2uiJson }));
+  assert.strictEqual(load().rowText(el('div', {}, inside)), '```a2ui\n' + a2uiJson + '\n```');
+  const before = el('div', {}, el('div', { text: 'a2ui' }), el('pre', {}, el('code', { inline: true, text: a2uiJson })));
+  assert.strictEqual(load().rowText(before), '```a2ui\n' + a2uiJson + '\n```');
+});
+
+test('ChatGPT·Gemini: 코드 블록이 있으면 innerText 대신 펜스를 살려 읽음', () => {
+  const body = el('div', {}, el('p', { text: '화면' }), el('pre', {}, el('code', { cls: ['language-a2ui'], inline: true, text: a2uiJson })));
+  body.querySelector = s => body.querySelectorAll(s)[0] || null;
+  body.innerText = '화면\na2ui\n' + a2uiJson;
+  assert.strictEqual(load().plainReplyText(body), '화면\n\n```a2ui\n' + a2uiJson + '\n```');
 });

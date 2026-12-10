@@ -2,7 +2,13 @@
 const fs = require('fs');
 const path = require('path');
 
-const SOURCE = path.join(__dirname, '../../app/src/main/java/com/mbta/app/webview/HeadlessWebBridge.kt');
+const WEBVIEW_DIR = path.join(__dirname, '../../app/src/main/java/com/mbta/app/webview');
+
+function readSources() {
+  return ['HeadlessWebBridge.kt', 'WebScripts.kt', 'WebHistoryQueries.kt', 'WebQuestionActions.kt', 'WebAccountUsage.kt']
+    .map(name => fs.readFileSync(path.join(WEBVIEW_DIR, name), 'utf8'))
+    .join('\n');
+}
 
 function rawString(src, name) {
   const m = new RegExp(`(?:val ${name}\\b[^=]*=|fun ${name}\\([\\s\\S]*?return)\\s*"""([\\s\\S]*?)"""`).exec(src);
@@ -11,9 +17,10 @@ function rawString(src, name) {
 }
 
 function automationScript({ kind = 'GEMINI_WEB', prompt, checkMs }) {
-  const src = fs.readFileSync(SOURCE, 'utf8');
+  const src = readSources();
   let js = rawString(src, 'buildAutomationJs');
-  for (const name of ['DEEP_QUERY_JS', 'ROW_TEXT_JS']) js = js.split('$' + name).join(rawString(src, name));
+  for (const name of ['DEEP_QUERY_JS', 'ROW_TEXT_JS', 'CODE_LOG_JS']) js = js.split('$' + name).join(rawString(src, name));
+  js = js.split('$siteJs').join(siteScript());
   const values = {
     $quotedReqId: JSON.stringify('r1'), $quotedKind: JSON.stringify(kind), $quotedPrompt: JSON.stringify(prompt),
     $checkMs: String(checkMs),
@@ -25,7 +32,7 @@ function automationScript({ kind = 'GEMINI_WEB', prompt, checkMs }) {
 }
 
 function insertScript({ kind, prompt }) {
-  const src = fs.readFileSync(SOURCE, 'utf8');
+  const src = readSources();
   let js = rawString(src, 'buildInsertJs').split('$DEEP_QUERY_JS').join(rawString(src, 'DEEP_QUERY_JS'));
   const values = { $quotedInsertId: JSON.stringify('i1'), $quotedInsertKind: JSON.stringify(kind), $quotedInsertText: JSON.stringify(prompt) };
   for (const [k, v] of Object.entries(values)) js = js.split(k).join(v);
@@ -34,8 +41,12 @@ function insertScript({ kind, prompt }) {
   return js;
 }
 
-function sharedScript(name) {
-  return rawString(fs.readFileSync(SOURCE, 'utf8'), name);
+function siteScript() {
+  return fs.readFileSync(path.join(__dirname, '../../app/src/main/assets/web-sites.js'), 'utf8');
 }
 
-module.exports = { automationScript, insertScript, sharedScript };
+function sharedScript(name) {
+  return rawString(readSources(), name);
+}
+
+module.exports = { automationScript, insertScript, sharedScript, siteScript };

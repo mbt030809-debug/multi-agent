@@ -27,6 +27,15 @@ enum class MessageRole {
     SYSTEM
 }
 
+/** 웹 대화 기록(Claude Code 웹의 기록 API)에서 읽은 글의 id 앞부분. 화면에서 읽은 글과 달리 대화 전체가 빠짐없이 들어 있음 */
+const val FROM_LOG_ID_PREFIX = "log_"
+
+/**
+ * 세션 전달로 받는 세션 화면에 복사해 보여주는 이전 대화의 id 앞부분.
+ * 화면에만 보이는 것이라 AI 에게 다시 보내는 대화 기록(API 연결의 history)에서는 뺌 (전문은 전달 글로 이미 보냄)
+ */
+const val IMPORTED_ID_PREFIX = "imp_"
+
 @Serializable
 data class ChatMessage(
     val id: String,
@@ -36,7 +45,9 @@ data class ChatMessage(
     val inputTokens: Long = 0L,
     val outputTokens: Long = 0L,
     val agentName: String = "",
-    val isError: Boolean = false
+    val isError: Boolean = false,
+    /** 실제 AI에게 전송된 최종 프롬프트 원문 (송신 RAW 보기용) */
+    val rawPrompt: String = ""
 )
 
 @Serializable
@@ -50,7 +61,11 @@ data class SubagentRun(
     val startedAt: Long = System.currentTimeMillis(),
     val finishedAt: Long = 0L,
     /** 어느 서브의 작업인지 (SubAgentConfig.id) */
-    val subId: String = ""
+    val subId: String = "",
+    /** 오케스트레이션 서브에이전트 격리 워크트리 정보 */
+    val worktreePath: String = "",
+    val worktreeBranch: String = "",
+    val worktreeBaseDir: String = ""
 )
 
 /** 사용자가 설정한 서브 하나와 그 서브의 이어지는 대화 */
@@ -64,20 +79,33 @@ data class SubAgentConfig(
     val role: String = "",
     val started: Boolean = false,
     val conversationUrl: String = "",
-    val history: List<ChatMessage> = emptyList()
+    val history: List<ChatMessage> = emptyList(),
+    val worktreePath: String = "",
+    val worktreeBranch: String = "",
+    val worktreeBaseDir: String = ""
 ) {
     fun resetConversation(newUid: String): SubAgentConfig =
-        copy(uid = newUid, started = false, conversationUrl = "", history = emptyList())
+        copy(
+            uid = newUid,
+            started = false,
+            conversationUrl = "",
+            history = emptyList(),
+            worktreePath = "",
+            worktreeBranch = "",
+            worktreeBaseDir = ""
+        )
 }
 
 @Serializable
 data class AgentSession(
     val id: String,
-    val projectId: String,
+    val projectId: String = "default",
     val title: String,
     val connectionId: String? = null,
     val selectedModel: String = "",
     val selectedEffort: String = "",
+    /** 세션이 직접 소유하는 작업 폴더 경로 (같은 폴더를 쓰는 세션끼리 자동으로 묶임) */
+    val workDir: String = "",
     val worktreePath: String = "",
     val webConversationUrl: String = "",
     val cliSessionId: String = "",
@@ -91,8 +119,39 @@ data class AgentSession(
     val subagentSensitivity: String = "medium", // low, medium, high
     val skipPermissions: Boolean = false,
     val subagentRuns: List<SubagentRun> = emptyList(),
-    val subAgents: List<SubAgentConfig> = emptyList()
+    val subAgents: List<SubAgentConfig> = emptyList(),
+    /** 로컬 브릿지에서 돌고 있는 작업의 요청 ID. 앱을 다시 켜면 이 값으로 브릿지에 물어 이어받음 (끝나면 비움) */
+    val pendingRequestId: String = "",
+    /** 응답 중 쌓인 대기열 명령. 앱을 꺼도 유지되도록 세션과 함께 디스크에 저장 */
+    val queuedPrompts: List<String> = emptyList(),
+    /** 좌측 핀 고정 순서 (0이면 미고정, >0이면 고정 시각 ms — 오름차순으로 유저가 고정한 순서 유지) */
+    val pinnedOrder: Long = 0L,
+    /** 세션의 역할(예: UI 수정, 백엔드). 자동 요약되거나 유저가 직접 지정한다 */
+    val role: String = "",
+    /** 유저가 역할을 직접 지정했는지 여부 (true면 자동 역할 요약으로 덮어쓰지 않음) */
+    val rolePinnedByUser: Boolean = false,
+    /** 폴더 전용 메인창의 숨겨진 백업 세션 여부 (세션 목록·폴더 트리에 표시하지 않음) */
+    val isFolderMain: Boolean = false,
+    /** 자동 역할을 만든 방식의 번호. 낮으면 다음 답변 때 다시 만듦 */
+    val autoRoleVersion: Int = 0,
+    /** 폴더 메인창의 AI·모델을 사용자가 골랐는지. 아니고 대화도 없으면 열 때 물어봄 */
+    val mainAiChosen: Boolean = false,
+    /** 폴더 메인창에만 있는 프로젝트 흐름 차트와 직전 모습 */
+    val flowChart: FlowChart? = null,
+    val prevFlowChart: FlowChart? = null
 ) {
+    val isPinned: Boolean get() = pinnedOrder > 0L
+
+    /** 최근 활동 시각 (마지막 메시지 시각, 없으면 생성 시각) */
+    fun lastActivityTimestamp(): Long = messages.lastOrNull()?.timestamp ?: createdAt
+    /** 실제 작업 경로 (워크트리가 있으면 워크트리, 없으면 세션 작업 폴더) */
+    fun effectiveWorkDir(fallback: String = ""): String =
+        worktreePath.ifBlank { workDir.ifBlank { fallback } }.trim()
+
+    /** 같은 폴더 묶음 기준 경로 (워크트리가 아닌 기본 작업 폴더 우선) */
+    fun groupFolderKey(): String =
+        normalizedFolderKey(workDir.ifBlank { worktreePath })
+
     /** 서브 목록. 예전(서브 연결 하나) 세션은 서브 1개로 옮겨서 사용 */
     fun effectiveSubAgents(): List<SubAgentConfig> {
         if (subAgents.isNotEmpty()) return subAgents
@@ -100,3 +159,122 @@ data class AgentSession(
         return listOf(SubAgentConfig(id = "s1", uid = "legacy-$id", connectionId = conn, model = subModel, effort = subEffort))
     }
 }
+
+/** 같은 폴더로 묶기 위한 정규화 키 (끝 슬래시 제거, 빈 값이면 "") */
+fun normalizedFolderKey(path: String): String =
+    path.trim().trimEnd('/')
+
+/** 폴더 경로에서 짧은 표시 이름 추출 (예: ~/MbtA -> MbtA) */
+fun folderDisplayName(path: String): String {
+    val norm = normalizedFolderKey(path)
+    if (norm.isBlank()) return ""
+    return norm.substringAfterLast('/').ifBlank { norm }
+}
+
+/** 최상단 탭·사이드바 표시 단위: 단독 세션 또는 같은 폴더(2개 이상) 묶음 */
+sealed class SessionNavEntry {
+    abstract val key: String
+    data class Single(val session: AgentSession) : SessionNavEntry() {
+        override val key: String = "s:${session.id}"
+    }
+    data class FolderGroup(val folderKey: String, val label: String, val sessions: List<AgentSession>) : SessionNavEntry() {
+        override val key: String = "f:$folderKey"
+    }
+}
+
+enum class SessionSortMode {
+    /** 최근 작업(마지막 메시지) 순 */
+    RECENT,
+    /** 이름순 (가나다·ABC) */
+    NAME,
+    /** 유저 자유 (드래그앤드롭 순서) */
+    MANUAL
+}
+
+/** 세션 목록을 핀 우선(고정한 순서) + 선택한 정렬 방식으로 정렬 */
+fun sortSessions(sessions: List<AgentSession>, sortMode: SessionSortMode): List<AgentSession> {
+    val indexed = sessions.withIndex().toList()
+    val pinned = indexed.filter { it.value.isPinned }.sortedBy { it.value.pinnedOrder }
+    val unpinned = indexed.filterNot { it.value.isPinned }
+    val sortedUnpinned = when (sortMode) {
+        SessionSortMode.RECENT -> unpinned.sortedByDescending { it.value.lastActivityTimestamp() }
+        SessionSortMode.NAME -> unpinned.sortedBy { it.value.title.lowercase() }
+        SessionSortMode.MANUAL -> unpinned
+    }
+    return (pinned + sortedUnpinned).map { it.value }
+}
+
+/**
+ * 같은 작업 폴더를 쓰는 세션이 2개 이상이면 하나의 폴더 그룹으로 묶고,
+ * 1개이거나 폴더가 비어 있으면 최상단에 단독 세션 그대로 둔다.
+ * 핀 고정된 항목은 항상 좌측에 유저가 고정한 순서대로 배치되며, 나머지는 [sortMode] 에 따라 정렬된다.
+ */
+fun groupSessionsByFolder(
+    sessions: List<AgentSession>,
+    sortMode: SessionSortMode = SessionSortMode.MANUAL
+): List<SessionNavEntry> {
+    val visibleSessions = sessions.filterNot { it.isFolderMain }
+    val byFolder = LinkedHashMap<String, MutableList<AgentSession>>()
+    visibleSessions.forEach { s ->
+        val fk = s.groupFolderKey()
+        if (fk.isNotBlank()) byFolder.getOrPut(fk) { mutableListOf() }.add(s)
+    }
+    val emittedFolders = mutableSetOf<String>()
+    val rawEntries = mutableListOf<SessionNavEntry>()
+    visibleSessions.forEach { s ->
+        val fk = s.groupFolderKey()
+        val group = if (fk.isNotBlank()) byFolder[fk] else null
+        if (group != null && group.size >= 2) {
+            if (emittedFolders.add(fk)) {
+                rawEntries.add(SessionNavEntry.FolderGroup(fk, folderDisplayName(fk), sortSessions(group, sortMode)))
+            }
+        } else {
+            rawEntries.add(SessionNavEntry.Single(s))
+        }
+    }
+    fun entryPinOrder(e: SessionNavEntry): Long = when (e) {
+        is SessionNavEntry.Single -> if (e.session.isPinned) e.session.pinnedOrder else Long.MAX_VALUE
+        is SessionNavEntry.FolderGroup -> e.sessions.filter { it.isPinned }.minOfOrNull { it.pinnedOrder } ?: Long.MAX_VALUE
+    }
+    fun entryRecent(e: SessionNavEntry): Long = when (e) {
+        is SessionNavEntry.Single -> e.session.lastActivityTimestamp()
+        is SessionNavEntry.FolderGroup -> e.sessions.maxOfOrNull { it.lastActivityTimestamp() } ?: 0L
+    }
+    fun entryName(e: SessionNavEntry): String = when (e) {
+        is SessionNavEntry.Single -> e.session.title.lowercase()
+        is SessionNavEntry.FolderGroup -> e.label.lowercase()
+    }
+    val pinnedEntries = rawEntries.filter { entryPinOrder(it) != Long.MAX_VALUE }.sortedBy { entryPinOrder(it) }
+    val unpinnedEntries = rawEntries.filter { entryPinOrder(it) == Long.MAX_VALUE }
+    val sortedUnpinned = when (sortMode) {
+        SessionSortMode.RECENT -> unpinnedEntries.sortedByDescending { entryRecent(it) }
+        SessionSortMode.NAME -> unpinnedEntries.sortedBy { entryName(it) }
+        SessionSortMode.MANUAL -> unpinnedEntries
+    }
+    return pinnedEntries + sortedUnpinned
+}
+
+/**
+ * 상단 탭/사이드바의 navEntry 키("s:<id>" 또는 "f:<folderKey>") 기준으로 드래그 순서 변경.
+ * 폴더 그룹을 옮길 때는 같은 폴더에 속한 모든 세션을 함께 이동해 양방향 드래그가 자연스럽게 동작한다.
+ */
+fun reorderSessionsByNavKey(sessions: List<AgentSession>, fromKey: String, toKey: String): List<AgentSession> {
+    if (fromKey == toKey) return sessions
+    val entries = groupSessionsByFolder(sessions)
+    val fromIdx = entries.indexOfFirst { it.key == fromKey }
+    val toIdx = entries.indexOfFirst { it.key == toKey }
+    if (fromIdx < 0 || toIdx < 0) return sessions
+    val mutable = entries.toMutableList()
+    val moved = mutable.removeAt(fromIdx)
+    mutable.add(toIdx, moved)
+    return mutable.flatMap { e ->
+        when (e) {
+            is SessionNavEntry.Single -> listOf(e.session)
+            is SessionNavEntry.FolderGroup -> e.sessions
+        }
+    }
+}
+
+val attMarkerRegex = Regex("<<ATT>>([\\s\\S]*?)<</ATT>>")
+
+fun stripAttMarker(text: String): String = text.replace(attMarkerRegex, "").trim()

@@ -1,5 +1,6 @@
 package com.mbta.app.webview
 
+import com.mbta.app.model.ExternalSessionItem
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File

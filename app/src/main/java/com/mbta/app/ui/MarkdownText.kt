@@ -10,6 +10,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -72,8 +79,18 @@ internal fun MarkdownText(text: String, fontScale: Float) {
     val size = 11.5f * fontScale
 
     // 제목·표 머리글처럼 줄 전체에 색이 있는 곳은 colorBold=false 로 굵은 글씨 색을 덮지 않음
-    fun styled(source: String, colorBold: Boolean = true): AnnotatedString = buildAnnotatedString {
+    fun styled(source: String, colorBold: Boolean, formulas: (String) -> InlineTextContent?, inline: MutableMap<String, InlineTextContent>): AnnotatedString = buildAnnotatedString {
         Markdown.spans(source).forEach { span ->
+            if (span.math) {
+                val content = formulas(span.text)
+                if (content == null) append(span.text)
+                else {
+                    val id = "formula${inline.size}"
+                    inline[id] = content
+                    appendInlineContent(id, span.text)
+                }
+                return@forEach
+            }
             withStyle(
                 SpanStyle(
                     fontWeight = if (span.bold) FontWeight.Bold else null,
@@ -91,10 +108,36 @@ internal fun MarkdownText(text: String, fontScale: Float) {
         }
     }
 
+    val density = LocalDensity.current
+    val screenWidth = LocalConfiguration.current.screenWidthDp
+
+    // 문장 속 수식이 있을 수 있는 글 한 덩어리
+    @Composable
+    fun Line(
+        source: String,
+        textSize: Float,
+        textColor: Color,
+        modifier: Modifier = Modifier,
+        fontWeight: FontWeight? = null,
+        colorBold: Boolean = true,
+        maxFormulaWidth: Dp = (screenWidth - 90).dp
+    ) {
+        val (content, inline) = remember(source, textSize, textColor, colorBold, maxFormulaWidth, colors, density) {
+            val inline = mutableMapOf<String, InlineTextContent>()
+            val sizePx = with(density) { (textSize * 1.15f).sp.toPx() }
+            val maxPx = with(density) { maxFormulaWidth.toPx() }
+            styled(source, colorBold, { tex -> formulaDrawable(tex, sizePx, textColor)?.let { inlineFormula(it, density, maxPx) } }, inline) to inline
+        }
+        // 줄 높이가 고정돼 있으면 높은 수식이 윗줄·아랫줄과 겹침
+        val style = if (inline.isEmpty()) LocalTextStyle.current else LocalTextStyle.current.copy(lineHeight = TextUnit.Unspecified)
+        Text(content, fontSize = textSize.sp, color = textColor, fontWeight = fontWeight, modifier = modifier, inlineContent = inline, style = style)
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         blocks.forEach { block ->
             when (block) {
-                is MdBlock.Paragraph -> Text(styled(block.text), fontSize = size.sp, color = color)
+                is MdBlock.Paragraph -> Line(block.text, size, color)
+                is MdBlock.Formula -> FormulaBlock(block.tex, (size * 1.3f).sp, color)
                 is MdBlock.Heading -> {
                     val scale = when (block.level) {
                         1 -> 1.35f
@@ -102,17 +145,18 @@ internal fun MarkdownText(text: String, fontScale: Float) {
                         3 -> 1.1f
                         else -> 1f
                     }
-                    Text(
-                        styled(block.text, colorBold = false),
-                        fontSize = (size * scale).sp,
+                    Line(
+                        block.text,
+                        size * scale,
+                        colors.heading,
+                        Modifier.padding(top = 4.dp),
                         fontWeight = FontWeight.Bold,
-                        color = colors.heading,
-                        modifier = Modifier.padding(top = 4.dp)
+                        colorBold = false
                     )
                 }
                 is MdBlock.ListItem -> Row(modifier = Modifier.padding(start = (4 + block.depth * 14).dp)) {
                     Text(block.marker, fontSize = size.sp, fontWeight = FontWeight.Bold, color = colors.marker, modifier = Modifier.padding(end = 6.dp))
-                    Text(styled(block.text), fontSize = size.sp, color = color)
+                    Line(block.text, size, color, maxFormulaWidth = (screenWidth - 120 - block.depth * 14).dp)
                 }
                 is MdBlock.Quote -> Box(
                     modifier = Modifier
@@ -120,7 +164,7 @@ internal fun MarkdownText(text: String, fontScale: Float) {
                         .border(1.dp, colors.quote.copy(alpha = 0.6f))
                         .padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
-                    Text(styled(block.text), fontSize = size.sp, color = colors.quote)
+                    Line(block.text, size, colors.quote, maxFormulaWidth = (screenWidth - 110).dp)
                 }
                 is MdBlock.Table -> Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
                     val columns = block.rows.maxOf { it.size }
@@ -134,12 +178,14 @@ internal fun MarkdownText(text: String, fontScale: Float) {
                             if (r > 0) HorizontalDivider(modifier = Modifier.width(widths.fold(0.dp) { a, b -> a + b }), color = line)
                             Row {
                                 widths.forEachIndexed { c, width ->
-                                    Text(
-                                        styled(row.getOrElse(c) { "" }, colorBold = r != 0),
-                                        fontSize = (size * 0.95f).sp,
+                                    Line(
+                                        row.getOrElse(c) { "" },
+                                        size * 0.95f,
+                                        if (r == 0) colors.tableHeader else color,
+                                        Modifier.width(width).padding(horizontal = 6.dp, vertical = 4.dp),
                                         fontWeight = if (r == 0) FontWeight.Bold else null,
-                                        color = if (r == 0) colors.tableHeader else color,
-                                        modifier = Modifier.width(width).padding(horizontal = 6.dp, vertical = 4.dp)
+                                        colorBold = r != 0,
+                                        maxFormulaWidth = width - 12.dp
                                     )
                                 }
                             }

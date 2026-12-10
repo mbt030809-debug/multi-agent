@@ -26,14 +26,6 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
         checkableModel.remove(key)
     }
 
-    /** 화면에서 모델·effort 를 고른 직후의 전환. 성공이면 null, 실패면 경고 문구 */
-    suspend fun switchNow(isModel: Boolean, key: String, value: String, listener: AgentListener): String? {
-        val notices = mutableListOf<String>()
-        val failure = applySetting(isModel, key, value, notices)
-        showNotices(notices, listener)
-        return failure
-    }
-
     /** 모델과 effort 안내가 따로 두 번 뜨지 않도록 하나로 합쳐 알림 */
     private fun showNotices(notices: List<String>, listener: AgentListener) {
         if (notices.isNotEmpty()) listener.onNotice(notices.joinToString("\n"), long = true)
@@ -53,7 +45,11 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
         val key = request.webKey
         val baseUrl = request.connection.endpointUrl
         web.ensureLoaded(key, request.conversationUrl.ifBlank { baseUrl })
-        skipLeftoverCard(key, listener)
+        // 질문 카드가 떠 있는 동안에는 웹이 새 글을 받지 않음. 보내지 않고 카드를 알려 호출한 쪽이 글을 보관하게 함
+        web.readQuestion(key)?.let { card ->
+            listener.onQuestion(card)
+            return@coroutineScope AgentReply(text = "", error = QUESTION_WAITING, heldForQuestion = true)
+        }
         val warnings = mutableListOf<String>()
         val notices = mutableListOf<String>()
         if (request.applyWebSettings) {
@@ -77,15 +73,12 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
             }
             showNotices(notices, listener)
         }
-        // 질문 카드의 글자는 답변 본문에서 걸러야 해서 마지막으로 본 카드를 기억
-        var seenCard: String? = null
         var shownCard: String? = null
         val questionWatch = if (request.connection.kind == ConnectionKind.REMOTE_WEB) {
             launch {
                 delay(QUESTION_FIRST_CHECK_MS)
                 while (true) {
                     val card = web.readQuestion(key)
-                    if (card != null) seenCard = card
                     if (card != shownCard) {
                         shownCard = card
                         listener.onQuestion(card)
@@ -95,10 +88,9 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
             }
         } else null
         val reply = try {
-            web.send(request) { partial -> listener.onPartial(removeCardLines(partial, seenCard)) }
+            web.send(request) { partial -> listener.onPartial(partial) }
         } finally {
             questionWatch?.cancel()
-            if (shownCard != null) listener.onQuestion(null)
         }
         val wanted = request.webModel.trim()
         if (request.applyWebSettings && wanted.isNotBlank() && appliedModel[key] == wanted && modelReverted(key, wanted)) {
@@ -106,11 +98,55 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
             warnings.add("⚠️ 답을 받은 뒤 웹의 모델 표시가 $wanted 이(가) 아닙니다 — 이 답은 다른 모델일 수 있습니다")
         }
         reply.copy(
-            text = removeCardLines(reply.text, seenCard),
             conversationUrl = web.currentUrl(key).takeIf { isSavableConversationUrl(it, baseUrl) },
             warnings = warnings
         )
     }
+
+    /** 웹에 지금 떠 있는 질문 카드. 질문 카드는 보낸 요청이 아니라 웹 대화의 상태라 언제든 읽을 수 있음. 없으면 null */
+    suspend fun pendingQuestion(key: String): String? = web.readQuestion(key)
+
+    /** 진행 중인 웹 요청을 취소 */
+    fun cancelWebRequest(key: String) = web.cancelRequest(key)
+
+    /** 웹이 응답 중일 때 추가 메시지를 바로 끼워 넣기 */
+    suspend fun insertWhileAnswering(key: String, kind: ConnectionKind, text: String): Boolean =
+        web.insertWhileAnswering(key, kind.name, text)
+
+    /** 웹 질문 카드에 선택/직접 입력으로 답함 */
+    fun answerWebQuestion(
+        key: String,
+        title: String,
+        indices: List<Int>,
+        customText: String,
+        onResult: (Boolean) -> Unit
+    ) = web.answerQuestion(key, title, indices, customText, onResult)
+
+    /** 웹 질문 카드를 '건너뛰기'로 닫음 */
+    fun skipWebQuestion(key: String, onResult: (Boolean) -> Unit) =
+        web.skipQuestion(key, onResult)
+
+    /** 웹 화면의 권한·동작 버튼을 이름으로 클릭 */
+    fun clickWebActionButton(key: String, label: String, onResult: (Boolean) -> Unit) =
+        web.clickActionButton(key, label, onResult)
+
+    /** 웹 진단(로그·DOM·사이드바 덤프) 창구 */
+    fun diagnostics(): WebDiagnostics = web.diagnostics()
+
+    /** 웹 입력창에 파일을 첨부. 성공 여부 반환 */
+    suspend fun attachWebFile(
+        key: String,
+        url: String,
+        conversationUrl: String,
+        filename: String,
+        mimeType: String,
+        bytes: ByteArray,
+        contentUri: String? = null
+    ): Boolean = web.attachFile(key, url, conversationUrl, filename, mimeType, bytes, contentUri)
+
+    /** 로컬 브리지에 파일을 저장하고 경로 반환. 실패 시 null */
+    suspend fun uploadBridgeFile(filename: String, bytes: ByteArray): String? =
+        direct.uploadFile(filename, bytes)
 
     /** 다음 확인까지 기다림. 그사이 보기 시작해 간격이 짧아지면 바로 끝냄 */
     private suspend fun waitNextCheck(key: String) {
@@ -121,15 +157,6 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
             delay(step)
             waited += step
             if (web.checkIntervalMs(key) < interval) return
-        }
-    }
-
-    private suspend fun skipLeftoverCard(key: String, listener: AgentListener) {
-        // 답하지 않고 남은 질문 카드가 떠 있으면 새 입력이 막히므로 건너뛰기로 닫음
-        if (web.readQuestion(key) == null) return
-        if (web.skipQuestion(key)) {
-            listener.onNotice("⏭ 답하지 않은 AI 질문을 건너뛰고 전송합니다", long = false)
-            delay(AFTER_SKIP_MS)
         }
     }
 
@@ -173,12 +200,15 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
         }
     }
 
+    /** 로컬 브릿지에서 해당 세션 프로세스가 아직 실행 중인지 확인 */
+    suspend fun isBridgeRunning(sessionId: String): Boolean = direct.progress(sessionId).isNotEmpty()
+
     companion object {
         const val SETTLE_AFTER_SWITCH_MS = 400L
         const val SWITCH_TIMEOUT_MS = 10_000L
+        const val QUESTION_WAITING = "AI 질문에 먼저 답해 주세요"
         const val QUESTION_FIRST_CHECK_MS = 4000L
         const val WAKE_STEP_MS = 300L
-        const val AFTER_SKIP_MS = 1200L
-        const val PROGRESS_CHECK_MS = 1200L
+        const val PROGRESS_CHECK_MS = 2500L
     }
 }

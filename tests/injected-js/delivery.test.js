@@ -108,3 +108,15 @@ test('안 보다가 보기 시작하면 다음 차례를 기다리지 않고 바
   assert.strictEqual(r.events[0].type, 'chunk');
   assert.strictEqual(r.events[0].at, 8000);
 });
+
+test('Claude Code: 낱자 한글·다른 문자·기호만 보낸 글도 전달된 것으로 확인', () => {
+  for (const prompt of ['ㅎㅇㅎㅇ', 'ㅋㅋ', 'こんにちは', '继续', '??', '👍']) {
+    const r = simulate({ prompt });
+    assert.strictEqual(r.last.type, 'done', `${prompt}: ${r.last.value}`);
+    assert.strictEqual(r.last.value, '새 답', prompt);
+  }
+});
+
+test('Claude Code: 기호만 보낸 글도 전달되지 않으면 실패를 알림', () => {
+  assert.strictEqual(simulate({ prompt: '??', delivers: false }).last.value, 'NOT_DELIVERED');
+});

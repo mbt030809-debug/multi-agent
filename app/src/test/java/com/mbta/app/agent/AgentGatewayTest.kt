@@ -32,7 +32,6 @@ class AgentGatewayTest {
         override fun endUse(key: String) { holds-- }
         override suspend fun ensureLoaded(key: String, url: String) { calls.add("load $url") }
         override suspend fun readQuestion(key: String): String? { questionReads++; return leftoverCard }
-        override suspend fun skipQuestion(key: String): Boolean { calls.add("skip"); leftoverCard = null; return true }
         override suspend fun switchSetting(isModel: Boolean, key: String, value: String): String { calls.add("switch $value"); return switchJson }
         /** showsModel 이 차례로 돌려줄 값. 비면 true */
         val shown = ArrayDeque<Boolean?>()
@@ -47,6 +46,40 @@ class AgentGatewayTest {
         var interval = 5L
         var questionReads = 0
         override fun checkIntervalMs(key: String) = interval
+        override fun cancelRequest(key: String) { calls.add("cancel $key") }
+        override suspend fun insertWhileAnswering(key: String, kindName: String, text: String): Boolean {
+            calls.add("insert $key $kindName $text")
+            return true
+        }
+        override fun answerQuestion(key: String, title: String, indices: List<Int>, customText: String, onResult: (Boolean) -> Unit) {
+            calls.add("answer $key $title $indices $customText")
+            onResult(true)
+        }
+        override fun skipQuestion(key: String, onResult: (Boolean) -> Unit) {
+            calls.add("skip $key")
+            onResult(true)
+        }
+        override fun clickActionButton(key: String, label: String, onResult: (Boolean) -> Unit) {
+            calls.add("click $key $label")
+            onResult(true)
+        }
+        override fun diagnostics(): WebDiagnostics = object : WebDiagnostics {
+            override fun getLogsText(): String { calls.add("diag logs"); return "LOG" }
+            override fun dumpDom(key: String, onResult: (String) -> Unit) { calls.add("diag dom $key"); onResult("DOM") }
+            override fun dumpSidebar(key: String, onResult: (String) -> Unit) { calls.add("diag sidebar $key"); onResult("SIDE") }
+        }
+        override suspend fun attachFile(
+            key: String,
+            url: String,
+            conversationUrl: String,
+            filename: String,
+            mimeType: String,
+            bytes: ByteArray,
+            contentUri: String?
+        ): Boolean {
+            calls.add("attach $key $filename $mimeType ${contentUri.orEmpty()}")
+            return true
+        }
     }
 
     private class FakeDirect : DirectPort {
@@ -59,7 +92,7 @@ class AgentGatewayTest {
 
     @Test
     fun webPreparesThenSendsAndReturnsSavableUrl() = runBlocking {
-        val web = FakeWeb().apply { leftoverCard = "{\"question\":\"q\"}" }
+        val web = FakeWeb()
         val partials = mutableListOf<String>()
         val notices = mutableListOf<String>()
         val reply = AgentGateway(web, FakeDirect()).ask(
@@ -69,12 +102,28 @@ class AgentGatewayTest {
                 override fun onNotice(message: String, long: Boolean) { notices.add(message) }
             }
         )
-        assertEquals(listOf("load https://gemini.google.com/app", "skip", "switch Neon", "send 안녕"), web.calls)
+        assertEquals(listOf("load https://gemini.google.com/app", "switch Neon", "send 안녕"), web.calls)
         assertEquals("답", reply.text)
         assertEquals("https://gemini.google.com/app/abc123", reply.conversationUrl)
         assertEquals(listOf("부분"), partials)
         assertTrue(reply.warnings.isEmpty())
-        assertEquals(1, notices.size) // 질문 건너뛰기 안내만 (전환 성공은 알리지 않음)
+        assertTrue(notices.isEmpty()) // 전환 성공은 알리지 않음
+    }
+
+    @Test
+    fun unansweredQuestionCardIsNotClosedAndNothingIsSent() = runBlocking {
+        val web = FakeWeb().apply { leftoverCard = "{\"question\":\"q\"}" }
+        val cards = mutableListOf<String?>()
+        val reply = AgentGateway(web, FakeDirect()).ask(
+            AgentRequest(gemini, "안녕", "g#1", webModel = "Neon"),
+            object : AgentListener {
+                override fun onQuestion(json: String?) { cards.add(json) }
+            }
+        )
+        assertTrue(reply.heldForQuestion)
+        assertEquals(listOf<String?>(web.leftoverCard), cards)
+        assertEquals(listOf("load https://gemini.google.com/app"), web.calls)
+        assertEquals(0, web.holds)
     }
 
     @Test
@@ -240,9 +289,8 @@ class AgentGatewayTest {
     }
 
     @Test
-    fun cardLinesAreRemovedFromReplyText() {
+    fun askMarkerIsStrippedFromText() {
         val card = "{\"question\":\"색을 고르세요\",\"options\":[{\"label\":\"빨강\"}]}"
-        assertEquals("본문", removeCardLines("본문\n색을 고르세요\n1\n빨강\n건너뛰기", card))
         assertEquals("글", stripAskMarker(withAskMarker("글", card)))
     }
 
@@ -273,5 +321,45 @@ class AgentGatewayTest {
         val web = FakeWeb()
         AgentGateway(web, FakeDirect()).ask(AgentRequest(chatGpt, "p", "o#1", webEffort = "높음"))
         assertTrue(web.calls.none { it.startsWith("switch") })
+    }
+
+    @Test
+    fun delegatesInFlightWebActionsToWebPort() = runBlocking {
+        val web = FakeWeb()
+        val gateway = AgentGateway(web, FakeDirect())
+        gateway.cancelWebRequest("g#1")
+        assertTrue(gateway.insertWhileAnswering("g#1", ConnectionKind.GEMINI_WEB, "추가"))
+        var answered = false
+        gateway.answerWebQuestion("g#1", "질문", listOf(0), "직접") { answered = it }
+        var skipped = false
+        gateway.skipWebQuestion("g#1") { skipped = it }
+        var clicked = false
+        gateway.clickWebActionButton("g#1", "허용") { clicked = it }
+        assertTrue(gateway.attachWebFile("g#1", "https://gemini.google.com/app", "", "a.txt", "text/plain", "hi".toByteArray(), "content://x"))
+        val diag = gateway.diagnostics()
+        assertEquals("LOG", diag.getLogsText())
+        var dom = ""
+        diag.dumpDom("g#1") { dom = it }
+        var side = ""
+        diag.dumpSidebar("g#1") { side = it }
+        assertTrue(answered)
+        assertTrue(skipped)
+        assertTrue(clicked)
+        assertEquals("DOM", dom)
+        assertEquals("SIDE", side)
+        assertEquals(
+            listOf(
+                "cancel g#1",
+                "insert g#1 GEMINI_WEB 추가",
+                "answer g#1 질문 [0] 직접",
+                "skip g#1",
+                "click g#1 허용",
+                "attach g#1 a.txt text/plain content://x",
+                "diag logs",
+                "diag dom g#1",
+                "diag sidebar g#1"
+            ),
+            web.calls
+        )
     }
 }

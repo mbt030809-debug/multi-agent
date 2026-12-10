@@ -13,19 +13,38 @@
 | API·CLI 브리지 통신 | `network/AiApiClient.kt`, `network/GitBridgeClient.kt` | 유지 (메시지 전송은 `agent` 만 호출. 사용량·대화 목록·Git 은 화면이 아직 직접 호출) | 3 |
 | 질문 카드 확인, CLI 진행 확인, 모델·effort 전환 | `agent/AgentGateway.kt` | 유지 | 2 완료 |
 | 질문 표시·진행 줄·대화 주소 판정 (순수 함수) | `agent/WebText.kt` | 유지 | 2 완료 |
-| 중단된 작업의 진행 표시 정리 | `chat/InterruptedMessages.kt` | 유지 | - |
+| 중단된 작업의 진행 표시 정리 | `model/InterruptedMessages.kt` | 유지 | - |
 | 일반 대화의 대기열·중지·재시도·알림 | `chat/ChatRunner.kt` (화면 연결은 `ui/MainScreen.kt` 의 `ChatEnv`) | 유지 | 3-2 완료 |
 | 오케 지휘 규칙·반복 | `orch/Conductor.kt`, `orch/ConductorProtocol.kt` | 유지 | - |
-| 오케를 앱에 연결 (서브 대화·상태) | `ui/MainScreen.kt` | `orch/OrchRunner` | 3 |
+| 오케를 앱에 연결 (서브 대화·상태) | `orch/OrchRunner.kt` (화면 연결은 `ui/MainScreen.kt` 의 `OrchEnv`) | 유지 | 3 완료 |
+| 폴더 오케 (배분·동시 실행·취합) | `orch/FolderOrchestrator.kt` (화면 연결은 `ui/MainScreen.kt`) | 유지 | - |
+| 폴더 탭 펼침 ↔ 본문 세션 맞추기 | `ui/FolderTabSync.kt`(`folderBodyTarget`, `syncedExpandedFolder`), 화면 연결은 `ui/MainScreen.kt` 의 `showFolderBody`·`clickFolder` | 유지 | - |
+| 폴더 정지 범위 | `FolderOrchestrator.cancelFolder` → 순수 함수 `folderCancelTargets`(이번 오케 참여 서브 ∪ 흐름 차트에서 진행 중·질문 대기인 서브). 같은 폴더의 무관한 세션은 멈추지 않음. 이미 응답 중인 서브에는 배분하지 않고 메인 취합에 알림(`WORKER_BUSY`) | 유지 | - |
+| 세션 삭제 정리 | `ui/MainScreen.kt` `deleteSession` 이 실행 중이면 `ChatRunner.cancelSessionTask` 후 `ChatRunState.forgetSession`(작업 취소·세션별 상태 비움) | 유지 | - |
+| 예상 밖 예외 | `ChatRunner`(일반 전송)·`FolderOrchestrator.run`·`OrchRunner` 실행 코루틴이 취소는 다시 던지고 그 밖의 예외는 잡아 전송 중 표시를 풀고 `internalErrorText`(예외 종류 이름만, 메시지 미포함) 오류를 남김 | 유지 | - |
+| 프로젝트 흐름 차트 (폴더당 1개) | 데이터·상태·변경 규칙 `model/FlowChart.kt`, 메인 AI 안내·답 읽기 `orch/FlowPatchParser.kt`, 화면 `ui/FlowChartPanel.kt`(작은 보기[확대 창도 같은 폭·같은 배치를 `flowPlan` 한 번 계산해 배율만 키움, 높이 상한 160dp 안에 내용을 배율로 줄여 맞춤, 최소 0.75배]·두 손가락 확대 창·차트·단계별 수정 날짜·흰 연결선), 줄 나눔·한 열 최대 3개 쌓기·연결선 경로(`flowRoutes`: 선마다 틈 통로 배정, 노드에서 간격 유지, 다른 관계 선분 비공유)·노드 높이·노드 폭·맞춤 배율·날짜 서식 계산 `ui/FlowLayout.kt`, 저장은 폴더 메인 세션 | 유지 | - |
+| 세션 전달 (요약 → 다른 세션에 전달, 원래 대화 유지) | `chat/HandoffRunner.kt`, `chat/HandoffText.kt`, 창은 새 세션 창 + `ui/TransferUi.kt` | 유지 | - |
+| 웹·CLI 에서 다시 읽은 대화를 앱 대화에 반영 | `chat/RemoteMerge.kt`, 읽는 시점은 `ui/MainScreen.kt` | 유지 | - |
+| wiki-connect (작업 노트 위키: 이력·`[[링크]]`·백링크·부분 검색·태그·마크다운 파일·색인·관련 노트·이웃 그래프) | 저장·검색·내보내기는 `scripts/mbta-bridge.py` (`record_knowledge`·`_index_note`·`_related`·`get_wiki_note`·`export_wiki_note`·`build_knowledge_mermaid`), 화면은 `ui/KnowledgeDialog.kt`, 통신은 `network/GitBridgeClient.kt`, 그래프 화면은 `ui/WikiGraphView.kt`(+ `assets/force-graph.min.js`), AI 가 필요할 때 조회하는 방법은 도구(Claude Code 는 브릿지 `--wiki-mcp` MCP 서버, API 3종은 `network/WikiTools.kt` + `AiApiClient` 도구 루프)와 표식(웹·agy: `chat/WikiLookup.kt`·`chat/ChatRunner.kt`(`startWikiLookup`)), 지휘 메인에 붙이는 곳은 `ui/MainScreen.kt`, 브리지 쪽은 `wiki_context`·`build_knowledge_graph` | 유지 | - |
+| 작업 지식 'AI 심화 정리' 자동 실행 주기 (수동·작업 끝날 때마다·N시간마다) | `network/KnowledgeRefineScheduler.kt` (설정은 `data/AppPrefs.kt`, 화면은 `ui/SettingsScreen.kt`, 호출은 `ui/MainScreen.kt`) | 유지 | - |
 | 세션 변경·저장 | `data/SessionRepository.kt` (화면은 이 저장소만 호출, 대입·저장 지점 이동 완료) | 유지 | 3-1 완료 |
 | 웹 창 생성·휴면·확인 간격 | `webview/HeadlessWebBridge.kt`, `webview/IdleWebViewPolicy.kt` | `web/pool` | 4 |
-| 웹 전송·답변 읽기 스크립트 | `webview/HeadlessWebBridge.kt` (`buildAutomationJs`) | `web/automation` + `assets/*.js` | 4 |
-| 사이트별 화면 선택자 | 전송 스크립트와 `fetchWebSessionMessages` 에 각각 — **중복** | `web/sites` 한 곳 | 4 |
-| 웹 대화 불러오기·계정·사용량·질문 카드 | `webview/HeadlessWebBridge.kt` | `web/history`, `web/account`, `web/question` | 4 |
+| 웹 전송·답변 읽기 스크립트 | `webview/WebScripts.kt` (`buildAutomationJs`, `buildInsertJs`, 주입 상수) + `assets/web-sites.js` | 유지 | 4 일부 완료 |
+| AI 웹별 대화 읽기·작업 중 판정·중지 버튼 | `assets/web-sites.js` 한 곳 (보내는 중·다시 읽기·작업 표시·중지·새로고침 보류가 같이 씀). 간격·완료·합치기 같은 공통 규칙은 두지 않음 | 유지 | 4 일부 |
+| 그 밖의 사이트별 선택자 (입력창·보내기 버튼, ChatGPT·Claude 채팅의 보내는 중 답 칸) | 전송 스크립트 `buildAutomationJs` | `assets/web-sites.js` | 4 |
+| 웹 대화 불러오기·계정·사용량·질문 카드 | `webview/WebHistoryQueries.kt`(대화·세션 목록·사이드바 진단), `webview/WebAccountUsage.kt`(사용량 3종·계정명·로그인), `webview/WebQuestionActions.kt`(질문 카드·동작 버튼) | 유지 | 4 완료 |
 | 웹 글자 정리·추출 | `webview/WebTextCleaner.kt`, `HeadlessWebBridge.kt` 의 `ROW_TEXT_JS` (Claude·Claude Code 웹) | `web` | 4 |
 | 연결·모델·effort 규칙 | `model/Connections.kt` | 유지 | - |
-| 모델·effort 선택 화면 | `SessionPane`, `LandscapeSidebar`, `NewSessionDialog`, `SubAgentEditor` — **중복** | `ui/common/ModelPicker` | 5 |
-| 대화 화면 배치 | `MainScreen` 의 `SessionPane(...)` 호출 5곳 — **중복** | `ui/common/PaneHost` | 5 |
+| 모델·effort 선택 화면 | `ui/common/ModelPicker.kt` (`SessionPane`·`LandscapeSidebar` 공통화, `NewSessionDialog.kt` 분리) | 유지 | 5 일부 완료 |
+| 대화 화면 배치 | `ui/common/PaneHost.kt` (`MainScreen` 의 `SessionPane` 5곳 중복 통합) | 유지 | 5 완료 |
+| 새 리모트 세션의 폰 서버 켜기 (Termux `RUN_COMMAND`) | `util/TermuxRemote.kt`, 실행 스크립트 `assets/mbta-rc.sh`, 설정 화면 `ui/PhoneRemoteOption.kt` | 유지 | - |
+| 웹의 작업 중 상태 표시 | 읽기 `HeadlessWebBridge` 의 `ACTIVITY_JS`, 표시 `ui/WebActivityBar.kt`, 상태 `ChatRunState.webActivityMap` | 유지 | - |
+| 웹의 질문 카드 | 상태는 `ChatRunState.webQuestionMap` 하나 (대화 글에 저장하지 않음). 보내는 중에는 `agent/AgentGateway`, 그 밖에는 `ui/MainScreen.kt` 의 1초 확인이 읽음. 카드가 있으면 새 글은 `chat/ChatRunner` 가 대기열에 보관. 닫는 것은 사용자의 답·`건너뛰기`뿐 | 유지 | - |
+| 폴더 하위 세션의 질문 | 웹 카드는 워커가 `FolderOrchestrator` 에서 `webQuestionMap` 에 올리고(보내기 전 남은 카드는 답할 때까지 대기), CLI·API `<<ASK>>` 는 흐름 차트 `FLOW_ASKING`. 어느 것을 폴더 메인창에 보일지는 `chat/WorkerQuestionPick.kt`(이번 오케 참여 서브·차트 질문 대기만 통과, 메인 자신의 질문이 있으면 그 뒤로 미룸. 웹 질문도 차트에 질문 대기로 표시), 보이는 곳은 메인창 `SessionPane` 의 질문 패널(`workerQuestion`), 답은 `chat/WorkerQuestionAnswerer` 가 그 서브로 바로 보냄(메인 AI 를 거치지 않음). 팝업은 없음 |
+| 입력창 위 알림 줄의 모양 (연결 끊김·답변 멈춤·질문·권한) | `ui/NoticeBar.kt` — 새 알림 줄도 이것을 씀 | 유지 | - |
+| Antigravity(agy) 리모트 켜기·`재실행`·켜짐 확인 | `assets/mbta-agy.sh` (Claude Code 는 `mbta-rc.sh`), 호출은 `util/TermuxRemote.kt` | 유지 | - |
+| 로컬 브릿지 켜기 (`브릿지 꺼짐` 줄의 `켜기`) | `assets/mbta-bridge.sh`, `ui/ReconnectBar.kt` 의 `BridgeBar` | 유지 | - |
+| 끊긴 리모트 세션의 `재실행` (같은 폴더·대화로 다시 연결) | 끊김 확인·버튼 `ui/ReconnectBar.kt`, 실행은 `util/TermuxRemote.kt` + `assets/mbta-rc.sh --resume` | 유지 | - |
 | 백그라운드 서비스·알림·업데이트 | `service/`, `util/` | 유지 | - |
 
 ## 의존 방향
@@ -34,6 +53,22 @@
 
 - 아래 계층은 위 계층을 참조하지 않습니다.
 - `ui` 는 전송·전환·진행 확인 함수를 직접 부르지 않고 `AgentGateway` 를 씁니다. `tests/architecture/` 가 CI에서 검사합니다.
+- `model` 은 `data`·`network` 이하 어디도, `data`·`network`·`webview` 는 `agent`·`chat`·`orch`·`ui` 를 참조하지 않습니다(같은 시험이 검사). `InterruptedMessages` 는 `data` 가 쓰므로 `model` 에 있습니다.
+
+## 웹 브리지 경계 정리 계획 (화면이 `HeadlessWebBridge` 를 직접 부르는 곳: 48 → 0, 완료)
+
+화면(`ui`)은 `HeadlessWebBridge` 메서드를 직접 부르지 않고 `WebQueries`(읽기 조회), `WebHost`(창 수명·표시), `AgentGateway`(전송·조작·진단)만 사용합니다. `tests/architecture/boundaries.test.js` 가 직접 호출 0곳을 강제합니다.
+
+| 단계 | 대상 | 옮길 곳 |
+|---|---|---|
+| 1 (완료) | 읽기 전용 조회는 `model/WebQueries` 인터페이스(`HeadlessWebBridge.queries`)로 모음. `ExternalSessionItem` 도 `model` 로 옮김. `fetchCodeSessionOffline` 포함 | `model/WebQueries` |
+| 2 (완료) | 진행 중 요청 조작(`cancelActiveRequest`, `insertWhileAnswering`, `answerWebQuestion`, `skipWebQuestion`, `clickWebActionButton`, `attachFileToWebInputSuspend`)을 `WebPort` → `AgentGateway` 로 옮김 | `AgentGateway` |
+| 3 (완료) | 창 수명 14종(`getOrCreateWebView`, `attachToHiddenHost`, `bindHiddenHost`, `releaseWebView`, `onWebViewDropped`, `setViewState`, `prewake`, `navigateIfNeeded`, `goBack`, `reload`, `flushCookies`, `restartStallClocks`, `setFastCheck`, `onNeedLogin`)을 `webview/WebHost` 인터페이스로 분리하고 하위 화면 인자에서 `HeadlessWebBridge` 제거 | `webview/WebHost` |
+| 4 (완료) | 진단 3종(`dumpDomDiagnostics`, `dumpSidebarDiagnostics`, `getLogsText`)을 `WebDiagnostics` 인터페이스로 묶고 `AgentGateway.diagnostics()` 로 노출 | `AgentGateway.diagnostics()` |
+
+- 순서는 1 → 2 → 3 입니다. 4 는 아무 때나 해도 됩니다.
+- `GitBridgeClient`·`AiApiClient` 를 화면이 직접 부르는 곳(위키·워크트리·모델 목록·사용량)은 전송 경로가 아니므로 이번 계획에서 제외하고, 단계 1~3 이 끝난 뒤 `ui` 용 얇은 창구를 따로 정합니다.
+- 단계마다 가짜 `WebPort` 로 `AgentGatewayTest`·`ChatRunnerTest` 를 먼저 쓰고, 실기기에서 전송·중지·질문 카드·세션 불러오기를 확인합니다.
 
 ## 정리 규칙
 

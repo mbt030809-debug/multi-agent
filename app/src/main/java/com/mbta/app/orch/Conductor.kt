@@ -5,6 +5,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** 앱이 실제 연결(웹·CLI·API)을 담당하는 부분 */
 interface ConductorPort {
@@ -31,7 +32,14 @@ class Conductor(
     private val subIds: Set<String>,
     private val maxRounds: Int,
     private val port: ConductorPort,
-    private val maxRewrites: Int = 2
+    private val maxRewrites: Int = 2,
+    /** 서브 한 건이 이 시간(ms)을 넘기면 실패로 처리. 0 이면 제한 없음 */
+    private val subTimeoutMs: Long = 0L,
+    /** 서브가 통신·실행 오류로 실패(판정 없이)했을 때 다시 보내는 횟수. 시간 초과·막힘은 다시 보내지 않음 */
+    private val subRetries: Int = 0,
+    /** 지휘 전체에 쓸 수 있는 시간(ms). 넘으면 새 위임은 하지 않음. 0 이면 제한 없음 */
+    private val totalBudgetMs: Long = 0L,
+    private val clock: () -> Long = System::currentTimeMillis
 ) {
     suspend fun run(firstPrompt: String): ConductorOutcome {
         val log = mutableListOf<String>()
@@ -40,6 +48,7 @@ class Conductor(
         var round = 0
         var rewrites = 0
         var subRuns = 0
+        val startedAt = clock()
         while (true) {
             val (text, error) = port.askMain(prompt, shown())
             currentCoroutineContext().ensureActive()
@@ -60,27 +69,57 @@ class Conductor(
                 }
                 is MainReply.Delegate -> {
                     if (reply.preface.isNotBlank()) log.add(reply.preface)
-                    val plan = reply.tasks.joinToString("\n") { t ->
-                        "▶ ${t.id}: ${ConductorProtocol.clip(t.task, 500)}" + if (t.after.isEmpty()) "" else " (${t.after.joinToString(", ")} 이후)"
+                    if (totalBudgetMs > 0 && clock() - startedAt > totalBudgetMs) {
+                        log.add(ConductorProtocol.checklist(reply.tasks, emptyMap()))
+                        log.add("⚠️ 시간 예산(${totalBudgetMs / 60_000}분)을 넘겨 위 지침은 실행하지 않았습니다. 이어서 하려면 '계속'이라고 보내세요.")
+                        return ConductorOutcome(shown(), null, subRuns, hitLimit = true)
                     }
                     if (round >= maxRounds) {
-                        log.add(plan)
+                        log.add(ConductorProtocol.checklist(reply.tasks, emptyMap()))
                         log.add("⚠️ 위임 한도(${maxRounds}회)에 도달해 위 지침은 실행하지 않았습니다. 이어서 하려면 '계속'이라고 보내세요.")
                         return ConductorOutcome(shown(), null, subRuns, hitLimit = true)
                     }
                     round++
                     rewrites = 0
-                    log.add("【지침 $round/$maxRounds】\n$plan")
+                    val status = LinkedHashMap<String, SubStatus>()
+                    val header = "【지침 $round/$maxRounds】\n"
+                    val planIdx = log.size
+                    log.add(header + ConductorProtocol.checklist(reply.tasks, status))
+                    // 상태가 바뀔 때마다 체크리스트 줄을 갱신해 화면에 보임 (서브가 동시에 돌 수 있어 잠금)
+                    fun mark(id: String, s: SubStatus) = synchronized(log) {
+                        status[id] = s
+                        log[planIdx] = header + ConductorProtocol.checklist(reply.tasks, status)
+                        port.showProgress(shown("⏳ 서브 작업 중 (위쪽 표시에서 확인)"))
+                    }
                     port.showProgress(shown("⏳ 서브 작업 중 (위쪽 표시에서 확인)"))
                     val results = LinkedHashMap<String, SubResult>()
                     for (wave in ConductorProtocol.waves(reply.tasks).orEmpty()) {
                         val (runnable, blocked) = wave.partition { t -> t.after.all { results[it]?.ok == true } }
                         // 앞 작업이 실패하면 그 결과가 필요한 작업은 보내지 않음
-                        blocked.forEach { results[it.id] = SubResult(it.id, false, "먼저 필요한 작업이 실패해 실행하지 않았습니다.") }
+                        blocked.forEach {
+                            results[it.id] = SubResult(it.id, false, "먼저 필요한 작업이 실패해 실행하지 않았습니다.")
+                            mark(it.id, SubStatus.SKIPPED)
+                        }
                         val (together, oneByOne) = runnable.partition { port.canRunConcurrently(it.id) }
                         suspend fun runOne(t: SubTask): SubResult {
                             subRuns++
-                            return port.runSub(t, t.after.mapNotNull { results[it] }, round)
+                            mark(t.id, SubStatus.RUNNING)
+                            val deps = t.after.mapNotNull { results[it] }
+                            suspend fun attempt(): SubResult =
+                                if (subTimeoutMs <= 0) port.runSub(t, deps, round)
+                                else withTimeoutOrNull(subTimeoutMs) { port.runSub(t, deps, round) }
+                                    ?: SubResult(t.id, false, "시간 초과(${subTimeoutMs / 60_000}분)로 중단했습니다.", verdict = "실패", summary = "시간 초과")
+                            var r = ConductorProtocol.interpret(attempt())
+                            var tries = 0
+                            // 판정 없이 실패한 것(통신·실행 오류)만 다시 보냄
+                            while (!r.ok && r.verdict.isBlank() && tries < subRetries) {
+                                currentCoroutineContext().ensureActive()
+                                tries++
+                                port.showProgress(shown("⏳ ${t.id} 실패 — 다시 시도 ($tries/$subRetries)"))
+                                r = ConductorProtocol.interpret(attempt())
+                            }
+                            mark(t.id, if (r.ok) SubStatus.DONE else SubStatus.FAILED)
+                            return r
                         }
                         coroutineScope { together.map { async { runOne(it) } }.awaitAll() }.forEach { results[it.id] = it }
                         oneByOne.forEach {

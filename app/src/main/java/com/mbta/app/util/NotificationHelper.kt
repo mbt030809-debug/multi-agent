@@ -67,11 +67,12 @@ object NotificationHelper {
             context,
             notifId,
             openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            launchOptions()
         )
 
         val builder = NotificationCompat.Builder(context, channelId)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setSmallIcon(com.mbta.app.R.drawable.ic_stat_mbta)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
@@ -91,7 +92,8 @@ object NotificationHelper {
                     context,
                     notifId * 10 + idx + 1,
                     actionIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    launchOptions()
                 )
                 builder.addAction(0, actionLabel.take(18), actionPi)
             }
@@ -103,6 +105,17 @@ object NotificationHelper {
             // Permission not granted
         }
     }
+
+    /**
+     * 알림을 눌렀을 때 앱 화면을 앞으로 가져올 수 있도록 PendingIntent 만든 쪽(이 앱)의 백그라운드 실행 권한을 명시.
+     * targetSdk 35 부터는 이것이 없으면 알림 버튼을 눌러도 앱이 앞으로 오지 않고 인텐트만 전달돼, 화면을 열 때까지 답이 안 보내짐
+     */
+    private fun launchOptions(): android.os.Bundle? =
+        if (android.os.Build.VERSION.SDK_INT >= 34) {
+            android.app.ActivityOptions.makeBasic()
+                .setPendingIntentCreatorBackgroundActivityStartMode(android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
+                .toBundle()
+        } else null
 
     fun cancel(context: Context, notifId: Int) {
         if (notifId > 0) {

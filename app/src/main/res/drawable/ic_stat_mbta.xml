@@ -1,0 +1,15 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="50"
+    android:viewportHeight="50">
+    <!-- Three slanted glass panels (cropped & scaled for 24dp status bar icon) -->
+    <group android:translateX="-30" android:translateY="-30">
+        <path android:fillColor="#00000000" android:strokeColor="#FFFFFFFF" android:strokeWidth="3.6"
+            android:pathData="M38,36 Q38,32 42,34 L50,42 Q52,44 52,48 L52,74 Q52,78 48,76 L40,68 Q38,66 38,62 Z" />
+        <path android:fillColor="#00000000" android:strokeColor="#FFFFFFFF" android:strokeWidth="3.6"
+            android:pathData="M48,36 Q48,32 52,34 L60,42 Q62,44 62,48 L62,74 Q62,78 58,76 L50,68 Q48,66 48,62 Z" />
+        <path android:fillColor="#00000000" android:strokeColor="#FFFFFFFF" android:strokeWidth="3.6"
+            android:pathData="M58,36 Q58,32 62,34 L70,42 Q72,44 72,48 L72,74 Q72,78 68,76 L60,68 Q58,66 58,62 Z" />
+    </group>
+</vector>
