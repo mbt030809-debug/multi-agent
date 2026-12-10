@@ -43,6 +43,12 @@
 
 ## 작업 기록
 
+### 2026-12-10: 펼친 폴더 탭과 본문 세션 어긋남, 경로 복사 칩에 조사가 붙던 문제 (0.8.72-test211, 338)
+- 원인 1: 폴더 탭의 ▼(폴더 세션 보기)는 `expandedFolderKey` 만 바꾸고 본문(`activeSessionId`·`activeFolderKey`)은 그대로 둠. 폴더를 눌렀는데 메인창 AI 를 먼저 골라야 하면(선택창) 펼치기만 하고 본문은 그대로이며, 선택창을 닫으면 그대로 남음. 화면 회전 등으로 `activeFolderKey`(remember)만 사라져도 같은 어긋남
+- 수정: 탭을 펼칠 때 본문이 다른 폴더면 그 폴더의 마지막으로 보던 세션(없으면 첫 세션)으로 바꿈(`ui/FolderTabSync.kt` `folderBodyTarget`). 본문이 바뀌면 펼친 탭을 본문이 속한 폴더로 맞춤(`syncedExpandedFolder`, 펼친 탭이 없으면 그대로). 화면만 바뀌고 실행 중 작업은 취소하지 않음. 가로 화면 사이드바의 폴더 펼침(목록 열기)은 그대로
+- 원인 2: 답 아래 경로 복사 칩 정규식이 공백까지 이어 읽어 `/usr/local/bin/bh로` 처럼 조사가 붙음. 영문·숫자 바로 뒤에 붙은 한글과 끝 문장부호를 뗌(`cleanPathTail`, `extractCopyPaths`). 한글 폴더·파일 이름은 그대로. 본문 목록에 있는 경로가 아래 칩으로 다시 나오는 것은 원래 동작(본문 전체에서 경로를 모아 복사 버튼으로 보임, 최대 4개)
+- 시험: `FolderTabSyncTest`, `FileRefTest` 추가분. 폰에서 확인하지 않음
+
 ### 2026-12-09: 하위 계층 점검 후속 — 로컬 서버 보호·시험 범위·정리 (0.8.72-test210, 337)
 - `scripts/mbta-bridge.py`: `Origin` 이 붙은 요청(웹페이지)과 Host 가 127.0.0.1·localhost 가 아닌 요청(DNS 리바인딩)을 401 로 거부. 앱은 토큰을 보내지 않으므로 토큰 강제는 하지 않음. 시험 `tests/bridge/test_local_only.py`. 브리지 재시작 필요
 - `service/MbtAAccessibilityService.kt`(8766): 같은 기준으로 웹페이지 요청 403

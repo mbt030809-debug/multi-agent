@@ -163,6 +163,29 @@ import kotlin.math.roundToInt
 internal data class FileRef(val name: String, val url: String?, val path: String?)
 
 private const val FILE_EXTS = "apk|zip|pdf|png|jpe?g|gif|webp|mp4|mp3|csv|xlsx?|docx?|pptx?|tar|gz|7z|html?|txt|md|json|log"
+private val copyPathRegex = Regex("(?:~/|/(?:data|sdcard|storage|home|etc|usr|tmp)/)[^\\s<>)\"'`\\]]+")
+private val pathTailHangul = Regex("(?<=[A-Za-z0-9_.\\-])[가-힣]+$")
+
+/**
+ * 경로 끝에 붙은 문장부호와 한국어 조사(예: `/usr/local/bin/bh로`, `a.kt에서`)를 뗌.
+ * 영문·숫자 바로 뒤에 붙은 한글만 떼므로 한글 폴더·파일 이름(`~/문서/보고서`)은 그대로 둠
+ */
+internal fun cleanPathTail(raw: String): String {
+    var p = raw
+    while (true) {
+        val before = p
+        p = p.trimEnd('.', ',', ';', ':', '!', '?', '…', '。', '、')
+        pathTailHangul.find(p)?.let { p = p.substring(0, it.range.first) }
+        if (p == before) return p
+    }
+}
+
+/** 답 아래 복사 버튼으로 보일 경로 (주소 안의 경로는 뺌, 최대 4개) */
+internal fun extractCopyPaths(text: String, urls: List<String>): List<String> =
+    copyPathRegex.findAll(text).map { cleanPathTail(it.value) }
+        .filter { p -> urls.none { it.contains(p) } }
+        .distinct().take(4).toList()
+
 private val mdFileLinkRegex = Regex("\\[([^\\]\\n]+)]\\((https?://[^)\\s]+)\\)")
 // agy 는 기기의 파일을 [이름](file:///경로) 로 돌려줌
 private val fileSchemeLinkRegex = Regex("\\[([^\\]\\n]+)]\\(file://(/[^)\\s]+)\\)")
@@ -2745,12 +2768,7 @@ private fun FormattedMessageContent(text: String, isCli: Boolean, fontScale: Flo
         val urls = remember(text) {
             Regex("https?://[^\\s<>)\"'`\\]]+").findAll(text).map { it.value.trimEnd('.', ',', ';') }.distinct().take(4).toList()
         }
-        val paths = remember(text) {
-            Regex("(?:~/|/(?:data|sdcard|storage|home|etc|usr|tmp)/)[^\\s<>)\"'`\\]]+")
-                .findAll(text).map { it.value.trimEnd('.', ',', ';') }
-                .filter { p -> urls.none { it.contains(p) } }
-                .distinct().take(4).toList()
-        }
+        val paths = remember(text) { extractCopyPaths(text, urls) }
         urls.forEach { u ->
             Surface(
                 shape = RoundedCornerShape(6.dp),

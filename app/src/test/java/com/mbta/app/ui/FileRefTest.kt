@@ -69,4 +69,21 @@ class FileRefTest {
         )
         assertEquals(2, twoDiff.size)
     }
+
+    @Test
+    fun copyPathsDropTrailingKoreanParticlesAndPunctuation() {
+        val text = "Ubuntu proot에는 /usr/local/bin/bh로 설치했고, ~/MbtA/app/a.kt에서 고쳤습니다. 경로는 /data/data/com.termux/files/home/x.txt입니다. 끝: ~/out.apk."
+        assertEquals(
+            listOf("/usr/local/bin/bh", "~/MbtA/app/a.kt", "/data/data/com.termux/files/home/x.txt", "~/out.apk"),
+            extractCopyPaths(text, emptyList())
+        )
+        assertEquals("/usr/local/bin/bh", cleanPathTail("/usr/local/bin/bh는,"))
+    }
+
+    @Test
+    fun copyPathsKeepKoreanFolderNames() {
+        assertEquals(listOf("~/문서/만화/보고서.md"), extractCopyPaths("저장: ~/문서/만화/보고서.md에서 확인", emptyList()))
+        // 한글로만 된 마지막 이름은 실제 이름일 수 있어 그대로 둠
+        assertEquals("~/storage/downloads/만화", cleanPathTail("~/storage/downloads/만화"))
+    }
 }

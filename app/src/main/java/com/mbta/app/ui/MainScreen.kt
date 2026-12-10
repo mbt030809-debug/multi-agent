@@ -200,6 +200,8 @@ fun MainScreen(
     /** 세로·가로에서 현재 펼쳐진 폴더 그룹 키 (null 이면 1줄 유지) */
     var expandedFolderKey by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     var activeFolderKey by remember { mutableStateOf<String?>(null) }
+    /** 폴더별로 마지막에 본 세션 (폴더 탭을 펼칠 때 본문을 그 폴더로 맞추는 데 씀) */
+    val lastSeenInFolder = remember { mutableStateMapOf<String, String>() }
     var mainPickerFolder by remember { mutableStateOf<String?>(null) }
     var flowCollapsed by remember { mutableStateOf(com.mbta.app.data.AppPrefs.flowCollapsedFolders(context)) }
     /** 특정 폴더 그룹의 '+' 버튼으로 새 세션을 열 때 미리 채울 폴더 경로 */
@@ -942,6 +944,15 @@ fun MainScreen(
         unreadDoneSessions.remove(main.id)
     }
 
+    /** 펼친 폴더 탭과 본문이 어긋나지 않게, 본문이 다른 폴더를 보이면 이 폴더의 세션으로 바꿈 (작업은 취소하지 않음) */
+    fun showFolderBody(entry: SessionNavEntry.FolderGroup) {
+        val id = folderBodyTarget(entry.folderKey, entry.sessions, activeFolderKey, primarySession?.id, lastSeenInFolder[entry.folderKey]) ?: return
+        unreadDoneSessions.remove(id)
+        activeFolderKey = null
+        activeSessionId = id
+        store.saveActiveSessionId(id)
+    }
+
     /** 폴더를 누르면 전용 메인창을 띄우며 펼치고, 메인창을 보는 중에 다시 누르면 접음 */
     fun clickFolder(entry: SessionNavEntry.FolderGroup) {
         if (expandedFolderKey == entry.folderKey && activeFolderKey == entry.folderKey) {
@@ -950,6 +961,16 @@ fun MainScreen(
         }
         expandedFolderKey = entry.folderKey
         openFolderMain(entry.folderKey)
+        // 메인창 AI 를 먼저 골라야 하면(선택창) 그동안 본문은 이 폴더의 세션을 보임
+        if (activeFolderKey != entry.folderKey) showFolderBody(entry)
+    }
+
+    // 본문이 바뀌면(검색·알림·세션 선택 등) 펼쳐 둔 폴더 탭을 본문이 속한 폴더로 맞추고, 폴더별 마지막 세션을 기억
+    LaunchedEffect(primarySession?.id, activeFolderKey) {
+        val cur = primarySession
+        if (activeFolderKey == null && cur != null) lastSeenInFolder[cur.groupFolderKey()] = cur.id
+        val groups = groupSessionsByFolder(validProjectSessions, sessionSortMode).filterIsInstance<SessionNavEntry.FolderGroup>()
+        expandedFolderKey = syncedExpandedFolder(expandedFolderKey, activeFolderKey, cur?.id, groups)
     }
 
     // 폴더 하위 세션의 질문은 폴더 메인창의 질문 패널(SessionPane)에서 답함. 답은 메인 AI 를 거치지 않고 그 서브로 감
@@ -1588,7 +1609,11 @@ fun MainScreen(
                                                         modifier = Modifier
                                                             .size(16.dp)
                                                             .clickable {
-                                                                expandedFolderKey = if (isExpanded) null else entry.folderKey
+                                                                if (isExpanded) expandedFolderKey = null
+                                                                else {
+                                                                    expandedFolderKey = entry.folderKey
+                                                                    showFolderBody(entry)
+                                                                }
                                                             }
                                                     )
                                                 }
