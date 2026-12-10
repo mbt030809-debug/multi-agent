@@ -43,6 +43,12 @@
 
 ## 작업 기록
 
+### 2026-12-10: Mermaid 를 없애고 다이어그램은 A2UI 로 (0.8.72-test213, 340)
+- 삭제(사용자 지목): `ui/MermaidBlock.kt`, `tests/injected-js/mermaid-page.test.js`. `SessionPane` 의 mermaid 분기를 지워 ```mermaid 블록은 일반 코드 블록으로 보임
+- 프롬프트: 앱이 붙이는 `[A2UI 안내]`(`ChatRunner`)에 "다이어그램·흐름도도 Mermaid 대신 A2UI(Card/List/VegaChart 등)로" 를 더함. `ConductorProtocol`·`WebScripts`·`HeadlessWebBridge`·`AppPrefs`·`mbta-bridge.py` 에는 Mermaid·다이어그램을 그리라는 문구가 없어 그대로(agy 쪽 문구는 '이미지·산출물'로 Mermaid 언급 없음)
+- 문서: README 의 Mermaid 렌더링 설명을 A2UI 로. ARCHITECTURE 표에는 MermaidBlock 행이 없었고, 위키 행의 없는 함수 `build_knowledge_mermaid` 언급만 지움
+- 저장소 안 `mbta-linux/` 사본의 mermaid(`src/ui/mermaid.rs` 등)는 손대지 않음(bh 쪽은 리눅스포팅 세션 담당). 폰에서 확인하지 않음
+
 ### 2026-12-10: 웹 AI 답의 a2ui 블록도 A2UI 로 그림 (0.8.72-test212, 339)
 - 원인: A2UI 안내는 웹 연결에도 이미 붙고 있었음(`ChatRunner` 의 `[A2UI 안내]`, 셸 연결만 제외). 웹 답을 읽을 때 코드 블록이 ` ``` ` 펜스만 남고 언어(a2ui)가 빠지거나(Claude 웹), ChatGPT·Gemini 는 목록 등이 없으면 innerText 로 읽어 펜스 자체가 없어져, 앱이 a2ui 블록으로 알아보지 못함
 - 수정: 웹 답 읽기(`ROW_TEXT_JS`)가 `pre` 가 있으면 구조를 살려 읽고, `code.language-a2ui` 나 코드 블록 머리의 'a2ui' 이름을 ` ```a2ui ` 펜스로 남김. 렌더러는 언어가 비었거나 json 이어도 내용이 A2UI 메시지면 그림(`A2UiParser.isA2UiBlock`). ChatGPT·Gemini 의 다른 코드 블록도 이제 펜스가 붙은 코드 블록으로 보임

@@ -2731,8 +2731,6 @@ private fun FormattedMessageContent(text: String, isCli: Boolean, fontScale: Flo
                 )
             } else if (!isCode) {
                 MarkdownText(body, fontScale)
-            } else if (lang.equals("mermaid", ignoreCase = true)) {
-                MermaidBlock(body)
             } else if (com.mbta.app.chat.A2UiParser.isA2UiBlock(lang, body) && com.mbta.app.data.AppPrefs.isA2UiRenderEnabled(LocalContext.current)) {
                 A2UiBlock(body, fontScale = fontScale, onAction = onA2UiAction)
             } else {
