@@ -19,6 +19,9 @@
 | 오케 지휘 규칙·반복 | `orch/Conductor.kt`, `orch/ConductorProtocol.kt` | 유지 | - |
 | 오케를 앱에 연결 (서브 대화·상태) | `orch/OrchRunner.kt` (화면 연결은 `ui/MainScreen.kt` 의 `OrchEnv`) | 유지 | 3 완료 |
 | 폴더 오케 (배분·동시 실행·취합) | `orch/FolderOrchestrator.kt` (화면 연결은 `ui/MainScreen.kt`) | 유지 | - |
+| 오케 라운드 반복 | `FolderOrchestrator.run(round, presetPlan)`: 취합 답이 배분 JSON 이면(`planHasAssignments`) 다음 라운드 자동 실행(최대 `MAX_ROUNDS`=5). 질문 대기 서브·대기열이 있으면 멈춤. 서브가 질문에 답을 받고 끝나면 `MainScreen.trackSubAnswer` 가 `subAnsweredNote` 로 메인에 이어서 보냄 | 유지 | - |
+| 한 단계 = 한 서브 | `FlowChart.assign`(단계 담당 1명으로 교체), 계획 단계에서 `stepOwners` 로 기존 담당에게 몰아줌, 흐름도 탭은 `flowStepOwner` 로 선택 창 없이 바로 이동 | 유지 | - |
+| 세션 오케 → 폴더 오케 옮기기 | `model/OrchMigration.kt`(`migrateSessionOrch`, `subSessionFrom`), 앱 시작 시 `MainScreen` 에서 1회. 새 세션 창·세션 화면의 오케 버튼도 폴더 오케로 감. 예전 `OrchRunner`·`Conductor` 경로는 진입점이 없음(삭제 대기) | 유지 | - |
 | 서브 자동 생성 (메인 계획의 `newWorkers`) | 해석 `FolderOrchestrator.parseNewWorkers`, AI·모델 선택 통로 `OrchEnv.pickNewWorkerModels`, 선택 창 `ui/FolderMainPickerDialog.kt` `WorkerModelPickerDialogs`(요청 줄 `MainScreen.workerPicks`) | 유지 | - |
 | 폴더/오케 구분 (메인 있으면 오케) | 판정 `ui/FolderTabSync.kt` `isFolderOrch`, 아이콘·메인 없는 메인창 `ui/FolderMainPending.kt` | 유지 | - |
 | 폴더 탭 펼침 ↔ 본문 세션 맞추기 (오케 폴더는 펼치지 않음, 서브는 흐름도에서 엶) | `ui/FolderTabSync.kt`(`folderBodyTarget`, `syncedExpandedFolder`, `visibleExpandedFolder`), 서브 화면 '← 메인'·질문 바로가기 `ui/FolderMainPending.kt`, 화면 연결은 `ui/MainScreen.kt` 의 `showFolderBody`·`clickFolder` | 유지 | - |

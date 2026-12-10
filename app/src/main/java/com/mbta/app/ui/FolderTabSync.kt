@@ -42,3 +42,7 @@ internal fun syncedExpandedFolder(
  */
 internal fun isFolderOrch(main: AgentSession?): Boolean =
     main != null && main.isFolderMain && (main.mainAiChosen || main.messages.isNotEmpty())
+
+/** 질문 답을 받은 서브가 일을 마쳤을 때 메인에게 자동으로 보내는 글 */
+internal fun subAnsweredNote(subTitle: String, result: String): String =
+    "[자동] 서브 '$subTitle' 가 질문에 답을 받고 작업을 마쳤습니다. 결과를 취합해 남은 작업을 이어서 진행하세요.\n\n[서브 결과]\n${result.take(2500)}"

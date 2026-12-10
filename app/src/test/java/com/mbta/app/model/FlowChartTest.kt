@@ -31,9 +31,22 @@ class FlowChartTest {
         assertEquals(FLOW_MAX_STEPS, many.steps.size)
     }
 
+    /** 예전 저장분처럼 한 단계에 여러 세션 기록이 있는 차트 (지금은 assign 이 한 세션만 남김) */
+    private fun withTasks(vararg t: FlowTask) = base.copy(steps = base.steps.map { if (it.id == "b") it.copy(tasks = t.toList()) else it })
+
+    @Test
+    fun `한 단계는 한 세션만 맡아 다른 세션이 지시를 받으면 앞 기록은 사라진다`() {
+        val chart = base.assign("b", "s1", "일", "r1").finish("b", "s1", "r1", FLOW_DONE).assign("b", "s2", "다른 일", "r2")
+        assertEquals(listOf("s2"), chart.step("b")?.tasks?.map { it.sessionId })
+        // 한 세션은 여러 단계를 맡을 수 있음
+        val two = base.assign("b", "s1", "일", "r1").assign("c", "s1", "일2", "r1")
+        assertEquals(listOf("s1"), two.step("b")?.tasks?.map { it.sessionId })
+        assertEquals(listOf("s1"), two.step("c")?.tasks?.map { it.sessionId })
+    }
+
     @Test
     fun `상태는 진행 확인필요 완료 순으로 정한다`() {
-        var chart = base.assign("b", "s1", "일", "r1").assign("b", "s2", "일", "r1")
+        var chart = withTasks(FlowTask("s1", "일", FLOW_RUNNING, "r1"), FlowTask("s2", "일", FLOW_RUNNING, "r1"))
         chart = chart.finish("b", "s1", "r1", FLOW_FAILED)
         assertEquals(FlowStatus.RUNNING, chart.step("b")?.status())
         chart = chart.finish("b", "s2", "r1", FLOW_DONE)
@@ -87,7 +100,7 @@ class FlowChartTest {
 
     @Test
     fun `같은 단계에서 새 지시가 성공하면 다른 세션의 낡은 실패 기록도 정리한다`() {
-        var chart = base.assign("b", "s1", "일", "r1").assign("b", "s2", "일", "r1").stopRunning("r1")
+        var chart = withTasks(FlowTask("s1", "일", FLOW_RUNNING, "r1"), FlowTask("s2", "일", FLOW_RUNNING, "r1")).stopRunning("r1")
         chart = chart.assign("b", "s3", "다시", "r2").finish("b", "s3", "r2", FLOW_DONE)
         assertEquals(listOf("s3"), chart.step("b")?.tasks?.map { it.sessionId })
         assertEquals(FlowStatus.DONE, chart.step("b")?.status())
@@ -95,14 +108,14 @@ class FlowChartTest {
 
     @Test
     fun `같은 실행의 실패는 새 지시가 성공해도 남는다`() {
-        var chart = base.assign("b", "s1", "일", "r1").assign("b", "s2", "일", "r1")
+        var chart = withTasks(FlowTask("s1", "일", FLOW_RUNNING, "r1"), FlowTask("s2", "일", FLOW_RUNNING, "r1"))
         chart = chart.finish("b", "s1", "r1", FLOW_FAILED).finish("b", "s2", "r1", FLOW_DONE)
         assertEquals(FlowStatus.ATTENTION, chart.step("b")?.status())
     }
 
     @Test
     fun `확인 완료는 중단 실패 기록만 지우고 진행 완료 기록은 둔다`() {
-        var chart = base.assign("b", "s1", "일", "r1").assign("b", "s2", "일", "r1").assign("b", "s3", "일", "r1")
+        var chart = withTasks(FlowTask("s1", "일", FLOW_RUNNING, "r1"), FlowTask("s2", "일", FLOW_RUNNING, "r1"), FlowTask("s3", "일", FLOW_RUNNING, "r1"))
         chart = chart.finish("b", "s1", "r1", FLOW_FAILED).finish("b", "s2", "r1", FLOW_DONE).stopRunning("r1")
         chart = chart.clearAttention("b")
         assertEquals(listOf("s2"), chart.step("b")?.tasks?.map { it.sessionId })
@@ -161,7 +174,7 @@ class FlowChartTest {
 
     @Test
     fun `새 지시가 오면 질문 대기만 정리하고 다른 기록은 둔다`() {
-        val chart = base.assign("b", "s1", "일", "r1").assign("b", "s2", "일", "r1").assign("b", "s3", "일", "r1")
+        val chart = withTasks(FlowTask("s1", "일", FLOW_RUNNING, "r1"), FlowTask("s2", "일", FLOW_RUNNING, "r1"), FlowTask("s3", "일", FLOW_RUNNING, "r1"))
             .finish("b", "s1", "r1", FLOW_ASKING).finish("b", "s2", "r1", FLOW_FAILED).finish("b", "s3", "r1", FLOW_DONE)
         val cleared = chart.clearAsking()
         assertEquals(listOf("s2", "s3"), cleared.step("b")?.tasks?.map { it.sessionId })

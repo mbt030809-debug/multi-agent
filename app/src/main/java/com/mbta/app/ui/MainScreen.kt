@@ -203,6 +203,10 @@ fun MainScreen(
     /** 폴더별로 마지막에 본 세션 (폴더 탭을 펼칠 때 본문을 그 폴더로 맞추는 데 씀) */
     val lastSeenInFolder = remember { mutableStateMapOf<String, String>() }
     var mainPickerFolder by remember { mutableStateOf<String?>(null) }
+    // 예전 세션 오케는 폴더 오케로 옮김 (오케는 폴더 오케 하나로 통일)
+    LaunchedEffect(Unit) {
+        if (sessionRepo.sessions.any { it.isOrchestration }) sessionRepo.update { com.mbta.app.model.migrateSessionOrch(it) }
+    }
     /** 폴더 오케가 새 서브를 만들기 전 AI·모델 선택을 기다리는 요청들 (앞 것부터 하나씩 보임) */
     val workerPicks = remember { androidx.compose.runtime.mutableStateListOf<WorkerPickRequest>() }
     var flowCollapsed by remember { mutableStateOf(com.mbta.app.data.AppPrefs.flowCollapsedFolders(context)) }
@@ -953,7 +957,10 @@ fun MainScreen(
             folderMain.flowChart?.askingSince().orEmpty(), candidates
         )
     }
-    /** 오케 서브에서 직접 질문(CLI·API `<<ASK>>`)에 답하면 흐름 차트 단계를 '진행'으로, 서브가 끝나면 결과(완료·질문 대기·오류)로 맞춤 */
+    /**
+     * 오케 서브에서 직접 질문(CLI·API `<<ASK>>`)에 답하면 흐름 차트 단계를 '진행'으로, 서브가 끝나면 결과(완료·질문 대기·오류)로 맞춤.
+     * 완료되고 다른 서브가 모두 쉬면 메인에게 자동으로 알려 취합·다음 진행을 이어 감
+     */
     fun trackSubAnswer(sub: com.mbta.app.model.AgentSession) {
         if (sub.isFolderMain) return
         val main = findFolderMain(sub.groupFolderKey())?.takeIf { isFolderOrch(it) } ?: return
@@ -972,6 +979,12 @@ fun MainScreen(
                 else -> com.mbta.app.model.FLOW_DONE
             }
             sessionRepo.updateSession(main.id) { m -> m.flowChart?.let { m.copy(flowChart = it.settleSession(wid, status)) } ?: m }
+            // 질문 답을 받은 서브가 끝났고 다른 서브도 모두 쉬면, 메인이 결과를 취합해 다음을 이어 감
+            val mainNow = sessions.find { it.id == main.id } ?: return@launch
+            val mainConn = connections.find { it.id == mainNow.connectionId && it.enabled } ?: return@launch
+            if (status == com.mbta.app.model.FLOW_DONE && mainNow.flowChart?.activeSessions().isNullOrEmpty() && sendingMap[main.id] != true) {
+                chatRunner.send(mainNow, mainConn, subAnsweredNote(sub.title, last?.content.orEmpty()))
+            }
         }
     }
     /** 폴더의 프로젝트 흐름 차트. 단계가 없으면 아무것도 그리지 않음 */
@@ -1941,6 +1954,14 @@ fun MainScreen(
                             it.copy(role = newRole, rolePinnedByUser = pinnedByUser, autoRoleVersion = AUTO_ROLE_VERSION)
                         }
                     },
+                    onMakeFolderOrch = {
+                        val fk = targetSess.groupFolderKey()
+                        when {
+                            fk.isBlank() -> showToast("폴더 안 세션만 오케로 만들 수 있습니다", true)
+                            isFolderOrch(findFolderMain(fk)) -> openFolderMain(fk)
+                            else -> mainPickerFolder = fk
+                        }
+                    },
                     onChangeMainAi = {
                         if (sendingMap[targetSess.id] == true) showToast("답변이 끝난 뒤 바꿔 주세요", false)
                         else mainPickerFolder = targetSess.groupFolderKey()
@@ -2402,35 +2423,20 @@ fun MainScreen(
                     openCreated(newSess, transfer)
                 }
             },
-            onCreateOrchestration = { title, mainConnId, mainModel, mainEffort, subs, maxRounds, sensitivity, useWorktree ->
+            onCreateOrchestration = { _, mainConnId, mainModel, _, subs, _, _, _ ->
+                // 오케는 폴더 오케 하나로 통일: 이 폴더의 메인창 AI 를 정하고, 고른 서브는 폴더의 서브 세션으로 만듦
                 val mainConn = enabledConnections.find { it.id == mainConnId } ?: return@NewSessionDialog
-                val transfer = pendingTransfer
-                showNewSessionDialog = false
-                scope.launch {
-                    val baseDir = normalizedFolderKey(defaultDirForNew)
-                    val wtPath = if (useWorktree && baseDir.isNotBlank()) {
-                        GitBridgeClient.createWorktree(baseDir, title) ?: ""
-                    } else ""
-                    val newSess = AgentSession(
-                        id = "sess_${UUID.randomUUID()}",
-                        title = title,
-                        connectionId = mainConn.id,
-                        selectedModel = mainModel,
-                        selectedEffort = mainEffort,
-                        workDir = baseDir,
-                        worktreePath = wtPath,
-                        isOrchestration = true,
-                        subConnectionId = subs.firstOrNull()?.connectionId,
-                        subAgents = subs,
-                        maxDelegationRounds = maxRounds.coerceIn(1, 6),
-                        subagentSensitivity = sensitivity.ifBlank { "medium" }
-                    )
-                    if (mainConn.usesHiddenWebBridge()) {
-                        webHost.getOrCreateWebView(mainConn.id, mainConn.endpointUrl)
-                    }
-                    sessionRepo.update { list -> list + newSess }
-                    openCreated(newSess, transfer)
+                val baseDir = normalizedFolderKey(defaultDirForNew)
+                if (baseDir.isBlank()) {
+                    showToast("오케는 폴더 안에서 만듭니다. 폴더를 골라 주세요", true)
+                    return@NewSessionDialog
                 }
+                showNewSessionDialog = false
+                pendingTransfer = null
+                setFolderMain(baseDir, mainConn, mainModel)
+                val projectId = sessionRepo.sessions.firstOrNull { it.groupFolderKey() == baseDir }?.projectId ?: "default"
+                if (subs.isNotEmpty()) sessionRepo.update { list -> list + subs.map { com.mbta.app.model.subSessionFrom(it, projectId, baseDir, "") } }
+                openFolderMain(baseDir)
             }
         )
     }

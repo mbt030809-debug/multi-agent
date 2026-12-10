@@ -95,15 +95,9 @@ internal fun FlowChartPanel(
     modifier: Modifier = Modifier
 ) {
     var openedId by remember { mutableStateOf<String?>(null) }
-    /** 여러 서브가 맡은 단계를 눌렀을 때 고를 세션들 */
-    var choosing by remember { mutableStateOf<List<String>>(emptyList()) }
-    /** 단계를 누르면 담당 서브로 이동. 여럿이면 고르는 창, 아직 담당이 없으면(대기) 반응 없음 */
+    /** 단계를 누르면 담당 서브로 이동 (한 단계는 한 서브). 아직 담당이 없으면(대기) 반응 없음 */
     fun tapStep(id: String) {
-        val ids = chart.step(id)?.let { flowStepSessions(it, sessionTitles.keys) }.orEmpty()
-        when {
-            ids.size == 1 -> onOpenSession(ids.first())
-            ids.size > 1 -> choosing = ids
-        }
+        chart.step(id)?.let { flowStepOwner(it, sessionTitles.keys) }?.let(onOpenSession)
     }
     var zoomed by remember { mutableStateOf(false) }
     var overflow by remember { mutableStateOf(false) }
@@ -166,28 +160,11 @@ internal fun FlowChartPanel(
         FlowZoomDialog(
             chart, sessionTitles, "프로젝트 흐름", stamp,
             onOpen = { id ->
-                val ids = chart.step(id)?.let { flowStepSessions(it, sessionTitles.keys) }.orEmpty()
-                if (ids.isNotEmpty()) zoomed = false
+                if (chart.step(id)?.let { flowStepOwner(it, sessionTitles.keys) } != null) zoomed = false
                 tapStep(id)
             },
             onLongPress = { openedId = it },
             onDismiss = { zoomed = false }
-        )
-    }
-    if (choosing.isNotEmpty()) {
-        AlertDialog(
-            onDismissRequest = { choosing = emptyList() },
-            title = { Text("열 서브 고르기", fontSize = 15.sp) },
-            text = {
-                Column {
-                    choosing.forEach { sid ->
-                        TextButton(onClick = { choosing = emptyList(); onOpenSession(sid) }) {
-                            Text(sessionTitles[sid] ?: sid, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { choosing = emptyList() }) { Text("닫기") } }
         )
     }
     openedId?.let { id ->
@@ -266,7 +243,8 @@ private fun FlowNode(
     onLongClick: () -> Unit, onClick: () -> Unit
 ) {
     val (label, color) = statusStyle(step.status())
-    val who = step.tasks.map { sessionTitles[it.sessionId] ?: "닫힌 세션" }.distinct()
+    // 한 단계는 한 서브: 마지막 담당만 보임 (예전 저장분에 여럿 남아 있어도)
+    val who = step.tasks.lastOrNull()?.let { listOf(sessionTitles[it.sessionId] ?: "닫힌 세션") }.orEmpty()
     val stamp = formatFlowTime(step.updatedAt)
     // 누르면 담당 서브로 이동, 길게 누르면 단계 창(이름 바꾸기·삭제 등)
     Surface(

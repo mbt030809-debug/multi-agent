@@ -202,6 +202,6 @@ internal fun flowNaturalWidth(columnCount: Int, lane: Float, nodeW: Float, gapX:
 /** 노드의 수정 날짜 글: 값이 없으면 '-' (숨기지 않음) */
 internal fun flowStampLabel(ms: Long, zone: TimeZone = TimeZone.getDefault()): String = formatFlowTime(ms, zone).ifEmpty { "-" }
 
-/** 단계를 눌렀을 때 열 서브 세션들: 담당 기록 순서대로, 중복·지금은 없는 세션([known] 밖) 제외 */
-internal fun flowStepSessions(step: FlowStep, known: Set<String>): List<String> =
-    step.tasks.map { it.sessionId }.distinct().filter { it in known }
+/** 단계를 눌렀을 때 열 담당 서브: 마지막 담당 기록(한 단계는 한 서브). 지금은 없는 세션([known] 밖)이면 null */
+internal fun flowStepOwner(step: FlowStep, known: Set<String>): String? =
+    step.tasks.lastOrNull()?.sessionId?.takeIf { it in known }

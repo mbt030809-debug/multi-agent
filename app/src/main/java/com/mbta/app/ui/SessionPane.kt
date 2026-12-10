@@ -387,6 +387,8 @@ fun SessionPane(
     compactingSince: Long = 0L,
     onAttachOrchestration: (enabled: Boolean, subs: List<com.mbta.app.model.SubAgentConfig>, maxRounds: Int, sensitivity: String) -> Unit = { _, _, _, _ -> },
     onResetSubagents: () -> Unit = {},
+    /** 오케 버튼·/orchestrate: 이 세션의 폴더를 오케로(이미 오케면 메인창 열기). 없으면 예전 서브 연결 창 */
+    onMakeFolderOrch: (() -> Unit)? = null,
     onToggleSkipPermissions: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -766,7 +768,7 @@ fun SessionPane(
 
                 if (enabledConnections.isNotEmpty()) {
                     Surface(
-                        onClick = { showAttachOrchDialog = true },
+                        onClick = { onMakeFolderOrch?.invoke() ?: run { showAttachOrchDialog = true } },
                         shape = RoundedCornerShape(6.dp),
                         color = if (session.isOrchestration) {
                             skyBlue.copy(alpha = 0.16f)
@@ -778,7 +780,7 @@ fun SessionPane(
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 Icons.Default.AccountTree,
-                                contentDescription = "현재 세션에 서브 모델 연결",
+                                contentDescription = "이 폴더를 오케로",
                                 tint = skyBlue,
                                 modifier = Modifier.size(17.dp)
                             )
@@ -1084,7 +1086,7 @@ fun SessionPane(
                                             if (skill.isAction) {
                                                 inputText = ""
                                                 when (skill.command) {
-                                                    "/orchestrate" -> showAttachOrchDialog = true
+                                                    "/orchestrate" -> onMakeFolderOrch?.invoke() ?: run { showAttachOrchDialog = true }
                                                     "/clear" -> onClearSession()
                                                 }
                                             } else {

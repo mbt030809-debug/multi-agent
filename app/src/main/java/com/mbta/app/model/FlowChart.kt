@@ -129,8 +129,8 @@ data class FlowChart(val steps: List<FlowStep> = emptyList(), val updatedAt: Lon
     fun assign(stepId: String, sessionId: String, summary: String, runId: String, now: Long = System.currentTimeMillis()): FlowChart {
         val next = copy(steps = steps.map { s ->
             if (s.id == stepId) {
-                val kept = s.tasks.filterNot { it.sessionId == sessionId || it.stale(runId) }
-                s.copy(tasks = kept + FlowTask(sessionId, summary.trim().take(60), FLOW_RUNNING, runId), doneAtStart = false)
+                // 한 단계는 한 세션만 맡음: 다른 세션의 기록은 지우고 이 지시 하나만 남김
+                s.copy(tasks = listOf(FlowTask(sessionId, summary.trim().take(60), FLOW_RUNNING, runId)), doneAtStart = false)
             } else s.copy(tasks = s.tasks.filterNot { it.sessionId == sessionId && it.stale(runId) })
         })
         return stamped(next, now)
