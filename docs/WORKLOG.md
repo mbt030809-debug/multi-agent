@@ -43,12 +43,17 @@
 
 ## 작업 기록
 
+### 2026-12-10: 세션 화면의 예전 세션 오케 화면 정리 (0.8.72-test222, 349)
+
+- `SessionPane`: 서브 연결 창(`showAttachOrchDialog`), 서브 실행 목록 줄, 서브 실행 상세 창(중지·재실행·워크트리 병합/삭제) 제거. 오케 버튼과 `/orchestrate` 는 폴더 오케만
+- `MainScreen`: `attachOrchestrationToSession`, `resetSubConversations`, `subWebKey`·`releaseSubViews` 제거
+- 모델의 예전 필드(`isOrchestration`·`subAgents`·`subagentRuns`)는 옛 데이터 옮기기(`migrateSessionOrch`)에 필요해 남김. 새 세션 창의 오케 만들기(`SubAgentEditor`)는 폴더 오케 생성으로 쓰여 남김. 폰 확인 안 함
+
 ### 2026-12-10: 오케 개편 D단계 — 빌드·커밋은 메인만, 예전 세션 오케 실행기 삭제 (0.8.72-test221, 348)
 
 - 삭제(사용자 지목): `orch/OrchRunner.kt`, `orch/Conductor.kt`, `orch/ConductorProtocol.kt`, `ConductorTest.kt`. `OrchEnv` 는 `orch/OrchEnv.kt` 로(워크트리 함수 뺌), `modelMismatch` 는 `ChatRunner.kt` 로. `ChatEnv.startOrchestration` 과 ChatRunner 의 세션 오케 분기 제거
 - 서브는 커밋·푸시·빌드 금지: 폴더 오케 워커 요청과 오케 폴더 서브의 일반 대화에 `noShip` → 브리지가 Claude CLI 에 `--disallowedTools`(git commit/push/tag, gh workflow/release, gradle) + 규칙 글, agy 는 규칙 글만(도구 차단 옵션 없음)
 - 시험: 브리지 `test_wiki_mcp.py` no_ship 2건 통과(위키 시험 9건 실패는 변경 전에도 같음), `OrchMigrationTest` isOrchSub, `ChatRunnerTest` modelMismatch. **브리지는 Termux 에서 다시 시작해야 적용**. 폰 확인 안 함
-- 남음: SessionPane 의 예전 세션 오케 화면(서브 연결 창·서브 실행 목록)은 진입점이 없어 죽은 코드
 
 ### 2026-12-10: 오케 개편 C단계 — 라운드 자동 반복, 한 단계 한 서브, 세션 오케 옮기기 (0.8.72-test220, 347)
 

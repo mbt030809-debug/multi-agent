@@ -376,17 +376,11 @@ fun SessionPane(
     onUpdateSessionRole: (role: String, pinnedByUser: Boolean) -> Unit = { _, _ -> },
     onRunFolderPlanNow: () -> Unit = {},
     drafts: SessionDraftStore? = null,
-    onStopSubagent: (String) -> Unit = {},
-    onRetrySubagent: (String) -> Unit = {},
-    onMergeSubagentWorktree: (String) -> Unit = {},
-    onRemoveSubagentWorktree: (String) -> Unit = {},
     onCompactSession: () -> Unit = {},
     /** 폴더 메인창: 메인과 팀 세션을 한 번에 압축 */
     onCompactFolder: () -> Unit = {},
     /** AI 가 컨텍스트를 압축하는 중이면 시작 시각(ms), 아니면 0 */
     compactingSince: Long = 0L,
-    onAttachOrchestration: (enabled: Boolean, subs: List<com.mbta.app.model.SubAgentConfig>, maxRounds: Int, sensitivity: String) -> Unit = { _, _, _, _ -> },
-    onResetSubagents: () -> Unit = {},
     /** 오케 버튼·/orchestrate: 이 세션의 폴더를 오케로(이미 오케면 메인창 열기). 없으면 예전 서브 연결 창 */
     onMakeFolderOrch: (() -> Unit)? = null,
     onToggleSkipPermissions: () -> Unit = {},
@@ -417,12 +411,10 @@ fun SessionPane(
     }
     // 인수인계 요약 중인 세션
     val isSummarizing = session.messages.any { it.role == MessageRole.SYSTEM && it.content.startsWith(HandoffText.PROGRESS_PREFIX) }
-    var showAttachOrchDialog by remember { mutableStateOf(false) }
     var showModelMenu by remember { mutableStateOf(false) }
     var showCustomModelDialog by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var showRoleDialog by remember { mutableStateOf(false) }
-    var inspectingSubagentId by remember(session.id) { mutableStateOf<String?>(null) }
     var dismissedQuestionMsgId by remember(session.id) { mutableStateOf("") }
     var showQuotaDetail by remember { mutableStateOf(false) }
     // 로그인이 필요한 웹 연결이면 팝업으로 경고 (시작 직후 로그인 확인 중 깜빡임을 피하려고 잠깐 기다린 뒤 표시)
@@ -768,13 +760,9 @@ fun SessionPane(
 
                 if (enabledConnections.isNotEmpty()) {
                     Surface(
-                        onClick = { onMakeFolderOrch?.invoke() ?: run { showAttachOrchDialog = true } },
+                        onClick = { onMakeFolderOrch?.invoke() },
                         shape = RoundedCornerShape(6.dp),
-                        color = if (session.isOrchestration) {
-                            skyBlue.copy(alpha = 0.16f)
-                        } else {
-                            androidx.compose.ui.graphics.Color.Transparent
-                        },
+                        color = androidx.compose.ui.graphics.Color.Transparent,
                         modifier = Modifier.size(26.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -817,78 +805,6 @@ fun SessionPane(
                 }
             }
 
-        }
-
-        if (session.isOrchestration) {
-            val subConn = enabledConnections.find { it.id == session.effectiveSubAgents().firstOrNull()?.connectionId }
-            val sensLabel = when (session.subagentSensitivity) {
-                "high" -> "높음"
-                "low" -> "낮음"
-                else -> "보통"
-            }
-            Surface(
-                color = androidx.compose.ui.graphics.Color.Transparent,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.AccountTree,
-                        contentDescription = "Orch",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Text(
-                        text = "Orch",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    ProviderMarkIcon(
-                        connection = subConn,
-                        size = 14.dp,
-                        monochrome = true
-                    )
-                    Text(
-                        text = "서브 ${session.effectiveSubAgents().size} · 실행 ${session.subagentRuns.size} · 최대 ${session.maxDelegationRounds}회 · $sensLabel",
-                        fontSize = 9.5.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    session.subagentRuns.takeLast(12).forEach { run ->
-                        val (icon, fgColor, bgColor) = when (run.status) {
-                            "running" -> Triple("⏳", MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f))
-                            "done" -> Triple("✓", androidx.compose.ui.graphics.Color(0xFF15803D), androidx.compose.ui.graphics.Color(0xFF22C55E).copy(alpha = 0.14f))
-                            "error" -> Triple("✗", MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f))
-                            else -> Triple("■", MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.surface.copy(alpha = 0.8f))
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(7.dp),
-                            color = bgColor,
-                            border = BorderStroke(0.8.dp, fgColor.copy(alpha = 0.45f)),
-                            modifier = Modifier.clickable { inspectingSubagentId = run.id }
-                        ) {
-                            Text(
-                                text = "$icon ${if (run.worktreePath.isNotBlank()) "🌿 " else ""}${run.label}",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = fgColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .widthIn(max = 140.dp)
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                }
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
         }
 
         if (connection == null) {
@@ -1086,7 +1002,7 @@ fun SessionPane(
                                             if (skill.isAction) {
                                                 inputText = ""
                                                 when (skill.command) {
-                                                    "/orchestrate" -> onMakeFolderOrch?.invoke() ?: run { showAttachOrchDialog = true }
+                                                    "/orchestrate" -> onMakeFolderOrch?.invoke()
                                                     "/clear" -> onClearSession()
                                                 }
                                             } else {
@@ -1939,130 +1855,6 @@ fun SessionPane(
         )
     }
 
-    val inspectedRun = session.subagentRuns.find { it.id == inspectingSubagentId }
-    if (inspectedRun != null) {
-        val elapsedSec = if (inspectedRun.finishedAt > inspectedRun.startedAt) {
-            (inspectedRun.finishedAt - inspectedRun.startedAt) / 1000L
-        } else {
-            ((System.currentTimeMillis() - inspectedRun.startedAt) / 1000L).coerceAtLeast(0L)
-        }
-        AlertDialog(
-            onDismissRequest = { inspectingSubagentId = null },
-            title = {
-                Text(
-                    text = "서브 에이전트 · ${inspectedRun.label}",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            },
-            text = {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.heightIn(max = 360.dp)
-                ) {
-                    Text(
-                        text = "상태: ${inspectedRun.status} · 모델: ${inspectedRun.model.ifBlank { "기본" }} · ${elapsedSec}초",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    if (inspectedRun.worktreePath.isNotBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = "🌿 격리 워크트리: ${inspectedRun.worktreeBranch.ifBlank { "mbta" }}",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer
-                                )
-                                Text(
-                                    text = inspectedRun.worktreePath,
-                                    fontSize = 10.sp,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                    Text("지시 내용", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = inspectedRun.prompt,
-                            fontSize = 11.sp,
-                            maxLines = 5,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(8.dp)
-                        )
-                    }
-                    Text("실행 결과 / 로그", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f, fill = false)
-                            .heightIn(max = 180.dp)
-                    ) {
-                        item {
-                            SelectionContainer {
-                                Text(
-                                    text = inspectedRun.output.ifBlank {
-                                        if (inspectedRun.status == "running") "서브 에이전트가 작업 중입니다..." else "(출력 없음)"
-                                    },
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (inspectedRun.status == "running") {
-                        TextButton(
-                            onClick = {
-                                onStopSubagent(inspectedRun.id)
-                                inspectingSubagentId = null
-                            }
-                        ) { Text("중단", color = MaterialTheme.colorScheme.error) }
-                    } else {
-                        if (inspectedRun.worktreePath.isNotBlank()) {
-                            TextButton(
-                                onClick = {
-                                    onMergeSubagentWorktree(inspectedRun.id)
-                                    inspectingSubagentId = null
-                                }
-                            ) { Text("병합", color = androidx.compose.ui.graphics.Color(0xFF15803D)) }
-                            TextButton(
-                                onClick = {
-                                    onRemoveSubagentWorktree(inspectedRun.id)
-                                    inspectingSubagentId = null
-                                }
-                            ) { Text("삭제", color = MaterialTheme.colorScheme.error) }
-                        }
-                        TextButton(
-                            onClick = {
-                                onRetrySubagent(inspectedRun.id)
-                                inspectingSubagentId = null
-                            }
-                        ) { Text("재실행") }
-                    }
-                    TextButton(onClick = { inspectingSubagentId = null }) { Text("닫기") }
-                }
-            }
-        )
-    }
-
     if (showRenameDialog) {
         var newTitle by remember(session.id, session.title) { mutableStateOf(session.title) }
         var newWorkDir by remember(session.id, session.workDir) { mutableStateOf(session.workDir) }
@@ -2182,77 +1974,6 @@ fun SessionPane(
             },
             dismissButton = {
                 TextButton(onClick = { showCustomModelDialog = false }) { Text("취소") }
-            }
-        )
-    }
-
-    if (showAttachOrchDialog) {
-        var subs by remember(session.id) {
-            mutableStateOf(
-                if (session.isOrchestration) session.effectiveSubAgents()
-                else (connection ?: enabledConnections.firstOrNull())?.let { listOf(newSubAgent(emptyList(), it)) }.orEmpty()
-            )
-        }
-        var maxRounds by remember(session.id) { mutableStateOf(session.maxDelegationRounds.coerceIn(1, 6)) }
-        var sensitivity by remember(session.id) { mutableStateOf(session.subagentSensitivity.ifBlank { "medium" }) }
-
-        AlertDialog(
-            onDismissRequest = { showAttachOrchDialog = false },
-            title = {
-                Text(
-                    text = if (session.isOrchestration) "서브 에이전트 설정" else "현재 세션을 메인(지휘)으로",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Column(
-                    modifier = Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "메인(${connection?.labelIn(enabledConnections) ?: "메인"})이 지휘하고, 앱이 아래 서브에게 작업과 결과를 전달합니다.",
-                        fontSize = 11.5.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    SubAgentEditor(subs, enabledConnections) { subs = it }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-                    OrchLimits(maxRounds, { maxRounds = it }, sensitivity, { sensitivity = it })
-                    if (session.isOrchestration) {
-                        TextButton(
-                            enabled = !isSending,
-                            onClick = {
-                                showAttachOrchDialog = false
-                                onResetSubagents()
-                            }
-                        ) { Text("서브 대화 초기화") }
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = !isSending && subs.isNotEmpty(),
-                    onClick = {
-                        showAttachOrchDialog = false
-                        onAttachOrchestration(true, subs, maxRounds, sensitivity)
-                    }
-                ) {
-                    Text(if (session.isOrchestration) "적용" else "서브 연결")
-                }
-            },
-            dismissButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (session.isOrchestration) {
-                        TextButton(
-                            enabled = !isSending,
-                            onClick = {
-                                showAttachOrchDialog = false
-                                onAttachOrchestration(false, emptyList(), maxRounds, sensitivity)
-                            }
-                        ) { Text("연결 해제", color = MaterialTheme.colorScheme.error) }
-                    }
-                    TextButton(onClick = { showAttachOrchDialog = false }) { Text("취소") }
-                }
             }
         )
     }

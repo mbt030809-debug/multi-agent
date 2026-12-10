@@ -136,8 +136,6 @@ import com.mbta.app.model.ConnectionKind
 import com.mbta.app.model.MessageRole
 import com.mbta.app.model.Project
 import com.mbta.app.model.SessionNavEntry
-import com.mbta.app.model.SubAgentConfig
-import com.mbta.app.model.SubagentRun
 import com.mbta.app.model.availableEffortsFor
 import com.mbta.app.model.availableModelsFor
 import com.mbta.app.model.bridgeKind
@@ -427,33 +425,6 @@ fun MainScreen(
         android.widget.Toast.makeText(context, message, if (long) android.widget.Toast.LENGTH_LONG else android.widget.Toast.LENGTH_SHORT).show()
     }
 
-    fun subWebKey(sessionId: String, cfg: SubAgentConfig): String =
-        com.mbta.app.model.webSessionKey(cfg.connectionId, "$sessionId~${cfg.uid}")
-
-    fun releaseSubViews(session: AgentSession) {
-        session.effectiveSubAgents().forEach { cfg ->
-            val key = subWebKey(session.id, cfg)
-            webHost.releaseWebView(key)
-            forgetWebApplied(key)
-        }
-    }
-
-    /** 서브 대화를 처음부터 다시 시작 */
-    fun resetSubConversations(sessionId: String) {
-        val sess = sessions.find { it.id == sessionId } ?: return
-        releaseSubViews(sess)
-        sessionRepo.update { list ->
-            list.map { s ->
-                if (s.id == sessionId) {
-                    s.copy(
-                        subAgents = s.effectiveSubAgents().map { it.resetConversation(UUID.randomUUID().toString().take(8)) },
-                        subagentRuns = s.subagentRuns.filter { it.status == "running" }
-                    )
-                } else s
-            }
-        }
-    }
-
     /** 세션 자체의 작업 폴더 기반 경량 컨텍스트 객체 (프로젝트 개념 제거 후 호환 유지) */
     fun projectOf(session: AgentSession): Project {
         val dir = session.effectiveWorkDir()
@@ -664,7 +635,6 @@ fun MainScreen(
         val releasedKey = com.mbta.app.model.webSessionKey(session.connectionId.orEmpty(), session.id)
         webHost.releaseWebView(releasedKey)
         forgetWebApplied(releasedKey)
-        releaseSubViews(session)
         com.mbta.app.data.AppPrefs.setGeminiTaskSession(context, session.id, false)
         val remainingInProject = validProjectSessions.filterNot { it.id == session.id }
         sessionRepo.updateUnsaved { list -> list.filterNot { it.id == session.id } }
@@ -710,42 +680,6 @@ fun MainScreen(
         sessionRepo.update { list ->
             list.map { s ->
                 if (s.id == session.id) s.copy(skipPermissions = !s.skipPermissions) else s
-            }
-        }
-    }
-
-    fun attachOrchestrationToSession(
-        session: AgentSession,
-        enabled: Boolean,
-        subs: List<SubAgentConfig>,
-        maxRounds: Int,
-        sensitivity: String = "medium"
-    ) {
-        val current = sessions.find { it.id == session.id } ?: return
-        val existing = current.effectiveSubAgents()
-        // 설정 창을 열어둔 사이에 이어진 대화 정보는 지금 저장된 값을 유지
-        val merged = subs.map { n ->
-            val old = existing.find { it.uid == n.uid }
-            if (old == null) n else old.copy(model = n.model, effort = n.effort, role = n.role)
-        }
-        existing.filter { old -> !enabled || merged.none { it.uid == old.uid } }.forEach { old ->
-            val key = subWebKey(session.id, old)
-            webHost.releaseWebView(key)
-            forgetWebApplied(key)
-        }
-        sessionRepo.update { list ->
-            list.map { s ->
-                if (s.id == session.id) {
-                    s.copy(
-                        isOrchestration = enabled,
-                        subAgents = if (enabled) merged else emptyList(),
-                        subConnectionId = if (enabled) merged.firstOrNull()?.connectionId else null,
-                        subModel = "",
-                        subEffort = "",
-                        maxDelegationRounds = maxRounds.coerceIn(1, 6),
-                        subagentSensitivity = sensitivity.ifBlank { "medium" }
-                    )
-                } else s
             }
         }
     }
@@ -1950,13 +1884,9 @@ fun MainScreen(
                     onRunFolderPlanNow = {
                         folderOrchestrator.runNow(targetSess.id)
                     },
-                    onResetSubagents = { resetSubConversations(targetSess.id) },
                     onCompactSession = { compactSession(targetSess.id) },
                     onCompactFolder = { compactFolderTeam(targetSess) },
                     compactingSince = compactingMap[targetSess.id] ?: 0L,
-                    onAttachOrchestration = { en, subs, maxR, sens ->
-                        attachOrchestrationToSession(targetSess, en, subs, maxR, sens)
-                    },
                     onToggleSkipPermissions = { toggleSkipPermissions(targetSess) },
                     modifier = Modifier.fillMaxSize()
                 )
