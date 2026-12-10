@@ -37,11 +37,6 @@ pub fn render_markdown(
                 if let Some(act) = render_a2ui_block(ui, &code_body, palette) {
                     a2ui_action = Some(act);
                 }
-            } else if let Some(graph) = (lang == "mermaid")
-                .then(|| crate::ui::mermaid::parse(&code_body))
-                .flatten()
-            {
-                crate::ui::mermaid::render(ui, &graph, palette);
             } else {
                 render_code_block(ui, &lang, &code_body, palette);
             }

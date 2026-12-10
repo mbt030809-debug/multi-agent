@@ -190,6 +190,13 @@
 - `chat/ContextCompaction.withBackupPath`: 요약 말풍선 끝에 원문 경로 표시
 - 폰에서 확인하지 않음
 
+### 2026-12-10 bh v0.3.7 (Mermaid 제거, A2UI 로 통일)
+
+- 사용자 지시로 `mbta-linux/src/ui/mermaid.rs` 삭제(배포 저장소 bt-harness 의 같은 파일도 삭제). `ui/mod.rs` 의 `mod mermaid` 와 `markdown.rs` 의 mermaid 분기 제거 → ```mermaid 블록은 일반 코드 블록(언어 표시·코드 복사)으로 보임.
+- 프롬프트·안내문에는 다이어그램·Mermaid 를 그리라는 문구가 없어 바꿀 것이 없었음(A2UI 안내는 그대로). Cargo.toml 에 mermaid 전용 의존성 없음.
+- CI: 빌드 성공, 단위 시험 43개 통과. 가상 화면에서 mermaid 블록이 코드 블록으로, a2ui 블록은 카드로 그려지는 것 확인.
+- 릴리즈 bt-harness v0.3.7 (aarch64 sha1 7b39f4d5…), proot `/usr/local/bin/bh` 설치.
+
 ### 2026-12-10 — bh 실제 claude 확인 (v0.3.6, 코드 변경 없음)
 
 - proot Ubuntu + Xvfb 에서 bh v0.3.6 을 실제 claude(haiku, Termux 의 claude 2.1.337)로 돌림. 설정·세션은 시험 폴더(XDG_CONFIG_HOME)에 두고 로그인은 실제 홈을 읽기만 함.
