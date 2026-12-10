@@ -13,7 +13,7 @@ class FlowLayoutTest {
     private fun chain(n: Int): FlowChart = FlowChart().apply(FlowPatch(add = (1..n).map { FlowNewStep("s$it", "단계 $it", if (it == 1) emptyList() else listOf("s${it - 1}")) }))
 
     // 작은 보기 값 (FlowChartPanel 의 SMALL 과 같게 유지)
-    private val minW = 64f; private val maxW = 72f; private val nodeH = flowNodeHeight(); private val gapX = 12f; private val gapY = 8f; private val bandGap = 12f
+    private val minW = 40f; private val maxW = 72f; private val nodeH = flowNodeHeight(1, withDate = false); private val gapX = 12f; private val gapY = 8f; private val bandGap = 12f
     private val lane = 3f
     private val maxHeight = 160f
 
@@ -176,6 +176,8 @@ class FlowLayoutTest {
     @Test
     fun `노드 높이는 제목 3줄과 날짜 줄을 포함하고 날짜가 없으면 하이픈이다`() {
         assertEquals(56f, flowNodeHeight(), 0.001f)
+        // 작은 보기: 제목 1줄 + 상태·세션 줄, 날짜 줄 없음
+        assertEquals(27f, flowNodeHeight(1, withDate = false), 0.001f)
         assertTrue(flowNodeHeight(3) > flowNodeHeight(2))
         assertEquals("-", flowStampLabel(0L))
         val seoul = TimeZone.getTimeZone("Asia/Seoul")
@@ -186,13 +188,6 @@ class FlowLayoutTest {
     private fun planOf(c: FlowChart, usable: Float) =
         flowPlan(c.columns(), usable, lane, minW, maxW, nodeH, gapX, gapY, bandGap, maxHeight)
 
-    /** 배치(노드 좌표·연결선 경로)를 배율 [k] 로 키운 뒤 다시 [k] 로 나눈 값 */
-    private fun shape(c: FlowChart, p: FlowPlan, k: Float): Pair<List<Float>, List<Float>> {
-        val nodes = c.steps.flatMap { val pl = p.layout.places.getValue(it.id); listOf(p.geom.x(pl) * k / k, p.geom.y(pl) * k / k) }
-        val routes = p.routes.values.flatMap { path -> path.flatMap { listOf(it.first * k / k, it.second * k / k) } }
-        return nodes to routes
-    }
-
     private fun sample(): List<FlowChart> = listOf(
         chain(6),
         chartOf(root, *fan(4).toTypedArray(), FlowNewStep("a", "합", listOf("p1", "p2", "p3")), FlowNewStep("b", "끝", listOf("a"))),
@@ -201,16 +196,16 @@ class FlowLayoutTest {
     )
 
     @Test
-    fun `확대 창은 같은 폭에서 작은 보기와 같은 배치와 선을 배율만 다르게 쓴다`() {
+    fun `확대 창은 같은 나무 배치를 원래 크기와 날짜 포함 노드로 그린다`() {
         for (c in sample()) for (w in listOf(280f, 354f, 760f)) {
             val small = planOf(c, w)
-            val zoomPlan = planOf(c, w) // 확대 창도 작은 보기의 폭으로 같은 함수를 부름
-            assertEquals(small, zoomPlan)
-            for (k in listOf(0.6f, 1f, 2.5f, 4f)) {
-                val a = shape(c, small, 1f); val b = shape(c, zoomPlan, k)
-                a.first.zip(b.first).forEach { (x, y) -> assertEquals(x, y, 0.001f) }
-                a.second.zip(b.second).forEach { (x, y) -> assertEquals(x, y, 0.001f) }
-            }
+            val zoom = flowPlan(c.columns(), 1e6f, lane, 72f, 72f, flowNodeHeight(), gapX, gapY, bandGap, 1e6f)
+            assertEquals(small.layout, zoom.layout)
+            assertEquals(1f, zoom.scale, 0f)
+            assertEquals(72f, zoom.nodeW, 0f)
+            assertEquals(flowNodeHeight(), zoom.geom.nodeH, 0f)
+            val right = zoom.layout.places.values.maxOf { zoom.geom.x(it) } + zoom.nodeW + zoom.geom.lane
+            assertEquals(flowNaturalWidth(c.columns().size, lane, 72f, gapX), right, 0.01f)
         }
     }
 

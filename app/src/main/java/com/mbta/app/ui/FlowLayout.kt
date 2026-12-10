@@ -167,7 +167,7 @@ internal fun flowPlan(
     val layout = flowTreeLayout(columns)
     val cols = columns.size.coerceAtLeast(1)
     val w0 = ((usable - 2 * lane - (cols - 1) * gapX) / cols).coerceIn(minW, maxW)
-    val natW = 2 * lane + cols * w0 + (cols - 1) * gapX
+    val natW = flowNaturalWidth(cols, lane, w0, gapX)
     val natH = flowHeight(layout, nodeH, gapY, bandGap)
     val sc = minOf(1f, usable / natW, if (natH > 0f) (maxH - 4f) / natH else 1f)
     val tops = flowBandTops(layout.bandRows, nodeH * sc, gapY * sc, bandGap * sc)
@@ -189,8 +189,15 @@ internal fun flowLineColor(backgroundLuminance: Float, onBackground: Color): Col
 /** 노드 안 제목을 보이는 최대 줄 수. 넘으면 줄임표, 전체 제목은 확대 창·단계 창에서 봄 */
 internal const val FLOW_TITLE_LINES = 3
 
-/** 작은 보기 노드 높이: 제목 줄 + 상태 줄 + 날짜 줄(모든 노드에 같은 높이로 확보) + 위·아래 여백 */
-internal fun flowNodeHeight(titleLines: Int = FLOW_TITLE_LINES): Float = titleLines * 10f + 10f + 9f + 5f + 2f
+/** 노드 높이: 제목 줄 + 상태 줄 + 날짜 줄([withDate], 모든 노드에 같은 높이로 확보) + 위·아래 여백. 작은 보기는 제목 1줄·날짜 없음, 확대 창은 기본값 */
+internal fun flowNodeHeight(titleLines: Int = FLOW_TITLE_LINES, withDate: Boolean = true): Float =
+    titleLines * 10f + 10f + (if (withDate) 9f else 0f) + 5f + 2f
+
+/** 줄이기 전 나무 그림의 폭(노드 폭 [nodeW] 고정) */
+internal fun flowNaturalWidth(columnCount: Int, lane: Float, nodeW: Float, gapX: Float): Float {
+    val c = columnCount.coerceAtLeast(1)
+    return 2 * lane + c * nodeW + (c - 1) * gapX
+}
 
 /** 노드의 수정 날짜 글: 값이 없으면 '-' (숨기지 않음) */
 internal fun flowStampLabel(ms: Long, zone: TimeZone = TimeZone.getDefault()): String = formatFlowTime(ms, zone).ifEmpty { "-" }

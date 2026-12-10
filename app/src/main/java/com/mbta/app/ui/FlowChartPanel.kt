@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -60,7 +61,12 @@ import com.mbta.app.model.FlowStep
 private class FlowSpec(
     val minW: Float, val maxW: Float, val nodeH: Float, val gapX: Float, val gapY: Float, val bandGap: Float
 )
-private val SMALL = FlowSpec(minW = 64f, maxW = 72f, nodeH = flowNodeHeight(), gapX = 12f, gapY = 8f, bandGap = 12f)
+/** 작은 보기: 제목 1줄 + 상태·세션 줄(날짜는 확대 창에서만) */
+private val SMALL = FlowSpec(minW = 40f, maxW = 72f, nodeH = flowNodeHeight(1, withDate = false), gapX = 12f, gapY = 8f, bandGap = 12f)
+/** 확대 창: 제목 3줄 + 날짜 줄, 줄이지 않은 원래 크기(같은 나무 배치) */
+private val FULL = FlowSpec(minW = 72f, maxW = 72f, nodeH = flowNodeHeight(), gapX = 12f, gapY = 8f, bandGap = 12f)
+/** 확대 창 계산에 쓰는 사실상 무한한 폭·높이 */
+private const val UNBOUNDED = 1e6f
 /** 작은 보기의 높이 상한(확대 창은 같은 배치를 키워 보여 줌). 내용을 폭·높이 안에 맞춰 아래 한도 없이 줄임 */
 private const val SMALL_MAX_H = 160f
 private const val LANE = 3f
@@ -89,7 +95,6 @@ internal fun FlowChartPanel(
     var openedId by remember { mutableStateOf<String?>(null) }
     var zoomed by remember { mutableStateOf(false) }
     var overflow by remember { mutableStateOf(false) }
-    var smallW by remember { mutableStateOf(0f) }
     val stamp = formatFlowTime(chart.updatedAt)
     val running = chart.steps.firstOrNull { it.status() == FlowStatus.RUNNING }
     val attention = chart.steps.firstOrNull { it.status() == FlowStatus.ATTENTION }
@@ -139,13 +144,13 @@ internal fun FlowChartPanel(
                             }
                         }
                     },
-                    onWidth = { smallW = it }, onOverflow = { overflow = it }
+                    onOverflow = { overflow = it }
                 ) { openedId = it }
             }
         }
     }
     if (zoomed) {
-        FlowZoomDialog(chart, sessionTitles, "프로젝트 흐름", stamp, smallW, onOpen = { openedId = it }, onDismiss = { zoomed = false })
+        FlowZoomDialog(chart, sessionTitles, "프로젝트 흐름", stamp, onOpen = { openedId = it }, onDismiss = { zoomed = false })
     }
     openedId?.let { id ->
         val step = chart.step(id)
@@ -165,7 +170,7 @@ internal fun FlowChartPanel(
 @Composable
 private fun FlowGraph(
     chart: FlowChart, sessionTitles: Map<String, String>, focusId: String?, capped: Boolean,
-    modifier: Modifier = Modifier, onWidth: (Float) -> Unit = {}, onOverflow: (Boolean) -> Unit = {}, onOpen: (String) -> Unit
+    modifier: Modifier = Modifier, onOverflow: (Boolean) -> Unit = {}, onOpen: (String) -> Unit
 ) {
     val columns = remember(chart) { chart.columns() }
     if (columns.isEmpty()) return
@@ -173,11 +178,13 @@ private fun FlowGraph(
     val line = flowLineColor(MaterialTheme.colorScheme.background.luminance(), MaterialTheme.colorScheme.onBackground)
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val usable = maxWidth.value
-        LaunchedEffect(usable) { onWidth(usable) }
-        // 작은 보기와 확대 창이 같은 폭이면 같은 배치(배율 포함). 확대는 이 그림을 키우기만 함
-        val plan = remember(columns, usable) {
-            flowPlan(columns, usable, LANE, SMALL.minW, SMALL.maxW, SMALL.nodeH, SMALL.gapX, SMALL.gapY, SMALL.bandGap, SMALL_MAX_H)
+        // 작은 보기는 칸에 맞춰 줄이고, 확대 창(capped=false)은 같은 나무 배치를 원래 크기·날짜 포함 노드로 그림
+        val spec = if (capped) SMALL else FULL
+        val plan = remember(columns, usable, capped) {
+            if (capped) flowPlan(columns, usable, LANE, spec.minW, spec.maxW, spec.nodeH, spec.gapX, spec.gapY, spec.bandGap, SMALL_MAX_H)
+            else flowPlan(columns, UNBOUNDED, LANE, spec.minW, spec.maxW, spec.nodeH, spec.gapX, spec.gapY, spec.bandGap, UNBOUNDED)
         }
+        val boxW = if (capped) Modifier.fillMaxWidth() else Modifier.width(flowNaturalWidth(columns.size, LANE, spec.maxW, spec.gapX).dp)
         val sc = plan.scale
         val layout = plan.layout
         val geom = plan.geom
@@ -193,8 +200,8 @@ private fun FlowGraph(
         // 작은 보기는 기본적으로 전체가 보이고, 최소 배율로도 상한을 넘을 때만 세로 스크롤. 가로 스크롤은 없음
         val scrollMod = if (capped) Modifier.heightIn(max = SMALL_MAX_H.dp).verticalScroll(scroll) else Modifier
         Box(modifier = scrollMod.padding(horizontal = 2.dp, vertical = 2.dp)) {
-            Box(modifier = Modifier.fillMaxWidth().height(totalH.dp)) {
-                Canvas(modifier = Modifier.fillMaxWidth().height(totalH.dp)) {
+            Box(modifier = boxW.height(totalH.dp)) {
+                Canvas(modifier = boxW.height(totalH.dp)) {
                     val stroke = (1.5f * sc).dp.toPx()
                     fun o(x: Float, y: Float) = Offset(x.dp.toPx(), y.dp.toPx())
                     plan.routes.values.forEach { pts ->
@@ -204,7 +211,7 @@ private fun FlowGraph(
                 chart.steps.forEach { step ->
                     val place = layout.places[step.id] ?: return@forEach
                     FlowNode(
-                        step, sessionTitles, sc,
+                        step, sessionTitles, sc, full = !capped,
                         Modifier.offset(geom.x(place).dp, geom.y(place).dp).size(plan.nodeW.dp, geom.nodeH.dp)
                     ) { onOpen(step.id) }
                 }
@@ -214,7 +221,7 @@ private fun FlowGraph(
 }
 
 @Composable
-private fun FlowNode(step: FlowStep, sessionTitles: Map<String, String>, sc: Float, modifier: Modifier, onClick: () -> Unit) {
+private fun FlowNode(step: FlowStep, sessionTitles: Map<String, String>, sc: Float, full: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val (label, color) = statusStyle(step.status())
     val who = step.tasks.map { sessionTitles[it.sessionId] ?: "닫힌 세션" }.distinct()
     val stamp = formatFlowTime(step.updatedAt)
@@ -225,12 +232,12 @@ private fun FlowNode(step: FlowStep, sessionTitles: Map<String, String>, sc: Flo
         border = BorderStroke(if (step.status() == FlowStatus.RUNNING) 2.dp else 1.dp, color.copy(alpha = 0.8f)),
         modifier = modifier
     ) {
-        // 작은 보기: 제목 최대 3줄 + 상태 기호·첫 담당 세션 줄 + 날짜 줄(모든 노드에 같은 높이, 값이 없으면 '-')
+        // 작은 보기: 제목 1줄 + 상태 기호·첫 담당 세션 줄. 확대 창: 제목 최대 3줄 + 같은 줄 + 날짜 줄(값이 없으면 '-')
         Column(
             modifier = Modifier.padding(start = (4f * sc).dp, top = (2f * sc).dp, end = (4f * sc).dp, bottom = (3f * sc).dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(step.title, fontSize = (9f * sc).sp, lineHeight = (10f * sc).sp, fontWeight = FontWeight.SemiBold, maxLines = FLOW_TITLE_LINES, overflow = TextOverflow.Ellipsis)
+            Text(step.title, fontSize = (9f * sc).sp, lineHeight = (10f * sc).sp, fontWeight = FontWeight.SemiBold, maxLines = if (full) FLOW_TITLE_LINES else 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(label.substringBefore(' '), fontSize = (9f * sc).sp, lineHeight = (10f * sc).sp, color = color, fontWeight = FontWeight.Bold)
                 if (who.isNotEmpty()) {
@@ -242,7 +249,7 @@ private fun FlowNode(step: FlowStep, sessionTitles: Map<String, String>, sc: Flo
                     )
                 }
             }
-            Text(
+            if (full) Text(
                 flowStampLabel(step.updatedAt), fontSize = (8f * sc).sp, lineHeight = (9f * sc).sp, maxLines = 1,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (stamp.isEmpty()) 0.45f else 1f)
             )
@@ -253,7 +260,7 @@ private fun FlowNode(step: FlowStep, sessionTitles: Map<String, String>, sc: Flo
 /** 전체 화면 확대 창: 한 손가락 이동, 두 손가락 확대·이동. 단계를 누르면 같은 단계 창이 열림 */
 @Composable
 private fun FlowZoomDialog(
-    chart: FlowChart, sessionTitles: Map<String, String>, title: String, stamp: String, smallW: Float,
+    chart: FlowChart, sessionTitles: Map<String, String>, title: String, stamp: String,
     onOpen: (String) -> Unit, onDismiss: () -> Unit
 ) {
     androidx.compose.ui.window.Dialog(
@@ -261,13 +268,16 @@ private fun FlowZoomDialog(
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            var scale by remember { mutableStateOf(1f) }
+            // 처음엔 원래 크기 그림이 화면 폭에 들어가게
+            val natW = remember(chart) { flowNaturalWidth(chart.columns().size, LANE, FULL.maxW, FULL.gapX) }
+            val fit = ((androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp - 8f) / natW).coerceAtMost(1f)
+            var scale by remember { mutableStateOf(fit) }
             var offset by remember { mutableStateOf(Offset.Zero) }
             Column {
                 Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                     if (stamp.isNotEmpty()) Text("최종 수정 $stamp", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    TextButton(onClick = { scale = 1f; offset = Offset.Zero }) { Text("원래대로", fontSize = 12.sp) }
+                    TextButton(onClick = { scale = fit; offset = Offset.Zero }) { Text("원래대로", fontSize = 12.sp) }
                     TextButton(onClick = onDismiss) { Text("닫기", fontSize = 12.sp) }
                 }
                 Text("두 손가락으로 확대·이동, 한 손가락으로 끌어 이동", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp))
@@ -282,16 +292,16 @@ private fun FlowZoomDialog(
                 Box(
                     modifier = Modifier.fillMaxSize().clipToBounds().pointerInput(Unit) {
                         detectTransformGestures { centroid, pan, zoom, _ ->
-                            val next = (scale * zoom).coerceIn(0.6f, 4f)
+                            val next = (scale * zoom).coerceIn(minOf(0.6f, fit), 4f)
                             offset = (offset - centroid) * (next / scale) + centroid + pan
                             scale = next
                         }
                     }
                 ) {
-                    // 작은 보기와 같은 폭·같은 계산으로 같은 그림을 그리고 배율만 곱함
+                    // 작은 보기와 같은 나무 배치를 원래 크기(날짜 포함)로 그리고 배율만 곱함
                     FlowGraph(
                         chart, sessionTitles, focusId = null, capped = false,
-                        modifier = (if (smallW > 0f) Modifier.width(smallW.dp) else Modifier).graphicsLayer(
+                        modifier = Modifier.wrapContentSize(Alignment.TopStart, unbounded = true).graphicsLayer(
                             scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y,
                             transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
                         ),
