@@ -203,6 +203,8 @@ fun MainScreen(
     /** 폴더별로 마지막에 본 세션 (폴더 탭을 펼칠 때 본문을 그 폴더로 맞추는 데 씀) */
     val lastSeenInFolder = remember { mutableStateMapOf<String, String>() }
     var mainPickerFolder by remember { mutableStateOf<String?>(null) }
+    /** 폴더 오케가 새 서브를 만들기 전 AI·모델 선택을 기다리는 요청들 (앞 것부터 하나씩 보임) */
+    val workerPicks = remember { androidx.compose.runtime.mutableStateListOf<WorkerPickRequest>() }
     var flowCollapsed by remember { mutableStateOf(com.mbta.app.data.AppPrefs.flowCollapsedFolders(context)) }
     /** 특정 폴더 그룹의 '+' 버튼으로 새 세션을 열 때 미리 채울 폴더 경로 */
     var newSessionDefaultFolder by remember { mutableStateOf<String?>(null) }
@@ -495,6 +497,13 @@ fun MainScreen(
         override suspend fun removeWorktree(baseDir: String, wtPath: String, branch: String): Pair<Boolean, String> =
             GitBridgeClient.removeWorktree(baseDir, wtPath, branch)
         override suspend fun fetchGlobalRules(): String = loadGlobalRulesForSend()
+        override suspend fun pickNewWorkerModels(
+            mainSessionId: String, specs: List<com.mbta.app.orch.NewWorkerSpec>, mainConn: AiConnection, mainModel: String
+        ): List<Pair<AiConnection, String>> {
+            val req = WorkerPickRequest(specs, mainConn, mainModel, kotlinx.coroutines.CompletableDeferred())
+            workerPicks.add(req)
+            return try { req.result.await() } finally { workerPicks.remove(req) }
+        }
     }
     val orchRunner = OrchRunner(sessionRepo, chatState, gateway, scope, orchEnv)
     val sessionCompactor = com.mbta.app.chat.SessionCompactor(
@@ -2285,6 +2294,7 @@ fun MainScreen(
         }
     }
 
+    workerPicks.firstOrNull()?.let { req -> WorkerModelPickerDialogs(req, enabledConnections) }
     mainPickerFolder?.let { fk ->
         FolderMainPickerDialog(
             folderLabel = com.mbta.app.model.folderDisplayName(fk).ifBlank { "폴더" },

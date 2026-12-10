@@ -46,8 +46,16 @@ data class FolderPlanItem(
     val aiLabel: String,
     val task: String,
     val status: String = "pending", // pending, running, done, error, cancelled
-    val stepId: String = ""
-)
+    val stepId: String = "",
+    /** 같은 서브가 함께 맡은 다른 단계들 (성격이 비슷한 여러 단계를 한 서브에) */
+    val moreStepIds: List<String> = emptyList()
+) {
+    /** 흐름 차트에 표시할 단계들. 단계가 없으면 빈 id 하나(예전과 같게) */
+    fun chartSteps(): List<String> = (listOf(stepId) + moreStepIds).filter { it.isNotBlank() }.distinct().ifEmpty { listOf(stepId) }
+}
+
+/** 메인 계획이 새로 만들라고 한 서브. [key] 는 계획 안에서만 쓰는 이름(assignments 의 sessionId) */
+data class NewWorkerSpec(val key: String, val title: String, val role: String)
 
 data class FolderPlanView(
     val state: String, // countdown, running, done, cancelled
@@ -179,7 +187,7 @@ class FolderOrchestrator(
         val connections = env.connectionList()
         val enabled = env.enabledConnections()
         val folderKey = mainSession.groupFolderKey()
-        val workers = repo.sessions.filter {
+        var workers = repo.sessions.filter {
             !it.isFolderMain && it.id != mainSession.id && it.groupFolderKey() == folderKey && folderKey.isNotBlank()
         }
         val sessionProject = env.projectFor(mainSession)
@@ -193,7 +201,7 @@ class FolderOrchestrator(
         val placeholder = ChatMessage(
             id = placeholderId,
             role = MessageRole.ASSISTANT,
-            content = if (workers.isEmpty()) "⏳ 메인이 직접 처리 중..." else "⏳ 폴더 팀원(${workers.size}개)에게 작업을 배분하는 중...",
+            content = if (workers.isEmpty()) "⏳ 작업을 계획하는 중..." else "⏳ 폴더 팀원(${workers.size}개)에게 작업을 배분하는 중...",
             agentName = agentLabel
         )
         val baseHistory = mainSession.messages
@@ -294,18 +302,6 @@ class FolderOrchestrator(
                     return reply.text to reply.error
                 }
 
-                // 하위 세션이 없으면 일반 대화처럼 메인 단독 응답
-                if (workers.isEmpty()) {
-                    val (ans, err) = askMain(promptText, baseHistory)
-                    state.activeJobs.remove(mainSession.id)
-                    state.sendingMap[mainSession.id] = false
-                    val body = err ?: ans.ifBlank { "(응답 없음)" }
-                    updatePlaceholder(body, isErr = err != null, inTok = totalIn, outTok = totalOut)
-                    repo.save()
-                    drainQueue()
-                    return@launch
-                }
-
                 val teamDesc = workers.joinToString("\n") { w ->
                     val wConn = connections.find { it.id == w.connectionId }
                     val ai = wConn?.labelIn(connections) ?: "연결 없음"
@@ -314,14 +310,17 @@ class FolderOrchestrator(
                 }
                 val planPrompt = buildString {
                     append("당신은 작업 폴더($effectiveDir)의 메인 오케스트레이터입니다.\n")
+                    append("당신은 명령·작업 분배·결과 취합만 합니다. 실제 작업은 서브 세션이 합니다.\n")
                     append("아래 팀 세션 목록을 보고 사용자 지시를 각 세션의 역할에 맞게 배분하세요.\n")
+                    append("- 역할이 맞는 기존 서브가 있으면 그 서브를 다시 씁니다(기본). 맞는 서브가 없을 때만 newWorkers 에 새 서브를 정의하고(최대 $MAX_NEW_WORKERS 개), assignments 의 sessionId 에 그 key 를 씁니다.\n")
+                    append("- 성격이 비슷한 여러 단계는 한 서브에게 맡깁니다(같은 sessionId 로 stepId 만 다른 assignments 여러 개).\n")
                     append("필요한 세션에만 배분하고, JSON 객체 하나만 출력하세요(설명·마크다운 금지).\n\n")
-                    append("[팀 세션 목록]\n").append(teamDesc).append("\n\n")
+                    append("[팀 세션 목록]\n").append(teamDesc.ifBlank { "(없음)" }).append("\n\n")
                     append("[사용자 지시]\n").append(promptText).append("\n\n")
                     val chartNow = repo.sessions.find { it.id == mainSession.id }?.flowChart
                     append(FlowPatchParser.prompt(chartNow)).append("\n\n")
                     append("[출력 JSON 형식]\n")
-                    append("""{"summary":"전체 작업 요약(1줄)","assignments":[{"sessionId":"세션ID","role":"담당역할","task":"해당 세션에 전달할 구체적 작업 지시","stepId":"단계id"}],"chart":{"add":[],"rename":[],"link":[]},"directAnswer":"하위 세션 배분 없이 직접 답할 경우에만 작성, 아니면 빈 문자열"}""")
+                    append("""{"summary":"전체 작업 요약(1줄)","newWorkers":[{"key":"new1","title":"새 서브 이름(짧게)","role":"역할"}],"assignments":[{"sessionId":"세션ID 또는 newWorkers 의 key","role":"담당역할","task":"해당 세션에 전달할 구체적 작업 지시","stepId":"단계id"}],"chart":{"add":[],"rename":[],"link":[]},"directAnswer":"하위 세션 배분 없이 직접 답할 경우에만 작성, 아니면 빈 문자열"}""")
                 }
 
                 val (planRaw, planErr) = askMain(planPrompt, baseHistory)
@@ -334,7 +333,29 @@ class FolderOrchestrator(
                     return@launch
                 }
 
-                val parsedPlan = parsePlanJson(planRaw, workers, connections)
+                // 새 서브: 사용자가 서브마다 AI·모델을 고른 뒤(기본 = 메인) 폴더에 만듦
+                val newSpecs = parseNewWorkers(planRaw)
+                val keyMap = mutableMapOf<String, String>()
+                if (newSpecs.isNotEmpty()) {
+                    updatePlaceholder("⏳ 새 서브 ${newSpecs.size}개의 AI·모델 선택을 기다리는 중...")
+                    env.notifyEvent(mainSession.id, "새 서브 ${newSpecs.size}개", "서브의 AI·모델을 골라 주세요", true, emptyList())
+                    val picks = env.pickNewWorkerModels(mainSession.id, newSpecs, conn, mainSession.selectedModel)
+                    val created = newSpecs.mapIndexed { i, spec ->
+                        val (pc, pm) = picks.getOrNull(i) ?: (conn to mainSession.selectedModel)
+                        AgentSession(
+                            id = UUID.randomUUID().toString(),
+                            projectId = mainSession.projectId,
+                            title = spec.title.ifBlank { spec.role.ifBlank { "서브 ${i + 1}" } }.take(24),
+                            connectionId = pc.id,
+                            selectedModel = pm,
+                            workDir = folderKey,
+                            role = spec.role.take(18)
+                        ).also { keyMap[spec.key] = it.id }
+                    }
+                    repo.update { it + created }
+                    workers = workers + created
+                }
+                val parsedPlan = parsePlanJson(planRaw, workers, connections, keyMap)
                 val patch = FlowPatchParser.parse(planRaw)
                 if (!patch.isEmpty) {
                     repo.updateSession(mainSession.id) { s ->
@@ -384,7 +405,7 @@ class FolderOrchestrator(
                 updatePlaceholder(FolderPlanCodec.encode(currentView) + "\n\n🔄 팀 세션이 작업 중입니다...")
                 state.folderActiveWorkerIds[mainSession.id] = currentView.items.map { it.sessionId }.toSet()
                 updateChart { chart ->
-                    currentView.items.fold(chart) { c, item -> c.assign(item.stepId, item.sessionId, item.task, placeholderId) }
+                    currentView.items.fold(chart) { c, item -> item.chartSteps().fold(c) { cc, st -> cc.assign(st, item.sessionId, item.task, placeholderId) } }
                 }
 
                 val webLock = Mutex()
@@ -394,7 +415,7 @@ class FolderOrchestrator(
                             val worker = repo.sessions.find { it.id == item.sessionId }
                             val wConn = worker?.let { w -> enabled.find { it.id == w.connectionId } ?: connections.find { it.id == w.connectionId } }
                             if (worker == null || wConn == null) {
-                                updateChart { it.finish(item.stepId, item.sessionId, placeholderId, FLOW_FAILED) }
+                                updateChart { c -> item.chartSteps().fold(c) { cc, st -> cc.finish(st, item.sessionId, placeholderId, FLOW_FAILED) } }
                                 planMutex.withLock {
                                     currentView = currentView.copy(items = currentView.items.map {
                                         if (it.sessionId == item.sessionId) it.copy(status = "error") else it
@@ -405,7 +426,7 @@ class FolderOrchestrator(
                             }
                             if (state.sendingMap[worker.id] == true) {
                                 // 사용자가 따로 쓰던 작업 등으로 이미 응답 중: 겹쳐 보내지 않고 건너뛰어 메인 취합에 알림
-                                updateChart { it.finish(item.stepId, item.sessionId, placeholderId, FLOW_FAILED) }
+                                updateChart { c -> item.chartSteps().fold(c) { cc, st -> cc.finish(st, item.sessionId, placeholderId, FLOW_FAILED) } }
                                 planMutex.withLock {
                                     currentView = currentView.copy(items = currentView.items.map {
                                         if (it.sessionId == item.sessionId) it.copy(status = "error") else it
@@ -534,7 +555,7 @@ class FolderOrchestrator(
                                     finalStatus == "cancelled" -> FLOW_STOPPED
                                     else -> FLOW_FAILED
                                 }
-                                updateChart { it.finish(item.stepId, item.sessionId, placeholderId, flowStatus) }
+                                updateChart { c -> item.chartSteps().fold(c) { cc, st -> cc.finish(st, item.sessionId, placeholderId, flowStatus) } }
                                 planMutex.withLock {
                                     currentView = currentView.copy(items = currentView.items.map {
                                         if (it.sessionId == item.sessionId) it.copy(status = finalStatus) else it
@@ -611,7 +632,7 @@ class FolderOrchestrator(
         val items: List<FolderPlanItem>
     )
 
-    private fun parsePlanJson(raw: String, workers: List<AgentSession>, connections: List<AiConnection>): ParsedPlan? {
+    private fun parsePlanJson(raw: String, workers: List<AgentSession>, connections: List<AiConnection>, keyMap: Map<String, String> = emptyMap()): ParsedPlan? {
         val cleaned = raw.trim()
             .removePrefix("```json").removePrefix("```")
             .removeSuffix("```").trim()
@@ -622,7 +643,7 @@ class FolderOrchestrator(
         val arr = obj.optJSONArray("assignments") ?: JSONArray()
         val items = (0 until arr.length()).mapNotNull { i ->
             val it = arr.optJSONObject(i) ?: return@mapNotNull null
-            val sid = it.optString("sessionId").trim()
+            val sid = it.optString("sessionId").trim().let { k -> keyMap[k] ?: k }
             val worker = workers.find { w -> w.id == sid } ?: return@mapNotNull null
             val task = it.optString("task").trim()
             if (task.isBlank()) return@mapNotNull null
@@ -651,11 +672,30 @@ internal fun folderCancelTargets(mainId: String, trackedIds: Set<String>, chart:
     return sessions.filter { !it.isFolderMain && it.id != mainId && (it.id in trackedIds || it.id in active) }
 }
 
-/** 같은 서브에 두 번 배분하면 한 번에 이어 보냄 (같은 세션에 동시에 두 글을 보내지 않도록). 단계는 앞 항목 것을 씀 */
+/** 같은 서브에 두 번 배분하면 한 번에 이어 보냄 (같은 세션에 동시에 두 글을 보내지 않도록). 단계는 앞 항목 것이 대표, 나머지는 [FolderPlanItem.moreStepIds] */
 internal fun mergeSameWorker(items: List<FolderPlanItem>): List<FolderPlanItem> =
     items.groupBy { it.sessionId }.values.map { same ->
-        if (same.size == 1) same[0] else same[0].copy(task = same.joinToString("\n\n") { it.task })
+        if (same.size == 1) same[0] else same[0].copy(
+            task = same.joinToString("\n\n") { it.task },
+            moreStepIds = same.drop(1).flatMap { listOf(it.stepId) + it.moreStepIds }.filter { it.isNotBlank() && it != same[0].stepId }.distinct()
+        )
     }
+
+/** 메인 계획의 newWorkers. key 가 없거나 겹치면 빼고, 최대 [MAX_NEW_WORKERS] 개 */
+internal fun parseNewWorkers(raw: String): List<NewWorkerSpec> {
+    val cleaned = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+    val s = cleaned.indexOf('{')
+    val e = cleaned.lastIndexOf('}')
+    if (s < 0 || e <= s) return emptyList()
+    val arr = runCatching { JSONObject(cleaned.substring(s, e + 1)).optJSONArray("newWorkers") }.getOrNull() ?: return emptyList()
+    return (0 until arr.length()).mapNotNull { i ->
+        val o = arr.optJSONObject(i) ?: return@mapNotNull null
+        val key = o.optString("key").trim()
+        if (key.isBlank()) null else NewWorkerSpec(key, o.optString("title").trim(), o.optString("role").trim())
+    }.distinctBy { it.key }.take(MAX_NEW_WORKERS)
+}
+
+internal const val MAX_NEW_WORKERS = 6
 
 internal const val WORKER_BUSY = "⚠️ 이 서브는 다른 작업에 응답 중이라 이번 배분을 보내지 않았습니다(서브 사용 중)."
 private const val QUESTION_WAIT_MS = 10 * 60_000L

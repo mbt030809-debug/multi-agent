@@ -52,6 +52,10 @@ interface OrchEnv {
     suspend fun mergeWorktree(baseDir: String, wtPath: String, branch: String): Pair<Boolean, String> = false to "미지원"
     suspend fun removeWorktree(baseDir: String, wtPath: String, branch: String): Pair<Boolean, String> = false to "미지원"
     suspend fun fetchGlobalRules(): String = ""
+    /** 폴더 오케가 새로 만들 서브들의 AI·모델을 사용자에게 고르게 함(순서대로). 기본은 메인 연결·모델 */
+    suspend fun pickNewWorkerModels(
+        mainSessionId: String, specs: List<NewWorkerSpec>, mainConn: AiConnection, mainModel: String
+    ): List<Pair<AiConnection, String>> = specs.map { mainConn to mainModel }
 }
 
 /**

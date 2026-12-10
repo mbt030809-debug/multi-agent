@@ -70,6 +70,15 @@ class FolderOrchestratorTest {
         override fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) { notices.add(title) }
         override fun recordReplyUsage(conn: AiConnection, reply: AgentReply) {}
         override fun sendNextQueued(session: AgentSession, conn: AiConnection, prompt: String) {}
+        /** 새 서브 선택: 정해 두면 그 모델, 아니면 기본(메인) */
+        var pickModel: String? = null
+        val picked = mutableListOf<List<NewWorkerSpec>>()
+        override suspend fun pickNewWorkerModels(
+            mainSessionId: String, specs: List<NewWorkerSpec>, mainConn: AiConnection, mainModel: String
+        ): List<Pair<AiConnection, String>> {
+            picked.add(specs)
+            return specs.map { mainConn to (pickModel ?: mainModel) }
+        }
     }
 
     private fun session(id: String, main: Boolean = false, chart: FlowChart? = null) =
@@ -166,5 +175,59 @@ class FolderOrchestratorTest {
         assertEquals(listOf("w1", "w2"), merged.map { it.sessionId })
         assertEquals("일1\n\n일2", merged[0].task)
         assertEquals("s1", merged[0].stepId)
+    }
+
+    @Test
+    fun sameWorkerKeepsAllItsSteps() {
+        val a = FolderPlanItem("w1", "w1", "r", "API", "일1", stepId = "s1")
+        val b = FolderPlanItem("w1", "w1", "r", "API", "일2", stepId = "s2")
+        val c = FolderPlanItem("w1", "w1", "r", "API", "일3", stepId = "s1")
+        val merged = mergeSameWorker(listOf(a, b, c)).single()
+        assertEquals(listOf("s1", "s2"), merged.chartSteps())
+        assertEquals(listOf(""), FolderPlanItem("w", "w", "r", "API", "일").chartSteps())
+    }
+
+    @Test
+    fun newWorkersAreParsedWithoutBlankOrDuplicateKeysAndCapped() {
+        val many = (1..9).joinToString(",") { """{"key":"n$it","title":"t$it","role":"r$it"}""" }
+        val raw = """```json
+{"newWorkers":[{"key":"","title":"x"},{"key":"a","title":"가","role":"화면"},{"key":"a","title":"중복"},$many],"assignments":[]}
+```"""
+        val specs = parseNewWorkers(raw)
+        assertEquals(MAX_NEW_WORKERS, specs.size)
+        assertEquals(NewWorkerSpec("a", "가", "화면"), specs[0])
+        assertEquals(emptyList<NewWorkerSpec>(), parseNewWorkers("그냥 답"))
+    }
+
+    @Test
+    fun planCreatesNewWorkerAfterModelPickAndSendsItsTask() = runBlocking {
+        val plan = """{"summary":"배분","newWorkers":[{"key":"n1","title":"화면 담당","role":"화면"}],"assignments":[{"sessionId":"n1","task":"버튼 만들기","stepId":""},{"sessionId":"w1","task":"API","stepId":""}],"directAnswer":""}"""
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(plan, "요약"), "w1" to mutableListOf("완료"))
+        val f = Fixture(listOf(session("m", main = true), session("w1")), script, api, this)
+        f.env.pickModel = "sonnet"
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false }
+        assertEquals(listOf(listOf(NewWorkerSpec("n1", "화면 담당", "화면"))), f.env.picked)
+        val made = f.repo.sessions.single { it.id !in setOf("m", "w1") }
+        assertEquals("화면 담당", made.title)
+        assertEquals("화면", made.role)
+        assertEquals("sonnet", made.selectedModel)
+        assertEquals("/d", made.workDir)
+        assertFalse(made.isFolderMain)
+        // 새 서브와 기존 서브 모두 작업을 받음
+        assertTrue(f.direct.requests.any { it.sessionId == made.id && it.prompt.contains("버튼 만들기") })
+        assertTrue(f.direct.requests.any { it.sessionId == "w1" })
+    }
+
+    @Test
+    fun withoutTeamMainStillPlansAndMayAnswerDirectly() = runBlocking {
+        val plan = """{"summary":"","assignments":[],"directAnswer":"바로 답"}"""
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(plan))
+        val f = Fixture(listOf(session("m", main = true)), script, api, this)
+        f.orch.run(f.s("m"), api, "안녕", "안녕")
+        until { f.state.sendingMap["m"] == false }
+        assertTrue(f.direct.requests.single().prompt.contains("newWorkers"))
+        assertEquals("바로 답", f.s("m").messages.last().content)
+        assertTrue(f.env.picked.isEmpty())
     }
 }

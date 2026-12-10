@@ -19,6 +19,7 @@
 | 오케 지휘 규칙·반복 | `orch/Conductor.kt`, `orch/ConductorProtocol.kt` | 유지 | - |
 | 오케를 앱에 연결 (서브 대화·상태) | `orch/OrchRunner.kt` (화면 연결은 `ui/MainScreen.kt` 의 `OrchEnv`) | 유지 | 3 완료 |
 | 폴더 오케 (배분·동시 실행·취합) | `orch/FolderOrchestrator.kt` (화면 연결은 `ui/MainScreen.kt`) | 유지 | - |
+| 서브 자동 생성 (메인 계획의 `newWorkers`) | 해석 `FolderOrchestrator.parseNewWorkers`, AI·모델 선택 통로 `OrchEnv.pickNewWorkerModels`, 선택 창 `ui/FolderMainPickerDialog.kt` `WorkerModelPickerDialogs`(요청 줄 `MainScreen.workerPicks`) | 유지 | - |
 | 폴더/오케 구분 (메인 있으면 오케) | 판정 `ui/FolderTabSync.kt` `isFolderOrch`, 아이콘·메인 없는 메인창 `ui/FolderMainPending.kt` | 유지 | - |
 | 폴더 탭 펼침 ↔ 본문 세션 맞추기 (오케 폴더는 펼치지 않음, 서브는 흐름도에서 엶) | `ui/FolderTabSync.kt`(`folderBodyTarget`, `syncedExpandedFolder`, `visibleExpandedFolder`), 서브 화면 '← 메인'·질문 바로가기 `ui/FolderMainPending.kt`, 화면 연결은 `ui/MainScreen.kt` 의 `showFolderBody`·`clickFolder` | 유지 | - |
 | 폴더 정지 범위 | `FolderOrchestrator.cancelFolder` → 순수 함수 `folderCancelTargets`(이번 오케 참여 서브 ∪ 흐름 차트에서 진행 중·질문 대기인 서브). 같은 폴더의 무관한 세션은 멈추지 않음. 이미 응답 중인 서브에는 배분하지 않고 메인 취합에 알림(`WORKER_BUSY`) | 유지 | - |
@@ -42,7 +43,7 @@
 | 새 리모트 세션의 폰 서버 켜기 (Termux `RUN_COMMAND`) | `util/TermuxRemote.kt`, 실행 스크립트 `assets/mbta-rc.sh`, 설정 화면 `ui/PhoneRemoteOption.kt` | 유지 | - |
 | 웹의 작업 중 상태 표시 | 읽기 `HeadlessWebBridge` 의 `ACTIVITY_JS`, 표시 `ui/WebActivityBar.kt`, 상태 `ChatRunState.webActivityMap` | 유지 | - |
 | 웹의 질문 카드 | 상태는 `ChatRunState.webQuestionMap` 하나 (대화 글에 저장하지 않음). 보내는 중에는 `agent/AgentGateway`, 그 밖에는 `ui/MainScreen.kt` 의 1초 확인이 읽음. 카드가 있으면 새 글은 `chat/ChatRunner` 가 대기열에 보관. 닫는 것은 사용자의 답·`건너뛰기`뿐 | 유지 | - |
-| 폴더 하위 세션의 질문 | 웹 카드는 워커가 `FolderOrchestrator` 에서 `webQuestionMap` 에 올리고(보내기 전 남은 카드는 답할 때까지 대기), CLI·API `<<ASK>>` 는 흐름 차트 `FLOW_ASKING`. 어느 것을 폴더 메인창에 보일지는 `chat/WorkerQuestionPick.kt`(이번 오케 참여 서브·차트 질문 대기만 통과, 메인 자신의 질문이 있으면 그 뒤로 미룸. 웹 질문도 차트에 질문 대기로 표시), 메인창에는 바로가기(`SubQuestionBar`)만 보이고 답은 그 서브 화면에서 함(CLI 는 `MainScreen.trackSubAnswer` 가 흐름도 단계 상태를 맞춤). `chat/WorkerQuestionAnswerer` 는 화면에서 쓰지 않음 |
+| 폴더 하위 세션의 질문 | 웹 카드는 워커가 `FolderOrchestrator` 에서 `webQuestionMap` 에 올리고(보내기 전 남은 카드는 답할 때까지 대기), CLI·API `<<ASK>>` 는 흐름 차트 `FLOW_ASKING`. 어느 것을 폴더 메인창에 보일지는 `chat/WorkerQuestionPick.kt`(이번 오케 참여 서브·차트 질문 대기만 통과, 메인 자신의 질문이 있으면 그 뒤로 미룸. 웹 질문도 차트에 질문 대기로 표시. 답 속 질문 표식 읽기 `askJsonOf`), 메인창에는 바로가기(`SubQuestionBar`)만 보이고 답은 그 서브 화면에서 함(CLI 는 `MainScreen.trackSubAnswer` 가 흐름도 단계 상태를 맞춤).  |
 | 입력창 위 알림 줄의 모양 (연결 끊김·답변 멈춤·질문·권한) | `ui/NoticeBar.kt` — 새 알림 줄도 이것을 씀 | 유지 | - |
 | Antigravity(agy) 리모트 켜기·`재실행`·켜짐 확인 | `assets/mbta-agy.sh` (Claude Code 는 `mbta-rc.sh`), 호출은 `util/TermuxRemote.kt` | 유지 | - |
 | 로컬 브릿지 켜기 (`브릿지 꺼짐` 줄의 `켜기`) | `assets/mbta-bridge.sh`, `ui/ReconnectBar.kt` 의 `BridgeBar` | 유지 | - |
