@@ -43,6 +43,12 @@
 
 ## 작업 기록
 
+### 2026-12-10: 폴더 오케 컨텍스트 압축 자동화 + 팀 압축 버튼 (0.8.72-test214, 341)
+- 압축 실행을 `ui/MainScreen.kt` 에서 `chat/SessionCompactor.kt` 로 옮김(화면이 AI 를 직접 부르던 곳 하나 정리). 진행 표시는 `ChatRunState.compactingSince`
+- 자동: 폴더 오케가 끝나고 대기열이 비면, 압축 기준(2만4천 자)을 넘은 메인·팀 세션만 동시 2개씩 압축. 다음 오케가 압축 중인 팀원에게 배분하면 최대 3분 기다린 뒤 보냄
+- 수동: 폴더 메인창 머리줄 `팀 압축` → 작업 중이 아닌 메인·팀 세션 전부 압축(길이 무관)
+- 압축 중 들어온 글은 대기열에 두었다가 끝나면 이어 보냄. 폰 확인 전
+
 ### 2026-12-10: Mermaid 를 없애고 다이어그램은 A2UI 로 (0.8.72-test213, 340)
 - 삭제(사용자 지목): `ui/MermaidBlock.kt`, `tests/injected-js/mermaid-page.test.js`. `SessionPane` 의 mermaid 분기를 지워 ```mermaid 블록은 일반 코드 블록으로 보임
 - 프롬프트: 앱이 붙이는 `[A2UI 안내]`(`ChatRunner`)에 "다이어그램·흐름도도 Mermaid 대신 A2UI(Card/List/VegaChart 등)로" 를 더함. `ConductorProtocol`·`WebScripts`·`HeadlessWebBridge`·`AppPrefs`·`mbta-bridge.py` 에는 Mermaid·다이어그램을 그리라는 문구가 없어 그대로(agy 쪽 문구는 '이미지·산출물'로 Mermaid 언급 없음)

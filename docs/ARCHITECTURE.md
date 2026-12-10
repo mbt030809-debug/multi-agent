@@ -14,6 +14,7 @@
 | 질문 카드 확인, CLI 진행 확인, 모델·effort 전환 | `agent/AgentGateway.kt` | 유지 | 2 완료 |
 | 질문 표시·진행 줄·대화 주소 판정 (순수 함수) | `agent/WebText.kt` | 유지 | 2 완료 |
 | 중단된 작업의 진행 표시 정리 | `model/InterruptedMessages.kt` | 유지 | - |
+| 컨텍스트 압축 (세션 하나·폴더 팀 전체·오케 종료 뒤 자동) | 실행 `chat/SessionCompactor.kt`, 판정·요약 글 `chat/ContextCompaction.kt` | 유지 | - |
 | 일반 대화의 대기열·중지·재시도·알림 | `chat/ChatRunner.kt` (화면 연결은 `ui/MainScreen.kt` 의 `ChatEnv`) | 유지 | 3-2 완료 |
 | 오케 지휘 규칙·반복 | `orch/Conductor.kt`, `orch/ConductorProtocol.kt` | 유지 | - |
 | 오케를 앱에 연결 (서브 대화·상태) | `orch/OrchRunner.kt` (화면 연결은 `ui/MainScreen.kt` 의 `OrchEnv`) | 유지 | 3 완료 |

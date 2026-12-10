@@ -234,7 +234,7 @@ fun MainScreen(
 
     val sendingMap = chatState.sendingMap
     // AI 컨텍스트 압축이 진행 중인 세션 → 시작 시각(ms). 알림 줄 표시에 씀
-    val compactingMap = remember { androidx.compose.runtime.mutableStateMapOf<String, Long>() }
+    val compactingMap = chatState.compactingSince
     val webQuestionMap = chatState.webQuestionMap
     val webActivityMap = chatState.webActivityMap
     val sessionDrafts = remember { SessionDraftStore() }
@@ -497,6 +497,22 @@ fun MainScreen(
         override suspend fun fetchGlobalRules(): String = loadGlobalRulesForSend()
     }
     val orchRunner = OrchRunner(sessionRepo, chatState, gateway, scope, orchEnv)
+    val sessionCompactor = com.mbta.app.chat.SessionCompactor(
+        repo = sessionRepo,
+        state = chatState,
+        gateway = gateway,
+        scope = scope,
+        connectionFor = { sess -> enabledConnections.find { it.id == sess.connectionId } ?: enabledConnections.firstOrNull() },
+        workDirFor = { sess -> sess.worktreePath.ifBlank { projectOf(sess).workDir } },
+        toast = { msg, long -> showToast(msg, long) },
+        onFinished = { sid ->
+            // 압축 중에 보관된 글을 이어 보냄
+            val sess = sessions.find { it.id == sid }
+            val c = sess?.let { s -> enabledConnections.find { it.id == s.connectionId } }
+            if (c != null) chatRunner.sendNextInQueue(sid, c)
+        }
+    )
+
     val folderOrchestrator = com.mbta.app.orch.FolderOrchestrator(
         repo = sessionRepo,
         state = chatState,
@@ -504,7 +520,8 @@ fun MainScreen(
         scope = scope,
         env = orchEnv,
         cancelWeb = { key -> gateway.cancelWebRequest(key) },
-        cancelBridge = { sid -> GitBridgeClient.cancelSession(sid) }
+        cancelBridge = { sid -> GitBridgeClient.cancelSession(sid) },
+        compactor = sessionCompactor
     )
 
     fun runOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String) =
@@ -555,81 +572,17 @@ fun MainScreen(
     chatRunner = ChatRunner(sessionRepo, chatState, gateway, scope, chatEnv)
 
     fun compactSession(sessionId: String) {
-        if (sendingMap[sessionId] == true) return
-        val sess = sessions.find { it.id == sessionId } ?: return
-        val activeCount = sess.messages.count { !it.id.startsWith(com.mbta.app.model.IMPORTED_ID_PREFIX) }
-        if (activeCount <= 3) {
-            showToast("압축할 이전 대화가 부족합니다", false)
+        sessionCompactor.compact(sessionId)
+    }
+
+    fun compactFolderTeam(mainSession: AgentSession) {
+        if (sendingMap[mainSession.id] == true) {
+            showToast("메인창 작업이 끝난 뒤 압축해 주세요", false)
             return
         }
-        val conn = enabledConnections.find { it.id == sess.connectionId } ?: enabledConnections.firstOrNull()
-        sendingMap[sessionId] = true
-        compactingMap[sessionId] = System.currentTimeMillis()
-        scope.launch {
-            try {
-                // 압축은 말풍선을 지우므로 원문부터 저장. 저장하지 못하면 압축하지 않음
-                val original = com.mbta.app.chat.HandoffText.transcript(sess.messages.filter { it.role != MessageRole.SYSTEM })
-                val backupPath = gateway.uploadBridgeFile(
-                    com.mbta.app.chat.HandoffText.txtFilename(sess.title).replaceFirst("handoff_", "compact_"),
-                    original.toByteArray(Charsets.UTF_8)
-                )
-                if (backupPath.isNullOrBlank()) {
-                    showToast("원문을 저장하지 못해 압축하지 않았습니다. Termux 브리지를 확인해 주세요", true)
-                    return@launch
-                }
-                if (conn == null) {
-                    val local = com.mbta.app.chat.ContextCompaction.withBackupPath(
-                        com.mbta.app.chat.ContextCompaction.compactMessages(sess.messages), backupPath
-                    )
-                    sessionRepo.update { list ->
-                        list.map { s -> if (s.id != sessionId) s else s.copy(messages = local, webConversationUrl = "", cliSessionId = "") }
-                    }
-                    return@launch
-                }
-                val prompt = com.mbta.app.chat.ContextCompaction.buildSummarizePrompt(sess.messages)
-                val modelFinal = com.mbta.app.model.modelWithEffort(sess.selectedModel, sess.selectedEffort, availableModelsFor(conn))
-                val effectiveConn = if (modelFinal.isNotBlank()) conn.copy(model = modelFinal) else conn
-                val reply = runCatching {
-                    gateway.ask(
-                        AgentRequest(
-                            connection = effectiveConn,
-                            prompt = prompt,
-                            webKey = "${effectiveConn.id}#compact_$sessionId",
-                            conversationUrl = "",
-                            webModel = modelFinal,
-                            webEffort = sess.selectedEffort,
-                            history = emptyList(),
-                            sessionId = "compact_${sessionId}_${System.currentTimeMillis()}",
-                            cwd = sess.worktreePath.ifBlank { projectOf(sess).workDir },
-                            effort = sess.selectedEffort,
-                            skipPermissions = true
-                        ),
-                        object : AgentListener {
-                            override fun onNotice(message: String, long: Boolean) = showToast(message, long)
-                        }
-                    )
-                }.getOrNull()
-                val aiText = if (reply != null && reply.error == null && reply.text.isNotBlank()) reply.text.trim() else null
-                val latest = sessions.find { it.id == sessionId } ?: sess
-                val compacted = com.mbta.app.chat.ContextCompaction.withBackupPath(
-                    com.mbta.app.chat.ContextCompaction.applySummary(latest.messages, aiText), backupPath
-                )
-                sessionRepo.update { list ->
-                    list.map { s ->
-                        if (s.id != sessionId) s else s.copy(
-                            messages = compacted,
-                            webConversationUrl = "",
-                            cliSessionId = ""
-                        )
-                    }
-                }
-                // 완료 팝업은 띄우지 않음(알림 줄이 닫히는 것으로 충분). 실패는 알려야 하므로 유지
-                if (aiText == null) showToast("AI 요약 실패 — 로컬 압축으로 대체했습니다", true)
-            } finally {
-                sendingMap[sessionId] = false
-                compactingMap.remove(sessionId)
-            }
-        }
+        val n = sessionCompactor.compactFolder(mainSession, onlyLong = false)
+        if (n == 0) showToast("압축할 수 있는 팀 세션이 없습니다 (작업 중인 세션은 제외)", false)
+        else showToast("팀 세션 ${n}개 압축을 시작합니다", false)
     }
 
     val handoffEnv = object : HandoffEnv {
@@ -2016,6 +1969,7 @@ fun MainScreen(
                     onMergeSubagentWorktree = { runId -> mergeSubagentWorktree(targetSess.id, runId) },
                     onRemoveSubagentWorktree = { runId -> removeSubagentWorktree(targetSess.id, runId) },
                     onCompactSession = { compactSession(targetSess.id) },
+                    onCompactFolder = { compactFolderTeam(targetSess) },
                     compactingSince = compactingMap[targetSess.id] ?: 0L,
                     onAttachOrchestration = { en, subs, maxR, sens ->
                         attachOrchestrationToSession(targetSess, en, subs, maxR, sens)

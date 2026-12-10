@@ -381,6 +381,8 @@ fun SessionPane(
     onMergeSubagentWorktree: (String) -> Unit = {},
     onRemoveSubagentWorktree: (String) -> Unit = {},
     onCompactSession: () -> Unit = {},
+    /** 폴더 메인창: 메인과 팀 세션을 한 번에 압축 */
+    onCompactFolder: () -> Unit = {},
     /** AI 가 컨텍스트를 압축하는 중이면 시작 시각(ms), 아니면 0 */
     compactingSince: Long = 0L,
     onAttachOrchestration: (enabled: Boolean, subs: List<com.mbta.app.model.SubAgentConfig>, maxRounds: Int, sensitivity: String) -> Unit = { _, _, _, _ -> },
@@ -552,6 +554,19 @@ fun SessionPane(
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.size(4.dp))
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.clickable { onCompactFolder() }
+                ) {
+                    Text(
+                        text = "팀 압축",
+                        fontSize = 9.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                     )
                 }

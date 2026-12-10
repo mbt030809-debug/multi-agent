@@ -118,7 +118,9 @@ class FolderOrchestrator(
     private val scope: CoroutineScope,
     private val env: OrchEnv,
     private val cancelWeb: (String) -> Unit,
-    private val cancelBridge: suspend (String) -> Unit
+    private val cancelBridge: suspend (String) -> Unit,
+    /** 오케가 끝나 쉴 때 길어진 팀 세션을 자동 압축 */
+    private val compactor: com.mbta.app.chat.SessionCompactor? = null
 ) {
     fun runNow(mainSessionId: String) {
         state.folderPlanSkipSignals[mainSessionId]?.complete(Unit)
@@ -207,14 +209,15 @@ class FolderOrchestrator(
             } else text
         }
         // 응답이 끝나면 대기열의 다음 글을 보냄 (정지·취소는 따로 처리)
-        fun drainQueue() {
+        fun drainQueue(): Boolean {
             val q = state.queuedPromptsMap[mainSession.id] ?: repo.sessions.find { it.id == mainSession.id }?.queuedPrompts.orEmpty()
-            if (q.isEmpty()) return
+            if (q.isEmpty()) return false
             val rest = q.drop(1)
             if (rest.isEmpty()) state.queuedPromptsMap.remove(mainSession.id) else state.queuedPromptsMap[mainSession.id] = rest
             repo.updateSession(mainSession.id) { it.copy(queuedPrompts = rest) }
-            val latest = repo.sessions.find { it.id == mainSession.id } ?: return
+            val latest = repo.sessions.find { it.id == mainSession.id } ?: return false
             env.sendNextQueued(latest, conn, q.first())
+            return true
         }
         repo.updateSession(mainSession.id) { it.copy(messages = it.messages + userMsg + placeholder, flowChart = it.flowChart?.clearAsking()) }
         state.sendingMap[mainSession.id] = true
@@ -364,6 +367,13 @@ class FolderOrchestrator(
                 state.folderPlanSkipSignals[mainSession.id] = skipSignal
                 withTimeoutOrNull(1000L) { skipSignal.await() }
                 state.folderPlanSkipSignals.remove(mainSession.id)
+
+                // 배분받은 팀원이 압축 중이면 끝날 때까지 기다림 (압축이 새 대화로 바꾸는 중에 지시가 섞이지 않게, 최대 3분)
+                val assignedIds = parsedPlan.items.map { it.sessionId }.toSet()
+                if (assignedIds.any { state.compactingSince.containsKey(it) }) {
+                    updatePlaceholder(FolderPlanCodec.encode(currentView) + "\n\n⏳ 팀원 컨텍스트 압축이 끝나길 기다리는 중...")
+                    withTimeoutOrNull(180_000L) { while (assignedIds.any { state.compactingSince.containsKey(it) }) delay(500) }
+                }
 
                 // 2. 실행 상태로 전환
                 val planMutex = Mutex()
@@ -556,7 +566,8 @@ class FolderOrchestrator(
                 repo.save()
                 if (env.currentActiveSessionId() != mainSession.id) state.unreadDoneSessions[mainSession.id] = true
                 env.notifyEvent(mainSession.id, "✅ 폴더 오케스트레이션 완료", currentView.summary.take(120), false, emptyList())
-                drainQueue()
+                // 다음 지시가 없으면 쉬는 동안 길어진 팀 세션을 압축 (다음 지시가 있으면 다음에 쉴 때)
+                if (!drainQueue()) compactor?.compactFolder(repo.sessions.find { it.id == mainSession.id } ?: mainSession, onlyLong = true)
             } catch (_: CancellationException) {
                 // 하위 세션 하나만 중지해도 전체가 끝나므로, 이 실행의 카드와 차트를 여기서도 닫음
                 repo.updateSession(mainSession.id) { s ->
