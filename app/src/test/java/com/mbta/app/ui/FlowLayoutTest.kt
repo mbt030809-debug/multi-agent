@@ -17,96 +17,6 @@ class FlowLayoutTest {
     private val lane = 3f
     private val maxHeight = 160f
 
-    private fun fit(chart: FlowChart, usable: Float): Triple<FlowLayout, Float, Float> {
-        val cols = chart.columns()
-        val perBand = flowPerBand(cols.size, usable - 2 * lane, minW, gapX)
-        val layout = flowLayout(cols, perBand)
-        return Triple(layout, flowNodeWidth(usable, lane, gapX, perBand.coerceAtMost(cols.size), maxW), flowTotalHeight(layout.bandRows, nodeH, gapY, bandGap))
-    }
-
-    @Test
-    fun `연결선 간격은 이전의 2배이고 높이 상한은 이전의 절반이다`() {
-        assertEquals(2 * 6f, gapX, 0.01f)
-        assertEquals(320f / 2, maxHeight, 0.01f)
-    }
-
-    @Test
-    fun `폭에 들어가는 칸 수는 최소 1 최대 칸 개수다`() {
-        assertEquals(4, flowPerBand(12, 348f, minW, gapX))
-        assertEquals(3, flowPerBand(3, 348f, minW, gapX))
-        assertEquals(1, flowPerBand(12, 40f, minW, gapX))
-        assertEquals(1, flowPerBand(0, 348f, minW, gapX))
-    }
-
-    @Test
-    fun `6단계는 세로 화면에서 두 줄이고 높이 상한 안이며 노드를 폭에 맞춰 늘리지 않는다`() {
-        val (layout, w, h) = fit(chain(6), 354f)
-        assertEquals(2, layout.bandRows.size)
-        assertEquals(maxW, w, 0.01f)
-        assertEquals(2 * nodeH + bandGap, h, 0.01f)
-        assertTrue("높이 $h", h <= maxHeight)
-    }
-
-    @Test
-    fun `12단계는 세로 화면에서 3줄(배율 1 기준)이고 높이가 상한을 넘어 배율로 줄인다`() {
-        val (layout, w, h) = fit(chain(12), 354f)
-        assertEquals(12, layout.places.size)
-        assertEquals(3, layout.bandRows.size)
-        assertTrue("노드 폭 $w", w >= minW)
-        assertTrue("높이 $h", h + 4f > maxHeight)
-        assertEquals(0.78f, scale(12, 354f), 0.011f)
-    }
-
-    @Test
-    fun `좁은 폭의 12단계는 모두 놓이지만 상한을 넘어 세로 스크롤과 전체 보기 안내가 필요하다`() {
-        val (layout, w, h) = fit(chain(12), 280f)
-        assertEquals(12, layout.places.size)
-        assertEquals(4, layout.bandRows.size)
-        assertTrue("노드 폭 $w", w >= minW)
-        assertTrue("높이 $h", h + 4f > maxHeight)
-    }
-
-    @Test
-    fun `가로 화면은 12단계가 두 줄이고 상한 안이다`() {
-        val (layout, _, h) = fit(chain(12), 760f)
-        assertEquals(2, layout.bandRows.size)
-        assertTrue("높이 $h", h <= maxHeight)
-    }
-
-    @Test
-    fun `단계가 1개나 2개뿐이면 한 줄이고 노드 폭은 최대 폭을 넘지 않는다`() {
-        for (n in 1..2) {
-            val (layout, w, h) = fit(chain(n), 354f)
-            assertEquals(1, layout.bandRows.size)
-            assertEquals(maxW, w, 0.01f)
-            assertEquals(nodeH, h, 0.01f)
-        }
-    }
-
-    @Test
-    fun `나란한 단계는 한 칸에 세로로 쌓이고 높이에 반영된다`() {
-        val chart = FlowChart().apply(FlowPatch(add = listOf(
-            FlowNewStep("a", "가"), FlowNewStep("b", "나", listOf("a")), FlowNewStep("c", "다", listOf("a")), FlowNewStep("d", "라", listOf("b", "c"))
-        )))
-        val (layout, _, h) = fit(chart, 354f)
-        assertEquals(listOf(2), layout.bandRows)
-        assertEquals(2, layout.places.getValue("b").colSize)
-        assertEquals(2 * nodeH + gapY, h, 0.01f)
-    }
-
-    @Test
-    fun `줄 사이 간격이 높이에 더해진다`() {
-        assertEquals(listOf(0f, nodeH + bandGap), flowBandTops(listOf(1, 1), nodeH, gapY, bandGap))
-        assertEquals(2 * nodeH + bandGap, flowTotalHeight(listOf(1, 1), nodeH, gapY, bandGap), 0.01f)
-        assertEquals(0f, flowTotalHeight(emptyList(), nodeH, gapY, bandGap), 0.01f)
-    }
-
-    @Test
-    fun `노드 폭은 칸 수로 나누되 최대 폭을 넘지 않는다`() {
-        assertEquals(72f, flowNodeWidth(340f, 3f, 12f, 2, 72f), 0.01f)
-        assertEquals((340f - 6f - 48f) / 5, flowNodeWidth(340f, 3f, 12f, 5, 72f), 0.01f)
-    }
-
     @Test
     fun `수정 시각은 월 일 시 분으로 쓰고 값이 없으면 숨긴다`() {
         val seoul = TimeZone.getTimeZone("Asia/Seoul")
@@ -114,94 +24,70 @@ class FlowLayoutTest {
         assertEquals("12-09 14:32", formatFlowTime(java.time.ZonedDateTime.of(2026, 12, 9, 14, 32, 0, 0, java.time.ZoneId.of("Asia/Seoul")).toInstant().toEpochMilli(), seoul))
     }
 
-    private val minScale = 0.75f
-    private fun scale(n: Int, usable: Float) =
-        flowFitScale(chain(n).columns(), usable, lane, minW, nodeH, gapX, gapY, bandGap, maxHeight, minScale)
-
-    /** 배율을 적용한 높이 (화면과 같은 계산) */
-    private fun scaledH(n: Int, usable: Float, s: Float): Float {
-        val cols = chain(n).columns()
-        val k = flowPerBand(cols.size, usable - 2 * lane, minW * s, gapX * s)
-        return flowHeight(flowLayout(cols, k), nodeH * s, gapY * s, bandGap * s)
-    }
-
-    @Test
-    fun `상한 안에 이미 들어가면 배율은 1이다`() {
-        assertEquals(1f, scale(1, 354f), 0f)
-        assertEquals(1f, scale(2, 354f), 0f)
-        assertEquals(1f, scale(6, 354f), 0f)
-        assertEquals(1f, scale(12, 760f), 0f)
-    }
-
-    @Test
-    fun `좁은 폭의 12단계는 줄여서 상한 안에 들어가고 스크롤이 필요 없다`() {
-        val s = scale(12, 280f)
-        assertEquals(0.77f, s, 0.011f)
-        assertTrue("높이 ${scaledH(12, 280f, s)}", scaledH(12, 280f, s) + 4f <= maxHeight)
-        // 한 단계 더 크면 넘음 (가장 큰 배율)
-        assertTrue(scaledH(12, 280f, s + 0.01f) + 4f > maxHeight)
-    }
-
-    @Test
-    fun `최소 배율에서도 넘는 조합만 최소 배율에서 멈춘다`() {
-        // 단계는 최대 12개(FLOW_MAX_STEPS). 폭 160·200dp 12단계는 0.75배로도 상한을 넘어 스크롤이 남음
-        for (w in listOf(160f, 200f)) {
-            assertEquals(minScale, scale(12, w), 0f)
-            assertTrue(scaledH(12, w, minScale) + 4f > maxHeight)
-        }
-        // 일반 폰 폭(280dp 이상)에서는 최소 배율에 닿지 않음
-        assertTrue(scale(12, 280f) > minScale)
-        assertTrue(scale(12, 354f) > minScale)
-        // 최소 글자: 작은 보기 가장 작은 글자 8sp x 최소 배율 = 6sp
-        assertEquals(6f, 8f * minScale, 0f)
-    }
-
-    @Test
-    fun `배율은 1을 넘지 않고 최소 배율 아래로 내려가지 않는다`() {
-        for (n in listOf(1, 2, 6, 12)) for (u in listOf(200f, 280f, 354f, 760f)) {
-            val s = scale(n, u)
-            assertTrue("n=$n u=$u s=$s", s <= 1f && s >= minScale)
-        }
-        assertEquals(1f, flowFitScale(emptyList(), 354f, lane, minW, nodeH, gapX, gapY, bandGap, maxHeight, minScale), 0f)
-    }
-
-    // ---- 한 열 최대 3개 쌓기 ----
+    private fun chartOf(vararg steps: FlowNewStep): FlowChart = FlowChart().apply(FlowPatch(add = steps.toList()))
     private fun fan(n: Int, after: String = "root", prefix: String = "p") =
         (1..n).map { FlowNewStep("$prefix$it", "$prefix$it", listOf(after)) }
-    private fun chartOf(vararg steps: FlowNewStep): FlowChart = FlowChart().apply(FlowPatch(add = steps.toList()))
     private val root = FlowNewStep("root", "시작", emptyList())
 
+    /** 직렬 6 + 가운데 병렬 4 (10단계) */
+    private fun serialParallel() = chartOf(
+        FlowNewStep("1", "설계"), FlowNewStep("2", "준비", listOf("1")),
+        FlowNewStep("3", "화면", listOf("2")), FlowNewStep("4", "API", listOf("2")), FlowNewStep("5", "DB", listOf("2")), FlowNewStep("6", "인증", listOf("2")),
+        FlowNewStep("7", "통합", listOf("3", "4", "5", "6")), FlowNewStep("8", "시험", listOf("7")), FlowNewStep("9", "문서", listOf("8")), FlowNewStep("10", "배포", listOf("9"))
+    )
+
+    /** 분기 여러 개 12단계 */
+    private fun branches12() = chartOf(
+        FlowNewStep("1", "설계"), FlowNewStep("2", "준비", listOf("1")),
+        FlowNewStep("3", "화면", listOf("2")), FlowNewStep("4", "API", listOf("2")), FlowNewStep("5", "DB", listOf("2")), FlowNewStep("6", "SDK", listOf("4")),
+        FlowNewStep("7", "통합", listOf("3", "5", "6")), FlowNewStep("8", "시험", listOf("7")), FlowNewStep("9", "문서", listOf("7")),
+        FlowNewStep("10", "배포", listOf("8")), FlowNewStep("11", "번역", listOf("9")), FlowNewStep("12", "회고", listOf("10"))
+    )
+
+    private fun rowsOf(c: FlowChart) = flowTreeLayout(c.columns()).places.mapValues { it.value.row }
+
     @Test
-    fun `병렬 3개 이하는 한 열 그대로다`() {
-        val l = flowLayout(chartOf(root, *fan(3).toTypedArray()).columns(), 6)
-        assertTrue(!l.split)
-        assertEquals(2, flowDisplayCount(chartOf(root, *fan(3).toTypedArray()).columns()))
-        assertEquals(3, l.places.values.count { it.col == 1 })
+    fun `첫 뒤 단계는 같은 줄로 잇고 나머지 갈래는 아래 줄로 내려간다`() {
+        val r = rowsOf(serialParallel())
+        assertEquals(listOf("1", "2", "3", "7", "8", "9", "10").map { 0 }, listOf("1", "2", "3", "7", "8", "9", "10").map { r.getValue(it) })
+        assertEquals(listOf(1, 2, 3), listOf("4", "5", "6").map { r.getValue(it) })
+        val l = flowTreeLayout(serialParallel().columns())
+        assertEquals(listOf(4), l.bandRows)
+        assertEquals(7, l.perBand)
     }
 
     @Test
-    fun `병렬 4개 5개 7개는 3개씩 오른쪽 열로 나뉜다`() {
-        for ((n, cols) in listOf(4 to 3, 5 to 3, 7 to 4)) {
-            val c = chartOf(root, *fan(n).toTypedArray()).columns()
-            assertEquals("n=$n", cols, flowDisplayCount(c))
-            val l = flowLayout(c, 8)
-            assertTrue(l.split)
-            assertEquals(n + 1, l.places.size)
-            // 어느 열도 3개를 넘게 쌓이지 않음
-            assertTrue(l.places.values.groupBy { it.band to it.col }.values.all { it.size <= FLOW_MAX_STACK })
-            assertEquals(3, l.bandRows.max())
+    fun `갈래는 이어질 칸이 비어 있는 가장 위 줄로 들어가 줄 수를 아낀다`() {
+        val r = rowsOf(branches12())
+        assertEquals(listOf(0, 0, 0, 0, 0, 0, 0), listOf("1", "2", "3", "7", "8", "10", "12").map { r.getValue(it) })
+        // 9·11(5~6칸)과 4·6(2~3칸)은 칸이 겹치지 않아 같은 줄
+        assertEquals(listOf(1, 1, 1, 1), listOf("9", "11", "4", "6").map { r.getValue(it) })
+        assertEquals(2, r.getValue("5"))
+        assertEquals(listOf(3), flowTreeLayout(branches12().columns()).bandRows)
+    }
+
+    @Test
+    fun `모든 단계가 놓이고 한 칸 한 줄에 두 단계가 겹치지 않는다`() {
+        for (c in listOf(chain(12), serialParallel(), branches12(), chartOf(root, *fan(11).toTypedArray()))) {
+            val l = flowTreeLayout(c.columns())
+            assertEquals(c.steps.size, l.places.size)
+            assertEquals(l.places.size, l.places.values.map { it.col to it.row }.toSet().size)
         }
-        val l7 = flowLayout(chartOf(root, *fan(7).toTypedArray()).columns(), 8)
-        assertEquals(listOf(1, 2, 3), listOf("p1", "p4", "p7").map { l7.places.getValue(it).col })
     }
 
     @Test
-    fun `병렬이 여러 깊이에 걸쳐도 각 깊이마다 나뉘고 12단계는 5열이다`() {
-        val two = chartOf(root, *fan(4).toTypedArray(), *fan(5, "p1", "q").toTypedArray())
-        assertEquals(1 + 2 + 2, flowDisplayCount(two.columns()))
-        val twelve = chartOf(root, *fan(11).toTypedArray())
-        assertEquals(12, twelve.steps.size)
-        assertEquals(5, flowDisplayCount(twelve.columns()))
+    fun `칸에 맞춰 아래 한도 없이 줄이고 스크롤이 필요 없다`() {
+        for (c in listOf(chain(1), chain(12), serialParallel(), branches12(), chartOf(root, *fan(11).toTypedArray())))
+            for (w in listOf(160f, 280f, 354f, 760f)) {
+                val p = planOf(c, w)
+                assertTrue("높이 ${p.totalH}", p.totalH + 4f <= maxHeight + 0.01f)
+                val right = p.layout.places.values.maxOf { p.geom.x(it) } + p.nodeW + p.geom.lane
+                assertTrue("폭 $right > $w", right <= w + 0.01f)
+                assertTrue(p.scale <= 1f && p.scale > 0f)
+            }
+        // 12단계 사슬은 12칸이라 354dp 에서 예전 최소 0.75배보다 더 작아짐
+        assertTrue(planOf(chain(12), 354f).scale < 0.75f)
+        assertEquals(1f, planOf(chain(1), 354f).scale, 0f)
     }
 
     private fun geomOf(l: FlowLayout, nodeW: Float = 72f) = FlowGeom(
@@ -210,8 +96,8 @@ class FlowLayoutTest {
     )
 
     private fun edgesOf(c: FlowChart) = c.steps.flatMap { st -> st.after.map { it to st.id } }
-    private fun routesOf(c: FlowChart, perBand: Int): Triple<FlowLayout, FlowGeom, Map<Pair<String, String>, FlowPath>> {
-        val l = flowLayout(c.columns(), perBand)
+    private fun routesOf(c: FlowChart, @Suppress("UNUSED_PARAMETER") perBand: Int = 0): Triple<FlowLayout, FlowGeom, Map<Pair<String, String>, FlowPath>> {
+        val l = flowTreeLayout(c.columns())
         val g = geomOf(l)
         return Triple(l, g, flowRoutes(g, l.places, edgesOf(c)))
     }
@@ -222,7 +108,7 @@ class FlowLayoutTest {
         FlowNewStep("s6", "정식판 배포", listOf("s5"))
     )
     private fun charts() = listOf(
-        chain(6), realEight(),
+        chain(6), realEight(), serialParallel(), branches12(),
         chartOf(root, *fan(7).toTypedArray(), FlowNewStep("end", "끝", listOf("p1", "p4", "p7"))),
         chartOf(root, *fan(4).toTypedArray(), FlowNewStep("a", "합", listOf("p1", "p2", "p3")), FlowNewStep("b", "끝", listOf("a"))),
         chartOf(root, *fan(11).toTypedArray())
@@ -266,8 +152,8 @@ class FlowLayoutTest {
     fun `연결선은 다른 노드에서 간격을 두고 지나고 노드 안을 가로지르지 않는다`() {
         val cx = gapX / 3 - 0.05f; val cy = gapY / 2 - 0.05f
         for ((ci, c) in charts().withIndex()) for (k in listOf(4, 6, 8)) {
-            // 병렬 7개+합류(ci=2)를 좁게 줄바꿈하면 통로가 모자라 간격을 gap/4 까지 좁혀 겹침을 피함 (이 검사에서만 제외)
-            if (ci == 2 && k < 6) continue
+            // 병렬 7개+합류(ci=4)는 합류선이 많아 통로를 gap/4 까지 좁혀 겹침을 피할 수 있음 (이 검사에서만 제외)
+            if (ci == 4) continue
             val (l, g, routes) = routesOf(c, k)
             routes.forEach { (key, path) ->
                 val toPlace = l.places.getValue(key.second)
@@ -298,7 +184,7 @@ class FlowLayoutTest {
 
     // ---- 확대 창은 작은 보기와 같은 그림을 배율만 키움 ----
     private fun planOf(c: FlowChart, usable: Float) =
-        flowPlan(c.columns(), usable, lane, minW, maxW, nodeH, gapX, gapY, bandGap, maxHeight, minScale)
+        flowPlan(c.columns(), usable, lane, minW, maxW, nodeH, gapX, gapY, bandGap, maxHeight)
 
     /** 배치(노드 좌표·연결선 경로)를 배율 [k] 로 키운 뒤 다시 [k] 로 나눈 값 */
     private fun shape(c: FlowChart, p: FlowPlan, k: Float): Pair<List<Float>, List<Float>> {
@@ -325,20 +211,7 @@ class FlowLayoutTest {
                 a.first.zip(b.first).forEach { (x, y) -> assertEquals(x, y, 0.001f) }
                 a.second.zip(b.second).forEach { (x, y) -> assertEquals(x, y, 0.001f) }
             }
-            // 열·행 구성이 같음: 한 열 최대 3개
-            assertTrue(small.layout.places.values.groupBy { it.band to it.col }.values.all { it.size <= FLOW_MAX_STACK })
         }
-    }
-
-    @Test
-    fun `배치는 폭으로 정해지므로 확대 창도 작은 보기 폭을 그대로 써야 한다`() {
-        val c = chartOf(root, *fan(11).toTypedArray())
-        assertTrue(planOf(c, 200f).layout.perBand != planOf(c, 760f).layout.perBand)
-        // 12단계 354dp: 5열이 한 줄에 놓이고 높이 상한 안
-        val p = planOf(c, 354f)
-        assertEquals(1, p.layout.bandRows.size)
-        assertTrue(p.totalH + 4f <= maxHeight)
-        assertTrue(p.scale >= minScale && p.scale <= 1f)
     }
 
     @Test

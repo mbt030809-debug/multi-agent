@@ -61,11 +61,9 @@ private class FlowSpec(
     val minW: Float, val maxW: Float, val nodeH: Float, val gapX: Float, val gapY: Float, val bandGap: Float
 )
 private val SMALL = FlowSpec(minW = 64f, maxW = 72f, nodeH = flowNodeHeight(), gapX = 12f, gapY = 8f, bandGap = 12f)
-/** 작은 보기의 높이 상한(확대 창은 같은 배치를 상한 없이 키워 보여 줌). 내용을 이 안에 맞춰 줄이고, 최소 배율로도 넘을 때만 세로 스크롤 + 머리글 '전체 보기' */
+/** 작은 보기의 높이 상한(확대 창은 같은 배치를 키워 보여 줌). 내용을 폭·높이 안에 맞춰 아래 한도 없이 줄임 */
 private const val SMALL_MAX_H = 160f
 private const val LANE = 3f
-/** 작은 보기 최소 배율: 8sp 글자가 6sp 아래로 내려가지 않게. 이보다 더 줄여야 하면 스크롤 */
-private const val MIN_SCALE = 0.75f
 
 @Composable
 private fun statusStyle(status: FlowStatus): Pair<String, Color> = when (status) {
@@ -178,13 +176,13 @@ private fun FlowGraph(
         LaunchedEffect(usable) { onWidth(usable) }
         // 작은 보기와 확대 창이 같은 폭이면 같은 배치(배율 포함). 확대는 이 그림을 키우기만 함
         val plan = remember(columns, usable) {
-            flowPlan(columns, usable, LANE, SMALL.minW, SMALL.maxW, SMALL.nodeH, SMALL.gapX, SMALL.gapY, SMALL.bandGap, SMALL_MAX_H, MIN_SCALE)
+            flowPlan(columns, usable, LANE, SMALL.minW, SMALL.maxW, SMALL.nodeH, SMALL.gapX, SMALL.gapY, SMALL.bandGap, SMALL_MAX_H)
         }
         val sc = plan.scale
         val layout = plan.layout
         val geom = plan.geom
         val totalH = plan.totalH
-        val overflow = capped && totalH + 4f > SMALL_MAX_H
+        val overflow = capped && totalH + 4f > SMALL_MAX_H + 0.5f
         LaunchedEffect(overflow) { onOverflow(overflow) }
         val scroll = rememberScrollState()
         val density = LocalDensity.current
