@@ -24,7 +24,7 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 33
+BRIDGE_VERSION = 34
 
 
 
@@ -2176,6 +2176,212 @@ def load_claude_messages(sid, limit=40):
     return msgs[-limit:]
 
 
+OPENCODE_DB = os.path.expanduser("~/.local/share/opencode/opencode.db")
+# OpenCode 는 시스템 프롬프트 CLI 옵션이 없어 사용자 글 앞에 규칙을 붙인다.
+# 앱에서 대화를 다시 읽을 때 이 부분이 내 말풍선에 섞이지 않게 구분자를 둔다.
+OPENCODE_PROMPT_MARKER = "\n\n[MBTA_USER_PROMPT]\n"
+OPENCODE_ASK_RULE = (
+    "사용자의 결정이 필요할 때만 답변 끝에 "
+    "<<ASK>>{\"question\":\"질문\",\"options\":[\"선택지1\",\"선택지2\"]}<</ASK>> 형식으로 쓰세요. "
+    "일반 답변에는 쓰지 마세요."
+)
+
+
+def _opencode_db_path(db_path=None):
+    return db_path or OPENCODE_DB
+
+
+def parse_opencode_models(stdout_text):
+    """`opencode models` 출력(한 줄에 provider/model)을 목록으로 바꾼다."""
+    out = []
+    for line in (stdout_text or "").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or "/" not in s:
+            continue
+        out.append(s)
+    return out
+
+
+def fetch_opencode_models():
+    try:
+        proc = subprocess.run(["opencode", "models"], capture_output=True, text=True, timeout=25)
+        return parse_opencode_models(proc.stdout)
+    except Exception:
+        return []
+
+
+def _opencode_query(db_path, sql, args=()):
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
+    try:
+        return conn.execute(sql, args).fetchall()
+    finally:
+        conn.close()
+
+
+def opencode_session_directory(sid, db_path=None):
+    path = _opencode_db_path(db_path)
+    if not sid or not os.path.isfile(path):
+        return ""
+    try:
+        rows = _opencode_query(path, "SELECT directory FROM session_v2 WHERE id=? LIMIT 1", (sid,))
+        return str(rows[0][0] or "") if rows else ""
+    except Exception:
+        return ""
+
+
+def list_opencode_sessions(limit=25, db_path=None):
+    """OpenCode 세션 목록. DB 를 읽고, 실패하면 CLI 목록으로 대체한다."""
+    path = _opencode_db_path(db_path)
+    items = []
+    if os.path.isfile(path):
+        try:
+            rows = _opencode_query(
+                path,
+                "SELECT id, title, directory, time_updated FROM session_v2 "
+                "WHERE parent_id IS NULL AND COALESCE(time_archived,0)=0 "
+                "AND title IS NOT NULL AND title <> '' ORDER BY time_updated DESC LIMIT ?",
+                (limit,),
+            )
+            for sid, title, directory, updated in rows:
+                sid = str(sid or "")
+                title = clean_session_title(str(title or ""))
+                if not sid or not title:
+                    continue
+                items.append({
+                    "id": sid,
+                    "title": title,
+                    "kind": "opencode",
+                    "updatedAt": int(updated or 0),
+                    "directory": str(directory or ""),
+                })
+            return items[:limit]
+        except Exception:
+            items = []
+    try:
+        proc = subprocess.run(
+            ["opencode", "session", "list", "--format", "json"],
+            capture_output=True, text=True, timeout=25
+        )
+        data = json.loads(proc.stdout or "[]")
+        if isinstance(data, list):
+            for obj in data[:limit]:
+                if not isinstance(obj, dict):
+                    continue
+                sid = str(obj.get("id") or "")
+                title = clean_session_title(str(obj.get("title") or sid))
+                if sid and title:
+                    items.append({
+                        "id": sid,
+                        "title": title,
+                        "kind": "opencode",
+                        "updatedAt": int(obj.get("updated") or 0),
+                        "directory": str(obj.get("directory") or ""),
+                    })
+    except Exception:
+        pass
+    return items[:limit]
+
+
+def _opencode_message_text(mtype, data):
+    if not isinstance(data, dict):
+        return ""
+    if mtype == "user":
+        text = str(data.get("text") or "")
+        idx = text.rfind(OPENCODE_PROMPT_MARKER)
+        if idx >= 0:
+            text = text[idx + len(OPENCODE_PROMPT_MARKER):]
+        return text.strip()
+    if mtype == "assistant":
+        parts = data.get("content") or []
+        if isinstance(parts, list):
+            texts = [str(p.get("text") or "") for p in parts if isinstance(p, dict) and p.get("type") == "text"]
+            return "\n".join(t for t in texts if t.strip()).strip()
+        return str(data.get("text") or "").strip()
+    return ""
+
+
+def load_opencode_messages(sid, limit=40, db_path=None):
+    """OpenCode 세션 대화. DB 의 session_message 에 사용자·도우미 글이 들어 있다."""
+    path = _opencode_db_path(db_path)
+    msgs = []
+    if sid and os.path.isfile(path):
+        try:
+            rows = _opencode_query(
+                path,
+                "SELECT type, data FROM session_message WHERE session_id=? "
+                "AND type IN ('user','assistant') ORDER BY seq",
+                (sid,),
+            )
+            for mtype, raw in rows:
+                try:
+                    data = json.loads(raw or "{}")
+                except Exception:
+                    continue
+                txt = _opencode_message_text(mtype, data)
+                if txt:
+                    msgs.append({"role": mtype, "content": txt})
+            if msgs:
+                return msgs[-limit:]
+        except Exception:
+            msgs = []
+    # DB 스키마가 바뀐 경우 CLI 내보내기로 대체
+    try:
+        proc = subprocess.run(
+            ["opencode", "session", "export", sid],
+            capture_output=True, text=True, timeout=25
+        )
+        data = json.loads(proc.stdout or "{}")
+        for item in (data.get("messages") or []):
+            if not isinstance(item, dict):
+                continue
+            mtype = str(item.get("type") or "")
+            txt = _opencode_message_text(mtype, item)
+            if txt:
+                msgs.append({"role": mtype, "content": txt})
+    except Exception:
+        pass
+    return msgs[-limit:]
+
+
+def parse_opencode_stream(stdout_text):
+    """`opencode run --format json` 의 줄 단위 이벤트에서 답변·세션·토큰을 꺼낸다."""
+    texts = []
+    session_id = ""
+    last_input = 0
+    output_tokens = 0
+    error = ""
+    for line in (stdout_text or "").splitlines():
+        s = line.strip()
+        if not s.startswith("{"):
+            continue
+        try:
+            obj = json.loads(s)
+        except Exception:
+            continue
+        sid = obj.get("sessionID") or obj.get("session_id") or ""
+        if sid:
+            session_id = str(sid)
+        tp = obj.get("type")
+        part = obj.get("part") if isinstance(obj.get("part"), dict) else {}
+        if tp == "text" and part.get("type") == "text":
+            txt = str(part.get("text") or "").strip()
+            if txt:
+                texts.append(txt)
+        elif tp == "step_finish":
+            tokens = part.get("tokens") if isinstance(part.get("tokens"), dict) else {}
+            last_input = int(tokens.get("input") or 0)
+            output_tokens += int(tokens.get("output") or 0)
+        elif tp == "error":
+            error = str(part.get("error") or part.get("message") or obj.get("error") or "OpenCode 오류")
+    return {
+        "response": "\n".join(texts).strip(),
+        "session_id": session_id,
+        "input_tokens": last_input,
+        "output_tokens": output_tokens,
+        "error": error,
+    }
+
+
 def release_run_state(progress_key, proc):
     """프로세스가 끝났을 때 세션의 실행 상태를 정리. 같은 세션에 더 새 프로세스가 있으면 그쪽 상태(시작 시각·진행 줄)를 지우지 않음.
     소유자가 없으면(/cancel 이 먼저 지움) 정리함"""
@@ -2289,14 +2495,19 @@ def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, ses
     _ensure_shared_dbus()
     expanded = os.path.expanduser(cwd.strip()) if isinstance(cwd, str) and cwd.strip() else ""
     work_dir = expanded if (expanded and os.path.isdir(expanded)) else None
+    # OpenCode 는 현재 폴더를 PWD 로 판단한다. cwd 만 바꾸면 브릿지 시작 폴더(집)로 프로젝트가 잡힌다.
+    env = os.environ.copy()
+    if work_dir:
+        env["PWD"] = work_dir
     if not progress_key:
-        return subprocess.run(cmd, cwd=work_dir, capture_output=True, text=True, timeout=timeout, input=stdin_text)
+        return subprocess.run(cmd, cwd=work_dir, env=env, capture_output=True, text=True, timeout=timeout, input=stdin_text)
     with PROGRESS_LOCK:
         PROGRESS_MAP[progress_key] = [f"▶ {' '.join(cmd[:2])} 실행 중..."]
         ACTIVE_STARTED[progress_key] = time.time()
     proc = subprocess.Popen(
         cmd,
         cwd=work_dir,
+        env=env,
         stdin=subprocess.PIPE if stdin_text is not None else None,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -2349,6 +2560,19 @@ def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, ses
                     continue
                 ev = obj.get("event")
                 tp = obj.get("type")
+                # OpenCode: 모든 이벤트에 sessionID 가 붙고, 글은 type=text part 로 온다
+                oc_sid = obj.get("sessionID")
+                if oc_sid:
+                    remember_session_id(session_key, oc_sid)
+                if tp == "text":
+                    oc_part = obj.get("part") if isinstance(obj.get("part"), dict) else {}
+                    if oc_part.get("type") == "text":
+                        oc_text = str(oc_part.get("text") or "").strip()
+                        if oc_text:
+                            append_progress(progress_key, f"💬 {oc_text[:100].replace(chr(10), ' ')}")
+                elif tp == "tool_use":
+                    oc_part = obj.get("part") if isinstance(obj.get("part"), dict) else {}
+                    append_progress(progress_key, f"🔧 {oc_part.get('tool') or '도구'} 실행")
                 if ev == "init":
                     init_obj = obj.get("init") if isinstance(obj.get("init"), dict) else {}
                     init_sid = (
@@ -2670,7 +2894,7 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(401, {"error": "Unauthorized"})
             return
         if self.path == "/health":
-            self._send_json(200, {"status": "ok", "version": BRIDGE_VERSION, "pid": os.getpid(), "endpoints": ["/claude", "/agy", "/exec", "/sessions", "/progress", "/commands", "/project/rules"]})
+            self._send_json(200, {"status": "ok", "version": BRIDGE_VERSION, "pid": os.getpid(), "endpoints": ["/claude", "/agy", "/opencode", "/exec", "/sessions", "/progress", "/commands", "/project/rules"]})
         elif self.path.startswith("/global/rules"):
             self._send_json(200, read_global_rules())
             return
@@ -2814,7 +3038,14 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             if not sid and mbta_sid:
                 with SESSION_LOCK:
                     sid = load_sessions().get(f"{kind}:{mbta_sid}", "")
-            msgs = (load_agy_messages(sid) if kind == "agy" else load_claude_messages(sid)) if sid else []
+            if not sid:
+                msgs = []
+            elif kind == "opencode":
+                msgs = load_opencode_messages(sid)
+            elif kind == "agy":
+                msgs = load_agy_messages(sid)
+            else:
+                msgs = load_claude_messages(sid)
             self._send_json(200, {"messages": msgs, "cli_session_id": sid})
         elif self.path.startswith("/knowledge/search"):
             from urllib.parse import urlparse, parse_qs
@@ -2847,7 +3078,8 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             qs = parse_qs(urlparse(self.path).query)
             kind = (qs.get("kind") or ["agy"])[0]
             cwd = (qs.get("cwd") or [""])[0]
-            commands = fetch_commands("agy" if kind == "agy" else "claude", cwd=cwd)
+            # OpenCode 의 슬래시 명령은 앱 목록으로 읽지 않는다 (입력한 글은 그대로 전달)
+            commands = [] if kind == "opencode" else fetch_commands("agy" if kind == "agy" else "claude", cwd=cwd)
             self._send_json(200, {"commands": commands})
         elif self.path.startswith("/models"):
             from urllib.parse import urlparse, parse_qs
@@ -2859,6 +3091,13 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                 cached = MODELS_CACHE.get(kind)
             if not force and cached and now - cached[0] < 600:
                 models = cached[1]
+            elif kind == "opencode":
+                models = fetch_opencode_models()
+                if models:
+                    with MODELS_LOCK:
+                        MODELS_CACHE[kind] = (now, models)
+                else:
+                    models = cached[1] if cached else []
             elif kind == "claude":
                 models = fetch_claude_models()
                 with MODELS_LOCK:
@@ -2877,7 +3116,10 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             qs = parse_qs(urlparse(self.path).query)
             kind = (qs.get("kind") or ["agy"])[0]
             force = (qs.get("force") or ["0"])[0] in ("1", "true", "yes")
-            res = fetch_real_quota(kind, force=force)
+            if kind == "opencode":
+                res = {"ok": False, "error": "OpenCode 사용량 조회는 지원하지 않습니다"}
+            else:
+                res = fetch_real_quota(kind, force=force)
             self._send_json(200, res)
         elif self.path.startswith("/job_status"):
             from urllib.parse import urlparse, parse_qs
@@ -2898,7 +3140,10 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                         dispatch_note(f"FETCHED {_job_tag(cur)} 앱이 답을 가져감 (END 후 {lag}초)")
             self._send_json(200, job)
         elif self.path.startswith("/sessions"):
-            kind = "claude" if "kind=claude" in self.path else ("agy" if "kind=agy" in self.path else "all")
+            if "kind=opencode" in self.path:
+                kind = "opencode"
+            else:
+                kind = "claude" if "kind=claude" in self.path else ("agy" if "kind=agy" in self.path else "all")
             items = []
             if kind in ("claude", "all"):
                 def _safe_mtime(p):
@@ -2918,6 +3163,8 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                         break
             if kind in ("agy", "all"):
                 items.extend(list_agy_sessions(limit=25))
+            if kind in ("opencode", "all"):
+                items.extend(list_opencode_sessions(limit=25))
             if kind == "all":
                 items.sort(key=lambda x: x.get("updatedAt", 0), reverse=True)
                 items = items[:30]
@@ -3207,7 +3454,7 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
         if self.path == "/start_job":
             import urllib.request
             endpoint = data.get("endpoint") or "/agy"
-            if endpoint not in ("/claude", "/agy"):
+            if endpoint not in ("/claude", "/agy", "/opencode"):
                 endpoint = "/agy"
             code, info = register_job(data.get("request_id"), data.get("mbta_session_id"))
             log_dispatch(data, code, info)
@@ -3231,14 +3478,19 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                     )
                     with urllib.request.urlopen(req, timeout=1850) as resp:
                         res = json.loads(resp.read().decode("utf-8"))
-                    finish_job(job_id, {
+                    job_result = {
                         "status": "done",
                         "response": res.get("response", ""),
                         "input_tokens": res.get("input_tokens", 0),
                         "output_tokens": res.get("output_tokens", 0),
                         "model": res.get("model", ""),
                         "session_id": res.get("session_id", ""),
-                    })
+                    }
+                    if endpoint == "/opencode":
+                        # 앱이 실제 CLI 세션 ID 를 저장해 대화 미리보기·재개에 쓰게 한다
+                        # (job 의 session_id 는 취소·중복 판정용 mbta 세션 ID 로 남긴다)
+                        job_result["cli_session_id"] = res.get("session_id", "")
+                    finish_job(job_id, job_result)
                 except Exception as e:
                     err_msg = str(e)
                     if hasattr(e, "read"):
@@ -3419,6 +3671,74 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(200, {"response": model_warning + ("\n".join(lines).strip() or proc.stdout.strip())})
             return
 
+        if self.path == "/opencode":
+            key = f"opencode:{mbta_session_id}" if mbta_session_id else ""
+            cwd = (data.get("cwd") or "").strip()
+            model = (data.get("model") or "").strip()
+            permission_mode = (data.get("permission_mode") or "").strip()
+            oc_sys = (data.get("system_prompt") or "").strip()
+            if data.get("no_ship"):
+                oc_sys = (oc_sys + "\n\n" + NO_SHIP_RULE).strip()
+            prompt_for_cli = (OPENCODE_ASK_RULE + (("\n\n" + oc_sys) if oc_sys else "") +
+                              OPENCODE_PROMPT_MARKER + prompt).strip()
+            via_stdin = prompt_too_big_for_argv(prompt_for_cli)
+            cmd = ["opencode", "run", "--format", "json"]
+            if not via_stdin:
+                cmd.append(prompt_for_cli)
+            if model:
+                cmd.extend(["--model", model])
+            if data.get("skip_permissions") or permission_mode == "auto":
+                cmd.append("--auto")
+            if key:
+                with SESSION_LOCK:
+                    cli_sid = load_sessions().get(key)
+                if not cli_sid and data.get("cli_session_id"):
+                    cli_sid = str(data.get("cli_session_id")).strip()
+                if cli_sid:
+                    cmd.extend(["--session", cli_sid])
+                    # 세션이 만들어진 폴더에서 이어야 프로젝트 문맥이 유지된다
+                    stored_dir = opencode_session_directory(cli_sid)
+                    if stored_dir and os.path.isdir(stored_dir):
+                        cwd = stored_dir
+                else:
+                    # 세션 목록에 시스템 규칙 대신 실제 요청이 제목으로 보이게 한다
+                    title = clean_session_title(prompt, 60)
+                    if title:
+                        cmd.extend(["--title", title])
+            with ASK_LOCK:
+                ASK_CAPTURE.pop(mbta_session_id, None)
+            try:
+                proc = run_cli(
+                    cmd, cwd=cwd, progress_key=mbta_session_id, stream_mode=True,
+                    session_key=key, stdin_text=prompt_for_cli if via_stdin else None
+                )
+            except OSError as e:
+                self._send_json(500, {"error": f"opencode 를 실행하지 못했습니다: {e}"})
+                return
+            if proc.returncode != 0:
+                self._send_json(500, {"error": proc.stderr or proc.stdout or "opencode failed"})
+                return
+            parsed = parse_opencode_stream(proc.stdout)
+            resp_text = parsed.get("response", "")
+            if parsed.get("error") and not resp_text:
+                self._send_json(500, {"error": parsed["error"]})
+                return
+            if not resp_text:
+                self._send_json(500, {"error": "OpenCode 응답을 읽지 못했습니다."})
+                return
+            new_sid = parsed.get("session_id", "")
+            if key and new_sid:
+                remember_session_id(key, new_sid)
+            if mbta_session_id:
+                threading.Thread(target=_auto_record, args=(mbta_session_id, prompt, resp_text, cwd), daemon=True).start()
+            self._send_json(200, {
+                "response": resp_text,
+                "input_tokens": parsed.get("input_tokens", 0),
+                "output_tokens": parsed.get("output_tokens", 0),
+                "session_id": new_sid,
+            })
+            return
+
         self._send_json(404, {"error": f"Unknown endpoint: {self.path}"})
 
     def log_message(self, format, *args):
@@ -3468,5 +3788,5 @@ elif __name__ == "__main__":
         print(f"MbtA Bridge: X-MbtA-Token 검사 강제 (토큰 파일: {BRIDGE_TOKEN_PATH})")
     else:
         print("MbtA Bridge: X-MbtA-Token 검사는 기본 비활성 (MBTA_BRIDGE_REQUIRE_TOKEN=1 로 강제, 미강제 시 경고만 로그)")
-    print("MbtA Bridge listening on http://127.0.0.1:8765 (/exec, /claude, /agy)")
+    print("MbtA Bridge listening on http://127.0.0.1:8765 (/exec, /claude, /agy, /opencode)")
     server.serve_forever()

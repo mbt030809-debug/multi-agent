@@ -43,6 +43,23 @@
 
 ## 작업 기록
 
+### 2026-12-10: OpenCode 로컬 브릿지 선택지 추가 (0.8.72-test223, 350)
+
+- 브릿지 v34: `scripts/mbta-bridge.py` 에 `/opencode` 추가. `opencode run --format json` 으로 답변·세션ID·토큰을 읽고, `opencode:{mbta세션}` 으로 대화를 이어 감. `--session` 재개, `--title`(첫 요청), `--auto`(앱 권한 auto/skip), 큰 글은 표준입력, `cwd` 와 `PWD` 를 맞춰 프로젝트 폴더 유지
+- 세션 목록·대화·모델: `opencode.db` 의 `session_v2`·`session_message` 를 읽고(스키마가 다르면 `opencode session list/export` 로 대체), 모델은 `opencode models` 에서 읽음. `/commands` 는 빈 목록, `/quota` 는 미지원 안내
+- 앱: `bridgeKind()` 가 `/opencode` 를 `opencode` 로 구분, `autoDetectConnection`·기본 모델(CLI 기본값)·모델/effort 목록·`AiApiClient` 로컬 브릿지 판정에 반영. 설정의 `브릿지` 그룹과 로컬 브릿지 편집 창에 `OpenCode` 선택지 추가, 목록 아이콘 `OC`
+- 대화 다시 읽기: 시스템 규칙을 사용자 글 앞에 붙이는 대신 `[MBTA_USER_PROMPT]` 구분자로 잘라 내 앱 말풍선에는 실제 요청만 표시. `/start_job` 결과에 OpenCode 실제 세션 ID 를 `cli_session_id` 로 따로 담아 앱이 저장·미리보기·다시 열기에 사용
+- 시험: `tests/bridge/test_opencode.py` 6건, JS 128건 통과. `Connections.kt`+`OpenCodeBridgeTest` 는 로컬 `kotlinc` 로 컴파일해 4건 통과. 브릿지를 v34 로 재시작해 `/opencode` 새 대화·이어가기·세션 목록·대화·모델·쿼터·명령 응답과 앱과 같은 `/start_job`→`/job_status` 경로(`cli_session_id` 전달)를 curl 로 확인. **앱 APK 빌드·폰 화면 확인은 하지 않음**
+
+### 2026-12-10: 오케 서브 화면 입력창 숨김, 흐름도·세션카드에 서브 번호 (0.8.72-test223, 350)
+
+- 서브 화면(`SessionPane` `chatLocked`): 오케 폴더(`isFolderOrch`)의 메인이 아닌 세션은 채팅 입력란·보내기를 숨김. 질문이 있을 때만 기존 질문창이 뜨고 답은 그 서브로 바로 감(답 뒤 흐름도·메인 이어가기는 기존 `trackSubAnswer`). 메인·일반 세션은 그대로
+- 서브 번호: `model/OrchSubNumbers.kt` `folderSubNumbers` 한 곳에서 계산(폴더 메인 제외, 만든 시각→id 순 1부터, 카드 끌어 옮기기와 무관하게 고정)
+  - 흐름도 노드(작은 보기·확대 창)는 세션 이름 대신 번호만(`flowOwnerLabel`). 담당 세션이 없어졌으면 "닫힌 세션", 담당 없음은 표시 없음
+  - 폴더 하위 세션카드(세로 카드 줄·가로 사이드바) 오른쪽 끝에 작은 번호(`SubNumberBadge`). 기존 제목·역할 표시는 그대로
+- 시험: `OrchSubNumbersTest` 3건, `FlowLayoutTest` 번호 표시 1건(Kotlin 은 CI 에서), JS 128건 통과. 폰 확인 안 함
+- 남은 확인: 오케 폴더는 A단계에서 카드 줄이 펼쳐지지 않아 카드 번호는 오케가 아닌 폴더에서만 보임. 단계 길게 누르기 창(`FlowStepDialog`)은 지금도 세션 이름을 보임
+
 ### 2026-12-10: 세션 화면의 예전 세션 오케 화면 정리 (0.8.72-test222, 349)
 
 - `SessionPane`: 서브 연결 창(`showAttachOrchDialog`), 서브 실행 목록 줄, 서브 실행 상세 창(중지·재실행·워크트리 병합/삭제) 제거. 오케 버튼과 `/orchestrate` 는 폴더 오케만

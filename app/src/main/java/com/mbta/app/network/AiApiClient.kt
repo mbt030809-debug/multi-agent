@@ -6,6 +6,7 @@ import com.mbta.app.model.AiConnection
 import com.mbta.app.model.ChatMessage
 import com.mbta.app.model.ConnectionKind
 import com.mbta.app.model.MessageRole
+import com.mbta.app.model.bridgeKind
 import com.mbta.app.model.defaultEndpointFor
 import com.mbta.app.model.defaultModelFor
 import kotlinx.coroutines.CancellationException
@@ -168,7 +169,7 @@ object AiApiClient {
         try {
             when (connection.kind) {
                 ConnectionKind.REMOTE_CONTROL -> {
-                    val kind = if (connection.endpointUrl.lowercase().contains("/claude")) "claude" else "agy"
+                    val kind = connection.bridgeKind()
                     val forceQuery = if (forceRefresh) "&force=1" else ""
                     val req = Request.Builder().url("${GitBridgeClient.BASE_URL}/models?kind=$kind$forceQuery").get().build()
                     client.newCall(req).await().use { resp ->
@@ -635,9 +636,16 @@ object AiApiClient {
         noShip: Boolean = false
     ): AiReply {
         val url = connection.endpointUrl.ifBlank { defaultEndpointFor(ConnectionKind.REMOTE_CONTROL) }
-        val isLocalBridge = (url.contains("127.0.0.1:8765/agy") || url.contains("127.0.0.1:8765/claude") ||
-            url.contains("localhost:8765/agy") || url.contains("localhost:8765/claude"))
-        val bridgeEndpoint = if (url.lowercase().contains("/claude")) "/claude" else "/agy"
+        val lowerUrl = url.lowercase()
+        val isLocalBridge = (lowerUrl.contains("127.0.0.1:8765/agy") || lowerUrl.contains("127.0.0.1:8765/claude") ||
+            lowerUrl.contains("127.0.0.1:8765/opencode") ||
+            lowerUrl.contains("localhost:8765/agy") || lowerUrl.contains("localhost:8765/claude") ||
+            lowerUrl.contains("localhost:8765/opencode"))
+        val bridgeEndpoint = when {
+            lowerUrl.contains("/opencode") -> "/opencode"
+            lowerUrl.contains("/claude") -> "/claude"
+            else -> "/agy"
+        }
         val payload = buildJsonObject {
             put("prompt", JsonPrimitive(prompt))
             if (isLocalBridge) {
@@ -717,7 +725,7 @@ object AiApiClient {
                     if (response.code == 405) {
                         return AiReply(
                             text = "",
-                            error = "Remote Control 오류 (405): 입력하신 URL($url)은 웹페이지 주소로 보입니다.\n설정 > 해당 연결 편집에서 모드를 '웹 원격'으로 변경하거나, 로컬 브릿지 URL(http://127.0.0.1:8765/claude 또는 /agy)을 사용하세요."
+                            error = "Remote Control 오류 (405): 입력하신 URL($url)은 웹페이지 주소로 보입니다.\n설정 > 해당 연결 편집에서 모드를 '웹 원격'으로 변경하거나, 로컬 브릿지 URL(http://127.0.0.1:8765/claude, /agy, /opencode)을 사용하세요."
                         )
                     }
                     return AiReply(text = "", error = "Remote Control 오류 (${response.code}): ${extractError(bodyStr)}")
@@ -866,14 +874,16 @@ object AiApiClient {
                     val inTok = pollResult["input_tokens"]?.jsonPrimitive?.longOrNull ?: 0L
                     val outTok = pollResult["output_tokens"]?.jsonPrimitive?.longOrNull ?: 0L
                     val served = pollResult["model"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    val sid = pollResult["session_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    // OpenCode 는 실제 CLI 세션 ID(cli_session_id)를 따로 준다. 없으면 예전처럼 session_id 사용
+                    val sid = pollResult["cli_session_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                        ?: pollResult["session_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     return AiReply(text = text, inputTokens = inTok, outputTokens = outTok, servedModel = served, cliSessionId = sid)
                 } else if (status == "error") {
                     finished = true
                     val err = pollResult["error"]?.jsonPrimitive?.contentOrNull ?: "로컬 브릿지 실행 오류"
                     // 브릿지 재시작 등으로 job not found 가 떴을 때, 이미 디스크 세션 기록에 새 답이 있으면 재전송 없이 복구
                     if (err.contains("job not found", ignoreCase = true) && cliSessionId.isNotBlank()) {
-                        val kind = if (bridgeEndpoint == "/claude") "claude" else "agy"
+                        val kind = bridgeEndpoint.removePrefix("/")
                         val saved = runCatching {
                             GitBridgeClient.fetchSessionMessages(kind, cliSessionId, "")
                         }.getOrDefault(emptyList())

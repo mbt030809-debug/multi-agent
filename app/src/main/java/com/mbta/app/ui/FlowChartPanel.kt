@@ -86,6 +86,8 @@ private fun statusStyle(status: FlowStatus): Pair<String, Color> = when (status)
 internal fun FlowChartPanel(
     chart: FlowChart,
     sessionTitles: Map<String, String>,
+    /** 담당 서브 번호 (`folderSubNumbers`, 세션카드와 같은 번호) */
+    subNumbers: Map<String, Int>,
     collapsed: Boolean,
     onToggle: () -> Unit,
     onOpenSession: (String) -> Unit,
@@ -99,6 +101,7 @@ internal fun FlowChartPanel(
     fun tapStep(id: String) {
         chart.step(id)?.let { flowStepOwner(it, sessionTitles.keys) }?.let(onOpenSession)
     }
+    val ownerLabel = { step: FlowStep -> flowOwnerLabel(step, sessionTitles.keys, subNumbers) }
     var zoomed by remember { mutableStateOf(false) }
     var overflow by remember { mutableStateOf(false) }
     val stamp = formatFlowTime(chart.updatedAt)
@@ -138,7 +141,7 @@ internal fun FlowChartPanel(
             }
             if (!collapsed) {
                 FlowGraph(
-                    chart, sessionTitles, focusId = (running ?: attention)?.id, capped = true,
+                    chart, ownerLabel, focusId = (running ?: attention)?.id, capped = true,
                     // 차트 위에 두 손가락을 대면 확대 창이 열림 (이벤트를 가로채지 않아 단계 누르기·스크롤은 그대로)
                     modifier = Modifier.pointerInput(Unit) {
                         awaitEachGesture {
@@ -158,7 +161,7 @@ internal fun FlowChartPanel(
     }
     if (zoomed) {
         FlowZoomDialog(
-            chart, sessionTitles, "프로젝트 흐름", stamp,
+            chart, ownerLabel, "프로젝트 흐름", stamp,
             onOpen = { id ->
                 if (chart.step(id)?.let { flowStepOwner(it, sessionTitles.keys) } != null) zoomed = false
                 tapStep(id)
@@ -184,7 +187,7 @@ internal fun FlowChartPanel(
 
 @Composable
 private fun FlowGraph(
-    chart: FlowChart, sessionTitles: Map<String, String>, focusId: String?, capped: Boolean,
+    chart: FlowChart, ownerLabel: (FlowStep) -> String?, focusId: String?, capped: Boolean,
     modifier: Modifier = Modifier, onOverflow: (Boolean) -> Unit = {}, onLongPress: (String) -> Unit = {}, onOpen: (String) -> Unit
 ) {
     val columns = remember(chart) { chart.columns() }
@@ -226,7 +229,7 @@ private fun FlowGraph(
                 chart.steps.forEach { step ->
                     val place = layout.places[step.id] ?: return@forEach
                     FlowNode(
-                        step, sessionTitles, sc, full = !capped,
+                        step, ownerLabel(step), sc, full = !capped,
                         Modifier.offset(geom.x(place).dp, geom.y(place).dp).size(plan.nodeW.dp, geom.nodeH.dp),
                         onLongClick = { onLongPress(step.id) }
                     ) { onOpen(step.id) }
@@ -239,12 +242,11 @@ private fun FlowGraph(
 @Composable
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 private fun FlowNode(
-    step: FlowStep, sessionTitles: Map<String, String>, sc: Float, full: Boolean, modifier: Modifier,
+    step: FlowStep, who: String?, sc: Float, full: Boolean, modifier: Modifier,
     onLongClick: () -> Unit, onClick: () -> Unit
 ) {
     val (label, color) = statusStyle(step.status())
-    // 한 단계는 한 서브: 마지막 담당만 보임 (예전 저장분에 여럿 남아 있어도)
-    val who = step.tasks.lastOrNull()?.let { listOf(sessionTitles[it.sessionId] ?: "닫힌 세션") }.orEmpty()
+    // 한 단계는 한 서브: 마지막 담당의 서브 번호만 보임 (세션 이름은 안 보임)
     val stamp = formatFlowTime(step.updatedAt)
     // 누르면 담당 서브로 이동, 길게 누르면 단계 창(이름 바꾸기·삭제 등)
     Surface(
@@ -253,7 +255,7 @@ private fun FlowNode(
         border = BorderStroke(if (step.status() == FlowStatus.RUNNING) 2.dp else 1.dp, color.copy(alpha = 0.8f)),
         modifier = modifier.clip(RoundedCornerShape(6.dp)).combinedClickable(onLongClick = onLongClick, onClick = onClick)
     ) {
-        // 작은 보기: 제목 1줄 + 상태 기호·첫 담당 세션 줄. 확대 창: 제목 최대 3줄 + 같은 줄 + 날짜 줄(값이 없으면 '-')
+        // 작은 보기: 제목 1줄 + 상태 기호·담당 서브 번호 줄. 확대 창: 제목 최대 3줄 + 같은 줄 + 날짜 줄(값이 없으면 '-')
         Column(
             modifier = Modifier.padding(start = (4f * sc).dp, top = (2f * sc).dp, end = (4f * sc).dp, bottom = (3f * sc).dp),
             verticalArrangement = Arrangement.SpaceBetween
@@ -261,9 +263,9 @@ private fun FlowNode(
             Text(step.title, fontSize = (9f * sc).sp, lineHeight = (10f * sc).sp, fontWeight = FontWeight.SemiBold, maxLines = if (full) FLOW_TITLE_LINES else 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(label.substringBefore(' '), fontSize = (9f * sc).sp, lineHeight = (10f * sc).sp, color = color, fontWeight = FontWeight.Bold)
-                if (who.isNotEmpty()) {
+                if (who != null) {
                     Text(
-                        " " + who.first() + if (who.size > 1) " +${who.size - 1}" else "",
+                        " $who",
                         fontSize = (8f * sc).sp, lineHeight = (10f * sc).sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.weight(1f, fill = false)
@@ -281,7 +283,7 @@ private fun FlowNode(
 /** 전체 화면 확대 창: 한 손가락 이동, 두 손가락 확대·이동. 단계를 누르면 같은 단계 창이 열림 */
 @Composable
 private fun FlowZoomDialog(
-    chart: FlowChart, sessionTitles: Map<String, String>, title: String, stamp: String,
+    chart: FlowChart, ownerLabel: (FlowStep) -> String?, title: String, stamp: String,
     onOpen: (String) -> Unit, onLongPress: (String) -> Unit, onDismiss: () -> Unit
 ) {
     androidx.compose.ui.window.Dialog(
@@ -321,7 +323,7 @@ private fun FlowZoomDialog(
                 ) {
                     // 작은 보기와 같은 나무 배치를 원래 크기(날짜 포함)로 그리고 배율만 곱함
                     FlowGraph(
-                        chart, sessionTitles, focusId = null, capped = false,
+                        chart, ownerLabel, focusId = null, capped = false,
                         modifier = Modifier.wrapContentSize(Alignment.TopStart, unbounded = true).graphicsLayer(
                             scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y,
                             transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)

@@ -311,6 +311,25 @@ fun SettingsScreen(
                                                 Text("Claude Code", fontSize = 11.sp, maxLines = 1)
                                             }
                                         }
+                                        if (groupName == "브릿지") {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    editingConnection = AiConnection(
+                                                        id = "conn_${UUID.randomUUID()}",
+                                                        name = "OpenCode",
+                                                        kind = ConnectionKind.REMOTE_CONTROL,
+                                                        endpointUrl = "${com.mbta.app.model.LOCAL_BRIDGE_BASE}/opencode",
+                                                        enabled = true
+                                                    )
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                modifier = Modifier.height(32.dp)
+                                            ) {
+                                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                Spacer(modifier = Modifier.size(3.dp))
+                                                Text("OpenCode", fontSize = 11.sp, maxLines = 1)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1730,6 +1749,12 @@ private fun ConnectionEditorDialog(
                             model = "sonnet"
                             remoteMode = RemoteMode.BRIDGE_API
                         }) { Text("Claude 로컬", fontSize = 11.sp) }
+                        TextButton(onClick = {
+                            name = "OpenCode"
+                            endpointUrl = "${com.mbta.app.model.LOCAL_BRIDGE_BASE}/opencode"
+                            model = ""
+                            remoteMode = RemoteMode.BRIDGE_API
+                        }) { Text("OpenCode", fontSize = 11.sp) }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(

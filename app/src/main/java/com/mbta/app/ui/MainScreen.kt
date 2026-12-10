@@ -916,6 +916,7 @@ fun MainScreen(
         FlowChartPanel(
             chart = chart,
             sessionTitles = sessions.filterNot { it.isFolderMain }.associate { it.id to it.title },
+            subNumbers = com.mbta.app.model.folderSubNumbers(sessions, folderKey),
             collapsed = folderKey in flowCollapsed,
             onToggle = {
                 flowCollapsed = if (folderKey in flowCollapsed) flowCollapsed - folderKey else flowCollapsed + folderKey
@@ -1564,6 +1565,7 @@ fun MainScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                            val subNo = com.mbta.app.model.folderSubNumbers(sessions, expandedGroup.folderKey)
                             items(expandedGroup.sessions, key = { it.id }) { sess ->
                                 val conn = enabledConnections.find { it.id == sess.connectionId }
                                 val isSelected = activeFolderKey == null && sess.id == primarySession?.id
@@ -1619,6 +1621,7 @@ fun MainScreen(
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
                                             )
                                         }
+                                        subNo[sess.id]?.let { SubNumberBadge(it) }
                                     }
                                     if (sess.role.isNotBlank()) {
                                         Text(
@@ -1869,6 +1872,7 @@ fun MainScreen(
                             it.copy(role = newRole, rolePinnedByUser = pinnedByUser, autoRoleVersion = AUTO_ROLE_VERSION)
                         }
                     },
+                    chatLocked = !targetSess.isFolderMain && isFolderOrch(findFolderMain(targetSess.groupFolderKey())),
                     onMakeFolderOrch = {
                         val fk = targetSess.groupFolderKey()
                         when {

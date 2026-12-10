@@ -16,10 +16,12 @@ object WikiLookup {
     const val RESULT_TAG = "[위키 조회 결과"
     private val MARKER = Regex("""^\[\[WIKI:\s*(.{1,120}?)\s*]]$""", RegexOption.IGNORE_CASE)
 
-    /** 도구 호출을 직접 지원하는 연결: API 3종(앱이 실행)과 Claude Code 브릿지(MCP). 이들은 표식 안내가 필요 없음 */
+    /** 도구 호출을 직접 지원하는 연결: API 3종(앱이 실행), Claude Code 브릿지(MCP), OpenCode(자체 도구). 이들은 표식 안내가 필요 없음 */
     fun hasNativeTools(conn: AiConnection): Boolean = when (conn.kind) {
         ConnectionKind.CLAUDE_API, ConnectionKind.OPENAI_API, ConnectionKind.GEMINI_API -> true
-        ConnectionKind.REMOTE_CONTROL -> conn.endpointUrl.lowercase().contains("/claude")
+        ConnectionKind.REMOTE_CONTROL -> conn.endpointUrl.lowercase().let {
+            it.contains("/claude") || it.contains("/opencode")
+        }
         else -> false
     }
 

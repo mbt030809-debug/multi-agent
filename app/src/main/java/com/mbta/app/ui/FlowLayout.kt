@@ -205,3 +205,10 @@ internal fun flowStampLabel(ms: Long, zone: TimeZone = TimeZone.getDefault()): S
 /** 단계를 눌렀을 때 열 담당 서브: 마지막 담당 기록(한 단계는 한 서브). 지금은 없는 세션([known] 밖)이면 null */
 internal fun flowStepOwner(step: FlowStep, known: Set<String>): String? =
     step.tasks.lastOrNull()?.sessionId?.takeIf { it in known }
+
+/** 단계 노드에 보일 담당 표시: 세션 이름 대신 서브 번호([numbers], `folderSubNumbers`). 담당 없음·번호 없음은 null, 없어진 세션은 "닫힌 세션" */
+internal fun flowOwnerLabel(step: FlowStep, known: Set<String>, numbers: Map<String, Int>): String? {
+    val owner = step.tasks.lastOrNull()?.sessionId ?: return null
+    if (owner !in known) return "닫힌 세션"
+    return numbers[owner]?.toString()
+}

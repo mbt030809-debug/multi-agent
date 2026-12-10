@@ -383,6 +383,8 @@ fun SessionPane(
     compactingSince: Long = 0L,
     /** 오케 버튼·/orchestrate: 이 세션의 폴더를 오케로(이미 오케면 메인창 열기). 없으면 예전 서브 연결 창 */
     onMakeFolderOrch: (() -> Unit)? = null,
+    /** 오케 서브 화면: 채팅 입력창을 숨기고 질문이 있을 때만 질문창을 보임 (채팅은 메인만) */
+    chatLocked: Boolean = false,
     onToggleSkipPermissions: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -1685,7 +1687,7 @@ fun SessionPane(
                     }
                 }
             }
-            if (!questionPanelOpen) {
+            if (!questionPanelOpen && !chatLocked) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

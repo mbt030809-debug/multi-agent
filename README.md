@@ -10,7 +10,7 @@
 ### 멀티 AI 연결
 - **API 연결**: Claude API, OpenAI(ChatGPT) API, Gemini API 직접 호출
 - **숨은 웹뷰 원격 연결**: Claude, ChatGPT, Gemini, Claude Code 웹(`claude.ai/code`) 및 Remote 웹 세션을 세션별 독립 WebView로 연결해 네이티브 채팅 UI로 사용 (실시간 갱신, 작업 중 상태 표시, 모델·effort 전환, Claude Code 웹 기록 API 읽기)
-- **로컬 브릿지 (`127.0.0.1:8765`, `scripts/mbta-bridge.py`)**: Termux의 Claude Code(`/claude`), Antigravity CLI(`/agy`), 셸 명령 연동, 세션별 대화 이어가기(`--resume`), 슬래시 명령·스킬 목록(`/commands`), 사용량 조회(`/quota`), 앱 내 `브릿지 꺼짐` 알림에서 자동 시작·버전 갱신
+- **로컬 브릿지 (`127.0.0.1:8765`, `scripts/mbta-bridge.py`)**: Termux의 Claude Code(`/claude`), Antigravity CLI(`/agy`), OpenCode(`/opencode`), 셸 명령 연동, 세션별 대화 이어가기(`--resume`), 슬래시 명령·스킬 목록(`/commands`), 사용량 조회(`/quota`), 앱 내 `브릿지 꺼짐` 알림에서 자동 시작·버전 갱신
 - **Termux 리모트 (`claude remote-control` / `agy --remote-control`)**: 새 세션의 `이 폰에서 실행`으로 Termux에서 리모트 서버를 자동 기동하고, 끊긴 세션은 `재실행`으로 같은 폴더·대화에 다시 연결
 
 ### 세션 관리 & 멀티 에이전트

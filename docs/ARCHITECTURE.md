@@ -11,6 +11,7 @@
 |---|---|---|---|
 | AI에게 보내고 답 받기 (일반·오케 메인·서브·비교) | `agent/AgentGateway.kt` — 모든 요청의 한 통로. 앱 연결은 `agent/AppAgentPorts.kt` | 유지 | 2 완료 |
 | API·CLI 브리지 통신 | `network/AiApiClient.kt`, `network/GitBridgeClient.kt` | 유지 (메시지 전송은 `agent` 만 호출. 사용량·대화 목록·Git 은 화면이 아직 직접 호출) | 3 |
+| OpenCode 로컬 브릿지 | 브릿지 `/opencode`(`opencode run --format json`, 세션·모델·대화·목록), 앱 구분 `model/Connections.kt` 의 `bridgeKind()`/`autoDetectConnection`, 전송 `network/AiApiClient.kt` `sendRemoteControl`, 선택지 `ui/SettingsScreen.kt` | 유지 | - |
 | 질문 카드 확인, CLI 진행 확인, 모델·effort 전환 | `agent/AgentGateway.kt` | 유지 | 2 완료 |
 | 질문 표시·진행 줄·대화 주소 판정 (순수 함수) | `agent/WebText.kt` | 유지 | 2 완료 |
 | 중단된 작업의 진행 표시 정리 | `model/InterruptedMessages.kt` | 유지 | - |
@@ -19,7 +20,9 @@
 | 오케를 앱에 연결 | `orch/OrchEnv.kt` (구현은 `ui/MainScreen.kt` 의 `orchEnv`) | 유지 | - |
 | 폴더 오케 (배분·동시 실행·취합) | `orch/FolderOrchestrator.kt` (화면 연결은 `ui/MainScreen.kt`) | 유지 | - |
 | 오케 라운드 반복 | `FolderOrchestrator.run(round, presetPlan)`: 취합 답이 배분 JSON 이면(`planHasAssignments`) 다음 라운드 자동 실행(최대 `MAX_ROUNDS`=5). 질문 대기 서브·대기열이 있으면 멈춤. 서브가 질문에 답을 받고 끝나면 `MainScreen.trackSubAnswer` 가 `subAnsweredNote` 로 메인에 이어서 보냄 | 유지 | - |
-| 빌드·커밋은 메인만 | 서브 요청에 `AgentRequest.noShip`(폴더 오케 워커는 항상, 일반 대화는 `model.isOrchSub`) → `AiApiClient` 가 `no_ship` 을 보냄 → `scripts/mbta-bridge.py` 가 Claude CLI 에 `--disallowedTools`(`NO_SHIP_TOOLS`)와 규칙 글(`NO_SHIP_RULE`)을, agy 에는 규칙 글만 붙임 | 유지 | - |
+| 빌드·커밋은 메인만 | 서브 요청에 `AgentRequest.noShip`(폴더 오케 워커는 항상, 일반 대화는 `model.isOrchSub`) → `AiApiClient` 가 `no_ship` 을 보냄 → `scripts/mbta-bridge.py` 가 Claude CLI 에 `--disallowedTools`(`NO_SHIP_TOOLS`)와 규칙 글(`NO_SHIP_RULE`)을, agy·OpenCode 에는 규칙 글만 붙임 | 유지 | - |
+| 서브 번호 (흐름도 단계·세션카드 공통) | 순수 함수 `model/OrchSubNumbers.kt` `folderSubNumbers`(폴더 메인 제외, `createdAt`→id 순 1부터 고정). 흐름도 노드 표시 `ui/FlowLayout.kt` `flowOwnerLabel`, 카드 표시 `ui/FolderMainPending.kt` `SubNumberBadge`(세로 폴더 카드 줄 `MainScreen`, 가로 `LandscapeSidebar`) | 유지 | - |
+| 오케 서브 화면 입력 잠금 | `SessionPane(chatLocked)`: 채팅 입력창을 숨기고 질문이 있을 때만 질문창. 판정은 `MainScreen`(폴더 메인이 아니고 `isFolderOrch`) | 유지 | - |
 | 한 단계 = 한 서브 | `FlowChart.assign`(단계 담당 1명으로 교체), 계획 단계에서 `stepOwners` 로 기존 담당에게 몰아줌, 흐름도 탭은 `flowStepOwner` 로 선택 창 없이 바로 이동 | 유지 | - |
 | 세션 오케 → 폴더 오케 옮기기 | `model/OrchMigration.kt`(`migrateSessionOrch`, `subSessionFrom`), 앱 시작 시 `MainScreen` 에서 1회. 새 세션 창·세션 화면의 오케 버튼도 폴더 오케로 감. 예전 세션 오케 실행기(`OrchRunner`·`Conductor`)는 삭제됨 | 유지 | - |
 | 서브 자동 생성 (메인 계획의 `newWorkers`) | 해석 `FolderOrchestrator.parseNewWorkers`, AI·모델 선택 통로 `OrchEnv.pickNewWorkerModels`, 선택 창 `ui/FolderMainPickerDialog.kt` `WorkerModelPickerDialogs`(요청 줄 `MainScreen.workerPicks`) | 유지 | - |
