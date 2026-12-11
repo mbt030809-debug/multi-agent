@@ -4,7 +4,6 @@ import com.mbta.app.agent.AgentGateway
 import com.mbta.app.agent.AgentListener
 import com.mbta.app.agent.AgentRequest
 import com.mbta.app.chat.ChatRunState
-import com.mbta.app.chat.WikiLookup
 import com.mbta.app.chat.internalErrorText
 import com.mbta.app.data.SessionRepository
 import com.mbta.app.model.AgentSession
@@ -25,7 +24,6 @@ import com.mbta.app.model.stripAttMarker
 import com.mbta.app.model.usesHiddenWebBridge
 import com.mbta.app.model.webSessionKey
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -34,7 +32,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -50,7 +47,7 @@ data class FolderPlanItem(
 )
 
 data class FolderPlanView(
-    val state: String, // countdown, running, done, cancelled
+    val state: String, // running, done, cancelled
     val summary: String,
     val items: List<FolderPlanItem>
 )
@@ -108,7 +105,7 @@ object FolderPlanCodec {
 /**
  * 폴더 기반 오케스트레이션 실행기.
  * 같은 작업 폴더(`workDir`)에 속한 하위 세션들에게 역할을 배분하고,
- * 배분 미리보기 UI 를 보여준 뒤 1초 후 자동 실행한다.
+ * 배분 결과를 카드로 보여 주며 바로 실행한다.
  * 메인 세션을 정지하면 실행 중인 하위 세션도 함께 정지한다.
  */
 class FolderOrchestrator(
@@ -120,10 +117,6 @@ class FolderOrchestrator(
     private val cancelWeb: (String) -> Unit,
     private val cancelBridge: suspend (String) -> Unit
 ) {
-    fun runNow(mainSessionId: String) {
-        state.folderPlanSkipSignals[mainSessionId]?.complete(Unit)
-    }
-
     /** 웹에 질문 카드가 떠 있으면 새 지시를 보내지 못하므로, 답할 때까지(최대 [QUESTION_WAIT_MS]) 기다림 */
     private suspend fun waitWebQuestion(sessionId: String, webKey: String) {
         var waited = 0L
@@ -142,7 +135,6 @@ class FolderOrchestrator(
      * 같은 폴더라도 오케와 무관하게 쓰던 세션은 건드리지 않음
      */
     fun cancelFolder(mainSession: AgentSession) {
-        state.folderPlanSkipSignals.remove(mainSession.id)?.cancel()
         val trackedIds = state.folderActiveWorkerIds.remove(mainSession.id).orEmpty()
         val chart = repo.sessions.find { it.id == mainSession.id }?.flowChart ?: mainSession.flowChart
         val workers = folderCancelTargets(mainSession.id, trackedIds, chart, repo.sessions)
@@ -272,8 +264,7 @@ class FolderOrchestrator(
                             cliSessionId = live.cliSessionId,
                             effort = mainSession.selectedEffort,
                             skipPermissions = mainSession.skipPermissions,
-                            systemPrompt = mainRules,
-                            wikiTools = !isWebMain && env.wikiRagOn() && WikiLookup.hasNativeTools(effectiveMainConn)
+                            systemPrompt = mainRules
                         ),
                         object : AgentListener {
                             override fun onNotice(message: String, long: Boolean) = env.toast(message, long)
@@ -353,23 +344,12 @@ class FolderOrchestrator(
                     return@launch
                 }
 
-                // 1. 배분 미리보기 UI 표시 후 1초 대기 (즉시 실행 버튼으로 건너뛰기 가능)
-                var currentView = FolderPlanView(
-                    state = "countdown",
-                    summary = parsedPlan.summary.ifBlank { "${parsedPlan.items.size}개 세션에 작업 배분" },
-                    items = parsedPlan.items
-                )
-                updatePlaceholder(FolderPlanCodec.encode(currentView) + "\n\n⏳ 1초 뒤 자동 실행됩니다...")
-                val skipSignal = CompletableDeferred<Unit>()
-                state.folderPlanSkipSignals[mainSession.id] = skipSignal
-                withTimeoutOrNull(1000L) { skipSignal.await() }
-                state.folderPlanSkipSignals.remove(mainSession.id)
-
-                // 2. 실행 상태로 전환
+                // 1. 배분 결과를 실행 상태로 바로 표시
                 val planMutex = Mutex()
-                currentView = currentView.copy(
+                var currentView = FolderPlanView(
                     state = "running",
-                    items = currentView.items.map { it.copy(status = "running") }
+                    summary = parsedPlan.summary.ifBlank { "${parsedPlan.items.size}개 세션에 작업 배분" },
+                    items = parsedPlan.items.map { it.copy(status = "running") }
                 )
                 updatePlaceholder(FolderPlanCodec.encode(currentView) + "\n\n🔄 팀 세션이 작업 중입니다...")
                 state.folderActiveWorkerIds[mainSession.id] = currentView.items.map { it.sessionId }.toSet()
@@ -452,8 +432,7 @@ class FolderOrchestrator(
                                     cwd = wDir,
                                     cliSessionId = worker.cliSessionId,
                                     effort = worker.selectedEffort,
-                                    skipPermissions = worker.skipPermissions,
-                                    wikiTools = !isWebW && env.wikiRagOn() && WikiLookup.hasNativeTools(effWConn)
+                                    skipPermissions = worker.skipPermissions
                                 )
                                 // 웹 질문 카드는 그 세션 화면과 폴더 메인창의 질문창에 띄움 (일반 대화와 같은 방식)
                                 val wListener = object : AgentListener {
@@ -568,7 +547,6 @@ class FolderOrchestrator(
                         flowChart = s.flowChart?.stopRunning(placeholderId)
                     )
                 }
-                state.folderPlanSkipSignals.remove(mainSession.id)
                 state.folderActiveWorkerIds.remove(mainSession.id)
                 state.activeJobs.remove(mainSession.id)
                 state.sendingMap[mainSession.id] = false
@@ -584,7 +562,6 @@ class FolderOrchestrator(
                         flowChart = s.flowChart?.stopRunning(placeholderId)
                     )
                 }
-                state.folderPlanSkipSignals.remove(mainSession.id)
                 state.folderActiveWorkerIds.remove(mainSession.id)
                 state.activeJobs.remove(mainSession.id)
                 state.sendingMap[mainSession.id] = false

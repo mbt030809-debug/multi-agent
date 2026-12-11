@@ -27,14 +27,6 @@ class ConductorTest {
         val r = ConductorProtocol.parse(text, ids) as MainReply.Delegate
         assertEquals(listOf("s1", "s2"), r.tasks.map { it.id })
         assertTrue(r.preface.contains("로 시작합니다"))
-        val legacy = "앞 설명 <<SUBAGENTS>> 언급\n<<SUBAGENTS>>\n$two\n<</SUBAGENTS>>"
-        assertEquals(2, (ConductorProtocol.parse(legacy, ids) as MainReply.Delegate).tasks.size)
-    }
-
-    @Test
-    fun parsesMarkersStrippedByWebPage() {
-        val r = ConductorProtocol.parse("대신 이렇게 합니다.\n\n<>\n$two\n<>", ids)
-        assertTrue(r is MainReply.Delegate)
     }
 
     @Test

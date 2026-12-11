@@ -2,7 +2,6 @@ package com.mbta.app.chat
 
 import androidx.compose.runtime.mutableStateMapOf
 import com.mbta.app.model.ConnectionKind
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.sync.Mutex
 
@@ -15,8 +14,6 @@ internal class LiveWebRun(val webKey: String, val kind: ConnectionKind, val spli
 class ChatRunState {
     // ChatRunner 는 화면을 다시 그릴 때마다 새로 만들어지므로 전송 사이에 이어져야 하는 값은 여기에 둠
     internal val liveWebRuns = mutableMapOf<String, LiveWebRun>()
-    /** 위키 조회 안내를 이미 보낸 세션 (웹·브릿지 세션은 대화가 이어지므로 앱을 켠 뒤 한 번이면 됨) */
-    internal val wikiHinted = mutableSetOf<String>()
     /** 웹 세션에 전역 지침을 이미 주입한 세션 ID (첫 턴 1회만 주입) */
     internal val globalRulesSent = mutableSetOf<String>()
     /** 바로 보내기를 누른 순서대로 처리 */
@@ -31,8 +28,6 @@ class ChatRunState {
     val activeJobs = mutableStateMapOf<String, Job>()
     /** 서브 실행 작업 (실행 id 별) */
     val subagentJobsMap = mutableStateMapOf<String, Job>()
-    /** 폴더 배분 1초 카운트다운 즉시 실행 신호 (메인 세션 ID별) */
-    internal val folderPlanSkipSignals = mutableMapOf<String, CompletableDeferred<Unit>>()
     /** 폴더 오케스트레이션 실행 중인 하위 세션 ID 집합 (메인 세션 ID -> 하위 세션 ID 집합) */
     val folderActiveWorkerIds = mutableStateMapOf<String, Set<String>>()
     /** 웹 AI 의 질문 카드 (세션별 카드 JSON) */
@@ -54,9 +49,7 @@ class ChatRunState {
         liveWebRuns.remove(id)
         stopCounts.remove(id)
         sendNowLocks.remove(id)
-        wikiHinted.remove(id)
         globalRulesSent.remove(id)
-        folderPlanSkipSignals.remove(id)
         folderActiveWorkerIds.remove(id)
         // 다른 폴더 오케의 참여 서브 목록에서도 뺌
         folderActiveWorkerIds.entries.filter { id in it.value }.forEach { (main, ids) -> folderActiveWorkerIds[main] = ids - id }

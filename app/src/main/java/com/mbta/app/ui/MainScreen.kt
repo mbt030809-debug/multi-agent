@@ -480,7 +480,6 @@ fun MainScreen(
         override fun enabledConnections(): List<AiConnection> = connections.filter { it.enabled }
         override fun projectFor(session: AgentSession): Project = projectOf(session)
         override fun projectContextOn(): Boolean = true
-        override fun wikiRagOn(): Boolean = com.mbta.app.data.AppPrefs.isWikiRagEnabled(context)
         override fun currentActiveSessionId(): String = activeSessionId
         override fun toast(message: String, long: Boolean) = showToast(message, long)
         override fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) =
@@ -548,9 +547,6 @@ fun MainScreen(
         override suspend fun fetchGlobalRules(): String = loadGlobalRulesForSend()
         override suspend fun fetchSkillContent(name: String): String =
             GitBridgeClient.fetchGlobalSkill(name)?.content.orEmpty()
-        override fun wikiRagOn(): Boolean = com.mbta.app.data.AppPrefs.isWikiRagEnabled(context)
-        override suspend fun wikiContext(query: String, workDir: String, sessionId: String, explicit: Boolean): String =
-            if (wikiRagOn()) GitBridgeClient.fetchWikiContext(query, workDir.trimEnd('/').substringAfterLast('/'), sessionId, explicit) else ""
     }
     chatRunner = ChatRunner(sessionRepo, chatState, gateway, scope, chatEnv)
 
@@ -2006,9 +2002,6 @@ fun MainScreen(
                     onChangeMainAi = {
                         if (sendingMap[targetSess.id] == true) showToast("답변이 끝난 뒤 바꿔 주세요", false)
                         else mainPickerFolder = targetSess.groupFolderKey()
-                    },
-                    onRunFolderPlanNow = {
-                        folderOrchestrator.runNow(targetSess.id)
                     },
                     onStopSubagent = { runId -> stopSubagentRun(targetSess.id, runId) },
                     onResetSubagents = { resetSubConversations(targetSess.id) },

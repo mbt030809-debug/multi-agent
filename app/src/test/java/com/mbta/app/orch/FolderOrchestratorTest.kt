@@ -64,7 +64,6 @@ class FolderOrchestratorTest {
         override fun enabledConnections() = listOf(conn)
         override fun projectFor(session: AgentSession) = Project(id = "p", name = "p", workDir = "/d")
         override fun projectContextOn() = false
-        override fun wikiRagOn() = false
         override fun currentActiveSessionId() = "m"
         override fun toast(message: String, long: Boolean) {}
         override fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) { notices.add(title) }

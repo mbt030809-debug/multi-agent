@@ -374,7 +374,6 @@ fun SessionPane(
     availableFolders: List<String> = emptyList(),
     onUpdateSessionFolder: (String) -> Unit = {},
     onUpdateSessionRole: (role: String, pinnedByUser: Boolean) -> Unit = { _, _ -> },
-    onRunFolderPlanNow: () -> Unit = {},
     drafts: SessionDraftStore? = null,
     onStopSubagent: (String) -> Unit = {},
     onRetrySubagent: (String) -> Unit = {},
@@ -961,7 +960,6 @@ fun SessionPane(
                             inputText = if (inputText.isBlank()) quoted else "$inputText\n$quoted"
                         },
                         onA2UiAction = onSendMessage,
-                        onRunFolderPlanNow = onRunFolderPlanNow,
                         onStopSending = onCancelSending
                     )
                 }
@@ -2420,7 +2418,6 @@ private fun ChatBubble(
     onRetryLast: () -> Unit,
     onQuoteToInput: (String) -> Unit = {},
     onA2UiAction: (String) -> Unit = {},
-    onRunFolderPlanNow: () -> Unit = {},
     onStopSending: () -> Unit = {}
 ) {
     val showRawButton = com.mbta.app.data.AppPrefs.isRawViewEnabled(LocalContext.current)
@@ -2625,7 +2622,6 @@ private fun ChatBubble(
                             if (folderPlan != null) {
                                 FolderPlanCard(
                                     plan = folderPlan,
-                                    onRunNow = onRunFolderPlanNow,
                                     onStop = onStopSending
                                 )
                                 if (cleanBody.isNotEmpty()) Spacer(modifier = Modifier.height(6.dp))
@@ -2731,8 +2727,6 @@ private fun FormattedMessageContent(text: String, isCli: Boolean, fontScale: Flo
                 )
             } else if (!isCode) {
                 MarkdownText(body, fontScale)
-            } else if (lang.equals("mermaid", ignoreCase = true)) {
-                MermaidBlock(body)
             } else if (com.mbta.app.chat.A2UiParser.isA2UiBlock(lang, body) && com.mbta.app.data.AppPrefs.isA2UiRenderEnabled(LocalContext.current)) {
                 A2UiBlock(body, fontScale = fontScale, onAction = onA2UiAction)
             } else {
@@ -2864,7 +2858,6 @@ private fun Modifier.softTapEffect(color: androidx.compose.ui.graphics.Color, on
 @Composable
 private fun FolderPlanCard(
     plan: com.mbta.app.orch.FolderPlanView,
-    onRunNow: () -> Unit,
     onStop: () -> Unit
 ) {
     Surface(
@@ -2881,7 +2874,6 @@ private fun FolderPlanCard(
             ) {
                 Text(
                     text = when (plan.state) {
-                        "countdown" -> "⏳ 배분 미리보기 · 1초 후 자동 실행"
                         "running" -> "🔄 세션별 동시 실행 중"
                         "cancelled" -> "⛔ 중단됨"
                         else -> "✅ 배분 작업 완료"
@@ -2890,23 +2882,7 @@ private fun FolderPlanCard(
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
                 )
-                if (plan.state == "countdown") {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "지금 실행",
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.clickable { onRunNow() }
-                        )
-                        Text(
-                            text = "정지",
-                            fontSize = 10.5.sp,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.clickable { onStop() }
-                        )
-                    }
-                } else if (plan.state == "running") {
+                if (plan.state == "running") {
                     Text(
                         text = "전체 정지",
                         fontSize = 10.5.sp,
