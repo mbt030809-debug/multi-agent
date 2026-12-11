@@ -10,6 +10,8 @@ import com.mbta.app.data.SessionRepository
 import com.mbta.app.data.SessionStorage
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AiConnection
+import com.mbta.app.model.ChatMessage
+import com.mbta.app.model.MessageRole
 import com.mbta.app.model.ConnectionKind
 import com.mbta.app.model.FLOW_ASKING
 import com.mbta.app.model.FLOW_DONE
@@ -20,6 +22,8 @@ import com.mbta.app.model.FlowStep
 import com.mbta.app.model.FlowTask
 import com.mbta.app.model.Project
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
@@ -46,13 +50,23 @@ class FolderOrchestratorTest {
         override fun checkIntervalMs(key: String) = 5L
     }
 
-    /** 세션별로 정해 둔 답을 차례로 돌려줌. 답이 예외면 던짐 */
+    /** 세션별로 정해 둔 답을 차례로 돌려줌. 답이 예외면 던지고, HANG 이면 취소될 때까지 기다림 */
     private class ScriptedDirect(private val script: Map<String, MutableList<Any>>) : DirectPort {
         val requests = mutableListOf<AgentRequest>()
+        var running = 0
+        var maxRunning = 0
         override suspend fun send(request: AgentRequest): AgentReply {
             requests.add(request)
             val next = script[request.sessionId]?.removeFirstOrNull() ?: "(없음)"
             if (next is Exception) throw next
+            if (next == HANG) awaitCancellation()
+            running++
+            maxRunning = maxOf(maxRunning, running)
+            try {
+                delay(20)
+            } finally {
+                running--
+            }
             return AgentReply(next as String)
         }
         override suspend fun progress(sessionId: String): List<String> = emptyList()
@@ -60,6 +74,7 @@ class FolderOrchestratorTest {
 
     private class FakeEnv(private val conn: AiConnection) : OrchEnv {
         val notices = mutableListOf<String>()
+        val sent = mutableListOf<Pair<String, String>>()
         override fun connectionList() = listOf(conn)
         override fun enabledConnections() = listOf(conn)
         override fun projectFor(session: AgentSession) = Project(id = "p", name = "p", workDir = "/d")
@@ -68,7 +83,7 @@ class FolderOrchestratorTest {
         override fun toast(message: String, long: Boolean) {}
         override fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) { notices.add(title) }
         override fun recordReplyUsage(conn: AiConnection, reply: AgentReply) {}
-        override fun sendNextQueued(session: AgentSession, conn: AiConnection, prompt: String) {}
+        override fun sendNextQueued(session: AgentSession, conn: AiConnection, prompt: String) { sent.add(session.id to prompt) }
     }
 
     private fun session(id: String, main: Boolean = false, chart: FlowChart? = null) =
@@ -166,4 +181,67 @@ class FolderOrchestratorTest {
         assertEquals("일1\n\n일2", merged[0].task)
         assertEquals("s1", merged[0].stepId)
     }
+
+    private val twoWorkerPlan = """{"summary":"배분","assignments":[{"sessionId":"w1","task":"일1","stepId":""},{"sessionId":"w2","task":"일2","stepId":""}],"directAnswer":""}"""
+
+    @Test
+    fun stoppingOneWorkerKeepsOthersAndSummarizes() = runBlocking {
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(twoWorkerPlan, "요약"), "w1" to mutableListOf(HANG), "w2" to mutableListOf("완료"))
+        val f = Fixture(listOf(session("m", main = true), session("w1"), session("w2")), script, api, this)
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.direct.requests.any { it.sessionId == "w1" } && f.state.activeJobs["w1"] != null }
+        f.state.activeJobs["w1"]!!.cancel()
+        until { f.state.sendingMap["m"] == false }
+        val summary = f.direct.requests.last()
+        assertEquals("m", summary.sessionId)
+        assertTrue(summary.prompt.contains(WORKER_STOPPED))
+        assertTrue(summary.prompt.contains("완료"))
+        assertTrue(f.s("m").messages.last().content.contains("요약"))
+    }
+
+    @Test
+    fun webSettingsAppliedOnFirstMainRequestOnly() = runBlocking {
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(twoWorkerPlan, "요약"))
+        val old = ChatMessage(id = "o", role = MessageRole.USER, content = "예전 대화")
+        val main = session("m", main = true).copy(messages = listOf(old))
+        val f = Fixture(listOf(main, session("w1"), session("w2")), script, api, this)
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false }
+        val mainReqs = f.direct.requests.filter { it.sessionId == "m" }
+        assertEquals(listOf(true, false), mainReqs.map { it.applyWebSettings })
+    }
+
+    @Test
+    fun workerQueueIsSentAfterFolderRun() = runBlocking {
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(twoWorkerPlan, "요약"))
+        val f = Fixture(listOf(session("m", main = true), session("w1"), session("w2")), script, api, this)
+        f.state.queuedPromptsMap["w1"] = listOf("다음 글")
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false }
+        assertTrue(f.env.sent.contains("w1" to "다음 글"))
+        assertFalse(f.state.queuedPromptsMap.containsKey("w1"))
+    }
+
+    @Test
+    fun exceptionPathSendsMainQueue() = runBlocking {
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(IllegalStateException("x")))
+        val f = Fixture(listOf(session("m", main = true), session("w1")), script, api, this)
+        f.state.queuedPromptsMap["m"] = listOf("다음 지시")
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false }
+        assertTrue(f.env.sent.contains("m" to "다음 지시"))
+    }
+
+    @Test
+    fun cliWorkersInSameFolderRunOneAtATime() = runBlocking {
+        val cli = AiConnection(id = "a", name = "CLI", kind = ConnectionKind.TERMUX_CLI)
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(twoWorkerPlan, "요약"), "w1" to mutableListOf("끝1"), "w2" to mutableListOf("끝2"))
+        val f = Fixture(listOf(session("m", main = true), session("w1"), session("w2")), script, cli, this)
+        f.orch.run(f.s("m"), cli, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false }
+        assertEquals(2, f.direct.requests.count { it.sessionId.startsWith("w") })
+        assertEquals(1, f.direct.maxRunning)
+    }
 }
+
+private const val HANG = "__HANG__"
