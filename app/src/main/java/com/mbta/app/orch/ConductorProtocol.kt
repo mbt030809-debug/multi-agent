@@ -31,16 +31,11 @@ object ConductorProtocol {
 
     // 몸통 안에 여는 표시가 또 나오면 안 됨: 설명 글에 `[[SUBAGENTS]]` 를 먼저 언급한 뒤 진짜 블록을 쓰면, 첫 표시부터 잡혀 JSON 이 깨졌음
     private val markedBlock = Regex("\\[\\[SUBAGENTS]]((?:(?!\\[\\[SUBAGENTS]])[\\s\\S])*?)\\[\\[/SUBAGENTS]]", RegexOption.IGNORE_CASE)
-    private val legacyBlock = Regex("<<SUBAGENTS>>((?:(?!<<SUBAGENTS>>)[\\s\\S])*?)<</SUBAGENTS>>", RegexOption.IGNORE_CASE)
-    /** 웹 화면이 <<SUBAGENTS>> 의 태그 부분을 지워 "<>" 만 남긴 형태 */
-    private val strippedBlock = Regex("(?m)^[ \\t]*<>[ \\t]*$([\\s\\S]*?)^[ \\t]*<>[ \\t]*$")
-    private val openMarker = Regex("\\[\\[SUBAGENTS]]|<<SUBAGENTS>>", RegexOption.IGNORE_CASE)
+    private val openMarker = Regex("\\[\\[SUBAGENTS]]", RegexOption.IGNORE_CASE)
 
     fun parse(text: String, validIds: Set<String>): MainReply {
         // 지시문 예시를 따라 쓴 앞부분이 있을 수 있어 마지막 블록을 사용
         val match = markedBlock.findAll(text).lastOrNull()
-            ?: legacyBlock.findAll(text).lastOrNull()
-            ?: strippedBlock.findAll(text).lastOrNull()?.takeIf { looksLikeTasks(it.groupValues[1]) }
         if (match == null) {
             val open = openMarker.findAll(text).lastOrNull()
             return if (open != null && looksLikeTasks(text.substring(open.range.last + 1))) {
@@ -104,7 +99,7 @@ object ConductorProtocol {
 
     /** 생성 중 화면에 보여줄 때 지침 블록(아직 닫히지 않은 것 포함)은 숨김 */
     fun hideBlock(text: String): String {
-        var t = text.replace(markedBlock, "").replace(legacyBlock, "")
+        var t = text.replace(markedBlock, "")
         val open = openMarker.find(t)
         if (open != null) t = t.substring(0, open.range.first)
         return t.trim()
