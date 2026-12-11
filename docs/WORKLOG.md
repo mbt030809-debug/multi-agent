@@ -49,7 +49,7 @@
 - 세션 목록·대화·모델: `opencode.db` 의 `session_v2`·`session_message` 를 읽고(스키마가 다르면 `opencode session list/export` 로 대체), 모델은 `opencode models` 에서 읽음. `/commands` 는 빈 목록, `/quota` 는 미지원 안내
 - 앱: `bridgeKind()` 가 `/opencode` 를 `opencode` 로 구분, `autoDetectConnection`·기본 모델(CLI 기본값)·모델/effort 목록·`AiApiClient` 로컬 브릿지 판정에 반영. 설정의 `브릿지` 그룹과 로컬 브릿지 편집 창에 `OpenCode` 선택지 추가, 목록 아이콘 `OC`
 - 대화 다시 읽기: 시스템 규칙을 사용자 글 앞에 붙이는 대신 `[MBTA_USER_PROMPT]` 구분자로 잘라 내 앱 말풍선에는 실제 요청만 표시. `/start_job` 결과에 OpenCode 실제 세션 ID 를 `cli_session_id` 로 따로 담아 앱이 저장·미리보기·다시 열기에 사용
-- 시험: `tests/bridge/test_opencode.py` 6건, JS 128건 통과. `Connections.kt`+`OpenCodeBridgeTest` 는 로컬 `kotlinc` 로 컴파일해 4건 통과. 브릿지를 v34 로 재시작해 `/opencode` 새 대화·이어가기·세션 목록·대화·모델·쿼터·명령 응답과 앱과 같은 `/start_job`→`/job_status` 경로(`cli_session_id` 전달)를 curl 로 확인. **앱 APK 빌드·폰 화면 확인은 하지 않음**
+- 시험: `tests/bridge/test_opencode.py` 6건, JS 128건 통과. `Connections.kt`+`OpenCodeBridgeTest` 는 로컬 `kotlinc` 로 컴파일해 4건 통과. 브릿지를 v34 로 재시작해 `/opencode` 새 대화·이어가기·세션 목록·대화·모델·쿼터·명령 응답과 앱과 같은 `/start_job`→`/job_status` 경로(`cli_session_id` 전달)를 curl 로 확인. APK 는 GitHub Actions 런 48737422718 에서 빌드 성공(`~/storage/downloads/MbtA-0.8.72-test223.apk`). **폰 화면 확인은 하지 않음**
 
 ### 2026-12-10: 오케 서브 화면 입력창 숨김, 흐름도·세션카드에 서브 번호 (0.8.72-test223, 350)
 
