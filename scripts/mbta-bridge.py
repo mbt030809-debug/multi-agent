@@ -16,6 +16,7 @@ import os
 import re
 import hmac
 import secrets
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -23,7 +24,7 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 36
+BRIDGE_VERSION = 37
 
 
 
@@ -263,8 +264,9 @@ _FACT_RE = re.compile(r"^- \[f(\d+)\] (.*) \| 출처: (.*) \| (\d{4}-\d{2}-\d{2}
 
 
 def _wiki_clean(text):
-    """한 줄 형식을 깨는 줄바꿈·| ·~~ 를 걷음"""
-    return re.sub(r"\s+", " ", (text or "").replace("|", "/").replace("~~", "")).strip()
+    """한 줄 형식을 깨는 줄바꿈·| ·~~ 를 걷음 ([[페이지|별칭]] 링크 안의 | 는 둠)"""
+    text = re.sub(r"\[\[[^\[\]]*\]\]", lambda m: m.group(0).replace("|", "\x00"), text or "")
+    return re.sub(r"\s+", " ", text.replace("|", "/").replace("~~", "")).replace("\x00", "|").strip()
 
 
 def _wiki_path(page):
@@ -308,27 +310,136 @@ def wiki_record(page, fact, source, replaces=""):
         with open(tmp, "w", encoding="utf-8") as fh:
             fh.write("\n".join(lines) + "\n")
         os.replace(tmp, path)
-    return f"{name} 에 {new_id} 기록" + (f", {replaces.strip()} 종료" if replaces else "")
+    synced = wiki_git_sync(name)
+    return f"{name} 에 {new_id} 기록" + (f", {replaces.strip()} 종료" if replaces else "") + (f" ({synced})" if synced else "")
+
+
+_LINK_RE = re.compile(r"\[\[([^\[\]]+?)\]\]")
+
+
+def _wiki_links(text):
+    """[[페이지]]·[[페이지|별칭]]·[[페이지#제목]] 의 페이지 이름들 (순서 유지, 중복 제거)"""
+    out = []
+    for raw in _LINK_RE.findall(text or ""):
+        name = re.split(r"[|#]", raw, 1)[0].strip()
+        if name and name not in out:
+            out.append(name)
+    return out
+
+
+def _wiki_names():
+    return sorted(f[:-3] for f in os.listdir(WIKI_DIR) if f.endswith(".md")) if os.path.isdir(WIKI_DIR) else []
+
+
+def _wiki_text(name):
+    with open(os.path.join(WIKI_DIR, name + ".md"), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def wiki_backlinks(name):
+    """이 페이지를 [[링크]] 로 가리키는 다른 페이지들"""
+    want = name.strip().lower()
+    out = []
+    for other in _wiki_names():
+        if other.lower() == want:
+            continue
+        try:
+            if any(n.lower() == want for n in _wiki_links(_wiki_text(other))):
+                out.append(other)
+        except OSError:
+            pass
+    return out
+
+
+def wiki_pages():
+    """페이지 목록: 이름, 현재·끝난 사실 수"""
+    pages = []
+    for name in _wiki_names():
+        try:
+            facts = [m for m in map(_FACT_RE.match, _wiki_text(name).splitlines()) if m]
+        except OSError:
+            continue
+        ended = sum(1 for m in facts if m.group(5))
+        pages.append({"name": name, "current": len(facts) - ended, "ended": ended})
+    return pages
+
+
+def wiki_page(page):
+    """페이지 한 장을 줄 단위로 (사실 줄은 나눠서), 연결·역링크와 함께. 없으면 None"""
+    try:
+        name, path = _wiki_path(page)
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    except (ValueError, FileNotFoundError):
+        return None
+    lines = []
+    for line in text.splitlines():
+        m = _FACT_RE.match(line)
+        if m:
+            by = re.search(r"\| 대체: (f\d+)$", line)
+            lines.append({"id": f"f{m.group(1)}", "text": m.group(2).replace("~~", ""), "source": m.group(3),
+                          "start": m.group(4), "end": m.group(5) or "", "by": by.group(1) if by else ""})
+        elif line.strip() and line.strip() != f"# {name}":
+            lines.append({"text": line})
+    return {"name": name, "lines": lines, "links": _wiki_links(text), "backlinks": wiki_backlinks(name)}
+
+
+def _wiki_git(args, cwd, timeout=30):
+    return subprocess.run(["git", "-c", "safe.directory=*", "-c", "core.fileMode=false"] + args,
+                          cwd=cwd, capture_output=True, text=True, timeout=timeout)
+
+
+def wiki_git_sync(page_name):
+    """위키 폴더가 git 저장소 안이면 위키 폴더만 커밋하고, origin 이 있으면 뒤에서 푸시.
+    git 이 없거나 저장소가 아니면 아무것도 안 함. 실패해도 기록은 남고 다음 기록 때 함께 올라감."""
+    if os.environ.get("MBTA_WIKI_GIT", "1") == "0" or not shutil.which("git"):
+        return ""
+    try:
+        top = _wiki_git(["rev-parse", "--show-toplevel"], WIKI_DIR)
+        if top.returncode != 0:
+            return ""
+        root = top.stdout.strip()
+        ident = []
+        if not _wiki_git(["config", "user.email"], root).stdout.strip():
+            ident = ["-c", "user.name=MbtA 위키", "-c", "user.email=mbta-wiki@localhost"]
+        _wiki_git(["add", "-A", "--", WIKI_DIR], root)
+        done = _wiki_git(ident + ["commit", "-q", "-m", f"위키: {page_name}", "--", WIKI_DIR], root)
+        if done.returncode != 0:
+            return ""
+        if _wiki_git(["remote", "get-url", "origin"], root).returncode != 0:
+            return "git 커밋"
+        # 푸시는 기다리지 않음 (MCP 서버가 먼저 끝나도 이어지게 따로 띄움). 거절되면 받아서 다시 얹고 한 번 더, 꼬이면 되돌림
+        g = shlex.join(["git", "-c", "safe.directory=*", "-c", "core.fileMode=false"] + ident)
+        script = (f"{g} push -q origin HEAD || {{ {g} pull -q --rebase --autostash origin HEAD && {g} push -q origin HEAD"
+                  f" || {g} rebase --abort; }}")
+        subprocess.Popen(["sh", "-c", script], cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+        return "git 커밋·푸시 시작"
+    except (OSError, subprocess.SubprocessError):
+        return ""
 
 
 def wiki_read(page=""):
     """페이지 전문. 이름을 안 주거나 없으면 페이지 목록."""
     if page:
         try:
-            with open(_wiki_path(page)[1], encoding="utf-8") as fh:
-                return fh.read()
+            name, path = _wiki_path(page)
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read()
+            back = wiki_backlinks(name)
+            return text + (f"\n역링크: {', '.join(back)}\n" if back else "")
         except (FileNotFoundError, ValueError):
             pass
-    names = sorted(f[:-3] for f in os.listdir(WIKI_DIR) if f.endswith(".md")) if os.path.isdir(WIKI_DIR) else []
+    names = _wiki_names()
     head = f"'{page}' 페이지가 없습니다. " if page else ""
     return head + ("페이지: " + ", ".join(names) if names else "위키가 비어 있습니다")
 
 
-def wiki_search(query, limit=15):
-    """페이지 이름·사실에 검색어가 많이 든 순. 현재 사실을 끝난 사실보다 먼저."""
+def wiki_search_hits(query, limit=15):
+    """(끝남, -점수, 페이지, 줄) 목록. 페이지 이름·사실에 검색어가 많이 든 순, 현재 사실을 끝난 사실보다 먼저."""
     words = [w for w in (query or "").lower().split() if w]
     if not words or not os.path.isdir(WIKI_DIR):
-        return "일치하는 사실이 없습니다"
+        return []
     hits = []
     for f in sorted(os.listdir(WIKI_DIR)):
         if not f.endswith(".md"):
@@ -340,17 +451,21 @@ def wiki_search(query, limit=15):
                 if score:
                     hits.append((bool(m.group(5)), -score, f[:-3], line.strip()[2:]))
     hits.sort()
-    return "\n".join(f"{page} | {text}" for _, _, page, text in hits[:limit]) or "일치하는 사실이 없습니다"
+    return hits[:limit]
+
+
+def wiki_search(query, limit=15):
+    return "\n".join(f"{page} | {text}" for _, _, page, text in wiki_search_hits(query, limit)) or "일치하는 사실이 없습니다"
 
 
 WIKI_MCP_TOOLS = [
     {"name": "wiki_search", "description": "사용자 위키에서 사실을 찾는다. 이전 작업·결정·원인을 알아야 할 때만 쓴다. 끝난 사실(취소선)은 뒤에 나온다.",
      "inputSchema": {"type": "object", "properties": {"query": {"type": "string", "description": "검색어 (띄어쓰기로 여러 개)"}}, "required": ["query"]},
      "annotations": {"readOnlyHint": True}},
-    {"name": "wiki_read", "description": "위키 페이지 한 장을 읽는다. page 를 비우면 페이지 목록.",
+    {"name": "wiki_read", "description": "위키 페이지 한 장을 읽는다(이 페이지를 가리키는 역링크 포함). page 를 비우면 페이지 목록.",
      "inputSchema": {"type": "object", "properties": {"page": {"type": "string", "description": "페이지(주제) 이름"}}},
      "annotations": {"readOnlyHint": True}},
-    {"name": "wiki_record", "description": "확인한 사실 한 줄을 위키 페이지에 남긴다. 출처(파일·커밋·대화·URL)는 반드시 적는다. 예전 사실이 바뀌었으면 replaces 에 그 id(예: f2)를 주면 지우지 않고 종료일을 붙인다. 삭제는 못 한다.",
+    {"name": "wiki_record", "description": "확인한 사실 한 줄을 위키 페이지에 남긴다. 출처(파일·커밋·대화·URL)는 반드시 적는다. 예전 사실이 바뀌었으면 replaces 에 그 id(예: f2)를 주면 지우지 않고 종료일을 붙인다. 다른 페이지와 관계가 있으면 사실 안에 [[페이지]] 로 적는다. 삭제는 못 한다.",
      "inputSchema": {"type": "object", "properties": {
          "page": {"type": "string", "description": "페이지(주제) 이름. 없으면 새로 만든다"},
          "fact": {"type": "string", "description": "사실 한 줄"},
@@ -1956,6 +2071,23 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                     if not chunk:
                         break
                     self.wfile.write(chunk)
+        elif self.path.startswith("/wiki/"):
+            from urllib.parse import urlparse, parse_qs
+            u = urlparse(self.path)
+            qs = parse_qs(u.query)
+            if u.path == "/wiki/pages":
+                self._send_json(200, {"dir": WIKI_DIR, "pages": wiki_pages()})
+            elif u.path == "/wiki/page":
+                page = wiki_page((qs.get("name") or [""])[0])
+                if page is None:
+                    self._send_json(404, {"error": "페이지가 없습니다"})
+                else:
+                    self._send_json(200, page)
+            elif u.path == "/wiki/search":
+                hits = wiki_search_hits((qs.get("q") or [""])[0], limit=50)
+                self._send_json(200, {"results": [{"page": page, "line": text, "ended": ended} for ended, _, page, text in hits]})
+            else:
+                self._send_json(404, {"error": "Not found"})
         elif self.path.startswith("/progress"):
             from urllib.parse import urlparse, parse_qs
             qs = parse_qs(urlparse(self.path).query)
@@ -2121,6 +2253,15 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(200, {"cancelled": True})
             else:
                 self._send_json(200, {"cancelled": False})
+            return
+
+        if self.path == "/wiki/record":
+            try:
+                msg = wiki_record(str(data.get("page") or ""), str(data.get("fact") or ""),
+                                  str(data.get("source") or ""), str(data.get("replaces") or ""))
+                self._send_json(200, {"ok": True, "message": msg})
+            except (ValueError, OSError) as e:
+                self._send_json(400, {"ok": False, "error": str(e)})
             return
 
         if self.path == "/mkdir":

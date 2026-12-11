@@ -1,4 +1,5 @@
-"""가벼운 위키 시험: 출처 필수, 바뀐 사실은 종료일로 남김, 현재 사실 우선 검색, MCP 서버, claude 인자.
+"""가벼운 위키 시험: 출처 필수, 바뀐 사실은 종료일로 남김, 현재 사실 우선 검색, MCP 서버, claude 인자,
+연결·역링크, 앱용 HTTP 경로, git 동기화.
 
 실행: python3 -m unittest discover -s tests/bridge -v
 """
@@ -7,12 +8,16 @@ import http.server
 import importlib.util
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
+import urllib.error
+import urllib.parse
 import urllib.request
 
 ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
@@ -141,7 +146,7 @@ class ClaudeArgs(unittest.TestCase):
                 with urllib.request.urlopen(req, timeout=20) as r:
                     self.assertEqual(json.loads(r.read())["response"], "ok")
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=20) as r:
-                    self.assertEqual(json.loads(r.read()).get("version"), 36)
+                    self.assertEqual(json.loads(r.read()).get("version"), 37)
             finally:
                 server.shutdown()
                 server.server_close()
@@ -154,6 +159,148 @@ class ClaudeArgs(unittest.TestCase):
             i = argv.index("--allowedTools")
             self.assertEqual(argv[i + 1:i + 4], ["mcp__mbta_wiki__wiki_search", "mcp__mbta_wiki__wiki_read", "mcp__mbta_wiki__wiki_record"])
             self.assertEqual(argv[i + 4], "--dangerously-skip-permissions")
+
+
+class WikiLinksAndRoutes(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.old_dir = bridge.WIKI_DIR
+        bridge.WIKI_DIR = os.path.join(self.tmp.name, "wiki")
+        os.environ["MBTA_WIKI_GIT"] = "0"
+
+    def tearDown(self):
+        os.environ.pop("MBTA_WIKI_GIT", None)
+        bridge.WIKI_DIR = self.old_dir
+        self.tmp.cleanup()
+
+    def test_링크와_역링크(self):
+        bridge.wiki_record("앱", "설정은 [[브리지]] 에 저장, [[위키|별칭]]·[[브리지#포트]] 도 씀", "s")
+        bridge.wiki_record("브리지", "포트 8765", "s")
+        page = bridge.wiki_page("앱")
+        self.assertEqual(page["links"], ["브리지", "위키"])
+        self.assertEqual(bridge.wiki_page("브리지")["backlinks"], ["앱"])
+        self.assertIn("역링크: 앱", bridge.wiki_read("브리지"))
+        self.assertNotIn("역링크", bridge.wiki_read("앱"))
+
+    def test_페이지_줄_나누기와_목록(self):
+        bridge.wiki_record("p", "옛것", "s1")
+        bridge.wiki_record("p", "새것", "s2", replaces="f1")
+        with open(os.path.join(bridge.WIKI_DIR, "p.md"), "a", encoding="utf-8") as fh:
+            fh.write("메모 한 줄\n")
+        lines = bridge.wiki_page("p")["lines"]
+        self.assertEqual(lines[0], {"id": "f1", "text": "옛것", "source": "s1", "start": TODAY, "end": TODAY, "by": "f2"})
+        self.assertEqual(lines[1]["end"], "")
+        self.assertEqual(lines[2], {"text": "메모 한 줄"})
+        self.assertEqual(bridge.wiki_pages(), [{"name": "p", "current": 1, "ended": 1}])
+        self.assertIsNone(bridge.wiki_page("없음"))
+        self.assertIsNone(bridge.wiki_page("../밖"))
+
+    def test_http_경로(self):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), bridge.BridgeHandler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+
+        def post(body):
+            req = urllib.request.Request(base + "/wiki/record", data=json.dumps(body).encode(),
+                                         headers={"Content-Type": "application/json"}, method="POST")
+            try:
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    return r.status, json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read())
+
+        def get(path):
+            try:
+                with urllib.request.urlopen(base + path, timeout=20) as r:
+                    return r.status, json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read())
+        try:
+            self.assertEqual(post({"page": "브리지", "fact": "x"})[0], 400)  # 출처 없음
+            self.assertEqual(post({"page": "브리지", "fact": "포트 8765", "source": "s"}), (200, {"ok": True, "message": "브리지 에 f1 기록"}))
+            self.assertEqual(get("/wiki/pages")[1]["pages"], [{"name": "브리지", "current": 1, "ended": 0}])
+            q = urllib.parse.quote("브리지")
+            self.assertEqual(get(f"/wiki/page?name={q}")[1]["lines"][0]["text"], "포트 8765")
+            self.assertEqual(get("/wiki/page?name=%EC%97%86%EC%9D%8C")[0], 404)
+            self.assertEqual(get("/wiki/search?q=8765")[1]["results"], [{"page": "브리지", "line": f"[f1] 포트 8765 | 출처: s | {TODAY}~", "ended": False}])
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
+@unittest.skipUnless(shutil.which("git"), "git 없음")
+class WikiGitSync(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.old_dir = bridge.WIKI_DIR
+        self.vault = os.path.join(self.tmp.name, "vault")
+        bridge.WIKI_DIR = os.path.join(self.vault, "wiki")
+        os.makedirs(bridge.WIKI_DIR)
+        self.env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        self.saved = {k: os.environ.get(k) for k in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM")}
+        os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+
+    def tearDown(self):
+        for k, v in self.saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        bridge.WIKI_DIR = self.old_dir
+        self.tmp.cleanup()
+
+    def git(self, *args, cwd=None):
+        return subprocess.run(["git", *args], cwd=cwd or self.vault, capture_output=True, text=True, check=True).stdout
+
+    def test_저장소가_아니면_git_안_건드림(self):
+        self.assertEqual(bridge.wiki_record("p", "f", "s"), "p 에 f1 기록")
+        self.assertFalse(os.path.exists(os.path.join(self.vault, ".git")))
+
+    def test_위키_폴더만_커밋하고_푸시(self):
+        remote = os.path.join(self.tmp.name, "remote.git")
+        self.git("init", "-q", "--bare", remote, cwd=self.tmp.name)
+        self.git("init", "-q", "-b", "main")
+        self.git("remote", "add", "origin", remote)
+        with open(os.path.join(self.vault, "다른파일.md"), "w") as fh:
+            fh.write("손대지 말 것\n")
+        self.assertEqual(bridge.wiki_record("p", "f", "s"), "p 에 f1 기록 (git 커밋·푸시 시작)")
+        self.assertEqual(self.git("log", "--format=%s"), "위키: p\n")
+        self.assertEqual(self.git("show", "--name-only", "--format=", "HEAD"), "wiki/p.md\n")
+        self.assertIn("?? 다른파일.md", self.git("-c", "core.quotePath=false", "status", "--porcelain"))
+        for _ in range(100):  # 푸시는 뒤에서 돎
+            if subprocess.run(["git", "--git-dir", remote, "rev-parse", "main"], capture_output=True).returncode == 0:
+                break
+            time.sleep(0.1)
+        self.assertEqual(self.git("--git-dir", remote, "log", "--format=%s", "main"), "위키: p\n")
+
+    def test_원격이_앞서_있으면_받아서_얹고_푸시(self):
+        remote = os.path.join(self.tmp.name, "remote.git")
+        other = os.path.join(self.tmp.name, "other")
+        self.git("init", "-q", "--bare", "-b", "main", remote, cwd=self.tmp.name)
+        self.git("init", "-q", "-b", "main")
+        self.git("remote", "add", "origin", remote)
+        bridge.wiki_record("p", "f", "s")
+        self.wait_remote(remote, 1)
+        self.git("clone", "-q", remote, other, cwd=self.tmp.name)  # 다른 기기에서 먼저 올린 것
+        with open(os.path.join(other, "README.md"), "w") as fh:
+            fh.write("x\n")
+        self.git("add", "README.md", cwd=other)
+        self.git("-c", "user.name=o", "-c", "user.email=o@x", "commit", "-q", "-m", "다른 기기", cwd=other)
+        self.git("push", "-q", "origin", "main", cwd=other)
+        bridge.wiki_record("p", "g", "s")
+        self.wait_remote(remote, 3)
+        self.assertEqual(self.git("--git-dir", remote, "log", "--format=%s", "main"), "위키: p\n다른 기기\n위키: p\n")
+
+    def wait_remote(self, remote, n):
+        for _ in range(100):
+            r = subprocess.run(["git", "--git-dir", remote, "rev-list", "--count", "main"], capture_output=True, text=True)
+            if r.returncode == 0 and int(r.stdout) >= n:
+                return
+            time.sleep(0.1)
+
+    def test_원격이_없으면_커밋만(self):
+        self.git("init", "-q")
+        self.assertEqual(bridge.wiki_record("p", "f", "s"), "p 에 f1 기록 (git 커밋)")
 
 
 if __name__ == "__main__":

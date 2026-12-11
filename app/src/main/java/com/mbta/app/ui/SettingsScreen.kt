@@ -113,6 +113,7 @@ fun SettingsScreen(
     onCopyDiagnostics: () -> Unit = {},
     totalTokens: Long = 0L,
     onOpenTokenDashboard: () -> Unit = {},
+    onOpenWiki: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -726,7 +727,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 3. 데이터 · 사용량 (토큰)
+            // 3. 데이터 · 사용량 (토큰·위키)
             item {
                 SettingsSectionHeader("데이터 · 사용량")
 
@@ -752,6 +753,20 @@ fun SettingsScreen(
                                 modifier = Modifier.height(30.dp)
                             ) {
                                 Text("대시보드", fontSize = 11.sp)
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("위키", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                            OutlinedButton(
+                                onClick = onOpenWiki,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(30.dp)
+                            ) {
+                                Text("열기", fontSize = 11.sp)
                             }
                         }
                     }

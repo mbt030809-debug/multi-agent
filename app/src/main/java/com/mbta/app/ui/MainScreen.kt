@@ -224,6 +224,7 @@ fun MainScreen(
     // 눈알로 열면 그 세션의 웹 창을 보여줌. null 이면 로그인용 창
     var viewWebSession by remember { mutableStateOf<AgentSession?>(null) }
     var showTokenDashboard by remember { mutableStateOf(false) }
+    var showWiki by remember { mutableStateOf(false) }
     var showGlobalSearch by remember { mutableStateOf(false) }
     var showFolderOrchDialog by remember { mutableStateOf(false) }
     // 세션 전달의 요약이 실패하면 (요청, 실패한 AI, 이유) → 다른 AI 선택 창
@@ -532,6 +533,12 @@ fun MainScreen(
         override suspend fun fetchGlobalRules(): String = loadGlobalRulesForSend()
         override suspend fun fetchSkillContent(name: String): String =
             GitBridgeClient.fetchGlobalSkill(name)?.content.orEmpty()
+        override fun wikiOn(): Boolean = true
+        override suspend fun wikiSearch(query: String): String =
+            GitBridgeClient.wikiSearch(query)?.joinToString("\n") { "${it.page} | ${it.line}" }
+                ?: "위키를 읽지 못했습니다 (브리지 v${GitBridgeClient.WIKI_BRIDGE_VERSION} 이상이 켜져 있어야 함)"
+        override suspend fun wikiRecord(record: com.mbta.app.chat.WikiLookup.Record): String =
+            GitBridgeClient.wikiRecord(record.page, record.fact, record.source, record.replaces).second
     }
     chatRunner = ChatRunner(sessionRepo, chatState, gateway, scope, chatEnv)
 
@@ -1233,6 +1240,7 @@ fun MainScreen(
                     onLoginConnection = { conn -> loginConnection = conn },
                     totalTokens = totalTokensAll,
                     onOpenTokenDashboard = { showTokenDashboard = true },
+                    onOpenWiki = { showWiki = true },
                     onCopyDiagnostics = {
                         val baseLogs = webDiagnostics.getLogsText()
                         val activeWebKey = primarySession?.takeIf { ps ->
@@ -1969,6 +1977,10 @@ fun MainScreen(
                 )
             }
         }
+    }
+
+    if (showWiki) {
+        WikiDialog(onDismiss = { showWiki = false })
     }
 
     if (showTokenDashboard) {

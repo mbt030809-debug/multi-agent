@@ -87,6 +87,12 @@ class ChatRunnerTest {
         }
         override suspend fun cancelBridgeSession(sessionId: String) {}
         override val webCancelDelayMs = 0L
+        var wiki = false
+        val wikiQueries = mutableListOf<String>()
+        val wikiRecords = mutableListOf<WikiLookup.Record>()
+        override fun wikiOn() = wiki
+        override suspend fun wikiSearch(query: String): String { wikiQueries.add(query); return "브리지 | [f1] 포트 8765" }
+        override suspend fun wikiRecord(record: WikiLookup.Record): String { wikiRecords.add(record); return "기록" }
     }
 
     /** 웹 답을 시험이 조금씩 흘려보냄 */
@@ -734,5 +740,59 @@ class ChatRunnerTest {
         assertTrue(modelMismatch("opus", "claude-sonnet-5-5"))
         assertFalse(modelMismatch("sonnet", "claude-sonnet-5-5"))
         assertFalse(modelMismatch("", "claude-sonnet-5-5"))
+    }
+
+    @Test
+    fun wikiHintGoesToApiEveryTimeToBridgeCliOnceAndNotToClaudeCode() = runBlocking {
+        val apiF = Fixture(this, api)
+        apiF.env.wiki = true
+        repeat(2) { i ->
+            apiF.runner.send(apiF.session, api, "질문$i")
+            until { apiF.direct.replies.size == i + 1 }
+            assertTrue(apiF.direct.requests[i].prompt.startsWith(WikiLookup.HINT))
+            apiF.direct.replies[i].complete(AgentReply("답"))
+            until { apiF.state.sendingMap["s"] == false }
+        }
+
+        val agyF = Fixture(this, agy)
+        agyF.env.wiki = true
+        repeat(2) { i ->
+            agyF.runner.send(agyF.session, agy, "질문$i")
+            until { agyF.direct.replies.size == i + 1 }
+            agyF.direct.replies[i].complete(AgentReply("답"))
+            until { agyF.state.sendingMap["s"] == false }
+        }
+        assertTrue(agyF.direct.requests[0].prompt.startsWith(WikiLookup.HINT))
+        assertEquals("질문1", agyF.direct.requests[1].prompt)
+
+        val claudeF = Fixture(this, bridge)
+        claudeF.env.wiki = true
+        claudeF.runner.send(claudeF.session, bridge, "질문")
+        until { claudeF.direct.replies.size == 1 }
+        assertEquals("질문", claudeF.direct.requests[0].prompt)
+        claudeF.direct.replies[0].complete(AgentReply("답"))
+        until { claudeF.state.sendingMap["s"] == false }
+    }
+
+    @Test
+    fun wikiReadMarkerSendsResultOnceAndWriteMarkerRecords() = runBlocking {
+        val f = Fixture(this, agy)
+        f.env.wiki = true
+        f.runner.send(f.session, agy, "포트 몇이야")
+        until { f.direct.replies.size == 1 }
+        f.direct.replies[0].complete(AgentReply("[[WIKI: 브리지 포트]]"))
+        until { f.direct.replies.size == 2 }
+        assertEquals(listOf("브리지 포트"), f.env.wikiQueries)
+        assertTrue(f.direct.requests[1].prompt.startsWith("[위키 조회 결과: 브리지 포트]\n브리지 | [f1] 포트 8765"))
+        // 결과를 받고도 또 조회하면 되풀이하지 않음
+        f.direct.replies[1].complete(AgentReply("[[WIKI: 또]]"))
+        until { f.state.sendingMap["s"] == false }
+        assertEquals(1, f.env.wikiQueries.size)
+
+        f.runner.send(f.session, agy, "기록해")
+        until { f.direct.replies.size == 3 }
+        f.direct.replies[2].complete(AgentReply("남겼다\n[[WIKI+ 브리지 | 포트 9000, [[앱]] 이 씀 | 커밋 abc | f1]]"))
+        until { f.env.wikiRecords.size == 1 }
+        assertEquals(WikiLookup.Record("브리지", "포트 9000, [[앱]] 이 씀", "커밋 abc", "f1"), f.env.wikiRecords[0])
     }
 }
