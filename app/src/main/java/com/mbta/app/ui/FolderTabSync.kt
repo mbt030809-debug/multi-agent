@@ -23,6 +23,9 @@ internal fun folderBodyTarget(
  * 본문이 바뀐 뒤의 펼친 폴더 탭. 펼친 탭이 없으면 그대로(null).
  * 있으면 본문이 속한 폴더로 맞춤 (폴더 메인창이면 그 폴더, 단독 세션이면 접음)
  */
+/** 화면에 펼쳐 보일 폴더. 오케 폴더는 펼치지 않음(서브 탭 없이 흐름도에서 서브를 엶) */
+internal fun visibleExpandedFolder(expanded: String?, isOrch: (String) -> Boolean): String? = expanded?.takeUnless(isOrch)
+
 internal fun syncedExpandedFolder(
     expanded: String?,
     activeFolderKey: String?,
@@ -32,3 +35,14 @@ internal fun syncedExpandedFolder(
     if (expanded == null) return null
     return activeFolderKey ?: groups.find { g -> g.sessions.any { it.id == currentId } }?.folderKey
 }
+
+/**
+ * 폴더가 오케인지: 폴더 메인창이 있고 메인 AI 를 골랐으면(또는 예전 대화가 있으면) 오케.
+ * 메인이 없으면 같은 폴더 세션 모음일 뿐이고, 메인창 입력은 메인을 정하기 전까지 막힘
+ */
+internal fun isFolderOrch(main: AgentSession?): Boolean =
+    main != null && main.isFolderMain && (main.mainAiChosen || main.messages.isNotEmpty())
+
+/** 질문 답을 받은 서브가 일을 마쳤을 때 메인에게 자동으로 보내는 글 */
+internal fun subAnsweredNote(subTitle: String, result: String): String =
+    "[자동] 서브 '$subTitle' 가 질문에 답을 받고 작업을 마쳤습니다. 결과를 취합해 남은 작업을 이어서 진행하세요.\n\n[서브 결과]\n${result.take(2500)}"

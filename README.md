@@ -10,7 +10,7 @@
 ### 멀티 AI 연결
 - **API 연결**: Claude API, OpenAI(ChatGPT) API, Gemini API 직접 호출
 - **숨은 웹뷰 원격 연결**: Claude, ChatGPT, Gemini, Claude Code 웹(`claude.ai/code`) 및 Remote 웹 세션을 세션별 독립 WebView로 연결해 네이티브 채팅 UI로 사용 (실시간 갱신, 작업 중 상태 표시, 모델·effort 전환, Claude Code 웹 기록 API 읽기)
-- **로컬 브릿지 (`127.0.0.1:8765`, `scripts/mbta-bridge.py`)**: Termux의 Claude Code(`/claude`), Antigravity CLI(`/agy`), 셸 명령 연동, 세션별 대화 이어가기(`--resume`), 슬래시 명령·스킬 목록(`/commands`), 사용량 조회(`/quota`), 앱 내 `브릿지 꺼짐` 알림에서 자동 시작·버전 갱신
+- **로컬 브릿지 (`127.0.0.1:8765`, `scripts/mbta-bridge.py`)**: Termux의 Claude Code(`/claude`), Antigravity CLI(`/agy`), OpenCode(`/opencode`), 셸 명령 연동, 세션별 대화 이어가기(`--resume`), 슬래시 명령·스킬 목록(`/commands`), 사용량 조회(`/quota`), 앱 내 `브릿지 꺼짐` 알림에서 자동 시작·버전 갱신
 - **Termux 리모트 (`claude remote-control` / `agy --remote-control`)**: 새 세션의 `이 폰에서 실행`으로 Termux에서 리모트 서버를 자동 기동하고, 끊긴 세션은 `재실행`으로 같은 폴더·대화에 다시 연결
 
 ### 세션 관리 & 멀티 에이전트
@@ -21,7 +21,7 @@
 
 ### 대화 UI & 렌더링
 - **선택지 패널 & 질문 카드**: 웹 질문 카드·선택지·권한 승인 요청을 입력창 위 패널로 표시(`✎ 기타` 선택 시에만 키보드 표시), 연결 끊김·답변 멈춤·질문·권한 알림을 `NoticeBar`로 통일
-- **수식·다이어그램·파일 카드**: LaTeX 수식 렌더링(`jlatexmath-android`), `file://` 링크 및 로컬 브릿지 생성 이미지·파일 카드 표시
+- **수식·A2UI·파일 카드**: LaTeX 수식 렌더링(`jlatexmath-android`), 다이어그램·흐름도·비교는 A2UI(`a2ui` 코드 블록 → Card/List/VegaChart 등 네이티브 화면), `file://` 링크 및 로컬 브릿지 생성 이미지·파일 카드 표시
 
 ### 안정성 & 진단
 - **크래시 리포트**: JVM 예외로 앱이 종료되면 오류 기록을 저장해 다음 실행 시 오류 화면에 표시하고 다운로드 폴더에 `mbta-crash.txt`로 저장. CI 빌드 시 R8 `mapping.txt` 아티팩트를 함께 업로드

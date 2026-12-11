@@ -22,6 +22,8 @@ class ChatRunState {
     internal val stopCounts = mutableMapOf<String, Int>()
     /** 세션별 전송 중 여부 */
     val sendingMap = mutableStateMapOf<String, Boolean>()
+    /** 컨텍스트 압축 중인 세션 → 시작 시각(ms). 알림 줄 표시와 오케가 압축 끝나길 기다리는 데 씀 */
+    val compactingSince = mutableStateMapOf<String, Long>()
     /** 세션별 대기열 (전송 중에 들어온 메시지) */
     val queuedPromptsMap = mutableStateMapOf<String, List<String>>()
     /** 세션별 진행 중인 전송 작업 */
@@ -48,6 +50,7 @@ class ChatRunState {
         unreadDoneSessions.remove(id)
         liveWebRuns.remove(id)
         stopCounts.remove(id)
+        compactingSince.remove(id)
         sendNowLocks.remove(id)
         globalRulesSent.remove(id)
         folderActiveWorkerIds.remove(id)

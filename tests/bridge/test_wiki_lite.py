@@ -141,7 +141,7 @@ class ClaudeArgs(unittest.TestCase):
                 with urllib.request.urlopen(req, timeout=20) as r:
                     self.assertEqual(json.loads(r.read())["response"], "ok")
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=20) as r:
-                    self.assertEqual(json.loads(r.read()).get("version"), 35)
+                    self.assertEqual(json.loads(r.read()).get("version"), 36)
             finally:
                 server.shutdown()
                 server.server_close()

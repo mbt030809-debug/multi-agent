@@ -11,18 +11,27 @@
 |---|---|---|---|
 | AI에게 보내고 답 받기 (일반·오케 메인·서브·비교) | `agent/AgentGateway.kt` — 모든 요청의 한 통로. 앱 연결은 `agent/AppAgentPorts.kt` | 유지 | 2 완료 |
 | API·CLI 브리지 통신 | `network/AiApiClient.kt`, `network/GitBridgeClient.kt` | 유지 (메시지 전송은 `agent` 만 호출. 사용량·대화 목록·Git 은 화면이 아직 직접 호출) | 3 |
+| OpenCode 로컬 브릿지 | 브릿지 `/opencode`(`opencode run --format json`, 세션·모델·대화·목록), 앱 구분 `model/Connections.kt` 의 `bridgeKind()`/`autoDetectConnection`, 전송 `network/AiApiClient.kt` `sendRemoteControl`, 선택지 `ui/SettingsScreen.kt` | 유지 | - |
 | 질문 카드 확인, CLI 진행 확인, 모델·effort 전환 | `agent/AgentGateway.kt` | 유지 | 2 완료 |
 | 질문 표시·진행 줄·대화 주소 판정 (순수 함수) | `agent/WebText.kt` | 유지 | 2 완료 |
 | 중단된 작업의 진행 표시 정리 | `model/InterruptedMessages.kt` | 유지 | - |
+| 컨텍스트 압축 (세션 하나·폴더 팀 전체·오케 종료 뒤 자동) | 실행 `chat/SessionCompactor.kt`, 판정·요약 글 `chat/ContextCompaction.kt` | 유지 | - |
 | 일반 대화의 대기열·중지·재시도·알림 | `chat/ChatRunner.kt` (화면 연결은 `ui/MainScreen.kt` 의 `ChatEnv`) | 유지 | 3-2 완료 |
-| 오케 지휘 규칙·반복 | `orch/Conductor.kt`, `orch/ConductorProtocol.kt` | 유지 | - |
-| 오케를 앱에 연결 (서브 대화·상태) | `orch/OrchRunner.kt` (화면 연결은 `ui/MainScreen.kt` 의 `OrchEnv`) | 유지 | 3 완료 |
-| 폴더 오케 (배분·동시 실행·취합) | `orch/FolderOrchestrator.kt` (화면 연결은 `ui/MainScreen.kt`). 같은 폴더 CLI 서브는 하나씩, 서브 하나만 정지하면 나머지로 취합 | 유지 | - |
-| 폴더 탭 펼침 ↔ 본문 세션 맞추기 | `ui/FolderTabSync.kt`(`folderBodyTarget`, `syncedExpandedFolder`), 화면 연결은 `ui/MainScreen.kt` 의 `showFolderBody`·`clickFolder` | 유지 | - |
+| 오케를 앱에 연결 | `orch/OrchEnv.kt` (구현은 `ui/MainScreen.kt` 의 `orchEnv`) | 유지 | - |
+| 폴더 오케 (배분·동시 실행·취합) | `orch/FolderOrchestrator.kt` (화면 연결은 `ui/MainScreen.kt`) | 유지 | - |
+| 오케 라운드 반복 | `FolderOrchestrator.run(round, presetPlan)`: 취합 답이 배분 JSON 이면(`planHasAssignments`) 다음 라운드 자동 실행(최대 `MAX_ROUNDS`=5). 질문 대기 서브·대기열이 있으면 멈춤. 서브가 질문에 답을 받고 끝나면 `MainScreen.trackSubAnswer` 가 `subAnsweredNote` 로 메인에 이어서 보냄 | 유지 | - |
+| 빌드·커밋은 메인만 | 서브 요청에 `AgentRequest.noShip`(폴더 오케 워커는 항상, 일반 대화는 `model.isOrchSub`) → `AiApiClient` 가 `no_ship` 을 보냄 → `scripts/mbta-bridge.py` 가 Claude CLI 에 `--disallowedTools`(`NO_SHIP_TOOLS`)와 규칙 글(`NO_SHIP_RULE`)을, agy·OpenCode 에는 규칙 글만 붙임 | 유지 | - |
+| 서브 번호 (흐름도 단계·세션카드 공통) | 순수 함수 `model/OrchSubNumbers.kt` `folderSubNumbers`(폴더 메인 제외, `createdAt`→id 순 1부터 고정). 흐름도 노드 표시 `ui/FlowLayout.kt` `flowOwnerLabel`, 카드 표시 `ui/FolderMainPending.kt` `SubNumberBadge`(세로 폴더 카드 줄 `MainScreen`, 가로 `LandscapeSidebar`) | 유지 | - |
+| 오케 서브 화면 입력 잠금 | `SessionPane(chatLocked)`: 채팅 입력창을 숨기고 질문이 있을 때만 질문창. 판정은 `MainScreen`(폴더 메인이 아니고 `isFolderOrch`) | 유지 | - |
+| 한 단계 = 한 서브 | `FlowChart.assign`(단계 담당 1명으로 교체), 계획 단계에서 `stepOwners` 로 기존 담당에게 몰아줌, 흐름도 탭은 `flowStepOwner` 로 선택 창 없이 바로 이동 | 유지 | - |
+| 세션 오케 → 폴더 오케 옮기기 | `model/OrchMigration.kt`(`migrateSessionOrch`, `subSessionFrom`), 앱 시작 시 `MainScreen` 에서 1회. 새 세션 창·세션 화면의 오케 버튼도 폴더 오케로 감. 예전 세션 오케 실행기(`OrchRunner`·`Conductor`)는 삭제됨 | 유지 | - |
+| 서브 자동 생성 (메인 계획의 `newWorkers`) | 해석 `FolderOrchestrator.parseNewWorkers`, AI·모델 선택 통로 `OrchEnv.pickNewWorkerModels`, 선택 창 `ui/FolderMainPickerDialog.kt` `WorkerModelPickerDialogs`(요청 줄 `MainScreen.workerPicks`) | 유지 | - |
+| 폴더/오케 구분 (메인 있으면 오케) | 판정 `ui/FolderTabSync.kt` `isFolderOrch`, 아이콘·메인 없는 메인창 `ui/FolderMainPending.kt` | 유지 | - |
+| 폴더 탭 펼침 ↔ 본문 세션 맞추기 (오케 폴더는 펼치지 않음, 서브는 흐름도에서 엶) | `ui/FolderTabSync.kt`(`folderBodyTarget`, `syncedExpandedFolder`, `visibleExpandedFolder`), 서브 화면 '← 메인'·질문 바로가기 `ui/FolderMainPending.kt`, 화면 연결은 `ui/MainScreen.kt` 의 `showFolderBody`·`clickFolder` | 유지 | - |
 | 폴더 정지 범위 | `FolderOrchestrator.cancelFolder` → 순수 함수 `folderCancelTargets`(이번 오케 참여 서브 ∪ 흐름 차트에서 진행 중·질문 대기인 서브). 같은 폴더의 무관한 세션은 멈추지 않음. 이미 응답 중인 서브에는 배분하지 않고 메인 취합에 알림(`WORKER_BUSY`) | 유지 | - |
 | 세션 삭제 정리 | `ui/MainScreen.kt` `deleteSession` 이 실행 중이면 `ChatRunner.cancelSessionTask` 후 `ChatRunState.forgetSession`(작업 취소·세션별 상태 비움) | 유지 | - |
-| 예상 밖 예외 | `ChatRunner`(일반 전송)·`FolderOrchestrator.run`·`OrchRunner` 실행 코루틴이 취소는 다시 던지고 그 밖의 예외는 잡아 전송 중 표시를 풀고 `internalErrorText`(예외 종류 이름만, 메시지 미포함) 오류를 남김. 오케 둘은 그 뒤 대기열 다음 글을 보냄 | 유지 | - |
-| 프로젝트 흐름 차트 (폴더당 1개) | 데이터·상태·변경 규칙 `model/FlowChart.kt`, 메인 AI 안내·답 읽기 `orch/FlowPatchParser.kt`, 화면 `ui/FlowChartPanel.kt`(작은 보기[확대 창도 같은 폭·같은 배치를 `flowPlan` 한 번 계산해 배율만 키움, 높이 상한 160dp 안에 내용을 배율로 줄여 맞춤, 최소 0.75배]·두 손가락 확대 창·차트·단계별 수정 날짜·흰 연결선), 줄 나눔·한 열 최대 3개 쌓기·연결선 경로(`flowRoutes`: 선마다 틈 통로 배정, 노드에서 간격 유지, 다른 관계 선분 비공유)·노드 높이·노드 폭·맞춤 배율·날짜 서식 계산 `ui/FlowLayout.kt`, 저장은 폴더 메인 세션 | 유지 | - |
+| 예상 밖 예외 | `ChatRunner`(일반 전송)·`FolderOrchestrator.run` 실행 코루틴이 취소는 다시 던지고 그 밖의 예외는 잡아 전송 중 표시를 풀고 `internalErrorText`(예외 종류 이름만, 메시지 미포함) 오류를 남김 | 유지 | - |
+| 프로젝트 흐름 차트 (폴더당 1개) | 데이터·상태·변경 규칙 `model/FlowChart.kt`, 메인 AI 안내·답 읽기 `orch/FlowPatchParser.kt`, 화면 `ui/FlowChartPanel.kt`(작은 보기[제목 1줄 + 세션 줄 노드. 확대 창은 같은 나무 배치를 원래 크기·제목 3줄·날짜 줄로 그림, 폭·높이 상한 160dp 안에 아래 한도 없이 배율로 줄여 맞춤, 스크롤 없음]·두 손가락 확대 창·차트·단계별 수정 날짜·흰 연결선), 손그림 방식 나무 배치(`flowTreeLayout`: 첫 갈래는 같은 줄, 나머지는 아래 빈 줄)·연결선 경로(`flowRoutes`: 선마다 틈 통로 배정, 노드에서 간격 유지, 다른 관계 선분 비공유)·노드 높이·맞춤 배율·날짜 서식 계산 `ui/FlowLayout.kt`, 저장은 폴더 메인 세션 | 유지 | - |
 | 세션 전달 (요약 → 다른 세션에 전달, 원래 대화 유지) | `chat/HandoffRunner.kt`, `chat/HandoffText.kt`, 창은 새 세션 창 + `ui/TransferUi.kt` | 유지 | - |
 | 웹·CLI 에서 다시 읽은 대화를 앱 대화에 반영 | `chat/RemoteMerge.kt`, 읽는 시점은 `ui/MainScreen.kt` | 유지 | - |
 | 가벼운 위키 (주제별 md, 사실마다 출처·시작일, 바뀐 사실은 종료일로 남김. Claude CLI 호출에 MCP 도구로 항상 붙음) | `scripts/mbta-bridge.py` 의 `wiki_record`·`wiki_search`·`wiki_read`·`--wiki-mcp`, 폴더 `MbtA-Vault/wiki/`(`MBTA_WIKI` 로 바꿈) | 유지 | - |
@@ -39,7 +48,7 @@
 | 새 리모트 세션의 폰 서버 켜기 (Termux `RUN_COMMAND`) | `util/TermuxRemote.kt`, 실행 스크립트 `assets/mbta-rc.sh`, 설정 화면 `ui/PhoneRemoteOption.kt` | 유지 | - |
 | 웹의 작업 중 상태 표시 | 읽기 `HeadlessWebBridge` 의 `ACTIVITY_JS`, 표시 `ui/WebActivityBar.kt`, 상태 `ChatRunState.webActivityMap` | 유지 | - |
 | 웹의 질문 카드 | 상태는 `ChatRunState.webQuestionMap` 하나 (대화 글에 저장하지 않음). 보내는 중에는 `agent/AgentGateway`, 그 밖에는 `ui/MainScreen.kt` 의 1초 확인이 읽음. 카드가 있으면 새 글은 `chat/ChatRunner` 가 대기열에 보관. 닫는 것은 사용자의 답·`건너뛰기`뿐 | 유지 | - |
-| 폴더 하위 세션의 질문 | 웹 카드는 워커가 `FolderOrchestrator` 에서 `webQuestionMap` 에 올리고(보내기 전 남은 카드는 답할 때까지 대기), CLI·API `<<ASK>>` 는 흐름 차트 `FLOW_ASKING`. 어느 것을 폴더 메인창에 보일지는 `chat/WorkerQuestionPick.kt`(이번 오케 참여 서브·차트 질문 대기만 통과, 메인 자신의 질문이 있으면 그 뒤로 미룸. 웹 질문도 차트에 질문 대기로 표시), 보이는 곳은 메인창 `SessionPane` 의 질문 패널(`workerQuestion`), 답은 `chat/WorkerQuestionAnswerer` 가 그 서브로 바로 보냄(메인 AI 를 거치지 않음). 팝업은 없음 |
+| 폴더 하위 세션의 질문 | 웹 카드는 워커가 `FolderOrchestrator` 에서 `webQuestionMap` 에 올리고(보내기 전 남은 카드는 답할 때까지 대기), CLI·API `<<ASK>>` 는 흐름 차트 `FLOW_ASKING`. 어느 것을 폴더 메인창에 보일지는 `chat/WorkerQuestionPick.kt`(이번 오케 참여 서브·차트 질문 대기만 통과, 메인 자신의 질문이 있으면 그 뒤로 미룸. 웹 질문도 차트에 질문 대기로 표시. 답 속 질문 표식 읽기 `askJsonOf`), 메인창에는 바로가기(`SubQuestionBar`)만 보이고 답은 그 서브 화면에서 함(CLI 는 `MainScreen.trackSubAnswer` 가 흐름도 단계 상태를 맞춤).  |
 | 입력창 위 알림 줄의 모양 (연결 끊김·답변 멈춤·질문·권한) | `ui/NoticeBar.kt` — 새 알림 줄도 이것을 씀 | 유지 | - |
 | Antigravity(agy) 리모트 켜기·`재실행`·켜짐 확인 | `assets/mbta-agy.sh` (Claude Code 는 `mbta-rc.sh`), 호출은 `util/TermuxRemote.kt` | 유지 | - |
 | 로컬 브릿지 켜기 (`브릿지 꺼짐` 줄의 `켜기`) | `assets/mbta-bridge.sh`, `ui/ReconnectBar.kt` 의 `BridgeBar` | 유지 | - |

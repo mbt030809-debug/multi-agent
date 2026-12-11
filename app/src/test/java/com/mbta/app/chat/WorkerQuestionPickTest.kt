@@ -2,6 +2,7 @@ package com.mbta.app.chat
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WorkerQuestionPickTest {
@@ -76,5 +77,22 @@ class WorkerQuestionPickTest {
         assertNull(questionForPanel("{main}", w))
         assertEquals(w, questionForPanel(null, w))
         assertNull(questionForPanel(null, null))
+    }
+
+    private val askJson = """{"questions":[{"question":"무엇을 할까요?","options":["가","나"],"multiSelect":false},{"question":"어느 쪽?","options":[{"label":"왼쪽","description":"좌"},"오른쪽"],"multiSelect":true}]}"""
+    private fun withAsk(json: String) = "<<ASK>>$json<</ASK>>"
+
+    @Test
+    fun `답에 든 질문 표식에서 질문과 선택지를 읽는다`() {
+        val content = "❓ 서브 세션이 사용자 질문으로 멈췄습니다\n<<ASK>>$askJson<</ASK>>"
+        assertEquals(askJson, askJsonOf(content))
+        assertNull(askJsonOf("그냥 답"))
+        val q0 = parseAskMarker(withAsk(askJson), 0)!!
+        assertEquals("(1/2) 무엇을 할까요?", q0.title)
+        assertEquals(listOf("가", "나"), q0.options)
+        assertEquals(2, q0.total)
+        val q1 = parseAskMarker(withAsk(askJson), 1)!!
+        assertEquals(listOf("왼쪽 — 좌", "오른쪽"), q1.options)
+        assertTrue(q1.multiSelect)
     }
 }

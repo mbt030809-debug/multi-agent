@@ -1,5 +1,6 @@
 pub mod a2ui;
 pub mod math;
+pub mod mermaid;
 pub mod common;
 pub mod dialogs;
 pub mod file_picker;

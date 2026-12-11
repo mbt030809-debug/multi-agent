@@ -35,3 +35,7 @@ internal fun pickWorkerQuestion(
 
 /** 메인 자신의 질문이 있으면 서브 질문은 그 뒤로 미룸 (한 패널에 하나씩, 메인 우선) */
 internal fun questionForPanel(mainCard: String?, worker: WorkerQ?): WorkerQ? = if (mainCard != null) null else worker
+
+/** 메시지 끝의 질문 표식(`<<ASK>>{json}<</ASK>>`)의 JSON. 없으면 null */
+internal fun askJsonOf(content: String): String? =
+    com.mbta.app.agent.askMarkerRegex.findAll(content).lastOrNull()?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }

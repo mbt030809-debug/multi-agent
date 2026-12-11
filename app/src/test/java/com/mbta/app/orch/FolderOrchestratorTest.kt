@@ -84,6 +84,15 @@ class FolderOrchestratorTest {
         override fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) { notices.add(title) }
         override fun recordReplyUsage(conn: AiConnection, reply: AgentReply) {}
         override fun sendNextQueued(session: AgentSession, conn: AiConnection, prompt: String) { sent.add(session.id to prompt) }
+        /** 새 서브 선택: 정해 두면 그 모델, 아니면 기본(메인) */
+        var pickModel: String? = null
+        val picked = mutableListOf<List<NewWorkerSpec>>()
+        override suspend fun pickNewWorkerModels(
+            mainSessionId: String, specs: List<NewWorkerSpec>, mainConn: AiConnection, mainModel: String
+        ): List<Pair<AiConnection, String>> {
+            picked.add(specs)
+            return specs.map { mainConn to (pickModel ?: mainModel) }
+        }
     }
 
     private fun session(id: String, main: Boolean = false, chart: FlowChart? = null) =
@@ -180,6 +189,119 @@ class FolderOrchestratorTest {
         assertEquals(listOf("w1", "w2"), merged.map { it.sessionId })
         assertEquals("일1\n\n일2", merged[0].task)
         assertEquals("s1", merged[0].stepId)
+    }
+
+    @Test
+    fun sameWorkerKeepsAllItsSteps() {
+        val a = FolderPlanItem("w1", "w1", "r", "API", "일1", stepId = "s1")
+        val b = FolderPlanItem("w1", "w1", "r", "API", "일2", stepId = "s2")
+        val c = FolderPlanItem("w1", "w1", "r", "API", "일3", stepId = "s1")
+        val merged = mergeSameWorker(listOf(a, b, c)).single()
+        assertEquals(listOf("s1", "s2"), merged.chartSteps())
+        assertEquals(listOf(""), FolderPlanItem("w", "w", "r", "API", "일").chartSteps())
+    }
+
+    @Test
+    fun newWorkersAreParsedWithoutBlankOrDuplicateKeysAndCapped() {
+        val many = (1..9).joinToString(",") { """{"key":"n$it","title":"t$it","role":"r$it"}""" }
+        val raw = """```json
+{"newWorkers":[{"key":"","title":"x"},{"key":"a","title":"가","role":"화면"},{"key":"a","title":"중복"},$many],"assignments":[]}
+```"""
+        val specs = parseNewWorkers(raw)
+        assertEquals(MAX_NEW_WORKERS, specs.size)
+        assertEquals(NewWorkerSpec("a", "가", "화면"), specs[0])
+        assertEquals(emptyList<NewWorkerSpec>(), parseNewWorkers("그냥 답"))
+    }
+
+    @Test
+    fun planCreatesNewWorkerAfterModelPickAndSendsItsTask() = runBlocking {
+        val plan = """{"summary":"배분","newWorkers":[{"key":"n1","title":"화면 담당","role":"화면"}],"assignments":[{"sessionId":"n1","task":"버튼 만들기","stepId":""},{"sessionId":"w1","task":"API","stepId":""}],"directAnswer":""}"""
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(plan, "요약"), "w1" to mutableListOf("완료"))
+        val f = Fixture(listOf(session("m", main = true), session("w1")), script, api, this)
+        f.env.pickModel = "sonnet"
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false }
+        assertEquals(listOf(listOf(NewWorkerSpec("n1", "화면 담당", "화면"))), f.env.picked)
+        val made = f.repo.sessions.single { it.id !in setOf("m", "w1") }
+        assertEquals("화면 담당", made.title)
+        assertEquals("화면", made.role)
+        assertEquals("sonnet", made.selectedModel)
+        assertEquals("/d", made.workDir)
+        assertFalse(made.isFolderMain)
+        // 새 서브와 기존 서브 모두 작업을 받음
+        assertTrue(f.direct.requests.any { it.sessionId == made.id && it.prompt.contains("버튼 만들기") })
+        assertTrue(f.direct.requests.any { it.sessionId == "w1" })
+    }
+
+    @Test
+    fun withoutTeamMainStillPlansAndMayAnswerDirectly() = runBlocking {
+        val plan = """{"summary":"","assignments":[],"directAnswer":"바로 답"}"""
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(plan))
+        val f = Fixture(listOf(session("m", main = true)), script, api, this)
+        f.orch.run(f.s("m"), api, "안녕", "안녕")
+        until { f.state.sendingMap["m"] == false }
+        assertTrue(f.direct.requests.single().prompt.contains("newWorkers"))
+        assertEquals("바로 답", f.s("m").messages.last().content)
+        assertTrue(f.env.picked.isEmpty())
+    }
+
+    @Test
+    fun oneStepGoesToOneWorkerAndExistingOwnerKeepsIt() = runBlocking {
+        // 차트에서 s1 은 이미 w2 담당. 계획이 s1 을 w1·w3 에 주고 s2 를 w1 에 줘도: s1 은 w2, s2 는 w1
+        val chart = FlowChart(steps = listOf(
+            FlowStep(id = "s1", title = "가", tasks = listOf(FlowTask("w2", "옛 일", FLOW_DONE, "r0"))),
+            FlowStep(id = "s2", title = "나")
+        ))
+        val plan = """{"summary":"배분","assignments":[{"sessionId":"w1","task":"일A","stepId":"s1"},{"sessionId":"w3","task":"일B","stepId":"s1"},{"sessionId":"w1","task":"일C","stepId":"s2"}],"directAnswer":""}"""
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(plan, "요약"))
+        val f = Fixture(listOf(session("m", main = true, chart = chart), session("w1"), session("w2"), session("w3")), script, api, this)
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false }
+        val sentTo = f.direct.requests.map { it.sessionId }.filter { it != "m" }.toSet()
+        assertEquals(setOf("w1", "w2"), sentTo)
+        val toW2 = f.direct.requests.single { it.sessionId == "w2" }.prompt
+        assertTrue(toW2.contains("일A") && toW2.contains("일B"))
+        val c = f.s("m").flowChart!!
+        assertEquals(listOf("w2"), c.step("s1")!!.tasks.map { it.sessionId })
+        assertEquals(listOf("w1"), c.step("s2")!!.tasks.map { it.sessionId })
+    }
+
+    @Test
+    fun summaryWithAssignmentsRunsNextRoundAutomatically() = runBlocking {
+        val plan = """{"summary":"1차","assignments":[{"sessionId":"w1","task":"일1","stepId":""}],"directAnswer":""}"""
+        val next = """{"summary":"2차","assignments":[{"sessionId":"w1","task":"일2","stepId":""}],"directAnswer":""}"""
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(plan, next, "끝"), "w1" to mutableListOf("완료", "완료"))
+        val f = Fixture(listOf(session("m", main = true), session("w1")), script, api, this)
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false && f.direct.requests.count { it.sessionId == "m" } == 3 }
+        assertEquals(2, f.direct.requests.count { it.sessionId == "w1" })
+        assertTrue(f.direct.requests.any { it.sessionId == "w1" && it.prompt.contains("일2") })
+        assertTrue(f.s("m").messages.any { it.content.contains("🔁 다음 라운드") })
+        assertTrue(f.s("m").messages.last().content.endsWith("끝"))
+    }
+
+    @Test
+    fun askingWorkerStopsNextRound() = runBlocking {
+        val plan = """{"summary":"1차","assignments":[{"sessionId":"w1","task":"일1","stepId":""}],"directAnswer":""}"""
+        val next = """{"summary":"2차","assignments":[{"sessionId":"w1","task":"일2","stepId":""}],"directAnswer":""}"""
+        val ask = """어느 쪽? <<ASK>>{"question":"고르기","options":["a","b"]}<</ASK>>"""
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(plan, next), "w1" to mutableListOf(ask))
+        val f = Fixture(listOf(session("m", main = true), session("w1")), script, api, this)
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false }
+        assertEquals(1, f.direct.requests.count { it.sessionId == "w1" })
+        assertFalse(f.s("m").messages.any { it.content.contains("🔁 다음 라운드") })
+    }
+
+    @Test
+    fun stepOwnersAreLastTaskOfAliveWorkers() {
+        val chart = FlowChart(steps = listOf(
+            FlowStep(id = "s1", title = "가", tasks = listOf(FlowTask("w1", "a"), FlowTask("w2", "b"))),
+            FlowStep(id = "s2", title = "나", tasks = listOf(FlowTask("gone", "c"))),
+            FlowStep(id = "s3", title = "다")
+        ))
+        assertEquals(mapOf("s1" to "w2"), stepOwners(chart, setOf("w1", "w2")))
+        assertEquals(emptyMap<String, String>(), stepOwners(null, setOf("w1")))
     }
 
     private val twoWorkerPlan = """{"summary":"배분","assignments":[{"sessionId":"w1","task":"일1","stepId":""},{"sessionId":"w2","task":"일2","stepId":""}],"directAnswer":""}"""
