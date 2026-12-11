@@ -25,7 +25,6 @@
 | 프로젝트 흐름 차트 (폴더당 1개) | 데이터·상태·변경 규칙 `model/FlowChart.kt`, 메인 AI 안내·답 읽기 `orch/FlowPatchParser.kt`, 화면 `ui/FlowChartPanel.kt`(작은 보기[확대 창도 같은 폭·같은 배치를 `flowPlan` 한 번 계산해 배율만 키움, 높이 상한 160dp 안에 내용을 배율로 줄여 맞춤, 최소 0.75배]·두 손가락 확대 창·차트·단계별 수정 날짜·흰 연결선), 줄 나눔·한 열 최대 3개 쌓기·연결선 경로(`flowRoutes`: 선마다 틈 통로 배정, 노드에서 간격 유지, 다른 관계 선분 비공유)·노드 높이·노드 폭·맞춤 배율·날짜 서식 계산 `ui/FlowLayout.kt`, 저장은 폴더 메인 세션 | 유지 | - |
 | 세션 전달 (요약 → 다른 세션에 전달, 원래 대화 유지) | `chat/HandoffRunner.kt`, `chat/HandoffText.kt`, 창은 새 세션 창 + `ui/TransferUi.kt` | 유지 | - |
 | 웹·CLI 에서 다시 읽은 대화를 앱 대화에 반영 | `chat/RemoteMerge.kt`, 읽는 시점은 `ui/MainScreen.kt` | 유지 | - |
-| 작업 노트 위키 (브리지 쪽만 남음. 앱의 위키 화면·RAG 힌트·API 위키 도구·그래프는 2026-12-11 제거) | `scripts/mbta-bridge.py` (`record_knowledge`·`get_wiki_note`·`wiki_context`·`--wiki-mcp` 등) | 유지 | - |
 | 세션 변경·저장 | `data/SessionRepository.kt` (화면은 이 저장소만 호출, 대입·저장 지점 이동 완료) | 유지 | 3-1 완료 |
 | 웹 창 생성·휴면·확인 간격 | `webview/HeadlessWebBridge.kt`, `webview/IdleWebViewPolicy.kt` | `web/pool` | 4 |
 | 웹 전송·답변 읽기 스크립트 | `webview/WebScripts.kt` (`buildAutomationJs`, `buildInsertJs`, 주입 상수) + `assets/web-sites.js` | 유지 | 4 일부 완료 |
