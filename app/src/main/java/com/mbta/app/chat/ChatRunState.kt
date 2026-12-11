@@ -16,6 +16,8 @@ class ChatRunState {
     internal val liveWebRuns = mutableMapOf<String, LiveWebRun>()
     /** 웹 세션에 전역 지침을 이미 주입한 세션 ID (첫 턴 1회만 주입) */
     internal val globalRulesSent = mutableSetOf<String>()
+    /** 위키 표식 안내를 이미 보낸 세션 (웹·브릿지 세션은 대화가 이어지므로 앱을 켠 뒤 한 번이면 됨) */
+    internal val wikiHinted = mutableSetOf<String>()
     /** 바로 보내기를 누른 순서대로 처리 */
     internal val sendNowLocks = mutableMapOf<String, Mutex>()
     /** 사용자가 정지를 누른 횟수 (세션별). '바로 보내기'가 기다리는 사이 정지가 눌렸는지 가리는 데 씀 */
@@ -53,6 +55,7 @@ class ChatRunState {
         compactingSince.remove(id)
         sendNowLocks.remove(id)
         globalRulesSent.remove(id)
+        wikiHinted.remove(id)
         folderActiveWorkerIds.remove(id)
         // 다른 폴더 오케의 참여 서브 목록에서도 뺌
         folderActiveWorkerIds.entries.filter { id in it.value }.forEach { (main, ids) -> folderActiveWorkerIds[main] = ids - id }

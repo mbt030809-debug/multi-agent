@@ -55,4 +55,10 @@ interface ChatEnv {
     fun a2uiAutoPromptOn(): Boolean = false
     /** 일반 세션 첫 응답 완료 후 비어 있는 역할을 AI로 자동 요약할지 */
     fun autoInferRoleOnReply(): Boolean = false
+    /** 도구 없는 AI 에 위키 표식([[WIKI:]]·[[WIKI+]]) 안내를 붙이고 표식을 처리할지 */
+    fun wikiOn(): Boolean = false
+    /** 브리지 위키 검색. 결과 줄들, 또는 실패 안내 */
+    suspend fun wikiSearch(query: String): String = ""
+    /** 브리지 위키에 사실 한 줄 기록. 결과 안내 (실패면 이유) */
+    suspend fun wikiRecord(record: WikiLookup.Record): String = ""
 }

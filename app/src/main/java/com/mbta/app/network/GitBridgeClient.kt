@@ -34,6 +34,23 @@ data class DirListResult(
     val error: String? = null
 )
 
+/** 위키 페이지 목록 한 줄 */
+data class WikiPageInfo(val name: String, val current: Int, val ended: Int)
+
+/** 위키 한 줄. id 가 비면 사실이 아닌 메모 줄 */
+data class WikiLine(
+    val text: String,
+    val id: String = "",
+    val source: String = "",
+    val start: String = "",
+    val end: String = "",
+    val by: String = ""
+)
+
+data class WikiPage(val name: String, val lines: List<WikiLine>, val links: List<String>, val backlinks: List<String>)
+
+data class WikiHit(val page: String, val line: String, val ended: Boolean)
+
 object GitBridgeClient {
     const val BASE_URL = com.mbta.app.model.LOCAL_BRIDGE_BASE
     private const val BASE = BASE_URL
@@ -496,5 +513,89 @@ object GitBridgeClient {
                 QuotaInfo(pct, lbl, r5, r7)
             }
         }.getOrDefault(QuotaInfo(null, ""))
+    }
+
+    /** 위키 쓰려면 필요한 브리지 버전 */
+    const val WIKI_BRIDGE_VERSION = 37
+
+    private fun wikiGet(path: String): Pair<Int, kotlinx.serialization.json.JsonObject?> {
+        val req = Request.Builder().url("$BASE$path").get().build()
+        client.newCall(req).execute().use { resp ->
+            val obj = runCatching { json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject }.getOrNull()
+            return resp.code to obj
+        }
+    }
+
+    private fun enc(text: String) = java.net.URLEncoder.encode(text, "UTF-8")
+
+    /** 페이지 목록. 브리지 연결 실패면 null */
+    suspend fun wikiPages(): List<WikiPageInfo>? = withContext(Dispatchers.IO) {
+        runCatching {
+            val (code, obj) = wikiGet("/wiki/pages")
+            if (code != 200 || obj == null) return@runCatching null
+            obj["pages"]?.jsonArray.orEmpty().map { el ->
+                val o = el.jsonObject
+                WikiPageInfo(
+                    o["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    o["current"]?.jsonPrimitive?.intOrNull ?: 0,
+                    o["ended"]?.jsonPrimitive?.intOrNull ?: 0
+                )
+            }
+        }.getOrNull()
+    }
+
+    /** 페이지 한 장. 없거나 실패면 null */
+    suspend fun wikiPage(name: String): WikiPage? = withContext(Dispatchers.IO) {
+        runCatching {
+            val (code, obj) = wikiGet("/wiki/page?name=${enc(name)}")
+            if (code != 200 || obj == null) return@runCatching null
+            fun str(o: kotlinx.serialization.json.JsonObject, k: String) = o[k]?.jsonPrimitive?.contentOrNull.orEmpty()
+            WikiPage(
+                name = str(obj, "name"),
+                lines = obj["lines"]?.jsonArray.orEmpty().map { el ->
+                    val o = el.jsonObject
+                    WikiLine(str(o, "text"), str(o, "id"), str(o, "source"), str(o, "start"), str(o, "end"), str(o, "by"))
+                },
+                links = obj["links"]?.jsonArray.orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull },
+                backlinks = obj["backlinks"]?.jsonArray.orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull }
+            )
+        }.getOrNull()
+    }
+
+    /** 검색. 실패면 null */
+    suspend fun wikiSearch(query: String): List<WikiHit>? = withContext(Dispatchers.IO) {
+        runCatching {
+            val (code, obj) = wikiGet("/wiki/search?q=${enc(query)}")
+            if (code != 200 || obj == null) return@runCatching null
+            obj["results"]?.jsonArray.orEmpty().map { el ->
+                val o = el.jsonObject
+                WikiHit(
+                    o["page"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    o["line"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    o["ended"]?.jsonPrimitive?.booleanOrNull == true
+                )
+            }
+        }.getOrNull()
+    }
+
+    /** 사실 한 줄 기록. (성공 여부, 브리지가 준 안내 또는 이유) */
+    suspend fun wikiRecord(page: String, fact: String, source: String, replaces: String = ""): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        try {
+            val body = buildJsonObject {
+                put("page", JsonPrimitive(page))
+                put("fact", JsonPrimitive(fact))
+                put("source", JsonPrimitive(source))
+                put("replaces", JsonPrimitive(replaces))
+            }.toString()
+            val req = Request.Builder().url("$BASE/wiki/record").post(body.toRequestBody(jsonMedia)).build()
+            client.newCall(req).execute().use { resp ->
+                val obj = runCatching { json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject }.getOrNull()
+                val ok = obj?.get("ok")?.jsonPrimitive?.booleanOrNull == true
+                val msg = obj?.get(if (ok) "message" else "error")?.jsonPrimitive?.contentOrNull
+                ok to (msg ?: "브리지 v$WIKI_BRIDGE_VERSION 이상이 필요합니다 (HTTP ${resp.code})")
+            }
+        } catch (e: Exception) {
+            false to "브리지에 연결하지 못했습니다"
+        }
     }
 }
