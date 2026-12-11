@@ -2327,7 +2327,7 @@ fun MainScreen(
                     openCreated(newSess, transfer)
                 }
             },
-            onCreateOrchestration = { _, mainConnId, mainModel, _, subs, _, _, _ ->
+            onCreateOrchestration = { _, mainConnId, mainModel, _, subs, _ ->
                 // 오케는 폴더 오케 하나로 통일: 이 폴더의 메인창 AI 를 정하고, 고른 서브는 폴더의 서브 세션으로 만듦
                 val mainConn = enabledConnections.find { it.id == mainConnId } ?: return@NewSessionDialog
                 val baseDir = normalizedFolderKey(defaultDirForNew)
