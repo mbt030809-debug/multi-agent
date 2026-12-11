@@ -10,6 +10,7 @@ import com.mbta.app.data.SessionRepository
 import com.mbta.app.data.SessionStorage
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AiConnection
+import com.mbta.app.model.ChatMessage
 import com.mbta.app.model.ConnectionKind
 import com.mbta.app.model.MessageRole
 import com.mbta.app.model.Project
@@ -125,6 +126,40 @@ class ChatRunnerTest {
     }
 
     private suspend fun until(condition: () -> Boolean) = withTimeout(5000L) { while (!condition()) yield() }
+
+    @Test
+    fun afterSwitchingAiTheFirstSendCarriesTranscriptOnceThenStops() = runBlocking {
+        val old = listOf(
+            ChatMessage(id = "u1", role = MessageRole.USER, content = "앞 질문"),
+            ChatMessage(id = "a1", role = MessageRole.ASSISTANT, content = "앞 답", agentName = "GPT")
+        )
+        val f = Fixture(this, api, initial = AgentSession(id = "s", projectId = "p", title = "t", connectionId = api.id, messages = old, carryTranscript = true))
+        f.runner.send(f.session, api, "이어서")
+        until { f.direct.replies.size == 1 }
+        val first = f.direct.requests[0].prompt
+        assertTrue(first.startsWith("[이전 대화 원문"))
+        assertTrue(first.contains("[User]: 앞 질문") && first.contains("[GPT]: 앞 답"))
+        assertTrue(first.endsWith("[이번 요청]\n이어서"))
+        f.direct.replies[0].complete(AgentReply("답"))
+        until { f.state.sendingMap["s"] == false }
+        assertEquals(false, f.session.carryTranscript)
+        f.runner.send(f.session, api, "다음")
+        until { f.direct.replies.size == 2 }
+        assertEquals("다음", f.direct.requests[1].prompt)
+        f.direct.replies[1].complete(AgentReply("답2"))
+        until { f.state.sendingMap["s"] == false }
+    }
+
+    @Test
+    fun failedSendAfterSwitchingAiKeepsTranscriptForTheNextTry() = runBlocking {
+        val old = listOf(ChatMessage(id = "u1", role = MessageRole.USER, content = "앞 질문"))
+        val f = Fixture(this, api, initial = AgentSession(id = "s", projectId = "p", title = "t", connectionId = api.id, messages = old, carryTranscript = true))
+        f.runner.send(f.session, api, "이어서")
+        until { f.direct.replies.size == 1 }
+        f.direct.replies[0].complete(AgentReply("", error = "연결 실패"))
+        until { f.state.sendingMap["s"] == false }
+        assertEquals(true, f.session.carryTranscript)
+    }
 
     @Test
     fun sendNowStopsAndSendsAheadOfQueueWhenInsertIsNotPossible() = runBlocking {

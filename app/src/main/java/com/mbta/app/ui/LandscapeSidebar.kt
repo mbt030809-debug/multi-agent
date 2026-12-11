@@ -64,7 +64,6 @@ import com.mbta.app.model.availableEffortsFor
 import com.mbta.app.model.availableModelsFor
 import com.mbta.app.model.defaultModelFor
 import com.mbta.app.model.labelIn
-import com.mbta.app.model.folderSubNumbers
 
 /** 가로모드 좌측 패널: 도구 · 폴더 자동 묶음 세션 목록 · 모델/effort 선택 */
 @Composable
@@ -202,7 +201,6 @@ internal fun LandscapeSidebar(
                             }
                         }
                         if (isExpanded) {
-                            val subNo = folderSubNumbers(sessions, entry.folderKey)
                             items(entry.sessions, key = { it.id }) { sess ->
                                 SidebarSessionRow(
                                     sess = sess,
@@ -216,8 +214,7 @@ internal fun LandscapeSidebar(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(start = 10.dp)
-                                        .reorderItem(reorder, sess.id, Orientation.Vertical),
-                                    subNumber = subNo[sess.id]
+                                        .reorderItem(reorder, sess.id, Orientation.Vertical)
                                 )
                             }
                         }
@@ -264,9 +261,7 @@ private fun SidebarSessionRow(
     hasQuestion: Boolean,
     onSelect: () -> Unit,
     onDelete: () -> Unit,
-    modifier: Modifier = Modifier,
-    /** 폴더 하위 서브 번호 (`folderSubNumbers`). null 이면 안 보임 */
-    subNumber: Int? = null
+    modifier: Modifier = Modifier
 ) {
     val conn = enabledConnections.find { it.id == sess.connectionId }
     Surface(
@@ -310,7 +305,6 @@ private fun SidebarSessionRow(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
                 )
             }
-            subNumber?.let { SubNumberBadge(it) }
         }
     }
 }

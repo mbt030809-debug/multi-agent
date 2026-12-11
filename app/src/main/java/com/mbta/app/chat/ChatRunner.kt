@@ -430,7 +430,9 @@ class ChatRunner(
                     val rules = runCatching { env.fetchProjectRules(effectiveDir) }.getOrDefault("")
                     if (rules.isNotBlank()) "[프로젝트 규칙]\n$rules\n\n" else ""
                 } else ""
-                val finalPrompt = webGlobalPrefix + projectRulesPrefix + expandedPrompt
+                // 다른 AI 로 바꾼 뒤 첫 전송: 새 AI 가 앞 대화를 모르므로 원문을 붙임 (@멘션·슬래시 명령은 제외)
+                val carryPrefix = if (session.carryTranscript && mentionedConn == null && !isSlashCommand) HandoffText.carryBlock(historyBefore) else ""
+                val finalPrompt = webGlobalPrefix + projectRulesPrefix + carryPrefix + expandedPrompt
                 val finalRequest = request.copy(
                     prompt = finalPrompt,
                     systemPrompt = apiSystemPrompt.ifBlank { request.systemPrompt }
@@ -446,7 +448,11 @@ class ChatRunner(
                         else s.copy(messages = s.messages.map { m -> if (m.id == userMsg.id) m.copy(rawPrompt = fullSentRaw) else m })
                     }
                 }
-                gateway.ask(finalRequest, listener)
+                gateway.ask(finalRequest, listener).also { r ->
+                    if (session.carryTranscript && r.error == null && !r.heldForQuestion) {
+                        repo.updateSession(session.id) { it.copy(carryTranscript = false) }
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

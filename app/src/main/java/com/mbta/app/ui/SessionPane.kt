@@ -341,6 +341,8 @@ fun SessionPane(
     onClearSession: () -> Unit,
     onSelectModel: (String) -> Unit,
     onChangeMainAi: () -> Unit = {},
+    /** 머리줄 회사 마크를 누르면: 이 세션의 AI(연결·모델)를 바꾸는 창을 엶 */
+    onChangeAi: () -> Unit = {},
     onSelectEffort: (String) -> Unit = {},
     showModelControls: Boolean = true,
     /** 이 세션을 다른 세션에 전달하는 창을 엶 */
@@ -500,21 +502,21 @@ fun SessionPane(
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .clickable { showRenameDialog = true }
-                    .padding(end = 2.dp)
-            ) {
-                ProviderMarkIcon(connection = connection, size = 14.dp)
-                Spacer(modifier = Modifier.size(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                // 마크는 AI 바꾸기, 이름은 이름 수정
+                Box(modifier = Modifier.clickable { onChangeAi() }.padding(top = 4.dp, bottom = 4.dp, end = 4.dp)) {
+                    ProviderMarkIcon(connection = connection, size = 14.dp)
+                }
                 Text(
                     text = session.title.ifBlank { connection?.labelIn(enabledConnections) ?: "연결 없음" },
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 110.dp)
+                    modifier = Modifier
+                        .widthIn(max = 110.dp)
+                        .clickable { showRenameDialog = true }
+                        .padding(end = 2.dp)
                 )
             }
             IconButton(

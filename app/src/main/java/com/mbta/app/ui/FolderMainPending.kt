@@ -103,14 +103,3 @@ internal fun SubQuestionBar(title: String, onOpen: () -> Unit) {
     }
 }
 
-/** 폴더 하위 세션카드 오른쪽의 작은 서브 번호. 흐름도 단계의 번호와 같음(`folderSubNumbers`) */
-@Composable
-internal fun SubNumberBadge(n: Int, modifier: Modifier = Modifier) {
-    Surface(shape = RoundedCornerShape(4.dp), color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f), modifier = modifier) {
-        Text(
-            "$n", fontSize = 9.sp, lineHeight = 10.sp, fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-        )
-    }
-}

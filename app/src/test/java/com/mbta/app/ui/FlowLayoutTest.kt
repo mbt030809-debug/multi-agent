@@ -227,16 +227,18 @@ class FlowLayoutTest {
     }
 
     @Test
-    fun `단계에는 세션 이름 대신 담당 서브 번호가 보이고 같은 서브는 같은 번호다`() {
+    fun `단계에는 세션 이름 대신 담당 서브의 연결 마크가 보인다`() {
         val c = chartOf(FlowNewStep("a", "가"), FlowNewStep("b", "나", listOf("a")), FlowNewStep("c", "다", listOf("b")))
         fun owned(id: String, sid: String) = c.step(id)!!.copy(tasks = listOf(com.mbta.app.model.FlowTask(sid, "일")))
-        val numbers = mapOf("w1" to 1, "w2" to 2)
-        val known = setOf("w1", "w2", "m")
-        assertEquals("1", flowOwnerLabel(owned("a", "w1"), known, numbers))
-        assertEquals("1", flowOwnerLabel(owned("c", "w1"), known, numbers))
-        assertEquals("2", flowOwnerLabel(owned("b", "w2"), known, numbers))
-        assertEquals(null, flowOwnerLabel(c.step("a")!!, known, numbers))
-        assertEquals(null, flowOwnerLabel(owned("a", "m"), known, numbers))
-        assertEquals("닫힌 세션", flowOwnerLabel(owned("a", "gone"), known, numbers))
+        val claude = com.mbta.app.model.AiConnection("c1", "Claude", com.mbta.app.model.ConnectionKind.CLAUDE_API)
+        val gpt = com.mbta.app.model.AiConnection("c2", "GPT", com.mbta.app.model.ConnectionKind.OPENAI_API)
+        val subs = mapOf("w1" to claude, "w2" to gpt, "w3" to null)
+        val known = setOf("w1", "w2", "w3", "m")
+        assertEquals(FlowOwner.Sub(claude), flowOwner(owned("a", "w1"), known, subs))
+        assertEquals(FlowOwner.Sub(gpt), flowOwner(owned("b", "w2"), known, subs))
+        assertEquals(FlowOwner.Sub(null), flowOwner(owned("c", "w3"), known, subs))
+        assertEquals(null, flowOwner(c.step("a")!!, known, subs))
+        assertEquals(null, flowOwner(owned("a", "m"), known, subs))
+        assertEquals(FlowOwner.Closed, flowOwner(owned("a", "gone"), known, subs))
     }
 }
