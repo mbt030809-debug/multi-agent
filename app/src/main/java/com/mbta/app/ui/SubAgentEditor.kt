@@ -144,42 +144,6 @@ internal fun SubAgentEditor(
     }
 }
 
-/** 반복 한도와 위임 기준 */
-@Composable
-internal fun OrchLimits(maxRounds: Int, onMaxRounds: (Int) -> Unit, sensitivity: String, onSensitivity: (String) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text("최대 지휘 반복", fontSize = 12.sp)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = { if (maxRounds > 1) onMaxRounds(maxRounds - 1) }) { Text("-", fontSize = 15.sp) }
-                Text("${maxRounds}회", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                TextButton(onClick = { if (maxRounds < 6) onMaxRounds(maxRounds + 1) }) { Text("+", fontSize = 15.sp) }
-            }
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text("서브에게 맡기기", fontSize = 12.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf("low" to "낮음", "medium" to "보통", "high" to "높음").forEach { (key, label) ->
-                    PickChip(label, sensitivity == key) { onSensitivity(key) }
-                }
-            }
-        }
-        Text(
-            "웹 서브는 하나씩 실행",
-            fontSize = 10.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
-}
-
 /** 연결의 모델 목록. 웹 연결은 저장된 목록 없이 웹 메뉴에서 읽어 옴 */
 @Composable
 internal fun rememberModels(connection: AiConnection): List<String> {

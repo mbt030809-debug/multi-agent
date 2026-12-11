@@ -334,7 +334,7 @@ class FolderOrchestrator(
                     append(planGuide())
                 }
 
-                val (planRaw, planErr) = if (presetPlan != null) presetPlan to null else askMain(planPrompt, baseHistory)
+                val (firstPlan, planErr) = if (presetPlan != null) presetPlan to null else askMain(planPrompt, baseHistory)
                 if (planErr != null) {
                     state.activeJobs.remove(mainSession.id)
                     state.sendingMap[mainSession.id] = false
@@ -344,9 +344,33 @@ class FolderOrchestrator(
                     return@launch
                 }
 
+                // 형식 오류 재요청: 배분 JSON 을 못 읽거나 배분 대상이 하나도 맞지 않으면 이유를 알려 다시 쓰게 함 (최대 [MAX_PLAN_REWRITES] 번)
+                var planRaw = firstPlan
+                var rewrites = 0
+                val keyMap = mutableMapOf<String, String>()
+                suspend fun rewritePlan(reason: String): Boolean {
+                    if (rewrites >= MAX_PLAN_REWRITES) return false
+                    rewrites++
+                    updatePlaceholder("⏳ 배분 형식 오류로 메인에 다시 요청하는 중... ($rewrites/$MAX_PLAN_REWRITES)")
+                    val prompt = buildString {
+                        append("[배분 형식 오류] ").append(reason).append("\n")
+                        append("방금 낸 답:\n").append(planRaw.take(3000)).append("\n\n")
+                        append("아래 형식에 맞는 올바른 JSON 객체 하나만 다시 출력하세요(설명·마크다운 금지). 배분하지 않을 거면 directAnswer 에 답을 쓰세요.\n")
+                        if (keyMap.isNotEmpty()) append("이미 만든 새 서브는 팀 목록에 있으니 newWorkers 는 비우고 그 sessionId 를 쓰세요.\n")
+                        append("\n").append(planGuide())
+                    }
+                    val (raw, err) = askMain(prompt, baseHistory)
+                    if (err != null) return false
+                    planRaw = raw
+                    return true
+                }
+                while (true) {
+                    val reason = planFormatError(planRaw) ?: break
+                    if (!rewritePlan(reason)) break
+                }
+
                 // 새 서브: 사용자가 서브마다 AI·모델을 고른 뒤(기본 = 메인) 폴더에 만듦
                 val newSpecs = parseNewWorkers(planRaw)
-                val keyMap = mutableMapOf<String, String>()
                 if (newSpecs.isNotEmpty()) {
                     updatePlaceholder("⏳ 새 서브 ${newSpecs.size}개의 AI·모델 선택을 기다리는 중...")
                     env.notifyEvent(mainSession.id, "새 서브 ${newSpecs.size}개", "서브의 AI·모델을 골라 주세요", true, emptyList())
@@ -368,7 +392,12 @@ class FolderOrchestrator(
                 }
                 // 한 단계는 한 서브만: 차트에서 이미 맡은 서브가 있으면 그 서브에게
                 val owners = stepOwners(repo.sessions.find { it.id == mainSession.id }?.flowChart, workers.map { it.id }.toSet())
-                val parsedPlan = parsePlanJson(planRaw, workers, connections, keyMap, owners)
+                var parsedPlan = parsePlanJson(planRaw, workers, connections, keyMap, owners)
+                while (parsedPlan != null && parsedPlan.items.isEmpty() && planHasAssignments(planRaw) &&
+                    rewritePlan("assignments 의 sessionId 가 팀 목록에 없거나 task 가 비어 있어 배분할 수 없습니다.")
+                ) {
+                    parsedPlan = parsePlanJson(planRaw, workers, connections, keyMap, owners)
+                }
                 val patch = FlowPatchParser.parse(planRaw)
                 if (!patch.isEmpty) {
                     repo.updateSession(mainSession.id) { s ->
@@ -378,13 +407,15 @@ class FolderOrchestrator(
                     }
                 }
                 if (parsedPlan == null || parsedPlan.items.isEmpty()) {
-                    // 차트만 바꾼 답은 JSON 대신 요약을 보여 줌
-                    val direct = parsedPlan?.directAnswer?.ifBlank { null }
+                    // 차트만 바꾼 답은 JSON 대신 요약을 보여 줌. 다시 요청해도 못 읽으면 깨진 JSON 대신 오류로 보임
+                    val formatErr = planFormatError(planRaw)
+                    val direct = formatErr?.let { "❌ 메인 배분을 읽지 못했습니다($rewrites 번 다시 요청): $it" }
+                        ?: parsedPlan?.directAnswer?.ifBlank { null }
                         ?: parsedPlan?.summary?.takeIf { it.isNotBlank() && !patch.isEmpty }
                         ?: planRaw.ifBlank { "(응답 없음)" }
                     state.activeJobs.remove(mainSession.id)
                     state.sendingMap[mainSession.id] = false
-                    updatePlaceholder(direct, isErr = false, inTok = totalIn, outTok = totalOut)
+                    updatePlaceholder(direct, isErr = formatErr != null, inTok = totalIn, outTok = totalOut)
                     repo.save()
                     drainQueue()
                     return@launch
@@ -476,10 +507,14 @@ class FolderOrchestrator(
                                 val modelFinal = modelWithEffort(worker.selectedModel, worker.selectedEffort, availableModelsFor(wConn))
                                 val effWConn = if (modelFinal.isNotBlank()) wConn.copy(model = modelFinal) else wConn
                                 val wDir = worker.effectiveWorkDir(effectiveDir)
+                                val isCliW = wConn.kind == ConnectionKind.REMOTE_CONTROL || wConn.kind == ConnectionKind.TERMUX_CLI
+                                // API 서브도 메인처럼 전역 규칙을 받음 (웹·CLI 는 자기 설정 파일·대화에서 읽음)
+                                val wRules = if (!isWebW && !isCliW) runCatching { env.fetchGlobalRules() }.getOrDefault("").trim() else ""
                                 val req = AgentRequest(
                                     connection = effWConn,
                                     requestId = wReqId,
-                                    prompt = item.task,
+                                    // 끝에 판정 줄을 쓰게 해 메인이 취합 때 완료·막힘·실패를 구분
+                                    prompt = item.task + SUB_VERDICT_RULE,
                                     webKey = webSessionKey(effWConn.id, worker.id),
                                     conversationUrl = worker.webConversationUrl,
                                     webModel = worker.selectedModel,
@@ -490,7 +525,8 @@ class FolderOrchestrator(
                                     cliSessionId = worker.cliSessionId,
                                     effort = worker.selectedEffort,
                                     skipPermissions = worker.skipPermissions,
-                                    noShip = true
+                                    noShip = true,
+                                    systemPrompt = wRules
                                 )
                                 // 웹 질문 카드는 그 세션 화면과 폴더 메인창의 질문창에 띄움 (일반 대화와 같은 방식)
                                 val wListener = object : AgentListener {
@@ -501,13 +537,20 @@ class FolderOrchestrator(
                                     }
                                 }
                                 if (isWebW) waitWebQuestion(worker.id, req.webKey)
-                                val isCliW = wConn.kind == ConnectionKind.REMOTE_CONTROL || wConn.kind == ConnectionKind.TERMUX_CLI
-                                val reply = if (isWebW) {
+                                suspend fun send() = if (isWebW) {
                                     webLock.withLock { gateway.ask(req, wListener) }
                                 } else if (isCliW && wDir.isNotBlank()) {
                                     dirLock(wDir).withLock { gateway.ask(req, wListener) }
                                 } else {
                                     gateway.ask(req, wListener)
+                                }
+                                var reply = send()
+                                // 통신 오류 자동 재시도: 아무 답도 못 받은 CLI·API 서브만 1번 (웹은 같은 글이 두 번 올라갈 수 있어 뺌).
+                                // 브리지는 같은 requestId 면 새로 실행하지 않고 기존 작업에 다시 붙으므로 두 번 실행되지 않음
+                                if (!isWebW && reply.error != null && !reply.heldForQuestion && reply.text.isBlank()) {
+                                    env.recordReplyUsage(effWConn, reply)
+                                    delay(WORKER_RETRY_DELAY_MS)
+                                    reply = send()
                                 }
                                 env.recordReplyUsage(effWConn, reply)
                                 if (reply.heldForQuestion) {
@@ -524,6 +567,8 @@ class FolderOrchestrator(
                                     resultText = "❓ 서브 세션이 사용자 질문으로 멈췄습니다(사용자 답 필요, 완료 아님).\n" + reply.text
                                 } else {
                                     resultText = reply.text.ifBlank { "(응답 없음)" }
+                                    // 서브 스스로 막힘·실패로 판정하면 완료로 보이지 않게
+                                    if (subVerdict(reply.text) in setOf("막힘", "실패")) finalStatus = "error"
                                 }
                                 val finalMsg = ChatMessage(
                                     id = wPhId,
@@ -598,7 +643,7 @@ class FolderOrchestrator(
                         append("### ${item.title} (${item.role})\n").append(res.take(2500)).append("\n\n")
                     }
                     if (mayContinue) {
-                        append("결과를 취합하세요. 남은 작업이 있으면 아래 JSON 형식으로 다음 배분만 출력하고(설명 금지), ")
+                        append("각 결과 마지막의 [결과] 줄(완료·막힘·실패)을 보고 결과를 취합하세요. 남은 작업이 있으면 아래 JSON 형식으로 다음 배분만 출력하고(설명 금지), ")
                         append("모두 끝났으면 JSON 없이 사용자에게 최종 결과를 간결하게 종합 보고하세요.\n\n")
                         append(planGuide())
                     } else {
@@ -607,7 +652,8 @@ class FolderOrchestrator(
                     }
                 }
                 val (finalAns, finalErr) = askMain(summaryPrompt, emptyList())
-                val nextPlan = finalAns.takeIf { mayContinue && finalErr == null && planHasAssignments(it) }
+                // 깨진 배분 JSON 도 다음 라운드로 넘겨 형식 오류 재요청을 거치게 함 (사용자에게 깨진 JSON 을 보고로 보이지 않게)
+                val nextPlan = finalAns.takeIf { mayContinue && finalErr == null && (planHasAssignments(it) || planFormatError(it) != null) }
                 currentView = currentView.copy(state = "done")
                 val reportText = if (nextPlan != null) "🔁 라운드 $round 취합 → 다음 배분 (라운드 ${round + 1}/$MAX_ROUNDS)"
                     else finalErr?.let { "❌ 취합 오류: $it" } ?: finalAns.ifBlank { "작업이 완료되었습니다." }
@@ -744,6 +790,22 @@ internal const val MAX_NEW_WORKERS = 6
 /** 메인 지시 하나에서 자동으로 이어 가는 최대 라운드 수 */
 internal const val MAX_ROUNDS = 5
 
+/** 배분 JSON 을 다시 쓰게 하는 최대 횟수 */
+internal const val MAX_PLAN_REWRITES = 2
+
+/** 배분하려던 답(assignments 키가 있음)인데 JSON 으로 읽을 수 없으면 그 이유. 배분이 아닌 답·정상 JSON 이면 null */
+internal fun planFormatError(raw: String): String? {
+    if (!raw.contains("\"assignments\"")) return null
+    val cleaned = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+    val s = cleaned.indexOf('{')
+    val e = cleaned.lastIndexOf('}')
+    if (s < 0 || e <= s) return "JSON 객체({ ... })를 찾을 수 없습니다."
+    val obj = runCatching { JSONObject(cleaned.substring(s, e + 1)) }.getOrNull()
+        ?: return "JSON 문법 오류로 읽을 수 없습니다(따옴표·쉼표·괄호 확인)."
+    if (obj.opt("assignments") !is JSONArray) return "assignments 가 배열이 아닙니다."
+    return null
+}
+
 /** 메인 답이 다음 배분(JSON 의 assignments 가 비어 있지 않음)인지 */
 internal fun planHasAssignments(raw: String): Boolean {
     val cleaned = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
@@ -757,7 +819,16 @@ internal fun planHasAssignments(raw: String): Boolean {
 internal fun stepOwners(chart: FlowChart?, alive: Set<String>): Map<String, String> =
     chart?.steps.orEmpty().mapNotNull { st -> st.tasks.lastOrNull()?.sessionId?.takeIf { it in alive }?.let { st.id to it } }.toMap()
 
+/** 서브 작업 지시 끝에 붙이는 판정 줄 규칙 */
+internal const val SUB_VERDICT_RULE = "\n\n■ 마지막 줄에 `[결과] 완료|막힘|실패 — 한 줄 요약` 을 쓴다. 다 못 했거나 확인하지 못한 것이 있으면 완료라고 쓰지 않는다."
+
+private val subVerdictRegex = Regex("""(?m)^\s*`?\[결과]\s*(완료|막힘|실패)""")
+
+/** 서브 답의 마지막 판정(완료·막힘·실패). 없으면 null */
+internal fun subVerdict(text: String): String? = subVerdictRegex.findAll(text).lastOrNull()?.groupValues?.get(1)
+
 internal const val WORKER_STOPPED = "⏹ 사용자가 이 서브만 정지해 중단되었습니다."
 internal const val WORKER_BUSY = "⚠️ 이 서브는 다른 작업에 응답 중이라 이번 배분을 보내지 않았습니다(서브 사용 중)."
+private const val WORKER_RETRY_DELAY_MS = 2_000L
 private const val QUESTION_WAIT_MS = 10 * 60_000L
 private const val QUESTION_POLL_MS = 1_500L

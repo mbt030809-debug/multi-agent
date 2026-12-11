@@ -81,7 +81,6 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -147,10 +146,8 @@ internal fun NewSessionDialog(
         mainModel: String,
         mainEffort: String,
         subs: List<SubAgentConfig>,
-        maxRounds: Int,
-        sensitivity: String,
         useWorktree: Boolean
-    ) -> Unit = { _, _, _, _, _, _, _, _ -> }
+    ) -> Unit = { _, _, _, _, _, _ -> }
 ) {
     var isOrchMode by remember { mutableStateOf(false) }
     var title by remember { mutableStateOf("세션 $defaultIndex") }
@@ -170,8 +167,6 @@ internal fun NewSessionDialog(
     }
     var mainEffort by remember(mainConn?.id, mainModel) { mutableStateOf("") }
 
-    var maxRounds by remember { mutableIntStateOf(3) }
-    var sensitivity by remember { mutableStateOf("medium") }
     var useWorktree by remember { mutableStateOf(false) }
     var pickerConn by remember { mutableStateOf<AiConnection?>(null) }
     var selectedExisting by remember { mutableStateOf<Pair<AiConnection, com.mbta.app.model.ExternalSessionItem>?>(null) }
@@ -396,7 +391,7 @@ internal fun NewSessionDialog(
                         SubAgentEditor(subs, enabledConnections) { subs = it }
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-                        OrchLimits(maxRounds, { maxRounds = it }, sensitivity, { sensitivity = it })
+                        Text("웹 서브는 하나씩 실행", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
 
                     if (offersGeminiTask) {
@@ -451,8 +446,6 @@ internal fun NewSessionDialog(
                     mainModel,
                     mainEffort,
                     subs,
-                    maxRounds,
-                    sensitivity,
                     useWorktree
                 )
             } else {

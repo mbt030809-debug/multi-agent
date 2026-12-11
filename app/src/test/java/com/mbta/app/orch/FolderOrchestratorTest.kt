@@ -15,6 +15,7 @@ import com.mbta.app.model.MessageRole
 import com.mbta.app.model.ConnectionKind
 import com.mbta.app.model.FLOW_ASKING
 import com.mbta.app.model.FLOW_DONE
+import com.mbta.app.model.FLOW_FAILED
 import com.mbta.app.model.FLOW_RUNNING
 import com.mbta.app.model.FLOW_STOPPED
 import com.mbta.app.model.FlowChart
@@ -29,6 +30,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -59,6 +61,7 @@ class FolderOrchestratorTest {
             requests.add(request)
             val next = script[request.sessionId]?.removeFirstOrNull() ?: "(없음)"
             if (next is Exception) throw next
+            if (next is AgentReply) return next
             if (next == HANG) awaitCancellation()
             running++
             maxRunning = maxOf(maxRunning, running)
@@ -75,6 +78,8 @@ class FolderOrchestratorTest {
     private class FakeEnv(private val conn: AiConnection) : OrchEnv {
         val notices = mutableListOf<String>()
         val sent = mutableListOf<Pair<String, String>>()
+        var rules = ""
+        override suspend fun fetchGlobalRules() = rules
         override fun connectionList() = listOf(conn)
         override fun enabledConnections() = listOf(conn)
         override fun projectFor(session: AgentSession) = Project(id = "p", name = "p", workDir = "/d")
@@ -363,6 +368,114 @@ class FolderOrchestratorTest {
         until { f.state.sendingMap["m"] == false }
         assertEquals(2, f.direct.requests.count { it.sessionId.startsWith("w") })
         assertEquals(1, f.direct.maxRunning)
+    }
+    private val onePlan = """{"summary":"배분","assignments":[{"sessionId":"w1","task":"일1","stepId":"s1"}],"directAnswer":""}"""
+
+    @Test
+    fun planFormatErrorOnlyForBrokenPlans() {
+        assertNull(planFormatError("그냥 답"))
+        assertNull(planFormatError(onePlan))
+        assertTrue(planFormatError("""{"assignments":[{"sessionId":"w1","task":"일1"}""") != null)
+        assertTrue(planFormatError("""{"assignments":{"sessionId":"w1"}}""") != null)
+    }
+
+    @Test
+    fun brokenPlanIsRequestedAgainThenRuns() = runBlocking {
+        val broken = """{"summary":"배분","assignments":[{"sessionId":"w1","task":"일1"}"""
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(broken, onePlan, "요약"), "w1" to mutableListOf("완료"))
+        val f = Fixture(listOf(session("m", main = true), session("w1")), script, api, this)
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false }
+        val mainReqs = f.direct.requests.filter { it.sessionId == "m" }
+        assertEquals(3, mainReqs.size)
+        assertTrue(mainReqs[1].prompt.contains("[배분 형식 오류]"))
+        assertEquals(1, f.direct.requests.count { it.sessionId == "w1" })
+        assertTrue(f.s("m").messages.last().content.endsWith("요약"))
+    }
+
+    @Test
+    fun planWithUnknownWorkerIsRequestedAgain() = runBlocking {
+        val wrong = """{"summary":"배분","assignments":[{"sessionId":"없는서브","task":"일1","stepId":""}],"directAnswer":""}"""
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(wrong, onePlan, "요약"), "w1" to mutableListOf("완료"))
+        val f = Fixture(listOf(session("m", main = true), session("w1")), script, api, this)
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false }
+        assertTrue(f.direct.requests.filter { it.sessionId == "m" }[1].prompt.contains("[배분 형식 오류]"))
+        assertEquals(1, f.direct.requests.count { it.sessionId == "w1" })
+    }
+
+    @Test
+    fun brokenPlanGivesUpAfterTwoRewrites() = runBlocking {
+        val broken = """{"assignments":[{"sessionId":"w1","task":"일1"}"""
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(broken, broken, broken, "안 쓰임"))
+        val f = Fixture(listOf(session("m", main = true), session("w1")), script, api, this)
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false }
+        assertEquals(1 + MAX_PLAN_REWRITES, f.direct.requests.count { it.sessionId == "m" })
+        assertEquals(0, f.direct.requests.count { it.sessionId == "w1" })
+        val last = f.s("m").messages.last()
+        assertTrue(last.isError)
+        assertTrue(last.content.contains("읽지 못했습니다"))
+    }
+
+    @Test
+    fun apiWorkerCommErrorIsRetriedOnce() = runBlocking {
+        val fail = AgentReply("", error = "연결 끊김")
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(onePlan, "요약"), "w1" to mutableListOf(fail, "완료"))
+        val f = Fixture(listOf(session("m", main = true, chart = chartOf()), session("w1")), script, api, this)
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false }
+        assertEquals(2, f.direct.requests.count { it.sessionId == "w1" })
+        assertEquals("완료", f.s("w1").messages.last().content)
+        assertEquals(FLOW_DONE, f.s("m").flowChart!!.step("s1")!!.tasks.single().status)
+    }
+
+    @Test
+    fun workerErrorWithTextOrSecondFailureIsNotRetriedAgain() = runBlocking {
+        val partial = AgentReply("절반 함", error = "도중 실패")
+        val fail = AgentReply("", error = "연결 끊김")
+        val script = mutableMapOf<String, MutableList<Any>>(
+            "m" to mutableListOf(twoWorkerPlan, "요약"),
+            "w1" to mutableListOf(partial, "안 쓰임"),
+            "w2" to mutableListOf(fail, fail, "안 쓰임")
+        )
+        val f = Fixture(listOf(session("m", main = true), session("w1"), session("w2")), script, api, this)
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false }
+        assertEquals(1, f.direct.requests.count { it.sessionId == "w1" })
+        assertEquals(2, f.direct.requests.count { it.sessionId == "w2" })
+    }
+
+    @Test
+    fun apiWorkerGetsRulesAndVerdictLine() = runBlocking {
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(onePlan, "요약"), "w1" to mutableListOf("했음\n[결과] 실패 — 빌드 안 됨"))
+        val f = Fixture(listOf(session("m", main = true, chart = chartOf()), session("w1")), script, api, this)
+        f.env.rules = "전역 규칙"
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false }
+        val toW1 = f.direct.requests.single { it.sessionId == "w1" }
+        assertEquals("전역 규칙", toW1.systemPrompt)
+        assertTrue(toW1.prompt.endsWith(SUB_VERDICT_RULE))
+        // 서브가 실패로 판정하면 완료로 보이지 않음
+        assertEquals(FLOW_FAILED, f.s("m").flowChart!!.step("s1")!!.tasks.single().status)
+    }
+
+    @Test
+    fun cliWorkerGetsNoAppRules() = runBlocking {
+        val cli = AiConnection(id = "a", name = "CLI", kind = ConnectionKind.TERMUX_CLI)
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(onePlan, "요약"), "w1" to mutableListOf("끝"))
+        val f = Fixture(listOf(session("m", main = true), session("w1")), script, cli, this)
+        f.env.rules = "전역 규칙"
+        f.orch.run(f.s("m"), cli, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false }
+        assertEquals("", f.direct.requests.single { it.sessionId == "w1" }.systemPrompt)
+    }
+
+    @Test
+    fun subVerdictTakesLastLine() {
+        assertEquals("완료", subVerdict("일함\n[결과] 완료 — 끝"))
+        assertEquals("막힘", subVerdict("[결과] 완료 — 앞\n더 함\n`[결과] 막힘 — 권한`"))
+        assertNull(subVerdict("결과는 좋음"))
     }
 }
 
