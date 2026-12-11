@@ -23,7 +23,7 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 34
+BRIDGE_VERSION = 35
 
 
 
@@ -252,6 +252,162 @@ def save_sessions(sessions):
     os.makedirs(os.path.dirname(SESSION_FILE), exist_ok=True)
     with open(SESSION_FILE, "w", encoding="utf-8") as f:
         json.dump(sessions, f, ensure_ascii=False, indent=2)
+
+
+# 가벼운 위키 (앤트로픽 Knowledge Wiki 규칙만 따옴): 주제마다 md 한 장, 사실 한 줄마다 출처·시작일.
+# 바뀐 사실은 지우지 않고 취소선·종료일·대체 id 를 붙임. 형식: "- [f3] 내용 | 출처: … | 2026-12-11~"
+WIKI_DIR = os.environ.get("MBTA_WIKI") or os.path.expanduser("~/storage/shared/MbtA-Vault/wiki")
+WIKI_LOCK = threading.Lock()
+WIKI_MCP_SERVER = "mbta_wiki"
+_FACT_RE = re.compile(r"^- \[f(\d+)\] (.*) \| 출처: (.*) \| (\d{4}-\d{2}-\d{2})~(\d{4}-\d{2}-\d{2})?(?: \| 대체: f\d+)?$")
+
+
+def _wiki_clean(text):
+    """한 줄 형식을 깨는 줄바꿈·| ·~~ 를 걷음"""
+    return re.sub(r"\s+", " ", (text or "").replace("|", "/").replace("~~", "")).strip()
+
+
+def _wiki_path(page):
+    name = re.sub(r'[\\/:*?"<>|#^\[\]\r\n\t]+', " ", page or "").strip()[:80].strip()
+    if not name or name.startswith("."):
+        raise ValueError("페이지 이름이 비었거나 쓸 수 없습니다")
+    return name, os.path.join(WIKI_DIR, name + ".md")
+
+
+def wiki_record(page, fact, source, replaces=""):
+    """사실 한 줄 추가. replaces(예: f2)를 주면 그 사실에 종료일·대체 id 를 붙이고 남겨 둠."""
+    fact, source = _wiki_clean(fact), _wiki_clean(source)
+    if not fact:
+        raise ValueError("사실 내용이 비었습니다")
+    if not source:
+        raise ValueError("출처가 없습니다. 어디서 확인했는지(파일·커밋·대화·URL)를 적으세요")
+    name, path = _wiki_path(page)
+    today = datetime.date.today().isoformat()
+    with WIKI_LOCK:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                lines = fh.read().splitlines()
+        except FileNotFoundError:
+            lines = [f"# {name}", ""]
+        ids = [int(m.group(1)) for m in map(_FACT_RE.match, lines) if m]
+        new_id = f"f{max(ids, default=0) + 1}"
+        if replaces:
+            want = replaces.strip().lstrip("f")
+            for i, line in enumerate(lines):
+                m = _FACT_RE.match(line)
+                if m and m.group(1) == want:
+                    if m.group(5):
+                        raise ValueError(f"f{want} 는 이미 {m.group(5)} 에 끝난 사실입니다")
+                    lines[i] = f"- [f{want}] ~~{m.group(2)}~~ | 출처: {m.group(3)} | {m.group(4)}~{today} | 대체: {new_id}"
+                    break
+            else:
+                raise ValueError(f"{name} 에 f{want} 사실이 없습니다")
+        lines.append(f"- [{new_id}] {fact} | 출처: {source} | {today}~")
+        os.makedirs(WIKI_DIR, exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+        os.replace(tmp, path)
+    return f"{name} 에 {new_id} 기록" + (f", {replaces.strip()} 종료" if replaces else "")
+
+
+def wiki_read(page=""):
+    """페이지 전문. 이름을 안 주거나 없으면 페이지 목록."""
+    if page:
+        try:
+            with open(_wiki_path(page)[1], encoding="utf-8") as fh:
+                return fh.read()
+        except (FileNotFoundError, ValueError):
+            pass
+    names = sorted(f[:-3] for f in os.listdir(WIKI_DIR) if f.endswith(".md")) if os.path.isdir(WIKI_DIR) else []
+    head = f"'{page}' 페이지가 없습니다. " if page else ""
+    return head + ("페이지: " + ", ".join(names) if names else "위키가 비어 있습니다")
+
+
+def wiki_search(query, limit=15):
+    """페이지 이름·사실에 검색어가 많이 든 순. 현재 사실을 끝난 사실보다 먼저."""
+    words = [w for w in (query or "").lower().split() if w]
+    if not words or not os.path.isdir(WIKI_DIR):
+        return "일치하는 사실이 없습니다"
+    hits = []
+    for f in sorted(os.listdir(WIKI_DIR)):
+        if not f.endswith(".md"):
+            continue
+        with open(os.path.join(WIKI_DIR, f), encoding="utf-8") as fh:
+            for line in fh:
+                m = _FACT_RE.match(line.rstrip("\n"))
+                score = sum(w in (f[:-3] + " " + line).lower() for w in words) if m else 0
+                if score:
+                    hits.append((bool(m.group(5)), -score, f[:-3], line.strip()[2:]))
+    hits.sort()
+    return "\n".join(f"{page} | {text}" for _, _, page, text in hits[:limit]) or "일치하는 사실이 없습니다"
+
+
+WIKI_MCP_TOOLS = [
+    {"name": "wiki_search", "description": "사용자 위키에서 사실을 찾는다. 이전 작업·결정·원인을 알아야 할 때만 쓴다. 끝난 사실(취소선)은 뒤에 나온다.",
+     "inputSchema": {"type": "object", "properties": {"query": {"type": "string", "description": "검색어 (띄어쓰기로 여러 개)"}}, "required": ["query"]},
+     "annotations": {"readOnlyHint": True}},
+    {"name": "wiki_read", "description": "위키 페이지 한 장을 읽는다. page 를 비우면 페이지 목록.",
+     "inputSchema": {"type": "object", "properties": {"page": {"type": "string", "description": "페이지(주제) 이름"}}},
+     "annotations": {"readOnlyHint": True}},
+    {"name": "wiki_record", "description": "확인한 사실 한 줄을 위키 페이지에 남긴다. 출처(파일·커밋·대화·URL)는 반드시 적는다. 예전 사실이 바뀌었으면 replaces 에 그 id(예: f2)를 주면 지우지 않고 종료일을 붙인다. 삭제는 못 한다.",
+     "inputSchema": {"type": "object", "properties": {
+         "page": {"type": "string", "description": "페이지(주제) 이름. 없으면 새로 만든다"},
+         "fact": {"type": "string", "description": "사실 한 줄"},
+         "source": {"type": "string", "description": "출처"},
+         "replaces": {"type": "string", "description": "이 사실로 바뀌는 예전 사실 id (선택)"}},
+         "required": ["page", "fact", "source"]}},
+]
+
+
+def wiki_mcp_handle(msg):
+    """MCP(JSON-RPC) 요청 하나 처리. 알림이면 None."""
+    mid, method, params = msg.get("id"), msg.get("method", ""), msg.get("params") or {}
+    if mid is None:
+        return None
+    if method == "initialize":
+        result = {"protocolVersion": params.get("protocolVersion") or "2025-06-18", "capabilities": {"tools": {}},
+                  "serverInfo": {"name": WIKI_MCP_SERVER, "version": str(BRIDGE_VERSION)}}
+    elif method == "tools/list":
+        result = {"tools": WIKI_MCP_TOOLS}
+    elif method == "tools/call":
+        args, name = params.get("arguments") or {}, params.get("name")
+        try:
+            if name == "wiki_search":
+                text = wiki_search(args.get("query", ""))
+            elif name == "wiki_read":
+                text = wiki_read(args.get("page", ""))
+            elif name == "wiki_record":
+                text = wiki_record(args.get("page", ""), args.get("fact", ""), args.get("source", ""), args.get("replaces", ""))
+            else:
+                raise ValueError(f"모르는 도구: {name}")
+            result = {"content": [{"type": "text", "text": text}]}
+        except (ValueError, OSError) as e:
+            result = {"content": [{"type": "text", "text": str(e)}], "isError": True}
+    elif method == "ping":
+        result = {}
+    else:
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"모르는 메서드: {method}"}}
+    return {"jsonrpc": "2.0", "id": mid, "result": result}
+
+
+def wiki_mcp_main():
+    for line in sys.stdin:
+        if not line.strip():
+            continue
+        try:
+            resp = wiki_mcp_handle(json.loads(line))
+        except Exception as e:
+            resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"요청을 읽지 못했습니다: {e}"}}
+        if resp is not None:
+            sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
+
+
+def wiki_mcp_args():
+    """claude -p 에 붙일 인자: 이 파일을 --wiki-mcp 로 띄우는 MCP 서버 + 권한 질문 없이 쓰게 허용"""
+    cfg = json.dumps({"mcpServers": {WIKI_MCP_SERVER: {"command": sys.executable, "args": [os.path.abspath(__file__), "--wiki-mcp"]}}})
+    return ["--mcp-config", cfg, "--allowedTools"] + [f"mcp__{WIKI_MCP_SERVER}__{t['name']}" for t in WIKI_MCP_TOOLS]
 
 
 def remember_session_id(session_key, sid):
@@ -1987,6 +2143,7 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             effort = (data.get("effort") or "").strip().lower()
             if effort in ("low", "medium", "high", "max"):
                 cmd.extend(["--effort", effort])
+            cmd.extend(wiki_mcp_args())  # 위키 도구는 항상 붙임 (필요할 때만 AI 가 부름)
             if data.get("skip_permissions"):
                 cmd.append("--dangerously-skip-permissions")
             elif permission_mode in ("plan", "acceptEdits", "auto", "default", "bypassPermissions", "dontAsk"):
@@ -2120,7 +2277,9 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
         sys.stderr.write("[MbtA-Bridge] " + (format % args) + "\n")
 
 
-if __name__ == "__main__":
+if __name__ == "__main__" and "--wiki-mcp" in sys.argv:
+    wiki_mcp_main()
+elif __name__ == "__main__":
     _ensure_shared_dbus()
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 8765), BridgeHandler)
     server.daemon_threads = True
