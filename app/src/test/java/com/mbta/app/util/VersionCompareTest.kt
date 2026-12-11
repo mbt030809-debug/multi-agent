@@ -23,4 +23,11 @@ class VersionCompareTest {
         assertFalse(VersionCompare.isNewer("v0.8.68", "0.8.68"))
         assertFalse(VersionCompare.isNewer("v0.8.9", "0.8.10"))
     }
+
+    @Test
+    fun comparesTestNumbersWithinSameVersion() {
+        assertTrue(VersionCompare.isNewer("v0.8.72-test214", "0.8.72-test212"))
+        assertFalse(VersionCompare.isNewer("v0.8.72-test212", "0.8.72-test214"))
+        assertFalse(VersionCompare.isNewer("v0.8.72-test214", "0.8.72-test214"))
+    }
 }
