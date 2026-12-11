@@ -43,6 +43,12 @@
 
 ## 작업 기록
 
+### 2026-12-12: 브리지에 가벼운 위키 다시 넣음 (브리지 v36, 0.8.72-test225, 352)
+- 앤트로픽 Knowledge Wiki 규칙만 따옴: 주제마다 md 한 장(`~/storage/shared/MbtA-Vault/wiki/`, `MBTA_WIKI` 로 바꿈), 사실 한 줄 = `- [f3] 내용 | 출처: … | 시작일~`. 출처 없으면 기록 거부. 바뀐 사실은 지우지 않고 취소선·종료일·`대체: f4`
+- Claude CLI(`/claude`) 호출에 MCP 도구 3개(`wiki_search`·`wiki_read`·`wiki_record`)를 항상 붙임(`--mcp-config` 로 브리지를 `--wiki-mcp` 로 띄움, 허용 목록에 넣어 권한 질문 없음). 앱 수정 없음
+- 넣지 않은 것: SQLite, CLI 답 자동 기록, 정기 정리, HTTP 경로, 앱 화면. 예전 `knowledge.db`·`llm-wiki` 는 손대지도 읽지도 않음. `mbta-linux` 위키 보기에서 이 폴더를 지정하면 열림(md·`# 제목`·`[[링크]]` 형식)
+- 시험: `tests/bridge/test_wiki_lite.py` 10건(출처 필수·종료일 보존·형식 깨는 글자·폴더 밖 차단·현재 사실 우선 검색·MCP 서버·claude 인자·`/health` v36), 브리지 시험 52건·JS 119건 통과(`test_idempotent_jobs` 의 재전송 시험은 main 에서도 5번 중 3번 실패하는 예전 흔들림). 임시 HOME 으로 브리지를 띄워 `/health` v36 확인. 실제 Claude CLI 가 도구를 부르는 것은 확인하지 않음. 브리지 재시작 필요. 폰에서 확인하지 않음
+
 ### 2026-12-11: test223 줄기에 main 의 정리·수정 합침 (브리지 v35, 0.8.72-test224, 351)
 - 배경: `restructure-3-2` 가 test213~test223 을 따로 빌드했고, main 은 test212 시점에서 다시 들여와 test214·test215 를 만듦. 이름이 겹치고 versionCode 가 낮아(342 < 350) test223 이 깔린 폰에 main 판이 안 깔림. 이 판으로 두 줄기를 합치고 main 을 test223 줄기로 바꿈
 - 폴더 오케: 배분 뒤 1초 카운트다운·'지금 실행' 버튼 제거, 바로 실행

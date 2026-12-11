@@ -34,6 +34,7 @@
 | 프로젝트 흐름 차트 (폴더당 1개) | 데이터·상태·변경 규칙 `model/FlowChart.kt`, 메인 AI 안내·답 읽기 `orch/FlowPatchParser.kt`, 화면 `ui/FlowChartPanel.kt`(작은 보기[제목 1줄 + 세션 줄 노드. 확대 창은 같은 나무 배치를 원래 크기·제목 3줄·날짜 줄로 그림, 폭·높이 상한 160dp 안에 아래 한도 없이 배율로 줄여 맞춤, 스크롤 없음]·두 손가락 확대 창·차트·단계별 수정 날짜·흰 연결선), 손그림 방식 나무 배치(`flowTreeLayout`: 첫 갈래는 같은 줄, 나머지는 아래 빈 줄)·연결선 경로(`flowRoutes`: 선마다 틈 통로 배정, 노드에서 간격 유지, 다른 관계 선분 비공유)·노드 높이·맞춤 배율·날짜 서식 계산 `ui/FlowLayout.kt`, 저장은 폴더 메인 세션 | 유지 | - |
 | 세션 전달 (요약 → 다른 세션에 전달, 원래 대화 유지) | `chat/HandoffRunner.kt`, `chat/HandoffText.kt`, 창은 새 세션 창 + `ui/TransferUi.kt` | 유지 | - |
 | 웹·CLI 에서 다시 읽은 대화를 앱 대화에 반영 | `chat/RemoteMerge.kt`, 읽는 시점은 `ui/MainScreen.kt` | 유지 | - |
+| 가벼운 위키 (주제별 md, 사실마다 출처·시작일, 바뀐 사실은 종료일로 남김. Claude CLI 호출에 MCP 도구로 항상 붙음) | `scripts/mbta-bridge.py` 의 `wiki_record`·`wiki_search`·`wiki_read`·`--wiki-mcp`, 폴더 `MbtA-Vault/wiki/`(`MBTA_WIKI` 로 바꿈) | 유지 | - |
 | 세션 변경·저장 | `data/SessionRepository.kt` (화면은 이 저장소만 호출, 대입·저장 지점 이동 완료) | 유지 | 3-1 완료 |
 | 웹 창 생성·휴면·확인 간격 | `webview/HeadlessWebBridge.kt`, `webview/IdleWebViewPolicy.kt` | `web/pool` | 4 |
 | 웹 전송·답변 읽기 스크립트 | `webview/WebScripts.kt` (`buildAutomationJs`, `buildInsertJs`, 주입 상수) + `assets/web-sites.js` | 유지 | 4 일부 완료 |
