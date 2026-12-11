@@ -67,8 +67,6 @@ class Scenarios(unittest.TestCase):
         os.environ["FAKE_LOG"] = self.log
         bridge.JOBS_FILE = os.path.join(self.tmp.name, "jobs.json")
         bridge.DISPATCH_LOG = os.path.join(os.path.dirname(os.path.join(self.tmp.name, "jobs.json")), 'dispatch.log')
-        bridge.KNOWLEDGE_DB = os.path.join(self.tmp.name, "knowledge.db")  # 실제 지식 DB·위키 폴더를 건드리지 않음
-        os.environ["MBTA_VAULT"] = os.path.join(self.tmp.name, "vault")
         bridge.SESSIONS_FILE = os.path.join(self.tmp.name, "sessions.json") if hasattr(bridge, "SESSIONS_FILE") else None
         bridge.JOBS_MAP.clear()
         bridge.JOBS_BY_REQ.clear()
@@ -85,7 +83,6 @@ class Scenarios(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
         os.environ["PATH"] = self.old_env[0]
-        os.environ.pop("MBTA_VAULT", None)
         if self.old_env[1] is None:
             os.environ.pop("FAKE_LOG", None)
         else:
