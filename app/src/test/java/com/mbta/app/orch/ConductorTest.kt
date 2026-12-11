@@ -227,6 +227,20 @@ class ConductorTest {
     }
 
     @Test
+    fun userStoppedSubIsNotRetried() = runBlocking {
+        // 앱이 사용자 정지를 판정 붙은 실패로 넘기면 다시 보내지 않음
+        val port = FakePort(listOf(block(two), "보고"))
+        val stopping = object : ConductorPort by port {
+            override suspend fun runSub(task: SubTask, dependencies: List<SubResult>, round: Int): SubResult {
+                port.runSub(task, dependencies, round)
+                return SubResult(task.id, false, "중단했습니다.", verdict = "실패", summary = "사용자 정지")
+            }
+        }
+        Conductor(ids, 3, stopping, subRetries = 3).run("x")
+        assertEquals(listOf("s1"), port.subCalls.map { it.first })
+    }
+
+    @Test
     fun totalBudgetStopsNewDelegation() = runBlocking {
         var now = 0L
         val port = FakePort(listOf(block("""[{"id":"s1","task":"a"}]"""), block("""[{"id":"s2","task":"b"}]""")))

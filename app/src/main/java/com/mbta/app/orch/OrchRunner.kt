@@ -293,6 +293,18 @@ class OrchRunner(
             }
         }
 
+        // 응답이 끝나면(오류 포함) 대기열의 다음 글을 보냄. 정지·취소는 보내지 않음
+        fun drainQueue() {
+            val q = state.queuedPromptsMap[session.id] ?: repo.sessions.find { it.id == session.id }?.queuedPrompts.orEmpty()
+            if (q.isEmpty()) return
+            val nextPrompt = q.first()
+            val rest = q.drop(1)
+            if (rest.isEmpty()) state.queuedPromptsMap.remove(session.id) else state.queuedPromptsMap[session.id] = rest
+            repo.updateSession(session.id) { it.copy(queuedPrompts = rest) }
+            val latest = repo.sessions.find { it.id == session.id }
+            if (latest != null) env.sendNextQueued(latest, conn, nextPrompt)
+        }
+
         val orchJob = scope.launch {
             var modelWarning = ""
             var totalInTok = 0L
@@ -432,6 +444,8 @@ class OrchRunner(
                                 run.copy(status = "cancelled", output = "중단했습니다(사용자 중단 또는 시간 초과).")
                             }
                         }
+                        // 사용자가 정지한 서브는 판정을 붙여 다시 보내지 않게 함 (판정 없는 실패만 재시도 대상)
+                        if (finished.status == "cancelled") return SubResult(task.id, false, finished.output, verdict = "실패", summary = "사용자 정지")
                         return SubResult(task.id, finished.status == "done", finished.output)
                     }
                 }
@@ -474,15 +488,7 @@ class OrchRunner(
                 } else {
                     env.notifyEvent(session.id, "❌ ${conn.labelIn(connections)} 오케스트레이션 오류", outcomeError.take(140), true, listOf("Keep going"))
                 }
-                val q = state.queuedPromptsMap[session.id] ?: repo.sessions.find { it.id == session.id }?.queuedPrompts.orEmpty()
-                if (q.isNotEmpty()) {
-                    val nextPrompt = q.first()
-                    val rest = q.drop(1)
-                    if (rest.isEmpty()) state.queuedPromptsMap.remove(session.id) else state.queuedPromptsMap[session.id] = rest
-                    repo.updateSession(session.id) { it.copy(queuedPrompts = rest) }
-                    val latest = repo.sessions.find { it.id == session.id }
-                    if (latest != null) env.sendNextQueued(latest, conn, nextPrompt)
-                }
+                drainQueue()
             } catch (_: CancellationException) {
                 state.activeJobs.remove(session.id)
                 state.sendingMap[session.id] = false
@@ -495,6 +501,7 @@ class OrchRunner(
                     s.copy(messages = s.messages.map { m -> if (m.id == placeholderId) m.copy(content = "❌ $err", isError = true) else m })
                 }
                 env.notifyEvent(session.id, "❌ ${conn.labelIn(connections)} 오케스트레이션 오류", err, true, emptyList())
+                drainQueue()
             }
         }
         state.activeJobs[session.id] = orchJob
