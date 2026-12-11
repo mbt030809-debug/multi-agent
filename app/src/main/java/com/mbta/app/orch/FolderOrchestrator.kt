@@ -20,14 +20,16 @@ import com.mbta.app.model.MessageRole
 import com.mbta.app.model.availableModelsFor
 import com.mbta.app.model.labelIn
 import com.mbta.app.model.modelWithEffort
+import com.mbta.app.model.normalizedFolderKey
 import com.mbta.app.model.stripAttMarker
 import com.mbta.app.model.usesHiddenWebBridge
 import com.mbta.app.model.webSessionKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -165,6 +167,17 @@ class FolderOrchestrator(
         }
     }
 
+    /** 대기열의 다음 글을 보냄 (응답이 끝난 세션에서 호출) */
+    private fun drainQueueOf(sessionId: String, conn: AiConnection) {
+        val q = state.queuedPromptsMap[sessionId] ?: repo.sessions.find { it.id == sessionId }?.queuedPrompts.orEmpty()
+        if (q.isEmpty()) return
+        val rest = q.drop(1)
+        if (rest.isEmpty()) state.queuedPromptsMap.remove(sessionId) else state.queuedPromptsMap[sessionId] = rest
+        repo.updateSession(sessionId) { it.copy(queuedPrompts = rest) }
+        val latest = repo.sessions.find { it.id == sessionId } ?: return
+        env.sendNextQueued(latest, conn, q.first())
+    }
+
     fun run(mainSession: AgentSession, conn: AiConnection, textRaw: String, text: String) {
         val connections = env.connectionList()
         val enabled = env.enabledConnections()
@@ -199,15 +212,7 @@ class FolderOrchestrator(
             } else text
         }
         // 응답이 끝나면 대기열의 다음 글을 보냄 (정지·취소는 따로 처리)
-        fun drainQueue() {
-            val q = state.queuedPromptsMap[mainSession.id] ?: repo.sessions.find { it.id == mainSession.id }?.queuedPrompts.orEmpty()
-            if (q.isEmpty()) return
-            val rest = q.drop(1)
-            if (rest.isEmpty()) state.queuedPromptsMap.remove(mainSession.id) else state.queuedPromptsMap[mainSession.id] = rest
-            repo.updateSession(mainSession.id) { it.copy(queuedPrompts = rest) }
-            val latest = repo.sessions.find { it.id == mainSession.id } ?: return
-            env.sendNextQueued(latest, conn, q.first())
-        }
+        fun drainQueue() = drainQueueOf(mainSession.id, conn)
         repo.updateSession(mainSession.id) { it.copy(messages = it.messages + userMsg + placeholder, flowChart = it.flowChart?.clearAsking()) }
         state.sendingMap[mainSession.id] = true
 
@@ -243,6 +248,8 @@ class FolderOrchestrator(
                     effectiveMainConn.kind != ConnectionKind.REMOTE_CONTROL &&
                     effectiveMainConn.kind != ConnectionKind.TERMUX_CLI
                 val mainRules = if (isMainApi) runCatching { env.fetchGlobalRules() }.getOrDefault("").trim() else ""
+                // 웹 모델·effort 설정은 이번 실행의 첫 요청에만 적용 (기록 유무로 정하면 취합 요청 때 적용돼 순서가 뒤바뀜)
+                var mainTurns = 0
 
                 suspend fun askMain(prompt: String, hist: List<ChatMessage>): Pair<String, String?> {
                     val live = repo.sessions.find { it.id == mainSession.id } ?: mainSession
@@ -257,7 +264,7 @@ class FolderOrchestrator(
                             conversationUrl = live.webConversationUrl,
                             webModel = mainSession.selectedModel,
                             webEffort = mainSession.selectedEffort,
-                            applyWebSettings = hist.isEmpty(),
+                            applyWebSettings = ++mainTurns == 1,
                             history = hist,
                             sessionId = mainSession.id,
                             cwd = effectiveDir,
@@ -358,8 +365,12 @@ class FolderOrchestrator(
                 }
 
                 val webLock = Mutex()
+                // 같은 폴더를 쓰는 CLI 서브는 한 번에 하나만 실행 (워크트리 격리가 없어 동시에 같은 파일을 고치지 않도록)
+                val dirLocks = HashMap<String, Mutex>()
+                fun dirLock(dir: String): Mutex = synchronized(dirLocks) { dirLocks.getOrPut(normalizedFolderKey(dir)) { Mutex() } }
+                val planned = currentView.items
                 val results = coroutineScope {
-                    currentView.items.map { item ->
+                    planned.map { item ->
                         async {
                             val worker = repo.sessions.find { it.id == item.sessionId }
                             val wConn = worker?.let { w -> enabled.find { it.id == w.connectionId } ?: connections.find { it.id == w.connectionId } }
@@ -443,8 +454,11 @@ class FolderOrchestrator(
                                     }
                                 }
                                 if (isWebW) waitWebQuestion(worker.id, req.webKey)
+                                val isCliW = wConn.kind == ConnectionKind.REMOTE_CONTROL || wConn.kind == ConnectionKind.TERMUX_CLI
                                 val reply = if (isWebW) {
                                     webLock.withLock { gateway.ask(req, wListener) }
+                                } else if (isCliW && wDir.isNotBlank()) {
+                                    dirLock(wDir).withLock { gateway.ask(req, wListener) }
                                 } else {
                                     gateway.ask(req, wListener)
                                 }
@@ -511,9 +525,19 @@ class FolderOrchestrator(
                                     updatePlaceholder(FolderPlanCodec.encode(currentView))
                                 }
                             }
+                            // 폴더 작업 중에 그 서브 세션에 쌓인 글을 이어서 보냄 (질문 대기면 답한 뒤에)
+                            if (!asked) drainQueueOf(worker.id, wConn)
                             item to resultText
                         }
-                    }.awaitAll()
+                    }.mapIndexed { i, d ->
+                        // 서브 하나만 정지한 경우: 전체를 끝내지 않고 중단으로 기록한 뒤 나머지 결과로 취합
+                        try {
+                            d.await()
+                        } catch (_: CancellationException) {
+                            currentCoroutineContext().ensureActive()
+                            planned[i] to WORKER_STOPPED
+                        }
+                    }
                 }
 
                 // 3. 메인 AI 취합 요약
@@ -537,7 +561,7 @@ class FolderOrchestrator(
                 env.notifyEvent(mainSession.id, "✅ 폴더 오케스트레이션 완료", currentView.summary.take(120), false, emptyList())
                 drainQueue()
             } catch (_: CancellationException) {
-                // 하위 세션 하나만 중지해도 전체가 끝나므로, 이 실행의 카드와 차트를 여기서도 닫음
+                // 메인 정지(또는 앱 종료)로 전체가 끝남: 이 실행의 카드와 차트를 닫음
                 repo.updateSession(mainSession.id) { s ->
                     s.copy(
                         messages = s.messages.map { m ->
@@ -566,6 +590,7 @@ class FolderOrchestrator(
                 state.activeJobs.remove(mainSession.id)
                 state.sendingMap[mainSession.id] = false
                 env.notifyEvent(mainSession.id, "❌ 폴더 오케스트레이션 오류", err, true, emptyList())
+                drainQueue()
             }
         }
         state.activeJobs[mainSession.id] = job
@@ -623,6 +648,7 @@ internal fun mergeSameWorker(items: List<FolderPlanItem>): List<FolderPlanItem> 
         if (same.size == 1) same[0] else same[0].copy(task = same.joinToString("\n\n") { it.task })
     }
 
+internal const val WORKER_STOPPED = "⏹ 사용자가 이 서브만 정지해 중단되었습니다."
 internal const val WORKER_BUSY = "⚠️ 이 서브는 다른 작업에 응답 중이라 이번 배분을 보내지 않았습니다(서브 사용 중)."
 private const val QUESTION_WAIT_MS = 10 * 60_000L
 private const val QUESTION_POLL_MS = 1_500L

@@ -9,13 +9,16 @@ internal object VersionCompare {
             val diff = r.getOrElse(i) { 0 }.compareTo(c.getOrElse(i) { 0 })
             if (diff != 0) return diff > 0
         }
-        // 숫자가 같으면 정식판이 시험판(-test3)보다 새 버전
-        return cPre && !rPre
+        // 숫자가 같으면 정식판이 시험판(-test3)보다 새 버전, 둘 다 시험판이면 번호가 큰 쪽
+        if (rPre != null && cPre != null) return rPre > cPre
+        return cPre != null && rPre == null
     }
 
-    private fun split(version: String): Pair<List<Int>, Boolean> {
+    // 시험판이면 꼬리의 숫자(-test214 → 214), 정식판이면 null
+    private fun split(version: String): Pair<List<Int>, Int?> {
         val v = version.trim().removePrefix("v")
         val numbers = v.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
-        return numbers to v.contains('-')
+        val pre = if (v.contains('-')) v.substringAfter('-').filter { it.isDigit() }.toIntOrNull() ?: 0 else null
+        return numbers to pre
     }
 }
