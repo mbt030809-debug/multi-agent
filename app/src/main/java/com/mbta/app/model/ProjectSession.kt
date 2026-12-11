@@ -84,15 +84,13 @@ data class SubAgentConfig(
     val worktreeBranch: String = "",
     val worktreeBaseDir: String = ""
 ) {
+    // 대화만 새로 시작. 워크트리는 그대로 이어 씀 (비우면 다음 실행에서 새로 만들어 옛 것이 쌓임)
     fun resetConversation(newUid: String): SubAgentConfig =
         copy(
             uid = newUid,
             started = false,
             conversationUrl = "",
-            history = emptyList(),
-            worktreePath = "",
-            worktreeBranch = "",
-            worktreeBaseDir = ""
+            history = emptyList()
         )
 }
 
