@@ -1885,9 +1885,6 @@ fun MainScreen(
                         if (sendingMap[targetSess.id] == true) showToast("답변이 끝난 뒤 바꿔 주세요", false)
                         else mainPickerFolder = targetSess.groupFolderKey()
                     },
-                    onRunFolderPlanNow = {
-                        folderOrchestrator.runNow(targetSess.id)
-                    },
                     onCompactSession = { compactSession(targetSess.id) },
                     onCompactFolder = { compactFolderTeam(targetSess) },
                     compactingSince = compactingMap[targetSess.id] ?: 0L,
