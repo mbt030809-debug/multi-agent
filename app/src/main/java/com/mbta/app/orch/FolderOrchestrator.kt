@@ -4,6 +4,7 @@ import com.mbta.app.agent.AgentGateway
 import com.mbta.app.agent.AgentListener
 import com.mbta.app.agent.AgentRequest
 import com.mbta.app.chat.ChatRunState
+import com.mbta.app.chat.HandoffText
 import com.mbta.app.chat.internalErrorText
 import com.mbta.app.data.SessionRepository
 import com.mbta.app.model.AgentSession
@@ -268,8 +269,11 @@ class FolderOrchestrator(
                 // 웹 모델·effort 설정은 이번 실행의 첫 요청에만 적용 (기록 유무로 정하면 취합 요청 때 적용돼 순서가 뒤바뀜)
                 var mainTurns = 0
 
-                suspend fun askMain(prompt: String, hist: List<ChatMessage>): Pair<String, String?> {
+                suspend fun askMain(promptIn: String, hist: List<ChatMessage>): Pair<String, String?> {
                     val live = repo.sessions.find { it.id == mainSession.id } ?: mainSession
+                    // 다른 AI 로 바꾼 뒤 첫 요청: 새 AI 가 앞 대화를 모르므로 이번 지시 전 대화 원문을 붙임
+                    val carry = live.carryTranscript
+                    val prompt = if (carry) HandoffText.carryBlock(baseHistory) + promptIn else promptIn
                     val reqId = if (!isWebMain && effectiveMainConn.kind == ConnectionKind.REMOTE_CONTROL) "req_${UUID.randomUUID()}" else ""
                     if (reqId.isNotBlank()) repo.updateSession(mainSession.id) { it.copy(pendingRequestId = reqId) }
                     val reply = gateway.ask(
@@ -295,6 +299,7 @@ class FolderOrchestrator(
                         }
                     )
                     if (reqId.isNotBlank()) repo.updateSession(mainSession.id) { it.copy(pendingRequestId = "") }
+                    if (carry && reply.error == null && !reply.heldForQuestion) repo.updateSession(mainSession.id) { it.copy(carryTranscript = false) }
                     env.recordReplyUsage(effectiveMainConn, reply)
                     totalIn += reply.inputTokens
                     totalOut += reply.outputTokens
@@ -514,7 +519,8 @@ class FolderOrchestrator(
                                     connection = effWConn,
                                     requestId = wReqId,
                                     // 끝에 판정 줄을 쓰게 해 메인이 취합 때 완료·막힘·실패를 구분
-                                    prompt = item.task + SUB_VERDICT_RULE,
+                                    // 다른 AI 로 바꾼 뒤 첫 작업이면 앞 대화 원문을 붙임
+                                    prompt = (if (worker.carryTranscript) HandoffText.carryBlock(wHistory) else "") + item.task + SUB_VERDICT_RULE,
                                     webKey = webSessionKey(effWConn.id, worker.id),
                                     conversationUrl = worker.webConversationUrl,
                                     webModel = worker.selectedModel,
@@ -553,6 +559,9 @@ class FolderOrchestrator(
                                     reply = send()
                                 }
                                 env.recordReplyUsage(effWConn, reply)
+                                if (worker.carryTranscript && reply.error == null && !reply.heldForQuestion) {
+                                    repo.updateSession(worker.id) { it.copy(carryTranscript = false) }
+                                }
                                 if (reply.heldForQuestion) {
                                     // 앞서 남은 질문 카드에 답이 없어 보내지 못함 → 완료로 보지 않음
                                     finalStatus = "error"

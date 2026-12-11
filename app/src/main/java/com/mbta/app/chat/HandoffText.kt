@@ -109,6 +109,13 @@ object HandoffText {
         }
     }.trimEnd()
 
+    /** 다른 AI 로 바꾼 뒤 첫 전송 앞에 붙이는 앞 대화 원문. 기록이 없으면 빈 글 */
+    fun carryBlock(messages: List<ChatMessage>): String {
+        val text = transcript(messages)
+        if (text.isBlank()) return ""
+        return "[이전 대화 원문 — 다른 AI 와 하던 대화를 이어서 맡습니다. 아래를 참고해 마지막 요청에 답하세요]\n$text\n\n[이번 요청]\n"
+    }
+
     /** transcript 가 비어 있으면 AI가 지금 대화에서 직접 알고 있는 내용으로 요약 */
     fun summaryPrompt(transcript: String): String = buildString {
         append(REQUEST_TAG).append('\n')

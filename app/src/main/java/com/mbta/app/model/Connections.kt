@@ -56,6 +56,10 @@ fun AiConnection.usesHiddenWebBridge(): Boolean =
     kind.isHiddenWebBridge() ||
         (kind == ConnectionKind.REMOTE_CONTROL && remoteMode == RemoteMode.WEB_EMBED)
 
+/** 앱의 대화 기록을 보내지 않는 연결(웹·CLI 브리지). 다른 AI 에서 바꿔 오면 새 대화가 앞 대화를 모름 */
+fun AiConnection.forgetsAppHistory(): Boolean =
+    usesHiddenWebBridge() || kind == ConnectionKind.REMOTE_CONTROL
+
 /** effort 항목을 웹 모델 메뉴에서 읽어 쓰는 연결 (Claude 채팅·Claude Code 웹). 모델 이름으로 숨기지 않음 */
 fun AiConnection.readsWebEffort(): Boolean =
     usesHiddenWebBridge() && (kind == ConnectionKind.CLAUDE_WEB || kind == ConnectionKind.GEMINI_WEB ||

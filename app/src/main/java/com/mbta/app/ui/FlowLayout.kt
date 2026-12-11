@@ -1,6 +1,7 @@
 package com.mbta.app.ui
 
 import androidx.compose.ui.graphics.Color
+import com.mbta.app.model.AiConnection
 import com.mbta.app.model.FlowStep
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -206,9 +207,16 @@ internal fun flowStampLabel(ms: Long, zone: TimeZone = TimeZone.getDefault()): S
 internal fun flowStepOwner(step: FlowStep, known: Set<String>): String? =
     step.tasks.lastOrNull()?.sessionId?.takeIf { it in known }
 
-/** 단계 노드에 보일 담당 표시: 세션 이름 대신 서브 번호([numbers], `folderSubNumbers`). 담당 없음·번호 없음은 null, 없어진 세션은 "닫힌 세션" */
-internal fun flowOwnerLabel(step: FlowStep, known: Set<String>, numbers: Map<String, Int>): String? {
+/** 단계 노드의 담당 표시. [Sub] 는 담당 서브의 연결(회사 마크로 그림), [Closed] 는 없어진 세션 */
+internal sealed interface FlowOwner {
+    data class Sub(val connection: AiConnection?) : FlowOwner
+    data object Closed : FlowOwner
+}
+
+/** 단계 노드에 보일 담당: 마지막 담당 서브의 연결([subs] = 폴더 서브 id → 연결). 담당 없음·폴더 서브 아님은 null, 없어진 세션은 [FlowOwner.Closed] */
+internal fun flowOwner(step: FlowStep, known: Set<String>, subs: Map<String, AiConnection?>): FlowOwner? {
     val owner = step.tasks.lastOrNull()?.sessionId ?: return null
-    if (owner !in known) return "닫힌 세션"
-    return numbers[owner]?.toString()
+    if (owner !in known) return FlowOwner.Closed
+    if (owner !in subs) return null
+    return FlowOwner.Sub(subs[owner])
 }

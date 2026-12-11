@@ -149,6 +149,7 @@ import com.mbta.app.model.labelIn
 import com.mbta.app.model.normalizedFolderKey
 import com.mbta.app.model.reorderSessionsByNavKey
 import com.mbta.app.model.shortLabel
+import com.mbta.app.model.forgetsAppHistory
 import com.mbta.app.model.usesHiddenWebBridge
 import com.mbta.app.network.AiApiClient
 import com.mbta.app.network.GitBridgeClient
@@ -199,6 +200,8 @@ fun MainScreen(
     /** 폴더별로 마지막에 본 세션 (폴더 탭을 펼칠 때 본문을 그 폴더로 맞추는 데 씀) */
     val lastSeenInFolder = remember { mutableStateMapOf<String, String>() }
     var mainPickerFolder by remember { mutableStateOf<String?>(null) }
+    /** 머리줄 마크로 AI 를 바꿀 세션 */
+    var aiPickerSessionId by remember { mutableStateOf<String?>(null) }
     // 예전 세션 오케는 폴더 오케로 옮김 (오케는 폴더 오케 하나로 통일)
     LaunchedEffect(Unit) {
         if (sessionRepo.sessions.any { it.isOrchestration }) sessionRepo.update { com.mbta.app.model.migrateSessionOrch(it) }
@@ -776,23 +779,30 @@ fun MainScreen(
     }
 
     /** 고른 AI·모델로 폴더 메인창(세션 목록에는 안 보임)을 만들거나 바꿈 */
+    /**
+     * 세션의 AI(연결·모델)를 바꿈. 연결이 바뀌면 예전 AI 의 대화에 이어 붙지 않게 웹 대화 주소·CLI 세션·effort 를 비우고,
+     * 새 AI 가 앱 기록을 받지 않는 연결(웹·CLI)이면 다음 전송에 앞 대화 원문을 붙이게 표시함 (API 는 기록을 늘 보내므로 안 붙임)
+     */
+    fun changeSessionAi(sessionId: String, conn: AiConnection, model: String, extra: (AgentSession) -> AgentSession = { it }) {
+        sessionRepo.updateSession(sessionId) {
+            val changedAi = it.connectionId != conn.id
+            extra(it.copy(
+                connectionId = conn.id,
+                selectedModel = model,
+                selectedEffort = if (changedAi) "" else it.selectedEffort,
+                webConversationUrl = if (changedAi) "" else it.webConversationUrl,
+                cliSessionId = if (changedAi) "" else it.cliSessionId,
+                carryTranscript = if (changedAi) it.messages.isNotEmpty() && conn.forgetsAppHistory() else it.carryTranscript
+            ))
+        }
+    }
+
     fun setFolderMain(folderKey: String, conn: AiConnection, model: String) {
         val norm = normalizedFolderKey(folderKey)
         if (norm.isBlank()) return
         val existing = findFolderMain(norm)
         if (existing != null) {
-            sessionRepo.updateSession(existing.id) {
-                val changedAi = it.connectionId != conn.id
-                it.copy(
-                    connectionId = conn.id,
-                    selectedModel = model,
-                    selectedEffort = if (changedAi) "" else it.selectedEffort,
-                    // 다른 AI 의 대화에 이어 붙지 않게 비움
-                    webConversationUrl = if (changedAi) "" else it.webConversationUrl,
-                    cliSessionId = if (changedAi) "" else it.cliSessionId,
-                    mainAiChosen = true
-                )
-            }
+            changeSessionAi(existing.id, conn, model) { it.copy(mainAiChosen = true) }
             return
         }
         val firstMember = sessionRepo.sessions.firstOrNull { it.groupFolderKey() == norm }
@@ -912,7 +922,10 @@ fun MainScreen(
         FlowChartPanel(
             chart = chart,
             sessionTitles = sessions.filterNot { it.isFolderMain }.associate { it.id to it.title },
-            subNumbers = com.mbta.app.model.folderSubNumbers(sessions, folderKey),
+            subConnections = normalizedFolderKey(folderKey).let { key ->
+                sessions.filter { !it.isFolderMain && it.groupFolderKey() == key }
+                    .associate { s -> s.id to enabledConnections.find { it.id == s.connectionId } }
+            },
             collapsed = folderKey in flowCollapsed,
             onToggle = {
                 flowCollapsed = if (folderKey in flowCollapsed) flowCollapsed - folderKey else flowCollapsed + folderKey
@@ -1561,7 +1574,6 @@ fun MainScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                            val subNo = com.mbta.app.model.folderSubNumbers(sessions, expandedGroup.folderKey)
                             items(expandedGroup.sessions, key = { it.id }) { sess ->
                                 val conn = enabledConnections.find { it.id == sess.connectionId }
                                 val isSelected = activeFolderKey == null && sess.id == primarySession?.id
@@ -1617,7 +1629,6 @@ fun MainScreen(
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
                                             )
                                         }
-                                        subNo[sess.id]?.let { SubNumberBadge(it) }
                                     }
                                     if (sess.role.isNotBlank()) {
                                         Text(
@@ -1880,6 +1891,10 @@ fun MainScreen(
                     onChangeMainAi = {
                         if (sendingMap[targetSess.id] == true) showToast("답변이 끝난 뒤 바꿔 주세요", false)
                         else mainPickerFolder = targetSess.groupFolderKey()
+                    },
+                    onChangeAi = {
+                        if (sendingMap[targetSess.id] == true) showToast("답변이 끝난 뒤 바꿔 주세요", false)
+                        else aiPickerSessionId = targetSess.id
                     },
                     onCompactSession = { compactSession(targetSess.id) },
                     onCompactFolder = { compactFolderTeam(targetSess) },
@@ -2231,6 +2246,25 @@ fun MainScreen(
                 activeFolderKey = fk
             },
             onDismiss = { mainPickerFolder = null }
+        )
+    }
+
+    aiPickerSessionId?.let { sid ->
+        val target = sessions.find { it.id == sid }
+        if (target == null) aiPickerSessionId = null
+        else FolderMainPickerDialog(
+            folderLabel = "",
+            sessionId = target.id,
+            connections = enabledConnections,
+            title = "${target.title.trim().ifBlank { "세션" }} AI 바꾸기",
+            initialConn = enabledConnections.find { it.id == target.connectionId },
+            initialModel = target.selectedModel,
+            confirmLabel = "바꾸기",
+            onConfirm = { conn, model ->
+                aiPickerSessionId = null
+                changeSessionAi(target.id, conn, model)
+            },
+            onDismiss = { aiPickerSessionId = null }
         )
     }
 

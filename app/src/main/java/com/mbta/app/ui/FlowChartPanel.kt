@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.layout.Column
@@ -51,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mbta.app.model.AiConnection
 import com.mbta.app.model.FLOW_ASKING
 import com.mbta.app.model.FLOW_DONE
 import com.mbta.app.model.FLOW_FAILED
@@ -86,8 +88,8 @@ private fun statusStyle(status: FlowStatus): Pair<String, Color> = when (status)
 internal fun FlowChartPanel(
     chart: FlowChart,
     sessionTitles: Map<String, String>,
-    /** 담당 서브 번호 (`folderSubNumbers`, 세션카드와 같은 번호) */
-    subNumbers: Map<String, Int>,
+    /** 폴더 서브 id → 연결. 단계 노드에 담당 서브의 회사 마크를 그림 */
+    subConnections: Map<String, AiConnection?>,
     collapsed: Boolean,
     onToggle: () -> Unit,
     onOpenSession: (String) -> Unit,
@@ -101,7 +103,7 @@ internal fun FlowChartPanel(
     fun tapStep(id: String) {
         chart.step(id)?.let { flowStepOwner(it, sessionTitles.keys) }?.let(onOpenSession)
     }
-    val ownerLabel = { step: FlowStep -> flowOwnerLabel(step, sessionTitles.keys, subNumbers) }
+    val ownerLabel = { step: FlowStep -> flowOwner(step, sessionTitles.keys, subConnections) }
     var zoomed by remember { mutableStateOf(false) }
     var overflow by remember { mutableStateOf(false) }
     val stamp = formatFlowTime(chart.updatedAt)
@@ -187,7 +189,7 @@ internal fun FlowChartPanel(
 
 @Composable
 private fun FlowGraph(
-    chart: FlowChart, ownerLabel: (FlowStep) -> String?, focusId: String?, capped: Boolean,
+    chart: FlowChart, ownerLabel: (FlowStep) -> FlowOwner?, focusId: String?, capped: Boolean,
     modifier: Modifier = Modifier, onOverflow: (Boolean) -> Unit = {}, onLongPress: (String) -> Unit = {}, onOpen: (String) -> Unit
 ) {
     val columns = remember(chart) { chart.columns() }
@@ -242,11 +244,11 @@ private fun FlowGraph(
 @Composable
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 private fun FlowNode(
-    step: FlowStep, who: String?, sc: Float, full: Boolean, modifier: Modifier,
+    step: FlowStep, who: FlowOwner?, sc: Float, full: Boolean, modifier: Modifier,
     onLongClick: () -> Unit, onClick: () -> Unit
 ) {
     val (label, color) = statusStyle(step.status())
-    // 한 단계는 한 서브: 마지막 담당의 서브 번호만 보임 (세션 이름은 안 보임)
+    // 한 단계는 한 서브: 마지막 담당의 회사 마크만 보임 (세션 이름은 안 보임)
     val stamp = formatFlowTime(step.updatedAt)
     // 누르면 담당 서브로 이동, 길게 누르면 단계 창(이름 바꾸기·삭제 등)
     Surface(
@@ -255,7 +257,7 @@ private fun FlowNode(
         border = BorderStroke(if (step.status() == FlowStatus.RUNNING) 2.dp else 1.dp, color.copy(alpha = 0.8f)),
         modifier = modifier.clip(RoundedCornerShape(6.dp)).combinedClickable(onLongClick = onLongClick, onClick = onClick)
     ) {
-        // 작은 보기: 제목 1줄 + 상태 기호·담당 서브 번호 줄. 확대 창: 제목 최대 3줄 + 같은 줄 + 날짜 줄(값이 없으면 '-')
+        // 작은 보기: 제목 1줄 + 상태 기호·담당 마크 줄. 확대 창: 제목 최대 3줄 + 같은 줄 + 날짜 줄(값이 없으면 '-')
         Column(
             modifier = Modifier.padding(start = (4f * sc).dp, top = (2f * sc).dp, end = (4f * sc).dp, bottom = (3f * sc).dp),
             verticalArrangement = Arrangement.SpaceBetween
@@ -263,13 +265,18 @@ private fun FlowNode(
             Text(step.title, fontSize = (9f * sc).sp, lineHeight = (10f * sc).sp, fontWeight = FontWeight.SemiBold, maxLines = if (full) FLOW_TITLE_LINES else 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(label.substringBefore(' '), fontSize = (9f * sc).sp, lineHeight = (10f * sc).sp, color = color, fontWeight = FontWeight.Bold)
-                if (who != null) {
-                    Text(
-                        " $who",
+                when (who) {
+                    is FlowOwner.Sub -> {
+                        Spacer(Modifier.width((3f * sc).dp))
+                        ProviderMarkIcon(connection = who.connection, size = (9f * sc).dp)
+                    }
+                    FlowOwner.Closed -> Text(
+                        " 닫힌 세션",
                         fontSize = (8f * sc).sp, lineHeight = (10f * sc).sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.weight(1f, fill = false)
                     )
+                    null -> {}
                 }
             }
             if (full) Text(
@@ -283,7 +290,7 @@ private fun FlowNode(
 /** 전체 화면 확대 창: 한 손가락 이동, 두 손가락 확대·이동. 단계를 누르면 같은 단계 창이 열림 */
 @Composable
 private fun FlowZoomDialog(
-    chart: FlowChart, ownerLabel: (FlowStep) -> String?, title: String, stamp: String,
+    chart: FlowChart, ownerLabel: (FlowStep) -> FlowOwner?, title: String, stamp: String,
     onOpen: (String) -> Unit, onLongPress: (String) -> Unit, onDismiss: () -> Unit
 ) {
     androidx.compose.ui.window.Dialog(
