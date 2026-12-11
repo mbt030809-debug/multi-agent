@@ -254,7 +254,6 @@ object AiApiClient {
         systemPrompt: String = "",
         requestId: String = "",
         reattach: Boolean = false,
-        wikiTools: Boolean = false,
         noShip: Boolean = false
     ): AiReply = withContext(Dispatchers.IO) {
         if (connection.kind != ConnectionKind.TERMUX_CLI &&
@@ -269,11 +268,11 @@ object AiApiClient {
 
         try {
             when (connection.kind) {
-                ConnectionKind.CLAUDE_API -> sendClaude(connection, history, userMessage, effort, wikiTools && WikiTools.available(), systemPrompt)
-                ConnectionKind.OPENAI_API -> sendOpenAi(connection, history, userMessage, effort, wikiTools && WikiTools.available(), systemPrompt)
-                ConnectionKind.GEMINI_API -> sendGemini(connection, history, userMessage, effort, wikiTools && WikiTools.available(), systemPrompt)
+                ConnectionKind.CLAUDE_API -> sendClaude(connection, history, userMessage, effort, systemPrompt)
+                ConnectionKind.OPENAI_API -> sendOpenAi(connection, history, userMessage, effort, systemPrompt)
+                ConnectionKind.GEMINI_API -> sendGemini(connection, history, userMessage, effort, systemPrompt)
                 ConnectionKind.TERMUX_CLI -> sendTermuxCli(connection, userMessage)
-                ConnectionKind.REMOTE_CONTROL -> sendRemoteControl(connection, history, userMessage, sessionId, cwd, cliSessionId, effort, skipPermissions, systemPrompt, requestId, reattach, wikiTools, noShip)
+                ConnectionKind.REMOTE_CONTROL -> sendRemoteControl(connection, history, userMessage, sessionId, cwd, cliSessionId, effort, skipPermissions, systemPrompt, requestId, reattach, noShip)
                 else -> AiReply(text = "", error = "지원하지 않는 연결 형식입니다.")
             }
         } catch (e: CancellationException) {
@@ -288,7 +287,6 @@ object AiApiClient {
         history: List<ChatMessage>,
         userMessage: String,
         effort: String = "",
-        wikiTools: Boolean = false,
         systemPrompt: String = ""
     ): AiReply {
         val url = connection.endpointUrl.ifBlank { defaultEndpointFor(ConnectionKind.CLAUDE_API) }
@@ -315,73 +313,60 @@ object AiApiClient {
         val budget = claudeThinkingBudget(model, effort)
         var inSum = 0L
         var outSum = 0L
-        for (round in 0..WikiTools.MAX_ROUNDS) {
-            val useTools = wikiTools && round < WikiTools.MAX_ROUNDS
-            val payload = buildJsonObject {
-                put("model", JsonPrimitive(model))
-                if (budget != null) {
-                    put("max_tokens", JsonPrimitive(budget + 8192))
-                    put("thinking", buildJsonObject {
-                        put("type", JsonPrimitive("enabled"))
-                        put("budget_tokens", JsonPrimitive(budget))
-                    })
-                } else {
-                    put("max_tokens", JsonPrimitive(4096))
-                }
-                if (systemText.isNotBlank()) {
-                    put("system", JsonPrimitive(systemText))
-                }
-                if (useTools) put("tools", WikiTools.claudeTools())
-                put("messages", JsonArray(msgs))
-            }.toString()
-
-            val request = Request.Builder()
-                .url(url)
-                .addHeader("x-api-key", connection.apiKey.trim())
-                .addHeader("anthropic-version", "2023-06-01")
-                .addHeader("content-type", "application/json")
-                .post(payload.toRequestBody(jsonMediaType))
-                .build()
-
-            val done: AiReply? = client.newCall(request).await().use { response ->
-                val bodyStr = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    return@use AiReply(text = "", error = "Claude API 오류 (${response.code}): ${extractError(bodyStr)}")
-                }
-                val root = json.parseToJsonElement(bodyStr).jsonObject
-                val usage = root["usage"]?.jsonObject
-                inSum += usage?.get("input_tokens")?.jsonPrimitive?.longOrNull ?: 0L
-                outSum += usage?.get("output_tokens")?.jsonPrimitive?.longOrNull ?: 0L
-                val content = root["content"]?.jsonArray
-                val calls = if (useTools) WikiTools.claudeCalls(content) else emptyList()
-                if (calls.isNotEmpty()) {
-                    // 생각 블록 포함 content 를 그대로 되돌려 보내야 함
-                    msgs.add(buildJsonObject { put("role", JsonPrimitive("assistant")); put("content", content!!) })
-                    msgs.add(WikiTools.claudeResults(calls))
-                    return@use null
-                }
-                val text = content
-                    ?.filter { it.jsonObject["type"]?.jsonPrimitive?.contentOrNull == "text" }
-                    ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
-                    ?.joinToString("")
-                    .orEmpty()
-                    .let { if (root["stop_reason"]?.jsonPrimitive?.contentOrNull == "max_tokens") it + TRUNCATED_NOTE else it }
-                val rlLimit = response.header("anthropic-ratelimit-tokens-limit")?.toLongOrNull()
-                val rlRem = response.header("anthropic-ratelimit-tokens-remaining")?.toLongOrNull()
-                val quotaPct = if (rlLimit != null && rlRem != null && rlLimit > 0L) {
-                    ((rlRem * 100L) / rlLimit).toInt().coerceIn(0, 100)
-                } else null
-                AiReply(
-                    text = text,
-                    inputTokens = inSum,
-                    outputTokens = outSum,
-                    quotaPercent = quotaPct,
-                    quotaLabel = if (quotaPct != null) "Claude API" else ""
-                )
+        val payload = buildJsonObject {
+            put("model", JsonPrimitive(model))
+            if (budget != null) {
+                put("max_tokens", JsonPrimitive(budget + 8192))
+                put("thinking", buildJsonObject {
+                    put("type", JsonPrimitive("enabled"))
+                    put("budget_tokens", JsonPrimitive(budget))
+                })
+            } else {
+                put("max_tokens", JsonPrimitive(4096))
             }
-            if (done != null) return done
+            if (systemText.isNotBlank()) {
+                put("system", JsonPrimitive(systemText))
+            }
+            put("messages", JsonArray(msgs))
+        }.toString()
+
+        val request = Request.Builder()
+            .url(url)
+            .addHeader("x-api-key", connection.apiKey.trim())
+            .addHeader("anthropic-version", "2023-06-01")
+            .addHeader("content-type", "application/json")
+            .post(payload.toRequestBody(jsonMediaType))
+            .build()
+
+        return client.newCall(request).await().use { response ->
+            val bodyStr = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                return@use AiReply(text = "", error = "Claude API 오류 (${response.code}): ${extractError(bodyStr)}")
+            }
+            val root = json.parseToJsonElement(bodyStr).jsonObject
+            val usage = root["usage"]?.jsonObject
+            inSum += usage?.get("input_tokens")?.jsonPrimitive?.longOrNull ?: 0L
+            outSum += usage?.get("output_tokens")?.jsonPrimitive?.longOrNull ?: 0L
+            val content = root["content"]?.jsonArray
+            val text = content
+                ?.filter { it.jsonObject["type"]?.jsonPrimitive?.contentOrNull == "text" }
+                ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
+                ?.joinToString("")
+                .orEmpty()
+                .let { if (root["stop_reason"]?.jsonPrimitive?.contentOrNull == "max_tokens") it + TRUNCATED_NOTE else it }
+            val rlLimit = response.header("anthropic-ratelimit-tokens-limit")?.toLongOrNull()
+            val rlRem = response.header("anthropic-ratelimit-tokens-remaining")?.toLongOrNull()
+            val quotaPct = if (rlLimit != null && rlRem != null && rlLimit > 0L) {
+                ((rlRem * 100L) / rlLimit).toInt().coerceIn(0, 100)
+            } else null
+            AiReply(
+                text = text,
+                inputTokens = inSum,
+                outputTokens = outSum,
+                quotaPercent = quotaPct,
+                quotaLabel = if (quotaPct != null) "Claude API" else ""
+            )
         }
-        return AiReply(text = "", error = "위키 조회가 끝나지 않았습니다.")
     }
 
     private suspend fun sendOpenAi(
@@ -389,7 +374,6 @@ object AiApiClient {
         history: List<ChatMessage>,
         userMessage: String,
         effort: String = "",
-        wikiTools: Boolean = false,
         systemPrompt: String = ""
     ): AiReply {
         val url = connection.endpointUrl.ifBlank { defaultEndpointFor(ConnectionKind.OPENAI_API) }
@@ -420,60 +404,48 @@ object AiApiClient {
 
         var inSum = 0L
         var outSum = 0L
-        for (round in 0..WikiTools.MAX_ROUNDS) {
-            val useTools = wikiTools && round < WikiTools.MAX_ROUNDS
-            val payload = buildJsonObject {
-                put("model", JsonPrimitive(model))
-                openAiReasoningEffort(model, effort)?.let { put("reasoning_effort", JsonPrimitive(it)) }
-                if (useTools) put("tools", WikiTools.openAiTools())
-                put("messages", JsonArray(msgs))
-            }.toString()
+        val payload = buildJsonObject {
+            put("model", JsonPrimitive(model))
+            openAiReasoningEffort(model, effort)?.let { put("reasoning_effort", JsonPrimitive(it)) }
+            put("messages", JsonArray(msgs))
+        }.toString()
 
-            val request = Request.Builder()
-                .url(url)
-                .addHeader("Authorization", "Bearer ${connection.apiKey.trim()}")
-                .addHeader("content-type", "application/json")
-                .post(payload.toRequestBody(jsonMediaType))
-                .build()
+        val request = Request.Builder()
+            .url(url)
+            .addHeader("Authorization", "Bearer ${connection.apiKey.trim()}")
+            .addHeader("content-type", "application/json")
+            .post(payload.toRequestBody(jsonMediaType))
+            .build()
 
-            val done: AiReply? = client.newCall(request).await().use { response ->
-                val bodyStr = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    return@use AiReply(text = "", error = "OpenAI API 오류 (${response.code}): ${extractError(bodyStr)}")
-                }
-                val root = json.parseToJsonElement(bodyStr).jsonObject
-                val choice = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject
-                val usage = root["usage"]?.jsonObject
-                inSum += usage?.get("prompt_tokens")?.jsonPrimitive?.longOrNull ?: 0L
-                outSum += usage?.get("completion_tokens")?.jsonPrimitive?.longOrNull ?: 0L
-                val message = choice?.get("message")?.jsonObject
-                val calls = if (useTools) WikiTools.openAiCalls(message) else emptyList()
-                if (calls.isNotEmpty()) {
-                    msgs.add(message!!)
-                    msgs.addAll(WikiTools.openAiResults(calls))
-                    return@use null
-                }
-                val text = message?.get("content")
-                    ?.jsonPrimitive?.contentOrNull.orEmpty()
-                    .let { if (choice?.get("finish_reason")?.jsonPrimitive?.contentOrNull == "length") it + TRUNCATED_NOTE else it }
-                val rlLimit = response.header("x-ratelimit-limit-tokens")?.toLongOrNull()
-                    ?: response.header("x-ratelimit-limit-requests")?.toLongOrNull()
-                val rlRem = response.header("x-ratelimit-remaining-tokens")?.toLongOrNull()
-                    ?: response.header("x-ratelimit-remaining-requests")?.toLongOrNull()
-                val quotaPct = if (rlLimit != null && rlRem != null && rlLimit > 0L) {
-                    ((rlRem * 100L) / rlLimit).toInt().coerceIn(0, 100)
-                } else null
-                AiReply(
-                    text = text,
-                    inputTokens = inSum,
-                    outputTokens = outSum,
-                    quotaPercent = quotaPct,
-                    quotaLabel = if (quotaPct != null) "OpenAI API" else ""
-                )
+        return client.newCall(request).await().use { response ->
+            val bodyStr = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                return@use AiReply(text = "", error = "OpenAI API 오류 (${response.code}): ${extractError(bodyStr)}")
             }
-            if (done != null) return done
+            val root = json.parseToJsonElement(bodyStr).jsonObject
+            val choice = root["choices"]?.jsonArray?.firstOrNull()?.jsonObject
+            val usage = root["usage"]?.jsonObject
+            inSum += usage?.get("prompt_tokens")?.jsonPrimitive?.longOrNull ?: 0L
+            outSum += usage?.get("completion_tokens")?.jsonPrimitive?.longOrNull ?: 0L
+            val message = choice?.get("message")?.jsonObject
+            val text = message?.get("content")
+                ?.jsonPrimitive?.contentOrNull.orEmpty()
+                .let { if (choice?.get("finish_reason")?.jsonPrimitive?.contentOrNull == "length") it + TRUNCATED_NOTE else it }
+            val rlLimit = response.header("x-ratelimit-limit-tokens")?.toLongOrNull()
+                ?: response.header("x-ratelimit-limit-requests")?.toLongOrNull()
+            val rlRem = response.header("x-ratelimit-remaining-tokens")?.toLongOrNull()
+                ?: response.header("x-ratelimit-remaining-requests")?.toLongOrNull()
+            val quotaPct = if (rlLimit != null && rlRem != null && rlLimit > 0L) {
+                ((rlRem * 100L) / rlLimit).toInt().coerceIn(0, 100)
+            } else null
+            AiReply(
+                text = text,
+                inputTokens = inSum,
+                outputTokens = outSum,
+                quotaPercent = quotaPct,
+                quotaLabel = if (quotaPct != null) "OpenAI API" else ""
+            )
         }
-        return AiReply(text = "", error = "위키 조회가 끝나지 않았습니다.")
     }
 
     private suspend fun sendGemini(
@@ -481,7 +453,6 @@ object AiApiClient {
         history: List<ChatMessage>,
         userMessage: String,
         effort: String = "",
-        wikiTools: Boolean = false,
         systemPrompt: String = ""
     ): AiReply {
         val baseUrl = connection.endpointUrl.ifBlank { defaultEndpointFor(ConnectionKind.GEMINI_API) }.trimEnd('/')
@@ -513,70 +484,57 @@ object AiApiClient {
 
         var inSum = 0L
         var outSum = 0L
-        for (round in 0..WikiTools.MAX_ROUNDS) {
-            val useTools = wikiTools && round < WikiTools.MAX_ROUNDS
-            val payload = buildJsonObject {
-                if (systemText.isNotBlank()) {
-                    put("systemInstruction", buildJsonObject {
-                        put("parts", buildJsonArray {
-                            add(buildJsonObject { put("text", JsonPrimitive(systemText)) })
-                        })
+        val payload = buildJsonObject {
+            if (systemText.isNotBlank()) {
+                put("systemInstruction", buildJsonObject {
+                    put("parts", buildJsonArray {
+                        add(buildJsonObject { put("text", JsonPrimitive(systemText)) })
                     })
-                }
-                put("contents", JsonArray(contents))
-                if (useTools) put("tools", WikiTools.geminiTools())
-                geminiThinkingBudget(model, effort)?.let { budget ->
-                    put("generationConfig", buildJsonObject {
-                        put("thinkingConfig", buildJsonObject {
-                            put("thinkingBudget", JsonPrimitive(budget))
-                        })
-                    })
-                }
-            }.toString()
-
-            val request = Request.Builder()
-                .url(url)
-                .addHeader("content-type", "application/json")
-                .post(payload.toRequestBody(jsonMediaType))
-                .build()
-
-            val done: AiReply? = client.newCall(request).await().use { response ->
-                val bodyStr = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    return@use AiReply(text = "", error = "Gemini API 오류 (${response.code}): ${extractError(bodyStr)}")
-                }
-                val root = json.parseToJsonElement(bodyStr).jsonObject
-                val cand = root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
-                val finish = cand?.get("finishReason")?.jsonPrimitive?.contentOrNull.orEmpty()
-                if (cand == null) {
-                    val block = root["promptFeedback"]?.jsonObject?.get("blockReason")?.jsonPrimitive?.contentOrNull
-                    val why = listOfNotNull(block, finish.ifBlank { null }).joinToString(", ").ifBlank { "응답 후보 없음" }
-                    return@use AiReply(text = "", error = "Gemini가 응답을 차단했습니다: $why")
-                }
-                val usage = root["usageMetadata"]?.jsonObject
-                inSum += usage?.get("promptTokenCount")?.jsonPrimitive?.longOrNull ?: 0L
-                outSum += usage?.get("candidatesTokenCount")?.jsonPrimitive?.longOrNull ?: 0L
-                val candContent = cand["content"]?.jsonObject
-                val parts = candContent?.get("parts")?.jsonArray
-                val calls = if (useTools) WikiTools.geminiCalls(parts) else emptyList()
-                if (calls.isNotEmpty()) {
-                    // thought signature 보존을 위해 모델 응답을 그대로 되돌려 보냄
-                    contents.add(candContent!!)
-                    contents.add(WikiTools.geminiResults(calls))
-                    return@use null
-                }
-                val text = parts
-                    ?.filter { it.jsonObject["thought"]?.jsonPrimitive?.contentOrNull != "true" }
-                    ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
-                    ?.joinToString("").orEmpty()
-                if (text.isBlank() && finish in GEMINI_BLOCKED_FINISH) {
-                    return@use AiReply(text = "", error = "Gemini가 응답을 차단했습니다: $finish")
-                }
-                AiReply(text = text, inputTokens = inSum, outputTokens = outSum)
+                })
             }
-            if (done != null) return done
+            put("contents", JsonArray(contents))
+            geminiThinkingBudget(model, effort)?.let { budget ->
+                put("generationConfig", buildJsonObject {
+                    put("thinkingConfig", buildJsonObject {
+                        put("thinkingBudget", JsonPrimitive(budget))
+                    })
+                })
+            }
+        }.toString()
+
+        val request = Request.Builder()
+            .url(url)
+            .addHeader("content-type", "application/json")
+            .post(payload.toRequestBody(jsonMediaType))
+            .build()
+
+        return client.newCall(request).await().use { response ->
+            val bodyStr = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                return@use AiReply(text = "", error = "Gemini API 오류 (${response.code}): ${extractError(bodyStr)}")
+            }
+            val root = json.parseToJsonElement(bodyStr).jsonObject
+            val cand = root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
+            val finish = cand?.get("finishReason")?.jsonPrimitive?.contentOrNull.orEmpty()
+            if (cand == null) {
+                val block = root["promptFeedback"]?.jsonObject?.get("blockReason")?.jsonPrimitive?.contentOrNull
+                val why = listOfNotNull(block, finish.ifBlank { null }).joinToString(", ").ifBlank { "응답 후보 없음" }
+                return@use AiReply(text = "", error = "Gemini가 응답을 차단했습니다: $why")
+            }
+            val usage = root["usageMetadata"]?.jsonObject
+            inSum += usage?.get("promptTokenCount")?.jsonPrimitive?.longOrNull ?: 0L
+            outSum += usage?.get("candidatesTokenCount")?.jsonPrimitive?.longOrNull ?: 0L
+            val candContent = cand["content"]?.jsonObject
+            val parts = candContent?.get("parts")?.jsonArray
+            val text = parts
+                ?.filter { it.jsonObject["thought"]?.jsonPrimitive?.contentOrNull != "true" }
+                ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
+                ?.joinToString("").orEmpty()
+            if (text.isBlank() && finish in GEMINI_BLOCKED_FINISH) {
+                return@use AiReply(text = "", error = "Gemini가 응답을 차단했습니다: $finish")
+            }
+            AiReply(text = text, inputTokens = inSum, outputTokens = outSum)
         }
-        return AiReply(text = "", error = "위키 조회가 끝나지 않았습니다.")
     }
 
     private suspend fun sendTermuxCli(
@@ -632,7 +590,6 @@ object AiApiClient {
         systemPrompt: String = "",
         requestId: String = "",
         reattach: Boolean = false,
-        wikiTools: Boolean = false,
         noShip: Boolean = false
     ): AiReply {
         val url = connection.endpointUrl.ifBlank { defaultEndpointFor(ConnectionKind.REMOTE_CONTROL) }
@@ -670,10 +627,6 @@ object AiApiClient {
             }
             if (systemPrompt.isNotBlank()) {
                 put("system_prompt", JsonPrimitive(systemPrompt))
-            }
-            // Claude Code 만 브릿지의 위키 MCP 서버를 붙임 (agy 는 [[WIKI]] 표식 방식)
-            if (wikiTools && bridgeEndpoint == "/claude") {
-                put("wiki_mcp", JsonPrimitive(true))
             }
             if (noShip) put("no_ship", JsonPrimitive(true))
             if (skipPermissions) {

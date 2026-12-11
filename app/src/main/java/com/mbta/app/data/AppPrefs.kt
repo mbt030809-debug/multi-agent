@@ -7,8 +7,6 @@ object AppPrefs {
     private const val UI_PREFS = "mbta_ui_prefs"
 
     private const val KEY_GEMINI_TASK_SESSIONS = "gemini_task_sessions"
-    private const val KEY_WIKI_RAG = "wiki_rag_enabled"
-    private const val KEY_LLM_WIKI_MODEL = "llm_wiki_model"
     private const val KEY_GLOBAL_RULES_ENABLED = "global_rules_enabled"
     private const val KEY_GLOBAL_RULES_CACHE = "global_rules_cache"
     private const val KEY_A2UI_RENDER = "a2ui_render_enabled"
@@ -34,18 +32,6 @@ object AppPrefs {
         val set = prefs.getStringSet(KEY_GEMINI_TASK_SESSIONS, emptySet()).orEmpty().toMutableSet()
         if (enabled) set.add(sessionId) else set.remove(sessionId)
         prefs.edit().putStringSet(KEY_GEMINI_TASK_SESSIONS, set).apply()
-    }
-    /** AI 요청 앞에 LLM Wiki 의 관련 문서를 붙일지 (기본 켜짐) */
-    fun isWikiRagEnabled(context: Context): Boolean =
-        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_WIKI_RAG, true)
-    fun setWikiRagEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_WIKI_RAG, enabled).apply()
-    }
-    /** 카파시 LLM Wiki 정리 모델 (claude-haiku | gemini-hydrogen | chatgpt-default) */
-    fun getLlmWikiModel(context: Context): String =
-        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getString(KEY_LLM_WIKI_MODEL, "claude-haiku") ?: "claude-haiku"
-    fun setLlmWikiModel(context: Context, model: String) {
-        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putString(KEY_LLM_WIKI_MODEL, model).apply()
     }
     /** 모든 AI(API·웹·오케스트레이션)에 전역 지침을 자동 적용할지 (기본 켜짐) */
     fun isGlobalRulesEnabled(context: Context): Boolean =

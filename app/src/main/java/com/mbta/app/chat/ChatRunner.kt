@@ -297,20 +297,6 @@ class ChatRunner(
             }
         }
 
-        /** 답이 `[[WIKI: 검색어]]` 한 줄이면 위키를 찾아 결과를 다음 글로 자동 전송. 시작했으면 true (대기열은 그 답이 끝난 뒤에 이어짐) */
-        fun startWikiLookup(answer: String): Boolean {
-            val query = WikiLookup.query(answer) ?: return false
-            if (!env.wikiRagOn() || targetConn.kind == ConnectionKind.TERMUX_CLI) return false
-            // 방금 보낸 글이 조회 결과였다면 이번 턴에는 이미 조회한 것이므로 되풀이하지 않음
-            val lastUser = repo.sessions.find { it.id == session.id }?.messages?.lastOrNull { it.role == MessageRole.USER }?.content.orEmpty()
-            if (WikiLookup.isResult(lastUser)) return false
-            scope.launch {
-                val found = runCatching { env.wikiContext(query, effectiveDir, session.id, explicit = true) }.getOrDefault("")
-                repo.sessions.find { it.id == session.id }?.let { send(it, conn, WikiLookup.followUp(query, found)) }
-            }
-            return true
-        }
-
         fun sendNextQueued() {
             val queued = queueOf(session.id)
             // 질문이 떠 있으면 보관한 순서 그대로 두고 질문이 끝난 뒤에 보냄
@@ -359,7 +345,6 @@ class ChatRunner(
             }
             env.recordReplyUsage(targetConn, reply)
             if (env.currentActiveSessionId() != session.id) state.unreadDoneSessions[session.id] = true
-            if (startWikiLookup(answer)) return
             maybeAutoAssignRole(session.id, targetConn, text)
             val replies = quickRepliesOf(answer)
             notifyAnswered(answer, replies)
@@ -405,7 +390,6 @@ class ChatRunner(
             state.sendingMap[session.id] = false
             if (env.currentActiveSessionId() != session.id && !deferError) state.unreadDoneSessions[session.id] = true
             if (error == null) {
-                if (startWikiLookup(assistantMsg.content)) return
                 maybeAutoAssignRole(session.id, targetConn, text)
                 notifyAnswered(assistantMsg.content, quickRepliesOf(assistantMsg.content))
             } else if (!deferError) {
@@ -447,23 +431,14 @@ class ChatRunner(
                     if (rules.isNotBlank()) "[프로젝트 규칙]\n$rules\n\n" else ""
                 } else ""
                 val finalPrompt = webGlobalPrefix + projectRulesPrefix + expandedPrompt
-                // 셸 명령(TERMUX_CLI)에는 글을 덧붙이면 안 됨. 도구를 직접 지원하는 연결(API·Claude Code)은 도구로 조회하고,
-                // 그 밖의 연결(웹·agy)에는 [[WIKI]] 표식 안내를 붙임. 웹·브릿지 세션은 한 번이면 되고, 웹 아닌 API 는 매번 대화를 다시 보냄
-                val wikiOn = env.wikiRagOn() && targetConn.kind != ConnectionKind.TERMUX_CLI
-                val native = wikiOn && !isWeb && WikiLookup.hasNativeTools(effectiveConn)
-                val hint = if (!wikiOn || native || isSlashCommand) ""
-                else if ((isWeb || isBridgeKind) && !state.wikiHinted.add(session.id)) ""
-                else WikiLookup.HINT
-                val ragPrompt = if (hint.isBlank()) finalPrompt else "$hint\n\n$finalPrompt"
                 val finalRequest = request.copy(
-                    prompt = ragPrompt,
-                    systemPrompt = apiSystemPrompt.ifBlank { request.systemPrompt },
-                    wikiTools = native
+                    prompt = finalPrompt,
+                    systemPrompt = apiSystemPrompt.ifBlank { request.systemPrompt }
                 )
                 val fullSentRaw = if (finalRequest.systemPrompt.isNotBlank()) {
-                    "[System]\n${finalRequest.systemPrompt}\n\n[Prompt]\n$ragPrompt"
+                    "[System]\n${finalRequest.systemPrompt}\n\n[Prompt]\n$finalPrompt"
                 } else {
-                    ragPrompt
+                    finalPrompt
                 }
                 repo.updateUnsaved { list ->
                     list.map { s ->

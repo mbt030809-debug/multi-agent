@@ -11,7 +11,6 @@ interface OrchEnv {
     fun enabledConnections(): List<AiConnection>
     fun projectFor(session: AgentSession): Project
     fun projectContextOn(): Boolean
-    fun wikiRagOn(): Boolean
     fun currentActiveSessionId(): String
     fun toast(message: String, long: Boolean)
     fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>)
