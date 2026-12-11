@@ -109,7 +109,6 @@ class HandoffRunnerTest {
         override fun recordReplyUsage(conn: AiConnection, reply: AgentReply) {}
         override fun cancelWebRequest(key: String) {}
         override suspend fun cancelBridgeSession(sessionId: String) {}
-        override fun startOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String) {}
         override val webCancelDelayMs = 0L
         override val webAttachDelayMs = 0L
         override suspend fun gitSnapshot(dir: String) = ""

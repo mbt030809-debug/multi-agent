@@ -64,6 +64,7 @@ import com.mbta.app.model.availableEffortsFor
 import com.mbta.app.model.availableModelsFor
 import com.mbta.app.model.defaultModelFor
 import com.mbta.app.model.labelIn
+import com.mbta.app.model.folderSubNumbers
 
 /** 가로모드 좌측 패널: 도구 · 폴더 자동 묶음 세션 목록 · 모델/effort 선택 */
 @Composable
@@ -74,6 +75,7 @@ internal fun LandscapeSidebar(
     activeFolderKey: String? = null,
     onToggleFolder: (String) -> Unit,
     onFolderClick: (SessionNavEntry.FolderGroup) -> Unit,
+    isFolderOrch: (String) -> Boolean = { false },
     onMoveSession: (String, String) -> Unit,
     onMoveSessionEnd: () -> Unit,
     enabledConnections: List<AiConnection>,
@@ -177,15 +179,7 @@ internal fun LandscapeSidebar(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
-                                        Icon(
-                                            painter = androidx.compose.ui.res.painterResource(
-                                                id = if (isExpanded) com.mbta.app.R.drawable.ic_folder_open_navy
-                                                else com.mbta.app.R.drawable.ic_folder_navy
-                                            ),
-                                            contentDescription = null,
-                                            tint = Color.Unspecified,
-                                            modifier = Modifier.size(16.dp)
-                                        )
+                                        FolderKindIcon(isFolderOrch(entry.folderKey), isExpanded, 16.dp)
                                         Text(
                                             text = "${entry.label} (${entry.sessions.size})",
                                             fontSize = 12.sp,
@@ -196,7 +190,7 @@ internal fun LandscapeSidebar(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f)
                                         )
-                                        Icon(
+                                        if (!isFolderOrch(entry.folderKey)) Icon(
                                             Icons.Default.ArrowDropDown,
                                             contentDescription = if (isExpanded) "폴더 접기" else "폴더 펼치기",
                                             modifier = Modifier
@@ -208,6 +202,7 @@ internal fun LandscapeSidebar(
                             }
                         }
                         if (isExpanded) {
+                            val subNo = folderSubNumbers(sessions, entry.folderKey)
                             items(entry.sessions, key = { it.id }) { sess ->
                                 SidebarSessionRow(
                                     sess = sess,
@@ -221,7 +216,8 @@ internal fun LandscapeSidebar(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(start = 10.dp)
-                                        .reorderItem(reorder, sess.id, Orientation.Vertical)
+                                        .reorderItem(reorder, sess.id, Orientation.Vertical),
+                                    subNumber = subNo[sess.id]
                                 )
                             }
                         }
@@ -268,7 +264,9 @@ private fun SidebarSessionRow(
     hasQuestion: Boolean,
     onSelect: () -> Unit,
     onDelete: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** 폴더 하위 서브 번호 (`folderSubNumbers`). null 이면 안 보임 */
+    subNumber: Int? = null
 ) {
     val conn = enabledConnections.find { it.id == sess.connectionId }
     Surface(
@@ -312,6 +310,7 @@ private fun SidebarSessionRow(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
                 )
             }
+            subNumber?.let { SubNumberBadge(it) }
         }
     }
 }

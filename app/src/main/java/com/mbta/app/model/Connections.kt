@@ -133,6 +133,10 @@ fun availableModelsFor(kind: ConnectionKind): List<String> = when (kind) {
 
 fun defaultModelFor(connection: AiConnection): String {
     val lower = connection.endpointUrl.lowercase()
+    if (connection.kind == ConnectionKind.REMOTE_CONTROL && lower.contains("/opencode")) {
+        // OpenCode 는 provider/model 이름이 자주 바뀌므로 모델을 비워 두고 CLI 설정 기본값을 쓴다
+        return ""
+    }
     if (connection.kind == ConnectionKind.REMOTE_CONTROL &&
         (lower.contains("/claude") || lower.contains("claude.ai"))
     ) {
@@ -143,6 +147,10 @@ fun defaultModelFor(connection: AiConnection): String {
 
 fun availableModelsFor(connection: AiConnection): List<String> {
     val lower = connection.endpointUrl.lowercase()
+    if (connection.kind == ConnectionKind.REMOTE_CONTROL && lower.contains("/opencode")) {
+        // 실제 목록은 브릿지 /models?kind=opencode 에서 읽는다
+        return emptyList()
+    }
     if (connection.kind == ConnectionKind.REMOTE_CONTROL &&
         (lower.contains("/claude") || lower.contains("claude.ai"))
     ) {
@@ -196,6 +204,10 @@ fun availableEffortsFor(
         return variantEfforts.sortedBy { e -> order.indexOfFirst { it.equals(e, ignoreCase = true) }.let { if (it < 0) 99 else it } }
     }
     val urlLower = connection.endpointUrl.lowercase()
+    if (connection.kind == ConnectionKind.REMOTE_CONTROL && urlLower.contains("/opencode")) {
+        // effort 는 모델 이름(provider/model)에 붙는 변형이 아니라 OpenCode 설정을 따른다
+        return emptyList()
+    }
     if (connection.usesHiddenWebBridge() && urlLower.contains("claude.ai/code")) {
         return if (mLower.contains("haiku")) emptyList() else listOf("low", "medium", "high", "extra", "max")
     }
@@ -308,6 +320,11 @@ fun autoDetectConnection(rawInput: String): DetectedConnection {
                 suggestedName = "Termux CLI",
                 endpointUrl = normalizeUrl(raw, defaultScheme = "http://")
             )
+            lower.trimEnd('/').endsWith("/opencode") -> DetectedConnection(
+                kind = ConnectionKind.REMOTE_CONTROL,
+                suggestedName = "OpenCode 로컬",
+                endpointUrl = normalizeUrl(raw.trimEnd('/'), defaultScheme = "http://")
+            )
             lower.endsWith("/agy") -> DetectedConnection(
                 kind = ConnectionKind.REMOTE_CONTROL,
                 suggestedName = "Antigravity 로컬",
@@ -332,9 +349,15 @@ fun autoDetectConnection(rawInput: String): DetectedConnection {
     }
 }
 
-/** 로컬 브릿지 연결의 CLI 종류 ("agy" 또는 "claude") */
-fun AiConnection.bridgeKind(): String =
-    if (endpointUrl.lowercase().contains("/agy")) "agy" else "claude"
+/** 로컬 브릿지 연결의 CLI 종류 ("opencode", "agy", "claude") */
+fun AiConnection.bridgeKind(): String {
+    val lower = endpointUrl.lowercase()
+    return when {
+        lower.contains("/opencode") -> "opencode"
+        lower.contains("/agy") -> "agy"
+        else -> "claude"
+    }
+}
 
 /** AI 브랜드별 그룹 이름 (Claude / Gemini · Antigravity / ChatGPT / 기타 · CLI) */
 fun AiConnection.brandGroup(): String {

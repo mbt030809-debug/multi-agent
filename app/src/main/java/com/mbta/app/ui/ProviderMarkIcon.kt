@@ -33,6 +33,8 @@ private val OpenAiTone = Color(0xFF3F7164)
 private val AntigravityTone = Color(0xFF60628F)
 private val TermuxTone = Color(0xFF263238)
 private val TermuxText = Color(0xFF74A586)
+private val OpenCodeTone = Color(0xFF44505A)
+private val OpenCodeText = Color(0xFFB7C7D6)
 private val OtherTone = Color(0xFF56656E)
 /** 마크 안의 무늬·글자 */
 private val MarkInk = Color(0xFFD6D7DE)
@@ -42,6 +44,7 @@ private enum class ProviderBrand {
     GEMINI,
     OPENAI,
     ANTIGRAVITY,
+    OPENCODE,
     TERMUX,
     OTHER
 }
@@ -69,6 +72,8 @@ private fun detectProviderBrand(connection: AiConnection?): ProviderBrand {
         name.contains("antigravity") ||
             name.contains("agy") ||
             url.contains("/agy") -> ProviderBrand.ANTIGRAVITY
+        name.contains("opencode") ||
+            url.contains("/opencode") -> ProviderBrand.OPENCODE
         else -> ProviderBrand.OTHER
     }
 }
@@ -170,6 +175,22 @@ fun ProviderMarkIcon(
                     }
                     drawPath(path, color = MarkInk, style = Stroke(width = stroke, cap = StrokeCap.Round))
                 }
+            }
+        }
+        ProviderBrand.OPENCODE -> {
+            Box(
+                modifier = Modifier
+                    .size(size)
+                    .background(if (monochrome) monoBg else OpenCodeTone, RoundedCornerShape(4.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "OC",
+                    color = if (monochrome) MarkInk else OpenCodeText,
+                    fontSize = (size.value * 0.42f).sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
             }
         }
         ProviderBrand.TERMUX -> {

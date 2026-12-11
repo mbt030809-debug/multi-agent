@@ -6,12 +6,12 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
-## 현재 상태 (2026-12-06)
+## 현재 상태 (2026-12-11)
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
-- 폰: `0.8.71-test141` (`versionCode` 268) 설치됨 (2026-12-06, ADB 확인), 로컬 브리지 v27 실행 중
-- 최신 시험판: `0.8.71-test166` (`versionCode` 293) — `restructure-3-2` GitHub Actions 빌드 (`~/storage/downloads/MbtA-0.8.71-test166.apk`)
-- 로컬 작업 브랜치: `restructure-3-2` (v0.8.70은 [PR #24](https://github.com/mbt030809-debug/multi-agent/pull/24)로 `main`에 병합됨)
+- 폰: `0.8.72-test223` (`versionCode` 350) 설치됨 (2026-12-11, 사용자 확인)
+- 최신 시험판: `0.8.72-test224` (`versionCode` 351) — test223 줄기에 main 의 정리·수정을 합친 판. 머지되면 main 에서 릴리스
+- 작업 줄기: `restructure-3-2`(test223) 를 이어받아 main 으로 합침. main 의 test214·test215 (341·342) 는 이 줄기와 다른 판
 
 ## 앞으로 할 일
 
@@ -29,7 +29,7 @@
 - [ ] **이전 미확인 기능 실기기 점검 (`test1`~`test41`)**:
   - 선택지 패널 (`test41`): 입력창 위 배치, `✎ 기타` 시에만 키보드 표시, 단일/다중 선택, 웹 질문 카드, 가로 화면
   - 세션 전달 (`test12`·`test40`): 말풍선 복사본 표시, 접기/펼치기, 재시작 유지, 요약 실패 시 다른 AI 요약
-  - `agy` 이미지 (`test39`), 백그라운드 대기열 (`test38`), `agy`/Claude 브릿지 `/` 스킬 목록 (`test36`), `agy` 리모트 `이 폰에서 실행`·`재실행` (`test34`)
+  - `agy` 이미지·Mermaid (`test39`), 백그라운드 대기열 (`test38`), `agy`/Claude 브릿지 `/` 스킬 목록 (`test36`), `agy` 리모트 `이 폰에서 실행`·`재실행` (`test34`)
   - 수식 그리기 (`test15`), 1초 폴링·대화 갱신 (`test16`~`test20`), 앱 재시작·복귀 (`test30`), Keep going·화면 분할·사진 첨부(Claude/ChatGPT/여러 장)·배터리 최적화 표시
 
 ### 2. 수동 정리 · 보안
@@ -43,21 +43,99 @@
 
 ## 작업 기록
 
-### 2026-12-11: 앱 안 업데이트가 시험판끼리 안 뜨던 문제와 오케 버그 7건 (0.8.72-test215, 342)
-- 앱 안 업데이트: `VersionCompare` 가 숫자가 같으면 시험판 번호를 보지 않아 test212 에서 test214 를 새 버전으로 보지 않았음. 둘 다 시험판이면 번호를 비교. 이미 깔린 test214 이하는 이 수정을 알아보지 못하므로 한 번은 릴리스 APK 를 직접 받아 덮어 깔아야 함(같은 서명·높은 versionCode 라 설정 유지)
-- 세션 오케: 사용자가 서브 하나를 정지하면 판정 없는 실패로 넘어가 한 번 더 보냈음 → 판정(실패·사용자 정지)을 붙여 다시 보내지 않음. 예외로 끝나도 대기열 다음 글을 보냄
-- 폴더 오케: 서브 하나만 정지해도 `coroutineScope` 전체가 취소돼 결과를 못 모았음 → 그 서브만 중단으로 기록하고 나머지로 취합. 웹 모델·effort 설정을 `hist.isEmpty()` 대신 이번 실행의 첫 요청에 적용(예전엔 취합 요청 때 적용). 같은 폴더의 CLI 서브(브리지·Termux)는 워크트리 격리가 없어 하나씩 실행. 폴더 작업 중 서브 세션에 쌓인 글을 끝난 뒤 보냄(질문 대기면 보내지 않음). 예외로 끝나도 메인 대기열을 보냄
-- 서브 워크트리: 대화 초기화·AI 변경(`resetConversation`)이 워크트리 기록을 비워 다음 실행마다 새로 만들어 쌓였음 → 워크트리는 이어 씀. 서브를 지우거나 세션을 지울 때 남는 워크트리는 그대로(지우면 병합 안 한 작업이 사라질 수 있어 손대지 않음)
-- 시험: `VersionCompareTest`·`ConductorTest`·`FolderOrchestratorTest`(정지·웹 설정·대기열 2건·CLI 하나씩)·`SubAgentConfigTest` 추가. Kotlin 빌드·단위 시험은 GitHub Actions. 폰에서 확인하지 않음
+### 2026-12-11: test223 줄기에 main 의 정리·수정 합침 (브리지 v35, 0.8.72-test224, 351)
+- 배경: `restructure-3-2` 가 test213~test223 을 따로 빌드했고, main 은 test212 시점에서 다시 들여와 test214·test215 를 만듦. 이름이 겹치고 versionCode 가 낮아(342 < 350) test223 이 깔린 폰에 main 판이 안 깔림. 이 판으로 두 줄기를 합치고 main 을 test223 줄기로 바꿈
+- 폴더 오케: 배분 뒤 1초 카운트다운·'지금 실행' 버튼 제거, 바로 실행
+- 위키: 앱의 RAG 힌트·API 위키 도구·위키 화면 제거, 브리지 위키 코드(지식 DB·볼트·LLM Wiki·`--wiki-mcp`·CLI/OpenCode 답 자동 기록) 제거. 볼트·`knowledge.db` 파일은 지우지 않음. 브리지 재시작 필요
+- 브리지 번호: main·test223 이 34 를 다른 내용으로 썼으므로 35 로 올림
+- 쓰지 않는 `_legacy-wiki-backup/` 폴더 삭제
+- 앱 업데이트: 같은 0.8.72 안에서 test 번호를 비교하지 않아 새 시험판을 못 알아보던 문제 수정
+- 폴더 오케 수정: 서브 하나만 정지해도 전체가 끝나던 것(중단으로 기록하고 취합), 웹 모델·effort 설정을 실행의 첫 요청에 적용, 같은 폴더 CLI 서브는 하나씩 실행, 폴더 작업 중 서브에 쌓인 글·예외 뒤 메인 대기열 이어 보내기
+- 서브 대화 초기화·AI 변경 때 워크트리를 버리지 않음
+- 이미 없던 것: 예전 지침 형식(`ConductorProtocol` 은 test221 에서 삭제), Mermaid(test213 에서 제거)
 
-### 2026-12-11: 오케 점검 후 쓰지 않는 기능 덜어냄 (브리지 v34, 0.8.72-test214, 341)
-- 폴더 오케: 배분 뒤 1초 카운트다운과 '지금 실행' 버튼을 없애고 바로 실행
-- 지휘 지침 블록: 예전 형식(`<<SUBAGENTS>>`, 웹이 `<>` 를 지운 형식) 읽기 제거. `[[SUBAGENTS]]` 만 읽음
-- Mermaid 그리기 제거: mermaid 블록은 일반 코드 블록으로 보임 (리눅스판과 같음)
-- 위키: 앱의 RAG 힌트·API 위키 도구·설정 위키 화면·그래프 제거
-- 브리지 v34: 위키 코드(지식 DB·볼트 동기화·LLM Wiki 정리·`/knowledge/*`·`/llm-wiki/*`·`--wiki-mcp`·CLI 답 자동 기록·하루 1회 정리 실행) 제거. 볼트·`knowledge.db` 파일은 지우지 않음. 브리지 재시작 필요. `mbta-linux` 의 위키 보기는 볼트 파일을 직접 읽으므로 그대로
-- 쓰지 않는 `_legacy-wiki-backup/` 폴더 삭제 (git 기록에는 남음)
-- 시험: JS 119건, 브리지 시험 6개 파일 통과(`test_idempotent_jobs` 는 5번 중 1번 실패 후 통과, 전부터 있던 흔들림), 임시 HOME 으로 브리지를 띄워 `/health`(v34)·`/exec`·`/sessions`·`/commands` 응답과 위키 경로 404 확인. Kotlin 빌드·단위 시험은 GitHub Actions. 폰에서 확인하지 않음
+### 2026-12-10: OpenCode 로컬 브릿지 선택지 추가 (0.8.72-test223, 350)
+
+- 브릿지 v34: `scripts/mbta-bridge.py` 에 `/opencode` 추가. `opencode run --format json` 으로 답변·세션ID·토큰을 읽고, `opencode:{mbta세션}` 으로 대화를 이어 감. `--session` 재개, `--title`(첫 요청), `--auto`(앱 권한 auto/skip), 큰 글은 표준입력, `cwd` 와 `PWD` 를 맞춰 프로젝트 폴더 유지
+- 세션 목록·대화·모델: `opencode.db` 의 `session_v2`·`session_message` 를 읽고(스키마가 다르면 `opencode session list/export` 로 대체), 모델은 `opencode models` 에서 읽음. `/commands` 는 빈 목록, `/quota` 는 미지원 안내
+- 앱: `bridgeKind()` 가 `/opencode` 를 `opencode` 로 구분, `autoDetectConnection`·기본 모델(CLI 기본값)·모델/effort 목록·`AiApiClient` 로컬 브릿지 판정에 반영. 설정의 `브릿지` 그룹과 로컬 브릿지 편집 창에 `OpenCode` 선택지 추가, 목록 아이콘 `OC`
+- 대화 다시 읽기: 시스템 규칙을 사용자 글 앞에 붙이는 대신 `[MBTA_USER_PROMPT]` 구분자로 잘라 내 앱 말풍선에는 실제 요청만 표시. `/start_job` 결과에 OpenCode 실제 세션 ID 를 `cli_session_id` 로 따로 담아 앱이 저장·미리보기·다시 열기에 사용
+- 시험: `tests/bridge/test_opencode.py` 6건, JS 128건 통과. `Connections.kt`+`OpenCodeBridgeTest` 는 로컬 `kotlinc` 로 컴파일해 4건 통과. 브릿지를 v34 로 재시작해 `/opencode` 새 대화·이어가기·세션 목록·대화·모델·쿼터·명령 응답과 앱과 같은 `/start_job`→`/job_status` 경로(`cli_session_id` 전달)를 curl 로 확인. **앱 APK 빌드·폰 화면 확인은 하지 않음**
+
+### 2026-12-10: 오케 서브 화면 입력창 숨김, 흐름도·세션카드에 서브 번호 (0.8.72-test223, 350)
+
+- 서브 화면(`SessionPane` `chatLocked`): 오케 폴더(`isFolderOrch`)의 메인이 아닌 세션은 채팅 입력란·보내기를 숨김. 질문이 있을 때만 기존 질문창이 뜨고 답은 그 서브로 바로 감(답 뒤 흐름도·메인 이어가기는 기존 `trackSubAnswer`). 메인·일반 세션은 그대로
+- 서브 번호: `model/OrchSubNumbers.kt` `folderSubNumbers` 한 곳에서 계산(폴더 메인 제외, 만든 시각→id 순 1부터, 카드 끌어 옮기기와 무관하게 고정)
+  - 흐름도 노드(작은 보기·확대 창)는 세션 이름 대신 번호만(`flowOwnerLabel`). 담당 세션이 없어졌으면 "닫힌 세션", 담당 없음은 표시 없음
+  - 폴더 하위 세션카드(세로 카드 줄·가로 사이드바) 오른쪽 끝에 작은 번호(`SubNumberBadge`). 기존 제목·역할 표시는 그대로
+- 시험: `OrchSubNumbersTest` 3건, `FlowLayoutTest` 번호 표시 1건(Kotlin 은 CI 에서), JS 128건 통과. 폰 확인 안 함
+- 남은 확인: 오케 폴더는 A단계에서 카드 줄이 펼쳐지지 않아 카드 번호는 오케가 아닌 폴더에서만 보임. 단계 길게 누르기 창(`FlowStepDialog`)은 지금도 세션 이름을 보임
+
+### 2026-12-10: 세션 화면의 예전 세션 오케 화면 정리 (0.8.72-test222, 349)
+
+- `SessionPane`: 서브 연결 창(`showAttachOrchDialog`), 서브 실행 목록 줄, 서브 실행 상세 창(중지·재실행·워크트리 병합/삭제) 제거. 오케 버튼과 `/orchestrate` 는 폴더 오케만
+- `MainScreen`: `attachOrchestrationToSession`, `resetSubConversations`, `subWebKey`·`releaseSubViews` 제거
+- 모델의 예전 필드(`isOrchestration`·`subAgents`·`subagentRuns`)는 옛 데이터 옮기기(`migrateSessionOrch`)에 필요해 남김. 새 세션 창의 오케 만들기(`SubAgentEditor`)는 폴더 오케 생성으로 쓰여 남김. 폰 확인 안 함
+
+### 2026-12-10: 오케 개편 D단계 — 빌드·커밋은 메인만, 예전 세션 오케 실행기 삭제 (0.8.72-test221, 348)
+
+- 삭제(사용자 지목): `orch/OrchRunner.kt`, `orch/Conductor.kt`, `orch/ConductorProtocol.kt`, `ConductorTest.kt`. `OrchEnv` 는 `orch/OrchEnv.kt` 로(워크트리 함수 뺌), `modelMismatch` 는 `ChatRunner.kt` 로. `ChatEnv.startOrchestration` 과 ChatRunner 의 세션 오케 분기 제거
+- 서브는 커밋·푸시·빌드 금지: 폴더 오케 워커 요청과 오케 폴더 서브의 일반 대화에 `noShip` → 브리지가 Claude CLI 에 `--disallowedTools`(git commit/push/tag, gh workflow/release, gradle) + 규칙 글, agy 는 규칙 글만(도구 차단 옵션 없음)
+- 시험: 브리지 `test_wiki_mcp.py` no_ship 2건 통과(위키 시험 9건 실패는 변경 전에도 같음), `OrchMigrationTest` isOrchSub, `ChatRunnerTest` modelMismatch. **브리지는 Termux 에서 다시 시작해야 적용**. 폰 확인 안 함
+
+### 2026-12-10: 오케 개편 C단계 — 라운드 자동 반복, 한 단계 한 서브, 세션 오케 옮기기 (0.8.72-test220, 347)
+
+- 라운드: 메인 취합 답이 다음 배분 JSON 이면 자동으로 다음 라운드(최대 5). 질문 대기 서브가 있으면 멈추고, 사용자가 그 서브에서 답해 서브가 끝나면 메인에 결과를 보내 이어 감(`trackSubAnswer`, `subAnsweredNote`)
+- 한 단계 = 한 서브(사용자 규칙): 같은 단계를 두 서브가 맡지 않음, 한 서브는 여러 단계 가능. `FlowChart.assign` 이 담당을 교체, 계획은 기존 담당에게 몰아줌. 흐름도 탭의 "어느 서브로" 선택 창 없앰
+- 예전 세션 오케(세션 안 서브)는 앱 시작 시 폴더 오케로 옮김(폴더 메인 + 서브 세션, 대화 기록 유지). 새 세션 창·세션 화면 오케 버튼도 폴더 오케로
+- 시험: `FolderOrchestratorTest` 라운드 2건, `OrchMigrationTest`, `FlowChartTest` 담당 1명. 폰 확인 안 함
+
+### 2026-12-10: 오케 개편 B단계 — 메인 계획대로 서브 자동 생성, 만들기 전 AI·모델 선택 (0.8.72-test219, 346)
+
+- 계획(`FolderOrchestrator`): 메인 지시문에 "명령·분배·취합만", "맞는 기존 서브 재사용이 기본, 없을 때만 `newWorkers`(최대 6개)", "비슷한 단계 여럿은 한 서브에게". 팀이 없어도 늘 계획을 받음(예전엔 메인 단독 답). `parseNewWorkers`
+- 새 서브: 만들기 전에 `OrchEnv.pickNewWorkerModels` 로 서브마다 AI·모델 선택 창(기본 = 메인 연결·모델, 첫 창 '모두 기본값', 바깥 누름·'기본값' = 메인 것). 기다리는 동안 알림. 고른 뒤 폴더에 세션을 만들고 계획의 key 를 새 세션 id 로 바꿔 배분. 창은 `ui/FolderMainPickerDialog.kt` 의 `WorkerModelPickerDialogs`(메인 선택 창을 넓혀 재사용), 요청 줄은 `MainScreen.workerPicks`
+- 한 서브 여러 단계: 같은 서브 배분을 합칠 때 다른 단계들을 `moreStepIds` 로 남겨 흐름도의 모든 단계에 그 서브를 표시
+- 정리: 화면에서 쓰지 않게 된 `chat/WorkerQuestionAnswerer.kt`·`WorkerQuestionAnswererTest.kt` 삭제(사용자 지목). 아직 쓰는 `askJsonOf` 와 그 시험은 `WorkerQuestionPick` 으로 옮김
+- 시험: `FolderOrchestratorTest` 4개 추가. 폰에서 확인하지 않음
+
+### 2026-12-10: 오케 개편 A단계 — 탭 대신 흐름도로 서브 이동 (0.8.72-test218, 345)
+
+- 개편 방향(사용자 결정): 채팅·명령은 메인창, 서브는 메인 계획에 따라 자동 생성(만들기 전 모델 선택, 기본 = 메인 모델, 첫 창에 '모두 기본값'), 기존 서브 재사용이 기본, 질문 답은 서브에서, 커밋·빌드는 메인만, 한 서브가 비슷한 단계 여럿 담당, 세션 오케·폴더 오케 통일(기존 세션 오케는 폴더로 옮기고 서브 워크트리는 없앰). 단계: A 화면 → B 서브 자동 생성·모델 선택 → C 통일·라운드 반복 → D 커밋·빌드 잠금
+- A(이번): 오케 폴더는 상단 탭·가로 사이드바에서 펼치지 않음(서브 숨김, ▼ 없음, `visibleExpandedFolder`). 메인창 맨 위에 흐름도(세로 화면 포함). 서브 화면 맨 위 '← 메인' 줄
+- 흐름도: 단계를 누르면 담당 서브로 이동(여럿이면 고르는 창, 대기 단계는 반응 없음, `flowStepSessions`), 길게 누르면 기존 단계 창. 확대 창도 같음
+- 메인창 서브 질문 패널을 없애고 "? 서브 질문 대기 · 눌러서 답하기 →" 바로가기로. CLI 서브는 그 서브에서 답해도 흐름도 단계가 진행 → 결과로 바뀜(`trackSubAnswer`). `WorkerQuestionAnswerer.kt`(웹·CLI 답 전달 클래스)는 이제 화면에서 쓰지 않음(파일 삭제는 사용자 확인 필요)
+- 시험: `FolderTabSyncTest`·`FlowLayoutTest` 추가. 폰에서 확인하지 않음
+
+### 2026-12-10: 흐름 차트 작은 보기 노드를 제목 1줄 + 세션 줄로, 날짜는 확대 창에서만 (0.8.72-test217, 344)
+
+- 작은 보기 노드: 제목 1줄(넘치면 …) + 상태 기호·첫 담당 세션 줄. 높이 56dp → 27dp, 최소 폭 64dp → 40dp (사용자 선택)
+- 확대 창: 같은 나무 배치를 줄이지 않은 원래 크기(폭 72dp, 제목 3줄 + 날짜 줄)로 그림. 처음엔 화면 폭에 맞춘 배율, '원래대로'도 그 배율
+- 계산값(354dp): 10단계(직렬6+병렬4) 0.99배 약 8.9sp, 분기 12단계 0.86배 약 7.8sp, 12단계 사슬 0.57배 약 5.2sp. 폰에서 확인하지 않음
+
+### 2026-12-10: 흐름 차트를 손그림 방식 나무로, 칸에 맞춰 한도 없이 축소 (0.8.72-test216, 343)
+
+- 배치(`ui/FlowLayout.kt` `flowTreeLayout`): 칸 = 깊이(왼→오). 앞 단계의 첫 뒤 단계는 같은 줄로 잇고, 나머지 갈래는 이어질 칸들이 빈 가장 위 아래 줄로 내려감. 합류 단계는 첫 앞 단계 줄을 따르고 나머지는 선만. 예전 줄바꿈(밴드)·한 열 최대 3개 쌓기 제거
+- 맞춤(`flowPlan`): 폭·높이 상한(160dp, 머리 여백 4dp 포함) 안에 통째로 줄임. 최소 배율(0.75)·세로 스크롤 없음 (사용자 지시: "제한을 넘으면 그냥 계속 작아짐"). 확대 창은 같은 그림을 키움
+- 계산값(354dp): 직렬6+가운데 병렬4(10단계) 7칸 4줄, 분기 여러 개 12단계 8칸 3줄, 12단계 사슬은 12칸 1줄이라 0.75배보다 작아짐. 시안 `~/storage/downloads/mbta-flowchart-tree.png`
+- 시험: `FlowLayoutTest` 나무 배치·맞춤 시험 추가, 예전 줄바꿈·쌓기·최소 배율 시험 제거. 폰에서 확인하지 않음
+
+### 2026-12-10: 폴더와 오케를 아이콘으로 구분, 메인 없는 폴더는 입력을 막고 눌러서 오케 시작 (0.8.72-test215, 342)
+- 규칙(사용자 확정): 메인이 없는 폴더는 같은 폴더 세션 모음일 뿐 오케가 아님. 메인 AI 를 고르면 오케. 서브 질문 패널은 오케 메인창에서만
+- 판정 `ui/FolderTabSync.kt` `isFolderOrch`(폴더 메인창 + 메인 AI 고름 또는 예전 대화 있음). 세로 탭·가로 사이드바 아이콘: 오케 `AccountTree`(강조색), 폴더는 기존 폴더 아이콘(`ui/FolderMainPending.kt` `FolderKindIcon`). 툴바의 폴더 오케스트레이션 버튼은 그대로
+- 메인 없는 폴더 탭을 누르면 AI 선택 창이 바로 뜨지 않고 빈 메인창(제목만) + 막힌 입력창 'Tap to start orchestration'(`FolderMainPendingPane`). 누르면 기존 메인창 AI 선택 창 → 확인하면 오케로 바뀌고 평소 채팅창
+- 시험: `FolderTabSyncTest.folderIsOrchOnlyWithChosenMain`. 폰에서 확인하지 않음
+
+### 2026-12-10: 폴더 오케 컨텍스트 압축 자동화 + 팀 압축 버튼 (0.8.72-test214, 341)
+- 압축 실행을 `ui/MainScreen.kt` 에서 `chat/SessionCompactor.kt` 로 옮김(화면이 AI 를 직접 부르던 곳 하나 정리). 진행 표시는 `ChatRunState.compactingSince`
+- 자동: 폴더 오케가 끝나고 대기열이 비면, 압축 기준(2만4천 자)을 넘은 메인·팀 세션만 동시 2개씩 압축. 다음 오케가 압축 중인 팀원에게 배분하면 최대 3분 기다린 뒤 보냄
+- 수동: 폴더 메인창 머리줄 `팀 압축` → 작업 중이 아닌 메인·팀 세션 전부 압축(길이 무관)
+- 압축 중 들어온 글은 대기열에 두었다가 끝나면 이어 보냄. 폰 확인 전
+
+### 2026-12-10: Mermaid 를 없애고 다이어그램은 A2UI 로 (0.8.72-test213, 340)
+- 삭제(사용자 지목): `ui/MermaidBlock.kt`, `tests/injected-js/mermaid-page.test.js`. `SessionPane` 의 mermaid 분기를 지워 ```mermaid 블록은 일반 코드 블록으로 보임
+- 프롬프트: 앱이 붙이는 `[A2UI 안내]`(`ChatRunner`)에 "다이어그램·흐름도도 Mermaid 대신 A2UI(Card/List/VegaChart 등)로" 를 더함. `ConductorProtocol`·`WebScripts`·`HeadlessWebBridge`·`AppPrefs`·`mbta-bridge.py` 에는 Mermaid·다이어그램을 그리라는 문구가 없어 그대로(agy 쪽 문구는 '이미지·산출물'로 Mermaid 언급 없음)
+- 문서: README 의 Mermaid 렌더링 설명을 A2UI 로. ARCHITECTURE 표에는 MermaidBlock 행이 없었고, 위키 행의 없는 함수 `build_knowledge_mermaid` 언급만 지움
+- 저장소 안 `mbta-linux/` 사본의 mermaid(`src/ui/mermaid.rs` 등)는 손대지 않음(bh 쪽은 리눅스포팅 세션 담당). 폰에서 확인하지 않음
 
 ### 2026-12-10: 웹 AI 답의 a2ui 블록도 A2UI 로 그림 (0.8.72-test212, 339)
 - 원인: A2UI 안내는 웹 연결에도 이미 붙고 있었음(`ChatRunner` 의 `[A2UI 안내]`, 셸 연결만 제외). 웹 답을 읽을 때 코드 블록이 ` ``` ` 펜스만 남고 언어(a2ui)가 빠지거나(Claude 웹), ChatGPT·Gemini 는 목록 등이 없으면 innerText 로 읽어 펜스 자체가 없어져, 앱이 a2ui 블록으로 알아보지 못함
@@ -205,13 +283,6 @@
 - `ui/MainScreen.kt` `compactSession`: 압축 전에 대화 원문을 브리지 `/upload`로 `~/mbta-uploads/<시각>_compact_<세션>.txt`에 저장. 저장 실패(브리지 꺼짐 등)면 압축하지 않고 안내
 - `chat/ContextCompaction.withBackupPath`: 요약 말풍선 끝에 원문 경로 표시
 - 폰에서 확인하지 않음
-
-### 2026-12-10 bh v0.3.7 (Mermaid 제거, A2UI 로 통일)
-
-- 사용자 지시로 `mbta-linux/src/ui/mermaid.rs` 삭제(배포 저장소 bt-harness 의 같은 파일도 삭제). `ui/mod.rs` 의 `mod mermaid` 와 `markdown.rs` 의 mermaid 분기 제거 → ```mermaid 블록은 일반 코드 블록(언어 표시·코드 복사)으로 보임.
-- 프롬프트·안내문에는 다이어그램·Mermaid 를 그리라는 문구가 없어 바꿀 것이 없었음(A2UI 안내는 그대로). Cargo.toml 에 mermaid 전용 의존성 없음.
-- CI: 빌드 성공, 단위 시험 43개 통과. 가상 화면에서 mermaid 블록이 코드 블록으로, a2ui 블록은 카드로 그려지는 것 확인.
-- 릴리즈 bt-harness v0.3.7 (aarch64 sha1 7b39f4d5…), proot `/usr/local/bin/bh` 설치.
 
 ### 2026-12-10 — bh 실제 claude 확인 (v0.3.6, 코드 변경 없음)
 
