@@ -2007,9 +2007,6 @@ fun MainScreen(
                         if (sendingMap[targetSess.id] == true) showToast("답변이 끝난 뒤 바꿔 주세요", false)
                         else mainPickerFolder = targetSess.groupFolderKey()
                     },
-                    onRunFolderPlanNow = {
-                        folderOrchestrator.runNow(targetSess.id)
-                    },
                     onStopSubagent = { runId -> stopSubagentRun(targetSess.id, runId) },
                     onResetSubagents = { resetSubConversations(targetSess.id) },
                     onRetrySubagent = { runId -> retrySubagentRun(targetSess.id, runId) },
