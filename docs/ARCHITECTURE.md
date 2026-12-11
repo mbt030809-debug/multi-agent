@@ -20,6 +20,7 @@
 | 오케를 앱에 연결 | `orch/OrchEnv.kt` (구현은 `ui/MainScreen.kt` 의 `orchEnv`) | 유지 | - |
 | 폴더 오케 (배분·동시 실행·취합) | `orch/FolderOrchestrator.kt` (화면 연결은 `ui/MainScreen.kt`) | 유지 | - |
 | 오케 라운드 반복 | `FolderOrchestrator.run(round, presetPlan)`: 취합 답이 배분 JSON 이면(`planHasAssignments`) 다음 라운드 자동 실행(최대 `MAX_ROUNDS`=5). 질문 대기 서브·대기열이 있으면 멈춤. 서브가 질문에 답을 받고 끝나면 `MainScreen.trackSubAnswer` 가 `subAnsweredNote` 로 메인에 이어서 보냄 | 유지 | - |
+| 배분 형식 오류·서브 재시도·판정 | `FolderOrchestrator.run`: 배분 JSON 을 못 읽으면(`planFormatError`) 또는 배분 대상이 하나도 맞지 않으면 최대 `MAX_PLAN_REWRITES`=2 번 다시 요청. 웹이 아닌 서브가 빈 답+오류면 1번 재시도. 서브 지시 끝에 `SUB_VERDICT_RULE`, 답의 `subVerdict` 가 막힘·실패면 오류 표시. API 서브는 `fetchGlobalRules` 를 `systemPrompt` 로 받음 | 유지 | - |
 | 빌드·커밋은 메인만 | 서브 요청에 `AgentRequest.noShip`(폴더 오케 워커는 항상, 일반 대화는 `model.isOrchSub`) → `AiApiClient` 가 `no_ship` 을 보냄 → `scripts/mbta-bridge.py` 가 Claude CLI 에 `--disallowedTools`(`NO_SHIP_TOOLS`)와 규칙 글(`NO_SHIP_RULE`)을, agy·OpenCode 에는 규칙 글만 붙임 | 유지 | - |
 | 서브 번호 (흐름도 단계·세션카드 공통) | 순수 함수 `model/OrchSubNumbers.kt` `folderSubNumbers`(폴더 메인 제외, `createdAt`→id 순 1부터 고정). 흐름도 노드 표시 `ui/FlowLayout.kt` `flowOwnerLabel`, 카드 표시 `ui/FolderMainPending.kt` `SubNumberBadge`(세로 폴더 카드 줄 `MainScreen`, 가로 `LandscapeSidebar`) | 유지 | - |
 | 오케 서브 화면 입력 잠금 | `SessionPane(chatLocked)`: 채팅 입력창을 숨기고 질문이 있을 때만 질문창. 판정은 `MainScreen`(폴더 메인이 아니고 `isFolderOrch`) | 유지 | - |
