@@ -6,7 +6,6 @@ import com.mbta.app.agent.AgentReply
 import com.mbta.app.agent.AgentRequest
 import com.mbta.app.chat.ChatRunState
 import com.mbta.app.chat.internalErrorText
-import com.mbta.app.chat.WikiLookup
 import com.mbta.app.data.SessionRepository
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AiConnection
@@ -42,7 +41,6 @@ interface OrchEnv {
     fun enabledConnections(): List<AiConnection>
     fun projectFor(session: AgentSession): Project
     fun projectContextOn(): Boolean
-    fun wikiRagOn(): Boolean
     fun currentActiveSessionId(): String
     fun toast(message: String, long: Boolean)
     fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>)
@@ -348,7 +346,6 @@ class OrchRunner(
                             effort = session.selectedEffort,
                             skipPermissions = session.skipPermissions,
                             systemPrompt = mainGlobalRules,
-                            wikiTools = !isWebMain && env.wikiRagOn() && WikiLookup.hasNativeTools(effectiveMainConn),
                         ),
                         object : AgentListener {
                             override fun onPartial(text: String) {

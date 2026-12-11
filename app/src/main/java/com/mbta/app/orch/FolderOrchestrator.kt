@@ -4,7 +4,6 @@ import com.mbta.app.agent.AgentGateway
 import com.mbta.app.agent.AgentListener
 import com.mbta.app.agent.AgentRequest
 import com.mbta.app.chat.ChatRunState
-import com.mbta.app.chat.WikiLookup
 import com.mbta.app.chat.internalErrorText
 import com.mbta.app.data.SessionRepository
 import com.mbta.app.model.AgentSession
@@ -265,8 +264,7 @@ class FolderOrchestrator(
                             cliSessionId = live.cliSessionId,
                             effort = mainSession.selectedEffort,
                             skipPermissions = mainSession.skipPermissions,
-                            systemPrompt = mainRules,
-                            wikiTools = !isWebMain && env.wikiRagOn() && WikiLookup.hasNativeTools(effectiveMainConn)
+                            systemPrompt = mainRules
                         ),
                         object : AgentListener {
                             override fun onNotice(message: String, long: Boolean) = env.toast(message, long)
@@ -434,8 +432,7 @@ class FolderOrchestrator(
                                     cwd = wDir,
                                     cliSessionId = worker.cliSessionId,
                                     effort = worker.selectedEffort,
-                                    skipPermissions = worker.skipPermissions,
-                                    wikiTools = !isWebW && env.wikiRagOn() && WikiLookup.hasNativeTools(effWConn)
+                                    skipPermissions = worker.skipPermissions
                                 )
                                 // 웹 질문 카드는 그 세션 화면과 폴더 메인창의 질문창에 띄움 (일반 대화와 같은 방식)
                                 val wListener = object : AgentListener {
