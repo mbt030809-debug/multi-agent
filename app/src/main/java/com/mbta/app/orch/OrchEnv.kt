@@ -12,6 +12,8 @@ interface OrchEnv {
     fun projectFor(session: AgentSession): Project
     fun projectContextOn(): Boolean
     fun currentActiveSessionId(): String
+    /** 사용자가 지금 그 세션 화면을 보고 있는지 (끝난 서브·메인의 결과를 '새 결과'로 남길지) */
+    fun isSessionInView(sessionId: String): Boolean = currentActiveSessionId() == sessionId
     fun toast(message: String, long: Boolean)
     fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>)
     fun recordReplyUsage(conn: AiConnection, reply: AgentReply)

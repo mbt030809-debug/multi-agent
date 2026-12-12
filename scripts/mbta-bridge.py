@@ -526,8 +526,13 @@ def wiki_mcp_args():
 
 
 # 오케 서브(no_ship)는 커밋·푸시·빌드를 못 함: 여럿이 동시에 하면 로그가 꼬이므로 메인만 함
+# [결과] 줄의 뜻: 앱의 FolderOrchestrator.VERDICT_MEANING 과 같은 말 (tests/bridge/test_no_ship_rule.py 가 같은지 확인).
+# 이 환경에서 확인할 수 없는 것을 막힘으로 쓰면 일이 끝났는데도 흐름도가 '확인 필요'로 남음
+VERDICT_MEANING = ("맡은 일을 다 했으면 완료다. 이 환경에서 확인할 수 없는 것(Kotlin 컴파일·CI·폰 확인)은 막힘으로 쓰지 말고 완료로 쓰되 확인하지 못한 것을 본문에 적는다. "
+                   "막힘은 사용자의 결정이나 외부 조치 없이는 다음 일을 진행할 수 없을 때만, 실패는 시도했지만 되지 않았을 때만 쓴다.")
 NO_SHIP_RULE = ("[오케 서브 규칙] 너는 오케스트레이션의 서브다. git commit·push, gh workflow·release, gradle 빌드, APK 만들기는 하지 마라. "
-                "파일 수정까지만 하고, 커밋·빌드가 필요하면 결과 보고에 적어 메인에게 넘겨라.")
+                "파일 수정까지만 하고, 커밋·빌드가 필요하면 결과 보고에 적어 메인에게 넘겨라. "
+                "마지막 줄에 `[결과] 완료|막힘|실패 — 한 줄 요약` 을 쓴다. " + VERDICT_MEANING)
 NO_SHIP_TOOLS = ["Bash(git commit:*)", "Bash(git push:*)", "Bash(git tag:*)", "Bash(gh workflow:*)", "Bash(gh release:*)",
                  "Bash(gradle:*)", "Bash(./gradlew:*)", "Bash(gradlew:*)"]
 

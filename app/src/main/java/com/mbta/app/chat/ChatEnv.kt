@@ -23,6 +23,11 @@ interface ChatEnv {
     fun currentActiveSessionId(): String
     /** 앱이 현재 포그라운드(화면에 켜져 있음)인지 여부 */
     fun isAppForeground(): Boolean = true
+    /**
+     * 사용자가 지금 그 세션 화면을 보고 있는지. 끝난 답이 '새 결과(완료 미확인)'로 남을지 정함.
+     * 같은 세션이 선택돼 있어도 앱이 백그라운드이거나 폴더 본문을 보고 있으면 보고 있는 게 아님
+     */
+    fun isSessionInView(sessionId: String): Boolean = currentActiveSessionId() == sessionId && isAppForeground()
     /** 짧은 안내 (long=false 면 짧게) */
     fun toast(message: String, long: Boolean)
     /** 알림 (백그라운드·상단 카드 등) */

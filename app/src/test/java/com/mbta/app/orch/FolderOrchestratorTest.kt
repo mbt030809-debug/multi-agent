@@ -8,6 +8,8 @@ import com.mbta.app.agent.WebPort
 import com.mbta.app.chat.ChatRunState
 import com.mbta.app.chat.DEFERRED_RESUME_PREFIX
 import com.mbta.app.chat.DeferredRound
+import com.mbta.app.chat.isRetryQueueText
+import com.mbta.app.chat.retryQueueText
 import com.mbta.app.chat.SUPERSEDED_RESULT
 import com.mbta.app.data.SessionRepository
 import com.mbta.app.data.SessionStorage
@@ -109,13 +111,13 @@ class FolderOrchestratorTest {
     private fun session(id: String, main: Boolean = false, chart: FlowChart? = null) =
         AgentSession(id = id, projectId = "p", title = id, connectionId = "a", workDir = "/d", isFolderMain = main, flowChart = chart)
 
-    private class Fixture(sessions: List<AgentSession>, script: Map<String, MutableList<Any>>, conn: AiConnection, scope: kotlinx.coroutines.CoroutineScope) {
+    private class Fixture(sessions: List<AgentSession>, script: Map<String, MutableList<Any>>, conn: AiConnection, scope: kotlinx.coroutines.CoroutineScope, busyWaitMs: Long = 30_000L) {
         val repo = SessionRepository(FakeStorage(sessions))
         val state = ChatRunState()
         val direct = ScriptedDirect(script)
         val env = FakeEnv(conn)
         val cancelledWeb = mutableListOf<String>()
-        val orch = FolderOrchestrator(repo, state, AgentGateway(NoWeb(), direct), scope, env, { cancelledWeb.add(it) }, {})
+        val orch = FolderOrchestrator(repo, state, AgentGateway(NoWeb(), direct), scope, env, { cancelledWeb.add(it) }, {}, busyWaitMs = busyWaitMs)
         fun s(id: String) = repo.sessions.single { it.id == id }
     }
 
@@ -161,7 +163,7 @@ class FolderOrchestratorTest {
     fun busyWorkerIsSkippedAndMainIsTold() = runBlocking {
         val plan = """{"summary":"배분","assignments":[{"sessionId":"w1","task":"일1","stepId":""},{"sessionId":"w2","task":"일2","stepId":""}],"directAnswer":""}"""
         val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(plan, "요약"), "w2" to mutableListOf("완료"))
-        val f = Fixture(listOf(session("m", main = true), session("w1"), session("w2")), script, api, this)
+        val f = Fixture(listOf(session("m", main = true), session("w1"), session("w2")), script, api, this, busyWaitMs = 30L)
         f.state.sendingMap["w1"] = true
         val userJob = Job()
         f.state.activeJobs["w1"] = userJob
@@ -688,12 +690,13 @@ class FolderOrchestratorTest {
     }
 
     // ---- 실패 단계 다시 보내기 (터치·자동) ----
-    private fun dispatched(task: String) = ChatMessage(id = "u1", role = MessageRole.USER, content = "[메인 배분 · 화면]\n$task")
+    private fun dispatched(task: String, runId: String = "r0", subId: String = "w1") =
+        ChatMessage(id = dispatchMessageId(runId, subId), role = MessageRole.USER, content = "[메인 배분 · 화면]\n$task")
     private fun failedChart(status: String = FLOW_FAILED, autoRetried: Boolean = false) = FlowChart(
         steps = listOf(FlowStep(id = "s1", title = "가", tasks = listOf(FlowTask("w1", "일", status, "r0")), autoRetried = autoRetried))
     )
     private fun sub(id: String, last: ChatMessage? = null, withTask: Boolean = true) =
-        session(id).copy(messages = listOfNotNull(if (withTask) dispatched("원래 일") else null, last))
+        session(id).copy(messages = listOfNotNull(if (withTask) dispatched("원래 일", subId = id) else null, last))
 
     @Test
     fun touchingFailedStepResendsSameTaskToSameWorkerAndSummarizes() = runBlocking {
@@ -708,19 +711,59 @@ class FolderOrchestratorTest {
     }
 
     @Test
-    fun retryIsNotSentTwiceWhileMainOrWorkerIsBusy() = runBlocking {
+    fun retryWhileMainIsBusyQueuesOnceBehindExistingQueueAndIsNotSentTwice() = runBlocking {
         val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf("요약"), "w1" to mutableListOf("완료"))
         val f = Fixture(listOf(session("m", main = true, chart = failedChart()), sub("w1")), script, api, this)
         assertEquals(RetryOutcome.SENT, f.orch.retrySteps(f.s("m"), listOf("s1"), auto = false))
-        // 두 번 누름: 메인이 이미 실행 중
-        assertEquals(RetryOutcome.BUSY, f.orch.retrySteps(f.s("m"), listOf("s1"), auto = false))
+        // 두 번 누름: 메인이 이미 실행 중이므로 끊거나 대체하지 않고 줄을 섬. 같은 단계는 한 번만
+        assertEquals(RetryOutcome.QUEUED, f.orch.retrySteps(f.s("m"), listOf("s1"), auto = false))
+        assertEquals(RetryOutcome.QUEUED, f.orch.retrySteps(f.s("m"), listOf("s1"), auto = true))
+        assertEquals(1, f.s("m").queuedPrompts.size)
+        assertTrue(isRetryQueueText(f.s("m").queuedPrompts.single()))
         until { f.state.sendingMap["m"] == false }
         assertEquals(1, f.direct.requests.count { it.sessionId == "w1" })
+        // 그 라운드가 같은 단계를 새로 배분했으므로 줄 서 있던 다시 보내기는 필요 없어 줄에서 빠짐 (두 번 보내지 않음)
+        assertTrue(f.s("m").queuedPrompts.isEmpty())
+        assertTrue(f.env.sent.none { it.first == "m" })
         // 서브가 응답 중이면 보내지 않음
         val f2 = Fixture(listOf(session("m", main = true, chart = failedChart()), sub("w1")), mutableMapOf(), api, this)
         f2.state.sendingMap["w1"] = true
         assertEquals(RetryOutcome.NOTHING, f2.orch.retrySteps(f2.s("m"), listOf("s1"), auto = false))
         assertTrue(f2.direct.requests.isEmpty())
+    }
+
+    @Test
+    fun retryBehindQueuedUserPromptDoesNotJumpTheLine() = runBlocking {
+        val f = Fixture(listOf(session("m", main = true, chart = failedChart()).copy(queuedPrompts = listOf("사용자 새 지시")), sub("w1")), mutableMapOf(), api, this)
+        assertEquals(RetryOutcome.QUEUED, f.orch.retrySteps(f.s("m"), listOf("s1"), auto = false))
+        assertEquals("사용자 새 지시", f.s("m").queuedPrompts.first())
+        assertTrue(isRetryQueueText(f.s("m").queuedPrompts.last()))
+        assertTrue(f.direct.requests.isEmpty())
+        assertFalse(f.state.sendingMap["m"] == true)
+    }
+
+    @Test
+    fun queuedRetryDroppedWhenStepGotNewInstructionBeforeItsTurn() = runBlocking {
+        // 줄 서 있는 동안 s1 이 다른 라운드에서 새 지시를 받아 완료 → 순서가 와도 보내지 않고 다음 큐 글로 넘어감
+        val chart = FlowChart(steps = listOf(FlowStep(id = "s1", title = "가", tasks = listOf(FlowTask("w1", "일", FLOW_DONE, "r9")))))
+        val f = Fixture(listOf(session("m", main = true, chart = chart), sub("w1")), mutableMapOf(), api, this)
+        val marker = retryQueueText(listOf("가"), listOf("s1"))
+        f.orch.run(f.s("m"), api, marker, marker)
+        assertTrue(f.direct.requests.isEmpty())
+        assertFalse(f.state.sendingMap["m"] == true)
+    }
+
+    @Test
+    fun assigningNewWorkToAStepRemovesItFromQueuedRetries() = runBlocking {
+        val marker = retryQueueText(listOf("가"), listOf("s1"))
+        val plan = """{"summary":"새","assignments":[{"sessionId":"w1","task":"새 일","stepId":"s1"}],"directAnswer":""}"""
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(plan, "요약"), "w1" to mutableListOf("완료"))
+        val chart = FlowChart(steps = listOf(FlowStep(id = "s1", title = "가", tasks = listOf(FlowTask("w1", "일", FLOW_FAILED, "r0")))))
+        val f = Fixture(listOf(session("m", main = true, chart = chart).copy(queuedPrompts = listOf(marker)), sub("w1")), script, api, this)
+        f.state.queuedPromptsMap["m"] = listOf(marker)
+        f.orch.run(f.s("m"), api, "새 지시", "새 지시")
+        until { f.state.sendingMap["m"] == false }
+        assertTrue(f.s("m").queuedPrompts.none { isRetryQueueText(it) })
     }
 
     @Test
@@ -808,12 +851,204 @@ class FolderOrchestratorTest {
         assertEquals(emptyList<String>(), autoRetryStepIds(failedChart(FLOW_DONE), subs, null) { false })
     }
 
+    private fun task(status: String = FLOW_FAILED, runId: String = "r0") = FlowTask("w1", "일", status, runId)
+    private fun reply(text: String, error: Boolean = false, id: String = "a1") = ChatMessage(id = id, role = MessageRole.ASSISTANT, content = text, isError = error)
+
     @Test
-    fun lastDispatchedTaskReadsLatestOrchestratorMessage() {
-        val msgs = listOf(dispatched("옛 일"), ChatMessage(id = "a", role = MessageRole.ASSISTANT, content = "답"), dispatched("새 일\n둘째 줄"))
-        assertEquals("새 일\n둘째 줄", lastDispatchedTask(msgs))
-        assertNull(lastDispatchedTask(listOf(ChatMessage(id = "x", role = MessageRole.USER, content = "그냥 말"))))
+    fun verdictSendsOnlyWhenRecordedRunIsLastDispatchAndNotFinished() {
+        val interrupted = reply(com.mbta.app.model.InterruptedMessages.RESTARTED, error = true)
+        assertEquals(RetryVerdict.Send("원래 일"), retryVerdict(task(), session("w1").copy(messages = listOf(dispatched("원래 일"), interrupted))))
+        // 답이 아직 없어도(끊김) 보냄. 정지 안내가 붙은 글도 보냄
+        assertEquals(RetryVerdict.Send("원래 일"), retryVerdict(task(), session("w1").copy(messages = listOf(dispatched("원래 일")))))
+        assertTrue(retryVerdict(task(), session("w1").copy(messages = listOf(dispatched("원래 일"), reply(com.mbta.app.model.InterruptedMessages.CANCELLED)))) is RetryVerdict.Send)
     }
+
+    @Test
+    fun verdictSkipsStaleOrFinishedOrUnknownRuns() {
+        // 기록된 실행의 배분 글이 없음(예전 기록)
+        assertTrue(retryVerdict(task(runId = "옛"), session("w1").copy(messages = listOf(dispatched("일", runId = "r0")))) is RetryVerdict.Skip)
+        // 그 뒤 새 지시를 받음 → 예전 일(리눅스 서브 사건)은 다시 보내지 않음
+        val newer = retryVerdict(task(), session("w1").copy(messages = listOf(dispatched("옛 일"), reply("끝"), dispatched("새 일", runId = "r1"))))
+        assertEquals(false, (newer as RetryVerdict.Skip).finished)
+        // 그 뒤 서브가 일을 마침 → 보내지 않고 완료로 고쳐도 됨
+        val done = retryVerdict(task(), session("w1").copy(messages = listOf(dispatched("일"), reply("끝냈습니다"))))
+        assertEquals(true, (done as RetryVerdict.Skip).finished)
+        // 이어받는 중·사용자가 직접 말함
+        assertTrue(retryVerdict(task(), session("w1").copy(messages = listOf(dispatched("일"), reply(com.mbta.app.model.InterruptedMessages.CHECKING)))) is RetryVerdict.Skip)
+        assertTrue(retryVerdict(task(), session("w1").copy(messages = listOf(dispatched("일"), ChatMessage(id = "u2", role = MessageRole.USER, content = "직접")))) is RetryVerdict.Skip)
+    }
+
+    @Test
+    fun touchOnStaleRecordDoesNotResendOldInstruction() = runBlocking {
+        // 흐름도엔 예전 실행 r0 의 정지 기록, 서브는 그 뒤 r1 지시를 받아 끝냄 → 다시 보내지 않음
+        val msgs = listOf(dispatched("옛 Mermaid 제거"), reply("끝"), dispatched("새 일", runId = "r1"), reply("새 일 끝", id = "a2"))
+        val f = Fixture(listOf(session("m", main = true, chart = failedChart(FLOW_STOPPED)), session("w1").copy(messages = msgs)), mutableMapOf(), api, this)
+        assertEquals(RetryOutcome.NO_TASK, f.orch.retrySteps(f.s("m"), listOf("s1"), auto = false))
+        assertTrue(f.direct.requests.isEmpty())
+        assertFalse(f.state.sendingMap["m"] == true)
+    }
+
+    @Test
+    fun touchOnAlreadyFinishedWorkMarksStepDoneInsteadOfResending() = runBlocking {
+        val f = Fixture(listOf(session("m", main = true, chart = failedChart(FLOW_STOPPED)), session("w1").copy(messages = listOf(dispatched("일"), reply("끝냈습니다")))), mutableMapOf(), api, this)
+        f.orch.retrySteps(f.s("m"), listOf("s1"), auto = false)
+        assertTrue(f.direct.requests.isEmpty())
+        assertEquals(FLOW_DONE, f.s("m").flowChart!!.step("s1")!!.tasks.single().status)
+    }
+
+    @Test
+    fun dispatchMessageIdIsStablePerRunAndWorker() = runBlocking {
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(onePlan, "요약"), "w1" to mutableListOf("완료"))
+        val f = Fixture(listOf(session("m", main = true, chart = chartOf()), session("w1")), script, api, this)
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false }
+        val runId = f.s("m").flowChart!!.step("s1")!!.tasks.single().runId
+        assertTrue(f.s("w1").messages.any { it.id == dispatchMessageId(runId, "w1") && it.content.startsWith("[메인 배분 ·") })
+    }
+
+    @Test
+    fun busyWorkerIsWaitedForThenSentThenSummarized() = runBlocking {
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(onePlan, "요약"), "w1" to mutableListOf("완료"))
+        val f = Fixture(listOf(session("m", main = true, chart = chartOf()), session("w1")), script, api, this)
+        f.state.sendingMap["w1"] = true
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        repeat(20) { yield() }
+        // 서브가 아직 다른 일을 하는 동안은 보내지도 실패로 끝내지도 않음
+        assertTrue(f.direct.requests.none { it.sessionId == "w1" })
+        assertEquals(true, f.state.sendingMap["m"])
+        f.state.sendingMap["w1"] = false
+        until { f.state.sendingMap["m"] == false }
+        assertEquals(1, f.direct.requests.count { it.sessionId == "w1" })
+        assertEquals(FLOW_DONE, f.s("m").flowChart!!.step("s1")!!.tasks.single().status)
+        assertFalse(f.direct.requests.last().prompt.contains(WORKER_BUSY))
+    }
+
+    @Test
+    fun retryRunLabelIsNotTreatedAsThePreviousInstructionOfTheNextOne() = runBlocking {
+        assertTrue(isAutoUserText("$RETRY_RUN_LABEL: 가"))
+        assertTrue(isAutoUserText("$DEFERRED_RESUME_PREFIX" + "w1' 가 끝"))
+        assertTrue(isAutoUserText("$RESTORED_NOTE_PREFIX 결과"))
+        assertFalse(isAutoUserText("리눅스 포팅 이어서 해줘"))
+        // 다시 보내기 실행 뒤 보낸 새 지시는 '직전 지시' 안내에 다시 보내기 글을 섞지 않음
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf("요약", "직접 답"))
+        val msgs = listOf(
+            ChatMessage(id = "u1", role = MessageRole.USER, content = "원래 지시"),
+            ChatMessage(id = "a1", role = MessageRole.ASSISTANT, content = "끝"),
+            ChatMessage(id = "u2", role = MessageRole.USER, content = "$RETRY_RUN_LABEL: 가"),
+            ChatMessage(id = "a2", role = MessageRole.ASSISTANT, content = "❌ 오류\n\n${com.mbta.app.model.InterruptedMessages.CANCELLED}")
+        )
+        val f = Fixture(listOf(session("m", main = true).copy(messages = msgs), session("w1")), script, api, this)
+        f.orch.run(f.s("m"), api, "새 지시", "새 지시")
+        until { f.state.sendingMap["m"] == false }
+        val prompt = f.direct.requests.first { it.sessionId == "m" }.prompt
+        assertFalse(prompt.contains("직전 지시: $RETRY_RUN_LABEL"))
+    }
+
+    @Test
+    fun restoredTaskStatusFollowsSubLastMessageAndLeavesRunningOnesAlone() {
+        fun sub(vararg m: ChatMessage) = session("w1").copy(messages = m.toList())
+        val u = ChatMessage(id = "u", role = MessageRole.USER, content = "일")
+        assertEquals(null, restoredTaskStatus(sub(u, reply(com.mbta.app.model.InterruptedMessages.CHECKING)), false))
+        assertEquals(null, restoredTaskStatus(sub(u, reply("끝")), true))
+        assertEquals(FLOW_DONE, restoredTaskStatus(sub(u, reply("끝")), false))
+        assertEquals(FLOW_FAILED, restoredTaskStatus(sub(u, reply("연결 오류", error = true)), false))
+        assertEquals(FLOW_FAILED, restoredTaskStatus(sub(u, reply("했음\n[결과] 막힘 — 권한")), false))
+        assertEquals(FLOW_ASKING, restoredTaskStatus(sub(u, reply(askText)), false))
+        assertEquals(FLOW_STOPPED, restoredTaskStatus(sub(u), false))
+        assertEquals(FLOW_STOPPED, restoredTaskStatus(null, false))
+    }
+
+    @Test
+    fun reconcileSettlesRestoredRunningTaskAndHandsResultToMainOnce() = runBlocking {
+        // 앱 재시작 뒤에도 서브 일은 브리지에서 돌았고 이제 끝남: 단계는 완료로, 결과는 메인 취합으로 한 번만 넘어감
+        val chart = FlowChart(steps = listOf(FlowStep(id = "s1", title = "가", tasks = listOf(FlowTask("w1", "일", FLOW_RUNNING, "r0")))))
+        val w1 = session("w1").copy(messages = listOf(dispatched("일"), reply("브리지에서 끝난 결과")))
+        val f = Fixture(listOf(orchMain(chart), w1), mutableMapOf(), api, this)
+        f.orch.reconcileRunning()
+        assertEquals(FLOW_DONE, f.s("m").flowChart!!.step("s1")!!.tasks.single().status)
+        val notes = f.env.sent.filter { it.first == "m" }
+        assertEquals(1, notes.size)
+        assertTrue(notes.single().second.startsWith(RESTORED_NOTE_PREFIX) && notes.single().second.contains("브리지에서 끝난 결과"))
+        f.orch.reconcileRunning()
+        assertEquals(1, f.env.sent.count { it.first == "m" })
+        // 서브가 아직 응답 중이면 건드리지 않음
+        val chart2 = FlowChart(steps = listOf(FlowStep(id = "s1", title = "가", tasks = listOf(FlowTask("w1", "일", FLOW_RUNNING, "r0")))))
+        val f2 = Fixture(listOf(orchMain(chart2), w1), mutableMapOf(), api, this)
+        f2.state.sendingMap["w1"] = true
+        f2.orch.reconcileRunning()
+        assertEquals(FLOW_RUNNING, f2.s("m").flowChart!!.step("s1")!!.tasks.single().status)
+        assertTrue(f2.env.sent.isEmpty())
+    }
+
+    @Test
+    fun restartKeepsRereadingSubRunningInsteadOfStoppingIt() {
+        val chart = FlowChart(steps = listOf(
+            FlowStep(id = "s1", title = "가", tasks = listOf(FlowTask("w1", "일", FLOW_RUNNING, "r0"))),
+            FlowStep(id = "s2", title = "나", tasks = listOf(FlowTask("w2", "일", FLOW_RUNNING, "r0")))
+        ))
+        val u = ChatMessage(id = "u", role = MessageRole.USER, content = "[메인 배분 · x]\n일")
+        val ph = ChatMessage(id = "p", role = MessageRole.ASSISTANT, content = "⏳ 배분된 작업을 실행 중...")
+        val main = session("m", main = true, chart = chart)
+        // w1: 브리지 대화가 있어 이어받음(CHECKING), w2: 이어받을 대화가 없어 실제로 중단됨
+        val w1 = session("w1").copy(messages = listOf(u, ph), cliSessionId = "cli-1")
+        val w2 = session("w2").copy(messages = listOf(u, ph))
+        val original = listOf(main, w1, w2)
+        val interrupted = original.map { com.mbta.app.model.InterruptedMessages.interrupt(it, com.mbta.app.model.InterruptedMessages.RESTARTED, "앱 재시작") }
+        val restored = com.mbta.app.model.InterruptedMessages.keepRereadableRunning(original, interrupted)
+        val c = restored.first { it.id == "m" }.flowChart!!
+        assertEquals(FLOW_RUNNING, c.step("s1")!!.tasks.single().status)
+        assertEquals(FLOW_STOPPED, c.step("s2")!!.tasks.single().status)
+    }
+
+    @Test
+    fun finishedWorkerNotInViewIsMarkedNewResultButStoppedOneIsNot() = runBlocking {
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(twoWorkerPlan, "요약"), "w1" to mutableListOf("완료"), "w2" to mutableListOf(HANG))
+        val f = Fixture(listOf(session("m", main = true), session("w1"), session("w2")), script, api, this)
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["w1"] == false && f.direct.requests.any { it.sessionId == "w2" } }
+        until { f.state.unreadDoneSessions["w1"] == true }
+        f.orch.cancelFolder(f.s("m"))
+        until { f.state.sendingMap["m"] == false }
+        assertEquals(true, f.state.unreadDoneSessions["w1"])
+        assertEquals(null, f.state.unreadDoneSessions["w2"])
+    }
+
+    @Test
+    fun subRuleSaysUnverifiableThingsAreNotBlockedAndDefinesTheThreeWords() {
+        assertTrue(SUB_VERDICT_RULE.contains(VERDICT_MEANING))
+        assertTrue(VERDICT_MEANING.contains("이 환경에서 확인할 수 없는 것(Kotlin 컴파일·CI·폰 확인)은 막힘으로 쓰지 말고"))
+        assertTrue(VERDICT_MEANING.contains("막힘은 사용자의 결정이나 외부 조치 없이는") && VERDICT_MEANING.contains("실패는 시도했지만 되지 않았을 때만"))
+        // 예전 문구('확인하지 못한 것이 있으면 완료라고 쓰지 않는다')가 서브를 막힘으로 몰았음
+        assertFalse(SUB_VERDICT_RULE.contains("완료라고 쓰지 않는다"))
+        assertTrue(SUB_VERDICT_RULE.startsWith("\n\n■ 마지막 줄에 `[결과] 완료|막힘|실패"))
+    }
+
+    @Test
+    fun usageLimitReplyIsShownAsLimitNotFailureOrBlocked() = runBlocking {
+        val limit = AgentReply("", error = "You've hit your 5-hour limit · resets 8:10am (UTC)")
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(twoWorkerPlan, "요약"), "w1" to mutableListOf(limit, limit), "w2" to mutableListOf("끝2"))
+        val f = Fixture(listOf(session("m", main = true), session("w1"), session("w2")), script, api, this)
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false }
+        val shown = f.s("w1").messages.last()
+        assertTrue(shown.content.startsWith("⏳ 사용 한도 초과") && shown.content.contains("실패·막힘이 아닙니다"))
+        assertTrue(shown.content.contains("8:10am (UTC)") && shown.content.contains("5-hour limit"))
+        // 메인 취합에도 그 문구가 가고, 카드 항목은 ⏳(limit) 이며 실패 라운드 판정에는 들어감
+        assertTrue(f.direct.requests.last { it.sessionId == "m" }.prompt.contains("사용 한도 초과"))
+        assertTrue(f.s("m").messages.any { it.content.contains("\"sessionId\":\"w1\"") && it.content.contains("\"status\":\"limit\"") })
+    }
+
+    @Test
+    fun limitSourceOnlyForLimitErrorsOrShortEnglishLimitText() {
+        assertEquals("You've hit your 5-hour limit", limitSourceOf("You've hit your 5-hour limit", ""))
+        assertNull(limitSourceOf("연결할 수 없습니다", ""))
+        assertEquals("You've hit your weekly limit · resets Mon", limitSourceOf(null, "You've hit your weekly limit · resets Mon"))
+        // 한국어 '한도' 가 든 정상 답은 한도 초과로 보지 않음
+        assertNull(limitSourceOf(null, "한도 설정 화면을 만들었습니다."))
+        assertNull(limitSourceOf(null, "x".repeat(400) + " hit your 5-hour limit"))
+        assertTrue(limitNotice("hit your 5-hour limit · resets 8:10am (UTC)").contains("리셋(8:10am (UTC))"))
+    }
+
 }
 
 private const val HANG = "__HANG__"

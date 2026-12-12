@@ -81,6 +81,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -197,6 +198,8 @@ fun MainScreen(
     /** 세로·가로에서 현재 펼쳐진 폴더 그룹 키 (null 이면 1줄 유지) */
     var expandedFolderKey by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     var activeFolderKey by remember { mutableStateOf<String?>(null) }
+    /** 앱이 화면에 켜져 있는지 (끝난 답을 '새 결과'로 남길지 정할 때도 씀) */
+    var isAppForegroundState by remember { mutableStateOf(true) }
     /** 폴더별로 마지막에 본 세션 (폴더 탭을 펼칠 때 본문을 그 폴더로 맞추는 데 씀) */
     val lastSeenInFolder = remember { mutableStateMapOf<String, String>() }
     var mainPickerFolder by remember { mutableStateOf<String?>(null) }
@@ -460,6 +463,7 @@ fun MainScreen(
         override fun projectFor(session: AgentSession): Project = projectOf(session)
         override fun projectContextOn(): Boolean = true
         override fun currentActiveSessionId(): String = activeSessionId
+        override fun isSessionInView(sessionId: String): Boolean = activeSessionId == sessionId && activeFolderKey == null && isAppForegroundState
         override fun toast(message: String, long: Boolean) = showToast(message, long)
         override fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) =
             onNotifyEvent(sessionId, title, body, isUrgent, actions)
@@ -506,7 +510,6 @@ fun MainScreen(
         compactor = sessionCompactor
     )
 
-    var isAppForegroundState by remember { mutableStateOf(true) }
 
     // 일반 대화 러너가 화면 값·안드로이드 기능을 읽는 통로 (값은 호출 시점의 최신 값)
     val chatEnv = object : ChatEnv {
@@ -517,6 +520,7 @@ fun MainScreen(
         override fun a2uiAutoPromptOn(): Boolean = com.mbta.app.data.AppPrefs.isA2UiAutoPromptEnabled(context)
         override fun autoInferRoleOnReply(): Boolean = true
         override fun currentActiveSessionId(): String = activeSessionId
+        override fun isSessionInView(sessionId: String): Boolean = activeSessionId == sessionId && activeFolderKey == null && isAppForegroundState
         override fun isAppForeground(): Boolean = isAppForegroundState
         override fun toast(message: String, long: Boolean) = showToast(message, long)
         override fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) =
@@ -859,6 +863,17 @@ fun MainScreen(
     }
 
     // 본문이 바뀌면(검색·알림·세션 선택 등) 펼쳐 둔 폴더 탭을 본문이 속한 폴더로 맞추고, 폴더별 마지막 세션을 기억
+    // 앱을 다시 켜서 그 세션 화면이 보이게 되면 '새 결과' 표시를 내림 (백그라운드에서 끝난 답)
+    LaunchedEffect(activeSessionId, activeFolderKey, isAppForegroundState) {
+        if (isAppForegroundState && activeFolderKey == null) unreadDoneSessions.remove(activeSessionId)
+    }
+    // 앱을 다시 켠 뒤 브리지·웹에서 계속 돌던 서브 일이 끝났는지 살펴 단계 상태에 반영하고 메인 취합으로 이어 감 (판단·실행은 오케가 함)
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(4000L)
+            runCatching { folderOrchestrator.reconcileRunning() }
+        }
+    }
     // 오케 폴더의 메인·서브를 열면 사용자 조치 없이 되는 실패 단계를 한 번 자동으로 다시 보냄 (판단·실행은 오케가 함)
     LaunchedEffect(activeSessionId, activeFolderKey) {
         val opened = activeFolderKey?.let { findFolderMain(it)?.id } ?: activeSessionId
@@ -1311,6 +1326,33 @@ fun MainScreen(
                         sessionRepo.updateUnsaved { list -> reorderSessionsByNavKey(list, fromKey, toKey) }
                     }
                 )
+                // 상단 목록 위치: 앱으로 돌아오거나 화면 폭이 바뀌거나 앱을 켰을 때 선택된 카드가 보이게 함. 이미 보이면 움직이지 않음.
+                // 이 효과의 키에는 세션 상태(진행·완료·정렬)를 넣지 않아, 사용자가 밀어 보는 중에는 상태 변화로 저절로 움직이지 않음
+                val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+                val selectedKeyNow = selectedNavKey(navEntries, activeFolderKey, primarySession?.id)
+                val latestEntries by androidx.compose.runtime.rememberUpdatedState(navEntries)
+                LaunchedEffect(selectedKeyNow, isAppForegroundState, screenWidthDp, navEntries.isNotEmpty()) {
+                    if (!isAppForegroundState) return@LaunchedEffect
+                    val key = selectedKeyNow ?: return@LaunchedEffect
+                    // 첫 배치가 끝나 카드 위치를 알 때까지 기다림 (배치 전에 스크롤하면 보이는 카드도 맨 앞으로 끌려 옴)
+                    kotlinx.coroutines.withTimeoutOrNull(1000L) {
+                        androidx.compose.runtime.snapshotFlow { tabListState.layoutInfo.visibleItemsInfo.size }.first { it > 0 }
+                    } ?: return@LaunchedEffect
+                    if (tabListState.isScrollInProgress) return@LaunchedEffect
+                    val info = tabListState.layoutInfo
+                    val index = latestEntries.indexOfFirst { it.key == key }
+                    val item = info.visibleItemsInfo.firstOrNull { it.key == key }
+                    val visible = item != null && tabCardFullyVisible(item.offset, item.size, info.viewportStartOffset, info.viewportEndOffset)
+                    scrollTargetForSelected(index, latestEntries.size, visible)?.let { tabListState.animateScrollToItem(it) }
+                }
+                // 카드 순서가 바뀌어도(최근순 정렬 등) 보던 자리를 그대로: 맨 앞에 보이던 카드가 옮겨 가도 목록이 따라가지 않게
+                val orderMemo = remember { arrayOf<List<String>>(emptyList()) }
+                val keysNow = navEntries.map { it.key }
+                androidx.compose.runtime.SideEffect {
+                    pinnedScrollAfterReorder(orderMemo[0], keysNow, tabListState.firstVisibleItemIndex, tabListState.firstVisibleItemScrollOffset)
+                        ?.let { (i, o) -> tabListState.requestScrollToItem(i, o) }
+                    orderMemo[0] = keysNow
+                }
                 fun selectSessionFromTab(sess: AgentSession) {
                     unreadDoneSessions.remove(sess.id)
                     activeFolderKey = null

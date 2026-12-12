@@ -74,7 +74,10 @@ class ChatRunnerTest {
         override fun enabledConnections() = listOf(conn)
         override fun projectFor(session: AgentSession) = projects.getValue(session.projectId)
         override fun projectContextOn() = contextOn
-        override fun currentActiveSessionId() = "다른 세션"
+        var activeId = "다른 세션"
+        var foreground = true
+        override fun currentActiveSessionId() = activeId
+        override fun isAppForeground() = foreground
         override fun toast(message: String, long: Boolean) {}
         override fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) { notices.add(title) }
         override fun recordReplyUsage(conn: AiConnection, reply: AgentReply) { usage.add(reply) }
@@ -132,6 +135,48 @@ class ChatRunnerTest {
     }
 
     private suspend fun until(condition: () -> Boolean) = withTimeout(5000L) { while (!condition()) yield() }
+
+    private suspend fun finishOne(f: Fixture, scope: CoroutineScope) {
+        f.runner.send(f.session, api, "짧은 질문")
+        until { f.direct.replies.size == 1 }
+        f.direct.replies[0].complete(AgentReply("답"))
+        until { f.state.sendingMap["s"] == false }
+    }
+
+    @Test
+    fun userPromptHeldWhileSendingGoesBeforeQueuedRetryMarkers() = runBlocking {
+        val marker = retryQueueText(listOf("가"), listOf("s1"))
+        val f = Fixture(this, api, initial = AgentSession(id = "s", projectId = "p", title = "t", connectionId = api.id, queuedPrompts = listOf(marker)))
+        f.state.queuedPromptsMap["s"] = listOf(marker)
+        f.state.sendingMap["s"] = true
+        f.runner.send(f.session, api, "새 글")
+        assertEquals(listOf("새 글", marker), f.runner.queueOf("s"))
+        f.state.sendingMap["s"] = false
+    }
+
+    @Test
+    fun finishedAnswerOfSessionNotInViewIsMarkedAsNewResult() = runBlocking {
+        val f = Fixture(this, api)
+        finishOne(f, this)
+        assertEquals(true, f.state.unreadDoneSessions["s"])
+    }
+
+    @Test
+    fun finishedAnswerOfSessionBeingWatchedIsNotMarked() = runBlocking {
+        val f = Fixture(this, api)
+        f.env.activeId = "s"
+        finishOne(f, this)
+        assertEquals(null, f.state.unreadDoneSessions["s"])
+    }
+
+    @Test
+    fun finishedAnswerWhileAppIsInBackgroundIsMarkedEvenIfSessionIsSelected() = runBlocking {
+        val f = Fixture(this, api)
+        f.env.activeId = "s"
+        f.env.foreground = false
+        finishOne(f, this)
+        assertEquals(true, f.state.unreadDoneSessions["s"])
+    }
 
     @Test
     fun afterSwitchingAiTheFirstSendCarriesTranscriptOnceThenStops() = runBlocking {

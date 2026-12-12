@@ -124,7 +124,8 @@ class ChatRunner(
     }
 
     private fun hold(sessionId: String, textRaw: String) {
-        setQueue(sessionId, queueOf(sessionId) + textRaw.trim())
+        // 사용자의 글은 줄 선 '실패 단계 다시 보내기'보다 먼저
+        setQueue(sessionId, queueWithUserPrompt(queueOf(sessionId), textRaw.trim()))
     }
 
     /** 보내는 중이 아닐 때 읽은 질문 카드를 반영. 질문이 끝나면 보관한 글을 보냄 */
@@ -363,7 +364,7 @@ class ChatRunner(
                 return
             }
             env.recordReplyUsage(targetConn, reply)
-            if (env.currentActiveSessionId() != session.id) state.unreadDoneSessions[session.id] = true
+            if (!env.isSessionInView(session.id)) state.unreadDoneSessions[session.id] = true
             if (handleWiki(answer)) return
             maybeAutoAssignRole(session.id, targetConn, text)
             val replies = quickRepliesOf(answer)
@@ -408,7 +409,7 @@ class ChatRunner(
             }
             env.recordReplyUsage(targetConn, reply)
             state.sendingMap[session.id] = false
-            if (env.currentActiveSessionId() != session.id && !deferError) state.unreadDoneSessions[session.id] = true
+            if (!env.isSessionInView(session.id) && !deferError) state.unreadDoneSessions[session.id] = true
             if (error == null) {
                 if (!deferError && handleWiki(reply.text)) return
                 maybeAutoAssignRole(session.id, targetConn, text)
@@ -603,7 +604,7 @@ class ChatRunner(
             state.sendingMap[session.id] = false
             if (error == null) {
                 env.recordReplyUsage(conn, reply)
-                if (env.currentActiveSessionId() != session.id) state.unreadDoneSessions[session.id] = true
+                if (!env.isSessionInView(session.id)) state.unreadDoneSessions[session.id] = true
                 env.notifyEvent(session.id, "✅ $displayName 응답 완료", shown.take(140), false, emptyList())
             } else {
                 env.notifyEvent(session.id, "❌ $displayName 작업 오류", shown.take(140), true, emptyList())

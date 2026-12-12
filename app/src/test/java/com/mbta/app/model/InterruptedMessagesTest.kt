@@ -64,4 +64,12 @@ class InterruptedMessagesTest {
         assertEquals("중단", out.messages[3].content)
         assertEquals(listOf("cancelled", "done"), out.subagentRuns.map { it.status })
     }
+
+    @Test
+    fun closesOrchestratorWorkerAndMainWaitingLinesToo() {
+        // 서브의 '배분된 작업을 실행 중' 줄과 메인의 대기 줄이 재시작 뒤에도 진행 중으로 남지 않음 (남으면 끝난 일로 오해해 단계를 완료로 고침)
+        listOf("⏳ 배분된 작업을 실행 중...", "⏳ 새 서브 2개의 AI·모델 선택을 기다리는 중...", "⏳ 팀원 컨텍스트 압축이 끝나길 기다리는 중...", "⏳ 배분 형식 오류로 메인에 다시 요청하는 중... (1/2)").forEach {
+            assertEquals("중단", InterruptedMessages.close(it, "중단"))
+        }
+    }
 }
