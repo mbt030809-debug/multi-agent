@@ -8,6 +8,7 @@ import com.mbta.app.agent.WebPort
 import com.mbta.app.chat.ChatRunState
 import com.mbta.app.chat.DEFERRED_RESUME_PREFIX
 import com.mbta.app.chat.DeferredRound
+import com.mbta.app.chat.SUPERSEDED_RESULT
 import com.mbta.app.data.SessionRepository
 import com.mbta.app.data.SessionStorage
 import com.mbta.app.model.AgentSession
@@ -23,6 +24,7 @@ import com.mbta.app.model.FLOW_STOPPED
 import com.mbta.app.model.FlowChart
 import com.mbta.app.model.FlowStep
 import com.mbta.app.model.FlowTask
+import com.mbta.app.model.retryTask
 import com.mbta.app.model.Project
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.awaitCancellation
@@ -81,6 +83,8 @@ class FolderOrchestratorTest {
         val notices = mutableListOf<String>()
         val sent = mutableListOf<Pair<String, String>>()
         var rules = ""
+        var online = true
+        override fun isOnline() = online
         override suspend fun fetchGlobalRules() = rules
         override fun connectionList() = listOf(conn)
         override fun enabledConnections() = listOf(conn)
@@ -559,7 +563,7 @@ class FolderOrchestratorTest {
         until { f.state.sendingMap["m"] == false }
         // 취합 요청 없이 계획 한 번뿐, 끝난 서브 결과는 상태에 보관
         assertEquals(1, f.direct.requests.count { it.sessionId == "m" })
-        val d = f.state.deferredRounds["m"]!!
+        val d = f.state.deferredOf("m").single()
         assertEquals(setOf("w1"), d.pending)
         assertEquals("끝2", d.results["w2"])
         assertTrue(f.s("m").messages.last().content.contains("질문 답 대기 중"))
@@ -584,22 +588,63 @@ class FolderOrchestratorTest {
         assertTrue(f.state.deferredRounds.isEmpty())
     }
 
+    private val twoStepPlan = """{"summary":"배분","assignments":[{"sessionId":"w1","task":"일1","stepId":"s1"},{"sessionId":"w2","task":"일2","stepId":"s2"}],"directAnswer":""}"""
+    private fun twoStepChart() = FlowChart(steps = listOf(FlowStep(id = "s1", title = "가"), FlowStep(id = "s2", title = "나")))
+
     @Test
-    fun newInstructionDropsDeferredRound() = runBlocking {
+    fun newInstructionKeepsDeferredRoundAndAskingRecord() = runBlocking {
         val direct = """{"summary":"","assignments":[],"directAnswer":"바로 답"}"""
-        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(twoWorkerPlan, direct), "w1" to mutableListOf(askText), "w2" to mutableListOf("끝2"))
-        val f = Fixture(listOf(session("m", main = true), session("w1"), session("w2")), script, api, this)
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(twoStepPlan, direct), "w1" to mutableListOf(askText), "w2" to mutableListOf("끝2"))
+        val f = Fixture(listOf(session("m", main = true, chart = twoStepChart()), session("w1"), session("w2")), script, api, this)
         f.orch.run(f.s("m"), api, "해줘", "해줘")
         until { f.state.sendingMap["m"] == false }
         f.orch.run(f.s("m"), api, "새 지시", "새 지시")
         until { f.state.sendingMap["m"] == false }
+        // 새 지시가 와도 보관분과 질문 대기 기록은 그대로
+        assertEquals(setOf("w1"), f.state.deferredOf("m").single().pending)
+        assertEquals(FLOW_ASKING, f.s("m").flowChart!!.step("s1")!!.tasks.single().status)
+    }
+
+    @Test
+    fun newWorkOnAskingWorkerSupersedesItInOldRoundAndOldRoundIsSummarizedSeparately() = runBlocking {
+        val plan2 = """{"summary":"새","assignments":[{"sessionId":"w1","task":"새 일","stepId":"s1"}],"directAnswer":""}"""
+        val script = mutableMapOf<String, MutableList<Any>>(
+            "m" to mutableListOf(twoStepPlan, plan2, "새 라운드 요약", "예전 라운드 요약"), "w1" to mutableListOf(askText, "새 일 끝"), "w2" to mutableListOf("끝2")
+        )
+        val f = Fixture(listOf(session("m", main = true, chart = twoStepChart()), session("w1"), session("w2")), script, api, this)
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false }
+        f.orch.run(f.s("m"), api, "새 지시", "새 지시")
+        until { f.state.sendingMap["m"] == false }
+        // 새 라운드는 w1 에 일을 줬으므로 예전 보관분에서 w1 은 '대체됨'으로 정리 → 보관분은 준비됨, 메인에게 이어 취합하라는 자동 글이 감
+        val old = f.state.deferredOf("m").single()
+        assertTrue(old.ready)
+        assertEquals(SUPERSEDED_RESULT, old.results["w1"])
+        assertTrue(f.env.sent.any { it.first == "m" && it.second.startsWith(DEFERRED_RESUME_PREFIX) })
+        // 예전 라운드는 따로 한 번 취합: 새 라운드 결과('새 일 끝')와 섞이지 않음
+        f.orch.run(f.s("m"), api, f.env.sent.last { it.first == "m" }.second, "x")
+        until { f.state.sendingMap["m"] == false }
+        val resumePrompt = f.direct.requests.filter { it.sessionId == "m" }.last().prompt
+        assertTrue(resumePrompt.contains(SUPERSEDED_RESULT) && resumePrompt.contains("끝2"))
+        assertFalse(resumePrompt.contains("새 일 끝"))
         assertTrue(f.state.deferredRounds.isEmpty())
+    }
+
+    @Test
+    fun cancelFolderDropsDeferredRounds() = runBlocking {
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(twoWorkerPlan), "w1" to mutableListOf(askText), "w2" to mutableListOf("끝2"))
+        val f = Fixture(listOf(session("m", main = true), session("w1"), session("w2")), script, api, this)
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false }
+        assertEquals(1, f.state.deferredOf("m").size)
+        f.orch.cancelFolder(f.s("m"))
+        assertTrue(f.state.deferredOf("m").isEmpty())
     }
 
     @Test
     fun settleDeferredOnlyForPendingSubsAndReadyAfterLast() {
         val state = ChatRunState()
-        state.deferredRounds["m"] = DeferredRound(1, "지시", "", mapOf("w2" to "끝2"), emptySet(), setOf("w1", "w3"))
+        state.deferredRounds["d1"] = DeferredRound("d1", "m", 1, "지시", "", mapOf("w2" to "끝2"), emptySet(), setOf("w1", "w3"))
         assertNull(state.settleDeferred("m", "w9", "x", false))
         assertNull(state.settleDeferred("zz", "w1", "x", false))
         assertEquals(false, state.settleDeferred("m", "w1", "r1", true)!!.ready)
@@ -640,6 +685,132 @@ class FolderOrchestratorTest {
         until { f.state.sendingMap["m"] == false && f.direct.requests.count { it.sessionId == "m" } == 3 }
         until { f.state.sendingMap["m"] == false }
         assertTrue(f.s("m").messages.any { it.content.contains("🔁 다음 라운드") })
+    }
+
+    // ---- 실패 단계 다시 보내기 (터치·자동) ----
+    private fun dispatched(task: String) = ChatMessage(id = "u1", role = MessageRole.USER, content = "[메인 배분 · 화면]\n$task")
+    private fun failedChart(status: String = FLOW_FAILED, autoRetried: Boolean = false) = FlowChart(
+        steps = listOf(FlowStep(id = "s1", title = "가", tasks = listOf(FlowTask("w1", "일", status, "r0")), autoRetried = autoRetried))
+    )
+    private fun sub(id: String, last: ChatMessage? = null, withTask: Boolean = true) =
+        session(id).copy(messages = listOfNotNull(if (withTask) dispatched("원래 일") else null, last))
+
+    @Test
+    fun touchingFailedStepResendsSameTaskToSameWorkerAndSummarizes() = runBlocking {
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf("요약"), "w1" to mutableListOf("완료"))
+        val f = Fixture(listOf(session("m", main = true, chart = failedChart()), sub("w1")), script, api, this)
+        assertEquals(RetryOutcome.SENT, f.orch.retrySteps(f.s("m"), listOf("s1"), auto = false))
+        until { f.state.sendingMap["m"] == false }
+        assertTrue(f.direct.requests.single { it.sessionId == "w1" }.prompt.contains("원래 일"))
+        assertEquals(FLOW_DONE, f.s("m").flowChart!!.step("s1")!!.tasks.single().status)
+        assertEquals(1, f.direct.requests.count { it.sessionId == "m" })
+        assertFalse(f.s("m").flowChart!!.step("s1")!!.autoRetried)
+    }
+
+    @Test
+    fun retryIsNotSentTwiceWhileMainOrWorkerIsBusy() = runBlocking {
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf("요약"), "w1" to mutableListOf("완료"))
+        val f = Fixture(listOf(session("m", main = true, chart = failedChart()), sub("w1")), script, api, this)
+        assertEquals(RetryOutcome.SENT, f.orch.retrySteps(f.s("m"), listOf("s1"), auto = false))
+        // 두 번 누름: 메인이 이미 실행 중
+        assertEquals(RetryOutcome.BUSY, f.orch.retrySteps(f.s("m"), listOf("s1"), auto = false))
+        until { f.state.sendingMap["m"] == false }
+        assertEquals(1, f.direct.requests.count { it.sessionId == "w1" })
+        // 서브가 응답 중이면 보내지 않음
+        val f2 = Fixture(listOf(session("m", main = true, chart = failedChart()), sub("w1")), mutableMapOf(), api, this)
+        f2.state.sendingMap["w1"] = true
+        assertEquals(RetryOutcome.NOTHING, f2.orch.retrySteps(f2.s("m"), listOf("s1"), auto = false))
+        assertTrue(f2.direct.requests.isEmpty())
+    }
+
+    @Test
+    fun retryWithoutOriginalTaskIsNotSent() = runBlocking {
+        val f = Fixture(listOf(session("m", main = true, chart = failedChart()), sub("w1", withTask = false)), mutableMapOf(), api, this)
+        assertEquals(RetryOutcome.NO_TASK, f.orch.retrySteps(f.s("m"), listOf("s1"), auto = false))
+        assertTrue(f.direct.requests.isEmpty())
+        assertFalse(f.state.sendingMap["m"] == true)
+    }
+
+    @Test
+    fun onlyFailedOrStoppedStepsAreRetryable() = runBlocking {
+        for (st in listOf(FLOW_DONE, FLOW_RUNNING, FLOW_ASKING)) {
+            val f = Fixture(listOf(session("m", main = true, chart = failedChart(st)), sub("w1")), mutableMapOf(), api, this)
+            assertEquals(RetryOutcome.NOTHING, f.orch.retrySteps(f.s("m"), listOf("s1"), auto = false))
+        }
+        assertTrue(failedChart(FLOW_STOPPED).step("s1")!!.retryTask() != null)
+    }
+
+    private fun orchMain(chart: FlowChart) = session("m", main = true, chart = chart).copy(mainAiChosen = true)
+    private val netError = ChatMessage(id = "e1", role = MessageRole.ASSISTANT, content = "Remote Control 서버에 연결할 수 없습니다", isError = true)
+    private val loginError = ChatMessage(id = "e2", role = MessageRole.ASSISTANT, content = "입력창을 찾을 수 없습니다 (로그인 필요)", isError = true)
+
+    @Test
+    fun openingMainAutoResendsRetryableFailureOnceAndMarksIt() = runBlocking {
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf("요약"), "w1" to mutableListOf("완료"))
+        val f = Fixture(listOf(orchMain(failedChart()), sub("w1", netError)), script, api, this)
+        f.orch.onSessionOpened("m")
+        until { f.state.sendingMap["m"] == false }
+        assertEquals(1, f.direct.requests.count { it.sessionId == "w1" })
+        // 완료됐으니 표시는 풀림. 다시 실패한 상황(표시가 남은 채 실패)에서는 열어도 더 보내지 않음
+        val f2 = Fixture(listOf(orchMain(failedChart(autoRetried = true)), sub("w1", netError)), mutableMapOf(), api, this)
+        f2.orch.onSessionOpened("m")
+        f2.orch.onSessionOpened("w1")
+        assertTrue(f2.direct.requests.isEmpty())
+        assertFalse(f2.state.sendingMap["m"] == true)
+    }
+
+    @Test
+    fun openingSubResendsOnlyThatSubsRetryableSteps() = runBlocking {
+        val chart = FlowChart(steps = listOf(
+            FlowStep(id = "s1", title = "가", tasks = listOf(FlowTask("w1", "일", FLOW_FAILED, "r0"))),
+            FlowStep(id = "s2", title = "나", tasks = listOf(FlowTask("w2", "일", FLOW_FAILED, "r0")))
+        ))
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf("요약"), "w2" to mutableListOf("완료"))
+        val f = Fixture(listOf(orchMain(chart), sub("w1", netError), sub("w2", netError)), script, api, this)
+        f.orch.onSessionOpened("w2")
+        until { f.state.sendingMap["m"] == false }
+        assertEquals(1, f.direct.requests.count { it.sessionId == "w2" })
+        assertEquals(0, f.direct.requests.count { it.sessionId == "w1" })
+    }
+
+    @Test
+    fun autoResendSkipsUserActionFailuresOfflineAndBusyMain() = runBlocking {
+        // 사용자 조치가 필요한 실패(로그인)
+        val a = Fixture(listOf(orchMain(failedChart()), sub("w1", loginError)), mutableMapOf(), api, this)
+        a.orch.onSessionOpened("m")
+        assertTrue(a.direct.requests.isEmpty())
+        // 인터넷 연결이 없음
+        val b = Fixture(listOf(orchMain(failedChart()), sub("w1", netError)), mutableMapOf(), api, this)
+        b.env.online = false
+        b.orch.onSessionOpened("m")
+        assertTrue(b.direct.requests.isEmpty())
+        // 메인이 라운드 실행 중
+        val c = Fixture(listOf(orchMain(failedChart()), sub("w1", netError)), mutableMapOf(), api, this)
+        c.state.sendingMap["m"] = true
+        c.orch.onSessionOpened("m")
+        assertTrue(c.direct.requests.isEmpty())
+        // 메인 AI 를 고르지 않은 폴더(일반 폴더)는 대상이 아님
+        val d = Fixture(listOf(orchMain(failedChart()).copy(mainAiChosen = false), sub("w1", netError)), mutableMapOf(), api, this)
+        d.orch.onSessionOpened("m")
+        assertTrue(d.direct.requests.isEmpty())
+    }
+
+    @Test
+    fun autoRetryStepIdsPicksOnlyUnmarkedRetryableFailures() {
+        val subs = listOf(sub("w1", netError))
+        assertEquals(listOf("s1"), autoRetryStepIds(failedChart(), subs, null) { false })
+        assertEquals(emptyList<String>(), autoRetryStepIds(failedChart(autoRetried = true), subs, null) { false })
+        assertEquals(emptyList<String>(), autoRetryStepIds(failedChart(), subs, "w2") { false })
+        assertEquals(emptyList<String>(), autoRetryStepIds(failedChart(), subs, null) { it == "w1" })
+        assertEquals(emptyList<String>(), autoRetryStepIds(failedChart(), listOf(sub("w1", loginError)), null) { false })
+        assertEquals(emptyList<String>(), autoRetryStepIds(failedChart(FLOW_DONE), subs, null) { false })
+    }
+
+    @Test
+    fun lastDispatchedTaskReadsLatestOrchestratorMessage() {
+        val msgs = listOf(dispatched("옛 일"), ChatMessage(id = "a", role = MessageRole.ASSISTANT, content = "답"), dispatched("새 일\n둘째 줄"))
+        assertEquals("새 일\n둘째 줄", lastDispatchedTask(msgs))
+        assertNull(lastDispatchedTask(listOf(ChatMessage(id = "x", role = MessageRole.USER, content = "그냥 말"))))
     }
 }
 

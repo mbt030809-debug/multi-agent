@@ -43,9 +43,16 @@ fun migrateSessionOrch(sessions: List<AgentSession>, newId: () -> String = { "se
     return out
 }
 
-/** 오케 폴더의 서브인지 (같은 폴더에 다른 폴더 메인이 있음). 서브는 커밋·푸시·빌드를 못 함 */
+/**
+ * 오케로 확정된 폴더의 메인인지: 폴더 메인이고 메인 AI 를 골랐거나(또는 예전 대화가 있음).
+ * 메인 AI 를 아직 고르지 않은 폴더는 일반 폴더. 화면·입력 잠금·서브 커밋 금지가 모두 이 판정 하나를 씀
+ */
+fun isOrchMain(main: AgentSession?): Boolean =
+    main != null && main.isFolderMain && (main.mainAiChosen || main.messages.isNotEmpty())
+
+/** 오케로 확정된 폴더의 서브인지. 서브는 입력창이 잠기고 커밋·푸시·빌드를 못 함 */
 fun isOrchSub(session: AgentSession, sessions: List<AgentSession>): Boolean {
     if (session.isFolderMain) return false
     val key = session.groupFolderKey().ifBlank { return false }
-    return sessions.any { it.isFolderMain && it.id != session.id && it.groupFolderKey() == key }
+    return sessions.any { it.id != session.id && it.groupFolderKey() == key && isOrchMain(it) }
 }

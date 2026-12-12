@@ -234,4 +234,25 @@ class FlowChartTest {
         // 끝난(완료) 기록은 건드리지 않음
         assertEquals(emptySet<String>(), c.finish("s1", "w", "r1", FLOW_DONE).askSession("w").askingSessions())
     }
+
+    @Test
+    fun autoRetriedFlagIsClearedWhenStepFinishesDoneAndKeptOnFailure() {
+        val c = withTasks(FlowTask("w1", "일", FLOW_FAILED, "r0")).markAutoRetried(setOf("b"))
+        assertEquals(true, c.step("b")!!.autoRetried)
+        // 다시 실패하면 표시 유지, 완료되면 풀림
+        val failed = c.assign("b", "w1", "일", "r1").finish("b", "w1", "r1", FLOW_FAILED)
+        assertEquals(true, failed.step("b")!!.autoRetried)
+        assertEquals(false, failed.assign("b", "w1", "일", "r2").finish("b", "w1", "r2", FLOW_DONE).step("b")!!.autoRetried)
+        // 사용자가 다시 보내면(on=false) 풀림
+        assertEquals(false, c.markAutoRetried(setOf("b"), on = false).step("b")!!.autoRetried)
+    }
+
+    @Test
+    fun retryTaskOnlyForLastFailedOrStoppedTask() {
+        assertEquals("w1", withTasks(FlowTask("w1", "일", FLOW_FAILED, "r")).step("b")!!.retryTask()?.sessionId)
+        assertEquals("w1", withTasks(FlowTask("w1", "일", FLOW_STOPPED, "r")).step("b")!!.retryTask()?.sessionId)
+        assertEquals(null, withTasks(FlowTask("w1", "일", FLOW_ASKING, "r")).step("b")!!.retryTask())
+        assertEquals(null, withTasks(FlowTask("w1", "일", FLOW_DONE, "r")).step("b")!!.retryTask())
+        assertEquals(null, withTasks(FlowTask("w1", "일", FLOW_RUNNING, "r")).step("b")!!.retryTask())
+    }
 }

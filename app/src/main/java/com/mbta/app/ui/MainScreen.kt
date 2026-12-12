@@ -466,6 +466,10 @@ fun MainScreen(
         override fun recordReplyUsage(conn: AiConnection, reply: AgentReply) = recordUsage(conn, reply)
         override fun sendNextQueued(session: AgentSession, conn: AiConnection, prompt: String) =
             chatRunner.send(session, conn, prompt)
+        override fun isOnline(): Boolean = runCatching {
+            val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        }.getOrDefault(true)
         override suspend fun fetchGlobalRules(): String = loadGlobalRulesForSend()
         override suspend fun pickNewWorkerModels(
             mainSessionId: String, specs: List<com.mbta.app.orch.NewWorkerSpec>, mainConn: AiConnection, mainModel: String
@@ -855,6 +859,11 @@ fun MainScreen(
     }
 
     // 본문이 바뀌면(검색·알림·세션 선택 등) 펼쳐 둔 폴더 탭을 본문이 속한 폴더로 맞추고, 폴더별 마지막 세션을 기억
+    // 오케 폴더의 메인·서브를 열면 사용자 조치 없이 되는 실패 단계를 한 번 자동으로 다시 보냄 (판단·실행은 오케가 함)
+    LaunchedEffect(activeSessionId, activeFolderKey) {
+        val opened = activeFolderKey?.let { findFolderMain(it)?.id } ?: activeSessionId
+        if (opened.isNotBlank()) folderOrchestrator.onSessionOpened(opened)
+    }
     LaunchedEffect(primarySession?.id, activeFolderKey) {
         val cur = primarySession
         if (activeFolderKey == null && cur != null) lastSeenInFolder[cur.groupFolderKey()] = cur.id
@@ -916,10 +925,11 @@ fun MainScreen(
             val failed = status == com.mbta.app.model.FLOW_FAILED
             val canSend = mainNow.flowChart?.activeSessions().isNullOrEmpty() && sendingMap[main.id] != true
             // 질문 때문에 취합을 미룬 라운드가 있으면: 이 서브의 결과를 보관분에 합치고, 마지막 대기 서브가 끝났을 때만 메인이 한 번 취합
-            if (chatState.deferredRounds[main.id]?.pending?.contains(wid) == true) {
+            if (chatState.deferredOf(main.id).any { wid in it.pending }) {
                 if (!finished && status != com.mbta.app.model.FLOW_STOPPED) return@launch // 또 질문함: 계속 대기
                 val settled = chatState.settleDeferred(main.id, wid, if (finished) resultText else com.mbta.app.orch.WORKER_STOPPED, failed || !finished)
-                if (settled?.ready == true && canSend) chatRunner.send(mainNow, mainConn, subAnsweredNote(sub.title, resultText, failed, merged = true))
+                // 메인이 다른 라운드로 바쁘면 보내지 않음: 보관분은 준비된 채 남고 그 라운드가 끝날 때 오케가 이어 취합
+                if (settled?.ready == true && sendingMap[main.id] != true) chatRunner.send(mainNow, mainConn, subAnsweredNote(sub.title, resultText, failed, merged = true))
                 return@launch
             }
             // 보관한 라운드가 없으면(예전 방식): 완료뿐 아니라 막힘·실패로 끝나도 메인에게 결과를 넘김
@@ -961,6 +971,7 @@ fun MainScreen(
             onRename = { stepId, title -> edit { it.rename(stepId, title) } },
             onDelete = { stepId -> edit { it.delete(stepId) } },
             onClearAttention = { stepId -> edit { it.clearAttention(stepId) } },
+            onRetryStep = { stepId -> folderOrchestrator.retrySteps(main, listOf(stepId), auto = false) },
             modifier = modifier
         )
     }
@@ -1898,7 +1909,7 @@ fun MainScreen(
                             it.copy(role = newRole, rolePinnedByUser = pinnedByUser, autoRoleVersion = AUTO_ROLE_VERSION)
                         }
                     },
-                    chatLocked = !targetSess.isFolderMain && isFolderOrch(findFolderMain(targetSess.groupFolderKey())),
+                    chatLocked = com.mbta.app.model.isOrchSub(targetSess, sessions),
                     onMakeFolderOrch = {
                         val fk = targetSess.groupFolderKey()
                         when {

@@ -12,22 +12,34 @@ internal class LiveWebRun(val webKey: String, val kind: ConnectionKind, val spli
  * 일반 대화 실행 상태 (화면이 살아 있는 동안 유지). 화면은 같은 인스턴스를 지역 이름으로 참조한다.
  */
 class ChatRunState {
-    /** 질문 대기 서브 때문에 취합을 미룬 오케 라운드 (메인 세션 id → 보관). 끝난 서브의 결과를 화면이 다시 그려도 잃지 않게 여기에 둠 */
+    /** 질문 대기 서브 때문에 취합을 미룬 오케 라운드 (보관 id → 보관). 끝난 서브의 결과를 화면이 다시 그려도 잃지 않게 여기에 둠. 한 메인에 여러 라운드가 따로 보관될 수 있음 */
     val deferredRounds = mutableStateMapOf<String, DeferredRound>()
+
+    /** [mainId] 메인의 보관된 라운드들 */
+    fun deferredOf(mainId: String): List<DeferredRound> = deferredRounds.values.filter { it.mainId == mainId }
+
+    /** [mainId] 메인의 보관분을 모두 버림 (폴더 정지·세션 삭제) */
+    fun removeDeferredOf(mainId: String) {
+        deferredRounds.entries.filter { it.value.mainId == mainId }.map { it.key }.forEach { deferredRounds.remove(it) }
+    }
+
+    /** 새 지시가 [subIds] 서브에 다시 일을 줌: 예전 보관분에서 그 서브는 '새 지시로 대체됨'으로 정리 (결과를 섞지 않고 그 라운드는 남은 서브만으로 따로 취합) */
+    fun supersedeDeferred(mainId: String, subIds: Set<String>) {
+        subIds.forEach { settleDeferred(mainId, it, SUPERSEDED_RESULT, failed = false) }
+    }
 
     /**
      * 질문 대기였던 [subId] 가 [result] 로 끝남: 보관한 라운드에 합침. 그 라운드의 대기 서브가 아니면 null.
      * 돌려받은 값이 [DeferredRound.ready] 면 마지막 대기 서브였던 것 → 메인 취합을 한 번 돌림
      */
     fun settleDeferred(mainId: String, subId: String, result: String, failed: Boolean): DeferredRound? {
-        val d = deferredRounds[mainId] ?: return null
-        if (subId !in d.pending) return null
+        val d = deferredOf(mainId).firstOrNull { subId in it.pending } ?: return null
         val next = d.copy(
             results = d.results + (subId to result),
             failed = if (failed) d.failed + subId else d.failed,
             pending = d.pending - subId
         )
-        deferredRounds[mainId] = next
+        deferredRounds[d.id] = next
         return next
     }
 
@@ -76,9 +88,10 @@ class ChatRunState {
         globalRulesSent.remove(id)
         wikiHinted.remove(id)
         folderActiveWorkerIds.remove(id)
-        deferredRounds.remove(id)
+        removeDeferredOf(id)
         // 지워진 세션이 대기 서브였던 보관 라운드는 그 서브를 실패로 두고 이어 감
-        deferredRounds.keys.toList().forEach { main -> settleDeferred(main, id, "(서브 세션이 삭제되었습니다.)", failed = true) }
+        deferredRounds.values.filter { id in it.pending }.map { it.mainId }.distinct()
+            .forEach { main -> settleDeferred(main, id, "(서브 세션이 삭제되었습니다.)", failed = true) }
         // 다른 폴더 오케의 참여 서브 목록에서도 뺌
         folderActiveWorkerIds.entries.filter { id in it.value }.forEach { (main, ids) -> folderActiveWorkerIds[main] = ids - id }
     }
@@ -90,6 +103,9 @@ class ChatRunState {
  * [text]: 원래 지시, [planBlock]: 메인창 카드(`FolderPlanCodec.encode`)
  */
 data class DeferredRound(
+    /** 보관 id (그 라운드 메인 진행 글의 id) */
+    val id: String,
+    val mainId: String,
     val round: Int,
     val text: String,
     val planBlock: String,
@@ -102,6 +118,9 @@ data class DeferredRound(
 
 /** 질문 대기 서브가 끝나 메인이 보관한 라운드를 이어 취합하라고 자동으로 보내는 글의 머리 (`subAnsweredNote` 가 씀) */
 const val DEFERRED_RESUME_PREFIX = "[자동] 서브 '"
+
+/** 새 지시가 질문 대기 서브에 다시 일을 줘서 보관분에서 빠진 서브의 결과 글 */
+const val SUPERSEDED_RESULT = "(새 지시로 대체됨)"
 
 /** 사용자에게 보일 앱 내부 오류 문구. 예외 메시지에는 토큰·키·경로가 섞일 수 있어 종류 이름만 씀 */
 internal fun internalErrorText(e: Throwable): String = "앱 내부 오류로 작업을 마치지 못했습니다 (${e.javaClass.simpleName})"

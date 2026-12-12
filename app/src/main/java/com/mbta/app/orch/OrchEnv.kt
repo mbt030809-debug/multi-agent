@@ -16,6 +16,8 @@ interface OrchEnv {
     fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>)
     fun recordReplyUsage(conn: AiConnection, reply: AgentReply)
     fun sendNextQueued(session: AgentSession, conn: AiConnection, prompt: String)
+    /** 기기가 인터넷에 연결돼 있는지 (자동 재시도는 연결이 없으면 보내지 않음) */
+    fun isOnline(): Boolean = true
     suspend fun fetchGlobalRules(): String = ""
     /** 폴더 오케가 새로 만들 서브들의 AI·모델을 사용자에게 고르게 함(순서대로). 기본은 메인 연결·모델 */
     suspend fun pickNewWorkerModels(
