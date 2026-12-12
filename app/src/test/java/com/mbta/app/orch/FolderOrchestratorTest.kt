@@ -962,8 +962,12 @@ class FolderOrchestratorTest {
     fun reconcileSettlesRestoredRunningTaskAndHandsResultToMainOnce() = runBlocking {
         // 앱 재시작 뒤에도 서브 일은 브리지에서 돌았고 이제 끝남: 단계는 완료로, 결과는 메인 취합으로 한 번만 넘어감
         val chart = FlowChart(steps = listOf(FlowStep(id = "s1", title = "가", tasks = listOf(FlowTask("w1", "일", FLOW_RUNNING, "r0")))))
+        // 재시작 직후 서브는 '확인 중' 줄(이어받을 대화 있음)이고, 진행 기록은 그 덕에 정지로 바뀌지 않음. 새로 읽어 온 결과가 들어온 상황을 만듦
+        val ph = ChatMessage(id = "p", role = MessageRole.ASSISTANT, content = "⏳ 배분된 작업을 실행 중...")
         val w1 = session("w1").copy(messages = listOf(dispatched("일"), reply("브리지에서 끝난 결과")))
-        val f = Fixture(listOf(orchMain(chart), w1), mutableMapOf(), api, this)
+        val f = Fixture(listOf(orchMain(chart), w1.copy(messages = listOf(dispatched("일"), ph), cliSessionId = "cli-1")), mutableMapOf(), api, this)
+        assertEquals(FLOW_RUNNING, f.s("m").flowChart!!.step("s1")!!.tasks.single().status)
+        f.repo.updateSession("w1") { it.copy(messages = w1.messages) }
         f.orch.reconcileRunning()
         assertEquals(FLOW_DONE, f.s("m").flowChart!!.step("s1")!!.tasks.single().status)
         val notes = f.env.sent.filter { it.first == "m" }
@@ -973,7 +977,8 @@ class FolderOrchestratorTest {
         assertEquals(1, f.env.sent.count { it.first == "m" })
         // 서브가 아직 응답 중이면 건드리지 않음
         val chart2 = FlowChart(steps = listOf(FlowStep(id = "s1", title = "가", tasks = listOf(FlowTask("w1", "일", FLOW_RUNNING, "r0")))))
-        val f2 = Fixture(listOf(orchMain(chart2), w1), mutableMapOf(), api, this)
+        val f2 = Fixture(listOf(orchMain(chart2), w1.copy(messages = listOf(dispatched("일"), ph), cliSessionId = "cli-1")), mutableMapOf(), api, this)
+        f2.repo.updateSession("w1") { it.copy(messages = w1.messages) }
         f2.state.sendingMap["w1"] = true
         f2.orch.reconcileRunning()
         assertEquals(FLOW_RUNNING, f2.s("m").flowChart!!.step("s1")!!.tasks.single().status)
