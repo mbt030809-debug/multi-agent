@@ -1,5 +1,6 @@
 package com.mbta.app.ui
 
+import com.mbta.app.chat.DEFERRED_RESUME_PREFIX
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.SessionNavEntry
 
@@ -43,6 +44,13 @@ internal fun syncedExpandedFolder(
 internal fun isFolderOrch(main: AgentSession?): Boolean =
     main != null && main.isFolderMain && (main.mainAiChosen || main.messages.isNotEmpty())
 
-/** 질문 답을 받은 서브가 일을 마쳤을 때 메인에게 자동으로 보내는 글 */
-internal fun subAnsweredNote(subTitle: String, result: String): String =
-    "[자동] 서브 '$subTitle' 가 질문에 답을 받고 작업을 마쳤습니다. 결과를 취합해 남은 작업을 이어서 진행하세요.\n\n[서브 결과]\n${result.take(2500)}"
+/**
+ * 질문 답을 받은 서브가 끝났을 때 메인에게 자동으로 보내는 글. [failed] 면 막힘·실패로 끝난 것,
+ * [merged] 면 앞서 보관한 라운드 결과와 합쳐 한 번에 취합(결과는 보관분에 있어 글에 안 붙임)
+ */
+internal fun subAnsweredNote(subTitle: String, result: String, failed: Boolean = false, merged: Boolean = false): String {
+    val head = "$DEFERRED_RESUME_PREFIX$subTitle' 가 질문에 답을 받고 " + if (failed) "막힘·실패로 끝났습니다." else "작업을 마쳤습니다."
+    return if (merged) "$head 보관해 둔 이번 라운드 결과와 합쳐 취합합니다."
+    else head + (if (failed) " 결과를 보고 취합하거나 사용자에게 확인이 필요한 점을 보고하세요." else " 결과를 취합해 남은 작업을 이어서 진행하세요.") +
+        "\n\n[서브 결과]\n${result.take(2500)}"
+}

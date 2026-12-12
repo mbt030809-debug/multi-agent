@@ -4,6 +4,8 @@ import com.mbta.app.agent.AgentGateway
 import com.mbta.app.agent.AgentListener
 import com.mbta.app.agent.AgentRequest
 import com.mbta.app.chat.ChatRunState
+import com.mbta.app.chat.DeferredRound
+import com.mbta.app.chat.DEFERRED_RESUME_PREFIX
 import com.mbta.app.chat.HandoffText
 import com.mbta.app.chat.internalErrorText
 import com.mbta.app.data.SessionRepository
@@ -150,6 +152,7 @@ class FolderOrchestrator(
      */
     fun cancelFolder(mainSession: AgentSession) {
         val trackedIds = state.folderActiveWorkerIds.remove(mainSession.id).orEmpty()
+        state.deferredRounds.remove(mainSession.id)
         val chart = repo.sessions.find { it.id == mainSession.id }?.flowChart ?: mainSession.flowChart
         val workers = folderCancelTargets(mainSession.id, trackedIds, chart, repo.sessions)
         val conns = env.connectionList()
@@ -196,7 +199,11 @@ class FolderOrchestrator(
      * 최종 보고면 끝. 질문 대기 서브가 있거나 사용자 대기 글이 있으면 라운드를 멈춤.
      * [presetPlan]: 앞 라운드 취합에서 이미 받은 다음 배분(다시 묻지 않음)
      */
-    fun run(mainSession: AgentSession, conn: AiConnection, textRaw: String, text: String, round: Int = 1, presetPlan: String? = null) {
+    fun run(mainSession: AgentSession, conn: AiConnection, textRaw: String, text: String, roundArg: Int = 1, presetPlan: String? = null) {
+        // 질문 대기 서브가 모두 답해 끝나면 보관해 둔 라운드를 이어 취합 (자동 글로만). 새 지시가 오면 보관분은 버림
+        val carried = state.deferredRounds[mainSession.id]?.takeIf { it.ready && roundArg == 1 && textRaw.startsWith(DEFERRED_RESUME_PREFIX) }
+        state.deferredRounds.remove(mainSession.id)
+        val round = carried?.round ?: roundArg
         val connections = env.connectionList()
         val enabled = env.enabledConnections()
         val folderKey = mainSession.groupFolderKey()
@@ -214,12 +221,12 @@ class FolderOrchestrator(
         val placeholder = ChatMessage(
             id = placeholderId,
             role = MessageRole.ASSISTANT,
-            content = if (workers.isEmpty()) "⏳ 작업을 계획하는 중..." else "⏳ 폴더 팀원(${workers.size}개)에게 작업을 배분하는 중...",
+            content = if (carried != null) "⏳ 서브 결과를 취합하는 중..." else if (workers.isEmpty()) "⏳ 작업을 계획하는 중..." else "⏳ 폴더 팀원(${workers.size}개)에게 작업을 배분하는 중...",
             agentName = agentLabel
         )
         val baseHistory = mainSession.messages
         // 직전 지시가 정지·대체로 중단됐으면 이번 지시와 함께 알려 줌 (이전 지시를 아예 잊지 않도록)
-        val promptText = kotlin.run {
+        val promptText = if (carried != null) carried.text else kotlin.run {
             val msgs = mainSession.messages
             val lastUser = msgs.indexOfLast { it.role == MessageRole.USER }
             val tail = if (lastUser >= 0) msgs.drop(lastUser) else emptyList()
@@ -323,7 +330,8 @@ class FolderOrchestrator(
                     append("- 역할이 맞는 기존 서브가 있으면 그 서브를 다시 씁니다(기본). 맞는 서브가 없을 때만 newWorkers 에 새 서브를 정의하고(최대 $MAX_NEW_WORKERS 개), assignments 의 sessionId 에 그 key 를 씁니다.\n")
                     append("- 성격이 비슷한 여러 단계는 한 서브에게 맡깁니다(같은 sessionId 로 stepId 만 다른 assignments 여러 개).\n")
                     append("- 한 단계는 한 서브만 맡습니다. 이미 담당 서브가 있는 단계는 그 서브에게 줍니다(앱이 강제).\n")
-                    append("- APK 빌드·커밋·푸시 같은 저장소 작업은 서브에게 주지 말고 당신(메인)이 직접 합니다(서브가 동시에 하면 기록이 꼬임).\n\n")
+                    append("- APK 빌드·커밋·푸시·릴리즈 같은 저장소 작업은 서브에게 배분하지 않습니다(서브가 동시에 하면 기록이 꼬임). 필요하면 서브 작업이 모두 끝난 취합 단계에서 당신(메인)이 하거나 사용자에게 안내합니다.\n")
+                    append("- 각 assignment 의 stepId 는 [프로젝트 흐름 차트]에 있거나 chart.add 로 새로 만드는 단계의 id 여야 합니다(없는 id 는 단계 표시 없이 실행됩니다).\n\n")
                     append("[팀 세션 목록]\n").append(teamDesc().ifBlank { "(없음)" }).append("\n\n")
                     val chartNow = repo.sessions.find { it.id == mainSession.id }?.flowChart
                     append(FlowPatchParser.prompt(chartNow)).append("\n\n")
@@ -339,324 +347,369 @@ class FolderOrchestrator(
                     append(planGuide())
                 }
 
-                val (firstPlan, planErr) = if (presetPlan != null) presetPlan to null else askMain(planPrompt, baseHistory)
-                if (planErr != null) {
-                    state.activeJobs.remove(mainSession.id)
-                    state.sendingMap[mainSession.id] = false
-                    updatePlaceholder("❌ 배분 계획 실패: $planErr", isErr = true, inTok = totalIn, outTok = totalOut)
-                    repo.save()
-                    drainQueue()
-                    return@launch
-                }
-
-                // 형식 오류 재요청: 배분 JSON 을 못 읽거나 배분 대상이 하나도 맞지 않으면 이유를 알려 다시 쓰게 함 (최대 [MAX_PLAN_REWRITES] 번)
-                var planRaw = firstPlan
-                var rewrites = 0
-                val keyMap = mutableMapOf<String, String>()
-                suspend fun rewritePlan(reason: String): Boolean {
-                    if (rewrites >= MAX_PLAN_REWRITES) return false
-                    rewrites++
-                    updatePlaceholder("⏳ 배분 형식 오류로 메인에 다시 요청하는 중... ($rewrites/$MAX_PLAN_REWRITES)")
-                    val prompt = buildString {
-                        append("[배분 형식 오류] ").append(reason).append("\n")
-                        append("방금 낸 답:\n").append(planRaw.take(3000)).append("\n\n")
-                        append("아래 형식에 맞는 올바른 JSON 객체 하나만 다시 출력하세요(설명·마크다운 금지). 배분하지 않을 거면 directAnswer 에 답을 쓰세요.\n")
-                        if (keyMap.isNotEmpty()) append("이미 만든 새 서브는 팀 목록에 있으니 newWorkers 는 비우고 그 sessionId 를 쓰세요.\n")
-                        append("\n").append(planGuide())
+                var currentView = FolderPlanView(state = "running", summary = "", items = emptyList())
+                var results: List<Pair<FolderPlanItem, String>> = emptyList()
+                if (carried != null) {
+                    // 보관한 라운드 결과로 바로 취합 단계로 감 (계획·서브 실행은 이미 끝남)
+                    val view = FolderPlanCodec.extract(carried.planBlock).first
+                    val items = view?.items.orEmpty().map { if (it.sessionId in carried.failed) it.copy(status = "error") else it }
+                    currentView = FolderPlanView(state = "running", summary = view?.summary.orEmpty(), items = items)
+                    results = items.map { it to (carried.results[it.sessionId] ?: "(결과 없음)") }
+                } else {
+                    val (firstPlan, planErr) = if (presetPlan != null) presetPlan to null else askMain(planPrompt, baseHistory)
+                    if (planErr != null) {
+                        state.activeJobs.remove(mainSession.id)
+                        state.sendingMap[mainSession.id] = false
+                        updatePlaceholder("❌ 배분 계획 실패: $planErr", isErr = true, inTok = totalIn, outTok = totalOut)
+                        repo.save()
+                        drainQueue()
+                        return@launch
                     }
-                    val (raw, err) = askMain(prompt, baseHistory)
-                    if (err != null) return false
-                    planRaw = raw
-                    return true
-                }
-                while (true) {
-                    val reason = planFormatError(planRaw) ?: break
-                    if (!rewritePlan(reason)) break
-                }
 
-                // 새 서브: 사용자가 서브마다 AI·모델을 고른 뒤(기본 = 메인) 폴더에 만듦
-                val newSpecs = parseNewWorkers(planRaw)
-                if (newSpecs.isNotEmpty()) {
-                    updatePlaceholder("⏳ 새 서브 ${newSpecs.size}개의 AI·모델 선택을 기다리는 중...")
-                    env.notifyEvent(mainSession.id, "새 서브 ${newSpecs.size}개", "서브의 AI·모델을 골라 주세요", true, emptyList())
-                    val picks = env.pickNewWorkerModels(mainSession.id, newSpecs, conn, mainSession.selectedModel)
-                    val created = newSpecs.mapIndexed { i, spec ->
-                        val (pc, pm) = picks.getOrNull(i) ?: (conn to mainSession.selectedModel)
-                        AgentSession(
-                            id = UUID.randomUUID().toString(),
-                            projectId = mainSession.projectId,
-                            title = spec.title.ifBlank { spec.role.ifBlank { "서브 ${i + 1}" } }.take(24),
-                            connectionId = pc.id,
-                            selectedModel = pm,
-                            workDir = folderKey,
-                            role = spec.role.take(18)
-                        ).also { keyMap[spec.key] = it.id }
+                    // 형식 오류 재요청: 배분 JSON 을 못 읽거나 배분 대상이 하나도 맞지 않으면 이유를 알려 다시 쓰게 함 (최대 [MAX_PLAN_REWRITES] 번)
+                    var planRaw = firstPlan
+                    var rewrites = 0
+                    val keyMap = mutableMapOf<String, String>()
+                    suspend fun rewritePlan(reason: String): Boolean {
+                        if (rewrites >= MAX_PLAN_REWRITES) return false
+                        rewrites++
+                        updatePlaceholder("⏳ 배분 형식 오류로 메인에 다시 요청하는 중... ($rewrites/$MAX_PLAN_REWRITES)")
+                        val prompt = buildString {
+                            append("[배분 형식 오류] ").append(reason).append("\n")
+                            append("방금 낸 답:\n").append(planRaw.take(3000)).append("\n\n")
+                            append("아래 형식에 맞는 올바른 JSON 객체 하나만 다시 출력하세요(설명·마크다운 금지). 배분하지 않을 거면 directAnswer 에 답을 쓰세요.\n")
+                            if (keyMap.isNotEmpty()) append("이미 만든 새 서브는 팀 목록에 있으니 newWorkers 는 비우고 그 sessionId 를 쓰세요.\n")
+                            append("\n").append(planGuide())
+                        }
+                        val (raw, err) = askMain(prompt, baseHistory)
+                        if (err != null) return false
+                        planRaw = raw
+                        return true
                     }
-                    repo.update { it + created }
-                    workers = workers + created
-                }
-                // 한 단계는 한 서브만: 차트에서 이미 맡은 서브가 있으면 그 서브에게
-                val owners = stepOwners(repo.sessions.find { it.id == mainSession.id }?.flowChart, workers.map { it.id }.toSet())
-                var parsedPlan = parsePlanJson(planRaw, workers, connections, keyMap, owners)
-                while (parsedPlan != null && parsedPlan.items.isEmpty() && planHasAssignments(planRaw) &&
-                    rewritePlan("assignments 의 sessionId 가 팀 목록에 없거나 task 가 비어 있어 배분할 수 없습니다.")
-                ) {
-                    parsedPlan = parsePlanJson(planRaw, workers, connections, keyMap, owners)
-                }
-                val patch = FlowPatchParser.parse(planRaw)
-                if (!patch.isEmpty) {
-                    repo.updateSession(mainSession.id) { s ->
-                        val current = s.flowChart ?: FlowChart()
-                        val next = current.apply(patch)
-                        if (next == current) s else s.copy(flowChart = next, prevFlowChart = s.flowChart)
+                    while (true) {
+                        val reason = planFormatError(planRaw) ?: break
+                        if (!rewritePlan(reason)) break
                     }
-                }
-                if (parsedPlan == null || parsedPlan.items.isEmpty()) {
-                    // 차트만 바꾼 답은 JSON 대신 요약을 보여 줌. 다시 요청해도 못 읽으면 깨진 JSON 대신 오류로 보임
-                    val formatErr = planFormatError(planRaw)
-                    val direct = formatErr?.let { "❌ 메인 배분을 읽지 못했습니다($rewrites 번 다시 요청): $it" }
-                        ?: parsedPlan?.directAnswer?.ifBlank { null }
-                        ?: parsedPlan?.summary?.takeIf { it.isNotBlank() && !patch.isEmpty }
-                        ?: planRaw.ifBlank { "(응답 없음)" }
-                    state.activeJobs.remove(mainSession.id)
-                    state.sendingMap[mainSession.id] = false
-                    updatePlaceholder(direct, isErr = formatErr != null, inTok = totalIn, outTok = totalOut)
-                    repo.save()
-                    drainQueue()
-                    return@launch
-                }
 
-                // 배분받은 팀원이 압축 중이면 끝날 때까지 기다림 (압축이 새 대화로 바꾸는 중에 지시가 섞이지 않게, 최대 3분)
-                val assignedIds = parsedPlan.items.map { it.sessionId }.toSet()
-                if (assignedIds.any { state.compactingSince.containsKey(it) }) {
-                    updatePlaceholder("⏳ 팀원 컨텍스트 압축이 끝나길 기다리는 중...")
-                    withTimeoutOrNull(180_000L) { while (assignedIds.any { state.compactingSince.containsKey(it) }) delay(500) }
-                }
+                    // 새 서브: 사용자가 서브마다 AI·모델을 고른 뒤(기본 = 메인) 폴더에 만듦
+                    val newSpecs = usedNewWorkers(planRaw, parseNewWorkers(planRaw))
+                    if (newSpecs.isNotEmpty()) {
+                        updatePlaceholder("⏳ 새 서브 ${newSpecs.size}개의 AI·모델 선택을 기다리는 중...")
+                        env.notifyEvent(mainSession.id, "새 서브 ${newSpecs.size}개", "서브의 AI·모델을 골라 주세요", true, emptyList())
+                        val picks = env.pickNewWorkerModels(mainSession.id, newSpecs, conn, mainSession.selectedModel)
+                        val created = newSpecs.mapIndexed { i, spec ->
+                            val (pc, pm) = picks.getOrNull(i) ?: (conn to mainSession.selectedModel)
+                            AgentSession(
+                                id = UUID.randomUUID().toString(),
+                                projectId = mainSession.projectId,
+                                title = spec.title.ifBlank { spec.role.ifBlank { "서브 ${i + 1}" } }.take(24),
+                                connectionId = pc.id,
+                                selectedModel = pm,
+                                workDir = folderKey,
+                                role = spec.role.take(18)
+                            ).also { keyMap[spec.key] = it.id }
+                        }
+                        repo.update { it + created }
+                        workers = workers + created
+                    }
+                    // 한 단계는 한 서브만: 차트에서 이미 맡은 서브가 있으면 그 서브에게
+                    val owners = stepOwners(repo.sessions.find { it.id == mainSession.id }?.flowChart, workers.map { it.id }.toSet())
+                    // 차트에 없는 단계 id(상한 12개 초과·오타)는 단계 없이 실행: 없는 id 를 '한 단계는 한 서브'로 묶어 다른 서브의 일을 가로채지 않게
+                    var patch = FlowPatchParser.parse(planRaw)
+                    fun knownSteps(): Set<String> =
+                        (repo.sessions.find { it.id == mainSession.id }?.flowChart ?: FlowChart()).apply(patch).steps.map { it.id }.toSet()
+                    var parsedPlan = parsePlanJson(planRaw, workers, connections, keyMap, owners, knownSteps())
+                    while (parsedPlan != null && parsedPlan.items.isEmpty() && planHasAssignments(planRaw) &&
+                        rewritePlan("assignments 의 sessionId 가 팀 목록에 없거나 task 가 비어 있어 배분할 수 없습니다.")
+                    ) {
+                        patch = FlowPatchParser.parse(planRaw)
+                        parsedPlan = parsePlanJson(planRaw, workers, connections, keyMap, owners, knownSteps())
+                    }
+                    if (!patch.isEmpty) {
+                        repo.updateSession(mainSession.id) { s ->
+                            val current = s.flowChart ?: FlowChart()
+                            val next = current.apply(patch)
+                            if (next == current) s else s.copy(flowChart = next, prevFlowChart = s.flowChart)
+                        }
+                    }
+                    if (parsedPlan == null || parsedPlan.items.isEmpty()) {
+                        // 차트만 바꾼 답은 JSON 대신 요약을 보여 줌. 다시 요청해도 못 읽으면 깨진 JSON 대신 오류로 보임
+                        val formatErr = planFormatError(planRaw)
+                        // 배분하려 했지만 대상 세션·작업이 맞지 않아 끝내 못 보냄: 깨진 JSON 을 답처럼 보이지 않게 오류로
+                        val unusable = formatErr == null && planHasAssignments(planRaw)
+                        val direct = formatErr?.let { "❌ 메인 배분을 읽지 못했습니다($rewrites 번 다시 요청): $it" }
+                            ?: (if (unusable) "❌ 메인 배분의 sessionId 가 팀에 없거나 task 가 비어 있어 보내지 못했습니다($rewrites 번 다시 요청)." else null)
+                            ?: parsedPlan?.directAnswer?.ifBlank { null }
+                            ?: parsedPlan?.summary?.takeIf { it.isNotBlank() && !patch.isEmpty }
+                            ?: planRaw.ifBlank { "(응답 없음)" }
+                        state.activeJobs.remove(mainSession.id)
+                        state.sendingMap[mainSession.id] = false
+                        updatePlaceholder(direct, isErr = formatErr != null || unusable, inTok = totalIn, outTok = totalOut)
+                        repo.save()
+                        drainQueue()
+                        return@launch
+                    }
 
-                // 1. 배분 결과를 실행 상태로 바로 표시
-                val planMutex = Mutex()
-                var currentView = FolderPlanView(
-                    state = "running",
-                    summary = parsedPlan.summary.ifBlank { "${parsedPlan.items.size}개 세션에 작업 배분" },
-                    items = parsedPlan.items.map { it.copy(status = "running") }
-                )
-                updatePlaceholder(FolderPlanCodec.encode(currentView) + "\n\n🔄 팀 세션이 작업 중입니다...")
-                state.folderActiveWorkerIds[mainSession.id] = currentView.items.map { it.sessionId }.toSet()
-                updateChart { chart ->
-                    currentView.items.fold(chart) { c, item -> item.chartSteps().fold(c) { cc, st -> cc.assign(st, item.sessionId, item.task, placeholderId) } }
-                }
+                    // 배분받은 팀원이 압축 중이면 끝날 때까지 기다림 (압축이 새 대화로 바꾸는 중에 지시가 섞이지 않게, 최대 3분)
+                    val assignedIds = parsedPlan.items.map { it.sessionId }.toSet()
+                    if (assignedIds.any { state.compactingSince.containsKey(it) }) {
+                        updatePlaceholder("⏳ 팀원 컨텍스트 압축이 끝나길 기다리는 중...")
+                        withTimeoutOrNull(180_000L) { while (assignedIds.any { state.compactingSince.containsKey(it) }) delay(500) }
+                    }
 
-                val webLock = Mutex()
-                // 같은 폴더를 쓰는 CLI 서브는 한 번에 하나만 실행 (워크트리 격리가 없어 동시에 같은 파일을 고치지 않도록)
-                val dirLocks = HashMap<String, Mutex>()
-                fun dirLock(dir: String): Mutex = synchronized(dirLocks) { dirLocks.getOrPut(normalizedFolderKey(dir)) { Mutex() } }
-                val planned = currentView.items
-                val results = coroutineScope {
-                    planned.map { item ->
-                        async {
-                            val worker = repo.sessions.find { it.id == item.sessionId }
-                            val wConn = worker?.let { w -> enabled.find { it.id == w.connectionId } ?: connections.find { it.id == w.connectionId } }
-                            if (worker == null || wConn == null) {
-                                updateChart { c -> item.chartSteps().fold(c) { cc, st -> cc.finish(st, item.sessionId, placeholderId, FLOW_FAILED) } }
-                                planMutex.withLock {
-                                    currentView = currentView.copy(items = currentView.items.map {
-                                        if (it.sessionId == item.sessionId) it.copy(status = "error") else it
-                                    })
-                                    updatePlaceholder(FolderPlanCodec.encode(currentView))
-                                }
-                                return@async item to "연결을 찾을 수 없습니다."
-                            }
-                            if (state.sendingMap[worker.id] == true) {
-                                // 사용자가 따로 쓰던 작업 등으로 이미 응답 중: 겹쳐 보내지 않고 건너뛰어 메인 취합에 알림
-                                updateChart { c -> item.chartSteps().fold(c) { cc, st -> cc.finish(st, item.sessionId, placeholderId, FLOW_FAILED) } }
-                                planMutex.withLock {
-                                    currentView = currentView.copy(items = currentView.items.map {
-                                        if (it.sessionId == item.sessionId) it.copy(status = "error") else it
-                                    })
-                                    updatePlaceholder(FolderPlanCodec.encode(currentView))
-                                }
-                                return@async item to WORKER_BUSY
-                            }
-                            if (!worker.rolePinnedByUser && worker.role.isBlank() && item.role.isNotBlank()) {
-                                repo.updateSession(worker.id) { it.copy(role = item.role.take(18)) }
-                            }
-                            val wUserMsg = ChatMessage(
-                                id = "msg_${UUID.randomUUID()}",
-                                role = MessageRole.USER,
-                                content = "[메인 배분 · ${item.role.ifBlank { worker.title }}]\n${item.task}"
-                            )
-                            val wPhId = "msg_${UUID.randomUUID()}"
-                            val wPh = ChatMessage(
-                                id = wPhId,
-                                role = MessageRole.ASSISTANT,
-                                content = "⏳ 배분된 작업을 실행 중...",
-                                agentName = wConn.labelIn(connections)
-                            )
-                            val wHistory = worker.messages
-                            val isWebW = wConn.usesHiddenWebBridge()
-                            val wReqId = if (!isWebW && wConn.kind == ConnectionKind.REMOTE_CONTROL) "req_${UUID.randomUUID()}" else ""
-                            repo.updateSession(worker.id) {
-                                it.copy(
-                                    messages = it.messages + wUserMsg + wPh,
-                                    pendingRequestId = wReqId.ifBlank { it.pendingRequestId }
-                                )
-                            }
-                            state.sendingMap[worker.id] = true
+                    // 1. 배분 결과를 실행 상태로 바로 표시
+                    val planMutex = Mutex()
+                    currentView = FolderPlanView(
+                        state = "running",
+                        summary = parsedPlan.summary.ifBlank { "${parsedPlan.items.size}개 세션에 작업 배분" },
+                        items = parsedPlan.items.map { it.copy(status = "running") }
+                    )
+                    updatePlaceholder(FolderPlanCodec.encode(currentView) + "\n\n🔄 팀 세션이 작업 중입니다...")
+                    state.folderActiveWorkerIds[mainSession.id] = currentView.items.map { it.sessionId }.toSet()
+                    updateChart { chart ->
+                        currentView.items.fold(chart) { c, item -> item.chartSteps().fold(c) { cc, st -> cc.assign(st, item.sessionId, item.task, placeholderId) } }
+                    }
 
-                            var resultText = ""
-                            var finalStatus = "done"
-                            var asked = false
-                            val wJob = coroutineContext[kotlinx.coroutines.Job]
-                            if (wJob != null) state.activeJobs[worker.id] = wJob
-                            try {
-                                val modelFinal = modelWithEffort(worker.selectedModel, worker.selectedEffort, availableModelsFor(wConn))
-                                val effWConn = if (modelFinal.isNotBlank()) wConn.copy(model = modelFinal) else wConn
-                                val wDir = worker.effectiveWorkDir(effectiveDir)
-                                val isCliW = wConn.kind == ConnectionKind.REMOTE_CONTROL || wConn.kind == ConnectionKind.TERMUX_CLI
-                                // API 서브도 메인처럼 전역 규칙을 받음 (웹·CLI 는 자기 설정 파일·대화에서 읽음)
-                                val wRules = if (!isWebW && !isCliW) runCatching { env.fetchGlobalRules() }.getOrDefault("").trim() else ""
-                                val req = AgentRequest(
-                                    connection = effWConn,
-                                    requestId = wReqId,
-                                    // 끝에 판정 줄을 쓰게 해 메인이 취합 때 완료·막힘·실패를 구분
-                                    // 다른 AI 로 바꾼 뒤 첫 작업이면 앞 대화 원문을 붙임
-                                    prompt = (if (worker.carryTranscript) HandoffText.carryBlock(wHistory) else "") + item.task + SUB_VERDICT_RULE,
-                                    webKey = webSessionKey(effWConn.id, worker.id),
-                                    conversationUrl = worker.webConversationUrl,
-                                    webModel = worker.selectedModel,
-                                    webEffort = worker.selectedEffort,
-                                    history = wHistory,
-                                    sessionId = worker.id,
-                                    cwd = wDir,
-                                    cliSessionId = worker.cliSessionId,
-                                    effort = worker.selectedEffort,
-                                    skipPermissions = worker.skipPermissions,
-                                    noShip = true,
-                                    systemPrompt = wRules
-                                )
-                                // 웹 질문 카드는 그 세션 화면과 폴더 메인창의 질문창에 띄움 (일반 대화와 같은 방식)
-                                val wListener = object : AgentListener {
-                                    override fun onQuestion(json: String?) {
-                                        if (json == null) state.webQuestionMap.remove(worker.id) else state.webQuestionMap[worker.id] = json
-                                        // 흐름 차트에도 '질문 대기' 로 보임 (답하면 다시 진행)
-                                        updateChart { if (json == null) it.resumeAsking(worker.id) else it.askSession(worker.id) }
+                    val webLock = Mutex()
+                    // 같은 폴더를 쓰는 CLI 서브는 한 번에 하나만 실행 (워크트리 격리가 없어 동시에 같은 파일을 고치지 않도록)
+                    val dirLocks = HashMap<String, Mutex>()
+                    fun dirLock(dir: String): Mutex = synchronized(dirLocks) { dirLocks.getOrPut(normalizedFolderKey(dir)) { Mutex() } }
+                    val planned = currentView.items
+                    results = coroutineScope {
+                        planned.map { item ->
+                            async {
+                                val worker = repo.sessions.find { it.id == item.sessionId }
+                                val wConn = worker?.let { w -> enabled.find { it.id == w.connectionId } ?: connections.find { it.id == w.connectionId } }
+                                if (worker == null || wConn == null) {
+                                    updateChart { c -> item.chartSteps().fold(c) { cc, st -> cc.finish(st, item.sessionId, placeholderId, FLOW_FAILED) } }
+                                    planMutex.withLock {
+                                        currentView = currentView.copy(items = currentView.items.map {
+                                            if (it.sessionId == item.sessionId) it.copy(status = "error") else it
+                                        })
+                                        updatePlaceholder(FolderPlanCodec.encode(currentView))
                                     }
+                                    return@async item to "연결을 찾을 수 없습니다."
                                 }
-                                if (isWebW) waitWebQuestion(worker.id, req.webKey)
-                                suspend fun send() = if (isWebW) {
-                                    webLock.withLock { gateway.ask(req, wListener) }
-                                } else if (isCliW && wDir.isNotBlank()) {
-                                    dirLock(wDir).withLock { gateway.ask(req, wListener) }
-                                } else {
-                                    gateway.ask(req, wListener)
+                                if (state.sendingMap[worker.id] == true) {
+                                    // 사용자가 따로 쓰던 작업 등으로 이미 응답 중: 겹쳐 보내지 않고 건너뛰어 메인 취합에 알림
+                                    updateChart { c -> item.chartSteps().fold(c) { cc, st -> cc.finish(st, item.sessionId, placeholderId, FLOW_FAILED) } }
+                                    planMutex.withLock {
+                                        currentView = currentView.copy(items = currentView.items.map {
+                                            if (it.sessionId == item.sessionId) it.copy(status = "error") else it
+                                        })
+                                        updatePlaceholder(FolderPlanCodec.encode(currentView))
+                                    }
+                                    return@async item to WORKER_BUSY
                                 }
-                                var reply = send()
-                                // 통신 오류 자동 재시도: 아무 답도 못 받은 CLI·API 서브만 1번 (웹은 같은 글이 두 번 올라갈 수 있어 뺌).
-                                // 브리지는 같은 requestId 면 새로 실행하지 않고 기존 작업에 다시 붙으므로 두 번 실행되지 않음
-                                if (!isWebW && reply.error != null && !reply.heldForQuestion && reply.text.isBlank()) {
-                                    env.recordReplyUsage(effWConn, reply)
-                                    delay(WORKER_RETRY_DELAY_MS)
-                                    reply = send()
+                                if (!worker.rolePinnedByUser && worker.role.isBlank() && item.role.isNotBlank()) {
+                                    repo.updateSession(worker.id) { it.copy(role = item.role.take(18)) }
                                 }
-                                env.recordReplyUsage(effWConn, reply)
-                                if (worker.carryTranscript && reply.error == null && !reply.heldForQuestion) {
-                                    repo.updateSession(worker.id) { it.copy(carryTranscript = false) }
-                                }
-                                if (reply.heldForQuestion) {
-                                    // 앞서 남은 질문 카드에 답이 없어 보내지 못함 → 완료로 보지 않음
-                                    finalStatus = "error"
-                                    asked = true
-                                    resultText = "❓ 서브 세션의 질문에 답이 없어 작업을 보내지 못했습니다. 그 세션에서 질문에 답한 뒤 다시 지시하세요."
-                                } else if (reply.error != null) {
-                                    finalStatus = "error"
-                                    resultText = reply.error
-                                } else if (com.mbta.app.agent.askMarkerRegex.containsMatchIn(reply.text)) {
-                                    // 답이 질문으로 끝남: 완료가 아니라 사용자 답을 기다리는 중
-                                    asked = true
-                                    resultText = "❓ 서브 세션이 사용자 질문으로 멈췄습니다(사용자 답 필요, 완료 아님).\n" + reply.text
-                                } else {
-                                    resultText = reply.text.ifBlank { "(응답 없음)" }
-                                    // 서브 스스로 막힘·실패로 판정하면 완료로 보이지 않게
-                                    if (subVerdict(reply.text) in setOf("막힘", "실패")) finalStatus = "error"
-                                }
-                                val finalMsg = ChatMessage(
+                                val wUserMsg = ChatMessage(
+                                    id = "msg_${UUID.randomUUID()}",
+                                    role = MessageRole.USER,
+                                    content = "[메인 배분 · ${item.role.ifBlank { worker.title }}]\n${item.task}"
+                                )
+                                val wPhId = "msg_${UUID.randomUUID()}"
+                                val wPh = ChatMessage(
                                     id = wPhId,
                                     role = MessageRole.ASSISTANT,
-                                    content = resultText,
-                                    inputTokens = reply.inputTokens,
-                                    outputTokens = reply.outputTokens,
-                                    agentName = effWConn.labelIn(connections),
-                                    isError = finalStatus == "error"
+                                    content = "⏳ 배분된 작업을 실행 중...",
+                                    agentName = wConn.labelIn(connections)
                                 )
-                                repo.updateSession(worker.id) { s ->
-                                    s.copy(
-                                        messages = s.messages.map { m -> if (m.id == wPhId) finalMsg else m },
-                                        webConversationUrl = reply.conversationUrl ?: s.webConversationUrl,
-                                        cliSessionId = reply.cliSessionId.ifBlank { s.cliSessionId },
-                                        pendingRequestId = ""
+                                val wHistory = worker.messages
+                                val isWebW = wConn.usesHiddenWebBridge()
+                                val wReqId = if (!isWebW && wConn.kind == ConnectionKind.REMOTE_CONTROL) "req_${UUID.randomUUID()}" else ""
+                                repo.updateSession(worker.id) {
+                                    it.copy(
+                                        messages = it.messages + wUserMsg + wPh,
+                                        pendingRequestId = wReqId.ifBlank { it.pendingRequestId }
                                     )
                                 }
-                            } catch (_: CancellationException) {
-                                finalStatus = "cancelled"
-                                resultText = "중단되었습니다."
-                                throw CancellationException()
-                            } catch (e: Exception) {
-                                finalStatus = "error"
-                                resultText = internalErrorText(e)
-                                repo.updateSession(worker.id) { s ->
-                                    s.copy(messages = s.messages.map { m ->
-                                        if (m.id == wPhId) m.copy(content = resultText, isError = true) else m
-                                    })
+                                state.sendingMap[worker.id] = true
+
+                                var resultText = ""
+                                var finalStatus = "done"
+                                var asked = false
+                                val wJob = coroutineContext[kotlinx.coroutines.Job]
+                                if (wJob != null) state.activeJobs[worker.id] = wJob
+                                try {
+                                    val modelFinal = modelWithEffort(worker.selectedModel, worker.selectedEffort, availableModelsFor(wConn))
+                                    val effWConn = if (modelFinal.isNotBlank()) wConn.copy(model = modelFinal) else wConn
+                                    val wDir = worker.effectiveWorkDir(effectiveDir)
+                                    val isCliW = wConn.kind == ConnectionKind.REMOTE_CONTROL || wConn.kind == ConnectionKind.TERMUX_CLI
+                                    // API 서브도 메인처럼 전역 규칙을 받음 (웹·CLI 는 자기 설정 파일·대화에서 읽음)
+                                    val wRules = if (!isWebW && !isCliW) runCatching { env.fetchGlobalRules() }.getOrDefault("").trim() else ""
+                                    val req = AgentRequest(
+                                        connection = effWConn,
+                                        requestId = wReqId,
+                                        // 끝에 판정 줄을 쓰게 해 메인이 취합 때 완료·막힘·실패를 구분
+                                        // 다른 AI 로 바꾼 뒤 첫 작업이면 앞 대화 원문을 붙임
+                                        prompt = (if (worker.carryTranscript) HandoffText.carryBlock(wHistory) else "") + item.task + SUB_GUARD_RULE + SUB_VERDICT_RULE,
+                                        webKey = webSessionKey(effWConn.id, worker.id),
+                                        conversationUrl = worker.webConversationUrl,
+                                        webModel = worker.selectedModel,
+                                        webEffort = worker.selectedEffort,
+                                        history = wHistory,
+                                        sessionId = worker.id,
+                                        cwd = wDir,
+                                        cliSessionId = worker.cliSessionId,
+                                        effort = worker.selectedEffort,
+                                        skipPermissions = worker.skipPermissions,
+                                        noShip = true,
+                                        systemPrompt = wRules
+                                    )
+                                    // 웹 질문 카드는 그 세션 화면과 폴더 메인창의 질문창에 띄움 (일반 대화와 같은 방식)
+                                    val wListener = object : AgentListener {
+                                        override fun onQuestion(json: String?) {
+                                            if (json == null) state.webQuestionMap.remove(worker.id) else state.webQuestionMap[worker.id] = json
+                                            // 흐름 차트에도 '질문 대기' 로 보임 (답하면 다시 진행)
+                                            updateChart { if (json == null) it.resumeAsking(worker.id) else it.askSession(worker.id) }
+                                        }
+                                    }
+                                    if (isWebW) waitWebQuestion(worker.id, req.webKey)
+                                    suspend fun send() = if (isWebW) {
+                                        webLock.withLock { gateway.ask(req, wListener) }
+                                    } else if (isCliW && wDir.isNotBlank()) {
+                                        dirLock(wDir).withLock { gateway.ask(req, wListener) }
+                                    } else {
+                                        gateway.ask(req, wListener)
+                                    }
+                                    var reply = send()
+                                    // 통신 오류 자동 재시도: 아무 답도 못 받은 CLI·API 서브만 1번 (웹은 같은 글이 두 번 올라갈 수 있어 뺌).
+                                    // 브리지는 같은 requestId 면 새로 실행하지 않고 기존 작업에 다시 붙으므로 두 번 실행되지 않음
+                                    if (!isWebW && reply.error != null && !reply.heldForQuestion && reply.text.isBlank()) {
+                                        env.recordReplyUsage(effWConn, reply)
+                                        delay(WORKER_RETRY_DELAY_MS)
+                                        reply = send()
+                                    }
+                                    env.recordReplyUsage(effWConn, reply)
+                                    if (worker.carryTranscript && reply.error == null && !reply.heldForQuestion) {
+                                        repo.updateSession(worker.id) { it.copy(carryTranscript = false) }
+                                    }
+                                    if (reply.heldForQuestion) {
+                                        // 앞서 남은 질문 카드에 답이 없어 보내지 못함 → 완료로 보지 않음
+                                        finalStatus = "error"
+                                        asked = true
+                                        resultText = "❓ 서브 세션의 질문에 답이 없어 작업을 보내지 못했습니다. 그 세션에서 질문에 답한 뒤 다시 지시하세요."
+                                    } else if (reply.error != null) {
+                                        finalStatus = "error"
+                                        resultText = reply.error
+                                    } else if (com.mbta.app.agent.askMarkerRegex.containsMatchIn(reply.text)) {
+                                        // 답이 질문으로 끝남: 완료가 아니라 사용자 답을 기다리는 중
+                                        asked = true
+                                        resultText = "$ASKED_RESULT_PREFIX(사용자 답 필요, 완료 아님).\n" + reply.text
+                                    } else {
+                                        resultText = reply.text.ifBlank { "(응답 없음)" }
+                                        // 서브 스스로 막힘·실패로 판정하면 완료로 보이지 않게
+                                        if (subVerdict(reply.text) in setOf("막힘", "실패")) finalStatus = "error"
+                                    }
+                                    val finalMsg = ChatMessage(
+                                        id = wPhId,
+                                        role = MessageRole.ASSISTANT,
+                                        content = resultText,
+                                        inputTokens = reply.inputTokens,
+                                        outputTokens = reply.outputTokens,
+                                        agentName = effWConn.labelIn(connections),
+                                        isError = finalStatus == "error"
+                                    )
+                                    repo.updateSession(worker.id) { s ->
+                                        s.copy(
+                                            messages = s.messages.map { m -> if (m.id == wPhId) finalMsg else m },
+                                            webConversationUrl = reply.conversationUrl ?: s.webConversationUrl,
+                                            cliSessionId = reply.cliSessionId.ifBlank { s.cliSessionId },
+                                            pendingRequestId = ""
+                                        )
+                                    }
+                                } catch (_: CancellationException) {
+                                    finalStatus = "cancelled"
+                                    resultText = "중단되었습니다."
+                                    throw CancellationException()
+                                } catch (e: Exception) {
+                                    finalStatus = "error"
+                                    resultText = internalErrorText(e)
+                                    repo.updateSession(worker.id) { s ->
+                                        s.copy(messages = s.messages.map { m ->
+                                            if (m.id == wPhId) m.copy(content = resultText, isError = true) else m
+                                        })
+                                    }
+                                } finally {
+                                    state.activeJobs.remove(worker.id)
+                                    state.sendingMap[worker.id] = false
+                                    if (finalStatus == "cancelled") state.webQuestionMap.remove(worker.id)
+                                    val flowStatus = when {
+                                        asked && finalStatus != "cancelled" -> FLOW_ASKING
+                                        finalStatus == "done" -> FLOW_DONE
+                                        finalStatus == "cancelled" -> FLOW_STOPPED
+                                        else -> FLOW_FAILED
+                                    }
+                                    updateChart { c -> item.chartSteps().fold(c) { cc, st -> cc.finish(st, item.sessionId, placeholderId, flowStatus) } }
+                                    planMutex.withLock {
+                                        currentView = currentView.copy(items = currentView.items.map {
+                                            if (it.sessionId == item.sessionId) it.copy(status = finalStatus) else it
+                                        })
+                                        updatePlaceholder(FolderPlanCodec.encode(currentView))
+                                    }
                                 }
-                            } finally {
-                                state.activeJobs.remove(worker.id)
-                                state.sendingMap[worker.id] = false
-                                if (finalStatus == "cancelled") state.webQuestionMap.remove(worker.id)
-                                val flowStatus = when {
-                                    asked && finalStatus != "cancelled" -> FLOW_ASKING
-                                    finalStatus == "done" -> FLOW_DONE
-                                    finalStatus == "cancelled" -> FLOW_STOPPED
-                                    else -> FLOW_FAILED
-                                }
-                                updateChart { c -> item.chartSteps().fold(c) { cc, st -> cc.finish(st, item.sessionId, placeholderId, flowStatus) } }
-                                planMutex.withLock {
-                                    currentView = currentView.copy(items = currentView.items.map {
-                                        if (it.sessionId == item.sessionId) it.copy(status = finalStatus) else it
-                                    })
-                                    updatePlaceholder(FolderPlanCodec.encode(currentView))
-                                }
+                                // 폴더 작업 중에 그 서브 세션에 쌓인 글을 이어서 보냄 (질문 대기면 답한 뒤에)
+                                if (!asked) drainQueueOf(worker.id, wConn)
+                                item to resultText
                             }
-                            // 폴더 작업 중에 그 서브 세션에 쌓인 글을 이어서 보냄 (질문 대기면 답한 뒤에)
-                            if (!asked) drainQueueOf(worker.id, wConn)
-                            item to resultText
-                        }
-                    }.mapIndexed { i, d ->
-                        // 서브 하나만 정지한 경우: 전체를 끝내지 않고 중단으로 기록한 뒤 나머지 결과로 취합
-                        try {
-                            d.await()
-                        } catch (_: CancellationException) {
-                            currentCoroutineContext().ensureActive()
-                            planned[i] to WORKER_STOPPED
+                        }.mapIndexed { i, d ->
+                            // 서브 하나만 정지한 경우: 전체를 끝내지 않고 중단으로 기록한 뒤 나머지 결과로 취합
+                            try {
+                                d.await()
+                            } catch (_: CancellationException) {
+                                currentCoroutineContext().ensureActive()
+                                planned[i] to WORKER_STOPPED
+                            }
                         }
                     }
-                }
 
+                }
                 // 3. 메인 AI 취합: 남은 일이 있으면 다음 배분(다음 라운드), 다 끝났으면 최종 보고
                 val anyAsking = results.any { (_, res) -> res.startsWith("❓") }
                 val hasQueued = (state.queuedPromptsMap[mainSession.id] ?: repo.sessions.find { it.id == mainSession.id }?.queuedPrompts).orEmpty().isNotEmpty()
-                val mayContinue = !anyAsking && !hasQueued && round < MAX_ROUNDS
+                val failedIds = currentView.items.filter { it.status == "error" || it.status == "cancelled" }.map { it.sessionId }.toSet()
+                // 질문(<<ASK>>)으로 멈춘 서브가 있으면 취합·다음 라운드를 미룸: 끝난 결과를 보관하고, 모두 답해 끝나면 한 번에 취합 (`trackSubAnswer`)
+                val askedItems = results.filter { (_, res) -> res.startsWith(ASKED_RESULT_PREFIX) }.map { it.first }
+                if (askedItems.isNotEmpty() && !hasQueued) {
+                    currentView = currentView.copy(state = "done")
+                    state.deferredRounds[mainSession.id] = DeferredRound(
+                        round = round, text = promptText, planBlock = FolderPlanCodec.encode(currentView),
+                        results = results.filter { (item, _) -> askedItems.none { it.sessionId == item.sessionId } }.associate { (item, res) -> item.sessionId to res },
+                        failed = failedIds, pending = askedItems.map { it.sessionId }.toSet()
+                    )
+                    val names = askedItems.joinToString(", ") { "'${it.title}'" }
+                    state.folderActiveWorkerIds.remove(mainSession.id)
+                    state.activeJobs.remove(mainSession.id)
+                    state.sendingMap[mainSession.id] = false
+                    updatePlaceholder(
+                        FolderPlanCodec.encode(currentView) + "\n\n❓ 서브 $names 의 질문 답 대기 중... (그 서브에서 답하면 끝난 결과와 합쳐 취합합니다)",
+                        inTok = totalIn, outTok = totalOut
+                    )
+                    repo.save()
+                    if (env.currentActiveSessionId() != mainSession.id) state.unreadDoneSessions[mainSession.id] = true
+                    env.notifyEvent(mainSession.id, "❓ 서브 질문 답 필요", "$names 의 질문에 답해 주세요", true, emptyList())
+                    return@launch
+                }
+                // 모든 서브가 실패하면 다음 라운드로 넘어가지 않고 이유만 보고
+                val allFailed = !anyAsking && results.isNotEmpty() && results.all { (item, _) -> item.sessionId in failedIds }
+                val mayContinue = !anyAsking && !hasQueued && !allFailed && round < MAX_ROUNDS
                 val summaryPrompt = buildString {
                     append("아래는 팀 세션들이 각자 수행한 결과입니다 (라운드 $round).\n")
                     append("원래 지시: ").append(promptText).append("\n\n")
                     results.forEach { (item, res) ->
                         append("### ${item.title} (${item.role})\n").append(res.take(2500)).append("\n\n")
                     }
-                    if (mayContinue) {
+                    if (allFailed) {
+                        append("모든 서브가 실패했습니다. 다음 배분은 하지 말고(JSON 을 내지 마세요), 실패 원인을 간단히 요약하고 사용자 확인이 필요하다고 보고하세요.")
+                    } else if (mayContinue) {
                         append("각 결과 마지막의 [결과] 줄(완료·막힘·실패)을 보고 결과를 취합하세요. 남은 작업이 있으면 아래 JSON 형식으로 다음 배분만 출력하고(설명 금지), ")
                         append("모두 끝났으면 JSON 없이 사용자에게 최종 결과를 간결하게 종합 보고하세요.\n\n")
                         append(planGuide())
                     } else {
                         append("사용자에게 결과를 간결하게 종합 보고하세요.")
+                        if (round >= MAX_ROUNDS) append(" 자동 반복 한도($MAX_ROUNDS 라운드)에 도달했으니 남은 일이 있으면 사용자에게 알리세요.")
                         if (anyAsking) append(" 질문에 사용자 답을 기다리는 서브가 있으면 그 사실을 알리세요(사용자가 그 서브에서 답하면 이어서 진행됩니다).")
                     }
                 }
@@ -674,7 +727,7 @@ class FolderOrchestrator(
                 repo.save()
                 if (nextPlan != null) {
                     val latest = repo.sessions.find { it.id == mainSession.id } ?: mainSession
-                    run(latest, conn, "🔁 다음 라운드 (자동 ${round + 1}/$MAX_ROUNDS)", text, round + 1, nextPlan)
+                    run(latest, conn, "🔁 다음 라운드 (자동 ${round + 1}/$MAX_ROUNDS)", carried?.text ?: text, round + 1, nextPlan)
                     return@launch
                 }
                 if (env.currentActiveSessionId() != mainSession.id) state.unreadDoneSessions[mainSession.id] = true
@@ -725,7 +778,8 @@ class FolderOrchestrator(
 
     private fun parsePlanJson(
         raw: String, workers: List<AgentSession>, connections: List<AiConnection>,
-        keyMap: Map<String, String> = emptyMap(), owners: Map<String, String> = emptyMap()
+        keyMap: Map<String, String> = emptyMap(), owners: Map<String, String> = emptyMap(),
+        knownSteps: Set<String>? = null
     ): ParsedPlan? {
         val cleaned = raw.trim()
             .removePrefix("```json").removePrefix("```")
@@ -738,7 +792,7 @@ class FolderOrchestrator(
         val claimed = owners.toMutableMap()
         val items = (0 until arr.length()).mapNotNull { i ->
             val it = arr.optJSONObject(i) ?: return@mapNotNull null
-            val stepId = it.optString("stepId").trim()
+            val stepId = it.optString("stepId").trim().let { v -> if (knownSteps != null && v !in knownSteps) "" else v }
             val asked = it.optString("sessionId").trim().let { k -> keyMap[k] ?: k }
             if (workers.none { w -> w.id == asked }) return@mapNotNull null
             // 한 단계는 한 서브만 맡음: 이미 맡은 서브(차트·이번 계획의 앞 배분)가 있으면 그 서브에게 넘김
@@ -794,6 +848,21 @@ internal fun parseNewWorkers(raw: String): List<NewWorkerSpec> {
     }.distinctBy { it.key }.take(MAX_NEW_WORKERS)
 }
 
+/** 배분(assignments)이 실제로 쓰는 새 서브만 (안 쓰이는 정의로 빈 서브를 만들고 모델을 묻지 않게) */
+internal fun usedNewWorkers(raw: String, specs: List<NewWorkerSpec>): List<NewWorkerSpec> {
+    if (specs.isEmpty()) return specs
+    val cleaned = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+    val s = cleaned.indexOf('{')
+    val e = cleaned.lastIndexOf('}')
+    if (s < 0 || e <= s) return emptyList()
+    val arr = runCatching { JSONObject(cleaned.substring(s, e + 1)).optJSONArray("assignments") }.getOrNull() ?: return emptyList()
+    val used = (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optString("sessionId")?.trim() }.toSet()
+    return specs.filter { it.key in used }
+}
+
+/** 서브가 `<<ASK>>` 질문으로 멈췄을 때 결과 글의 머리 (취합 보류 판정) */
+internal const val ASKED_RESULT_PREFIX = "❓ 서브 세션이 사용자 질문으로 멈췄습니다"
+
 internal const val MAX_NEW_WORKERS = 6
 
 /** 메인 지시 하나에서 자동으로 이어 가는 최대 라운드 수 */
@@ -827,6 +896,9 @@ internal fun planHasAssignments(raw: String): Boolean {
 /** 흐름 차트에서 단계마다 맡은 서브(마지막 기록). 지금 폴더에 있는 서브([alive])만 */
 internal fun stepOwners(chart: FlowChart?, alive: Set<String>): Map<String, String> =
     chart?.steps.orEmpty().mapNotNull { st -> st.tasks.lastOrNull()?.sessionId?.takeIf { it in alive }?.let { st.id to it } }.toMap()
+
+/** 서브 작업 지시에 붙이는 공통 규칙: 저장소 작업 금지(메인만), 질문은 `<<ASK>>` 형식 (웹·API 서브는 브리지 규칙을 못 받음) */
+internal const val SUB_GUARD_RULE = "\n\n■ 당신은 오케스트레이션의 서브입니다. git commit·push·태그, 릴리즈, gradle·APK 빌드는 하지 마세요(메인이 합니다). 필요하면 결과에 적어 메인에게 넘기세요. 사용자에게 꼭 물어야 하면 <<ASK>>{\"question\":\"질문\",\"options\":[\"선택1\",\"선택2\"]}<</ASK>> 형식으로 묻고 멈추세요."
 
 /** 서브 작업 지시 끝에 붙이는 판정 줄 규칙 */
 internal const val SUB_VERDICT_RULE = "\n\n■ 마지막 줄에 `[결과] 완료|막힘|실패 — 한 줄 요약` 을 쓴다. 다 못 했거나 확인하지 못한 것이 있으면 완료라고 쓰지 않는다."

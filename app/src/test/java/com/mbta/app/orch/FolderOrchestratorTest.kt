@@ -6,6 +6,8 @@ import com.mbta.app.agent.AgentRequest
 import com.mbta.app.agent.DirectPort
 import com.mbta.app.agent.WebPort
 import com.mbta.app.chat.ChatRunState
+import com.mbta.app.chat.DEFERRED_RESUME_PREFIX
+import com.mbta.app.chat.DeferredRound
 import com.mbta.app.data.SessionRepository
 import com.mbta.app.data.SessionStorage
 import com.mbta.app.model.AgentSession
@@ -476,6 +478,168 @@ class FolderOrchestratorTest {
         assertEquals("완료", subVerdict("일함\n[결과] 완료 — 끝"))
         assertEquals("막힘", subVerdict("[결과] 완료 — 앞\n더 함\n`[결과] 막힘 — 권한`"))
         assertNull(subVerdict("결과는 좋음"))
+    }
+
+    @Test
+    fun planWithOnlyUnknownWorkersEndsAsErrorNotRawJson() = runBlocking {
+        val wrong = """{"summary":"배분","assignments":[{"sessionId":"없는서브","task":"일1","stepId":""}],"directAnswer":""}"""
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(wrong, wrong, wrong))
+        val f = Fixture(listOf(session("m", main = true), session("w1")), script, api, this)
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false }
+        assertEquals(1 + MAX_PLAN_REWRITES, f.direct.requests.count { it.sessionId == "m" })
+        val last = f.s("m").messages.last()
+        assertTrue(last.isError)
+        assertTrue(last.content.contains("보내지 못했습니다"))
+        assertFalse(last.content.contains("assignments"))
+    }
+
+    @Test
+    fun unknownStepIdDoesNotStealAnotherWorkersTask() = runBlocking {
+        // 차트에 없는 단계 id(오타·12개 상한 초과)를 두 서브가 같이 써도 서로의 일을 가로채지 않음
+        val plan = """{"summary":"배분","assignments":[{"sessionId":"w1","task":"일A","stepId":"zz"},{"sessionId":"w2","task":"일B","stepId":"zz"}],"directAnswer":""}"""
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(plan, "요약"), "w1" to mutableListOf("완료"), "w2" to mutableListOf("완료"))
+        val f = Fixture(listOf(session("m", main = true, chart = chartOf()), session("w1"), session("w2")), script, api, this)
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false }
+        assertTrue(f.direct.requests.single { it.sessionId == "w1" }.prompt.contains("일A"))
+        assertTrue(f.direct.requests.single { it.sessionId == "w2" }.prompt.contains("일B"))
+    }
+
+    @Test
+    fun newWorkerNotUsedByAssignmentsIsNotCreated() = runBlocking {
+        val plan = """{"summary":"배분","newWorkers":[{"key":"n1","title":"안 쓰임","role":"x"}],"assignments":[{"sessionId":"w1","task":"일1","stepId":""}],"directAnswer":""}"""
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(plan, "요약"), "w1" to mutableListOf("완료"))
+        val f = Fixture(listOf(session("m", main = true), session("w1")), script, api, this)
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false }
+        assertTrue(f.env.picked.isEmpty())
+        assertEquals(2, f.repo.sessions.size)
+    }
+
+    @Test
+    fun usedNewWorkersKeepsOnlyAssignedKeys() {
+        val specs = listOf(NewWorkerSpec("n1", "가", "a"), NewWorkerSpec("n2", "나", "b"))
+        val raw = """{"newWorkers":[],"assignments":[{"sessionId":"n2","task":"t"},{"sessionId":"w1","task":"u"}]}"""
+        assertEquals(listOf(specs[1]), usedNewWorkers(raw, specs))
+        assertEquals(emptyList<NewWorkerSpec>(), usedNewWorkers("그냥 답", specs))
+    }
+
+    @Test
+    fun workerPromptCarriesGuardRuleBeforeVerdictLine() = runBlocking {
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(onePlan, "요약"), "w1" to mutableListOf("완료"))
+        val f = Fixture(listOf(session("m", main = true, chart = chartOf()), session("w1")), script, api, this)
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false }
+        val p = f.direct.requests.single { it.sessionId == "w1" }
+        assertTrue(p.prompt.contains("일1" + SUB_GUARD_RULE + SUB_VERDICT_RULE))
+        assertTrue(p.prompt.contains("<<ASK>>") && p.prompt.contains("commit"))
+        assertTrue(p.noShip)
+    }
+
+    @Test
+    fun lastRoundSummaryTellsMainTheLimitWasReached() = runBlocking {
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf("끝"), "w1" to mutableListOf("완료"))
+        val f = Fixture(listOf(session("m", main = true, chart = chartOf()), session("w1")), script, api, this)
+        f.orch.run(f.s("m"), api, "해줘", "해줘", MAX_ROUNDS, onePlan)
+        until { f.state.sendingMap["m"] == false }
+        val summary = f.direct.requests.single { it.sessionId == "m" }.prompt
+        assertTrue(summary.contains("자동 반복 한도"))
+        assertFalse(summary.contains("[배분 규칙]"))
+    }
+
+    private val askText = """어느 쪽? <<ASK>>{"question":"고르기","options":["a","b"]}<</ASK>>"""
+    private val failReply = AgentReply("", error = "연결 끊김")
+
+    @Test
+    fun askedWorkerDefersSummaryAndKeepsFinishedResults() = runBlocking {
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(twoWorkerPlan, "안 쓰임"), "w1" to mutableListOf(askText), "w2" to mutableListOf("끝2"))
+        val f = Fixture(listOf(session("m", main = true), session("w1"), session("w2")), script, api, this)
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false }
+        // 취합 요청 없이 계획 한 번뿐, 끝난 서브 결과는 상태에 보관
+        assertEquals(1, f.direct.requests.count { it.sessionId == "m" })
+        val d = f.state.deferredRounds["m"]!!
+        assertEquals(setOf("w1"), d.pending)
+        assertEquals("끝2", d.results["w2"])
+        assertTrue(f.s("m").messages.last().content.contains("질문 답 대기 중"))
+    }
+
+    @Test
+    fun deferredRoundIsSummarizedOnceWhenLastAskerFinishes() = runBlocking {
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(twoWorkerPlan, "최종 보고"), "w1" to mutableListOf(askText), "w2" to mutableListOf("끝2"))
+        val f = Fixture(listOf(session("m", main = true), session("w1"), session("w2")), script, api, this)
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false }
+        // 사용자가 답해 서브가 끝남 → 보관분에 합쳐 메인이 한 번만 취합 (서브에게 다시 보내지 않음)
+        assertTrue(f.state.settleDeferred("m", "w1", "답 반영 끝", failed = false)!!.ready)
+        f.orch.run(f.s("m"), api, "$DEFERRED_RESUME_PREFIX" + "w1' 가 마쳤습니다", "x")
+        until { f.state.sendingMap["m"] == false }
+        val mainReqs = f.direct.requests.filter { it.sessionId == "m" }
+        assertEquals(2, mainReqs.size)
+        assertTrue(mainReqs[1].prompt.contains("답 반영 끝") && mainReqs[1].prompt.contains("끝2") && mainReqs[1].prompt.contains("해줘"))
+        assertEquals(1, f.direct.requests.count { it.sessionId == "w1" })
+        assertEquals(1, f.direct.requests.count { it.sessionId == "w2" })
+        assertTrue(f.s("m").messages.last().content.endsWith("최종 보고"))
+        assertTrue(f.state.deferredRounds.isEmpty())
+    }
+
+    @Test
+    fun newInstructionDropsDeferredRound() = runBlocking {
+        val direct = """{"summary":"","assignments":[],"directAnswer":"바로 답"}"""
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(twoWorkerPlan, direct), "w1" to mutableListOf(askText), "w2" to mutableListOf("끝2"))
+        val f = Fixture(listOf(session("m", main = true), session("w1"), session("w2")), script, api, this)
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false }
+        f.orch.run(f.s("m"), api, "새 지시", "새 지시")
+        until { f.state.sendingMap["m"] == false }
+        assertTrue(f.state.deferredRounds.isEmpty())
+    }
+
+    @Test
+    fun settleDeferredOnlyForPendingSubsAndReadyAfterLast() {
+        val state = ChatRunState()
+        state.deferredRounds["m"] = DeferredRound(1, "지시", "", mapOf("w2" to "끝2"), emptySet(), setOf("w1", "w3"))
+        assertNull(state.settleDeferred("m", "w9", "x", false))
+        assertNull(state.settleDeferred("zz", "w1", "x", false))
+        assertEquals(false, state.settleDeferred("m", "w1", "r1", true)!!.ready)
+        val last = state.settleDeferred("m", "w3", "r3", false)!!
+        assertTrue(last.ready)
+        assertEquals(mapOf("w2" to "끝2", "w1" to "r1", "w3" to "r3"), last.results)
+        assertEquals(setOf("w1"), last.failed)
+        state.forgetSession("m")
+        assertTrue(state.deferredRounds.isEmpty())
+    }
+
+    @Test
+    fun allWorkersFailedStopsAtThisRoundWithoutNextPlan() = runBlocking {
+        val next = """{"summary":"2차","assignments":[{"sessionId":"w1","task":"또","stepId":""}],"directAnswer":""}"""
+        val script = mutableMapOf<String, MutableList<Any>>(
+            "m" to mutableListOf(twoWorkerPlan, next, "안 쓰임"), "w1" to mutableListOf(failReply, failReply), "w2" to mutableListOf(failReply, failReply)
+        )
+        val f = Fixture(listOf(session("m", main = true), session("w1"), session("w2")), script, api, this)
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false }
+        val mainReqs = f.direct.requests.filter { it.sessionId == "m" }
+        assertEquals(2, mainReqs.size)
+        assertTrue(mainReqs[1].prompt.contains("모든 서브가 실패"))
+        assertFalse(mainReqs[1].prompt.contains("[배분 규칙]"))
+        // 취합 답이 배분 JSON 이어도 다음 라운드로 넘어가지 않음
+        assertEquals(2, f.direct.requests.count { it.sessionId == "w1" })
+        assertFalse(f.s("m").messages.any { it.content.contains("🔁 다음 라운드") })
+    }
+
+    @Test
+    fun partialFailureStillContinuesToNextRound() = runBlocking {
+        val next = """{"summary":"2차","assignments":[{"sessionId":"w2","task":"재작업","stepId":""}],"directAnswer":""}"""
+        val script = mutableMapOf<String, MutableList<Any>>(
+            "m" to mutableListOf(twoWorkerPlan, next, "끝"), "w1" to mutableListOf(failReply, failReply), "w2" to mutableListOf("완료", "완료")
+        )
+        val f = Fixture(listOf(session("m", main = true), session("w1"), session("w2")), script, api, this)
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false && f.direct.requests.count { it.sessionId == "m" } == 3 }
+        until { f.state.sendingMap["m"] == false }
+        assertTrue(f.s("m").messages.any { it.content.contains("🔁 다음 라운드") })
     }
 }
 

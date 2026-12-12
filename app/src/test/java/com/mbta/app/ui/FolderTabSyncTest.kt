@@ -65,4 +65,15 @@ class FolderTabSyncTest {
         assertEquals("/b", visibleExpandedFolder("/b") { it in orch })
         assertNull(visibleExpandedFolder(null) { true })
     }
+
+    @Test
+    fun `서브 답 알림 글은 완료·막힘·합쳐 취합 세 가지가 다르고 머리가 같다`() {
+        val done = subAnsweredNote("화면", "결과")
+        val failed = subAnsweredNote("화면", "결과", failed = true)
+        val merged = subAnsweredNote("화면", "결과", merged = true)
+        listOf(done, failed, merged).forEach { assertEquals(true, it.startsWith(com.mbta.app.chat.DEFERRED_RESUME_PREFIX)) }
+        assertEquals(true, done.contains("[서브 결과]") && done.contains("남은 작업을 이어서"))
+        assertEquals(true, failed.contains("막힘·실패") && failed.contains("[서브 결과]"))
+        assertEquals(false, merged.contains("[서브 결과]"))
+    }
 }

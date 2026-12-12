@@ -904,15 +904,26 @@ fun MainScreen(
                 last == null || last.isError -> com.mbta.app.model.FLOW_FAILED
                 last?.role != MessageRole.ASSISTANT -> com.mbta.app.model.FLOW_STOPPED
                 com.mbta.app.chat.askJsonOf(last?.content.orEmpty()) != null -> com.mbta.app.model.FLOW_ASKING
+                // 서브가 스스로 막힘·실패로 판정하면 오케 실행과 같이 완료로 보이지 않게
+                com.mbta.app.orch.subVerdict(last?.content.orEmpty()) in setOf("막힘", "실패") -> com.mbta.app.model.FLOW_FAILED
                 else -> com.mbta.app.model.FLOW_DONE
             }
             sessionRepo.updateSession(main.id) { m -> m.flowChart?.let { m.copy(flowChart = it.settleSession(wid, status)) } ?: m }
-            // 질문 답을 받은 서브가 끝났고 다른 서브도 모두 쉬면, 메인이 결과를 취합해 다음을 이어 감
             val mainNow = sessions.find { it.id == main.id } ?: return@launch
             val mainConn = connections.find { it.id == mainNow.connectionId && it.enabled } ?: return@launch
-            if (status == com.mbta.app.model.FLOW_DONE && mainNow.flowChart?.activeSessions().isNullOrEmpty() && sendingMap[main.id] != true) {
-                chatRunner.send(mainNow, mainConn, subAnsweredNote(sub.title, last?.content.orEmpty()))
+            val resultText = last?.content.orEmpty()
+            val finished = status == com.mbta.app.model.FLOW_DONE || status == com.mbta.app.model.FLOW_FAILED
+            val failed = status == com.mbta.app.model.FLOW_FAILED
+            val canSend = mainNow.flowChart?.activeSessions().isNullOrEmpty() && sendingMap[main.id] != true
+            // 질문 때문에 취합을 미룬 라운드가 있으면: 이 서브의 결과를 보관분에 합치고, 마지막 대기 서브가 끝났을 때만 메인이 한 번 취합
+            if (chatState.deferredRounds[main.id]?.pending?.contains(wid) == true) {
+                if (!finished && status != com.mbta.app.model.FLOW_STOPPED) return@launch // 또 질문함: 계속 대기
+                val settled = chatState.settleDeferred(main.id, wid, if (finished) resultText else com.mbta.app.orch.WORKER_STOPPED, failed || !finished)
+                if (settled?.ready == true && canSend) chatRunner.send(mainNow, mainConn, subAnsweredNote(sub.title, resultText, failed, merged = true))
+                return@launch
             }
+            // 보관한 라운드가 없으면(예전 방식): 완료뿐 아니라 막힘·실패로 끝나도 메인에게 결과를 넘김
+            if (finished && canSend) chatRunner.send(mainNow, mainConn, subAnsweredNote(sub.title, resultText, failed))
         }
     }
     /** 폴더의 프로젝트 흐름 차트. 단계가 없으면 아무것도 그리지 않음 */
