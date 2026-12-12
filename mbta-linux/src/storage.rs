@@ -66,33 +66,118 @@ pub fn backup_transcript(
     Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "파일 이름을 만들지 못했습니다"))
 }
 
+/// 저장·읽기 문제를 화면에 알리려고 쌓아 두는 글 (UI 가 매 프레임 가져가 대화에 적음)
+static NOTICES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// 손상 파일을 옮기지 못해 덮어쓰면 안 되는 파일 (이 실행 동안 저장을 막음)
+static WRITE_BLOCKED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+fn push_notice(text: String) {
+    if let Ok(mut v) = NOTICES.lock() {
+        if v.last() != Some(&text) {
+            v.push(text);
+        }
+    }
+}
+
+/// 쌓인 저장·읽기 알림을 가져간다
+pub fn take_notices() -> Vec<String> {
+    NOTICES.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default()
+}
+
+/// 같은 폴더의 임시 파일에 쓰고 fsync 한 뒤 이름을 바꾼다. 중간에 죽거나 실패해도 원본은 그대로 남는다.
+pub fn write_json_atomic<T: serde::Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
+    let json = serde_json::to_string_pretty(value)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("data.json").to_string();
+    let tmp = path.with_file_name(format!("{}.tmp", name));
+    let written = (|| {
+        let mut f = fs::File::create(&tmp)?;
+        std::io::Write::write_all(&mut f, json.as_bytes())?;
+        f.sync_all()?;
+        fs::rename(&tmp, path)
+    })();
+    if written.is_err() {
+        // 방금 만든 임시 파일만 치운다 (원본은 건드리지 않음)
+        let _ = fs::remove_file(&tmp);
+    }
+    written
+}
+
+/// 파일을 읽는다. 없으면 기본값. 있는데 읽지 못하면 `<이름>.corrupt-<시각>` 으로 옮겨 보존하고 기본값을 돌려준다.
+/// 돌려주는 두 번째 값은 사용자에게 알릴 말(없으면 None).
+pub fn read_json_checked<T: serde::de::DeserializeOwned + Default>(path: &Path) -> (T, Option<String>) {
+    let reason = match fs::read_to_string(path) {
+        Ok(text) => match serde_json::from_str::<T>(&text) {
+            Ok(v) => return (v, None),
+            Err(e) => e.to_string(),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (T::default(), None),
+        Err(e) => e.to_string(),
+    };
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("data.json").to_string();
+    let mut dest = path.with_file_name(format!("{}.corrupt-{}", name, stamp));
+    let mut n = 1;
+    while dest.exists() {
+        dest = path.with_file_name(format!("{}.corrupt-{}-{}", name, stamp, n));
+        n += 1;
+    }
+    let note = match fs::rename(path, &dest) {
+        Ok(()) => format!(
+            "저장 파일 `{}` 을(를) 읽지 못해 `{}` 로 옮겨 보존했습니다 (원인: {}). 빈 상태로 시작합니다.",
+            path.display(),
+            dest.display(),
+            reason
+        ),
+        Err(e) => {
+            if let Ok(mut b) = WRITE_BLOCKED.lock() {
+                b.push(path.to_path_buf());
+            }
+            format!(
+                "저장 파일 `{}` 을(를) 읽지 못했고 옮기지도 못해 덮어쓰지 않도록 저장을 막았습니다 (원인: {}, 옮기기: {}).",
+                path.display(),
+                reason,
+                e
+            )
+        }
+    };
+    (T::default(), Some(note))
+}
+
+/// 원자적으로 저장한다. 실패하면 알릴 말을 돌려준다.
+pub fn save_json_checked<T: serde::Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    let blocked = WRITE_BLOCKED.lock().map(|b| b.iter().any(|p| p == path)).unwrap_or(false);
+    if blocked {
+        return Err(format!("`{}` 은(는) 손상된 파일을 보존하지 못해 저장하지 않았습니다.", path.display()));
+    }
+    write_json_atomic(path, value).map_err(|e| format!("`{}` 저장에 실패했습니다: {}", path.display(), e))
+}
+
 pub fn load_settings() -> AppSettings {
-    let path = config_dir().join("settings.json");
-    fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    let (v, note) = read_json_checked(&config_dir().join("settings.json"));
+    if let Some(n) = note {
+        push_notice(n);
+    }
+    v
 }
 
 pub fn save_settings(settings: &AppSettings) {
-    let path = config_dir().join("settings.json");
-    if let Ok(json) = serde_json::to_string_pretty(settings) {
-        let _ = fs::write(path, json);
+    if let Err(n) = save_json_checked(&config_dir().join("settings.json"), settings) {
+        push_notice(n);
     }
 }
 
 pub fn load_sessions() -> Vec<AgentSession> {
-    let path = config_dir().join("sessions.json");
-    fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    let (v, note) = read_json_checked(&config_dir().join("sessions.json"));
+    if let Some(n) = note {
+        push_notice(n);
+    }
+    v
 }
 
 pub fn save_sessions(sessions: &[AgentSession]) {
-    let path = config_dir().join("sessions.json");
-    if let Ok(json) = serde_json::to_string_pretty(sessions) {
-        let _ = fs::write(path, json);
+    if let Err(n) = save_json_checked(&config_dir().join("sessions.json"), &sessions) {
+        push_notice(n);
     }
 }
 
@@ -257,5 +342,75 @@ mod backup_tests {
             assert!(text.contains(part), "{}", part);
         }
         assert!(backup_transcript(&dir, "빈", &[]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod atomic_store_tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("mbta-store-{}-{}", tag, uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn save_then_load_round_trips_without_leftover_temp() {
+        let d = temp_dir("rt");
+        let p = d.join("sessions.json");
+        let data = vec!["알파".to_string(), "베타".to_string()];
+        save_json_checked(&p, &data).expect("저장");
+        let (back, note): (Vec<String>, _) = read_json_checked(&p);
+        assert_eq!(back, data);
+        assert!(note.is_none());
+        assert!(!d.join("sessions.json.tmp").exists());
+    }
+
+    #[test]
+    fn missing_file_loads_default_silently() {
+        let d = temp_dir("missing");
+        let (v, note): (Vec<String>, _) = read_json_checked(&d.join("sessions.json"));
+        assert!(v.is_empty());
+        assert!(note.is_none());
+    }
+
+    #[test]
+    fn corrupt_file_is_kept_aside_not_deleted() {
+        let d = temp_dir("corrupt");
+        let p = d.join("sessions.json");
+        fs::write(&p, "[\"잘린").unwrap();
+        let (v, note): (Vec<String>, _) = read_json_checked(&p);
+        assert!(v.is_empty(), "빈 값으로 시작");
+        let note = note.expect("사용자에게 알려야 함");
+        assert!(note.contains("보존"), "{}", note);
+        assert!(!p.exists(), "원본 자리는 비어야 함");
+        let kept: Vec<PathBuf> = fs::read_dir(&d)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|x| x.file_name().unwrap().to_string_lossy().starts_with("sessions.json.corrupt-"))
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(fs::read_to_string(&kept[0]).unwrap(), "[\"잘린");
+    }
+
+    #[test]
+    fn failed_save_keeps_original_intact() {
+        let d = temp_dir("fail");
+        let p = d.join("sessions.json");
+        fs::write(&p, "[\"원본\"]").unwrap();
+        // 임시 파일 자리를 폴더로 막아 쓰기를 실패시킨다
+        fs::create_dir(d.join("sessions.json.tmp")).unwrap();
+        let r = save_json_checked(&p, &vec!["새것".to_string()]);
+        assert!(r.is_err());
+        assert_eq!(fs::read_to_string(&p).unwrap(), "[\"원본\"]");
+    }
+
+    #[test]
+    fn save_into_missing_folder_reports_error() {
+        let d = temp_dir("nofolder").join("없는폴더");
+        let r = save_json_checked(&d.join("settings.json"), &vec![1]);
+        assert!(r.is_err());
     }
 }

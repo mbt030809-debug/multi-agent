@@ -27,6 +27,10 @@ pub struct FolderRun {
     pub run_now: bool,
     pub results: Vec<(FolderPlanItem, String)>,
     pub pending: Vec<String>,
+    /// 질문으로 멈춰 답을 기다리는 서브 (답이 끝날 때까지 취합을 미룬다)
+    pub asking: Vec<String>,
+    /// 실패·정지로 끝난 서브 (라운드 전부 실패면 취합에서 원인만 요약)
+    pub failed: Vec<String>,
     pub tokens: (u64, u64),
 }
 
@@ -37,7 +41,6 @@ impl FolderRun {
     }
 }
 
-const ASKED_PREFIX: &str = "❓ 서브 세션이 사용자 질문으로 멈췄습니다(사용자 답 필요, 완료 아님).\n";
 
 impl MbtAApp {
     /// 같은 폴더의 서브 세션들 (폴더 메인 제외)
@@ -212,6 +215,8 @@ impl MbtAApp {
                 run_now: false,
                 results: Vec::new(),
                 pending: Vec::new(),
+                asking: Vec::new(),
+                failed: Vec::new(),
                 tokens: (0, 0),
             },
         );
@@ -334,7 +339,7 @@ impl MbtAApp {
                 }
                 w.messages.push(ChatMessage::new(MessageRole::User, format!("[메인 배분 · {}]\n{}", label, item.task)));
             }
-            self.spawn_turn(&worker.id, item.task.clone(), false, ctx);
+            self.spawn_turn(&worker.id, sub_instruction(&item.task), false, ctx);
             self.worker_runs.insert(worker.id.clone(), main_id.to_string());
             if let Some(run) = self.folder_runs.get_mut(main_id) {
                 run.pending.push(worker.id.clone());
@@ -346,50 +351,87 @@ impl MbtAApp {
         }
     }
 
-    /// 서브 하나의 결과를 카드·차트에 적음
+    /// 메인창 진행 문구 (질문 답을 기다리는 서브가 있으면 그 사실을 보임)
+    fn progress_line(&self, main_id: &str) -> String {
+        let asking = self.folder_runs.get(main_id).map(|r| r.asking.len()).unwrap_or(0);
+        if asking > 0 {
+            format!("⏳ 서브 {}개가 질문 답을 기다리는 중입니다. 답이 모두 끝나면 한 번에 취합합니다.", asking)
+        } else {
+            "🔄 팀 세션이 작업 중입니다...".to_string()
+        }
+    }
+
+    /// 서브 하나의 결과를 카드·차트에 적음 (질문 답 뒤의 결과는 같은 자리를 채움)
     fn record_item(&mut self, main_id: &str, worker_id: &str, flow_status: &str, plan_status: &str, text: String) {
         let Some(run) = self.folder_runs.get_mut(main_id) else { return };
         run.pending.retain(|w| w != worker_id);
+        run.asking.retain(|w| w != worker_id);
+        run.failed.retain(|w| w != worker_id);
         let Some(item) = run.view.items.iter_mut().find(|i| i.session_id == worker_id) else { return };
         item.status = plan_status.to_string();
         let item = item.clone();
-        run.results.push((item.clone(), text));
+        if flow_status == FLOW_ASKING {
+            run.asking.push(worker_id.to_string());
+        } else if flow_status == FLOW_FAILED || flow_status == FLOW_STOPPED {
+            run.failed.push(worker_id.to_string());
+        }
+        match run.results.iter_mut().find(|slot| slot.0.session_id == worker_id) {
+            Some(slot) => *slot = (item.clone(), text),
+            None => run.results.push((item.clone(), text)),
+        }
         let pid = run.placeholder_id.clone();
         let now = now_ms();
         self.update_chart(main_id, |c| c.finish(&item.step_id, worker_id, &pid, flow_status, now));
-        self.refresh_card(main_id, "🔄 팀 세션이 작업 중입니다...");
+        let line = self.progress_line(main_id);
+        self.refresh_card(main_id, &line);
     }
 
     /// 서브 세션의 턴이 끝남 (오케 실행 중이면 결과로, 아니면 차트의 진행 기록만 정리)
     pub fn folder_worker_done(&mut self, worker_id: &str, flow_status: &str, text: String, ctx: &egui::Context) {
         let Some(main_id) = self.worker_runs.remove(worker_id) else {
+            // 질문에 답한 뒤의 턴이면 보류해 둔 결과를 채우고, 모두 끝났는지 본다
             if let Some(main) = self.folder_main_of(worker_id) {
                 let now = now_ms();
                 self.update_chart(&main, |c| c.settle_session(worker_id, flow_status, now));
+                let waiting = self.folder_runs.get(&main).map(|r| r.asking.iter().any(|w| w == worker_id)).unwrap_or(false);
+                if waiting {
+                    let (flow, plan_status, body) = settle_outcome(flow_status, &text);
+                    self.record_item(&main, worker_id, &flow, plan_status, body);
+                    self.maybe_summarize(&main, ctx);
+                }
                 save_sessions(&self.sessions);
             }
             return;
         };
-        let (plan_status, text) = match flow_status {
-            FLOW_DONE => ("done", if text.trim().is_empty() { "(응답 없음)".to_string() } else { text }),
-            FLOW_ASKING => ("done", format!("{}{}", ASKED_PREFIX, text)),
-            FLOW_STOPPED => ("cancelled", "중단되었습니다.".to_string()),
-            _ => ("error", text),
-        };
-        self.record_item(&main_id, worker_id, flow_status, plan_status, text);
+        let (flow, plan_status, body) = settle_outcome(flow_status, &text);
+        self.record_item(&main_id, worker_id, &flow, plan_status, body);
         save_sessions(&self.sessions);
-        if self.folder_runs.get(&main_id).map(|r| r.phase == FolderPhase::Running && r.pending.is_empty()).unwrap_or(false) {
-            self.summarize_folder(&main_id, ctx);
+        self.maybe_summarize(&main_id, ctx);
+    }
+
+    /// 아직 도는 서브와 답을 기다리는 질문이 모두 없으면 취합
+    fn maybe_summarize(&mut self, main_id: &str, ctx: &egui::Context) {
+        let ready = self
+            .folder_runs
+            .get(main_id)
+            .map(|r| r.phase == FolderPhase::Running && ready_to_summarize(r.pending.len(), r.asking.len()))
+            .unwrap_or(false);
+        if ready {
+            self.summarize_folder(main_id, ctx);
         }
     }
 
     fn summarize_folder(&mut self, main_id: &str, ctx: &egui::Context) {
         let Some(run) = self.folder_runs.get_mut(main_id) else { return };
+        let flags: Vec<bool> = run.results.iter().map(|(i, _)| run.failed.contains(&i.session_id)).collect();
+        let all_failed = round_all_failed(&flags);
         run.phase = FolderPhase::Summarizing;
-        let mut p = format!(
-            "아래는 팀 세션들이 각자 수행한 결과입니다. 사용자에게 최종 결과를 간결하게 종합 보고하세요.\n\n원래 지시: {}\n\n",
-            run.prompt_text
-        );
+        let head = if all_failed {
+            "아래는 팀 세션들이 모두 실패했거나 막힌 결과입니다. 다음 배분 없이 실패 원인을 요약하고, 사용자가 확인해야 할 것만 답하세요."
+        } else {
+            "아래는 팀 세션들이 각자 수행한 결과입니다. 사용자에게 최종 결과를 간결하게 종합 보고하세요."
+        };
+        let mut p = format!("{}\n\n원래 지시: {}\n\n", head, run.prompt_text);
         for (item, res) in &run.results {
             p.push_str(&format!("### {} ({})\n{}\n\n", item.title, item.role, res.chars().take(2500).collect::<String>()));
         }

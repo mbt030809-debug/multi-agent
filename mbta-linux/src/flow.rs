@@ -634,6 +634,51 @@ pub fn format_flow_time(ms: i64) -> String {
         .unwrap_or_default()
 }
 
+/// 질문으로 멈춘 서브의 결과 앞에 붙이는 안내
+pub const ASKED_PREFIX: &str = "❓ 서브 세션이 사용자 질문으로 멈췄습니다(사용자 답 필요, 완료 아님).\n";
+
+/// 서브 지시 끝에 붙는 판정 지침 (안드로이드 서브 지시와 같은 뜻)
+pub const SUB_VERDICT_RULE: &str = "작업이 끝나면 마지막 줄에 `[결과] 완료|막힘|실패 — 한 줄 요약`을 적어 주세요. \
+맡은 일을 다 했으면 완료다. 이 환경에서 확인할 수 없는 것(컴파일·CI·폰 확인)은 막힘이 아니라 완료로 쓰고 본문에 적는다. \
+막힘은 사용자 결정이나 외부 조치 없이는 다음 일을 못 할 때만, 실패는 시도했지만 안 됐을 때만 쓴다. \
+git commit·push·태그, 릴리즈, 빌드는 하지 않는다. 사용자에게 꼭 물어야 하면 \
+<<ASK>>{\"question\":\"질문\",\"options\":[\"선택1\",\"선택2\"]}<</ASK>> 형식으로 묻는다.";
+
+/// 서브에 보낼 지시문 (화면에는 원래 작업만 보이고, 판정 지침은 서브에만 전달)
+pub fn sub_instruction(task: &str) -> String {
+    format!("{}\n\n{}", task.trim(), SUB_VERDICT_RULE)
+}
+
+/// 서브 한 턴이 끝났을 때의 흐름 상태·단계 상태·본문.
+/// 끝줄 `[결과]` 가 막힘·실패면 완료로 두지 않고 실패로 본다.
+pub fn settle_outcome(flow_status: &str, text: &str) -> (String, &'static str, String) {
+    match flow_status {
+        FLOW_DONE => {
+            let verdict = crate::orch::parse_verdict(text).0;
+            if verdict == "막힘" || verdict == "실패" {
+                (FLOW_FAILED.to_string(), "error", text.to_string())
+            } else if text.trim().is_empty() {
+                (FLOW_DONE.to_string(), "done", "(응답 없음)".to_string())
+            } else {
+                (FLOW_DONE.to_string(), "done", text.to_string())
+            }
+        }
+        FLOW_ASKING => (FLOW_ASKING.to_string(), "done", format!("{}{}", ASKED_PREFIX, text)),
+        FLOW_STOPPED => (FLOW_STOPPED.to_string(), "cancelled", "중단되었습니다.".to_string()),
+        other => (other.to_string(), "error", text.to_string()),
+    }
+}
+
+/// 취합해도 되는지: 아직 도는 서브와 답을 기다리는 질문이 모두 없어야 한다
+pub fn ready_to_summarize(pending: usize, asking: usize) -> bool {
+    pending == 0 && asking == 0
+}
+
+/// 라운드의 모든 서브가 실패했는지 (결과가 하나도 없으면 false)
+pub fn round_all_failed(failed: &[bool]) -> bool {
+    !failed.is_empty() && failed.iter().all(|f| *f)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -725,5 +770,48 @@ mod tests {
         let t = with_previous_notice(Some("이전"), true, "이번");
         assert!(t.contains("직전 지시: 이전") && t.ends_with("이번 지시: 이번"));
         assert!(plan_prompt("/p", "- a", "지시", None).contains("chart.add"));
+    }
+
+    #[test]
+    fn settle_outcome_treats_blocked_verdict_as_failed() {
+        let (st, plan, _) = settle_outcome(FLOW_DONE, "시도함\n[결과] 막힘 — 권한 없음");
+        assert_eq!((st.as_str(), plan), (FLOW_FAILED, "error"));
+        let (st, plan, body) = settle_outcome(FLOW_DONE, "끝\n[결과] 완료 — 테스트 통과");
+        assert_eq!((st.as_str(), plan, body.contains("완료")), (FLOW_DONE, "done", true));
+        let (st, plan, body) = settle_outcome(FLOW_DONE, "  ");
+        assert_eq!((st.as_str(), plan, body.as_str()), (FLOW_DONE, "done", "(응답 없음)"));
+    }
+
+    #[test]
+    fn settle_outcome_keeps_asking_and_stopped_apart() {
+        let (st, plan, body) = settle_outcome(FLOW_ASKING, "어느 파일?");
+        assert_eq!((st.as_str(), plan), (FLOW_ASKING, "done"));
+        assert!(body.starts_with(ASKED_PREFIX) && body.ends_with("어느 파일?"));
+        let (st, plan, _) = settle_outcome(FLOW_STOPPED, "");
+        assert_eq!((st.as_str(), plan), (FLOW_STOPPED, "cancelled"));
+        let (st, plan, _) = settle_outcome(FLOW_FAILED, "오류");
+        assert_eq!((st.as_str(), plan), (FLOW_FAILED, "error"));
+    }
+
+    #[test]
+    fn summarize_waits_for_pending_and_questions() {
+        assert!(ready_to_summarize(0, 0));
+        assert!(!ready_to_summarize(0, 1), "질문 답 대기 중이면 취합 보류");
+        assert!(!ready_to_summarize(1, 0));
+    }
+
+    #[test]
+    fn round_stops_only_when_every_sub_failed() {
+        assert!(!round_all_failed(&[]));
+        assert!(round_all_failed(&[true, true]));
+        assert!(!round_all_failed(&[true, false]));
+    }
+
+    #[test]
+    fn sub_instruction_carries_verdict_rule_and_task() {
+        let s = sub_instruction("  버튼 색 바꾸기 ");
+        assert!(s.starts_with("버튼 색 바꾸기"));
+        assert!(s.contains("[결과] 완료|막힘|실패"));
+        assert!(s.contains("git commit·push·태그"));
     }
 }

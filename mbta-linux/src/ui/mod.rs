@@ -1113,6 +1113,17 @@ impl MbtAApp {
 
 impl eframe::App for MbtAApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // 저장·읽기 문제 알림은 주 창의 대화에 한 번 적는다 (저장을 다시 부르지 않아 실패가 되풀이되지 않음)
+        for n in crate::storage::take_notices() {
+            eprintln!("{}", n);
+            if let Some(id) = self.primary_session_id.clone() {
+                if let Some(s) = self.find_session_mut(&id) {
+                    let mut msg = ChatMessage::new(MessageRole::System, n.clone());
+                    msg.is_error = true;
+                    s.messages.push(msg);
+                }
+            }
+        }
         // 서브 에이전트의 권한 요청은 진행 이벤트가 없으므로 실행 중에는 주기적으로 다시 그린다.
         if !self.cancel_handles.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(300));
