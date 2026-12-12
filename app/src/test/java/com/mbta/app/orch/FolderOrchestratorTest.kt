@@ -733,10 +733,12 @@ class FolderOrchestratorTest {
 
     @Test
     fun onlyFailedOrStoppedStepsAreRetryable() = runBlocking {
-        for (st in listOf(FLOW_DONE, FLOW_RUNNING, FLOW_ASKING)) {
+        // 진행 중 기록은 저장소에서 불러올 때 '앱 재시작으로 중단'(STOPPED)이 되므로 Fixture 대신 차트로 직접 확인
+        for (st in listOf(FLOW_DONE, FLOW_ASKING)) {
             val f = Fixture(listOf(session("m", main = true, chart = failedChart(st)), sub("w1")), mutableMapOf(), api, this)
             assertEquals(RetryOutcome.NOTHING, f.orch.retrySteps(f.s("m"), listOf("s1"), auto = false))
         }
+        assertTrue(failedChart(FLOW_RUNNING).step("s1")!!.retryTask() == null)
         assertTrue(failedChart(FLOW_STOPPED).step("s1")!!.retryTask() != null)
     }
 
