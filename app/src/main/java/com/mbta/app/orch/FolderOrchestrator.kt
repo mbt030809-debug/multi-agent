@@ -13,6 +13,8 @@ import com.mbta.app.chat.isRetryQueueText
 import com.mbta.app.chat.retryIsAuto
 import com.mbta.app.chat.retryStepIdsOf
 import com.mbta.app.chat.queueWithRetry
+import com.mbta.app.chat.queueWithUserPrompt
+import com.mbta.app.chat.suspendRunCatching
 import com.mbta.app.chat.HandoffText
 import com.mbta.app.chat.internalErrorText
 import com.mbta.app.data.SessionRepository
@@ -148,12 +150,12 @@ class FolderOrchestrator(
     /** 웹에 질문 카드가 떠 있으면 새 지시를 보내지 못하므로, 답할 때까지(최대 [QUESTION_WAIT_MS]) 기다림 */
     private suspend fun waitWebQuestion(sessionId: String, webKey: String) {
         var waited = 0L
-        var card = runCatching { gateway.pendingQuestion(webKey) }.getOrNull()
+        var card = suspendRunCatching { gateway.pendingQuestion(webKey) }.getOrNull()
         while (card != null && waited < QUESTION_WAIT_MS) {
             state.webQuestionMap[sessionId] = card
             kotlinx.coroutines.delay(QUESTION_POLL_MS)
             waited += QUESTION_POLL_MS
-            card = runCatching { gateway.pendingQuestion(webKey) }.getOrNull()
+            card = suspendRunCatching { gateway.pendingQuestion(webKey) }.getOrNull()
         }
         if (card == null) state.webQuestionMap.remove(sessionId)
     }
@@ -293,15 +295,16 @@ class FolderOrchestrator(
         repo.sessions.filter { it.isFolderMain && com.mbta.app.model.isOrchMain(it) }.forEach { main ->
             val chart = main.flowChart ?: return@forEach
             if (state.sendingMap[main.id] == true) return@forEach
-            val running = chart.steps.flatMap { st -> st.tasks.filter { it.status == FLOW_RUNNING } }.map { it.sessionId }.distinct()
+            val running = chart.steps.flatMap { st -> st.tasks.filter { it.status == FLOW_RUNNING } }.distinctBy { it.sessionId }
             if (running.isEmpty()) return@forEach
             val settled = mutableListOf<Pair<AgentSession, String>>()
-            running.forEach { sid ->
+            running.forEach { task ->
+                val sid = task.sessionId
                 val sub = repo.sessions.find { it.id == sid }
                 if (state.sendingMap[sid] == true || state.activeJobs.containsKey(sid)) return@forEach
                 // 질문 답을 기다리는 보관 라운드의 서브는 질문 답 흐름(`trackSubAnswer`)이 맡음
                 if (state.deferredOf(main.id).any { sid in it.pending }) return@forEach
-                val status = restoredTaskStatus(sub, false) ?: return@forEach
+                val status = restoredTaskStatus(sub, false, task) ?: return@forEach
                 updateMainChart(main.id) { it.settleSession(sid, status) }
                 if (sub != null) settled += sub to status
             }
@@ -312,7 +315,10 @@ class FolderOrchestrator(
                 val body = finished.joinToString("\n\n") { (sub, st) ->
                     "### ${sub.title} (${if (st == FLOW_DONE) "완료" else "막힘·실패"})\n" + sub.messages.lastOrNull()?.content.orEmpty().take(2500)
                 }
-                env.sendNextQueued(now, conn, "$RESTORED_NOTE_PREFIX 앱을 다시 켠 뒤 끝난 서브 결과입니다. 결과를 취합해 남은 작업을 이어서 진행하거나 사용자에게 보고하세요.\n\n$body")
+                // 자동 결과는 사용자가 줄 세운 글보다 뒤에 둠 (사용자 글을 앞지르지 않게). 줄이 비었으면 바로 보냄
+                val note = "$RESTORED_NOTE_PREFIX 앱을 다시 켠 뒤 끝난 서브 결과입니다. 결과를 취합해 남은 작업을 이어서 진행하거나 사용자에게 보고하세요.\n\n$body"
+                setQueueOf(main.id, queueWithUserPrompt(queueOfMain(main.id), note))
+                drainQueueOf(main.id, conn)
             }
         }
     }
@@ -419,7 +425,7 @@ class FolderOrchestrator(
                 val isMainApi = !isWebMain &&
                     effectiveMainConn.kind != ConnectionKind.REMOTE_CONTROL &&
                     effectiveMainConn.kind != ConnectionKind.TERMUX_CLI
-                val mainRules = if (isMainApi) runCatching { env.fetchGlobalRules() }.getOrDefault("").trim() else ""
+                val mainRules = if (isMainApi) suspendRunCatching { env.fetchGlobalRules() }.getOrDefault("").trim() else ""
                 // 웹 모델·effort 설정은 이번 실행의 첫 요청에만 적용 (기록 유무로 정하면 취합 요청 때 적용돼 순서가 뒤바뀜)
                 var mainTurns = 0
 
@@ -703,7 +709,7 @@ class FolderOrchestrator(
                                     val wDir = worker.effectiveWorkDir(effectiveDir)
                                     val isCliW = wConn.kind == ConnectionKind.REMOTE_CONTROL || wConn.kind == ConnectionKind.TERMUX_CLI
                                     // API 서브도 메인처럼 전역 규칙을 받음 (웹·CLI 는 자기 설정 파일·대화에서 읽음)
-                                    val wRules = if (!isWebW && !isCliW) runCatching { env.fetchGlobalRules() }.getOrDefault("").trim() else ""
+                                    val wRules = if (!isWebW && !isCliW) suspendRunCatching { env.fetchGlobalRules() }.getOrDefault("").trim() else ""
                                     val req = AgentRequest(
                                         connection = effWConn,
                                         requestId = wReqId,
@@ -1037,12 +1043,18 @@ internal fun retryVerdict(task: FlowTask, sub: AgentSession): RetryVerdict {
  * 앱을 다시 켠 뒤 '진행'으로 남은 서브 일의 지금 상태. 서브가 아직 일하는 중·이어받는 중이면 null(그대로 둠).
  * 끝났으면 마지막 글로: 오류·막힘·실패=실패, 질문=질문 대기, 사용자 글이 마지막(답 없이 끊김)=정지, 그 밖=완료
  */
-internal fun restoredTaskStatus(sub: AgentSession?, sending: Boolean): String? {
+internal fun restoredTaskStatus(sub: AgentSession?, sending: Boolean, task: FlowTask? = null): String? {
     if (sub == null) return FLOW_STOPPED
+    // 이 실행의 배분 글이 서브 대화에 없으면 서브가 그 일을 시작하지 못한 것(시작 직전에 앱이 꺼짐).
+    // 그때 서브의 마지막 글은 예전 답이라, 그것을 이 실행의 결과로 보면 안 됨
+    if (task != null && sub.messages.none { it.id == dispatchMessageId(task.runId, sub.id) }) return FLOW_STOPPED
     val last = sub.messages.lastOrNull() ?: return FLOW_FAILED
     if (sending || com.mbta.app.model.InterruptedMessages.isChecking(last)) return null
+    // 진행 문구만 남은 답(앱이 끊김 전에 쓰던 줄)은 끝난 결과가 아님
+    val stillProgress = last.content.trimStart().startsWith("⏳") && com.mbta.app.model.InterruptedMessages.close(last.content, "x") != null
     return when {
         last.role != MessageRole.ASSISTANT -> FLOW_STOPPED
+        stillProgress -> FLOW_STOPPED
         last.isError || interruptedNotices.any { last.content.contains(it) } -> FLOW_FAILED
         com.mbta.app.agent.askMarkerRegex.containsMatchIn(last.content) -> FLOW_ASKING
         subVerdict(last.content) in setOf("막힘", "실패") -> FLOW_FAILED

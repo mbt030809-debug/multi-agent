@@ -1101,6 +1101,40 @@ class FolderOrchestratorTest {
         assertFalse(report.contains("\"directAnswer\""))
     }
 
+
+    @Test
+    fun reconcileDoesNotTakeAnOldReplyAsTheResultOfARunThatNeverStarted() = runBlocking {
+        // 배분 글 기록 전에 앱이 꺼졌다면 서브의 마지막 글은 예전 답. 그것을 이번 실행 결과로 메인에 넘기면 안 됨
+        val chart = FlowChart(steps = listOf(FlowStep(id = "s1", title = "가", tasks = listOf(FlowTask("w1", "일", FLOW_RUNNING, "r0")))))
+        val old = session("w1").copy(messages = listOf(ChatMessage(id = "old-u", role = MessageRole.USER, content = "옛 지시"), reply("옛 답", id = "old-a")))
+        val f = Fixture(listOf(orchMain(chart), old), mutableMapOf(), api, this)
+        f.orch.reconcileRunning()
+        assertEquals(FLOW_STOPPED, f.s("m").flowChart!!.step("s1")!!.tasks.single().status)
+        assertTrue(f.env.sent.none { it.first == "m" })
+    }
+
+    @Test
+    fun restoredProgressLineIsNotAFinishedAnswer() {
+        val task = FlowTask("w1", "일", FLOW_RUNNING, "r0")
+        val started = session("w1").copy(messages = listOf(dispatched("일"), reply("⏳ 배분된 작업을 실행 중...")))
+        assertEquals(FLOW_STOPPED, restoredTaskStatus(started, false, task))
+        // 같은 답이라도 진행 문구가 아니라 실제 답이면 완료
+        assertEquals(FLOW_DONE, restoredTaskStatus(session("w1").copy(messages = listOf(dispatched("일"), reply("끝났습니다"))), false, task))
+    }
+
+    @Test
+    fun reconcileNoteWaitsBehindTheUsersQueuedInstruction() = runBlocking {
+        val chart = FlowChart(steps = listOf(FlowStep(id = "s1", title = "가", tasks = listOf(FlowTask("w1", "일", FLOW_RUNNING, "r0")))))
+        val w1 = session("w1").copy(messages = listOf(dispatched("일"), reply("끝")))
+        val main = orchMain(chart).copy(queuedPrompts = listOf("사용자 새 지시"))
+        val f = Fixture(listOf(main, w1), mutableMapOf(), api, this)
+        f.state.queuedPromptsMap["m"] = listOf("사용자 새 지시")
+        f.orch.reconcileRunning()
+        // 사용자 글이 먼저 나가고, 자동 결과는 줄 뒤에 남음
+        assertEquals("사용자 새 지시", f.env.sent.single().second)
+        assertTrue(f.s("m").queuedPrompts.single().startsWith(RESTORED_NOTE_PREFIX))
+    }
+
 }
 
 private const val HANG = "__HANG__"

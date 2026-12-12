@@ -43,6 +43,16 @@
 
 ## 작업 기록
 
+### 2026-12-12: 전체 오류 검토 (main 합친 뒤, 버전 그대로, 커밋 전)
+
+- 범위: 최근 변경 중심 — `FolderOrchestrator`(재전송 줄 서기·이어받기 `reconcileRunning`·보관 라운드·자동 재시도), `ChatRunner`, `RetryQueue`, `MainReplyText`, `ChatRunState`, `FailureKind`, `FlowChart`, `InterruptedMessages`, `SessionRepository`, `MainScreen` 의 새 LaunchedEffect, `TabScroll`, `SessionBadgeKind`, 브리지 `/exec`·업로드·경로 처리·토큰 검사. 빠짐: `webview` 주입 JS 전체, `agent`·`network` 나머지, `util`, `ui` 대부분, `tests/injected-js` 와 브리지 시험의 내용(통과 여부만 확인)
+- **고친 것**
+  1. `reconcileRunning`/`restoredTaskStatus`(`orch/FolderOrchestrator.kt` 1046행 부근): 실행 전에 앱이 꺼져 배분 글이 서브 대화에 없으면 서브의 마지막 글(예전 답)을 이번 실행의 결과로 보고 단계를 완료로 고쳐 메인에 넘겼음 → 배분 글이 없으면 정지로 봄. 진행 문구만 남은 답(`⏳ 배분된 작업을 실행 중...`)도 완료가 아니라 정지로 봄
+  2. `reconcileRunning` 의 자동 결과 글이 사용자가 줄 세운 글을 앞지름(`sendNextQueued` 로 바로 보냄) → 사용자 글 뒤에 줄 세움(`queueWithUserPrompt`)
+  3. 취소 삼킴: `orch`·`chat` 의 `runCatching { 중단 가능한 호출 }`(규칙·설정·카드 조회·위키) 가 CancellationException 을 삼켜 취소된 작업이 뒤의 상태 쓰기를 계속할 수 있었음 → `suspendRunCatching`(`chat/SafeSuspend.kt`)으로 바꿈
+- **검토했지만 고치지 않은 것(결정 필요, 아래 보고)**: 브리지 `/exec` 가 `shell=True` 로 요청 본문의 명령을 실행하고 토큰 검사가 기본적으로 꺼져 있음(앱은 토큰을 보내지 않음) / `trackSubAnswer` 의 `while (sendingMap == true)` 에 시간 제한이 없음 / `FailureKind` 의 자동 재시도 문구가 넓음("connection", "network", "socket", "eof") / `MainScreen` 의 `runCatching { reconcileRunning() }` 이 오류를 조용히 버림 / `SessionRepository.update` 는 바뀐 것이 없어도 저장함
+- 시험(Kotlin, CI 에서 돎): `FolderOrchestratorTest` 3건(배분 글 없는 옛 답 정지, 진행 문구 정지, 자동 결과가 사용자 글 뒤로), `SafeSuspendTest` 2건. JS 119건, 브리지 시험 61건 통과. **Kotlin 은 Termux 에서 컴파일하지 못함(CI 필요)**. **폰에서 확인하지 못함**
+
 ### 2026-12-12: 폴더 메인의 직접 답이 JSON 원문으로 보이던 문제 (버전 그대로, 커밋 전)
 
 - 증상: 질문 카드 선택지("지금 바로 main에 합치는 PR 만들기")를 보냈더니 메인의 직접 답(assignments 비고 directAnswer 만 있음)이 directAnswer 글이 아니라 `{"summary":…` JSON 원문 한 덩어리로, 끝 `\n\n"}` 앞에서 질문 표식만 빠진 채 보임
