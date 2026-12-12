@@ -12,10 +12,14 @@ interface OrchEnv {
     fun projectFor(session: AgentSession): Project
     fun projectContextOn(): Boolean
     fun currentActiveSessionId(): String
+    /** 사용자가 지금 그 세션 화면을 보고 있는지 (끝난 서브·메인의 결과를 '새 결과'로 남길지) */
+    fun isSessionInView(sessionId: String): Boolean = currentActiveSessionId() == sessionId
     fun toast(message: String, long: Boolean)
     fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>)
     fun recordReplyUsage(conn: AiConnection, reply: AgentReply)
     fun sendNextQueued(session: AgentSession, conn: AiConnection, prompt: String)
+    /** 기기가 인터넷에 연결돼 있는지 (자동 재시도는 연결이 없으면 보내지 않음) */
+    fun isOnline(): Boolean = true
     suspend fun fetchGlobalRules(): String = ""
     /** 폴더 오케가 새로 만들 서브들의 AI·모델을 사용자에게 고르게 함(순서대로). 기본은 메인 연결·모델 */
     suspend fun pickNewWorkerModels(

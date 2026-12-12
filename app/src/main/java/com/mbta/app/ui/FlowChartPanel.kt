@@ -60,6 +60,7 @@ import com.mbta.app.model.FLOW_RUNNING
 import com.mbta.app.model.FlowChart
 import com.mbta.app.model.FlowStatus
 import com.mbta.app.model.FlowStep
+import com.mbta.app.model.retryTask
 
 /** 한 번에 보이는 작은 모양과 확대 창의 큰 모양 */
 private class FlowSpec(
@@ -96,12 +97,16 @@ internal fun FlowChartPanel(
     onRename: (String, String) -> Unit,
     onDelete: (String) -> Unit,
     onClearAttention: (String) -> Unit = {},
+    /** 실패·정지 단계를 한 번 터치: 같은 서브에 같은 지시를 다시 보냄 (오케가 진행 중·원래 지시 확인 등을 판단) */
+    onRetryStep: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var openedId by remember { mutableStateOf<String?>(null) }
     /** 단계를 누르면 담당 서브로 이동 (한 단계는 한 서브). 아직 담당이 없으면(대기) 반응 없음 */
     fun tapStep(id: String) {
-        chart.step(id)?.let { flowStepOwner(it, sessionTitles.keys) }?.let(onOpenSession)
+        val step = chart.step(id)
+        if (step != null && step.retryTask() != null && flowStepOwner(step, sessionTitles.keys) != null) { onRetryStep(id); return }
+        step?.let { flowStepOwner(it, sessionTitles.keys) }?.let(onOpenSession)
     }
     val ownerLabel = { step: FlowStep -> flowOwner(step, sessionTitles.keys, subConnections) }
     var zoomed by remember { mutableStateOf(false) }

@@ -43,6 +43,65 @@
 
 ## 작업 기록
 
+### 2026-12-12: 폴더 메인의 직접 답이 JSON 원문으로 보이던 문제 (버전 그대로, 커밋 전)
+
+- 증상: 질문 카드 선택지("지금 바로 main에 합치는 PR 만들기")를 보냈더니 메인의 직접 답(assignments 비고 directAnswer 만 있음)이 directAnswer 글이 아니라 `{"summary":…` JSON 원문 한 덩어리로, 끝 `\n\n"}` 앞에서 질문 표식만 빠진 채 보임
+- **확정한 것(코드·실험)**: ① 원문(~/.cache/bhtest/raw_directanswer_pr34.json)은 유효한 JSON 이고 `parsePlanJson`·`planFormatError`·`planHasAssignments` 경로(`FolderOrchestrator.kt` run, 계획 단계)는 이 입력에서 directAnswer 글을 보임(질문 표식은 JSON 이스케이프가 풀려 정상 형식이 됨) — 이 경로가 원인이 아님. 단위 시험으로 고정 ② 화면에 보인 모양(JSON 시작, 끝 `\n\n"}`, 표식만 사라짐)은 **JSON 원문이 말풍선 글이 되고** 표시 단계가 이스케이프된 표식(`<<ASK>>{\"question\"…}<</ASK>>`)을 정규식(`askMarkerRegex`)으로 지운 결과와 정확히 같음(파이썬으로 같은 정규식을 돌려 확인, 카드 JSON 은 `\"` 때문에 읽히지 않아 카드도 안 생김) ③ 원문이 그대로 메시지가 될 수 있는 코드 경로 셋을 찾음: (a) `ChatRunner.reattach`(`chat/ChatRunner.kt` 답 쓰는 곳 `reply.text` 그대로) — 메인이 CLI 에 계획을 묻는 중 앱이 종료·재시작되면 되받기가 그 JSON 을 그대로 씀. 설치로 앱이 자주 종료된 날과 맞음 (b) `MainScreen.applyFetched` → `RemoteMerge.merge` — 메인의 CLI 기록은 사용자 글 자리에 배분 요청 전문, 답 자리에 배분 JSON 원문이 있어, 열기·복귀 때 새로고침이 앱의 답(직접 답·카드·요약)을 기록의 답으로 바꿈(기록에서 읽은 답은 앱의 답과 다르면 교체하는 규칙) (c) `FolderOrchestrator` 취합 단계에서 메인이 JSON 으로 답하면 `finalAns` 를 그대로 보고로 씀 + 계획 단계 마지막 대안 `planRaw`
+- **확정 못 한 것**: 이번 사건에서 a·b·c 중 실제로 어느 것이 일어났는지는 폰의 기록이 없어 구분하지 못함(셋 다 같은 모양을 만듦)
+- 고침: 순수 함수 `chat/MainReplyText.kt`(`readablePlanReply`: 배분 JSON 이면 직접 답, 없으면 summary / `mainReplyForDisplay`). (a) `reattach` 가 폴더 메인이면 `folderMainReattachText` 로 직접 답만 보이고, 서브에게 나누려던 배분이 되받아지면 "서브에게 보내지 못했습니다, 다시 지시" 안내(JSON 안 보임) (b) 폴더 메인에는 웹·CLI 기록 맞추기를 적용하지 않음(`RemoteMerge.appliesTo`) (c) 취합 보고와 계획 단계 대안에 `mainReplyForDisplay` 적용. 읽을 수 없는 JSON 은 지금처럼 ❌ 오류 문구. 디렉트 답의 `<<ASK>>` 는 그대로 질문 카드가 됨
+- 시험(Kotlin, CI 에서 돎): `MainReplyTextTest` 6건(원문 상수를 시험 안에 넣음: 이스케이프된 표식이 든 직접 답·표식 없는 직접 답·배분 있는 계획·JSON 이 아닌 글·되받기 글·기록 맞추기 제외·증상 재현), `FolderOrchestratorTest` 3건(원문 입력의 직접 답, 직접 답 변형, 취합 단계 JSON 답), `ChatRunnerTest` 1건(폴더 메인 되받기). 폰 확인 안 함
+
+### 2026-12-12: 흐름도 '!' 원인(서브 막힘 판정)과 한도 초과 표시, 상단 세션 목록 위치 (버전 그대로, 커밋 전)
+
+- **'!' 원인(코드·기록으로 확인)**: 흐름도 단계 상태 `ATTENTION`(`!`)은 실패·정지·질문 대기뿐 아니라 서브가 `[결과] 막힘` 으로 끝낸 것(`subVerdict`→`finalStatus="error"`→`FLOW_FAILED`, `FolderOrchestrator.kt` 워커 블록)도 포함. 서브에게 보낸 지시문 `SUB_VERDICT_RULE` 이 "다 못 했거나 확인하지 못한 것이 있으면 완료라고 쓰지 않는다" 라고 해서, 서브가 이 환경에서 못 하는 Kotlin 컴파일·CI·폰 확인을 이유로 막힘을 씀 → 일이 끝났는데도 단계가 `!`. 실제로 이번 서브 답들이 그렇게 끝남. ❌ 카드는 별개로 한도 초과 오류("You've hit your 5-hour limit · resets 8:10am (UTC)")가 오류 글 그대로 실패로 처리된 것(분류 없음 → 사용자 조치로만 취급, 리셋 시각 안내 없음)
+- 고침: `VERDICT_MEANING` 한 문장(맡은 일을 다 했으면 완료, 이 환경에서 확인할 수 없는 Kotlin 컴파일·CI·폰 확인은 막힘이 아니라 완료+본문에 적기, 막힘=사용자 결정·외부 조치 없이는 진행 불가, 실패=시도했지만 안 됨)을 서브 지시 끝(`SUB_VERDICT_RULE`)과 브리지 `NO_SHIP_RULE` 에 같은 말로 넣고, 취합 지시문에도 "본문에 확인 못 함이 있어도 [결과] 완료면 완료" 추가. 한도 초과는 `FailureKind.LIMIT_WAIT`(사용자 조치도 자동 재시도도 아님)로 분류하고, 서브 결과 글을 "⏳ 사용 한도 초과 — 실패·막힘이 아닙니다. 리셋(…) 뒤에 이 단계를 터치해 다시 보내세요(앱이 자동으로 다시 보내지는 않습니다)"로 바꾸며(`limitNotice`, 리셋 시각 `limitResetOf`), 배분 카드 항목은 ⏳(`limit`), 통신 오류 자동 재시도는 하지 않음. 메인 계획·취합 오류도 같은 문구. 새 상태는 만들지 않고 기존 표시(`!`, ⏳)에 문구를 붙임. 한도 리셋 시각에 맞춘 자동 재개는 구현하지 않음(시간대·리셋 문구 해석이 필요해 대안으로 남김)
+- **브리지 `scripts/mbta-bridge.py` 를 고쳤으므로 Termux 에서 브리지를 다시 시작해야 반영됨**(이번엔 하지 않음)
+- **상단 세션 목록 위치**: 원인 = `MainScreen` 상단 `LazyRow` 의 `tabListState = rememberLazyListState()` 를 선택된 세션으로 움직이는 코드가 아무 데도 없음(`animateScrollToItem`·`scrollToItem` 없음, 유일한 `scrollToItem(0)` 은 대화 목록 `SessionPane`). 그래서 ① 화면 잠금을 풀고 돌아올 때: 사용자가 밀어 둔 위치가 그대로 남음 ② 접는 폰을 펼칠 때: `rememberLazyListState` 는 저장·복원되는 값이라 화면 폭이 바뀌어도 예전 순번·어긋남을 그대로 씀 ③ 앱을 새로 켤 때: 위치는 0 이지만 선택 세션이 오른쪽에 있으면 안 보임. 거기에 목록은 맨 앞에 보이던 카드(key)를 따라가므로 순서가 바뀌면(최근순 정렬·새 세션 삽입 등) 저절로 움직임. 달 모양 수정에서 넣은 `LaunchedEffect`(새 결과 표시 내림)는 `unreadDoneSessions` 만 건드려 정렬·스크롤과 무관하고 사용자 폰에는 아직 안 들어가 있어 이번 증상의 원인이 아님
+- 고침: `ui/TabScroll.kt` 순수 함수(`selectedNavKey`·`tabCardFullyVisible`·`scrollTargetForSelected`·`pinnedScrollAfterReorder`). `MainScreen` 상단 줄: 선택 카드 key·앱이 켜짐·화면 폭·목록 유무가 바뀔 때만(세션 상태 아님) 첫 배치를 기다린 뒤 선택된 카드(폴더를 보면 그 폴더)가 통째로 보이는지 보고, 안 보일 때만 그 순번으로 스크롤(첫 카드면 맨 왼쪽). 순서가 바뀌어도 맨 앞에 보이던 카드가 따라 옮겨 가지 않게 같은 순번·어긋남으로 고정
+- 시험(Kotlin, CI 에서 돎): `FailureKindTest`(한도 분류·리셋 시각), `FolderOrchestratorTest`(규칙 문장·한도 표시·`limitSourceOf`), `TabScrollTest` 4건. 브리지 `test_no_ship_rule.py` 2건(앱 상수와 같은 문장). **폰에서 확인한 것 없음**: MbtA 가 앞에 있지 않아 화면·UI 덤프를 못 봤고 재설치·조작 금지. 위 원인은 코드 근거이며 실제 스크롤 위치를 본 것이 아님
+
+### 2026-12-12: 다시 보내기 순서 꼬임 수정 — 앱 재시작·줄 서기·오래된 지시 (버전 그대로, 커밋 전)
+
+- **원인 확인(코드·logcat)**: 가설이 맞음. ① 12:52:45 와 12:54:52 에 `killDueToPackageUpdate`(설치로 앱 강제 종료, logcat) → `SessionRepository.restore`(`data/SessionRepository.kt:54`)가 모든 세션을 `InterruptedMessages.interrupt`(`model/InterruptedMessages.kt:46`)해, 메인 흐름도의 '진행' 기록을 전부 `stopRunning()` 으로 **정지** 처리(브리지에서 계속 도는 서브 일도 정지로 보임 → '확인 필요') ② 서브의 진행 줄 "⏳ 배분된 작업을 실행 중..." 은 `progressStarts` 에 없어 재시작 뒤에도 안 닫힘 ③ 12:54:58 의 '🔁 실패한 단계 다시 보냄'은 재시작 **6초 뒤**였고 사용자 터치가 아니라 세션이 열릴 때의 자동 재시도(`onSessionOpened`, `MainScreen` 의 `LaunchedEffect`)로 판단됨(터치였는지는 기록으로 구분 못 함) — 정지 기록이 낡았어도 `lastDispatchedTask` 가 서브의 **마지막** 배분 글(예전 Mermaid 제거 지시)을 그대로 다시 보냈고 기록된 실행과 같은 실행인지 확인하지 않았음 ④ 새 지시를 받은 서브는 reattach 중이라 `sendingMap` 이 true 여서 `WORKER_BUSY` 로 실패 처리 ⑤ 다시 보내기는 메인이 바쁘면 그냥 버려졌고(`BUSY`), 실행 글 "🔁 …"이 `run` 의 '직전 지시' 찾기에 걸려 새 지시에 "[참고] 직전 지시: 🔁 …"로 섞임
+- 고침: 1) 다시 보내기는 메인이 일하는 중이거나 큐에 일이 있으면 **기존 큐 뒤에 표식 글로 줄 섬**(`chat/RetryQueue.kt`, 같은 단계 한 번만) — 끊거나 대체하지 않음 2) 사용자의 새 글은 `queueWithUserPrompt` 로 항상 표식 앞. 새 지시의 '직전 지시' 찾기가 앱 자동 글(`isAutoUserText`: 🔁·[자동]·이어받은 결과)을 건너뜀 3) 단계 기록의 실행과 서브 대화의 배분 글(id `disp_<실행>_<서브>`)이 같은 실행이고 마지막 배분이며 그 뒤 마치지 않았을 때만 보냄(`retryVerdict`). 이미 마쳤으면 단계를 완료로 고치고, 아니면 이유를 토스트(터치일 때만) 4) 줄 선 동안 그 단계가 새 지시를 받으면(`queueWithoutRetrySteps`) 또는 순서가 왔을 때 이미 완료·새 지시면 뺌 5) 재시작 때 이어받는 서브(`CHECKING`)의 '진행' 기록은 정지로 안 바꾸고(`keepRereadableRunning`), 끝나면 `reconcileRunning` 이 서브의 마지막 글로 단계 상태를 맞추고 메인에 결과를 넘겨 취합. 기존 되받기·새로고침(`refreshSessionFromRemote`)을 그대로 씀 6) 서브가 응답 중이면 `BUSY_WAIT_MS`(30분)까지 기다렸다 보내고 취합(`busyWaitMs`), 넘으면 예전처럼 건너뜀
+- 못 한 것/한계: 예전 기록(이 판 이전에 만든 실행)은 배분 글 id 가 달라 `retryVerdict` 가 판단할 수 없다고 보고 다시 보내지 않음(터치해도 이유만 표시) / 웹 서브의 이어받기 결과 반영은 새로고침 속도에 달림 / 다시 보내던 메인 실행을 사용자가 '바로 보내기'로 끊으면 그 일은 사라지지 않고 정지 기록으로 남아 터치로 다시 보낼 수 있음(자동 재시도는 안 함) / 폰에서 확인하지 않음(재설치·재시작 금지 지시), logcat 으로는 설치 시각과 6초 간격만 확인
+- 시험(Kotlin, CI 에서 돎): `FolderOrchestratorTest`(줄 서기·한 번만·새 지시 앞서기·큐에서 빠짐·낡은 기록 안 보냄·이미 끝난 일은 완료로·판정 8종·배분 글 id·서브 대기 후 전송·직전 지시 섞임·재시작 복원·이어받기 결과 취합), `RetryQueueTest` 4건, `InterruptedMessagesTest` 1건, `ChatRunnerTest` 1건. JS 119건 통과
+
+### 2026-12-12: 달 모양 아이콘(완료 미확인) 원인과 수정, 상태 용어표 (버전 그대로, 커밋 전)
+
+- 증상: 작업이 끝났는데 아직 안 열어 본 세션이 체크가 아니라 달로 보임. 달(`MoonMark`)은 "확인함·쉬는 중" 표시이고, 체크는 `unreadDoneSessions` 에 들어 있을 때만 그려짐 → 끝난 답이 '새 결과'로 기록되지 않는 경우가 원인
+- 원인(코드로 확인): ① `ChatRunner`(전송·되받기 3곳)와 `FolderOrchestrator` 가 "지금 선택된 세션이 아닐 때만" 기록(`currentActiveSessionId() != id`). 선택된 세션이어도 **앱이 백그라운드이거나 폴더 본문(메인창)을 보는 중이면** 기록되지 않아 달이 됨 ② **오케 서브는 끝나도 한 번도 기록하지 않음**(메인만 기록) → 서브 카드가 항상 달 ③ 앱으로 돌아와도 그 세션을 보게 되었을 때 표시를 내리는 곳이 세션 선택 시점뿐
+- 수정: `ChatEnv.isSessionInView`/`OrchEnv.isSessionInView`(그 세션이 선택돼 있고 앱이 켜져 있고 폴더 본문이 아님)로 판정을 바꿈. 서브가 끝나면(정지 제외) 보고 있지 않을 때 새 결과로 기록. 앱이 다시 켜져 그 세션이 보이면 표시를 내림(`MainScreen` LaunchedEffect). 종류 판정은 순수 함수 `sessionBadgeKind`(진행 > 오류 > 질문 > 새 결과 > 쉼)로 세션 마크와 폴더 묶음 마크가 같이 씀. 접근성 설명 "완료"→"완료(새 결과)", "대기"→"확인함·대기"
+- 의도 유지: 열어 본 뒤에는 지금처럼 달(확인함)로 바뀜. 일반 체크로 남기자는 의견이면 결정 필요(아래)
+- 시험(Kotlin, CI 에서 돎): `SessionBadgeKindTest` 2건, `ChatRunnerTest` 3건(안 보는 세션·보는 중·앱 백그라운드), `FolderOrchestratorTest` 1건(끝난 서브 새 결과·정지한 서브는 아님)
+- **폰에서 확인한 것**: test231 설치(`adb install -r`, 성공)와 무선 디버깅 연결뿐. **재현은 못 함**: 가상 화면으로 앱을 띄우려 했으나 MbtA 가 폰 화면에서 사용 중이라(도구가 `--force` 허락을 요구) 사용자 허락 없이 화면을 뺏지 않으려고 중단. 그래서 달이 어떤 경로로 떴는지는 코드 근거로만 추정했고 캡처 증거는 없음. 폰 화면을 읽기 전용으로 한 번 찍은 파일은 사용자 개인 내용이 있어 `~/.trash/` 로 옮김
+- 상태 용어표: `docs/STATUS_TERMS.md` 새로 작성(코드를 읽어 만든 것, 폰 확인 안 함). 같은 뜻 다른 이름·같은 이름 다른 뜻 목록과 통일 이름 제안 포함(코드는 안 바꿈)
+
+### 2026-12-12: 오케 정책 1·5·6 마무리와 자동 재시도 (버전 그대로, 커밋 전)
+
+- 정책 1(질문 대기 기록 유지): 새 지시·메인 전송이 와도 `deferredRounds` 와 흐름도 `FLOW_ASKING` 을 지우지 않음(`run` 의 `clearAsking`·보관분 삭제 제거). 보관분은 라운드별로 따로 두는 구조로 바꿈(`DeferredRound.id`·`mainId`, `deferredOf`·`removeDeferredOf`). **택한 방식**: 새 라운드가 질문 대기 서브에게 일을 주면(`supersedeDeferred`) 예전 보관분에서 그 서브를 "(새 지시로 대체됨)"으로 정리하고(흐름도의 그 서브 질문 대기 기록은 `assign` 이 새 지시로 바꿈), 예전 보관분이 준비되면 새 라운드 결과와 섞지 않고 따로 한 번 취합. 메인이 바빠 못 보낸 취합은 그 라운드가 끝날 때 오케가 이어서 보냄(`resumeReadyDeferred`). 폴더 정지는 보관분을 모두 버림
+- 정책 5(실패 단계 터치로 다시 보내기): 작은 보기·확대 창에서 실패·정지 단계를 터치하면 `FolderOrchestrator.retrySteps` 가 서브의 마지막 `[메인 배분 · …]` 글(원래 지시 전문)을 같은 서브에 다시 보내고 메인 취합까지 이어 감. 질문 대기·진행·완료 단계의 터치(서브로 이동)와 길게 누르기 창은 그대로. 길게 누르기 창의 담당 서브 줄 '(열기)' 가 이미 서브 열기라 추가하지 않음. 메인이나 서브가 진행 중이면 보내지 않고(두 번 누름 방지), 원래 지시를 못 찾으면 보내지 않고 안내. 표시는 토스트 "서브 '이름' 에 다시 보냄" + 흐름도 진행 표시
+- 정책 6(오케 판정 통일): `model.isOrchMain`·`isOrchSub` 순수 함수 하나(메인 AI 를 골랐거나 예전 대화가 있는 폴더 메인이 있는 폴더)를 입력창 잠금·서브 커밋 금지(`noShip`)·화면 `isFolderOrch` 가 같이 씀. 메인 AI 를 아직 안 고른 폴더는 일반 폴더(입력 잠금도 커밋 금지도 없음)
+- B(자동 재시도): `classifyFailure`(`model/FailureKind.kt`)가 실패를 사용자 조치 필요/자동 재시도로 가름. 오케 폴더의 메인이나 서브 세션이 열리면(`MainScreen` 이 신호만 줌) `onSessionOpened` 가 자동 재시도 가능한 실패 단계를 같은 경로로 한 번 다시 보냄. 단계에 `autoRetried` 표시(영속, 완료되면 풀림·사용자가 터치로 다시 보내면 풀림)로 무한 반복 방지. 메인이 라운드 중·서브 응답 중·컴팩트 중·인터넷 없음(`OrchEnv.isOnline`)이면 안 보냄. 표시는 토스트 "자동으로 다시 보냄(서브 '이름')"만, 새 팝업 없음
+- 시험(Kotlin, CI 에서 돎): `FolderOrchestratorTest`(새 지시가 보관·질문 대기 유지, 대체 후 따로 취합, 정지가 보관분 버림, 터치 재전송·중복 방지·원래 지시 없음·재시도 불가 상태, 자동 재시도 한 번·서브만·사용자 조치/오프라인/메인 바쁨/일반 폴더 건너뜀, `autoRetryStepIds`, `lastDispatchedTask`), `FailureKindTest` 3건, `FlowChartTest` 2건(`autoRetried`·`retryTask`), `OrchMigrationTest` 판정 통일 1건. JS 시험 통과. Kotlin 은 Termux 에서 컴파일·실행하지 못함(CI 필요), 폰 확인 안 함
+- 알려진 한계: 로컬 브리지(같은 폰)만 쓰는 서브도 인터넷이 없으면 자동 재시도를 안 함 / 원래 지시는 서브 대화의 마지막 배분 글이라 서브에 여러 단계가 합쳐진 경우 합친 지시 전체를 다시 보냄 / 앱을 종료하면 메모리의 보관분은 사라짐(흐름도 질문 대기 기록은 남음)
+
+### 2026-12-12: 오케 정책 3건 — 질문 대기 취합 보류, 전부 실패하면 멈춤, 막힘·실패도 메인에 알림 (버전 그대로, 커밋 전)
+
+- 질문 대기 취합 보류(정책 2): 한 라운드에서 서브가 `<<ASK>>` 질문으로 멈추면(`ASKED_RESULT_PREFIX`) 메인 취합·다음 라운드를 돌리지 않고, 끝난 서브 결과를 `ChatRunState.deferredRounds`(`DeferredRound`: 라운드·원래 지시·카드·결과·실패·대기 서브)에 보관. 메인창에는 "서브 'X' 의 질문 답 대기 중" 줄만 보임(알림 포함). 사용자가 그 서브에서 답해 끝나면 `MainScreen.trackSubAnswer` 가 `settleDeferred` 로 합치고, 마지막 대기 서브가 끝났을 때만 자동 글(`DEFERRED_RESUME_PREFIX` 로 시작)로 메인을 불러 `run` 의 `carried` 경로가 보관분+새 결과를 한 번에 취합(서브에게 다시 보내지 않음). 서브가 또 질문하면 계속 대기. 새 지시·폴더 정지·세션 삭제는 보관분을 버리거나(삭제된 서브는 실패로 두고 이어 감) 정리. 웹에서 앞 질문 카드가 남아 보내지 못한 경우(`heldForQuestion`)는 답이 서브 채팅이 아니라 카드라 보류 대상이 아님(예전처럼 바로 보고)
+- 전부 실패(정책 3): 한 라운드의 서브 결과가 모두 실패(오류·막힘·실패·정지)이고 질문 대기가 없으면 취합 요청에 "다음 배분 없이 원인 요약과 사용자 확인 필요만" 요구하고 다음 라운드로 넘어가지 않음(`allFailed`). 일부만 실패하면 그대로 계속
+- 막힘·실패 알림(정책 4): 질문 답을 받은 서브가 막힘·실패로 끝나도 완료처럼 메인에 결과를 넘김(`subAnsweredNote(failed)`). 흐름도 표시는 실패 그대로
+- 시험(Kotlin, CI 에서 돎): `FolderOrchestratorTest` 6건(질문 대기 시 취합 보류·보관, 마지막 대기 서브가 끝나면 한 번만 취합, 새 지시가 보관분을 버림, `settleDeferred`·세션 삭제, 전부 실패 시 정지, 일부 실패는 계속), `FolderTabSyncTest` 알림 글 1건. JS 119건 통과. 폰 확인 안 함
+- 남은 위험: 대기 서브가 끝났을 때 메인이 다른 응답 중이면 자동 취합이 못 가고 보관분은 다음 사용자 지시에 버려짐 / 질문 대기 서브를 사용자가 끝내 안 답하면 취합은 영영 보류(새 지시로 풀림) / 앱을 완전히 종료하면 보관분(메모리)은 사라짐
+
+### 2026-12-12: 폴더 오케 전체 점검·수정 (버전 그대로, 커밋 전)
+
+- 범위: `FolderOrchestrator`·`FlowChart`·`FlowPatchParser`·`WorkerQuestionPick`·`MainScreen` 의 서브 질문 이어받기(`trackSubAnswer`)·`ChatRunner` 의 오케 분기·`SessionPane(chatLocked)`·메인/서브 프롬프트 전부. 계층 규칙(model→ui 역방향 import, ui 의 전송·저장 직접 호출, chat 의 android import)은 어긴 곳 없음, `ChatRunState` 에 둔 상태(`folderActiveWorkerIds`·`sendingMap`·`activeJobs`)는 라운드 사이에도 유지, 라운드 값(`round`·`presetPlan`)은 인자로 넘김
+- 고침: ① 차트에 없는 단계 id(상한 12개 초과·오타)를 두 서브가 같이 쓰면 둘째 서브의 일이 첫째 서브로 넘어가던 것(`stepOwners` 규칙이 없는 단계에도 적용) → 차트(+이번 `chart.add`)에 없는 id 는 단계 없이 실행(`knownSteps`) ② 배분이 끝내 맞지 않으면(없는 sessionId·빈 task) 배분 JSON 원문을 답으로 보여 주던 것 → 오류 문구 ③ 안 쓰이는 `newWorkers` 정의로 빈 서브를 만들고 모델을 묻던 것 → 배분이 쓰는 키만(`usedNewWorkers`) ④ 서브 지시에 저장소 작업 금지·`<<ASK>>` 형식이 없었음(웹·API 서브는 브리지 규칙을 못 받음) → `SUB_GUARD_RULE` ⑤ 메인 지시 문구 모순("분배·취합만" ↔ "빌드·커밋은 당신이 직접") → 서브 작업이 모두 끝난 취합 단계에서만, 그리고 stepId 는 차트에 있는 id 여야 한다는 줄 추가 ⑥ 마지막 라운드(5)에 취합 요청이 한도 도달을 모름 → 알려 줌 ⑦ 질문 답 뒤 서브가 `[결과] 막힘|실패` 로 끝나도 흐름도에 완료로 보이던 것(오케 실행과 다름) → 실패 표시(`trackSubAnswer`)
+- 시험(Kotlin, CI 에서 돎): `FolderOrchestratorTest` 6건(맞지 않는 배분은 오류, 없는 단계 id 가 가로채지 않음, 안 쓰이는 새 서브 안 만듦, `usedNewWorkers`, 서브 지시의 `SUB_GUARD_RULE`·`noShip`, 마지막 라운드 문구). JS 시험 119건 통과, Kotlin 은 Termux 에서 컴파일·실행하지 못함(CI 필요)
+- 정책 결정 필요(고치지 않음): 질문 대기 중 사용자가 메인에 새 지시를 보내면 흐름도의 질문 대기 기록이 지워져 바로가기·자동 이어가기가 끊김 / 한 서브가 질문 대기인 채 다른 서브가 끝나면 취합이 그 서브 답을 못 받음 / 모든 서브가 실패해도 라운드를 계속 돎(최대 5) / 질문 대기 서브가 막힘·실패로 끝나면 메인에 자동 알림이 가지 않음(완료일 때만) / 서브 화면은 입력창이 없어 실패한 서브를 직접 재시도할 수 없음
+- 사용자 지시문에 있던 `ConductorProtocol`·`OrchSubNumbers` 는 이미 삭제됨(test221·test227): 대상에서 제외
+
 ### 2026-12-12: 위키 화면·연결관계·모든 AI 읽고 쓰기·git 동기화 (브리지 v37, 0.8.72-test228, 355)
 - 연결관계: 사실 안의 `[[페이지]]`(`[[페이지|별칭]]`·`[[페이지#제목]]` 포함)를 링크로 읽고, 가리키는 페이지를 역링크로 계산. `wiki_read` 끝에 역링크 줄. 기록 때 링크 안의 `|` 는 걷지 않음
 - 앱용 경로: `GET /wiki/pages`·`/wiki/page?name=`·`/wiki/search?q=`, `POST /wiki/record`(출처 필수, 실패는 400)

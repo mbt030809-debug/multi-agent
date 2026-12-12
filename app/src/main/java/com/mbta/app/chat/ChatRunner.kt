@@ -124,7 +124,8 @@ class ChatRunner(
     }
 
     private fun hold(sessionId: String, textRaw: String) {
-        setQueue(sessionId, queueOf(sessionId) + textRaw.trim())
+        // 사용자의 글은 줄 선 '실패 단계 다시 보내기'보다 먼저
+        setQueue(sessionId, queueWithUserPrompt(queueOf(sessionId), textRaw.trim()))
     }
 
     /** 보내는 중이 아닐 때 읽은 질문 카드를 반영. 질문이 끝나면 보관한 글을 보냄 */
@@ -363,7 +364,7 @@ class ChatRunner(
                 return
             }
             env.recordReplyUsage(targetConn, reply)
-            if (env.currentActiveSessionId() != session.id) state.unreadDoneSessions[session.id] = true
+            if (!env.isSessionInView(session.id)) state.unreadDoneSessions[session.id] = true
             if (handleWiki(answer)) return
             maybeAutoAssignRole(session.id, targetConn, text)
             val replies = quickRepliesOf(answer)
@@ -408,7 +409,7 @@ class ChatRunner(
             }
             env.recordReplyUsage(targetConn, reply)
             state.sendingMap[session.id] = false
-            if (env.currentActiveSessionId() != session.id && !deferError) state.unreadDoneSessions[session.id] = true
+            if (!env.isSessionInView(session.id) && !deferError) state.unreadDoneSessions[session.id] = true
             if (error == null) {
                 if (!deferError && handleWiki(reply.text)) return
                 maybeAutoAssignRole(session.id, targetConn, text)
@@ -584,6 +585,8 @@ class ChatRunner(
                 return@launch
             }
             val shown = when {
+                // 폴더 메인의 답은 배분 JSON: 원문을 그대로 보이지 않고 직접 답·요약만. 서브에게 보내려던 배분이면 못 보냈음을 알림
+                error == null && session.isFolderMain -> folderMainReattachText(reply.text)
                 error == null -> reply.text.ifBlank { "(응답 없음)" }
                 // 브릿지가 작업을 잃은 경우(브릿지 재시작 등)에는 다시 보내도록 안내
                 else -> "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요."
@@ -603,7 +606,7 @@ class ChatRunner(
             state.sendingMap[session.id] = false
             if (error == null) {
                 env.recordReplyUsage(conn, reply)
-                if (env.currentActiveSessionId() != session.id) state.unreadDoneSessions[session.id] = true
+                if (!env.isSessionInView(session.id)) state.unreadDoneSessions[session.id] = true
                 env.notifyEvent(session.id, "✅ $displayName 응답 완료", shown.take(140), false, emptyList())
             } else {
                 env.notifyEvent(session.id, "❌ $displayName 작업 오류", shown.take(140), true, emptyList())
@@ -776,4 +779,15 @@ internal fun modelMismatch(requested: String, served: String): Boolean {
     if (s.contains(r) || r.contains(s)) return false
     val family = listOf("opus", "sonnet", "haiku", "fable").firstOrNull { r.contains(it) } ?: return false
     return !s.contains(family)
+}
+
+/**
+ * 앱이 다시 켜진 뒤 되받은 폴더 메인의 답을 화면에 둘 글로.
+ * 배분 JSON 이 아니면 그대로, 직접 답이면 그 글, 서브에게 나누려던 배분이면 못 보냈다는 안내와 요약(원문 JSON 은 안 보임)
+ */
+internal fun folderMainReattachText(raw: String): String {
+    val plan = readablePlanReply(raw) ?: return raw.ifBlank { "(응답 없음)" }
+    if (!plan.hasAssignments) return plan.text.ifBlank { "(응답 없음)" }
+    return "⚠️ 앱이 다시 시작되는 사이 도착한 메인의 배분이라 서브에게 보내지 못했습니다. 같은 지시를 다시 보내 주세요." +
+        plan.text.takeIf { it.isNotBlank() }?.let { "\n\n$it" }.orEmpty()
 }

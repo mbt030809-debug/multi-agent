@@ -34,7 +34,9 @@ data class FlowStep(
     /** 차트를 처음 만들 때 이미 끝나 있던 단계 */
     val doneAtStart: Boolean = false,
     /** 이 단계가 마지막으로 바뀐 시각(ms). 0 이면 모름(예전 저장분) */
-    val updatedAt: Long = 0L
+    val updatedAt: Long = 0L,
+    /** 실패해서 앱이 자동으로 한 번 다시 보냈음 (다시 실패하면 사용자가 터치로 재시도). 단계가 완료되거나 사용자가 다시 보내면 풀림 */
+    val autoRetried: Boolean = false
 ) {
     fun status(): FlowStatus = when {
         tasks.any { it.status == FLOW_RUNNING } -> FlowStatus.RUNNING
@@ -141,8 +143,13 @@ data class FlowChart(val steps: List<FlowStep> = emptyList(), val updatedAt: Lon
         val marked = s.tasks.map {
             if (it.sessionId == sessionId && it.runId == runId) it.copy(status = status) else it
         }
-        s.copy(tasks = if (status == FLOW_DONE) marked.filterNot { it.stale(runId) } else marked)
+        s.copy(tasks = if (status == FLOW_DONE) marked.filterNot { it.stale(runId) } else marked, autoRetried = if (status == FLOW_DONE) false else s.autoRetried)
     }, now)
+
+    /** 자동으로 다시 보낸 단계 표시([on] 이 false 면 풂). 이미 같은 값이면 같은 객체 */
+    fun markAutoRetried(ids: Set<String>, on: Boolean = true, now: Long = System.currentTimeMillis()): FlowChart = stamped(
+        copy(steps = steps.map { if (it.id in ids) it.copy(autoRetried = on) else it }), now
+    )
 
     /** 질문으로 멈춘 세션 → 그 단계를 마지막으로 고친 시각. 이보다 늦게 생긴 질문은 오케 결과가 아님 */
     fun askingSince(): Map<String, Long> =
@@ -219,3 +226,6 @@ data class FlowChart(val steps: List<FlowStep> = emptyList(), val updatedAt: Lon
         return steps.groupBy { depthOf(it, setOf(it.id)) }.toSortedMap().values.toList()
     }
 }
+
+/** 단계에서 다시 보낼 수 있는 기록: 마지막 담당의 실패·정지. 진행 중·완료·질문 대기는 null */
+fun FlowStep.retryTask(): FlowTask? = tasks.lastOrNull()?.takeIf { it.status == FLOW_FAILED || it.status == FLOW_STOPPED }

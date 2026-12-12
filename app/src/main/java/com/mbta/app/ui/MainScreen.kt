@@ -81,6 +81,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -197,6 +198,8 @@ fun MainScreen(
     /** 세로·가로에서 현재 펼쳐진 폴더 그룹 키 (null 이면 1줄 유지) */
     var expandedFolderKey by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     var activeFolderKey by remember { mutableStateOf<String?>(null) }
+    /** 앱이 화면에 켜져 있는지 (끝난 답을 '새 결과'로 남길지 정할 때도 씀) */
+    var isAppForegroundState by remember { mutableStateOf(true) }
     /** 폴더별로 마지막에 본 세션 (폴더 탭을 펼칠 때 본문을 그 폴더로 맞추는 데 씀) */
     val lastSeenInFolder = remember { mutableStateMapOf<String, String>() }
     var mainPickerFolder by remember { mutableStateOf<String?>(null) }
@@ -460,12 +463,17 @@ fun MainScreen(
         override fun projectFor(session: AgentSession): Project = projectOf(session)
         override fun projectContextOn(): Boolean = true
         override fun currentActiveSessionId(): String = activeSessionId
+        override fun isSessionInView(sessionId: String): Boolean = activeSessionId == sessionId && activeFolderKey == null && isAppForegroundState
         override fun toast(message: String, long: Boolean) = showToast(message, long)
         override fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) =
             onNotifyEvent(sessionId, title, body, isUrgent, actions)
         override fun recordReplyUsage(conn: AiConnection, reply: AgentReply) = recordUsage(conn, reply)
         override fun sendNextQueued(session: AgentSession, conn: AiConnection, prompt: String) =
             chatRunner.send(session, conn, prompt)
+        override fun isOnline(): Boolean = runCatching {
+            val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        }.getOrDefault(true)
         override suspend fun fetchGlobalRules(): String = loadGlobalRulesForSend()
         override suspend fun pickNewWorkerModels(
             mainSessionId: String, specs: List<com.mbta.app.orch.NewWorkerSpec>, mainConn: AiConnection, mainModel: String
@@ -502,7 +510,6 @@ fun MainScreen(
         compactor = sessionCompactor
     )
 
-    var isAppForegroundState by remember { mutableStateOf(true) }
 
     // 일반 대화 러너가 화면 값·안드로이드 기능을 읽는 통로 (값은 호출 시점의 최신 값)
     val chatEnv = object : ChatEnv {
@@ -513,6 +520,7 @@ fun MainScreen(
         override fun a2uiAutoPromptOn(): Boolean = com.mbta.app.data.AppPrefs.isA2UiAutoPromptEnabled(context)
         override fun autoInferRoleOnReply(): Boolean = true
         override fun currentActiveSessionId(): String = activeSessionId
+        override fun isSessionInView(sessionId: String): Boolean = activeSessionId == sessionId && activeFolderKey == null && isAppForegroundState
         override fun isAppForeground(): Boolean = isAppForegroundState
         override fun toast(message: String, long: Boolean) = showToast(message, long)
         override fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) =
@@ -729,6 +737,7 @@ fun MainScreen(
         val fetched = HandoffText.withoutSummaryExchange(raw)
         if (sendingMap[sessionId] == true) return
         val latest = sessions.find { it.id == sessionId } ?: return
+        if (!RemoteMerge.appliesTo(latest)) return
         val merged = RemoteMerge.merge(latest.messages, fetched) ?: return
         sessionRepo.update { list -> list.map { if (it.id == sessionId) it.copy(messages = merged) else it } }
     }
@@ -855,6 +864,22 @@ fun MainScreen(
     }
 
     // 본문이 바뀌면(검색·알림·세션 선택 등) 펼쳐 둔 폴더 탭을 본문이 속한 폴더로 맞추고, 폴더별 마지막 세션을 기억
+    // 앱을 다시 켜서 그 세션 화면이 보이게 되면 '새 결과' 표시를 내림 (백그라운드에서 끝난 답)
+    LaunchedEffect(activeSessionId, activeFolderKey, isAppForegroundState) {
+        if (isAppForegroundState && activeFolderKey == null) unreadDoneSessions.remove(activeSessionId)
+    }
+    // 앱을 다시 켠 뒤 브리지·웹에서 계속 돌던 서브 일이 끝났는지 살펴 단계 상태에 반영하고 메인 취합으로 이어 감 (판단·실행은 오케가 함)
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(4000L)
+            runCatching { folderOrchestrator.reconcileRunning() }
+        }
+    }
+    // 오케 폴더의 메인·서브를 열면 사용자 조치 없이 되는 실패 단계를 한 번 자동으로 다시 보냄 (판단·실행은 오케가 함)
+    LaunchedEffect(activeSessionId, activeFolderKey) {
+        val opened = activeFolderKey?.let { findFolderMain(it)?.id } ?: activeSessionId
+        if (opened.isNotBlank()) folderOrchestrator.onSessionOpened(opened)
+    }
     LaunchedEffect(primarySession?.id, activeFolderKey) {
         val cur = primarySession
         if (activeFolderKey == null && cur != null) lastSeenInFolder[cur.groupFolderKey()] = cur.id
@@ -904,15 +929,27 @@ fun MainScreen(
                 last == null || last.isError -> com.mbta.app.model.FLOW_FAILED
                 last?.role != MessageRole.ASSISTANT -> com.mbta.app.model.FLOW_STOPPED
                 com.mbta.app.chat.askJsonOf(last?.content.orEmpty()) != null -> com.mbta.app.model.FLOW_ASKING
+                // 서브가 스스로 막힘·실패로 판정하면 오케 실행과 같이 완료로 보이지 않게
+                com.mbta.app.orch.subVerdict(last?.content.orEmpty()) in setOf("막힘", "실패") -> com.mbta.app.model.FLOW_FAILED
                 else -> com.mbta.app.model.FLOW_DONE
             }
             sessionRepo.updateSession(main.id) { m -> m.flowChart?.let { m.copy(flowChart = it.settleSession(wid, status)) } ?: m }
-            // 질문 답을 받은 서브가 끝났고 다른 서브도 모두 쉬면, 메인이 결과를 취합해 다음을 이어 감
             val mainNow = sessions.find { it.id == main.id } ?: return@launch
             val mainConn = connections.find { it.id == mainNow.connectionId && it.enabled } ?: return@launch
-            if (status == com.mbta.app.model.FLOW_DONE && mainNow.flowChart?.activeSessions().isNullOrEmpty() && sendingMap[main.id] != true) {
-                chatRunner.send(mainNow, mainConn, subAnsweredNote(sub.title, last?.content.orEmpty()))
+            val resultText = last?.content.orEmpty()
+            val finished = status == com.mbta.app.model.FLOW_DONE || status == com.mbta.app.model.FLOW_FAILED
+            val failed = status == com.mbta.app.model.FLOW_FAILED
+            val canSend = mainNow.flowChart?.activeSessions().isNullOrEmpty() && sendingMap[main.id] != true
+            // 질문 때문에 취합을 미룬 라운드가 있으면: 이 서브의 결과를 보관분에 합치고, 마지막 대기 서브가 끝났을 때만 메인이 한 번 취합
+            if (chatState.deferredOf(main.id).any { wid in it.pending }) {
+                if (!finished && status != com.mbta.app.model.FLOW_STOPPED) return@launch // 또 질문함: 계속 대기
+                val settled = chatState.settleDeferred(main.id, wid, if (finished) resultText else com.mbta.app.orch.WORKER_STOPPED, failed || !finished)
+                // 메인이 다른 라운드로 바쁘면 보내지 않음: 보관분은 준비된 채 남고 그 라운드가 끝날 때 오케가 이어 취합
+                if (settled?.ready == true && sendingMap[main.id] != true) chatRunner.send(mainNow, mainConn, subAnsweredNote(sub.title, resultText, failed, merged = true))
+                return@launch
             }
+            // 보관한 라운드가 없으면(예전 방식): 완료뿐 아니라 막힘·실패로 끝나도 메인에게 결과를 넘김
+            if (finished && canSend) chatRunner.send(mainNow, mainConn, subAnsweredNote(sub.title, resultText, failed))
         }
     }
     /** 폴더의 프로젝트 흐름 차트. 단계가 없으면 아무것도 그리지 않음 */
@@ -950,6 +987,7 @@ fun MainScreen(
             onRename = { stepId, title -> edit { it.rename(stepId, title) } },
             onDelete = { stepId -> edit { it.delete(stepId) } },
             onClearAttention = { stepId -> edit { it.clearAttention(stepId) } },
+            onRetryStep = { stepId -> folderOrchestrator.retrySteps(main, listOf(stepId), auto = false) },
             modifier = modifier
         )
     }
@@ -1289,6 +1327,33 @@ fun MainScreen(
                         sessionRepo.updateUnsaved { list -> reorderSessionsByNavKey(list, fromKey, toKey) }
                     }
                 )
+                // 상단 목록 위치: 앱으로 돌아오거나 화면 폭이 바뀌거나 앱을 켰을 때 선택된 카드가 보이게 함. 이미 보이면 움직이지 않음.
+                // 이 효과의 키에는 세션 상태(진행·완료·정렬)를 넣지 않아, 사용자가 밀어 보는 중에는 상태 변화로 저절로 움직이지 않음
+                val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+                val selectedKeyNow = selectedNavKey(navEntries, activeFolderKey, primarySession?.id)
+                val latestEntries by androidx.compose.runtime.rememberUpdatedState(navEntries)
+                LaunchedEffect(selectedKeyNow, isAppForegroundState, screenWidthDp, navEntries.isNotEmpty()) {
+                    if (!isAppForegroundState) return@LaunchedEffect
+                    val key = selectedKeyNow ?: return@LaunchedEffect
+                    // 첫 배치가 끝나 카드 위치를 알 때까지 기다림 (배치 전에 스크롤하면 보이는 카드도 맨 앞으로 끌려 옴)
+                    kotlinx.coroutines.withTimeoutOrNull(1000L) {
+                        androidx.compose.runtime.snapshotFlow { tabListState.layoutInfo.visibleItemsInfo.size }.first { it > 0 }
+                    } ?: return@LaunchedEffect
+                    if (tabListState.isScrollInProgress) return@LaunchedEffect
+                    val info = tabListState.layoutInfo
+                    val index = latestEntries.indexOfFirst { it.key == key }
+                    val item = info.visibleItemsInfo.firstOrNull { it.key == key }
+                    val visible = item != null && tabCardFullyVisible(item.offset, item.size, info.viewportStartOffset, info.viewportEndOffset)
+                    scrollTargetForSelected(index, latestEntries.size, visible)?.let { tabListState.animateScrollToItem(it) }
+                }
+                // 카드 순서가 바뀌어도(최근순 정렬 등) 보던 자리를 그대로: 맨 앞에 보이던 카드가 옮겨 가도 목록이 따라가지 않게
+                val orderMemo = remember { arrayOf<List<String>>(emptyList()) }
+                val keysNow = navEntries.map { it.key }
+                androidx.compose.runtime.SideEffect {
+                    pinnedScrollAfterReorder(orderMemo[0], keysNow, tabListState.firstVisibleItemIndex, tabListState.firstVisibleItemScrollOffset)
+                        ?.let { (i, o) -> tabListState.requestScrollToItem(i, o) }
+                    orderMemo[0] = keysNow
+                }
                 fun selectSessionFromTab(sess: AgentSession) {
                     unreadDoneSessions.remove(sess.id)
                     activeFolderKey = null
@@ -1887,7 +1952,7 @@ fun MainScreen(
                             it.copy(role = newRole, rolePinnedByUser = pinnedByUser, autoRoleVersion = AUTO_ROLE_VERSION)
                         }
                     },
-                    chatLocked = !targetSess.isFolderMain && isFolderOrch(findFolderMain(targetSess.groupFolderKey())),
+                    chatLocked = com.mbta.app.model.isOrchSub(targetSess, sessions),
                     onMakeFolderOrch = {
                         val fk = targetSess.groupFolderKey()
                         when {

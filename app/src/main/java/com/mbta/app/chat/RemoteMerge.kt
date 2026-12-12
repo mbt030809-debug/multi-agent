@@ -11,6 +11,12 @@ import com.mbta.app.model.MessageRole
  * 읽은 목록은 최근 일부일 수 있어 개수로 비교하지 않고, 앱의 마지막 사용자 글이 읽은 목록의 어디인지 찾아 그 뒤를 맞춤.
  */
 object RemoteMerge {
+    /**
+     * 이 세션의 대화를 웹·CLI 기록으로 맞춰도 되는지. 폴더 메인은 아님: 메인의 CLI 기록에는 배분 요청 글과 배분 JSON 원문이 들어 있어
+     * 앱에 보이는 직접 답·배분 카드·요약을 그 원문으로 바꿔 버림
+     */
+    fun appliesTo(session: com.mbta.app.model.AgentSession): Boolean = !session.isFolderMain
+
     /** 반영한 새 목록. 바꿀 것이 없거나 위치를 찾지 못하면 null (앱의 대화를 지우거나 겹쳐 붙이지 않음) */
     fun merge(local: List<ChatMessage>, fetched: List<ChatMessage>): List<ChatMessage>? {
         if (fetched.isEmpty()) return null

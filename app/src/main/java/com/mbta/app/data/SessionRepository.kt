@@ -51,7 +51,9 @@ class SessionRepository(private val storage: SessionStorage) {
     /** 화면을 새로 만든 시점에는 실행 중인 작업이 없으므로, 남아 있는 진행 표시는 중단된 것 */
     private fun restore(): List<AgentSession> {
         val loaded = storage.loadSessions()
-        val restored = loaded.map { InterruptedMessages.interrupt(it, InterruptedMessages.RESTARTED, "앱 재시작으로 중단됨") }
+        val interrupted = loaded.map { InterruptedMessages.interrupt(it, InterruptedMessages.RESTARTED, "앱 재시작으로 중단됨") }
+        // 이어받는 서브의 흐름도 '진행' 기록은 중단으로 바꾸지 않음 (브리지에서 아직 도는 일을 실패로 보고 다시 보내지 않게)
+        val restored = InterruptedMessages.keepRereadableRunning(loaded, interrupted)
         if (restored != loaded) storage.saveSessions(restored)
         return restored
     }

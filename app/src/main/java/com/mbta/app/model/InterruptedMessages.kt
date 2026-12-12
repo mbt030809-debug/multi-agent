@@ -13,7 +13,7 @@ object InterruptedMessages {
     const val CHECKING = "⏳ 답 이어받는 중"
 
     /** 앱이 만드는 진행 문구의 시작 (AI 답에 우연히 들어간 ⏳ 는 건드리지 않도록 구체적으로) */
-    private val progressStarts = listOf("⏳ 메인", "⏳ 서브", "⏳ 지침", "⏳ 작업", "⏳ 폴더", "⏳ 1초", "🔄 팀", "Orch ·", "응답 대기 중...")
+    private val progressStarts = listOf("⏳ 메인", "⏳ 서브", "⏳ 지침", "⏳ 작업", "⏳ 폴더", "⏳ 1초", "⏳ 배분", "⏳ 새 서브", "⏳ 팀원", "🔄 팀", "Orch ·", "응답 대기 중...")
 
     /** 진행 문구(항상 글의 끝부분)를 안내 문구로 바꿈. 진행 문구가 없으면 null */
     fun close(content: String, notice: String): String? {
@@ -38,6 +38,30 @@ object InterruptedMessages {
         }
         val closed = close(cards, notice)
         return closed ?: if (stopped) "$cards\n\n$notice" else null
+    }
+
+    /**
+     * 앱을 다시 켤 때 이어받는 서브(답 이어받는 중)는 브리지·웹에서 아직 돌고 있을 수 있으므로,
+     * 메인 흐름도의 그 서브 '진행' 기록을 중단으로 바꾸지 않고 그대로 둠 (끝나면 [FolderOrchestrator.reconcileRunning] 이 결과로 맞춤)
+     */
+    fun keepRereadableRunning(original: List<AgentSession>, interrupted: List<AgentSession>): List<AgentSession> {
+        val rereading = interrupted.filter { s -> s.messages.lastOrNull()?.let { isChecking(it) } == true }.map { it.id }.toSet()
+        if (rereading.isEmpty()) return interrupted
+        val before = original.associateBy { it.id }
+        return interrupted.map { s ->
+            val oldChart = before[s.id]?.flowChart
+            val chart = s.flowChart
+            if (oldChart == null || chart == null) s else {
+                val fixed = chart.copy(steps = chart.steps.map { st ->
+                    val oldStep = oldChart.step(st.id)
+                    st.copy(tasks = st.tasks.map { t ->
+                        val was = oldStep?.tasks?.find { it.sessionId == t.sessionId && it.runId == t.runId }
+                        if (t.status == FLOW_STOPPED && was?.status == FLOW_RUNNING && t.sessionId in rereading) t.copy(status = FLOW_RUNNING) else t
+                    })
+                })
+                if (fixed == chart) s else s.copy(flowChart = fixed)
+            }
+        }
     }
 
     fun isChecking(message: ChatMessage) = message.role == MessageRole.ASSISTANT && message.content.endsWith(CHECKING)

@@ -118,8 +118,8 @@ internal fun SessionStatusBadge(
     val hasQuestion = remember(last?.id, last?.content, isWorking, ignored, webQuestion) {
         hasPendingQuestion(sess, isWorking, webQuestion)
     }
-    when {
-        isWorking -> {
+    when (sessionBadgeKind(isWorking, last?.isError == true, hasQuestion, unreadDone)) {
+        SessionBadgeKind.WORKING -> {
             val rot by rememberInfiniteTransition(label = "spin").animateFloat(
                 initialValue = 0f,
                 targetValue = 360f,
@@ -129,10 +129,10 @@ internal fun SessionStatusBadge(
             // 화살촉이 반시계 방향이므로 반대로 회전
             StatusIcon("진행 중", Color(0xFF3B82F6), SpinnerMark, rotation = -rot)
         }
-        last?.isError == true -> StatusIcon("오류", Color(0xFFEF4444), ExclaimMark)
-        hasQuestion -> StatusIcon("질문", Color(0xFFF59E0B), QuestionMark)
-        unreadDone -> StatusIcon("완료", Color(0xFF22C55E), CheckMark)
-        else -> StatusIcon("대기", Color(0xFF8B90A5), MoonMark)
+        SessionBadgeKind.ERROR -> StatusIcon("오류", Color(0xFFEF4444), ExclaimMark)
+        SessionBadgeKind.QUESTION -> StatusIcon("질문", Color(0xFFF59E0B), QuestionMark)
+        SessionBadgeKind.DONE_NEW -> StatusIcon("완료(새 결과)", Color(0xFF22C55E), CheckMark)
+        SessionBadgeKind.IDLE -> StatusIcon("확인함·대기", Color(0xFF8B90A5), MoonMark)
     }
 }
 
@@ -158,11 +158,12 @@ internal fun FolderStatusBadge(
             val last = sess.messages.lastOrNull()
             val isWorking = isSessionWorking(sess, sendingMap[sess.id] == true)
             val hasQ = hasPendingQuestion(sess, isWorking, sess.id in webQuestionMap)
-            when {
-                isWorking -> hasWorking = true
-                last?.isError == true -> hasError = true
-                hasQ -> hasQuestion = true
-                unreadDoneSessions[sess.id] == true -> hasUnread = true
+            when (sessionBadgeKind(isWorking, last?.isError == true, hasQ, unreadDoneSessions[sess.id] == true)) {
+                SessionBadgeKind.WORKING -> hasWorking = true
+                SessionBadgeKind.ERROR -> hasError = true
+                SessionBadgeKind.QUESTION -> hasQuestion = true
+                SessionBadgeKind.DONE_NEW -> hasUnread = true
+                SessionBadgeKind.IDLE -> {}
             }
         }
         buildList {

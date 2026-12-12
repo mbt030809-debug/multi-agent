@@ -74,7 +74,10 @@ class ChatRunnerTest {
         override fun enabledConnections() = listOf(conn)
         override fun projectFor(session: AgentSession) = projects.getValue(session.projectId)
         override fun projectContextOn() = contextOn
-        override fun currentActiveSessionId() = "다른 세션"
+        var activeId = "다른 세션"
+        var foreground = true
+        override fun currentActiveSessionId() = activeId
+        override fun isAppForeground() = foreground
         override fun toast(message: String, long: Boolean) {}
         override fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) { notices.add(title) }
         override fun recordReplyUsage(conn: AiConnection, reply: AgentReply) { usage.add(reply) }
@@ -132,6 +135,48 @@ class ChatRunnerTest {
     }
 
     private suspend fun until(condition: () -> Boolean) = withTimeout(5000L) { while (!condition()) yield() }
+
+    private suspend fun finishOne(f: Fixture, scope: CoroutineScope) {
+        f.runner.send(f.session, api, "짧은 질문")
+        until { f.direct.replies.size == 1 }
+        f.direct.replies[0].complete(AgentReply("답"))
+        until { f.state.sendingMap["s"] == false }
+    }
+
+    @Test
+    fun userPromptHeldWhileSendingGoesBeforeQueuedRetryMarkers() = runBlocking {
+        val marker = retryQueueText(listOf("가"), listOf("s1"))
+        val f = Fixture(this, api, initial = AgentSession(id = "s", projectId = "p", title = "t", connectionId = api.id, queuedPrompts = listOf(marker)))
+        f.state.queuedPromptsMap["s"] = listOf(marker)
+        f.state.sendingMap["s"] = true
+        f.runner.send(f.session, api, "새 글")
+        assertEquals(listOf("새 글", marker), f.runner.queueOf("s"))
+        f.state.sendingMap["s"] = false
+    }
+
+    @Test
+    fun finishedAnswerOfSessionNotInViewIsMarkedAsNewResult() = runBlocking {
+        val f = Fixture(this, api)
+        finishOne(f, this)
+        assertEquals(true, f.state.unreadDoneSessions["s"])
+    }
+
+    @Test
+    fun finishedAnswerOfSessionBeingWatchedIsNotMarked() = runBlocking {
+        val f = Fixture(this, api)
+        f.env.activeId = "s"
+        finishOne(f, this)
+        assertEquals(null, f.state.unreadDoneSessions["s"])
+    }
+
+    @Test
+    fun finishedAnswerWhileAppIsInBackgroundIsMarkedEvenIfSessionIsSelected() = runBlocking {
+        val f = Fixture(this, api)
+        f.env.activeId = "s"
+        f.env.foreground = false
+        finishOne(f, this)
+        assertEquals(true, f.state.unreadDoneSessions["s"])
+    }
 
     @Test
     fun afterSwitchingAiTheFirstSendCarriesTranscriptOnceThenStops() = runBlocking {
@@ -455,6 +500,25 @@ class ChatRunnerTest {
         assertEquals("", f.session.pendingRequestId)
         assertTrue(f.env.notices.any { it.contains("응답 완료") })
         assertEquals(1, f.direct.requests.size)
+    }
+
+    @Test
+    fun reattachOfFolderMainShowsReadableAnswerInsteadOfPlanJson() = runBlocking {
+        val main = interruptedBridgeSession("req_m").copy(isFolderMain = true)
+        val f = Fixture(this, bridge, initial = main)
+        f.runner.reattach(f.session, bridge)
+        until { f.direct.replies.size == 1 }
+        f.direct.replies[0].complete(AgentReply("""{"summary":"요약","assignments":[],"directAnswer":"직접 답입니다"}"""))
+        until { f.state.sendingMap["s"] == false }
+        assertEquals(listOf("강제설치", "직접 답입니다"), f.texts)
+        // 서브에게 나누려던 배분이 되받아지면 JSON 이 아니라 못 보냈다는 안내
+        val g = Fixture(this, bridge, initial = main)
+        g.runner.reattach(g.session, bridge)
+        until { g.direct.replies.size == 1 }
+        g.direct.replies[0].complete(AgentReply("""{"summary":"둘에게 배분","assignments":[{"sessionId":"w1","task":"일"}],"directAnswer":""}"""))
+        until { g.state.sendingMap["s"] == false }
+        assertTrue(g.texts.last().startsWith("⚠️ 앱이 다시 시작되는 사이 도착한 메인의 배분"))
+        assertFalse(g.texts.last().contains("assignments"))
     }
 
     @Test
