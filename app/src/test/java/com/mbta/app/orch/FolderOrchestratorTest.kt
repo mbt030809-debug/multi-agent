@@ -1125,9 +1125,12 @@ class FolderOrchestratorTest {
     @Test
     fun reconcileNoteWaitsBehindTheUsersQueuedInstruction() = runBlocking {
         val chart = FlowChart(steps = listOf(FlowStep(id = "s1", title = "가", tasks = listOf(FlowTask("w1", "일", FLOW_RUNNING, "r0")))))
-        val w1 = session("w1").copy(messages = listOf(dispatched("일"), reply("끝")))
+        // 재시작 직후 서브는 '확인 중' 줄이고(진행 기록 유지), 그 뒤 새로 읽어 온 결과가 들어온 상황
+        val ph = ChatMessage(id = "p", role = MessageRole.ASSISTANT, content = "⏳ 배분된 작업을 실행 중...")
+        val done = listOf(dispatched("일"), reply("끝"))
         val main = orchMain(chart).copy(queuedPrompts = listOf("사용자 새 지시"))
-        val f = Fixture(listOf(main, w1), mutableMapOf(), api, this)
+        val f = Fixture(listOf(main, session("w1").copy(messages = listOf(dispatched("일"), ph), cliSessionId = "cli-1")), mutableMapOf(), api, this)
+        f.repo.updateSession("w1") { it.copy(messages = done) }
         f.state.queuedPromptsMap["m"] = listOf("사용자 새 지시")
         f.orch.reconcileRunning()
         // 사용자 글이 먼저 나가고, 자동 결과는 줄 뒤에 남음
