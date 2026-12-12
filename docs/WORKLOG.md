@@ -43,6 +43,14 @@
 
 ## 작업 기록
 
+### 2026-12-12: 폴더 메인의 직접 답이 JSON 원문으로 보이던 문제 (버전 그대로, 커밋 전)
+
+- 증상: 질문 카드 선택지("지금 바로 main에 합치는 PR 만들기")를 보냈더니 메인의 직접 답(assignments 비고 directAnswer 만 있음)이 directAnswer 글이 아니라 `{"summary":…` JSON 원문 한 덩어리로, 끝 `\n\n"}` 앞에서 질문 표식만 빠진 채 보임
+- **확정한 것(코드·실험)**: ① 원문(~/.cache/bhtest/raw_directanswer_pr34.json)은 유효한 JSON 이고 `parsePlanJson`·`planFormatError`·`planHasAssignments` 경로(`FolderOrchestrator.kt` run, 계획 단계)는 이 입력에서 directAnswer 글을 보임(질문 표식은 JSON 이스케이프가 풀려 정상 형식이 됨) — 이 경로가 원인이 아님. 단위 시험으로 고정 ② 화면에 보인 모양(JSON 시작, 끝 `\n\n"}`, 표식만 사라짐)은 **JSON 원문이 말풍선 글이 되고** 표시 단계가 이스케이프된 표식(`<<ASK>>{\"question\"…}<</ASK>>`)을 정규식(`askMarkerRegex`)으로 지운 결과와 정확히 같음(파이썬으로 같은 정규식을 돌려 확인, 카드 JSON 은 `\"` 때문에 읽히지 않아 카드도 안 생김) ③ 원문이 그대로 메시지가 될 수 있는 코드 경로 셋을 찾음: (a) `ChatRunner.reattach`(`chat/ChatRunner.kt` 답 쓰는 곳 `reply.text` 그대로) — 메인이 CLI 에 계획을 묻는 중 앱이 종료·재시작되면 되받기가 그 JSON 을 그대로 씀. 설치로 앱이 자주 종료된 날과 맞음 (b) `MainScreen.applyFetched` → `RemoteMerge.merge` — 메인의 CLI 기록은 사용자 글 자리에 배분 요청 전문, 답 자리에 배분 JSON 원문이 있어, 열기·복귀 때 새로고침이 앱의 답(직접 답·카드·요약)을 기록의 답으로 바꿈(기록에서 읽은 답은 앱의 답과 다르면 교체하는 규칙) (c) `FolderOrchestrator` 취합 단계에서 메인이 JSON 으로 답하면 `finalAns` 를 그대로 보고로 씀 + 계획 단계 마지막 대안 `planRaw`
+- **확정 못 한 것**: 이번 사건에서 a·b·c 중 실제로 어느 것이 일어났는지는 폰의 기록이 없어 구분하지 못함(셋 다 같은 모양을 만듦)
+- 고침: 순수 함수 `chat/MainReplyText.kt`(`readablePlanReply`: 배분 JSON 이면 직접 답, 없으면 summary / `mainReplyForDisplay`). (a) `reattach` 가 폴더 메인이면 `folderMainReattachText` 로 직접 답만 보이고, 서브에게 나누려던 배분이 되받아지면 "서브에게 보내지 못했습니다, 다시 지시" 안내(JSON 안 보임) (b) 폴더 메인에는 웹·CLI 기록 맞추기를 적용하지 않음(`RemoteMerge.appliesTo`) (c) 취합 보고와 계획 단계 대안에 `mainReplyForDisplay` 적용. 읽을 수 없는 JSON 은 지금처럼 ❌ 오류 문구. 디렉트 답의 `<<ASK>>` 는 그대로 질문 카드가 됨
+- 시험(Kotlin, CI 에서 돎): `MainReplyTextTest` 6건(원문 상수를 시험 안에 넣음: 이스케이프된 표식이 든 직접 답·표식 없는 직접 답·배분 있는 계획·JSON 이 아닌 글·되받기 글·기록 맞추기 제외·증상 재현), `FolderOrchestratorTest` 3건(원문 입력의 직접 답, 직접 답 변형, 취합 단계 JSON 답), `ChatRunnerTest` 1건(폴더 메인 되받기). 폰 확인 안 함
+
 ### 2026-12-12: 흐름도 '!' 원인(서브 막힘 판정)과 한도 초과 표시, 상단 세션 목록 위치 (버전 그대로, 커밋 전)
 
 - **'!' 원인(코드·기록으로 확인)**: 흐름도 단계 상태 `ATTENTION`(`!`)은 실패·정지·질문 대기뿐 아니라 서브가 `[결과] 막힘` 으로 끝낸 것(`subVerdict`→`finalStatus="error"`→`FLOW_FAILED`, `FolderOrchestrator.kt` 워커 블록)도 포함. 서브에게 보낸 지시문 `SUB_VERDICT_RULE` 이 "다 못 했거나 확인하지 못한 것이 있으면 완료라고 쓰지 않는다" 라고 해서, 서브가 이 환경에서 못 하는 Kotlin 컴파일·CI·폰 확인을 이유로 막힘을 씀 → 일이 끝났는데도 단계가 `!`. 실제로 이번 서브 답들이 그렇게 끝남. ❌ 카드는 별개로 한도 초과 오류("You've hit your 5-hour limit · resets 8:10am (UTC)")가 오류 글 그대로 실패로 처리된 것(분류 없음 → 사용자 조치로만 취급, 리셋 시각 안내 없음)

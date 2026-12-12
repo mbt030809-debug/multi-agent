@@ -737,6 +737,7 @@ fun MainScreen(
         val fetched = HandoffText.withoutSummaryExchange(raw)
         if (sendingMap[sessionId] == true) return
         val latest = sessions.find { it.id == sessionId } ?: return
+        if (!RemoteMerge.appliesTo(latest)) return
         val merged = RemoteMerge.merge(latest.messages, fetched) ?: return
         sessionRepo.update { list -> list.map { if (it.id == sessionId) it.copy(messages = merged) else it } }
     }

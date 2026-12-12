@@ -7,6 +7,7 @@ import com.mbta.app.chat.ChatRunState
 import com.mbta.app.chat.DeferredRound
 import com.mbta.app.chat.DEFERRED_RESUME_PREFIX
 import com.mbta.app.chat.RETRY_QUEUE_PREFIX
+import com.mbta.app.chat.mainReplyForDisplay
 import com.mbta.app.chat.queueWithoutRetrySteps
 import com.mbta.app.chat.isRetryQueueText
 import com.mbta.app.chat.retryIsAuto
@@ -587,7 +588,7 @@ class FolderOrchestrator(
                             ?: (if (unusable) "❌ 메인 배분의 sessionId 가 팀에 없거나 task 가 비어 있어 보내지 못했습니다($rewrites 번 다시 요청)." else null)
                             ?: parsedPlan?.directAnswer?.ifBlank { null }
                             ?: parsedPlan?.summary?.takeIf { it.isNotBlank() && !patch.isEmpty }
-                            ?: planRaw.ifBlank { "(응답 없음)" }
+                            ?: mainReplyForDisplay(planRaw).ifBlank { "(응답 없음)" }
                         state.activeJobs.remove(mainSession.id)
                         state.sendingMap[mainSession.id] = false
                         updatePlaceholder(direct, isErr = formatErr != null || unusable, inTok = totalIn, outTok = totalOut)
@@ -892,7 +893,7 @@ class FolderOrchestrator(
                 val nextPlan = finalAns.takeIf { mayContinue && finalErr == null && (planHasAssignments(it) || planFormatError(it) != null) }
                 currentView = currentView.copy(state = "done")
                 val reportText = if (nextPlan != null) "🔁 라운드 $round 취합 → 다음 배분 (라운드 ${round + 1}/$MAX_ROUNDS)"
-                    else finalErr?.let { e -> limitSourceOf(e, "")?.let { limitNotice(it) } ?: "❌ 취합 오류: $e" } ?: finalAns.ifBlank { "작업이 완료되었습니다." }
+                    else finalErr?.let { e -> limitSourceOf(e, "")?.let { limitNotice(it) } ?: "❌ 취합 오류: $e" } ?: mainReplyForDisplay(finalAns).ifBlank { "작업이 완료되었습니다." }
                 val finalBody = FolderPlanCodec.encode(currentView) + "\n\n" + reportText
                 state.folderActiveWorkerIds.remove(mainSession.id)
                 state.activeJobs.remove(mainSession.id)

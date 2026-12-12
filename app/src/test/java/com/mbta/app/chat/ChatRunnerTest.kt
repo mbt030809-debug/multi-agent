@@ -503,6 +503,25 @@ class ChatRunnerTest {
     }
 
     @Test
+    fun reattachOfFolderMainShowsReadableAnswerInsteadOfPlanJson() = runBlocking {
+        val main = interruptedBridgeSession("req_m").copy(isFolderMain = true)
+        val f = Fixture(this, bridge, initial = main)
+        f.runner.reattach(f.session, bridge)
+        until { f.direct.replies.size == 1 }
+        f.direct.replies[0].complete(AgentReply("""{"summary":"요약","assignments":[],"directAnswer":"직접 답입니다"}"""))
+        until { f.state.sendingMap["s"] == false }
+        assertEquals(listOf("강제설치", "직접 답입니다"), f.texts)
+        // 서브에게 나누려던 배분이 되받아지면 JSON 이 아니라 못 보냈다는 안내
+        val g = Fixture(this, bridge, initial = main)
+        g.runner.reattach(g.session, bridge)
+        until { g.direct.replies.size == 1 }
+        g.direct.replies[0].complete(AgentReply("""{"summary":"둘에게 배분","assignments":[{"sessionId":"w1","task":"일"}],"directAnswer":""}"""))
+        until { g.state.sendingMap["s"] == false }
+        assertTrue(g.texts.last().startsWith("⚠️ 앱이 다시 시작되는 사이 도착한 메인의 배분"))
+        assertFalse(g.texts.last().contains("assignments"))
+    }
+
+    @Test
     fun reattachWithoutPendingRequestDoesNothing() = runBlocking {
         val f = Fixture(this, bridge, initial = interruptedBridgeSession(""))
         f.runner.reattach(f.session, bridge)

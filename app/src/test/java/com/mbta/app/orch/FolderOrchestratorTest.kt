@@ -1054,6 +1054,53 @@ class FolderOrchestratorTest {
         assertTrue(limitNotice("hit your 5-hour limit · resets 8:10am (UTC)").contains("리셋(8:10am (UTC))"))
     }
 
+
+    /** 메인이 직접 답으로 돌려준 배분 JSON(실제 PR #34 합치기 답): directAnswer 안에 이스케이프된 질문 표식 */
+    private val directAnswerPlan = """{"summary":"orch-audit-20261212 를 main 에 합치는 PR 을 만들었습니다.","newWorkers":[],"assignments":[],"chart":{"add":[],"rename":[],"link":[]},"directAnswer":"PR #34 를 만들었습니다: https://github.com/mbt030809-debug/multi-agent/pull/34\n\n- **범위:** `main` 보다 5커밋 앞서 있고 뒤처진 것은 없습니다(test229~233). 합치기 충돌 여부는 GitHub 가 아직 계산 중이라 '알 수 없음'으로 나옵니다.\n- **검증:** 브랜치에서 수동으로 돌린 CI 에서 Kotlin 단위 테스트 351건, JS 시험 119건, 릴리즈 APK 빌드가 통과했습니다. 브리지 시험 61건도 통과했습니다. 폰에서는 확인하지 못했습니다.\n- **합치기는 하지 않았습니다.** `main` 에 합치면 CI 가 `v0.8.72-test233` 릴리즈를 만들어 앱 내 업데이트에 바로 뜹니다.\n- **합친 뒤 할 일:** `scripts/mbta-bridge.py` 도 바뀌었으니 Termux 에서 브리지를 다시 시작해야 서브 지침이 반영됩니다. 돌고 있는 오케가 끊길 수 있어 작업이 없을 때 하세요.\n- **APK:** /data/data/com.termux/files/home/storage/downloads/MbtA-0.8.72-test233.apk\n\n<<ASK>>{\"question\":\"PR #34 를 어떻게 할까요?\",\"multiSelect\":false,\"options\":[\"폰에서 확인한 뒤 내가 합치기\",\"지금 main 에 합치기 (릴리즈 v0.8.72-test233 생성됨)\",\"그대로 두기\"]}<</ASK>>"}"""
+
+    @Test
+    fun directAnswerShowsOnlyTheAnswerNotTheJson() = runBlocking {
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(directAnswerPlan))
+        val f = Fixture(listOf(session("m", main = true), session("w1")), script, api, this)
+        f.orch.run(f.s("m"), api, "지금 바로 main에 합치는 PR 만들기", "지금 바로 main에 합치는 PR 만들기")
+        until { f.state.sendingMap["m"] == false }
+        val shown = f.s("m").messages.last()
+        assertFalse(shown.isError)
+        assertTrue(shown.content.startsWith("PR #34 를 만들었습니다"))
+        assertFalse(shown.content.contains("\"summary\"") || shown.content.contains("\"assignments\"") || shown.content.contains("newWorkers"))
+        // 질문 표식은 정상 형식으로 남아 질문 카드가 됨
+        assertTrue(com.mbta.app.agent.askMarkerRegex.containsMatchIn(shown.content))
+        assertEquals(1, f.direct.requests.size)
+    }
+
+    @Test
+    fun directAnswerWithoutAskAndEmptyDirectAnswerSummaryAreReadable() = runBlocking {
+        val plain = """{"summary":"요약","newWorkers":[],"assignments":[],"chart":{"add":[],"rename":[],"link":[]},"directAnswer":"그냥 직접 답"}"""
+        val f = Fixture(listOf(session("m", main = true)), mutableMapOf("m" to mutableListOf<Any>(plain)), api, this)
+        f.orch.run(f.s("m"), api, "질문", "질문")
+        until { f.state.sendingMap["m"] == false }
+        assertEquals("그냥 직접 답", f.s("m").messages.last().content)
+        val noAnswer = """{"summary":"요약만 있음","assignments":[],"directAnswer":""}"""
+        val g = Fixture(listOf(session("m", main = true)), mutableMapOf("m" to mutableListOf<Any>(noAnswer)), api, this)
+        g.orch.run(g.s("m"), api, "질문", "질문")
+        until { g.state.sendingMap["m"] == false }
+        assertFalse(g.s("m").messages.last().content.contains("assignments"))
+    }
+
+    @Test
+    fun planWithAssignmentsStillRunsWorkersAndSummaryJsonIsReadable() = runBlocking {
+        // 배분이 있는 계획은 그대로 서브에게 가고, 취합 단계에서 메인이 JSON(직접 답)으로 답해도 원문이 보고로 나가지 않음
+        val summaryJson = """{"summary":"끝","assignments":[],"directAnswer":"모두 끝났습니다"}"""
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(onePlan, summaryJson), "w1" to mutableListOf("완료"))
+        val f = Fixture(listOf(session("m", main = true, chart = chartOf()), session("w1")), script, api, this)
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false }
+        assertEquals(1, f.direct.requests.count { it.sessionId == "w1" })
+        val report = f.s("m").messages.last().content
+        assertTrue(report.endsWith("모두 끝났습니다"))
+        assertFalse(report.contains("\"directAnswer\""))
+    }
+
 }
 
 private const val HANG = "__HANG__"
