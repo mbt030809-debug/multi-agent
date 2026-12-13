@@ -1,0 +1,54 @@
+package com.mbta.app.orch.v2
+
+import com.mbta.app.model.orch2.Rejection
+import com.mbta.app.model.orch2.Task
+import com.mbta.app.model.orch2.TaskState
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MainProtocolTest {
+    @Test
+    fun rotatesAtCallLimitOrContextSixtyPercent() {
+        assertFalse(shouldRotate(49, 0L))
+        assertTrue(shouldRotate(MAIN_CALL_LIMIT, 0L))
+        assertFalse(shouldRotate(3, 119_999L))
+        assertTrue(shouldRotate(3, 120_000L)) // 200,000 × 60%
+    }
+
+    @Test
+    fun freshPromptIncludesMemoryAndRecentChatButContinuingDoesNot() {
+        val tasks = listOf(Task(id = "t1", title = "정리", state = TaskState.RUNNING))
+        val fresh = buildMainPrompt(listOf("[사용자] #1: 안녕"), "규칙 A", tasks, listOf("사용자: 안녕"), fresh = true)
+        assertTrue(fresh.contains("규칙 A"))
+        assertTrue(fresh.contains("[최근 대화]"))
+        assertTrue(fresh.contains("- t1 | running | 정리"))
+        val cont = buildMainPrompt(listOf("[사용자] #2: 다음"), "규칙 A", tasks, listOf("사용자: 안녕"), fresh = false)
+        assertFalse(cont.contains("규칙 A"))
+        assertTrue(cont.contains("[사용자] #2: 다음"))
+    }
+
+    @Test
+    fun promptListsOnlyOpenTasks() {
+        val tasks = listOf(
+            Task(id = "t1", title = "열림", state = TaskState.QUEUED),
+            Task(id = "t2", title = "닫힘", state = TaskState.CLOSED),
+        )
+        val p = buildMainPrompt(emptyList(), "", tasks, emptyList(), fresh = false)
+        assertTrue(p.contains("열림"))
+        assertFalse(p.contains("닫힘"))
+    }
+
+    @Test
+    fun rejectionNoticeNamesIndexAndReason() {
+        val n = rejectionNotice(listOf(Rejection(1, "근거 메시지(src_msg_ids)가 없음")))
+        assertEquals("[액션 거부] #1: 근거 메시지(src_msg_ids)가 없음. 거부된 것을 빼고 다시 JSON 을 내라.", n)
+    }
+
+    @Test
+    fun mainSystemPromptSaysJsonAndNoTools() {
+        assertTrue(MAIN_SYSTEM_PROMPT.contains("\"say\""))
+        assertTrue(MAIN_SYSTEM_PROMPT.contains("도구를 쓰지 말고"))
+    }
+}

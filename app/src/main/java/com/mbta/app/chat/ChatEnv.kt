@@ -66,4 +66,6 @@ interface ChatEnv {
     suspend fun wikiSearch(query: String): String = ""
     /** 브리지 위키에 사실 한 줄 기록. 결과 안내 (실패면 이유) */
     suspend fun wikiRecord(record: WikiLookup.Record): String = ""
+    /** 오케 v2 진입점. null 이면 기존 경로만 쓴다 (기본) */
+    fun orchV2(): com.mbta.app.chat.v2.OrchV2Entry? = null
 }

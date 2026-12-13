@@ -16,6 +16,8 @@ object AppPrefs {
     private const val KEY_FLOW_COLLAPSED = "flow_chart_collapsed_folders"
     /** 개발자 · adb 진단 켜짐 키 (진단 장치가 값 변화를 바로 알아챔) */
     const val KEY_DEBUG_DIAG = "debug_adb_diag"
+    /** 오케 v2 전체 허용 (개발자 · adb 진단 구역, 기본 꺼짐). 폴더별 켜기는 세션의 orchV2 필드 */
+    const val KEY_ORCH_V2_ALLOWED = "orch_v2_allowed"
 
     /** 새 Gemini 세션을 만들 때 '태스크' 로 시작하기로 고른 세션 ID 들 */
     /** 프로젝트 흐름 차트를 접어 둔 폴더들 */
@@ -75,6 +77,12 @@ object AppPrefs {
         context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_RAW_VIEW, false)
     fun setRawViewEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_RAW_VIEW, enabled).apply()
+    }
+
+    fun isOrchV2Allowed(context: Context): Boolean =
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ORCH_V2_ALLOWED, false)
+    fun setOrchV2Allowed(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ORCH_V2_ALLOWED, enabled).apply()
     }
 
     /** 개발자 · adb 진단 (기본 꺼짐). 켜면 debug 패키지의 수신기·로그 버퍼가 만들어짐 */

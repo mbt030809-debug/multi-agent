@@ -1,0 +1,322 @@
+package com.mbta.app.orch.v2
+
+import com.mbta.app.chat.v2.OrchV2Host
+import com.mbta.app.data.OrchStore
+import com.mbta.app.data.TaskMeta
+import com.mbta.app.model.AgentSession
+import com.mbta.app.model.orch2.InboxAppended
+import com.mbta.app.model.orch2.OrchEvent
+import com.mbta.app.model.orch2.SlotGranted
+import com.mbta.app.model.orch2.Start
+import java.util.Collections
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** 메모리 저장소 (파일 없이 런타임 흐름만 시험) */
+private class MemStore : OrchStore {
+    val ev = Collections.synchronizedList(ArrayList<OrchEvent>())
+    val inboxes = HashMap<String, MutableList<String>>()
+    val metas = HashMap<String, TaskMeta>()
+    val chat = Collections.synchronizedList(ArrayList<String>())
+    var mem = ""
+    override fun events(): List<OrchEvent> = synchronized(ev) { ev.toList() }
+    override fun appendEvent(event: OrchEvent) { synchronized(ev) { ev.add(event) } }
+    override fun inbox(taskId: String): List<String> = synchronized(inboxes) { inboxes[taskId]?.toList() ?: emptyList() }
+    override fun appendInbox(taskId: String, text: String) { synchronized(inboxes) { inboxes.getOrPut(taskId) { ArrayList() }.add(text) } }
+    override fun meta(taskId: String): TaskMeta? = synchronized(metas) { metas[taskId] }
+    override fun writeMeta(taskId: String, meta: TaskMeta) { synchronized(metas) { metas[taskId] = meta } }
+    override fun memory(): String = mem
+    override fun writeMemory(text: String) { mem = text }
+    override fun appendChat(line: String) { chat.add(line) }
+    override fun recentChat(n: Int): List<String> = synchronized(chat) { chat.takeLast(n) }
+}
+
+private class FakeHost : OrchV2Host {
+    val assistant = Collections.synchronizedList(ArrayList<String>())
+    val notices = Collections.synchronizedList(ArrayList<String>())
+    override fun v2Allowed(): Boolean = true
+    override fun session(folderSessionId: String): AgentSession? = null
+    override fun appendUser(folderSessionId: String, text: String) {}
+    override fun appendAssistant(folderSessionId: String, text: String) { assistant.add(text) }
+    override fun notice(folderSessionId: String, text: String) { notices.add(text) }
+    override fun saveMainWebUrl(folderSessionId: String, url: String) {}
+}
+
+private fun done(summary: String = "완료") = TurnResult("""{"status":"done","summary":"$summary"}""", null, 10L, 5L, "c1")
+private fun needUser(q: String) = TurnResult("""{"status":"need_user","summary":"확인 필요","question":"$q"}""", null, 10L, 5L, "c1")
+private fun broken() = TurnResult("보고 없이 끝남", null, 1L, 1L, "c1")
+private fun failure() = TurnResult("", "boom", 0L, 0L, "c1")
+private fun mainSay(say: String, actions: String = "") = TurnResult("""{"say":"$say","actions":[$actions]}""", null, 10L, 5L, "m1")
+
+private class FakeWorker(private val replies: ArrayDeque<TurnResult>) : OrchWorkerPort {
+    val prompts = Collections.synchronizedList(ArrayList<String>())
+    val reattachFlags = Collections.synchronizedList(ArrayList<Boolean>())
+    /** 첫 호출만 이 시점까지 기다림 (턴 중 도착 시험) */
+    @Volatile var gateFirst: CompletableDeferred<Unit>? = null
+    /** 모든 호출이 기다리는 시점 (동시 실행 한도 시험) */
+    @Volatile var gateAll: CompletableDeferred<Unit>? = null
+
+    override suspend fun turn(prompt: String, meta: TaskMeta, reattach: Boolean): TurnResult {
+        prompts.add(prompt)
+        reattachFlags.add(reattach)
+        val first = synchronized(this) { if (prompts.size == 1) gateFirst else null }
+        first?.await()
+        gateAll?.await()
+        return synchronized(replies) { replies.removeFirstOrNull() } ?: done()
+    }
+}
+
+private class FakeMain(private val replies: ArrayDeque<TurnResult>) : OrchMainPort {
+    val prompts = Collections.synchronizedList(ArrayList<String>())
+    @Volatile var gate: CompletableDeferred<Unit>? = null
+
+    override suspend fun turn(prompt: String, cliSessionId: String): TurnResult {
+        prompts.add(prompt)
+        gate?.await()
+        return synchronized(replies) { replies.removeFirstOrNull() } ?: mainSay("")
+    }
+}
+
+private fun waitUntil(timeoutMs: Long = 5_000L, cond: () -> Boolean) {
+    val end = System.currentTimeMillis() + timeoutMs
+    while (!cond()) {
+        if (System.currentTimeMillis() > end) throw AssertionError("시간 초과")
+        Thread.sleep(5)
+    }
+}
+
+private class Rig(
+    val store: MemStore = MemStore(),
+    val worker: FakeWorker = FakeWorker(ArrayDeque()),
+    val main: FakeMain = FakeMain(ArrayDeque()),
+    val host: FakeHost = FakeHost(),
+) {
+    val scope = CoroutineScope(Dispatchers.Default)
+    fun runtime(): OrchRuntime = OrchRuntime(
+        folderId = "f1",
+        store = store,
+        worker = worker,
+        main = main,
+        router = Router(object : RouterBackend {
+            override suspend fun complete(system: String, user: String): String = """{"route":"chat","conf":0.9}"""
+        }),
+        host = host,
+        scope = scope,
+        workDirOf = { "/tmp/work/$it" },
+        workerRetryDelaysMs = longArrayOf(1L, 1L),
+        mainRetryDelaysMs = longArrayOf(1L, 1L, 1L),
+    )
+}
+
+class OrchRuntimeTest {
+    @Test
+    fun newMessageStartsWorkerWithoutCallingMain() = runBlocking {
+        val rig = Rig(worker = FakeWorker(ArrayDeque()))
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("/new 파일 정리")
+        waitUntil { rig.worker.prompts.size == 1 }
+        assertTrue(rig.worker.prompts[0].contains("파일 정리"))
+        assertEquals(0, rig.main.prompts.size)
+        assertTrue(rig.host.notices.any { it.contains("작업 시작됨: t1") })
+    }
+
+    @Test
+    fun busyMainDoesNotBlockNewTask() = runBlocking {
+        val rig = Rig()
+        rig.main.gate = CompletableDeferred()
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("그냥 질문") // 규칙으로 못 정함 → 메인 (메인은 기다림)
+        waitUntil { rig.main.prompts.size == 1 }
+        rt.onUserMessage("/new 새 작업")
+        waitUntil { rig.worker.prompts.size == 1 }
+        rig.main.gate?.complete(Unit)
+    }
+
+    @Test
+    fun needUserThenFollowResumesSameSession() = runBlocking {
+        val worker = FakeWorker(ArrayDeque(listOf(needUser("어느 파일?"), done())))
+        val main = FakeMain(ArrayDeque(listOf(mainSay("어느 파일인가요?"))))
+        val rig = Rig(worker = worker, main = main)
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("/new 정리")
+        waitUntil { rig.host.assistant.contains("어느 파일인가요?") }
+        assertTrue(rt.dumpNow().any { it.startsWith("t1 waiting_user") })
+        rt.onUserMessage("/t1 a.txt")
+        waitUntil { worker.prompts.size == 2 }
+        assertTrue(worker.prompts[1].contains("a.txt"))
+        waitUntil { rt.dumpNow().any { it.startsWith("t1 done") } }
+    }
+
+    @Test
+    fun messageArrivingDuringTurnMakesTaskQueuedNotDone() = runBlocking {
+        val worker = FakeWorker(ArrayDeque(listOf(done("첫 번째"), done("두 번째"))))
+        worker.gateFirst = CompletableDeferred()
+        val rig = Rig(worker = worker)
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("/new 작업")
+        waitUntil { worker.prompts.size == 1 }
+        rt.onUserMessage("/t1 추가 요청") // 턴 도중 도착
+        worker.gateFirst?.complete(Unit)
+        waitUntil { worker.prompts.size == 2 }
+        assertTrue(worker.prompts[1].contains("추가 요청"))
+        waitUntil { rt.dumpNow().any { it.startsWith("t1 done") } }
+    }
+
+    @Test
+    fun brokenReportTwiceGoesToRetryingThenRecovers() = runBlocking {
+        val worker = FakeWorker(ArrayDeque(listOf(broken(), broken(), done())))
+        val rig = Rig(worker = worker)
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("/new 보고 시험")
+        waitUntil { worker.prompts.size >= 3 }
+        assertTrue(worker.prompts[1].contains("보고 형식이 맞지 않았다"))
+        waitUntil { rt.dumpNow().any { it.startsWith("t1 done") && it.contains("attempts=1") } }
+    }
+
+    @Test
+    fun thirdProcessFailureMarksFailedAndNotifiesMain() = runBlocking {
+        val worker = FakeWorker(ArrayDeque(listOf(failure(), failure(), failure())))
+        val rig = Rig(worker = worker)
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("/new 실패 시험")
+        waitUntil { rt.dumpNow().any { it.startsWith("t1 failed") } }
+        assertEquals(3, worker.prompts.size)
+        waitUntil { rig.main.prompts.any { it.contains("[작업 실패] t1") } }
+    }
+
+    @Test
+    fun budgetOverrunFailsTask() = runBlocking {
+        val huge = TurnResult("""{"status":"done","summary":"많이 씀"}""", null, 3_000_000L, 0L, "c1")
+        val rig = Rig(worker = FakeWorker(ArrayDeque(listOf(huge))))
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("/new 예산 시험")
+        waitUntil { rt.dumpNow().any { it.startsWith("t1 failed") } }
+    }
+
+    @Test
+    fun restartRecoversStateFromEvents() = runBlocking {
+        val worker = FakeWorker(ArrayDeque(listOf(needUser("질문"))))
+        val rig = Rig(worker = worker)
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("/new 복구 시험")
+        waitUntil { rt.dumpNow().any { it.startsWith("t1 waiting_user") } }
+        val eventsBefore = rig.store.events().size
+        // 앱을 껐다 켠 것처럼 같은 저장소로 새 런타임
+        val again = Rig(store = rig.store, worker = FakeWorker(ArrayDeque())).runtime()
+        again.start()
+        assertTrue(again.dumpNow().any { it.startsWith("t1 waiting_user") })
+        assertEquals(0, FakeWorker(ArrayDeque()).prompts.size)
+        assertEquals(eventsBefore, rig.store.events().size)
+    }
+
+    @Test
+    fun runningTaskIsReattachedAfterRestart() = runBlocking {
+        val store = MemStore()
+        store.appendInbox("t1", "작업 글")
+        store.appendEvent(Start(1L, "t1", "제목"))
+        store.appendEvent(InboxAppended(2L, "t1"))
+        store.appendEvent(SlotGranted(3L, "t1"))
+        val worker = FakeWorker(ArrayDeque(listOf(done())))
+        val rig = Rig(store = store, worker = worker)
+        val rt = rig.runtime()
+        rt.start()
+        waitUntil { rt.dumpNow().any { it.startsWith("t1 done") } }
+        assertEquals(listOf(true), worker.reattachFlags.toList())
+    }
+
+    @Test
+    fun concurrentWorkersAreCappedAtThree() = runBlocking {
+        val worker = FakeWorker(ArrayDeque())
+        worker.gateAll = CompletableDeferred()
+        val rig = Rig(worker = worker)
+        val rt = rig.runtime()
+        rt.start()
+        repeat(4) { rt.onUserMessage("/new 작업 $it") }
+        waitUntil { worker.prompts.size == 3 }
+        Thread.sleep(50)
+        assertEquals(3, worker.prompts.size)
+        assertTrue(rt.dumpNow().any { it.startsWith("t4 queued") })
+        worker.gateAll?.complete(Unit)
+        waitUntil { worker.prompts.size == 4 }
+    }
+
+    @Test
+    fun rejectedMainActionRetriesOnceWithoutShowingSay() = runBlocking {
+        // start_task 에 근거 메시지(src_msg_ids)가 없어 거부 → 거부 알림으로 한 번 더 부름
+        val main = FakeMain(ArrayDeque(listOf(
+            mainSay("시작할게요", """{"action":"start_task","title":"x","src_msg_ids":[]}"""),
+            mainSay("다시 말씀드릴게요"),
+        )))
+        val rig = Rig(main = main)
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("그냥 질문")
+        waitUntil { main.prompts.size == 2 }
+        assertTrue(main.prompts[1].contains("[액션 거부]"))
+        waitUntil { rig.host.assistant.contains("다시 말씀드릴게요") }
+        assertFalse(rig.host.assistant.contains("시작할게요"))
+    }
+
+    @Test
+    fun mainStartTaskCarriesOriginalMessageToWorker() = runBlocking {
+        val main = FakeMain(ArrayDeque(listOf(
+            mainSay("맡겼어요", """{"action":"start_task","title":"정리","note":"줄여 줘","src_msg_ids":[1]}"""),
+        )))
+        val rig = Rig(main = main)
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("그냥 질문 원문")
+        waitUntil { rig.worker.prompts.size == 1 }
+        assertTrue(rig.worker.prompts[0].contains("그냥 질문 원문"))
+        assertTrue(rig.worker.prompts[0].contains("줄여 줘"))
+    }
+
+    @Test
+    fun approvalIsRecordedButNotExecutedWhileDisabled() = runBlocking {
+        val worker = FakeWorker(ArrayDeque(listOf(
+            TurnResult("""{"status":"need_approval","summary":"배포 필요","step":"deploy"}""", null, 1L, 1L, "c1"),
+            done("배포 뒤 마침"),
+        )))
+        val main = FakeMain(ArrayDeque(listOf(
+            mainSay("", ""),
+            mainSay("승인할게요", """{"action":"approve","task_id":"t1","step_id":"deploy"}"""),
+        )))
+        val rig = Rig(worker = worker, main = main)
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("/new 배포 시험")
+        waitUntil { rt.dumpNow().any { it.startsWith("t1 waiting_approval") } }
+        waitUntil { rig.main.prompts.any { it.contains("[워커 보고] t1 승인 필요") } }
+        rt.onUserMessage("승인해 줘") // 승인 단어 → 메인이 판단 (approve 액션)
+        // 승인 메인 답 (승인 알림 제외) — 자동 실행은 꺼져 있어 안내만
+        waitUntil { rig.host.notices.any { it.contains("자동 실행이 꺼져 있어") } }
+        waitUntil { worker.prompts.size == 2 }
+        assertTrue(worker.prompts[1].contains("직접 실행"))
+    }
+
+    @Test
+    fun memoryWriteAppendsToMemoryFile() = runBlocking {
+        val main = FakeMain(ArrayDeque(listOf(
+            mainSay("기억할게요", """{"action":"memory_write","op":"append","text":"규칙 A"}"""),
+        )))
+        val rig = Rig(main = main)
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("규칙을 기억해")
+        waitUntil { rig.store.mem.contains("규칙 A") }
+    }
+}

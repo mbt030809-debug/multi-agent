@@ -78,6 +78,13 @@
 | 오케 v2 메시지 분류 규칙·배분 순서·보류 (순수) | `chat/v2/RouteRules.kt` | 유지 | S3 (화면 연결 없음) |
 | 오케 v2 라우터 (호출·답 읽기·제한 시간) | `orch/v2/Router.kt`, `orch/v2/RouterProbe.kt`, `orch/v2/BridgeRouterBackend.kt` (브리지 `/claude`, haiku) | 유지 (백엔드만 바꿔 끼움) | S3 (화면 연결 없음) |
 | adb 측정 `route_probe` (라우터 지연·준수율) | `debug/RouteProbeCommand.kt` (debug 패키지 안에서만 씀), 기기 쪽 `scripts/adb_selftest.py` 8번(`--only 8` 로만) | 측정 뒤 유지 또는 제거 | S1 |
+| 오케 v2 런타임 (한 폴더: 배분·워커 실행·메인 호출·재시도·재생 복구) | `orch/v2/OrchRuntime.kt` (저장은 `data/OrchStore.kt` 인터페이스) | 유지 | S4–S6 |
+| 오케 v2 워커·메인 프로토콜 (워커 브리프·보고 읽기, 메인 입력·교체 조건) | `orch/v2/WorkerProtocol.kt`, `orch/v2/MainProtocol.kt` | 유지 | S4–S5 |
+| 오케 v2 엔진 (폴더 메인마다 런타임, AgentGateway 연결 창구) | `orch/v2/OrchV2Engine.kt` | 유지 | S4 |
+| 오케 v2 진입점 (인터페이스·화면 창구) | `chat/v2/OrchV2Entry.kt`, 분기 `chat/ChatRunner.kt` `send` 한 줄, `chat/ChatEnv.kt` `orchV2()`, 엔진 생성 `ui/MainScreen.kt` | 유지 | S4 |
+| 오케 v2 저장소 (폴더별 events.jsonl·inbox·tasks·memory·chat) | `data/OrchStore.kt` | 유지 | S4 |
+| 오케 v2 전체 허용 스위치 (기본 꺼짐) | `data/AppPrefs.kt` `isOrchV2Allowed`, 설정 `개발자 · adb 진단` 구역 | 유지 | S4 |
+| 오케 v2 폴더별 켜기 (기본 꺼짐) | `model/ProjectSession.kt` `AgentSession.orchV2`, adb `v2-on`·`v2-off`·`v2-status` (`debug/DebugCommands.kt`) | 유지 | S4 |
 
 ## 의존 방향
 

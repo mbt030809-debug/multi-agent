@@ -518,6 +518,32 @@ fun MainScreen(
 
 
     // 일반 대화 러너가 화면 값·안드로이드 기능을 읽는 통로 (값은 호출 시점의 최신 값)
+    // 오케 v2 (기능 플래그 꺼짐이 기본): 화면이 채우는 창구와 진입점 한 개. 세션 변경은 화면 스레드에서만 일어난다
+    val orchV2Host = remember {
+        object : com.mbta.app.chat.v2.OrchV2Host {
+            override fun v2Allowed(): Boolean = com.mbta.app.data.AppPrefs.isOrchV2Allowed(context)
+            override fun session(folderSessionId: String): AgentSession? = sessionRepo.sessions.firstOrNull { it.id == folderSessionId }
+            override fun appendUser(folderSessionId: String, text: String) {
+                sessionRepo.updateSession(folderSessionId) { s ->
+                    s.copy(messages = s.messages + com.mbta.app.model.ChatMessage(id = "msg_${java.util.UUID.randomUUID()}", role = com.mbta.app.model.MessageRole.USER, content = text))
+                }
+            }
+            override fun appendAssistant(folderSessionId: String, text: String) {
+                sessionRepo.updateSession(folderSessionId) { s ->
+                    s.copy(messages = s.messages + com.mbta.app.model.ChatMessage(id = "msg_${java.util.UUID.randomUUID()}", role = com.mbta.app.model.MessageRole.ASSISTANT, content = text))
+                }
+            }
+            override fun notice(folderSessionId: String, text: String) {
+                sessionRepo.updateSession(folderSessionId) { s ->
+                    s.copy(messages = s.messages + com.mbta.app.model.ChatMessage(id = "msg_${java.util.UUID.randomUUID()}", role = com.mbta.app.model.MessageRole.ASSISTANT, content = text, agentName = "오케"))
+                }
+            }
+            override fun saveMainWebUrl(folderSessionId: String, url: String) {
+                sessionRepo.updateSession(folderSessionId) { s -> s.copy(webConversationUrl = url) }
+            }
+        }
+    }
+    val orchV2Engine = remember { com.mbta.app.orch.v2.OrchV2Engine(context.filesDir, orchV2Host, gateway, scope) }
     val chatEnv = object : ChatEnv {
         override fun connectionList(): List<AiConnection> = connections
         override fun enabledConnections(): List<AiConnection> = connections.filter { it.enabled }
@@ -525,6 +551,7 @@ fun MainScreen(
         override fun projectContextOn(): Boolean = true
         override fun a2uiAutoPromptOn(): Boolean = com.mbta.app.data.AppPrefs.isA2UiAutoPromptEnabled(context)
         override fun autoInferRoleOnReply(): Boolean = true
+        override fun orchV2(): com.mbta.app.chat.v2.OrchV2Entry? = orchV2Engine
         override fun currentActiveSessionId(): String = activeSessionId
         override fun isSessionInView(sessionId: String): Boolean = activeSessionId == sessionId && activeFolderKey == null && isAppForegroundState
         override fun isAppForeground(): Boolean = isAppForegroundState

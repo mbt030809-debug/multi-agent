@@ -43,6 +43,15 @@
 
 ## 작업 기록
 
+### 2026-12-13: 오케 v2 S4–S6 구현 (기능 플래그 꺼짐이 기본, 폰 확인 없음)
+- 추가: `orch/v2/OrchRuntime.kt`(한 폴더 런타임), `WorkerProtocol.kt`·`MainProtocol.kt`(순수 함수와 상수 프롬프트), `OrchV2Engine.kt`(폴더 메인마다 런타임, AgentGateway 창구), `chat/v2/OrchV2Entry.kt`(진입·화면 창구 인터페이스), `data/OrchStore.kt`(파일 저장소)
+- 연결: `chat/ChatRunner.kt` `send()` 분기 한 줄, `chat/ChatEnv.kt` `orchV2()`(기본 null), `ui/MainScreen.kt` 엔진 생성과 창구, `model/ProjectSession.kt` `AgentSession.orchV2`(기본 false), `data/AppPrefs.kt` 전체 허용, `ui/SettingsScreen.kt` 개발자 구역 스위치, `debug/DebugCommands.kt` `v2-on`·`v2-off`·`v2-status`
+- 시험 추가: `OrchRuntimeTest`(14), `WorkerProtocolTest`, `MainProtocolTest`, `FileOrchStoreTest`, `ChatRunnerTest` 2개(기능 꺼짐 기존 경로, 응답 중 v2 수신). 경계 시험에 v2 연결 지점 목록과 분기 한 곳 검사 추가
+- Termux 에서 확인: JS·경계 128 통과, 브리지 시험 통과, selftest 통과. Kotlin 컴파일·단위 시험은 이 환경에서 못 함(CI 확인 필요)
+- 미완: worktree 격리, 멈춤 감지, 한도 자동 재개, 워커 취소의 브리지 중지, 흐름도 대응 함수, 메인 입력의 변경분만 전달 (자세한 목록은 `docs/ORCH_V2.md` 10-2)
+- 승인 실행은 비활성 기본 구현만 (`DisabledApprovedCommandRunner`): 브리지 `/exec` 인증 문제가 해결되기 전에는 실행 경로를 열지 않음
+
+
 ### 2026-12-13: 오케 v2 S1–S3 (순수 코드, 화면·기존 흐름 연결 없음)
 - 추가: `model/orch2`(작업 9상태·이벤트·전이 함수·재생·행동 검사·JSON), `chat/v2/RouteRules.kt`(규칙 분류·배분 순서·보류·동시성·라우터 호출 여부), `orch/v2`(`Router`·`RouterProbe`·`BridgeRouterBackend`), `debug/RouteProbeCommand.kt`(adb `route_probe`), `scripts/adb_selftest.py` 8번(라우터 측정, 기본 실행에 안 들어감)
 - 시험 추가: Kotlin 단위 시험 6개 파일(CI 에서만 실행: `model/orch2`·`chat/v2`·`orch/v2`). 경계 시험 4개 추가(순수 계층 안드로이드 금지, v2 는 기존 흐름에서 부르지 않음). 파이썬 `scripts/adb_selftest.py` 판정 시험 추가
