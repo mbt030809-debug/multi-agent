@@ -338,5 +338,74 @@ class WikiGitSync(unittest.TestCase):
         self.assertEqual(sorted(f for f in os.listdir(self.wiki) if f.endswith(".tmp")), [])
 
 
+class WikiNestedAndMarkdown(unittest.TestCase):
+    """카파시 LLM Wiki 구조(하위 폴더 + 일반 마크다운 문서) 연동 시험"""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.old_dir = bridge.WIKI_DIR
+        bridge.WIKI_DIR = os.path.join(self.tmp.name, "llm-wiki", "wiki")
+        os.makedirs(os.path.join(bridge.WIKI_DIR, "projects"), exist_ok=True)
+        os.makedirs(os.path.join(bridge.WIKI_DIR, "concepts"), exist_ok=True)
+        with open(os.path.join(bridge.WIKI_DIR, "index.md"), "w", encoding="utf-8") as fh:
+            fh.write("# LLM Wiki Index\n\n- [[MbtA]] — 모바일 앱\n- [[keyboard]] — 키보드\n")
+        with open(os.path.join(bridge.WIKI_DIR, "projects", "MbtA.md"), "w", encoding="utf-8") as fh:
+            fh.write("# MbtA (모바일 AI 멀티세션 앱)\n\n- **관련 문서**: [[workflow-and-rules]]\n- 브릿지 포트 8765 사용\n")
+        with open(os.path.join(bridge.WIKI_DIR, "projects", "keyboard.md"), "w", encoding="utf-8") as fh:
+            fh.write("# Keyboard\n\n- 3D 유리효과 둥글기 0.9f\n")
+        with open(os.path.join(bridge.WIKI_DIR, "concepts", "workflow-and-rules.md"), "w", encoding="utf-8") as fh:
+            fh.write("# 규칙\n\n- 전역지침 요약\n")
+        os.environ["MBTA_WIKI_GIT"] = "0"
+
+    def tearDown(self):
+        os.environ.pop("MBTA_WIKI_GIT", None)
+        bridge.WIKI_DIR = self.old_dir
+        self.tmp.cleanup()
+
+    def test_하위폴더_목록_읽기_링크_역링크(self):
+        names = [p["name"] for p in bridge.wiki_pages()]
+        self.assertEqual(names, ["concepts/workflow-and-rules", "index", "projects/MbtA", "projects/keyboard"])
+        # basename([[MbtA]] 링크 클릭)과 상대경로 모두 열림
+        p1 = bridge.wiki_page("MbtA")
+        p2 = bridge.wiki_page("projects/MbtA")
+        self.assertIsNotNone(p1)
+        self.assertEqual(p1["name"], "projects/MbtA")
+        self.assertEqual(p1, p2)
+        self.assertIn("workflow-and-rules", p1["links"])
+        self.assertIn("index", p1["backlinks"])
+        self.assertIn("역링크: index", bridge.wiki_read("MbtA"))
+        # 경로 탈출은 여전히 차단
+        self.assertIsNone(bridge.wiki_page("projects/../../etc/passwd"))
+
+    def test_일반_마크다운_검색과_페이지명_검색(self):
+        out = bridge.wiki_search("둥글기")
+        self.assertIn("projects/keyboard", out)
+        self.assertIn("0.9f", out)
+        # 본문에 없는 페이지 이름 검색도 페이지를 찾음
+        by_name = bridge.wiki_search("workflow-and-rules")
+        self.assertIn("concepts/workflow-and-rules", by_name)
+
+    def test_기존_하위폴더_페이지에_사실_기록(self):
+        bridge.wiki_record("MbtA", "새 결정", "테스트")
+        self.assertFalse(os.path.exists(os.path.join(bridge.WIKI_DIR, "MbtA.md")))
+        with open(os.path.join(bridge.WIKI_DIR, "projects", "MbtA.md"), encoding="utf-8") as fh:
+            content = fh.read()
+        self.assertIn("[f1] 새 결정 | 출처: 테스트", content)
+
+    def test_기본_위키_경로는_llm_wiki_우선(self):
+        fake_home = os.path.join(self.tmp.name, "home")
+        llm_wiki = os.path.join(fake_home, "storage", "shared", "MbtA-Vault", "llm-wiki", "wiki")
+        os.makedirs(llm_wiki)
+        old_env = os.environ.pop("MBTA_WIKI", None)
+        try:
+            self.assertEqual(bridge._default_wiki_dir(home=fake_home), llm_wiki)
+            os.environ["MBTA_WIKI"] = "/custom/wiki"
+            self.assertEqual(bridge._default_wiki_dir(home=fake_home), "/custom/wiki")
+        finally:
+            if old_env is not None:
+                os.environ["MBTA_WIKI"] = old_env
+            else:
+                os.environ.pop("MBTA_WIKI", None)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -116,7 +116,8 @@ fun WikiDialog(onDismiss: () -> Unit) {
                                 ) {
                                     Text(p.name, fontSize = 13.sp)
                                     Text(
-                                        "사실 ${p.current}" + if (p.ended > 0) " · 끝남 ${p.ended}" else "",
+                                        if (p.current == 0 && p.ended == 0) "문서"
+                                        else "사실 ${p.current}" + if (p.ended > 0) " · 끝남 ${p.ended}" else "",
                                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }

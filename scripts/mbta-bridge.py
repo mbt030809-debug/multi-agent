@@ -258,7 +258,18 @@ def save_sessions(sessions):
 
 # 가벼운 위키 (앤트로픽 Knowledge Wiki 규칙만 따옴): 주제마다 md 한 장, 사실 한 줄마다 출처·시작일.
 # 바뀐 사실은 지우지 않고 취소선·종료일·대체 id 를 붙임. 형식: "- [f3] 내용 | 출처: … | 2026-12-11~"
-WIKI_DIR = os.environ.get("MBTA_WIKI") or os.path.expanduser("~/storage/shared/MbtA-Vault/wiki")
+def _default_wiki_dir(home=None):
+    env = os.environ.get("MBTA_WIKI")
+    if env:
+        return os.path.expanduser(env)
+    base = home or os.path.expanduser("~")
+    llm_wiki = os.path.join(base, "storage", "shared", "MbtA-Vault", "llm-wiki", "wiki")
+    if os.path.isdir(llm_wiki):
+        return llm_wiki
+    return os.path.join(base, "storage", "shared", "MbtA-Vault", "wiki")
+
+
+WIKI_DIR = _default_wiki_dir()
 WIKI_LOCK = threading.Lock()
 # claude 실행마다 따로 뜨는 --wiki-mcp 프로세스끼리도 막는 파일 잠금. 위키 폴더(git 에 올라감) 밖에 둠
 WIKI_LOCK_FILE = os.environ.get("MBTA_WIKI_LOCK") or os.path.expanduser("~/.local/share/mbta/wiki.lock")
@@ -279,6 +290,38 @@ def _wiki_path(page):
     return name, os.path.join(WIKI_DIR, name + ".md")
 
 
+def _wiki_entries():
+    if not os.path.isdir(WIKI_DIR):
+        return []
+    out = []
+    for root, dirs, files in os.walk(WIKI_DIR):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        rel_dir = os.path.relpath(root, WIKI_DIR)
+        for f in sorted(files):
+            if f.startswith(".") or not f.endswith(".md"):
+                continue
+            name = f[:-3] if rel_dir == "." else os.path.join(rel_dir, f[:-3]).replace(os.sep, "/")
+            out.append((name, os.path.join(root, f)))
+    out.sort(key=lambda item: item[0])
+    return out
+
+
+def _wiki_resolve(page):
+    raw = (page or "").strip().replace("\\", "/")
+    if not raw or raw.startswith(".") or raw.startswith("/") or ".." in raw.split("/"):
+        return None
+    q = raw[:-3] if raw.lower().endswith(".md") else raw
+    ql = q.lower()
+    entries = _wiki_entries()
+    for name, path in entries:
+        if name.lower() == ql:
+            return name, path
+    for name, path in entries:
+        if os.path.basename(name).lower() == ql:
+            return name, path
+    return None
+
+
 def wiki_record(page, fact, source, replaces=""):
     """사실 한 줄 추가. replaces(예: f2)를 주면 그 사실에 종료일·대체 id 를 붙이고 남겨 둠."""
     fact, source = _wiki_clean(fact), _wiki_clean(source)
@@ -286,7 +329,7 @@ def wiki_record(page, fact, source, replaces=""):
         raise ValueError("사실 내용이 비었습니다")
     if not source:
         raise ValueError("출처가 없습니다. 어디서 확인했는지(파일·커밋·대화·URL)를 적으세요")
-    name, path = _wiki_path(page)
+    name, path = _wiki_resolve(page) or _wiki_path(page)
     today = datetime.date.today().isoformat()
     os.makedirs(os.path.dirname(WIKI_LOCK_FILE), exist_ok=True)
     with WIKI_LOCK, open(WIKI_LOCK_FILE, "a") as lock_fh:
@@ -310,7 +353,7 @@ def wiki_record(page, fact, source, replaces=""):
             else:
                 raise ValueError(f"{name} 에 f{want} 사실이 없습니다")
         lines.append(f"- [{new_id}] {fact} | 출처: {source} | {today}~")
-        os.makedirs(WIKI_DIR, exist_ok=True)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = f"{path}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
         try:
             with open(tmp, "w", encoding="utf-8") as fh:
@@ -331,30 +374,35 @@ def _wiki_links(text):
     """[[페이지]]·[[페이지|별칭]]·[[페이지#제목]] 의 페이지 이름들 (순서 유지, 중복 제거)"""
     out = []
     for raw in _LINK_RE.findall(text or ""):
-        name = re.split(r"[|#]", raw, 1)[0].strip()
+        name = re.split(r"[|#]", raw, maxsplit=1)[0].strip()
         if name and name not in out:
             out.append(name)
     return out
 
 
 def _wiki_names():
-    return sorted(f[:-3] for f in os.listdir(WIKI_DIR) if f.endswith(".md")) if os.path.isdir(WIKI_DIR) else []
+    return [name for name, _ in _wiki_entries()]
 
 
 def _wiki_text(name):
-    with open(os.path.join(WIKI_DIR, name + ".md"), encoding="utf-8") as fh:
+    resolved = _wiki_resolve(name)
+    path = resolved[1] if resolved else os.path.join(WIKI_DIR, name + ".md")
+    with open(path, encoding="utf-8") as fh:
         return fh.read()
 
 
 def wiki_backlinks(name):
     """이 페이지를 [[링크]] 로 가리키는 다른 페이지들"""
     want = name.strip().lower()
+    want_set = {want, os.path.basename(want)}
     out = []
-    for other in _wiki_names():
+    for other, path in _wiki_entries():
         if other.lower() == want:
             continue
         try:
-            if any(n.lower() == want for n in _wiki_links(_wiki_text(other))):
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read()
+            if any(n.lower() in want_set or os.path.basename(n.lower()) in want_set for n in _wiki_links(text)):
                 out.append(other)
         except OSError:
             pass
@@ -364,9 +412,10 @@ def wiki_backlinks(name):
 def wiki_pages():
     """페이지 목록: 이름, 현재·끝난 사실 수"""
     pages = []
-    for name in _wiki_names():
+    for name, path in _wiki_entries():
         try:
-            facts = [m for m in map(_FACT_RE.match, _wiki_text(name).splitlines()) if m]
+            with open(path, encoding="utf-8") as fh:
+                facts = [m for m in map(_FACT_RE.match, fh.read().splitlines()) if m]
         except OSError:
             continue
         ended = sum(1 for m in facts if m.group(5))
@@ -376,11 +425,14 @@ def wiki_pages():
 
 def wiki_page(page):
     """페이지 한 장을 줄 단위로 (사실 줄은 나눠서), 연결·역링크와 함께. 없으면 None"""
+    resolved = _wiki_resolve(page)
+    if not resolved:
+        return None
+    name, path = resolved
     try:
-        name, path = _wiki_path(page)
         with open(path, encoding="utf-8") as fh:
             text = fh.read()
-    except (ValueError, FileNotFoundError):
+    except OSError:
         return None
     lines = []
     for line in text.splitlines():
@@ -446,36 +498,58 @@ def wiki_git_sync(page_name):
 def wiki_read(page=""):
     """페이지 전문. 이름을 안 주거나 없으면 페이지 목록."""
     if page:
-        try:
-            name, path = _wiki_path(page)
-            with open(path, encoding="utf-8") as fh:
-                text = fh.read()
-            back = wiki_backlinks(name)
-            return text + (f"\n역링크: {', '.join(back)}\n" if back else "")
-        except (FileNotFoundError, ValueError):
-            pass
+        resolved = _wiki_resolve(page)
+        if resolved:
+            name, path = resolved
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    text = fh.read()
+                back = wiki_backlinks(name)
+                return text + (f"\n역링크: {', '.join(back)}\n" if back else "")
+            except OSError:
+                pass
     names = _wiki_names()
     head = f"'{page}' 페이지가 없습니다. " if page else ""
     return head + ("페이지: " + ", ".join(names) if names else "위키가 비어 있습니다")
 
 
 def wiki_search_hits(query, limit=15):
-    """(끝남, -점수, 페이지, 줄) 목록. 페이지 이름·사실에 검색어가 많이 든 순, 현재 사실을 끝난 사실보다 먼저."""
+    """(끝남, -점수, 페이지, 줄) 목록. 페이지 이름·사실·본문에 검색어가 많이 든 순, 현재 사실을 끝난 사실보다 먼저."""
     words = [w for w in (query or "").lower().split() if w]
-    if not words or not os.path.isdir(WIKI_DIR):
+    if not words:
         return []
     hits = []
-    for f in sorted(os.listdir(WIKI_DIR)):
-        if not f.endswith(".md"):
+    for name, path in _wiki_entries():
+        try:
+            with open(path, encoding="utf-8") as fh:
+                lines = fh.read().splitlines()
+        except OSError:
             continue
-        with open(os.path.join(WIKI_DIR, f), encoding="utf-8") as fh:
-            for line in fh:
-                m = _FACT_RE.match(line.rstrip("\n"))
-                score = sum(w in (f[:-3] + " " + line).lower() for w in words) if m else 0
+        matched = False
+        first_line = ""
+        title_line = f"# {os.path.basename(name)}"
+        for raw in lines:
+            s = raw.strip()
+            if s and not first_line:
+                first_line = s
+            m = _FACT_RE.match(raw)
+            if m:
+                score = sum(w in (name + " " + raw).lower() for w in words)
                 if score:
-                    hits.append((bool(m.group(5)), -score, f[:-3], line.strip()[2:]))
+                    matched = True
+                    hits.append((bool(m.group(5)), 0, -score, name, s[2:]))
+            elif s and s != title_line and s not in ("---", "***"):
+                sl = s.lower()
+                if any(w in sl for w in words):
+                    matched = True
+                    score = sum(w in (name + " " + sl).lower() for w in words)
+                    disp = s[2:].strip() if s.startswith(("- ", "* ")) else s
+                    hits.append((False, 1, -score, name, disp))
+        if not matched and any(w in name.lower() for w in words):
+            score = sum(w in name.lower() for w in words)
+            hits.append((False, 2, -score, name, first_line or name))
     hits.sort()
-    return hits[:limit]
+    return [(ended, neg_score, page, text) for ended, _, neg_score, page, text in hits[:limit]]
 
 
 def wiki_search(query, limit=15):
