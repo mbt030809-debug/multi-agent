@@ -118,6 +118,9 @@ class OrchRuntimeTest {
     @Test
     fun newMessageStartsWorkerWithoutCallingMain(): Unit = runBlocking {
         val rig = Rig(worker = FakeWorker(ArrayDeque()))
+        // 워커가 끝나면 메인이 보고를 받으므로, 끝나기 전에 '메인 호출 없이 시작됐는지'를 확인
+        val hold = CompletableDeferred<Unit>()
+        rig.worker.gateAll = hold
         val rt = rig.runtime()
         rt.start()
         rt.onUserMessage("/new 파일 정리")
@@ -125,6 +128,7 @@ class OrchRuntimeTest {
         assertTrue(rig.worker.prompts[0].contains("파일 정리"))
         assertEquals(0, rig.main.prompts.size)
         assertTrue(rig.host.notices.any { it.contains("작업 시작됨: t1") })
+        hold.complete(Unit)
     }
 
     @Test
