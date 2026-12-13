@@ -6,6 +6,8 @@ import com.mbta.app.model.MessageRole
 import com.mbta.app.model.SubagentRun
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Test
 
@@ -72,4 +74,12 @@ class InterruptedMessagesTest {
             assertEquals("중단", InterruptedMessages.close(it, "중단"))
         }
     }
+
+    @Test
+    fun stoppedNoticesAreTheOnlyStopMarkers() {
+        assertEquals(listOf(InterruptedMessages.CANCELLED, InterruptedMessages.REPLACED, InterruptedMessages.RESTARTED), InterruptedMessages.stoppedNotices)
+        assertTrue(InterruptedMessages.isStoppedNotice("앞 글\n\n" + InterruptedMessages.RESTARTED))
+        assertFalse(InterruptedMessages.isStoppedNotice(InterruptedMessages.CHECKING))
+    }
 }
+

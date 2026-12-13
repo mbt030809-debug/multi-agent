@@ -28,6 +28,12 @@
 | 상단 세션 목록 위치(선택된 카드 보이기·순서가 바뀌어도 자리 고정) | 순수 함수 `ui/TabScroll.kt`(`selectedNavKey`·`tabCardFullyVisible`·`scrollTargetForSelected`·`pinnedScrollAfterReorder`), 화면 연결 `MainScreen` 상단 줄(`LaunchedEffect`+`SideEffect`). 키에 세션 상태를 넣지 않음 | 유지 | - |
 | 서브 [결과] 줄의 뜻·한도 초과 표시 | `FolderOrchestrator.VERDICT_MEANING`(서브 지시 `SUB_VERDICT_RULE`)과 `scripts/mbta-bridge.py` `NO_SHIP_RULE` 이 같은 문장(`tests/bridge/test_no_ship_rule.py` 가 확인), 한도 초과 판정 `model/FailureKind.kt` `LIMIT_WAIT`·`limitResetOf`, 글 `limitNotice`·`limitSourceOf`(카드 항목 `limit`=⏳) | 유지 | - |
 | 폴더 메인의 배분 JSON 답을 사용자에게 보일 글로 | 순수 함수 `chat/MainReplyText.kt` `readablePlanReply`·`mainReplyForDisplay`(직접 답 → summary, JSON 원문은 안 보임). 쓰는 곳: `FolderOrchestrator.run`(계획 단계 대안·취합 보고), `ChatRunner.reattach`(`folderMainReattachText`). 웹·CLI 기록 맞추기(`RemoteMerge.appliesTo`)는 폴더 메인에 적용하지 않음 | 유지 | - |
+| 취소를 삼키지 않는 비동기 호출 감싸기 | `chat/SafeSuspend.kt` `suspendRunCatching`(`runCatching` 과 같되 CancellationException 은 다시 던짐). 오케·채팅의 설정·규칙·위키 호출에 씀 | 유지 | - |
+| 앱을 켠 직후 여는 창(폴더 메인창 복원) | 순수 함수 `ui/FolderTabSync.kt` `startupFolderKey`(저장된 폴더 키 또는 저장된 선택이 오케 폴더의 서브면 그 메인창). 저장 `data/WorkspaceStore.kt` `loadActiveFolderKey`·`saveActiveFolderKey`, 화면 `MainScreen` 의 `activeFolderKey` 초기값과 저장 효과 | 유지 | - |
+| 멈춤·중단 안내 문구 판정 | `model/InterruptedMessages.kt` `stoppedNotices`·`isStoppedNotice`(재전송 판정 `FolderOrchestrator.restoredTaskStatus`·`retryVerdict` 가 같이 씀) | 유지 | - |
+| 작업 중 표시(폴더 묶음·흐름도) | 폴더 묶음 마크 `ui/SessionBadgeKind.kt` `folderGroupKinds`(작업 중이 있으면 새 결과 초록 안 올림), 묶음 입력에 메인 포함 `MainScreen` `FolderStatusBadge(… + 메인이 작업 중이면)`. 흐름도 표시용 `model/FlowChart.kt` `withWorkingOwners`(지금 응답 중인 서브가 맡은 단계를 진행으로, 저장 기록은 그대로) | 유지 | - |
+| 한도 초과 자동 재개 | 리셋 시각 해석 순수 함수 `model/LimitReset.kt` `limitResumeAt`(약어 시간대·요일·지난 시각 다음 날·여유 90초, 해석 못 하면 null). 서브는 흐름도 기록 `FlowTask.resumeAt`, 메인 계획·취합은 세션 `limitResumeAt·limitResumeText·limitResumeTries`. 점검은 `FolderOrchestrator.reconcileRunning` 이 부르는 `resumeLimited`(서브는 `retrySteps`(auto·limitResume) 경로, 메인은 원래 지시 재실행). 재개 횟수 `MAX_LIMIT_RESUMES`=3, 사용자 새 지시·정지 시 취소. 앱이 켜져 있을 때만 동작 | 유지 | - |
+| 흐름도 낡은 실패 정리 | `model/FlowChart.kt` `FlowStep.status`(최신 실행이 모두 끝나면 앞선 실행 기록은 셈하지 않음)·`withoutSupersededFailures`·`tidiedSupersededFailures`(앱 시작 때 `SessionRepository.restore`, 토스트 `MainScreen`), 실패 뒤 끝난 답 확인 `orch/FolderOrchestrator.kt` `finishedAfterDispatch`(주기 점검 `tidyFinishedFailures`) | 유지 | - |
 | 상태 표시 용어표 | `docs/STATUS_TERMS.md` (세션 마크·흐름도·진행 문구·알림 줄의 모양·뜻·사용자가 할 일, 용어 통일 제안) | 유지 | - |
 | 세션 마크 종류 판정 (진행·오류·질문·완료 새 결과·쉼) | 순수 함수 `ui/SessionBadgeKind.kt` `sessionBadgeKind` 를 세션 마크와 폴더 묶음 마크가 같이 씀. 끝난 답을 '새 결과'로 남길지는 `ChatEnv`·`OrchEnv` 의 `isSessionInView`(그 세션을 보고 있고 앱이 켜져 있고 폴더 본문이 아님) | 유지 | - |
 | 실패 단계 다시 보내기 | 터치(작은 보기·확대 창 `FlowChartPanel.tapStep`) → `FolderOrchestrator.retrySteps`. 보내기 전 `retryVerdict`: 단계에 기록된 실행(`FlowTask.runId`)의 배분 글(id `dispatchMessageId(runId, 서브)`)이 서브의 마지막 배분이고 그 뒤 일을 마치지 않았을 때만 같은 지시를 보냄(이미 끝났으면 단계를 완료로 고치고, 새 지시를 받았거나 판단할 수 없으면 이유만 알림). 메인이 일하는 중이거나 보낼 글 큐에 일이 있으면 끊지 않고 **기존 큐**(`queuedPrompts`) 뒤에 표식 글(`chat/RetryQueue.kt`)로 줄 섬(같은 단계 한 번만, 사용자의 새 글은 항상 그 앞, 순서가 오면 `run` 이 다시 검증하고 그 사이 새 지시를 받았거나 완료됐으면 뺌) | 유지 | - |
@@ -67,6 +73,7 @@
 | 로컬 브릿지 켜기 (`브릿지 꺼짐` 줄의 `켜기`) | `assets/mbta-bridge.sh`, `ui/ReconnectBar.kt` 의 `BridgeBar` | 유지 | - |
 | 끊긴 리모트 세션의 `재실행` (같은 폴더·대화로 다시 연결) | 끊김 확인·버튼 `ui/ReconnectBar.kt`, 실행은 `util/TermuxRemote.kt` + `assets/mbta-rc.sh --resume` | 유지 | - |
 | 백그라운드 서비스·알림·업데이트 | `service/`, `util/` | 유지 | - |
+| 개발자 · adb 진단 (상태 덤프·사건 로그·시험 명령, 설정에서 켬, 기본 꺼짐) | `debug/` 패키지(진입 `DebugHook.install` 한 곳). 본 코드와 잇는 얇은 창구는 `util/AppEvents.kt`(사건 알림), `util/AppClock.kt`(시계 주입), `ui/AppProbe.kt`(화면이 내놓는 읽기·동작 창구). Termux 실행기 `scripts/adb_selftest.py`. 설명 `docs/ADB_TEST.md` | 유지 | - |
 
 ## 의존 방향
 
@@ -102,6 +109,7 @@
 |---|---|---|
 | Kotlin 단위 테스트 | `app/src/test/` | CI `gradle testDebugUnitTest` |
 | 주입 스크립트 모의 시험 | `tests/injected-js/` | `node --test tests/injected-js/*.test.js` |
-| 계층 규칙 | `tests/architecture/` | `node --test tests/architecture/*.test.js` |
+| 계층 규칙 (debug 패키지 격리 포함) | `tests/architecture/` | `node --test tests/architecture/*.test.js` |
+| adb 실행기 비교 로직 | `tests/selftest/` | `python3 -m unittest discover -s tests/selftest` |
 
 모의 시험은 실제 AI 웹 페이지의 변경을 잡지 못합니다. 웹 연결을 바꾸면 실기기에서도 확인합니다.

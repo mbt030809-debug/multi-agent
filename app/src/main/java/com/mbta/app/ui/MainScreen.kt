@@ -130,6 +130,7 @@ import com.mbta.app.data.moved
 import com.mbta.app.data.WorkspaceStore
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AgentTokenUsage
+import com.mbta.app.model.withWorkingOwners
 import com.mbta.app.model.AiConnection
 import com.mbta.app.model.AppThemeMode
 import com.mbta.app.model.ChatMessage
@@ -197,7 +198,12 @@ fun MainScreen(
     var sessionSortMode by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getSessionSortMode(context)) }
     /** 세로·가로에서 현재 펼쳐진 폴더 그룹 키 (null 이면 1줄 유지) */
     var expandedFolderKey by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
-    var activeFolderKey by remember { mutableStateOf<String?>(null) }
+    // 앱을 켠 직후 여는 창: 오케 폴더의 메인창(저장된 폴더 키나 저장된 선택이 오케 폴더의 서브일 때). 그 밖에는 세션 화면
+    var activeFolderKey by remember {
+        mutableStateOf(startupFolderKey(store.loadActiveFolderKey(), store.loadActiveSessionId(), sessionRepo.sessions))
+    }
+    // 폴더 메인창을 보고 있는지 저장 (다음 실행에서 같은 창을 열기 위함)
+    LaunchedEffect(activeFolderKey) { store.saveActiveFolderKey(activeFolderKey.orEmpty()) }
     /** 앱이 화면에 켜져 있는지 (끝난 답을 '새 결과'로 남길지 정할 때도 씀) */
     var isAppForegroundState by remember { mutableStateOf(true) }
     /** 폴더별로 마지막에 본 세션 (폴더 탭을 펼칠 때 본문을 그 폴더로 맞추는 데 씀) */
@@ -868,6 +874,34 @@ fun MainScreen(
     LaunchedEffect(activeSessionId, activeFolderKey, isAppForegroundState) {
         if (isAppForegroundState && activeFolderKey == null) unreadDoneSessions.remove(activeSessionId)
     }
+    // adb 진단: 화면이 읽을 값·동작을 내놓음 (진단이 꺼져 있으면 아무도 읽지 않음) / 시작 창과 창 전환을 사건 로그로 알림
+    androidx.compose.runtime.SideEffect {
+        AppProbe.bind(AppProbe.Handle(
+            repo = sessionRepo, chatState = chatState,
+            activeSessionId = { activeSessionId }, activeFolderKey = { activeFolderKey }, foreground = { isAppForegroundState },
+            openSession = { id -> unreadDoneSessions.remove(id); activeFolderKey = null; activeSessionId = id; store.saveActiveSessionId(id) },
+            openFolder = { key -> openFolderMain(key) },
+            sendText = { sid, text ->
+                val sess = sessionRepo.sessions.find { it.id == sid }
+                val conn = sess?.let { s -> connections.filter { it.enabled }.find { it.id == s.connectionId } }
+                if (sess != null && conn != null) { chatRunner.send(sess, conn, text); true } else false
+            }
+        ))
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { AppProbe.unbind() } }
+    LaunchedEffect(Unit) {
+        com.mbta.app.util.AppEvents.emit("startup-window") {
+            "kind=${if (activeFolderKey != null) "folderMain" else "session"} session=${activeSessionId.take(8)} savedFolder=${store.loadActiveFolderKey().isNotBlank()}"
+        }
+    }
+    LaunchedEffect(activeSessionId, activeFolderKey) {
+        com.mbta.app.util.AppEvents.emit("window") { "kind=${if (activeFolderKey != null) "folderMain" else "session"} session=${activeSessionId.take(8)}" }
+    }
+    // 앱을 켤 때 정리한 낡은 흐름도 실패 기록을 한 번 알림
+    LaunchedEffect(Unit) {
+        com.mbta.app.util.AppEvents.emit("tidy-restore") { "removed=${sessionRepo.tidiedOnRestore}" }
+        if (sessionRepo.tidiedOnRestore > 0) showToast("흐름도의 낡은 실패·정지 기록 ${sessionRepo.tidiedOnRestore}개를 정리했습니다", false)
+    }
     // 앱을 다시 켠 뒤 브리지·웹에서 계속 돌던 서브 일이 끝났는지 살펴 단계 상태에 반영하고 메인 취합으로 이어 감 (판단·실행은 오케가 함)
     LaunchedEffect(Unit) {
         while (true) {
@@ -963,8 +997,10 @@ fun MainScreen(
                 s.flowChart?.let { s.copy(flowChart = change(it), prevFlowChart = it) } ?: s
             }
         }
+        // 지금 일하는 서브가 맡은 단계는 '진행'으로 보임 (저장된 기록은 그대로)
+        val workingIds = sessions.filter { sendingMap[it.id] == true }.map { it.id }.toSet()
         FlowChartPanel(
-            chart = chart,
+            chart = chart.withWorkingOwners(workingIds),
             sessionTitles = sessions.filterNot { it.isFolderMain }.associate { it.id to it.title },
             subConnections = normalizedFolderKey(folderKey).let { key ->
                 sessions.filter { !it.isFolderMain && it.groupFolderKey() == key }
@@ -1513,7 +1549,11 @@ fun MainScreen(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                                             ) {
-                                                FolderStatusBadge(entry.sessions, sendingMap, unreadDoneSessions, webQuestionMap)
+                                                // 폴더 묶음에는 메인이 없으므로, 메인이 계획·취합 중이면 메인도 작업 중으로 올림
+                                                FolderStatusBadge(
+                                                    entry.sessions + listOfNotNull(findFolderMain(entry.folderKey)?.takeIf { sendingMap[it.id] == true }),
+                                                    sendingMap, unreadDoneSessions, webQuestionMap
+                                                )
                                                 Row(
                                                     modifier = Modifier.alpha(folderContentAlpha),
                                                     verticalAlignment = Alignment.CenterVertically,

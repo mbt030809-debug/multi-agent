@@ -14,6 +14,8 @@ object AppPrefs {
     private const val KEY_SESSION_SORT_MODE = "session_sort_mode"
     private const val KEY_RAW_VIEW = "raw_view_enabled"
     private const val KEY_FLOW_COLLAPSED = "flow_chart_collapsed_folders"
+    /** 개발자 · adb 진단 켜짐 키 (진단 장치가 값 변화를 바로 알아챔) */
+    const val KEY_DEBUG_DIAG = "debug_adb_diag"
 
     /** 새 Gemini 세션을 만들 때 '태스크' 로 시작하기로 고른 세션 ID 들 */
     /** 프로젝트 흐름 차트를 접어 둔 폴더들 */
@@ -74,4 +76,14 @@ object AppPrefs {
     fun setRawViewEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_RAW_VIEW, enabled).apply()
     }
+
+    /** 개발자 · adb 진단 (기본 꺼짐). 켜면 debug 패키지의 수신기·로그 버퍼가 만들어짐 */
+    fun isDebugDiagEnabled(context: Context): Boolean =
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_DEBUG_DIAG, false)
+    fun setDebugDiagEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_DEBUG_DIAG, enabled).apply()
+    }
+    /** 위 값이 바뀌는 것을 듣기 위한 설정 파일 */
+    fun uiPrefs(context: Context): android.content.SharedPreferences =
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
 }

@@ -49,6 +49,13 @@ class WorkspaceStore(context: Context) : SessionStorage {
         prefs.edit().putString(KEY_ACTIVE_SESSION, id).apply()
     }
 
+    /** 폴더 메인창을 보고 있었을 때의 폴더 키 (없으면 빈 값). 앱을 다시 켤 때 같은 창을 열기 위함 */
+    fun loadActiveFolderKey(): String = prefs.getString(KEY_ACTIVE_FOLDER, "") ?: ""
+
+    fun saveActiveFolderKey(key: String) {
+        prefs.edit().putString(KEY_ACTIVE_FOLDER, key).apply()
+    }
+
     fun loadTokenUsage(): Map<String, AgentTokenUsage> {
         val raw = prefs.getString(KEY_TOKEN_USAGE, null) ?: return emptyMap()
         return runCatching { json.decodeFromString<Map<String, AgentTokenUsage>>(raw) }
@@ -92,6 +99,7 @@ class WorkspaceStore(context: Context) : SessionStorage {
         private const val KEY_PROJECTS = "projects"
         private const val KEY_SESSIONS = "sessions"
         private const val KEY_ACTIVE_SESSION = "active_session_id"
+        private const val KEY_ACTIVE_FOLDER = "active_folder_key"
         private const val KEY_TOKEN_USAGE = "token_usage"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_CUSTOM_SKILLS = "custom_skills"

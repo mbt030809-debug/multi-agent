@@ -255,4 +255,53 @@ class FlowChartTest {
         assertEquals(null, withTasks(FlowTask("w1", "일", FLOW_DONE, "r")).step("b")!!.retryTask())
         assertEquals(null, withTasks(FlowTask("w1", "일", FLOW_RUNNING, "r")).step("b")!!.retryTask())
     }
+
+    @Test
+    fun workingOwnerShowsItsStepAsRunningWithoutChangingTheRecord() {
+        val recorded = withTasks(FlowTask("w1", "일", FLOW_DONE, "r0"))
+        val shown = recorded.withWorkingOwners(setOf("w1"))
+        assertEquals(FLOW_RUNNING, shown.step("b")!!.tasks.single().status)
+        assertEquals(FLOW_DONE, recorded.step("b")!!.tasks.single().status)
+        // 다른 세션이 일하면 그대로, 질문 대기는 진행으로 바꾸지 않음
+        assertSame(recorded, recorded.withWorkingOwners(setOf("w9")))
+        assertSame(recorded, recorded.withWorkingOwners(emptySet()))
+        val asking = withTasks(FlowTask("w1", "일", FLOW_ASKING, "r0"))
+        assertEquals(FLOW_ASKING, asking.withWorkingOwners(setOf("w1")).step("b")!!.tasks.single().status)
+    }
+
+    @Test
+    fun `최신 실행이 모두 끝났으면 앞선 실행의 실패는 셈하지 않고 정리된다`() {
+        val chart = withTasks(FlowTask("w1", "일", FLOW_FAILED, "r0"), FlowTask("w2", "일", FLOW_DONE, "r1"))
+        assertEquals(FlowStatus.DONE, chart.step("b")?.status())
+        val left = chart.step("b")!!.withoutSupersededFailures()
+        assertEquals(listOf("w2"), left.tasks.map { it.sessionId })
+        // 최신 실행이 아직 끝나지 않았으면 앞선 실패도 함께 셈
+        val open = withTasks(FlowTask("w1", "일", FLOW_FAILED, "r0"), FlowTask("w2", "일", FLOW_RUNNING, "r1"))
+        assertEquals(FlowStatus.RUNNING, open.step("b")?.status())
+        assertSame(open.step("b")!!, open.step("b")!!.withoutSupersededFailures())
+    }
+
+    @Test
+    fun `정리는 앞선 실패·정지만 빼고 질문 대기와 최신 실행은 둔다`() {
+        val chart = withTasks(FlowTask("w1", "일", FLOW_FAILED, "r0"), FlowTask("w3", "일", FLOW_ASKING, "r0"), FlowTask("w2", "일", FLOW_STOPPED, "r0"), FlowTask("w4", "일", FLOW_DONE, "r1"))
+        val (tidied, removed) = chart.tidiedSupersededFailures()
+        assertEquals(2, removed)
+        assertEquals(listOf("w3", "w4"), tidied.step("b")!!.tasks.map { it.sessionId })
+        // 바꿀 것이 없으면 같은 객체
+        val none = withTasks(FlowTask("w4", "일", FLOW_DONE, "r1"))
+        val (same, zero) = none.tidiedSupersededFailures()
+        assertSame(none, same)
+        assertEquals(0, zero)
+    }
+
+    @Test
+    fun `한도 재개 시각은 단계 기록에 적히고 같은 값이면 같은 객체`() {
+        val chart = withTasks(FlowTask("w1", "일", FLOW_FAILED, "r0"))
+        val set = chart.setResumeAt("b", "w1", "r0", 12345L, now = 1L)
+        assertEquals(12345L, set.step("b")!!.tasks.single().resumeAt)
+        assertEquals(FlowStatus.ATTENTION, set.step("b")?.status())
+        assertSame(set, set.setResumeAt("b", "w1", "r0", 12345L, now = 2L))
+        assertEquals(0L, set.setResumeAt("b", "w1", "r0", 0L, now = 3L).step("b")!!.tasks.single().resumeAt)
+    }
 }
+

@@ -13,6 +13,8 @@ import com.mbta.app.chat.isRetryQueueText
 import com.mbta.app.chat.retryIsAuto
 import com.mbta.app.chat.retryStepIdsOf
 import com.mbta.app.chat.queueWithRetry
+import com.mbta.app.chat.queueWithUserPrompt
+import com.mbta.app.chat.suspendRunCatching
 import com.mbta.app.chat.HandoffText
 import com.mbta.app.chat.internalErrorText
 import com.mbta.app.data.SessionRepository
@@ -27,6 +29,7 @@ import com.mbta.app.model.FLOW_RUNNING
 import com.mbta.app.model.FlowTask
 import com.mbta.app.model.FLOW_STOPPED
 import com.mbta.app.model.FlowChart
+import com.mbta.app.model.setResumeAt
 import com.mbta.app.model.retryTask
 import com.mbta.app.model.InterruptedMessages
 import com.mbta.app.model.MessageRole
@@ -143,17 +146,19 @@ class FolderOrchestrator(
     /** 오케가 끝나 쉴 때 길어진 팀 세션을 자동 압축 */
     private val compactor: com.mbta.app.chat.SessionCompactor? = null,
     /** 다른 일로 바쁜 서브를 기다리는 최대 시간. 넘으면 그 서브는 건너뛰고 메인에 알림 */
-    private val busyWaitMs: Long = BUSY_WAIT_MS
+    private val busyWaitMs: Long = BUSY_WAIT_MS,
+    /** 현재 시각(ms). 한도 재개 시각 계산·점검에 쓰며 시험에서 바꿀 수 있게 함 */
+    private val clock: () -> Long = { com.mbta.app.util.AppClock.now() }
 ) {
     /** 웹에 질문 카드가 떠 있으면 새 지시를 보내지 못하므로, 답할 때까지(최대 [QUESTION_WAIT_MS]) 기다림 */
     private suspend fun waitWebQuestion(sessionId: String, webKey: String) {
         var waited = 0L
-        var card = runCatching { gateway.pendingQuestion(webKey) }.getOrNull()
+        var card = suspendRunCatching { gateway.pendingQuestion(webKey) }.getOrNull()
         while (card != null && waited < QUESTION_WAIT_MS) {
             state.webQuestionMap[sessionId] = card
             kotlinx.coroutines.delay(QUESTION_POLL_MS)
             waited += QUESTION_POLL_MS
-            card = runCatching { gateway.pendingQuestion(webKey) }.getOrNull()
+            card = suspendRunCatching { gateway.pendingQuestion(webKey) }.getOrNull()
         }
         if (card == null) state.webQuestionMap.remove(sessionId)
     }
@@ -165,6 +170,8 @@ class FolderOrchestrator(
     fun cancelFolder(mainSession: AgentSession) {
         val trackedIds = state.folderActiveWorkerIds.remove(mainSession.id).orEmpty()
         state.removeDeferredOf(mainSession.id)
+        // 정지하면 예약된 한도 재개도 취소
+        repo.updateSession(mainSession.id) { if (it.limitResumeAt == 0L) it else it.copy(limitResumeAt = 0L) }
         val chart = repo.sessions.find { it.id == mainSession.id }?.flowChart ?: mainSession.flowChart
         val workers = folderCancelTargets(mainSession.id, trackedIds, chart, repo.sessions)
         val conns = env.connectionList()
@@ -208,8 +215,9 @@ class FolderOrchestrator(
      * - 메인이 일하는 중이거나 보낼 글 큐에 일이 있으면 끊거나 대체하지 않고 기존 큐 뒤에 줄을 섬(같은 단계는 한 번만). 사용자의 새 글은 항상 그 앞
      * - 서브가 다른 일로 응답 중이면 보내지 않음. [auto] 면 사용자 조치 없이 앱이 보내는 것(단계에 한 번만 표시). [fromQueue] 는 줄 서 있다 순서가 온 경우
      */
-    fun retrySteps(mainSession: AgentSession, stepIds: List<String>, auto: Boolean, fromQueue: Boolean = false): RetryOutcome {
+    fun retrySteps(mainSession: AgentSession, stepIds: List<String>, auto: Boolean, fromQueue: Boolean = false, limitResume: Boolean = false): RetryOutcome {
         val main = repo.sessions.find { it.id == mainSession.id } ?: return RetryOutcome.NOTHING
+        com.mbta.app.util.AppEvents.emit("retry-steps") { "main=${main.id.take(8)} steps=${stepIds.joinToString(",")} auto=$auto fromQueue=$fromQueue limit=$limitResume" }
         val chart = main.flowChart ?: return RetryOutcome.NOTHING
         val conn = env.enabledConnections().find { it.id == main.connectionId } ?: return RetryOutcome.NOTHING
         class Pick(val stepId: String, val sub: AgentSession, val task: String)
@@ -238,6 +246,7 @@ class FolderOrchestrator(
         val queueNow = queueOfMain(main.id)
         if (state.sendingMap[main.id] == true || (!fromQueue && queueNow.isNotEmpty())) {
             val titles = chart.steps.associate { it.id to it.title }
+            com.mbta.app.util.AppEvents.emit("retry-queued") { "main=${main.id.take(8)} steps=${picks.joinToString(",") { it.stepId }} mainBusy=${state.sendingMap[main.id] == true}" }
             val next = queueWithRetry(queueNow, titles, picks.map { it.stepId }, auto)
             if (next != queueNow) setQueueOf(main.id, next)
             if (!auto) env.toast("앞의 일이 끝난 뒤 다시 보냅니다(보낼 글 큐에 줄 섬)", false)
@@ -253,14 +262,21 @@ class FolderOrchestrator(
         val plan = JSONObject().put("summary", "실패한 단계 다시 보냄").put("assignments", assignments).put("directAnswer", "").toString()
         updateMainChart(main.id) { it.markAutoRetried(picks.map { p -> p.stepId }.toSet(), on = auto) }
         val names = picks.map { it.sub.title }.distinct().joinToString(", ") { "'$it'" }
-        env.toast(if (auto) "자동으로 다시 보냄(서브 $names)" else "서브 $names 에 다시 보냄", false)
+        env.toast(
+            when {
+                limitResume -> "한도 해제 — 자동으로 다시 보냄(서브 $names)"
+                auto -> "자동으로 다시 보냄(서브 $names)"
+                else -> "서브 $names 에 다시 보냄"
+            },
+            false
+        )
         val titles = picks.joinToString(", ") { chart.step(it.stepId)?.title.orEmpty() }
         run(repo.sessions.find { it.id == main.id } ?: main, conn, "$RETRY_RUN_LABEL: $titles", "실패한 단계($titles)를 다시 보냄", 1, plan)
         return RetryOutcome.SENT
     }
 
     private fun updateMainChart(mainId: String, change: (FlowChart) -> FlowChart) {
-        repo.updateSession(mainId) { m -> m.flowChart?.let { c -> val n = change(c); if (n == c) m else m.copy(flowChart = n) } ?: m }
+        repo.updateSession(mainId) { m -> m.flowChart?.let { c -> val n = change(c); if (n != c) com.mbta.app.util.AppEvents.emit("flow") { flowDiffText(mainId, c, n) }; if (n == c) m else m.copy(flowChart = n) } ?: m }
     }
 
     /** 줄 서 있다 순서가 온 다시 보내기: 그 사이 새 지시를 받았거나 완료됐으면 보낼 것이 없어 다음 큐 글로 넘어감 */
@@ -281,7 +297,70 @@ class FolderOrchestrator(
         if (!com.mbta.app.model.isOrchMain(main)) return
         if (state.compactingSince.containsKey(main.id) || !env.isOnline()) return
         val ids = autoRetryStepIds(main.flowChart, repo.sessions, onlySub = opened.id.takeUnless { opened.isFolderMain }) { state.sendingMap[it] == true }
-        if (ids.isNotEmpty()) retrySteps(main, ids, auto = true)
+        if (ids.isNotEmpty()) {
+            com.mbta.app.util.AppEvents.emit("auto-retry") { "main=${main.id.take(8)} steps=${ids.joinToString(",")} opened=${opened.id.take(8)}" }
+            retrySteps(main, ids, auto = true)
+        }
+    }
+
+    /** 메인 계획·취합 요청이 한도로 멈췄음을 기록: 리셋 뒤 재개 시각과 원래 지시, 재개 횟수 */
+    private fun recordMainLimit(mainId: String, original: String, src: String) {
+        val now = clock()
+        repo.updateSession(mainId) { s ->
+            val tries = s.limitResumeTries + 1
+            val at = if (tries <= MAX_LIMIT_RESUMES) com.mbta.app.model.limitResumeAt(src, now) ?: 0L else 0L
+            com.mbta.app.util.AppEvents.emit("limit-main") { "main=${mainId.take(8)} resumeAt=$at tries=$tries" }
+            s.copy(limitResumeAt = at, limitResumeText = original.take(4000), limitResumeTries = tries)
+        }
+    }
+
+    private fun mainLimitAt(mainId: String): Long? = repo.sessions.find { it.id == mainId }?.limitResumeAt?.takeIf { it > 0L }
+
+    /**
+     * 실패·정지 단계의 서브가 그 뒤 끝난 답을 썼으면(직접 대화로 일을 끝낸 경우 등) 단계를 완료로 고침.
+     * 질문 대기·한도·로그인 같은 확인이 필요한 답은 여기서 완료로 보지 않음([finishedAfterDispatch])
+     */
+    private fun tidyFinishedFailures(main: AgentSession) {
+        val chart = main.flowChart ?: return
+        chart.steps.forEach { st ->
+            val t = st.tasks.lastOrNull() ?: return@forEach
+            if (t.status != FLOW_FAILED && t.status != FLOW_STOPPED) return@forEach
+            val sub = repo.sessions.find { it.id == t.sessionId } ?: return@forEach
+            if (state.sendingMap[sub.id] == true || state.activeJobs.containsKey(sub.id)) return@forEach
+            if (state.deferredOf(main.id).any { sub.id in it.pending }) return@forEach
+            if (finishedAfterDispatch(t, sub)) updateMainChart(main.id) { it.finish(st.id, t.sessionId, t.runId, FLOW_DONE) }
+        }
+    }
+
+    /**
+     * 예약된 한도 재개를 실행할 때가 됐는지 봄 (주기 점검이 부름). 서브 단계는 재전송 경로(줄 서기·배분 글 판정 포함)로,
+     * 메인 계획·취합은 원래 지시를 다시 실행. 재개는 한 번만 예약돼 있고, 시도하면 예약을 지움.
+     * 그 사이 사용자가 새 지시를 보냈거나 정지했으면 판정 경로가 취소함(배분 글 판정·run 의 예약 취소)
+     */
+    private fun resumeLimited(main: AgentSession) {
+        val now = clock()
+        main.flowChart?.steps?.forEach { st ->
+            val t = st.tasks.lastOrNull() ?: return@forEach
+            if (t.status == FLOW_FAILED && t.resumeAt > 0L && now >= t.resumeAt) com.mbta.app.util.AppEvents.emit("limit-due") { "main=${main.id.take(8)} step=${st.id} sub=${t.sessionId.take(8)}" }
+        }
+        if (main.limitResumeAt in 1..now) com.mbta.app.util.AppEvents.emit("limit-due") { "main=${main.id.take(8)} mainRun=true" }
+        val conn = env.enabledConnections().find { it.id == main.connectionId } ?: return
+        main.flowChart?.steps?.forEach { st ->
+            val t = st.tasks.lastOrNull() ?: return@forEach
+            if (t.status != FLOW_FAILED || t.resumeAt <= 0L || now < t.resumeAt) return@forEach
+            com.mbta.app.util.AppEvents.emit("limit-resume") { "main=${main.id.take(8)} step=${st.id} sub=${t.sessionId.take(8)}" }
+            updateMainChart(main.id) { it.setResumeAt(st.id, t.sessionId, t.runId, 0L) }
+            val latest = repo.sessions.find { it.id == main.id } ?: return
+            retrySteps(latest, listOf(st.id), auto = true, limitResume = true)
+        }
+        val m = repo.sessions.find { it.id == main.id } ?: return
+        if (m.limitResumeAt <= 0L || now < m.limitResumeAt) return
+        if (state.sendingMap[m.id] == true || state.activeJobs.containsKey(m.id)) return
+        val original = m.limitResumeText
+        repo.updateSession(m.id) { it.copy(limitResumeAt = 0L) }
+        if (original.isBlank()) return
+        env.toast("한도 해제 — 자동으로 다시 보냄", false)
+        run(repo.sessions.find { it.id == m.id } ?: m, conn, "$LIMIT_RESUME_PREFIX: 원래 지시", original)
     }
 
     /**
@@ -290,18 +369,25 @@ class FolderOrchestrator(
      * 서브가 아직 응답 중이거나 이어받는 중이면 실패로 보지 않고 그대로 둠 (화면이 주기적으로 부름)
      */
     fun reconcileRunning() {
+        com.mbta.app.util.AppEvents.emit("reconcile") { "mains=${repo.sessions.count { it.isFolderMain }}" }
         repo.sessions.filter { it.isFolderMain && com.mbta.app.model.isOrchMain(it) }.forEach { main ->
+            // 주기 점검: 실패 뒤 서브가 끝난 답을 썼으면 그 단계를 완료로, 한도 재개 시각이 지났으면 다시 보냄 (메인이 쉴 때만)
+            if (state.sendingMap[main.id] != true) {
+                tidyFinishedFailures(main)
+                resumeLimited(main)
+            }
             val chart = main.flowChart ?: return@forEach
             if (state.sendingMap[main.id] == true) return@forEach
-            val running = chart.steps.flatMap { st -> st.tasks.filter { it.status == FLOW_RUNNING } }.map { it.sessionId }.distinct()
+            val running = chart.steps.flatMap { st -> st.tasks.filter { it.status == FLOW_RUNNING } }.distinctBy { it.sessionId }
             if (running.isEmpty()) return@forEach
             val settled = mutableListOf<Pair<AgentSession, String>>()
-            running.forEach { sid ->
+            running.forEach { task ->
+                val sid = task.sessionId
                 val sub = repo.sessions.find { it.id == sid }
                 if (state.sendingMap[sid] == true || state.activeJobs.containsKey(sid)) return@forEach
                 // 질문 답을 기다리는 보관 라운드의 서브는 질문 답 흐름(`trackSubAnswer`)이 맡음
                 if (state.deferredOf(main.id).any { sid in it.pending }) return@forEach
-                val status = restoredTaskStatus(sub, false) ?: return@forEach
+                val status = restoredTaskStatus(sub, false, task) ?: return@forEach
                 updateMainChart(main.id) { it.settleSession(sid, status) }
                 if (sub != null) settled += sub to status
             }
@@ -312,7 +398,10 @@ class FolderOrchestrator(
                 val body = finished.joinToString("\n\n") { (sub, st) ->
                     "### ${sub.title} (${if (st == FLOW_DONE) "완료" else "막힘·실패"})\n" + sub.messages.lastOrNull()?.content.orEmpty().take(2500)
                 }
-                env.sendNextQueued(now, conn, "$RESTORED_NOTE_PREFIX 앱을 다시 켠 뒤 끝난 서브 결과입니다. 결과를 취합해 남은 작업을 이어서 진행하거나 사용자에게 보고하세요.\n\n$body")
+                // 자동 결과는 사용자가 줄 세운 글보다 뒤에 둠 (사용자 글을 앞지르지 않게). 줄이 비었으면 바로 보냄
+                val note = "$RESTORED_NOTE_PREFIX 앱을 다시 켠 뒤 끝난 서브 결과입니다. 결과를 취합해 남은 작업을 이어서 진행하거나 사용자에게 보고하세요.\n\n$body"
+                setQueueOf(main.id, queueWithUserPrompt(queueOfMain(main.id), note))
+                drainQueueOf(main.id, conn)
             }
         }
     }
@@ -322,6 +411,7 @@ class FolderOrchestrator(
         val q = state.queuedPromptsMap[sessionId] ?: repo.sessions.find { it.id == sessionId }?.queuedPrompts.orEmpty()
         if (q.isEmpty()) return false
         val rest = q.drop(1)
+        com.mbta.app.util.AppEvents.emit("queue-drain") { "session=${sessionId.take(8)} left=${rest.size}" }
         if (rest.isEmpty()) state.queuedPromptsMap.remove(sessionId) else state.queuedPromptsMap[sessionId] = rest
         repo.updateSession(sessionId) { it.copy(queuedPrompts = rest) }
         val latest = repo.sessions.find { it.id == sessionId } ?: return false
@@ -335,6 +425,7 @@ class FolderOrchestrator(
      * [presetPlan]: 앞 라운드 취합에서 이미 받은 다음 배분(다시 묻지 않음)
      */
     fun run(mainSession: AgentSession, conn: AiConnection, textRaw: String, text: String, roundArg: Int = 1, presetPlan: String? = null) {
+        com.mbta.app.util.AppEvents.emit("orch-run-start") { "main=${mainSession.id.take(8)} round=$roundArg text=${textRaw.length}자 preset=${presetPlan != null}" }
         // 줄 서 있던 '실패 단계 다시 보내기'가 순서가 와서 들어옴: 단계를 다시 검증해 보냄 (새 사용자 글처럼 계획을 묻지 않음)
         if (roundArg == 1 && isRetryQueueText(textRaw)) {
             runQueuedRetry(mainSession, conn, textRaw)
@@ -345,6 +436,10 @@ class FolderOrchestrator(
         if (carried != null) state.deferredRounds.remove(carried.id)
         val round = carried?.round ?: roundArg
         val connections = env.connectionList()
+        // 사용자가 새 지시를 보내면 예약된 한도 재개는 취소 (앱이 보내는 재개 글은 제외)
+        if (!textRaw.startsWith(LIMIT_RESUME_PREFIX) && mainSession.limitResumeAt > 0L) {
+            repo.updateSession(mainSession.id) { it.copy(limitResumeAt = 0L) }
+        }
         val enabled = env.enabledConnections()
         val folderKey = mainSession.groupFolderKey()
         var workers = repo.sessions.filter {
@@ -381,6 +476,7 @@ class FolderOrchestrator(
         fun resumeReadyDeferred(): Boolean {
             if (state.deferredOf(mainSession.id).none { it.ready }) return false
             val latest = repo.sessions.find { it.id == mainSession.id } ?: return false
+            com.mbta.app.util.AppEvents.emit("round-deferred-resume") { "main=${mainSession.id.take(8)}" }
             env.sendNextQueued(latest, conn, DEFERRED_RESUME_PREFIX + "이전 라운드' 의 질문 대기가 끝나 보관해 둔 결과를 취합합니다.")
             return true
         }
@@ -406,6 +502,7 @@ class FolderOrchestrator(
             repo.updateSession(mainSession.id) { s ->
                 val current = s.flowChart ?: FlowChart()
                 val next = transform(current)
+                if (next != current) com.mbta.app.util.AppEvents.emit("flow") { flowDiffText(mainSession.id, current, next) }
                 if (next == current) s else s.copy(flowChart = next)
             }
         }
@@ -419,7 +516,7 @@ class FolderOrchestrator(
                 val isMainApi = !isWebMain &&
                     effectiveMainConn.kind != ConnectionKind.REMOTE_CONTROL &&
                     effectiveMainConn.kind != ConnectionKind.TERMUX_CLI
-                val mainRules = if (isMainApi) runCatching { env.fetchGlobalRules() }.getOrDefault("").trim() else ""
+                val mainRules = if (isMainApi) suspendRunCatching { env.fetchGlobalRules() }.getOrDefault("").trim() else ""
                 // 웹 모델·effort 설정은 이번 실행의 첫 요청에만 적용 (기록 유무로 정하면 취합 요청 때 적용돼 순서가 뒤바뀜)
                 var mainTurns = 0
 
@@ -507,7 +604,9 @@ class FolderOrchestrator(
                     if (planErr != null) {
                         state.activeJobs.remove(mainSession.id)
                         state.sendingMap[mainSession.id] = false
-                        updatePlaceholder(limitSourceOf(planErr, "")?.let { limitNotice(it) } ?: "❌ 배분 계획 실패: $planErr", isErr = true, inTok = totalIn, outTok = totalOut)
+                        val planLimit = limitSourceOf(planErr, "")
+                        if (planLimit != null) recordMainLimit(mainSession.id, text, planLimit)
+                        updatePlaceholder(planLimit?.let { limitNotice(it, mainLimitAt(mainSession.id)) } ?: "❌ 배분 계획 실패: $planErr", isErr = true, inTok = totalIn, outTok = totalOut)
                         repo.save()
                         drainQueue()
                         return@launch
@@ -674,6 +773,7 @@ class FolderOrchestrator(
                                     content = "[메인 배분 · ${item.role.ifBlank { worker.title }}]\n${item.task}"
                                 )
                                 val wPhId = "msg_${UUID.randomUUID()}"
+                                com.mbta.app.util.AppEvents.emit("sub-dispatch") { "main=${mainSession.id.take(8)} sub=${item.sessionId.take(8)} steps=${item.chartSteps().joinToString(",")} run=${wPhId.takeLast(6)}" }
                                 val wPh = ChatMessage(
                                     id = wPhId,
                                     role = MessageRole.ASSISTANT,
@@ -695,6 +795,7 @@ class FolderOrchestrator(
                                 var finalStatus = "done"
                                 var asked = false
                                 var limited = false
+                                var limitAt: Long? = null
                                 val wJob = coroutineContext[kotlinx.coroutines.Job]
                                 if (wJob != null) state.activeJobs[worker.id] = wJob
                                 try {
@@ -703,7 +804,7 @@ class FolderOrchestrator(
                                     val wDir = worker.effectiveWorkDir(effectiveDir)
                                     val isCliW = wConn.kind == ConnectionKind.REMOTE_CONTROL || wConn.kind == ConnectionKind.TERMUX_CLI
                                     // API 서브도 메인처럼 전역 규칙을 받음 (웹·CLI 는 자기 설정 파일·대화에서 읽음)
-                                    val wRules = if (!isWebW && !isCliW) runCatching { env.fetchGlobalRules() }.getOrDefault("").trim() else ""
+                                    val wRules = if (!isWebW && !isCliW) suspendRunCatching { env.fetchGlobalRules() }.getOrDefault("").trim() else ""
                                     val req = AgentRequest(
                                         connection = effWConn,
                                         requestId = wReqId,
@@ -761,7 +862,10 @@ class FolderOrchestrator(
                                         // 사용 한도 초과: 실패·막힘으로 보이지 않게 문구를 분명히 하고 카드에는 ⏳(기다림)로 보임
                                         finalStatus = "error"
                                         limited = true
-                                        resultText = limitNotice(limitSourceOf(reply.error, reply.text).orEmpty())
+                                        val src = limitSourceOf(reply.error, reply.text).orEmpty()
+                                        // 리셋 뒤 자동 재개: 재개 횟수 한도 안에서만 예약
+                                        limitAt = if (worker.limitResumeTries + 1 <= MAX_LIMIT_RESUMES) com.mbta.app.model.limitResumeAt(src, clock()) else null
+                                        resultText = limitNotice(src, limitAt)
                                     } else if (reply.error != null) {
                                         finalStatus = "error"
                                         resultText = reply.error
@@ -788,6 +892,7 @@ class FolderOrchestrator(
                                             messages = s.messages.map { m -> if (m.id == wPhId) finalMsg else m },
                                             webConversationUrl = reply.conversationUrl ?: s.webConversationUrl,
                                             cliSessionId = reply.cliSessionId.ifBlank { s.cliSessionId },
+                                            limitResumeTries = if (finalStatus == "done") 0 else s.limitResumeTries,
                                             pendingRequestId = ""
                                         )
                                     }
@@ -815,7 +920,13 @@ class FolderOrchestrator(
                                         finalStatus == "cancelled" -> FLOW_STOPPED
                                         else -> FLOW_FAILED
                                     }
+                                    com.mbta.app.util.AppEvents.emit("sub-result") { "sub=${worker.id.take(8)} status=$flowStatus limited=$limited resumeAt=${limitAt ?: 0L} kind=${if (flowStatus == FLOW_FAILED) com.mbta.app.model.classifyFailure(resultText) else "-"} len=${resultText.length}" }
                                     updateChart { c -> item.chartSteps().fold(c) { cc, st -> cc.finish(st, item.sessionId, placeholderId, flowStatus) } }
+                                    if (limited) {
+                                        // 한도로 멈춘 단계: 재개 시각을 기록(없으면 0) 하고 이 서브의 한도 재개 횟수를 올림
+                                        updateChart { c -> item.chartSteps().fold(c) { cc, st -> cc.setResumeAt(st, item.sessionId, placeholderId, limitAt ?: 0L) } }
+                                        repo.updateSession(worker.id) { it.copy(limitResumeTries = it.limitResumeTries + 1) }
+                                    }
                                     planMutex.withLock {
                                         currentView = currentView.copy(items = currentView.items.map {
                                             if (it.sessionId == item.sessionId) it.copy(status = if (limited) "limit" else finalStatus) else it
@@ -847,6 +958,7 @@ class FolderOrchestrator(
                 val askedItems = results.filter { (_, res) -> res.startsWith(ASKED_RESULT_PREFIX) }.map { it.first }
                 if (askedItems.isNotEmpty() && !hasQueued) {
                     currentView = currentView.copy(state = "done")
+                    com.mbta.app.util.AppEvents.emit("round-deferred") { "main=${mainSession.id.take(8)} round=$round asking=${askedItems.size}" }
                     state.deferredRounds[placeholderId] = DeferredRound(
                         id = placeholderId, mainId = mainSession.id, round = round, text = promptText, planBlock = FolderPlanCodec.encode(currentView),
                         results = results.filter { (item, _) -> askedItems.none { it.sessionId == item.sessionId } }.associate { (item, res) -> item.sessionId to res },
@@ -892,9 +1004,12 @@ class FolderOrchestrator(
                 // 깨진 배분 JSON 도 다음 라운드로 넘겨 형식 오류 재요청을 거치게 함 (사용자에게 깨진 JSON 을 보고로 보이지 않게)
                 val nextPlan = finalAns.takeIf { mayContinue && finalErr == null && (planHasAssignments(it) || planFormatError(it) != null) }
                 currentView = currentView.copy(state = "done")
+                // 취합이 성공하면 한도 재개 횟수를 되돌림
+                if (finalErr == null) repo.updateSession(mainSession.id) { it.copy(limitResumeTries = 0) }
                 val reportText = if (nextPlan != null) "🔁 라운드 $round 취합 → 다음 배분 (라운드 ${round + 1}/$MAX_ROUNDS)"
-                    else finalErr?.let { e -> limitSourceOf(e, "")?.let { limitNotice(it) } ?: "❌ 취합 오류: $e" } ?: mainReplyForDisplay(finalAns).ifBlank { "작업이 완료되었습니다." }
+                    else finalErr?.let { e -> limitSourceOf(e, "")?.let { src -> recordMainLimit(mainSession.id, text, src); limitNotice(src, mainLimitAt(mainSession.id)) } ?: "❌ 취합 오류: $e" } ?: mainReplyForDisplay(finalAns).ifBlank { "작업이 완료되었습니다." }
                 val finalBody = FolderPlanCodec.encode(currentView) + "\n\n" + reportText
+                com.mbta.app.util.AppEvents.emit("orch-run-end") { "main=${mainSession.id.take(8)} round=$round err=${finalErr != null} next=${nextPlan != null}" }
                 state.folderActiveWorkerIds.remove(mainSession.id)
                 state.activeJobs.remove(mainSession.id)
                 state.sendingMap[mainSession.id] = false
@@ -1008,9 +1123,6 @@ internal sealed interface RetryVerdict {
     data class Skip(val reason: String, val finished: Boolean = false) : RetryVerdict
 }
 
-private val interruptedNotices = listOf(
-    com.mbta.app.model.InterruptedMessages.CANCELLED, com.mbta.app.model.InterruptedMessages.REPLACED, com.mbta.app.model.InterruptedMessages.RESTARTED
-)
 
 /**
  * 단계에 기록된 실행([FlowTask.runId])의 배분 글이 서브의 마지막 배분 글이고, 그 뒤 서브가 일을 마치지 않았을 때만 다시 보냄.
@@ -1026,7 +1138,7 @@ internal fun retryVerdict(task: FlowTask, sub: AgentSession): RetryVerdict {
     val last = after.lastOrNull { it.role == MessageRole.ASSISTANT }
     if (last != null) {
         if (com.mbta.app.model.InterruptedMessages.isChecking(last)) return RetryVerdict.Skip("서브가 아직 일을 이어받는 중입니다")
-        val interrupted = last.isError || interruptedNotices.any { last.content.contains(it) }
+        val interrupted = last.isError || com.mbta.app.model.InterruptedMessages.isStoppedNotice(last.content)
         if (!interrupted) return RetryVerdict.Skip("서브가 이미 일을 마쳤습니다(단계를 완료로 고침)", finished = true)
     }
     val text = msgs[idx].content.substringAfter('\n', "").trim()
@@ -1037,17 +1149,41 @@ internal fun retryVerdict(task: FlowTask, sub: AgentSession): RetryVerdict {
  * 앱을 다시 켠 뒤 '진행'으로 남은 서브 일의 지금 상태. 서브가 아직 일하는 중·이어받는 중이면 null(그대로 둠).
  * 끝났으면 마지막 글로: 오류·막힘·실패=실패, 질문=질문 대기, 사용자 글이 마지막(답 없이 끊김)=정지, 그 밖=완료
  */
-internal fun restoredTaskStatus(sub: AgentSession?, sending: Boolean): String? {
+internal fun restoredTaskStatus(sub: AgentSession?, sending: Boolean, task: FlowTask? = null): String? {
     if (sub == null) return FLOW_STOPPED
+    // 이 실행의 배분 글이 서브 대화에 없으면 서브가 그 일을 시작하지 못한 것(시작 직전에 앱이 꺼짐).
+    // 그때 서브의 마지막 글은 예전 답이라, 그것을 이 실행의 결과로 보면 안 됨
+    if (task != null && sub.messages.none { it.id == dispatchMessageId(task.runId, sub.id) }) return FLOW_STOPPED
     val last = sub.messages.lastOrNull() ?: return FLOW_FAILED
     if (sending || com.mbta.app.model.InterruptedMessages.isChecking(last)) return null
+    // 진행 문구만 남은 답(앱이 끊김 전에 쓰던 줄)은 끝난 결과가 아님
+    val stillProgress = last.content.trimStart().startsWith("⏳") && com.mbta.app.model.InterruptedMessages.close(last.content, "x") != null
     return when {
         last.role != MessageRole.ASSISTANT -> FLOW_STOPPED
-        last.isError || interruptedNotices.any { last.content.contains(it) } -> FLOW_FAILED
+        stillProgress -> FLOW_STOPPED
+        last.isError || com.mbta.app.model.InterruptedMessages.isStoppedNotice(last.content) -> FLOW_FAILED
         com.mbta.app.agent.askMarkerRegex.containsMatchIn(last.content) -> FLOW_ASKING
         subVerdict(last.content) in setOf("막힘", "실패") -> FLOW_FAILED
         else -> FLOW_DONE
     }
+}
+
+/**
+ * 실패·정지 기록 뒤 서브가 확인이 필요 없는 끝난 답을 썼는지. 배분 글 뒤의 마지막 글이 정상 답(오류·정지·진행 문구·질문·한도·막힘/실패 판정이 아님)이면 참.
+ * 배분 글이 없으면(그 실행이 서브에 시작되지 않음) 거짓
+ */
+internal fun finishedAfterDispatch(task: FlowTask, sub: AgentSession): Boolean {
+    val msgs = sub.messages
+    val idx = msgs.indexOfFirst { it.id == dispatchMessageId(task.runId, sub.id) }
+    if (idx < 0 || idx >= msgs.lastIndex) return false
+    val last = msgs.last()
+    if (last.role != MessageRole.ASSISTANT || last.isError) return false
+    if (com.mbta.app.model.InterruptedMessages.isChecking(last) || com.mbta.app.model.InterruptedMessages.isStoppedNotice(last.content)) return false
+    if (com.mbta.app.agent.askMarkerRegex.containsMatchIn(last.content)) return false
+    if (subVerdict(last.content) in setOf("막힘", "실패")) return false
+    if (last.content.trimStart().startsWith("⏳") && com.mbta.app.model.InterruptedMessages.close(last.content, "x") != null) return false
+    if (limitSourceOf(null, last.content) != null) return false
+    return true
 }
 
 /** 사용자가 직접 쓴 글이 아니라 앱이 자동으로 넣은 글(다시 보내기·라운드·자동 취합): 새 지시의 '직전 지시'로 보지 않음 */
@@ -1164,10 +1300,21 @@ internal const val SUB_GUARD_RULE = "\n\n■ 당신은 오케스트레이션의 
 internal const val VERDICT_MEANING = "맡은 일을 다 했으면 완료다. 이 환경에서 확인할 수 없는 것(Kotlin 컴파일·CI·폰 확인)은 막힘으로 쓰지 말고 완료로 쓰되 확인하지 못한 것을 본문에 적는다. 막힘은 사용자의 결정이나 외부 조치 없이는 다음 일을 진행할 수 없을 때만, 실패는 시도했지만 되지 않았을 때만 쓴다."
 
 /** 사용 한도 초과로 끝난 서브의 결과 글: 실패·막힘이 아니라 리셋 뒤 다시 보내면 되는 상태임을 분명히 함 */
-internal fun limitNotice(raw: String): String {
+internal fun limitNotice(raw: String, resumeAt: Long? = null): String {
     val reset = com.mbta.app.model.limitResetOf(raw)
-    return "⏳ 사용 한도 초과 — 실패·막힘이 아닙니다. 리셋${reset?.let { "($it)" }.orEmpty()} 뒤에 이 단계를 터치해 다시 보내세요(앱이 자동으로 다시 보내지는 않습니다).\n\n$raw"
+    val head = "⏳ 사용 한도 초과 — 실패·막힘이 아닙니다. 리셋${reset?.let { "($it)" }.orEmpty()}"
+    val tail = if (resumeAt != null) " 뒤 ${hhmm(resumeAt)}에 자동으로 다시 보냅니다(앱이 켜져 있을 때)."
+        else " 뒤에 이 단계를 터치해 다시 보내세요(앱이 자동으로 다시 보내지는 않습니다)."
+    return "$head$tail\n\n$raw"
 }
+
+private fun hhmm(at: Long): String = java.text.SimpleDateFormat("HH:mm", java.util.Locale.KOREA).format(java.util.Date(at))
+
+/** 한도 재개 글의 머리 (사용자가 직접 보낸 글이 아니라 앱이 한도 해제 뒤 다시 보내는 글) */
+internal const val LIMIT_RESUME_PREFIX = "🔁 한도 해제 — 다시 시도"
+
+/** 한도 초과로 멈춘 일을 자동으로 다시 보내는 최대 횟수 (서브·메인 각각) */
+internal const val MAX_LIMIT_RESUMES = 3
 
 /** 응답이 사용 한도 초과면 그 원문(오류 문구, 또는 짧은 본문). 아니면 null — 긴 정상 답이 한도를 언급한 것은 무시 */
 private val limitTextRegex = Regex("""hit your .{0,24}limit|usage limit|limit reached""", RegexOption.IGNORE_CASE)
@@ -1191,3 +1338,15 @@ internal const val WORKER_BUSY = "⚠️ 이 서브는 다른 작업에 응답 �
 private const val WORKER_RETRY_DELAY_MS = 2_000L
 private const val QUESTION_WAIT_MS = 10 * 60_000L
 private const val QUESTION_POLL_MS = 1_500L
+
+/** 흐름도 변경 중 단계 상태가 달라진 것만 한 줄로 (이벤트 로그용, 대화 내용 없음) */
+internal fun flowDiffText(mainId: String, old: FlowChart, next: FlowChart): String {
+    val before = old.steps.associate { it.id to it.status() }
+    val parts = next.steps.mapNotNull { st ->
+        val b = before[st.id]
+        val a = st.status()
+        if (b == a && old.step(st.id)?.tasks?.size == st.tasks.size) null
+        else "${st.id}:${b ?: "new"}->$a(t=${st.tasks.size})"
+    }
+    return "main=${mainId.take(8)} " + parts.joinToString(" ").ifBlank { "(상태 그대로, 기록 변경)" }
+}

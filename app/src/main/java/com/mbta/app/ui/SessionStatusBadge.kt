@@ -87,12 +87,12 @@ private fun StatusIcon(description: String, color: Color, mark: Mark, rotation: 
     }
 }
 
-private fun isSessionWorking(sess: AgentSession, sending: Boolean): Boolean {
+internal fun isSessionWorking(sess: AgentSession, sending: Boolean): Boolean {
     val last = sess.messages.lastOrNull()
     return sending || (last != null && com.mbta.app.model.InterruptedMessages.isChecking(last))
 }
 
-private fun hasPendingQuestion(sess: AgentSession, isWorking: Boolean, webQuestion: Boolean): Boolean {
+internal fun hasPendingQuestion(sess: AgentSession, isWorking: Boolean, webQuestion: Boolean): Boolean {
     if (webQuestion) return true
     if (isWorking) return false
     val last = sess.messages.lastOrNull() ?: return false
@@ -150,27 +150,21 @@ internal fun FolderStatusBadge(
     val context = androidx.compose.ui.platform.LocalContext.current
     QuestionDismissals.load(context)
     val colors = remember(sessions, sendingMap.toMap(), unreadDoneSessions.toMap(), webQuestionMap.keys.toSet()) {
-        var hasWorking = false
-        var hasQuestion = false
-        var hasError = false
-        var hasUnread = false
-        sessions.forEach { sess ->
+        val kinds = sessions.map { sess ->
             val last = sess.messages.lastOrNull()
             val isWorking = isSessionWorking(sess, sendingMap[sess.id] == true)
             val hasQ = hasPendingQuestion(sess, isWorking, sess.id in webQuestionMap)
-            when (sessionBadgeKind(isWorking, last?.isError == true, hasQ, unreadDoneSessions[sess.id] == true)) {
-                SessionBadgeKind.WORKING -> hasWorking = true
-                SessionBadgeKind.ERROR -> hasError = true
-                SessionBadgeKind.QUESTION -> hasQuestion = true
-                SessionBadgeKind.DONE_NEW -> hasUnread = true
-                SessionBadgeKind.IDLE -> {}
-            }
+            sessionBadgeKind(isWorking, last?.isError == true, hasQ, unreadDoneSessions[sess.id] == true)
         }
-        buildList {
-            if (hasWorking) add(Color(0xFF3B82F6))   // 작업중: 파랑
-            if (hasQuestion) add(Color(0xFFF59E0B))  // ?: 노랑
-            if (hasError) add(Color(0xFFEF4444))     // !: 빨강
-            if (hasUnread) add(Color(0xFF22C55E))    // 완료 미읽음: 초록
+        // 작업 중: 파랑 · 질문: 노랑 · 오류: 빨강 · 완료 미읽음: 초록 (작업 중이 있으면 초록은 올리지 않음)
+        folderGroupKinds(kinds).mapNotNull { k ->
+            when (k) {
+                SessionBadgeKind.WORKING -> Color(0xFF3B82F6)
+                SessionBadgeKind.QUESTION -> Color(0xFFF59E0B)
+                SessionBadgeKind.ERROR -> Color(0xFFEF4444)
+                SessionBadgeKind.DONE_NEW -> Color(0xFF22C55E)
+                SessionBadgeKind.IDLE -> null
+            }
         }
     }
     if (colors.isEmpty()) return

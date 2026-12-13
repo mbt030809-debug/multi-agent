@@ -43,6 +43,62 @@
 
 ## 작업 기록
 
+### 2026-12-13: adb 진단·자체 시험 장치 (review-fix-20261212, 버전 그대로, 커밋 전, Kotlin 컴파일 못 함)
+
+- **만든 것**: `debug/` 패키지(DebugHook·DebugCommands·DebugDump·DebugLog·DebugRedact), 본 코드 창구 `util/AppEvents.kt`·`util/AppClock.kt`·`ui/AppProbe.kt`, 설정 '개발자 · adb 진단' 토글(기본 꺼짐, 바로 적용), Termux 실행기 `scripts/adb_selftest.py`, 문서 `docs/ADB_TEST.md`. 설계·보안·명령·덤프 필드는 그 문서에.
+- **본 코드 변경**: `MainActivity` 에 `DebugHook.install` 한 줄, `MainScreen`(AppProbe 꽂기·시작 창 사건), `SettingsScreen`(토글 한 줄), `AppPrefs`(키), `FolderOrchestrator`·`ChatRunner`(`AppEvents.emit` 한 줄씩, 시계 기본값을 `AppClock.now()` 로), `SessionStatusBadge`(두 함수 private→internal). 진단이 꺼져 있으면 `AppClock.offsetMs`=0 이고 emit 은 아무것도 안 해 동작은 같음.
+- **시험**: `node --test tests/injected-js/*.test.js tests/architecture/*.test.js`(debug 격리 규칙 4개 추가), `python3 -m unittest discover -s tests/selftest`(실행기 로직), Kotlin 단위 테스트 `app/src/test/.../debug/`(Redact·Log·Dump) 추가.
+- **확인하지 못함**: Kotlin 컴파일·Kotlin 단위 테스트(CI 에서만), 실제 폰에서 방송 수신·결과 파일 읽기(`Android/data` 를 shell 이 읽는지), `adb_selftest.py` 의 실기기 시나리오. 설치 뒤 이 세션이 `adb_selftest.py` 로 확인.
+
+### 2026-12-13: adb 실기기 읽기 전용 점검 (test240, 코드 변경 없음)
+
+- **폰에서 확인함**: adb 연결, 설치 버전 0.8.72-test240 (367), 설치 시각 11:21:17(`killDueToPackageUpdate` 로 앱 종료 후 재시작 1회, 설치 때문). 12-13 00:20 이후 로그에서 mbta 프로세스의 FATAL·ANR·lowmemorykiller 없음. 크래시 버퍼의 mbta 기록은 12-02·03 의 `AgentKeepAliveService.onStartCommand` null 인텐트 건뿐이고, 현재 코드는 `intent?.` 로 처리됨. 메모리 PSS 118MB, 스레드 77, 앱 WebView 0(메인 화면 기준). 브리지 `/health` 200(버전 37), Origin 이 다른 요청은 401, 접근성 서버 8766 응답 200. `MbtARefresh` 로그로 앱 복귀 때 세션 18개 새로고침·되받기(대기 0개)가 도는 것을 봄.
+- **확인하지 못함**: 12-12 기록(로그 버퍼가 12-13 00:20 부터), test235~240 의 폴더 메인창 열림·탭 마크·흐름도 표시·낡은 실패 정리 토스트·한도 자동 재개 예약·retrySteps·줄 서기(앱이 이 로그를 남기지 않고 화면 확인은 금지됨). 앱 → 브리지 요청의 401·403 은 앱 쪽 로그가 없어 못 봄.
+
+### 2026-12-13: 흐름도 '!' 정리 규칙, 5시간 한도 자동 재개 (review-fix-20261212, 버전 그대로, 커밋 전)
+
+- **[1] '!' 원인(코드)**: `FlowStep.status()` 가 단계의 모든 기록(`tasks.any`)을 셈(`model/FlowChart.kt`). 단계 담당 표시·재전송은 마지막 기록만 씀. 그래서 앞선 실행의 실패·정지 기록이 뒤 실행이 끝나도 남으면 계속 '!'. 또 서브가 앱 밖 직접 대화로 일을 끝내면 흐름도는 그것을 모름(`finish`·`settleSession` 은 실행 이벤트에서만 호출) → 재전송 판정(`retryVerdict`)도 사용자 직접 글이 있으면 건너뜀 → 영원히 '!'. 확인 완료 말고는 지울 길이 없었음
+- 가설별: (a) 앞 실행 기록이 뒤 실행 성공 뒤에도 남음 — **확인(`status()` 가 기록 전체를 셈)**. (b) 재시작·재전송 뒤 낡은 정지 — 재시작은 정지 기록을 만들고, 그 뒤 끝난 답이 있어도 정리 경로가 없었음 — **확인**. (c) 서브가 막힘으로 씀 — 막힘은 확인이 필요한 것이므로 정리하지 않음(의도대로). (d) 앱 밖 작업 — **확인(직접 대화는 차트에 기록되지 않음)**. (e) 지울 방법 — '확인 완료' 뿐 — 확인
+- **고침**: ① `status()` 를 최신 실행 기준으로(최신 실행이 모두 끝났으면 앞선 실행 기록은 셈하지 않음, 최신 실행이 열려 있으면 앞선 기록도 셈) ② 앱 시작 때 최신 실행이 끝난 단계의 앞선 실패·정지 기록을 정리(`tidiedSupersededFailures`, 질문 대기·최신 실행·완료는 그대로, 정리 수를 토스트로) ③ 주기 점검 `tidyFinishedFailures`: 실패·정지 뒤 서브가 확인이 필요 없는 끝난 답을 썼으면 단계를 완료로(`finishedAfterDispatch`: 한도·로그인·질문·막힘·진행 문구·오류는 제외)
+- **[2] 한도 자동 재개(범위)**: 대상은 오케 서브 단계와 오케 메인(계획·취합). **일반 세션은 이번 범위에서 뺌**: 일반 세션은 마지막 글을 다시 보내면 사용자 글이 중복으로 남아 대화 기록을 바꾸는 `ChatRunner` 경로 변경이 필요해, 정책 결정 후 따로 함
+  - 리셋 시각: `limitResumeAt`(`model/LimitReset.kt`) — "resets 8:10am (UTC)"·"resets Monday 9:00am"·"resets 20:10 (KST)"·"resets 8am" 처리, 약어는 UTC/GMT/KST/JST/PST/PDT/EST/EDT/CET/CEST/BST 만, 시간대 없으면 기기 시간대, 지난 시각은 다음 날(요일 지정이면 다음 해당 요일), 여유 90초, 해석 못 하면 재개 안 함
+  - 보관: 서브 `FlowTask.resumeAt`(흐름도 기록), 메인 `AgentSession.limitResumeAt·limitResumeText·limitResumeTries`(세션 기록). 둘 다 저장되어 앱을 껐다 켜도 이어짐
+  - 점검: 기존 4초 주기 `reconcileRunning` 안의 `resumeLimited`. 서브는 `retrySteps(auto, limitResume)` 경로(줄 서기·배분 글 판정 `retryVerdict` 포함), 메인은 원래 지시를 `LIMIT_RESUME_PREFIX` 글로 다시 실행. 메인이 쉴 때만
+  - 안전장치: 재개는 예약 한 번당 한 번(시도하면 예약 지움), 재개 횟수 `MAX_LIMIT_RESUMES`=3(취합이 성공하면·서브가 완료하면 0으로), 사용자가 새 지시를 보내면 메인 예약 취소(`run` 시작), 정지하면 취소(`cancelFolder`), 서브는 사용자가 직접 말했거나 새 배분이 있으면 판정으로 건너뜀
+  - 화면: 한도 안내 글에 "리셋 뒤 HH:mm 에 자동으로 다시 보냅니다"(앱이 켜져 있을 때만), 재개하면 토스트 "한도 해제 — 자동으로 다시 보냄". 새 팝업 없음
+  - **앱이 꺼져 있으면 재개 안 됨**. 꺼져 있어도 되게 하려면 WorkManager 같은 예약 작업이 필요(앱 밖 실행, 배터리 정책 영향). 보고만
+  - 브리지: 한도 문구는 CLI 의 결과 텍스트 그대로 전달됨(`scripts/mbta-bridge.py` 2583–2665행 `resp_text`/`result`). 변경 없음
+- 시험(Kotlin, CI 에서 돎): `LimitResetTest` 5건(지난 시각·약어·요일·기기 시간대·해석 실패), `FlowChartTest` 3건(최신 실행 기준 상태·정리·재개 시각), `FolderOrchestratorTest` 4건(끝난 답 정리·한도 문구는 정리 안 함, 서브 한도 재개 1회, 메인 계획 한도 재개, 새 지시가 메인 재개를 취소). JS 119건, 브리지 61건 통과
+- **폰에서 확인하지 못함**(재설치·재시작 금지). **Kotlin 컴파일 못 함**(CI 필요)
+
+### 2026-12-13: 작업 중인 세션이 안 보이던 문제 (review-fix-20261212, 버전 그대로, 커밋 전)
+
+- 증상(사용자 캡처 10:47): 폴더 메인이 취합 중(•••, 정지 버튼)인데 폴더 탭 점이 초록(새 결과), 흐름도는 모두 ✓, 작업 중 표시 없음
+- **원인(코드)**: ① 폴더 탭 마크 입력이 `entry.sessions`(서브만)라 메인의 계획·취합 중이 빠짐. `groupSessionsByFolder` 가 폴더 메인을 거르기 때문(`model/ProjectSession.kt`). 서브가 끝나 남은 '새 결과'(unread)만 초록으로 보임 ② 묶음 마크가 작업 중과 새 결과를 둘 다 올려 작업 중이 우선이 아니었음(`ui/SessionStatusBadge.kt` `FolderStatusBadge`) ③ 흐름도 진행은 저장 기록(`FlowTask.status==RUNNING`)만 보여서, 오케 밖에서 서브에 직접 보내 일하는 경우 단계가 ✓ 로 남음(`ui/MainScreen.kt` `FolderFlow`) ④ 오케 폴더는 탭을 펼치지 않아(`visibleExpandedFolder`) 서브 카드의 작업 중 표시를 볼 곳이 없음 — 설계상 의도, 보고만
+- **고침**: 묶음 마크에 메인을 작업 중일 때 포함, 우선순위는 순수 함수 `folderGroupKinds`(작업 중 > 질문 > 오류 > 새 결과, 작업 중이 있으면 새 결과 안 올림). 흐름도 표시는 `FlowChart.withWorkingOwners`(지금 응답 중인 세션이 마지막으로 맡은 단계를 진행으로, 질문 대기 제외, 저장 기록은 그대로). 색·기호 등 새 디자인 없음
+- **정책 판단(보고)**: 취합 단계에서 카드 머리말이 여전히 "세션별 동시 실행 중"임 — 취합 중이라는 글로 바꿀지 결정 필요. 오케 폴더 서브 카드를 펼쳐 보게 할지도 결정 필요(현재는 탭 마크와 흐름도만)
+- 시험(Kotlin, CI 에서 돎): `FlowChartTest` 1건(표시 진행·저장 불변·질문 대기 유지), `SessionBadgeKindTest` 1건(묶음 우선순위). **폰에서 확인하지 못함**. **Kotlin 컴파일을 못 함(CI 필요)**
+
+### 2026-12-13: 앱을 켜면 서브 창이 열리던 원인과 고침, 오케 정리 (review-fix-20261212, 버전 그대로, 커밋 전)
+
+- **원인(코드 경로)**: `MainScreen` 의 `activeSessionId` 는 저장값(`WorkspaceStore.loadActiveSessionId`)으로 시작하지만 `activeFolderKey` 는 `remember { null }` 이라 **폴더 키가 저장되지 않음**. 오케 폴더 메인창을 보다 앱이 종료되면 저장된 선택은 그 전에 열었던 서브(흐름도 탭·서브 질문 바로가기·폴더 본문 `showFolderBody` 가 저장함)로 남고, 콜드 스타트에서 서브 화면이 열림. `openFolderMain` 은 저장하지 않음. 저장된 선택이 없거나 맞지 않으면 `validProjectSessions.firstOrNull()` 로 떨어져 서브가 열릴 수도 있음(목록에 서브가 섞여 있음)
+- 재현 조건: 오케 폴더의 서브를 흐름도 탭으로 열거나 서브 질문 바로가기를 누른 뒤 앱을 종료하고 다시 켜면 서브 창. 폴더 메인창 상태로 종료해도 저장된 선택이 서브였으면 같은 결과. 화면 잠금에서 돌아오는 것(프로세스 유지)은 `remember` 가 살아 있어 원인이 아님. 알림 콜드 스타트는 `applyNotificationAction` 이 나중에 서브를 열어 의도대로 서브
+- **고침**: 폴더 키를 저장(`activeFolderKey` 변경마다 저장 효과). 콜드 스타트 때 `startupFolderKey` 가 저장된 폴더 키(오케 폴더일 때) 또는 저장된 선택이 오케 폴더의 서브·메인이면 그 메인창을 연다. 알림 처리는 실행 뒤에 돌아 서브 의도를 지킴
+- **정책 판단(보고)**: 서브를 일부러 열어 둔 채 나간 경우도 시작은 메인창으로 감. 서브를 그대로 복원하려면 "마지막으로 본 창 종류"를 따로 저장해야 함 — 결정 필요
+- **정리(동작 불변)**: 멈춤 안내 문구 목록이 `FolderOrchestrator` 에 따로 있던 것을 `InterruptedMessages.stoppedNotices`·`isStoppedNotice` 로 옮김
+- 시험(Kotlin, CI 에서 돎): `StartupFolderTest` 3건, `InterruptedMessagesTest` 1건. 나머지 검토 결과는 보고
+- **폰에서 확인하지 못함**(재설치·재시작 금지). Kotlin 컴파일도 못 함(CI 필요)
+
+### 2026-12-12: 전체 오류 검토 (main 합친 뒤, 버전 그대로, 커밋 전)
+
+- 범위: 최근 변경 중심 — `FolderOrchestrator`(재전송 줄 서기·이어받기 `reconcileRunning`·보관 라운드·자동 재시도), `ChatRunner`, `RetryQueue`, `MainReplyText`, `ChatRunState`, `FailureKind`, `FlowChart`, `InterruptedMessages`, `SessionRepository`, `MainScreen` 의 새 LaunchedEffect, `TabScroll`, `SessionBadgeKind`, 브리지 `/exec`·업로드·경로 처리·토큰 검사. 빠짐: `webview` 주입 JS 전체, `agent`·`network` 나머지, `util`, `ui` 대부분, `tests/injected-js` 와 브리지 시험의 내용(통과 여부만 확인)
+- **고친 것**
+  1. `reconcileRunning`/`restoredTaskStatus`(`orch/FolderOrchestrator.kt` 1046행 부근): 실행 전에 앱이 꺼져 배분 글이 서브 대화에 없으면 서브의 마지막 글(예전 답)을 이번 실행의 결과로 보고 단계를 완료로 고쳐 메인에 넘겼음 → 배분 글이 없으면 정지로 봄. 진행 문구만 남은 답(`⏳ 배분된 작업을 실행 중...`)도 완료가 아니라 정지로 봄
+  2. `reconcileRunning` 의 자동 결과 글이 사용자가 줄 세운 글을 앞지름(`sendNextQueued` 로 바로 보냄) → 사용자 글 뒤에 줄 세움(`queueWithUserPrompt`)
+  3. 취소 삼킴: `orch`·`chat` 의 `runCatching { 중단 가능한 호출 }`(규칙·설정·카드 조회·위키) 가 CancellationException 을 삼켜 취소된 작업이 뒤의 상태 쓰기를 계속할 수 있었음 → `suspendRunCatching`(`chat/SafeSuspend.kt`)으로 바꿈
+- **검토했지만 고치지 않은 것(결정 필요, 아래 보고)**: 브리지 `/exec` 가 `shell=True` 로 요청 본문의 명령을 실행하고 토큰 검사가 기본적으로 꺼져 있음(앱은 토큰을 보내지 않음) / `trackSubAnswer` 의 `while (sendingMap == true)` 에 시간 제한이 없음 / `FailureKind` 의 자동 재시도 문구가 넓음("connection", "network", "socket", "eof") / `MainScreen` 의 `runCatching { reconcileRunning() }` 이 오류를 조용히 버림 / `SessionRepository.update` 는 바뀐 것이 없어도 저장함
+- 시험(Kotlin, CI 에서 돎): `FolderOrchestratorTest` 3건(배분 글 없는 옛 답 정지, 진행 문구 정지, 자동 결과가 사용자 글 뒤로), `SafeSuspendTest` 2건. JS 119건, 브리지 시험 61건 통과. **Kotlin 은 Termux 에서 컴파일하지 못함(CI 필요)**. **폰에서 확인하지 못함**
+
 ### 2026-12-12: 폴더 메인의 직접 답이 JSON 원문으로 보이던 문제 (버전 그대로, 커밋 전)
 
 - 증상: 질문 카드 선택지("지금 바로 main에 합치는 PR 만들기")를 보냈더니 메인의 직접 답(assignments 비고 directAnswer 만 있음)이 directAnswer 글이 아니라 `{"summary":…` JSON 원문 한 덩어리로, 끝 `\n\n"}` 앞에서 질문 표식만 빠진 채 보임

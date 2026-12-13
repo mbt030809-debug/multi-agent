@@ -18,4 +18,13 @@ class SessionBadgeKindTest {
         assertEquals(SessionBadgeKind.ERROR, k(e = true, q = true, u = true))
         assertEquals(SessionBadgeKind.QUESTION, k(q = true, u = true))
     }
+
+    @Test
+    fun `폴더 묶음은 일하는 세션이 있으면 새 결과 초록을 올리지 않는다`() {
+        assertEquals(listOf(SessionBadgeKind.WORKING), folderGroupKinds(listOf(SessionBadgeKind.DONE_NEW, SessionBadgeKind.WORKING)))
+        assertEquals(listOf(SessionBadgeKind.ERROR, SessionBadgeKind.DONE_NEW), folderGroupKinds(listOf(SessionBadgeKind.DONE_NEW, SessionBadgeKind.ERROR)))
+        assertEquals(listOf(SessionBadgeKind.WORKING, SessionBadgeKind.QUESTION, SessionBadgeKind.ERROR), folderGroupKinds(listOf(SessionBadgeKind.ERROR, SessionBadgeKind.QUESTION, SessionBadgeKind.WORKING)))
+        assertEquals(emptyList<SessionBadgeKind>(), folderGroupKinds(listOf(SessionBadgeKind.IDLE)))
+    }
 }
+

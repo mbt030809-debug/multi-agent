@@ -117,7 +117,9 @@ class FolderOrchestratorTest {
         val direct = ScriptedDirect(script)
         val env = FakeEnv(conn)
         val cancelledWeb = mutableListOf<String>()
-        val orch = FolderOrchestrator(repo, state, AgentGateway(NoWeb(), direct), scope, env, { cancelledWeb.add(it) }, {}, busyWaitMs = busyWaitMs)
+        /** 시험의 현재 시각(ms). 한도 재개 시각을 넘기려면 이 값을 바꿈 */
+        var nowMs = 1797156000000L
+        val orch = FolderOrchestrator(repo, state, AgentGateway(NoWeb(), direct), scope, env, { cancelledWeb.add(it) }, {}, busyWaitMs = busyWaitMs, clock = { nowMs })
         fun s(id: String) = repo.sessions.single { it.id == id }
     }
 
@@ -1099,6 +1101,114 @@ class FolderOrchestratorTest {
         val report = f.s("m").messages.last().content
         assertTrue(report.endsWith("모두 끝났습니다"))
         assertFalse(report.contains("\"directAnswer\""))
+    }
+
+
+    @Test
+    fun reconcileDoesNotTakeAnOldReplyAsTheResultOfARunThatNeverStarted() = runBlocking {
+        // 배분 글 기록 전에 앱이 꺼졌다면 서브의 마지막 글은 예전 답. 그것을 이번 실행 결과로 메인에 넘기면 안 됨
+        val chart = FlowChart(steps = listOf(FlowStep(id = "s1", title = "가", tasks = listOf(FlowTask("w1", "일", FLOW_RUNNING, "r0")))))
+        val old = session("w1").copy(messages = listOf(ChatMessage(id = "old-u", role = MessageRole.USER, content = "옛 지시"), reply("옛 답", id = "old-a")))
+        val f = Fixture(listOf(orchMain(chart), old), mutableMapOf(), api, this)
+        f.orch.reconcileRunning()
+        assertEquals(FLOW_STOPPED, f.s("m").flowChart!!.step("s1")!!.tasks.single().status)
+        assertTrue(f.env.sent.none { it.first == "m" })
+    }
+
+    @Test
+    fun restoredProgressLineIsNotAFinishedAnswer() {
+        val task = FlowTask("w1", "일", FLOW_RUNNING, "r0")
+        val started = session("w1").copy(messages = listOf(dispatched("일"), reply("⏳ 배분된 작업을 실행 중...")))
+        assertEquals(FLOW_STOPPED, restoredTaskStatus(started, false, task))
+        // 같은 답이라도 진행 문구가 아니라 실제 답이면 완료
+        assertEquals(FLOW_DONE, restoredTaskStatus(session("w1").copy(messages = listOf(dispatched("일"), reply("끝났습니다"))), false, task))
+    }
+
+    @Test
+    fun reconcileNoteWaitsBehindTheUsersQueuedInstruction() = runBlocking {
+        val chart = FlowChart(steps = listOf(FlowStep(id = "s1", title = "가", tasks = listOf(FlowTask("w1", "일", FLOW_RUNNING, "r0")))))
+        // 재시작 직후 서브는 '확인 중' 줄이고(진행 기록 유지), 그 뒤 새로 읽어 온 결과가 들어온 상황
+        val ph = ChatMessage(id = "p", role = MessageRole.ASSISTANT, content = "⏳ 배분된 작업을 실행 중...")
+        val done = listOf(dispatched("일"), reply("끝"))
+        val main = orchMain(chart).copy(queuedPrompts = listOf("사용자 새 지시"))
+        val f = Fixture(listOf(main, session("w1").copy(messages = listOf(dispatched("일"), ph), cliSessionId = "cli-1")), mutableMapOf(), api, this)
+        f.repo.updateSession("w1") { it.copy(messages = done) }
+        f.state.queuedPromptsMap["m"] = listOf("사용자 새 지시")
+        f.orch.reconcileRunning()
+        // 사용자 글이 먼저 나가고, 자동 결과는 줄 뒤에 남음
+        assertEquals("사용자 새 지시", f.env.sent.single().second)
+        assertTrue(f.s("m").queuedPrompts.single().startsWith(RESTORED_NOTE_PREFIX))
+    }
+
+
+    private val limitErr = AgentReply("", error = "You've hit your 5-hour limit · resets 8:10am (UTC)")
+
+    @Test
+    fun finishedAnswerAfterFailureSettlesTheStepButLimitDoesNot() = runBlocking {
+        val chart = FlowChart(steps = listOf(FlowStep(id = "s1", title = "가", tasks = listOf(FlowTask("w1", "일", FLOW_FAILED, "r0")))))
+        val done = session("w1").copy(messages = listOf(dispatched("일"), reply("직접 끝냈습니다", id = "a2")))
+        val f = Fixture(listOf(orchMain(chart), done), mutableMapOf(), api, this)
+        f.orch.reconcileRunning()
+        assertEquals(FLOW_DONE, f.s("m").flowChart!!.step("s1")!!.tasks.single().status)
+        // 한도 문구가 마지막이면 완료로 보지 않음(사용자 확인·리셋 대기)
+        val limited = session("w1").copy(messages = listOf(dispatched("일"), reply("You've hit your 5-hour limit · resets 8:10am (UTC)", error = true, id = "a2")))
+        val g = Fixture(listOf(orchMain(chart), limited), mutableMapOf(), api, this)
+        g.orch.reconcileRunning()
+        assertEquals(FLOW_FAILED, g.s("m").flowChart!!.step("s1")!!.tasks.single().status)
+    }
+
+    @Test
+    fun subLimitIsResumedAfterResetOnce() = runBlocking {
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(onePlan, "요약", "요약2"), "w1" to mutableListOf(limitErr, "완료"))
+        val f = Fixture(listOf(orchMain(chartOf()), session("w1")), script, api, this)
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false }
+        val resumeAt = f.s("m").flowChart!!.step("s1")!!.tasks.single().resumeAt
+        // 리셋 8:10am UTC 다음 날 + 90초 여유
+        assertEquals(1797235890000L, resumeAt)
+        assertEquals(1, f.direct.requests.count { it.sessionId == "w1" })
+        // 리셋 전에는 재개하지 않음
+        f.orch.reconcileRunning()
+        assertEquals(1, f.direct.requests.count { it.sessionId == "w1" })
+        // 리셋이 지나면 같은 배분 글을 다시 보내고 끝냄
+        f.nowMs = resumeAt + 1
+        f.orch.reconcileRunning()
+        until { f.state.sendingMap["m"] == false && f.direct.requests.count { it.sessionId == "w1" } == 2 }
+        assertTrue(f.direct.requests.last { it.sessionId == "w1" }.prompt.contains("일1"))
+        val task = f.s("m").flowChart!!.step("s1")!!.tasks.single()
+        assertEquals(FLOW_DONE, task.status)
+        assertEquals(0L, task.resumeAt)
+        // 한 번만: 같은 시각에 다시 점검해도 더 보내지 않음
+        f.orch.reconcileRunning()
+        assertEquals(2, f.direct.requests.count { it.sessionId == "w1" })
+    }
+
+    @Test
+    fun mainPlanLimitIsResumedWithTheOriginalInstruction() = runBlocking {
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(limitErr, onePlan, "요약"), "w1" to mutableListOf("완료"))
+        val f = Fixture(listOf(orchMain(chartOf()), session("w1")), script, api, this)
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false }
+        assertEquals("해줘", f.s("m").limitResumeText)
+        val at = f.s("m").limitResumeAt
+        assertTrue(at > 0L)
+        f.nowMs = at + 1
+        f.orch.reconcileRunning()
+        until { f.state.sendingMap["m"] == false && f.direct.requests.count { it.sessionId == "w1" } == 1 }
+        assertEquals(0L, f.s("m").limitResumeAt)
+        assertTrue(f.s("m").messages.any { it.content.contains(LIMIT_RESUME_PREFIX) || it.content.contains("한도 해제") })
+    }
+
+    @Test
+    fun newInstructionCancelsScheduledMainResume() = runBlocking {
+        val script = mutableMapOf<String, MutableList<Any>>("m" to mutableListOf(limitErr, "직접 답", "요약"))
+        val f = Fixture(listOf(orchMain(chartOf())), script, api, this)
+        f.orch.run(f.s("m"), api, "해줘", "해줘")
+        until { f.state.sendingMap["m"] == false }
+        assertTrue(f.s("m").limitResumeAt > 0L)
+        f.orch.run(f.s("m"), api, "새 지시", "새 지시")
+        assertEquals(0L, f.s("m").limitResumeAt)
+        until { f.state.sendingMap["m"] == false }
     }
 
 }

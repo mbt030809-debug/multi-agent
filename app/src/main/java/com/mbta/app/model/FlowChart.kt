@@ -22,7 +22,9 @@ data class FlowTask(
     val sessionId: String,
     val summary: String,
     val status: String = FLOW_RUNNING,
-    val runId: String = ""
+    val runId: String = "",
+    /** 한도 초과로 멈춘 일을 다시 보낼 시각(epoch ms). 0 이면 예약 없음 */
+    val resumeAt: Long = 0L
 )
 
 @Serializable
@@ -38,11 +40,28 @@ data class FlowStep(
     /** 실패해서 앱이 자동으로 한 번 다시 보냈음 (다시 실패하면 사용자가 터치로 재시도). 단계가 완료되거나 사용자가 다시 보내면 풀림 */
     val autoRetried: Boolean = false
 ) {
-    fun status(): FlowStatus = when {
-        tasks.any { it.status == FLOW_RUNNING } -> FlowStatus.RUNNING
-        tasks.any { it.status != FLOW_DONE } -> FlowStatus.ATTENTION
-        tasks.isNotEmpty() || doneAtStart -> FlowStatus.DONE
-        else -> FlowStatus.WAITING
+    /**
+     * 단계 상태. 최신 실행(마지막 기록의 runId)이 모두 끝났으면 그보다 앞선 실행의 기록은 셈하지 않음(최신 실행이 성공하면 앞선 실패·정지는 정리됨).
+     * 최신 실행이 아직 끝나지 않았으면 앞선 기록까지 함께 셈
+     */
+    fun status(): FlowStatus {
+        val latest = tasks.lastOrNull()?.runId
+        val current = tasks.filter { it.runId == latest }
+        val pool = if (current.isNotEmpty() && current.all { it.status == FLOW_DONE }) current else tasks
+        return when {
+            pool.any { it.status == FLOW_RUNNING } -> FlowStatus.RUNNING
+            pool.any { it.status != FLOW_DONE } -> FlowStatus.ATTENTION
+            tasks.isNotEmpty() || doneAtStart -> FlowStatus.DONE
+            else -> FlowStatus.WAITING
+        }
+    }
+
+    /** 최신 실행이 모두 끝났으면 앞선 실행의 실패·정지 기록을 뺀 단계. 질문 대기·완료 기록과 최신 실행의 기록은 그대로 */
+    fun withoutSupersededFailures(): FlowStep {
+        val latest = tasks.lastOrNull()?.runId ?: return this
+        val current = tasks.filter { it.runId == latest }
+        if (current.isEmpty() || !current.all { it.status == FLOW_DONE }) return this
+        return copy(tasks = tasks.filterNot { it.runId != latest && (it.status == FLOW_FAILED || it.status == FLOW_STOPPED) })
     }
 }
 
@@ -60,7 +79,7 @@ data class FlowPatch(
 @Serializable
 data class FlowChart(val steps: List<FlowStep> = emptyList(), val updatedAt: Long = 0L) {
     /** 단계 내용이 실제로 바뀐 때만 수정 시각을 찍음 (바뀐 게 없으면 같은 객체) */
-    private fun stamped(next: FlowChart, now: Long): FlowChart {
+    internal fun stamped(next: FlowChart, now: Long): FlowChart {
         if (next.steps == steps) return this
         // 바뀐 단계(새로 생겼거나 내용·연결·담당·상태가 달라진 것)만 단계별 수정 시각을 찍음
         val old = steps.associateBy { it.id }
@@ -229,3 +248,41 @@ data class FlowChart(val steps: List<FlowStep> = emptyList(), val updatedAt: Lon
 
 /** 단계에서 다시 보낼 수 있는 기록: 마지막 담당의 실패·정지. 진행 중·완료·질문 대기는 null */
 fun FlowStep.retryTask(): FlowTask? = tasks.lastOrNull()?.takeIf { it.status == FLOW_FAILED || it.status == FLOW_STOPPED }
+
+/**
+ * 화면에 그릴 때만 쓴다(저장된 기록은 그대로). 지금 일하는 세션([working]: 응답 중인 세션 id)이 마지막으로 맡은 단계는
+ * '진행'으로 보임 — 오케 밖에서 서브에 직접 보낸 일처럼 기록에 진행이 없을 때도. 질문 대기는 그대로 둠.
+ */
+fun FlowChart.withWorkingOwners(working: Set<String>): FlowChart {
+    if (working.isEmpty()) return this
+    var changed = false
+    val next = steps.map { st ->
+        val last = st.tasks.lastOrNull() ?: return@map st
+        if (last.sessionId !in working || last.status == FLOW_RUNNING || last.status == FLOW_ASKING) st
+        else { changed = true; st.copy(tasks = st.tasks.dropLast(1) + last.copy(status = FLOW_RUNNING)) }
+    }
+    return if (changed) copy(steps = next) else this
+}
+
+/** 저장돼 있던 낡은 실패·정지 기록을 정리한 차트와 정리한 기록 수 (앱을 켤 때 한 번) */
+fun FlowChart.tidiedSupersededFailures(): Pair<FlowChart, Int> {
+    var removed = 0
+    val next = copy(steps = steps.map { st ->
+        val after = st.withoutSupersededFailures()
+        removed += st.tasks.size - after.tasks.size
+        after
+    })
+    return (if (removed == 0) this else next) to removed
+}
+
+/** 한도 초과로 멈춘 단계 기록에 재개 시각을 적음 (0 이면 예약 해제). 바꿀 것이 없으면 같은 객체 */
+fun FlowChart.setResumeAt(stepId: String, sessionId: String, runId: String, at: Long, now: Long = System.currentTimeMillis()): FlowChart {
+    val target = step(stepId) ?: return this
+    if (target.tasks.none { it.sessionId == sessionId && it.runId == runId && it.resumeAt != at }) return this
+    return stamped(copy(steps = steps.map { s ->
+        if (s.id != stepId) s else s.copy(tasks = s.tasks.map { t ->
+            if (t.sessionId == sessionId && t.runId == runId) t.copy(resumeAt = at) else t
+        })
+    }), now)
+}
+

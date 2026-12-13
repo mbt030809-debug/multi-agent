@@ -3,6 +3,7 @@ package com.mbta.app.data
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import com.mbta.app.model.InterruptedMessages
+import com.mbta.app.model.tidiedSupersededFailures
 import com.mbta.app.model.AgentSession
 
 /** 세션 목록의 영구 저장소 (WorkspaceStore 가 구현) */
@@ -22,7 +23,10 @@ interface SessionStorage {
  * - save: 변경과 저장이 떨어져 있어 위 함수로 묶을 수 없을 때만 쓴다
  */
 class SessionRepository(private val storage: SessionStorage) {
-    private val _sessions = mutableStateOf(restore())
+    private val restored = restore()
+    private val _sessions = mutableStateOf(restored.first)
+    /** 앱을 켤 때 정리한 낡은 흐름도 실패·정지 기록 수 (화면이 한 번 알림) */
+    val tidiedOnRestore: Int = restored.second
 
     val state: State<List<AgentSession>> get() = _sessions
     val sessions: List<AgentSession> get() = _sessions.value
@@ -49,12 +53,20 @@ class SessionRepository(private val storage: SessionStorage) {
     }
 
     /** 화면을 새로 만든 시점에는 실행 중인 작업이 없으므로, 남아 있는 진행 표시는 중단된 것 */
-    private fun restore(): List<AgentSession> {
+    private fun restore(): Pair<List<AgentSession>, Int> {
         val loaded = storage.loadSessions()
         val interrupted = loaded.map { InterruptedMessages.interrupt(it, InterruptedMessages.RESTARTED, "앱 재시작으로 중단됨") }
         // 이어받는 서브의 흐름도 '진행' 기록은 중단으로 바꾸지 않음 (브리지에서 아직 도는 일을 실패로 보고 다시 보내지 않게)
-        val restored = InterruptedMessages.keepRereadableRunning(loaded, interrupted)
+        val kept = InterruptedMessages.keepRereadableRunning(loaded, interrupted)
+        // 최신 실행이 끝난 단계의 낡은 실패·정지 기록을 정리 (완료·질문 대기·최신 실행은 그대로)
+        var tidied = 0
+        val restored = kept.map { s ->
+            val chart = s.flowChart ?: return@map s
+            val (next, n) = chart.tidiedSupersededFailures()
+            tidied += n
+            if (n == 0) s else s.copy(flowChart = next)
+        }
         if (restored != loaded) storage.saveSessions(restored)
-        return restored
+        return restored to tidied
     }
 }

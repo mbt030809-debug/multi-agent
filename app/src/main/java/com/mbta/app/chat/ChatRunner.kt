@@ -98,6 +98,7 @@ class ChatRunner(
         val text = stripAttMarker(textRaw)
         if (text.isBlank()) return
         // 응답 중이거나 질문 카드가 떠 있으면 대기열에 보관 (질문은 사용자가 질문창에서 답하거나 건너뜀)
+        com.mbta.app.util.AppEvents.emit("chat-send") { "session=${session.id.take(8)} len=${text.length} busy=${state.sendingMap[session.id] == true} folderMain=${session.isFolderMain}" }
         if (state.sendingMap[session.id] == true || state.webQuestionMap[session.id] != null) {
             hold(session.id, textRaw)
             return
@@ -303,7 +304,7 @@ class ChatRunner(
             if (!env.wikiOn() || targetConn.kind == ConnectionKind.TERMUX_CLI) return false
             val records = WikiLookup.records(answer)
             if (records.isNotEmpty()) scope.launch {
-                val results = records.map { runCatching { env.wikiRecord(it) }.getOrDefault("위키 기록 실패") }
+                val results = records.map { suspendRunCatching { env.wikiRecord(it) }.getOrDefault("위키 기록 실패") }
                 env.toast("위키: " + results.joinToString(" · "), false)
             }
             val query = WikiLookup.query(answer) ?: return false
@@ -311,7 +312,7 @@ class ChatRunner(
             val lastUser = repo.sessions.find { it.id == session.id }?.messages?.lastOrNull { it.role == MessageRole.USER }?.content.orEmpty()
             if (WikiLookup.isResult(lastUser)) return false
             scope.launch {
-                val found = runCatching { env.wikiSearch(query) }.getOrDefault("")
+                val found = suspendRunCatching { env.wikiSearch(query) }.getOrDefault("")
                 repo.sessions.find { it.id == session.id }?.let { send(it, conn, WikiLookup.followUp(query, found)) }
             }
             return true
@@ -431,7 +432,7 @@ class ChatRunner(
                     val firstSpace = trimmed.indexOfFirst { it.isWhitespace() }
                     val skillName = (if (firstSpace < 0) trimmed else trimmed.substring(0, firstSpace)).removePrefix("/")
                     val rest = if (firstSpace < 0) "" else trimmed.substring(firstSpace).trim()
-                    val skillBody = if (skillName.isNotBlank()) runCatching { env.fetchSkillContent(skillName) }.getOrDefault("").trim() else ""
+                    val skillBody = if (skillName.isNotBlank()) suspendRunCatching { env.fetchSkillContent(skillName) }.getOrDefault("").trim() else ""
                     if (skillBody.isNotBlank()) {
                         if (rest.isNotBlank()) "[스킬: $skillName]\n$skillBody\n\n$rest" else "[스킬: $skillName]\n$skillBody"
                     } else effectivePrompt
@@ -440,7 +441,7 @@ class ChatRunner(
                 // CLI(claude·agy)는 ~/.claude/CLAUDE.md · ~/.gemini/GEMINI.md 를 직접 읽으므로 중복 주입하지 않음.
                 // API 3종은 systemPrompt 필드로, 웹 AI는 세션 첫 일반 턴에 1회 [전역 지침]으로 주입.
                 val globalRules = if (!isBridgeKind && !isUnexpandedSlash) {
-                    runCatching { env.fetchGlobalRules() }.getOrDefault("").trim()
+                    suspendRunCatching { env.fetchGlobalRules() }.getOrDefault("").trim()
                 } else ""
                 val webGlobalPrefix = if (isWeb && globalRules.isNotBlank() &&
                     historyBefore.none { it.role == MessageRole.USER } &&
@@ -449,7 +450,7 @@ class ChatRunner(
                 val apiSystemPrompt = if (!isWeb && !isBridgeKind && globalRules.isNotBlank()) globalRules else ""
                 // 웹·API 세션 첫 턴에는 작업 폴더의 프로젝트 규칙(CLAUDE.md/GEMINI.md 등)을 자동 주입
                 val projectRulesPrefix = if (!isUnexpandedSlash && historyBefore.isEmpty() && !isBridgeKind && effectiveDir.isNotBlank() && env.projectContextOn()) {
-                    val rules = runCatching { env.fetchProjectRules(effectiveDir) }.getOrDefault("")
+                    val rules = suspendRunCatching { env.fetchProjectRules(effectiveDir) }.getOrDefault("")
                     if (rules.isNotBlank()) "[프로젝트 규칙]\n$rules\n\n" else ""
                 } else ""
                 // 다른 AI 로 바꾼 뒤 첫 전송: 새 AI 가 앞 대화를 모르므로 원문을 붙임 (@멘션·슬래시 명령은 제외)
