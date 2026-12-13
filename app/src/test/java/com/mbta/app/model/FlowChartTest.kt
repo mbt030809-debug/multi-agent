@@ -320,5 +320,23 @@ class FlowChartTest {
         assertEquals(FlowStatus.RUNNING, shown.step("s3")!!.status())
         assertEquals(FlowStatus.DONE, shown.step("s4")!!.status())
     }
+
+    @Test
+    fun `완료 단계를 archive 하면 활성 단계 상한 12개 여유가 생겨 새 단계를 추가할 수 있다`() {
+        val twelve = FlowChart(steps = (1..FLOW_MAX_STEPS).map { FlowStep("s$it", "단계$it", doneAtStart = true) })
+        val patched = twelve.apply(
+            FlowPatch(
+                add = listOf(FlowNewStep("s13", "새 단계")),
+                archive = listOf("s1")
+            ),
+            now = 500L
+        )
+        assertEquals(1, patched.archivedSteps().size)
+        assertEquals("s1", patched.archivedSteps().single().id)
+        assertEquals(FLOW_MAX_STEPS, patched.activeSteps().size)
+        assertEquals("새 단계", patched.step("s13")?.title)
+        val restored = patched.unarchiveStep("s1", now = 600L)
+        assertEquals(0, restored.archivedSteps().size)
+    }
 }
 

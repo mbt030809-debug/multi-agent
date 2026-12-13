@@ -66,7 +66,9 @@ data class FolderPlanItem(
     val status: String = "pending", // pending, running, done, error, cancelled
     val stepId: String = "",
     /** 같은 서브가 함께 맡은 다른 단계들 (성격이 비슷한 여러 단계를 한 서브에) */
-    val moreStepIds: List<String> = emptyList()
+    val moreStepIds: List<String> = emptyList(),
+    /** 독립 평가(골드피쉬 디버깅 세션) 레벨: none | test | adb */
+    val verify: String = "none"
 ) {
     /** 흐름 차트에 표시할 단계들. 단계가 없으면 빈 id 하나(예전과 같게) */
     fun chartSteps(): List<String> = (listOf(stepId) + moreStepIds).filter { it.isNotBlank() }.distinct().ifEmpty { listOf(stepId) }
@@ -722,7 +724,7 @@ class FolderOrchestrator(
                     val chartNow = repo.sessions.find { it.id == mainSession.id }?.flowChart
                     append(FlowPatchParser.prompt(chartNow)).append("\n\n")
                     append("[출력 JSON 형식]\n")
-                    append("""{"summary":"전체 작업 요약(1줄)","newWorkers":[{"key":"new1","title":"새 서브 이름(짧게)","role":"역할"}],"assignments":[{"sessionId":"세션ID 또는 newWorkers 의 key","role":"담당역할","task":"해당 세션에 전달할 구체적 작업 지시","stepId":"단계id"}],"chart":{"add":[],"rename":[],"link":[]},"directAnswer":"지시가 모호해 확인 질문(<<ASK>>)이 꼭 필요할 때만 작성, 아니면 빈 문자열"}""")
+                    append("""{"summary":"전체 작업 요약(1줄)","newWorkers":[{"key":"new1","title":"새 서브 이름(짧게)","role":"역할"}],"assignments":[{"sessionId":"세션ID 또는 newWorkers 의 key","role":"담당역할","task":"해당 세션에 전달할 구체적 작업 지시","stepId":"단계id","verify":"none|test|adb"}],"chart":{"add":[],"rename":[],"link":[]},"directAnswer":"지시가 모호해 확인 질문(<<ASK>>)이 꼭 필요할 때만 작성, 아니면 빈 문자열"}""")
                 }
                 val planPrompt = buildString {
                     append("당신은 작업 폴더($effectiveDir)의 메인 오케스트레이터입니다.\n")
@@ -735,6 +737,7 @@ class FolderOrchestrator(
 
                 var currentView = FolderPlanView(state = "running", summary = "", items = emptyList())
                 var results: List<Pair<FolderPlanItem, String>> = emptyList()
+                val createdWorkerIds = mutableSetOf<String>()
                 if (carried != null) {
                     // 보관한 라운드 결과로 바로 취합 단계로 감 (계획·서브 실행은 이미 끝남)
                     val view = FolderPlanCodec.extract(carried.planBlock).first
@@ -804,6 +807,7 @@ class FolderOrchestrator(
                             ).also { keyMap[spec.key] = it.id }
                         }
                         repo.update { it + created }
+                        createdWorkerIds.addAll(created.map { it.id })
                         workers = workers + created
                     }
                     // 한 단계는 한 서브만: 차트에서 이미 맡은 서브가 있으면 그 서브에게
@@ -953,6 +957,7 @@ class FolderOrchestrator(
                                     val modelFinal = modelWithEffort(worker.selectedModel, worker.selectedEffort, availableModelsFor(wConn))
                                     val effWConn = if (modelFinal.isNotBlank()) wConn.copy(model = modelFinal) else wConn
                                     val wDir = worker.effectiveWorkDir(effectiveDir)
+                                    val verifyLevel = VerifyLevel.parse(item.verify.ifBlank { "none" })
                                     val planId = "${placeholderId.takeLast(8)}_${item.stepId.ifBlank { worker.id.take(6) }}"
                                     val savedPlan = PlanFileStore.writePlan(
                                         wDir,
@@ -960,11 +965,11 @@ class FolderOrchestrator(
                                             id = planId,
                                             title = item.role.ifBlank { worker.title },
                                             goal = item.task,
-                                            verify = VerifyLevel.TEST
+                                            verify = verifyLevel
                                         )
                                     )
                                     val taskBody = if (savedPlan != null) {
-                                        PlanFileStore.formatWorkerDirective(PlanFileStore.relativePath(planId), item.task, VerifyLevel.TEST)
+                                        PlanFileStore.formatWorkerDirective(PlanFileStore.relativePath(planId), item.task, verifyLevel)
                                     } else {
                                         item.task
                                     }
@@ -1053,6 +1058,82 @@ class FolderOrchestrator(
                                     }
                                     if (savedPlan != null) {
                                         PlanFileStore.appendSection(wDir, planId, "구현 결과 ($finalStatus)", resultText.take(1500))
+                                    }
+                                    // 평가 골드피쉬(독립 디버깅 세션): 구현 대화 맥락 없이 플랜 기준 PASS/FAIL 판정 (반려 최대 2회 재구현)
+                                    if (finalStatus == "done" && !asked && !limited && EvaluatorPolicy.shouldEvaluate(verifyLevel)) {
+                                        var rejectCount = 0
+                                        val planPath = PlanFileStore.relativePath(planId)
+                                        while (true) {
+                                            val evalPrompt = EvaluatorPolicy.buildEvaluatorPrompt(
+                                                planRelPath = planPath,
+                                                verify = verifyLevel,
+                                                attempt = rejectCount + 1
+                                            )
+                                            val evalReq = AgentRequest(
+                                                connection = effWConn,
+                                                requestId = if (!isWebW && effWConn.kind == ConnectionKind.REMOTE_CONTROL) "eval_${UUID.randomUUID()}" else "",
+                                                prompt = evalPrompt,
+                                                webKey = webSessionKey(effWConn.id, "eval_${UUID.randomUUID()}"),
+                                                webModel = worker.selectedModel,
+                                                history = emptyList(),
+                                                sessionId = "eval_${UUID.randomUUID()}",
+                                                cwd = wDir,
+                                                cliSessionId = "",
+                                                effort = worker.selectedEffort,
+                                                skipPermissions = worker.skipPermissions,
+                                                noShip = true,
+                                                systemPrompt = wRules,
+                                                newConversation = true
+                                            )
+                                            val evalReply = if (isWebW) {
+                                                webLock.withLock { gateway.ask(evalReq) }
+                                            } else if (isCliW && wDir.isNotBlank()) {
+                                                dirLock(wDir).withLock { gateway.ask(evalReq) }
+                                            } else {
+                                                gateway.ask(evalReq)
+                                            }
+                                            env.recordReplyUsage(effWConn, evalReply)
+                                            val evalRes = EvaluatorPolicy.parseVerdict(evalReply.text)
+                                            if (evalRes.verdict == EvalVerdict.PASS || evalRes.verdict == EvalVerdict.UNKNOWN) {
+                                                if (savedPlan != null && evalRes.verdict == EvalVerdict.PASS) {
+                                                    PlanFileStore.appendSection(wDir, planId, "평가 통과 (#${rejectCount + 1})", evalRes.summary.ifBlank { "PASS" })
+                                                }
+                                                break
+                                            }
+                                            // FAIL (반려)
+                                            rejectCount++
+                                            val fb = evalRes.feedback.ifBlank { evalRes.summary.ifBlank { "평가 반려" } }
+                                            if (savedPlan != null) {
+                                                PlanFileStore.appendSection(wDir, planId, "평가 반려 #$rejectCount", fb)
+                                            }
+                                            if (!EvaluatorPolicy.canRetryAfterReject(rejectCount - 1)) {
+                                                finalStatus = "error"
+                                                resultText = "$resultText\n\n[평가 반려 ${rejectCount}회 초과 — 사용자 확인 필요]\n$fb"
+                                                break
+                                            }
+                                            // 반려 피드백으로 구현 재시도
+                                            val retryReq = req.copy(
+                                                requestId = if (!isWebW && effWConn.kind == ConnectionKind.REMOTE_CONTROL) "req_${UUID.randomUUID()}" else "",
+                                                prompt = "[평가 디버깅 세션 반려 피드백 #$rejectCount]\n$fb\n\n위 피드백을 반영해 수정하고 다시 보고하세요.$SUB_GUARD_RULE$SUB_VERDICT_RULE"
+                                            )
+                                            val retryReply = if (isWebW) {
+                                                webLock.withLock { gateway.ask(retryReq, wListener) }
+                                            } else if (isCliW && wDir.isNotBlank()) {
+                                                dirLock(wDir).withLock { gateway.ask(retryReq, wListener) }
+                                            } else {
+                                                gateway.ask(retryReq, wListener)
+                                            }
+                                            env.recordReplyUsage(effWConn, retryReply)
+                                            if (retryReply.error != null) {
+                                                finalStatus = "error"
+                                                resultText = retryReply.error
+                                                break
+                                            }
+                                            resultText = retryReply.text.ifBlank { resultText }
+                                            if (savedPlan != null) {
+                                                PlanFileStore.appendSection(wDir, planId, "재구현 결과 #$rejectCount", resultText.take(1500))
+                                            }
+                                        }
                                     }
                                     val finalMsg = ChatMessage(
                                         id = wPhId,
@@ -1193,6 +1274,12 @@ class FolderOrchestrator(
                 com.mbta.app.util.AppEvents.emit("orch-run-end") { "main=${mainSession.id.take(8)} round=$round err=${finalErr != null} next=${nextPlan != null}" }
                 if (!releaseMain()) return@launch
                 updatePlaceholder(finalBody, isErr = finalErr != null, inTok = totalIn, outTok = totalOut)
+                // 취합이 정상 종료되면 이번 실행에서 새로 만든 단명 서브(골드피쉬) 중 완료된 서브는 자동 아카이브
+                if (finalErr == null && nextPlan == null && !anyAsking && createdWorkerIds.isNotEmpty()) {
+                    val doneCreated = createdWorkerIds.filter { it !in failedIds }.toSet()
+                    val archived = archiveCompletedFolderSubs(repo.sessions, folderKey, doneCreated) { state.sendingMap[it] == true }
+                    if (archived.archivedIds.isNotEmpty()) repo.update { archived.sessions }
+                }
                 repo.save()
                 if (nextPlan != null) {
                     val latest = repo.sessions.find { it.id == mainSession.id } ?: mainSession
@@ -1278,7 +1365,8 @@ class FolderOrchestrator(
                 aiLabel = aiLabel,
                 task = task,
                 status = "pending",
-                stepId = stepId
+                stepId = stepId,
+                verify = it.optString("verify").trim().ifBlank { "none" }
             )
         }
         return ParsedPlan(

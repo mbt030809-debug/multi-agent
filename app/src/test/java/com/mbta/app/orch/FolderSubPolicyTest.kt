@@ -177,4 +177,25 @@ class FolderSubPolicyTest {
         assertEquals(FlowStatus.WAITING, nextChart.step("st1")!!.status())
         assertEquals(FlowStatus.WAITING, nextChart.step("st2")!!.status())
     }
+
+    @Test
+    fun `archiveCompletedFolderSubs archives only idle error-free unpinned candidates`() {
+        val main = AgentSession(id = "m", title = "메인", workDir = "/work/a", isFolderMain = true)
+        val okSub = AgentSession(id = "s1", title = "완료서브", workDir = "/work/a", messages = listOf(ChatMessage("1", MessageRole.ASSISTANT, "끝", isError = false)))
+        val pinnedSub = AgentSession(id = "s2", title = "고정서브", workDir = "/work/a", pinnedOrder = 10L)
+        val errSub = AgentSession(id = "s3", title = "오류서브", workDir = "/work/a", messages = listOf(ChatMessage("2", MessageRole.ASSISTANT, "실패", isError = true)))
+        val busySub = AgentSession(id = "s4", title = "작업중", workDir = "/work/a")
+
+        val res = archiveCompletedFolderSubs(
+            sessions = listOf(main, okSub, pinnedSub, errSub, busySub),
+            folderKey = "/work/a",
+            candidateIds = setOf("m", "s1", "s2", "s3", "s4"),
+            isBusy = { it == "s4" }
+        )
+        assertEquals(setOf("s1"), res.archivedIds)
+        assertEquals(true, res.sessions.first { it.id == "s1" }.archived)
+        assertEquals(false, res.sessions.first { it.id == "s2" }.archived)
+        assertEquals(false, res.sessions.first { it.id == "s3" }.archived)
+        assertEquals(false, res.sessions.first { it.id == "s4" }.archived)
+    }
 }
