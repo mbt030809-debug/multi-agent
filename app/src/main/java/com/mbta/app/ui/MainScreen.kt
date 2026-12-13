@@ -197,7 +197,12 @@ fun MainScreen(
     var sessionSortMode by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getSessionSortMode(context)) }
     /** 세로·가로에서 현재 펼쳐진 폴더 그룹 키 (null 이면 1줄 유지) */
     var expandedFolderKey by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
-    var activeFolderKey by remember { mutableStateOf<String?>(null) }
+    // 앱을 켠 직후 여는 창: 오케 폴더의 메인창(저장된 폴더 키나 저장된 선택이 오케 폴더의 서브일 때). 그 밖에는 세션 화면
+    var activeFolderKey by remember {
+        mutableStateOf(startupFolderKey(store.loadActiveFolderKey(), store.loadActiveSessionId(), sessionRepo.sessions))
+    }
+    // 폴더 메인창을 보고 있는지 저장 (다음 실행에서 같은 창을 열기 위함)
+    LaunchedEffect(activeFolderKey) { store.saveActiveFolderKey(activeFolderKey.orEmpty()) }
     /** 앱이 화면에 켜져 있는지 (끝난 답을 '새 결과'로 남길지 정할 때도 씀) */
     var isAppForegroundState by remember { mutableStateOf(true) }
     /** 폴더별로 마지막에 본 세션 (폴더 탭을 펼칠 때 본문을 그 폴더로 맞추는 데 씀) */

@@ -3,6 +3,7 @@ package com.mbta.app.ui
 import com.mbta.app.chat.DEFERRED_RESUME_PREFIX
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.SessionNavEntry
+import com.mbta.app.model.normalizedFolderKey
 
 /**
  * 폴더 탭을 펼칠 때 본문에 보일 세션 ID. 본문이 이미 이 폴더(메인창 포함)를 보이면 null(그대로 둠).
@@ -52,4 +53,20 @@ internal fun subAnsweredNote(subTitle: String, result: String, failed: Boolean =
     return if (merged) "$head 보관해 둔 이번 라운드 결과와 합쳐 취합합니다."
     else head + (if (failed) " 결과를 보고 취합하거나 사용자에게 확인이 필요한 점을 보고하세요." else " 결과를 취합해 남은 작업을 이어서 진행하세요.") +
         "\n\n[서브 결과]\n${result.take(2500)}"
+}
+
+/**
+ * 앱을 켰을 때 처음 열 폴더 메인창의 폴더 키 (없으면 null = 세션 화면).
+ * - 저장된 폴더 키가 오케 폴더(메인 AI 를 고른 폴더)면 그 메인창을 다시 연다.
+ * - 저장된 폴더 키가 없는데 저장된 선택이 오케 폴더의 서브(또는 메인)면 그 폴더 메인창을 연다.
+ *   서브를 열어 둔 채 나간 것도 여기서는 메인창으로 돌아간다. 알림으로 서브를 여는 경우는 앱 실행 뒤 알림 처리가 바꿈.
+ */
+internal fun startupFolderKey(savedFolderKey: String, savedSessionId: String, sessions: List<AgentSession>): String? {
+    fun orchFolder(key: String): String? =
+        key.takeIf { k -> isFolderOrch(sessions.firstOrNull { it.isFolderMain && it.groupFolderKey() == k }) }
+    if (savedFolderKey.isNotBlank()) return orchFolder(normalizedFolderKey(savedFolderKey))
+    val saved = sessions.firstOrNull { it.id == savedSessionId } ?: return null
+    val folder = saved.groupFolderKey()
+    if (folder.isBlank()) return null
+    return orchFolder(folder)
 }

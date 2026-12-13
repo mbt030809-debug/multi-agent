@@ -1014,9 +1014,6 @@ internal sealed interface RetryVerdict {
     data class Skip(val reason: String, val finished: Boolean = false) : RetryVerdict
 }
 
-private val interruptedNotices = listOf(
-    com.mbta.app.model.InterruptedMessages.CANCELLED, com.mbta.app.model.InterruptedMessages.REPLACED, com.mbta.app.model.InterruptedMessages.RESTARTED
-)
 
 /**
  * 단계에 기록된 실행([FlowTask.runId])의 배분 글이 서브의 마지막 배분 글이고, 그 뒤 서브가 일을 마치지 않았을 때만 다시 보냄.
@@ -1032,7 +1029,7 @@ internal fun retryVerdict(task: FlowTask, sub: AgentSession): RetryVerdict {
     val last = after.lastOrNull { it.role == MessageRole.ASSISTANT }
     if (last != null) {
         if (com.mbta.app.model.InterruptedMessages.isChecking(last)) return RetryVerdict.Skip("서브가 아직 일을 이어받는 중입니다")
-        val interrupted = last.isError || interruptedNotices.any { last.content.contains(it) }
+        val interrupted = last.isError || com.mbta.app.model.InterruptedMessages.isStoppedNotice(last.content)
         if (!interrupted) return RetryVerdict.Skip("서브가 이미 일을 마쳤습니다(단계를 완료로 고침)", finished = true)
     }
     val text = msgs[idx].content.substringAfter('\n', "").trim()
@@ -1055,7 +1052,7 @@ internal fun restoredTaskStatus(sub: AgentSession?, sending: Boolean, task: Flow
     return when {
         last.role != MessageRole.ASSISTANT -> FLOW_STOPPED
         stillProgress -> FLOW_STOPPED
-        last.isError || interruptedNotices.any { last.content.contains(it) } -> FLOW_FAILED
+        last.isError || com.mbta.app.model.InterruptedMessages.isStoppedNotice(last.content) -> FLOW_FAILED
         com.mbta.app.agent.askMarkerRegex.containsMatchIn(last.content) -> FLOW_ASKING
         subVerdict(last.content) in setOf("막힘", "실패") -> FLOW_FAILED
         else -> FLOW_DONE

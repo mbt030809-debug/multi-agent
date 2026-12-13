@@ -43,6 +43,16 @@
 
 ## 작업 기록
 
+### 2026-12-13: 앱을 켜면 서브 창이 열리던 원인과 고침, 오케 정리 (review-fix-20261212, 버전 그대로, 커밋 전)
+
+- **원인(코드 경로)**: `MainScreen` 의 `activeSessionId` 는 저장값(`WorkspaceStore.loadActiveSessionId`)으로 시작하지만 `activeFolderKey` 는 `remember { null }` 이라 **폴더 키가 저장되지 않음**. 오케 폴더 메인창을 보다 앱이 종료되면 저장된 선택은 그 전에 열었던 서브(흐름도 탭·서브 질문 바로가기·폴더 본문 `showFolderBody` 가 저장함)로 남고, 콜드 스타트에서 서브 화면이 열림. `openFolderMain` 은 저장하지 않음. 저장된 선택이 없거나 맞지 않으면 `validProjectSessions.firstOrNull()` 로 떨어져 서브가 열릴 수도 있음(목록에 서브가 섞여 있음)
+- 재현 조건: 오케 폴더의 서브를 흐름도 탭으로 열거나 서브 질문 바로가기를 누른 뒤 앱을 종료하고 다시 켜면 서브 창. 폴더 메인창 상태로 종료해도 저장된 선택이 서브였으면 같은 결과. 화면 잠금에서 돌아오는 것(프로세스 유지)은 `remember` 가 살아 있어 원인이 아님. 알림 콜드 스타트는 `applyNotificationAction` 이 나중에 서브를 열어 의도대로 서브
+- **고침**: 폴더 키를 저장(`activeFolderKey` 변경마다 저장 효과). 콜드 스타트 때 `startupFolderKey` 가 저장된 폴더 키(오케 폴더일 때) 또는 저장된 선택이 오케 폴더의 서브·메인이면 그 메인창을 연다. 알림 처리는 실행 뒤에 돌아 서브 의도를 지킴
+- **정책 판단(보고)**: 서브를 일부러 열어 둔 채 나간 경우도 시작은 메인창으로 감. 서브를 그대로 복원하려면 "마지막으로 본 창 종류"를 따로 저장해야 함 — 결정 필요
+- **정리(동작 불변)**: 멈춤 안내 문구 목록이 `FolderOrchestrator` 에 따로 있던 것을 `InterruptedMessages.stoppedNotices`·`isStoppedNotice` 로 옮김
+- 시험(Kotlin, CI 에서 돎): `StartupFolderTest` 3건, `InterruptedMessagesTest` 1건. 나머지 검토 결과는 보고
+- **폰에서 확인하지 못함**(재설치·재시작 금지). Kotlin 컴파일도 못 함(CI 필요)
+
 ### 2026-12-12: 전체 오류 검토 (main 합친 뒤, 버전 그대로, 커밋 전)
 
 - 범위: 최근 변경 중심 — `FolderOrchestrator`(재전송 줄 서기·이어받기 `reconcileRunning`·보관 라운드·자동 재시도), `ChatRunner`, `RetryQueue`, `MainReplyText`, `ChatRunState`, `FailureKind`, `FlowChart`, `InterruptedMessages`, `SessionRepository`, `MainScreen` 의 새 LaunchedEffect, `TabScroll`, `SessionBadgeKind`, 브리지 `/exec`·업로드·경로 처리·토큰 검사. 빠짐: `webview` 주입 JS 전체, `agent`·`network` 나머지, `util`, `ui` 대부분, `tests/injected-js` 와 브리지 시험의 내용(통과 여부만 확인)
