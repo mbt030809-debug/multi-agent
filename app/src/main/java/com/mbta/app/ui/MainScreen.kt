@@ -544,7 +544,7 @@ fun MainScreen(
             }
         }
     }
-    val orchV2Engine = remember { com.mbta.app.orch.v2.OrchV2Engine(context.filesDir, orchV2Host, gateway, scope) }
+    val orchV2Engine = remember { com.mbta.app.orch.v2.OrchV2Engine(context.filesDir, orchV2Host, gateway, scope, cancelBridge = { GitBridgeClient.cancelSession(it) }) }
     val chatEnv = object : ChatEnv {
         override fun connectionList(): List<AiConnection> = connections
         override fun enabledConnections(): List<AiConnection> = connections.filter { it.enabled }

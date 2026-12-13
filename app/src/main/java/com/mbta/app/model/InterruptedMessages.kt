@@ -73,9 +73,10 @@ object InterruptedMessages {
     fun interrupt(session: AgentSession, notice: String, runNote: String): AgentSession {
         val lastUser = session.messages.indexOfLast { it.role == MessageRole.USER }
         var changed = false
-        // 오케스트레이션과 API 대화는 앱이 돌리던 것이라 실제로 중단됨
+        // 오케스트레이션과 API 대화는 앱이 돌리던 것이라 실제로 중단됨.
+        // 요청 ID 가 남은 브리지 작업은 대화 ID 가 아직 없어도(첫 전송) 그 ID 로 다시 붙어 답을 받으므로 이어받는 중으로 둠
         val rereadable = notice == RESTARTED && !session.isOrchestration && !session.isFolderMain &&
-            (session.webConversationUrl.isNotBlank() || session.cliSessionId.isNotBlank())
+            (session.webConversationUrl.isNotBlank() || session.cliSessionId.isNotBlank() || session.pendingRequestId.isNotBlank())
         val messages = session.messages.mapIndexed { i, m ->
             val closed = if (i > lastUser && m.role == MessageRole.ASSISTANT) closeFolder(m.content, if (rereadable) CHECKING else notice) else null
             when {

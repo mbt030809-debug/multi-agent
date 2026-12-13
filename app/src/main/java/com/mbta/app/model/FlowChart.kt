@@ -24,7 +24,9 @@ data class FlowTask(
     val status: String = FLOW_RUNNING,
     val runId: String = "",
     /** 한도 초과로 멈춘 일을 다시 보낼 시각(epoch ms). 0 이면 예약 없음 */
-    val resumeAt: Long = 0L
+    val resumeAt: Long = 0L,
+    /** 서브가 바쁘거나 연결이 없어 배분 글을 넣지 못하고 끝난 지시 (다시 보내기가 이 글을 보냄). 보냈으면 빈 문자열 */
+    val undelivered: String = ""
 )
 
 @Serializable
@@ -286,3 +288,26 @@ fun FlowChart.setResumeAt(stepId: String, sessionId: String, runId: String, at: 
     }), now)
 }
 
+
+/** 예약된 한도 재개를 모두 취소 (폴더 정지·사용자 새 지시). 바꿀 것이 없으면 같은 객체 */
+fun FlowChart.withoutResumes(now: Long = System.currentTimeMillis()): FlowChart {
+    if (steps.none { s -> s.tasks.any { it.resumeAt > 0L } }) return this
+    return stamped(copy(steps = steps.map { s ->
+        s.copy(tasks = s.tasks.map { if (it.resumeAt > 0L) it.copy(resumeAt = 0L) else it })
+    }), now)
+}
+
+/** 배분 글을 넣지 못하고 끝난 기록에 그 지시를 남김 (다시 보내기가 보낼 글). 바꿀 것이 없으면 같은 객체 */
+fun FlowChart.setUndelivered(stepId: String, sessionId: String, runId: String, task: String, now: Long = System.currentTimeMillis()): FlowChart {
+    val text = task.take(UNDELIVERED_MAX)
+    val target = step(stepId) ?: return this
+    if (target.tasks.none { it.sessionId == sessionId && it.runId == runId && it.undelivered != text }) return this
+    return stamped(copy(steps = steps.map { s ->
+        if (s.id != stepId) s else s.copy(tasks = s.tasks.map { t ->
+            if (t.sessionId == sessionId && t.runId == runId) t.copy(undelivered = text) else t
+        })
+    }), now)
+}
+
+/** 보내지 못한 지시를 저장할 때의 최대 길이 */
+const val UNDELIVERED_MAX = 4000

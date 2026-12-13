@@ -12,6 +12,7 @@ import java.util.Collections
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -57,12 +58,15 @@ private fun mainSay(say: String, actions: String = "") = TurnResult("""{"say":"$
 private class FakeWorker(private val replies: ArrayDeque<TurnResult>) : OrchWorkerPort {
     val prompts = Collections.synchronizedList(ArrayList<String>())
     val reattachFlags = Collections.synchronizedList(ArrayList<Boolean>())
+    val metas = Collections.synchronizedList(ArrayList<TaskMeta>())
+    val cancelled = Collections.synchronizedList(ArrayList<String>())
     /** 첫 호출만 이 시점까지 기다림 (턴 중 도착 시험) */
     @Volatile var gateFirst: CompletableDeferred<Unit>? = null
     /** 모든 호출이 기다리는 시점 (동시 실행 한도 시험) */
     @Volatile var gateAll: CompletableDeferred<Unit>? = null
 
-    override suspend fun turn(prompt: String, meta: TaskMeta, reattach: Boolean): TurnResult {
+    override suspend fun turn(taskId: String, prompt: String, meta: TaskMeta, reattach: Boolean): TurnResult {
+        metas.add(meta)
         prompts.add(prompt)
         reattachFlags.add(reattach)
         val first = synchronized(this) { if (prompts.size == 1) gateFirst else null }
@@ -70,6 +74,8 @@ private class FakeWorker(private val replies: ArrayDeque<TurnResult>) : OrchWork
         gateAll?.await()
         return synchronized(replies) { replies.removeFirstOrNull() } ?: done()
     }
+
+    override suspend fun cancel(taskId: String) { cancelled.add(taskId) }
 }
 
 private class FakeMain(private val replies: ArrayDeque<TurnResult>) : OrchMainPort {
@@ -96,6 +102,7 @@ private class Rig(
     val worker: FakeWorker = FakeWorker(ArrayDeque()),
     val main: FakeMain = FakeMain(ArrayDeque()),
     val host: FakeHost = FakeHost(),
+    val mainRetryDelaysMs: LongArray = longArrayOf(1L, 1L, 1L),
 ) {
     val scope = CoroutineScope(Dispatchers.Default)
     fun runtime(): OrchRuntime = OrchRuntime(
@@ -110,7 +117,7 @@ private class Rig(
         scope = scope,
         workDirOf = { "/tmp/work/$it" },
         workerRetryDelaysMs = longArrayOf(1L, 1L),
-        mainRetryDelaysMs = longArrayOf(1L, 1L, 1L),
+        mainRetryDelaysMs = mainRetryDelaysMs,
     )
 }
 
@@ -208,6 +215,8 @@ class OrchRuntimeTest {
         rt.start()
         rt.onUserMessage("/new 예산 시험")
         waitUntil { rt.dumpNow().any { it.startsWith("t1 failed") } }
+        // 마지막 턴의 사용량으로 실패해도 메인이 알게 됨 (예전에는 보고가 거부돼 메인에 아무것도 가지 않음)
+        waitUntil { rig.main.prompts.any { it.contains("[작업 실패] t1: 예산 상한에 닿음") } }
     }
 
     @Test
@@ -322,5 +331,65 @@ class OrchRuntimeTest {
         rt.start()
         rt.onUserMessage("규칙을 기억해")
         waitUntil { rig.store.mem.contains("규칙 A") }
+    }
+
+    @Test
+    fun failedMainCallWaitsForBackoffInsteadOfCallingAgainAtOnce(): Unit = runBlocking {
+        // 26: 메인 호출이 실패하면 늦춘 재시도까지 다시 부르지 않음 (예전에는 곧바로 다시 불러 실패를 되풀이)
+        val main = FakeMain(ArrayDeque(listOf(failure())))
+        val rig = Rig(main = main, mainRetryDelaysMs = longArrayOf(60_000L))
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("그냥 질문")
+        waitUntil { main.prompts.size == 1 }
+        rt.onUserMessage("또 다른 질문") // 기다리는 동안 들어온 글도 메인을 곧바로 부르지 않음
+        Thread.sleep(300)
+        assertEquals(1, main.prompts.size)
+        rig.scope.cancel()
+    }
+
+    @Test
+    fun failedMainCallIsRetriedWithTheSameBatchAfterBackoff(): Unit = runBlocking {
+        val main = FakeMain(ArrayDeque(listOf(failure(), mainSay("답했어요"))))
+        val rig = Rig(main = main, mainRetryDelaysMs = longArrayOf(200L))
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("그냥 질문")
+        waitUntil { main.prompts.size == 2 }
+        assertTrue(main.prompts[1].contains("그냥 질문"))
+        waitUntil { rig.host.assistant.contains("답했어요") }
+        rig.scope.cancel()
+    }
+
+    @Test
+    fun formatRetryTurnGetsFreshRequestId(): Unit = runBlocking {
+        // 27: 보고 형식 재요청은 새 턴이므로 새 요청 id (같은 id 면 브리지가 첫 답을 다시 돌려줌). 저장된 메타도 새 id
+        val worker = FakeWorker(ArrayDeque(listOf(broken(), done())))
+        val rig = Rig(worker = worker)
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("/new 형식 시험")
+        waitUntil { rt.dumpNow().any { it.startsWith("t1 done") } }
+        assertEquals(2, worker.metas.size)
+        assertTrue(worker.metas[0].requestId.isNotBlank())
+        assertTrue(worker.metas[0].requestId != worker.metas[1].requestId)
+        assertEquals(worker.metas[1].requestId, rig.store.meta("t1")?.requestId)
+    }
+
+    @Test
+    fun cancellingRunningTaskStopsItsBridgeRun(): Unit = runBlocking {
+        // 30: 메인이 실행 중인 작업을 취소하면 그 작업의 브리지 실행도 멈춤
+        val worker = FakeWorker(ArrayDeque())
+        worker.gateAll = CompletableDeferred()
+        val main = FakeMain(ArrayDeque(listOf(mainSay("취소할게요", """{"action":"cancel_task","task_id":"t1"}"""))))
+        val rig = Rig(worker = worker, main = main)
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("/new 긴 작업")
+        waitUntil { worker.prompts.size == 1 }
+        rt.onUserMessage("그냥 질문")
+        waitUntil { worker.cancelled.contains("t1") }
+        assertEquals("orch2-t1", workerSessionId("t1"))
+        worker.gateAll?.complete(Unit)
     }
 }
