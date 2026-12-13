@@ -96,3 +96,28 @@ test('chat·orch·model 은 AppProbe(화면 창구)를 쓰지 않음', () => {
     assert.deepStrictEqual(violations(dir, /\bAppProbe\b/), [], dir);
   }
 });
+
+// 오케 v2 (docs/ORCH_V2.md): S1–S3 은 순수 코드만. 기존 흐름에서 부르지 않음 (S4 에서 기능 플래그로 연결)
+test('오케 v2 순수 계층(model/orch2)은 안드로이드·화면·저장 계층을 참조하지 않음', () => {
+  assert.deepStrictEqual(violations('model/orch2', /^\s*import\s+android\.|com\.mbta\.app\.(ui|chat|orch|agent|network|data|webview)\./), []);
+});
+test('오케 v2 라우터 규칙(chat/v2)은 안드로이드·화면을 참조하지 않음', () => {
+  assert.deepStrictEqual(violations('chat/v2', /^\s*import\s+android\.|com\.mbta\.app\.ui\./), []);
+});
+test('오케 v2 라우터(orch/v2)는 화면·기존 흐름 오케스트레이터를 참조하지 않음', () => {
+  assert.deepStrictEqual(violations('orch/v2', /com\.mbta\.app\.ui\.|\bFolderOrchestrator\b|\bChatRunner\b/), []);
+});
+test('오케 v2 코드는 S4 전까지 기존 흐름(화면·FolderOrchestrator·ChatRunner·debug 밖)에서 부르지 않음', () => {
+  const v2 = /com\.mbta\.app\.(model\.orch2|chat\.v2|orch\.v2)\b/;
+  const allowed = ['debug/RouteProbeCommand.kt'];
+  const hits = [];
+  const walk = fs.readdirSync(ROOT, { recursive: true }).filter(n => n.endsWith('.kt'));
+  for (const name of walk) {
+    const rel = name.split(path.sep).join('/');
+    if (/^(model\/orch2|chat\/v2|orch\/v2)\//.test(rel) || allowed.includes(rel)) continue;
+    fs.readFileSync(path.join(ROOT, rel), 'utf8').split('\n').forEach((line, i) => {
+      if (!line.trim().startsWith('//') && !line.trim().startsWith('*') && v2.test(line)) hits.push(`${rel}:${i + 1}`);
+    });
+  }
+  assert.deepStrictEqual(hits, []);
+});

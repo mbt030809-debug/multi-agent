@@ -133,3 +133,41 @@ class ScenarioTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RouteProbeJudgeTests(unittest.TestCase):
+    """라우터 측정 판정 (기기 없이). 기준: 30건, p95 ≤ 10 s, JSON 준수 90% 이상, 정확도는 참고"""
+
+    def good(self, **over):
+        d = {"startedMs": 10_000, "count": 30, "p50Ms": 7800, "p95Ms": 9000, "parseRate": 1.0, "accuracy": 0.8, "rows": []}
+        d.update(over)
+        return d
+
+    def test_all_good_passes_and_accuracy_is_only_reference(self):
+        res = st.judge_route_probe(self.good(), started_ms=10_000)
+        self.assertEqual([r.status for r in res], ["PASS", "PASS", "PASS", "SKIP"])
+
+    def test_stale_result_is_not_accepted(self):
+        res = st.judge_route_probe(self.good(startedMs=1_000), started_ms=100_000)
+        self.assertEqual([r.status for r in res], ["FAIL"])
+        self.assertIn("새 결과 없음", res[0].name)
+
+    def test_missing_data_fails(self):
+        self.assertEqual(st.judge_route_probe(None, started_ms=0)[0].status, "FAIL")
+
+    def test_wrong_count_fails(self):
+        res = st.judge_route_probe(self.good(count=12), started_ms=10_000)
+        self.assertEqual(res[0].status, "FAIL")
+
+    def test_p95_over_timeout_fails(self):
+        res = st.judge_route_probe(self.good(p95Ms=10_001), started_ms=10_000)
+        self.assertEqual(res[1].status, "FAIL")
+
+    def test_low_json_compliance_fails(self):
+        res = st.judge_route_probe(self.good(parseRate=0.85), started_ms=10_000)
+        self.assertEqual(res[2].status, "FAIL")
+
+    def test_probe_is_opt_in_only(self):
+        # 기본 실행(--only 없음)은 SCENARIOS 만 돈다. 라우터 측정(8)은 OPT_SCENARIOS 에만 있어야 함
+        self.assertNotIn("8", st.SCENARIOS)
+        self.assertIn("8", st.OPT_SCENARIOS)

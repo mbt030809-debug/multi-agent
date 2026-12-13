@@ -1,0 +1,103 @@
+package com.mbta.app.model.orch2
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+/** 워커가 멈춘 이유 (최종 보고 종류). 설계의 done · need_user · need_approval */
+@Serializable
+enum class ReportKind { DONE, NEED_USER, NEED_APPROVAL }
+
+/**
+ * 런타임 이벤트 기록(events.jsonl 에 한 줄씩)의 항목. 재생하면 작업 상태가 된다.
+ * [seq] 는 기록 순서 번호(증가), [taskId] 는 대상 작업.
+ */
+@Serializable
+sealed class OrchEvent {
+    abstract val seq: Long
+    abstract val taskId: String
+}
+
+/** 새 작업 (route new 또는 메인 start_task). 상태는 queued */
+@Serializable
+@SerialName("start")
+data class Start(
+    override val seq: Long,
+    override val taskId: String,
+    val title: String,
+    val budgetTokens: Long = DEFAULT_TASK_BUDGET_TOKENS,
+) : OrchEvent()
+
+/** 워커 슬롯이 나서 실행을 시작 (queued → running, 실행 번호 +1) */
+@Serializable
+@SerialName("slot")
+data class SlotGranted(override val seq: Long, override val taskId: String) : OrchEvent()
+
+/**
+ * 워커의 최종 보고. [unread] 는 보고 직후 안 읽은 inbox 줄 수(런타임이 cursor 와 비교해 넣음).
+ * 안 읽은 줄이 있으면 done·need_user 는 바로 queued 로 간다(경쟁 방지).
+ */
+@Serializable
+@SerialName("report")
+data class Report(
+    override val seq: Long,
+    override val taskId: String,
+    val generation: Int,
+    val kind: ReportKind,
+    val unread: Int = 0,
+    /** need_approval 일 때 위험 단계 step_id */
+    val step: String? = null,
+) : OrchEvent()
+
+/** 워커 프로세스가 비정상 종료하거나 멈춤 (running → retrying, attempts +1) */
+@Serializable
+@SerialName("process_failed")
+data class ProcessFailed(override val seq: Long, override val taskId: String, val generation: Int) : OrchEvent()
+
+/** 재시도 대기가 끝남 (retrying → queued 또는 failed) */
+@Serializable
+@SerialName("retry_due")
+data class RetryDue(override val seq: Long, override val taskId: String) : OrchEvent()
+
+/** 워커가 쓴 토큰 사용량 누적. 예산을 넘으면 failed */
+@Serializable
+@SerialName("spend")
+data class Spend(override val seq: Long, override val taskId: String, val generation: Int, val tokens: Long) : OrchEvent()
+
+/** 후속 메시지(사용자 답·거절 전달·다시 시도)가 inbox 에 추가됨 */
+@Serializable
+@SerialName("inbox")
+data class InboxAppended(override val seq: Long, override val taskId: String, val count: Int = 1) : OrchEvent()
+
+/** 워커 훅이 inbox 를 여기까지 읽음 (상태는 안 바뀜) */
+@Serializable
+@SerialName("inbox_read")
+data class InboxRead(override val seq: Long, override val taskId: String, val cursor: Int) : OrchEvent()
+
+/** 위험 단계 승인 (waiting_approval → queued, 실행 결과는 inbox 로). step 당 한 번만 */
+@Serializable
+@SerialName("approve")
+data class Approve(override val seq: Long, override val taskId: String, val step: String) : OrchEvent()
+
+/** 완료 확정 (waiting_user·done·failed → closed) */
+@Serializable
+@SerialName("close")
+data class Close(override val seq: Long, override val taskId: String) : OrchEvent()
+
+/** 사용자가 취소 (closed·cancelled 가 아니면 어디서든 → cancelled) */
+@Serializable
+@SerialName("cancel")
+data class Cancel(override val seq: Long, override val taskId: String) : OrchEvent()
+
+/** 이벤트 줄 직렬화. 종류는 "type" 필드 */
+object OrchEventCodec {
+    private val json = Json {
+        classDiscriminator = "type"
+        ignoreUnknownKeys = true
+    }
+
+    fun encode(event: OrchEvent): String = json.encodeToString(OrchEvent.serializer(), event)
+
+    /** 한 줄을 읽음. 깨진 줄이나 모르는 종류는 null (재생에서 건너뜀) */
+    fun decode(line: String): OrchEvent? = runCatching { json.decodeFromString(OrchEvent.serializer(), line) }.getOrNull()
+}

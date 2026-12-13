@@ -43,6 +43,15 @@
 
 ## 작업 기록
 
+### 2026-12-13: 오케 v2 S1–S3 (순수 코드, 화면·기존 흐름 연결 없음)
+- 추가: `model/orch2`(작업 9상태·이벤트·전이 함수·재생·행동 검사·JSON), `chat/v2/RouteRules.kt`(규칙 분류·배분 순서·보류·동시성·라우터 호출 여부), `orch/v2`(`Router`·`RouterProbe`·`BridgeRouterBackend`), `debug/RouteProbeCommand.kt`(adb `route_probe`), `scripts/adb_selftest.py` 8번(라우터 측정, 기본 실행에 안 들어감)
+- 시험 추가: Kotlin 단위 시험 6개 파일(CI 에서만 실행: `model/orch2`·`chat/v2`·`orch/v2`). 경계 시험 4개 추가(순수 계층 안드로이드 금지, v2 는 기존 흐름에서 부르지 않음). 파이썬 `scripts/adb_selftest.py` 판정 시험 추가
+- Termux 에서 확인: `node --test tests/injected-js/*.test.js tests/architecture/*.test.js` 127 통과, `python3 -m unittest discover -s tests/bridge` 통과, `python3 -m unittest discover -s tests/selftest` 통과. Kotlin 컴파일·단위 시험은 이 환경에서 못 함(CI 에서 확인 필요)
+- 측정 `route_probe` 는 실행하지 않음(기기에서 AI 호출이 나감). 결정 사항과 어긋난 점은 `docs/ORCH_V2.md` 10-1
+- 결정: D1 규칙 + 브리지 Claude Code(haiku) 라우터, D2 메인은 기존 폴더 메인 연결. `TERMUX_CLI`·`/claude` 종류 차이는 확인 필요
+- 다음: S4(기능 플래그 연결, 워커 실행·턴 경계 inbox), S5(메인 턴과 행동), S6(실패·재시도·재시작·메인 교체)
+
+
 ### 2026-12-13: 오케 v2 적용 계획서 작성 (코드 변경 없음)
 
 - 원본 `orchestration design 20261213.md` 전체를 읽고 앱 방식으로 옮긴 계획서 `docs/ORCH_V2.md` 를 만듦. Claude Code 내부 기능(`-p`·`--bare`·`--json-schema`·`-r`·훅·`--max-budget-usd`·서브에이전트)은 쓰지 않고, 앱의 AgentGateway·API·브리지 CLI 위에서 구현하는 방식
