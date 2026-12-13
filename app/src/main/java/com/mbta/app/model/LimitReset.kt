@@ -1,11 +1,13 @@
 package com.mbta.app.model
 
+import java.time.DateTimeException
+import java.time.ZoneId
 import java.util.Calendar
 import java.util.TimeZone
 
-/** 한도 초과 문구의 리셋 시각 표현: "resets 8:10am (UTC)", "resets Monday 9:00am", "resets 20:10 KST" 등 */
+/** 한도 초과 문구의 리셋 시각 표현: "resets 8:10am (UTC)", "resets Monday 9:00am", "resets 20:10 KST", "resets 3pm (America/New_York)" 등 */
 private val resetPhrase = Regex(
-    """resets?\s+(?:(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(([A-Za-z]{1,5})\)|\s+([A-Za-z]{1,5})\b)?""",
+    """resets?\s+(?:(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(([A-Za-z][A-Za-z0-9_+\-/]{0,40})\)|\s+([A-Za-z]{1,5})\b)?""",
     RegexOption.IGNORE_CASE
 )
 
@@ -22,6 +24,15 @@ private val weekdays = mapOf(
     "sunday" to Calendar.SUNDAY, "monday" to Calendar.MONDAY, "tuesday" to Calendar.TUESDAY, "wednesday" to Calendar.WEDNESDAY,
     "thursday" to Calendar.THURSDAY, "friday" to Calendar.FRIDAY, "saturday" to Calendar.SATURDAY
 )
+
+/**
+ * 괄호 안 시간대: "America/New_York" 같은 IANA 이름이면 그대로(대소문자 구분), 아니면 약어 표.
+ * 알 수 없으면 null (TimeZone.getTimeZone 은 모르는 이름을 조용히 GMT 로 바꾸므로 ZoneId 로 확인)
+ */
+private fun resetZone(key: String): TimeZone? {
+    if ('/' in key) return try { TimeZone.getTimeZone(ZoneId.of(key)) } catch (e: DateTimeException) { null }
+    return zoneIds[key.uppercase()]?.let { TimeZone.getTimeZone(it) }
+}
 
 /** 리셋 시각 뒤에 여유를 두는 시간(ms): 서버 쪽 리셋이 조금 늦게 풀리는 것을 피함 */
 const val LIMIT_RESUME_MARGIN_MS = 90_000L
@@ -41,8 +52,8 @@ fun limitResumeAt(text: String, now: Long, deviceZone: TimeZone = TimeZone.getDe
         if (hour !in 1..12) return null
         hour = hour % 12 + if (meridiem == "pm") 12 else 0
     } else if (hour !in 0..23) return null
-    val zoneKey = (m.groupValues[5].ifBlank { m.groupValues[6] }).uppercase()
-    val zone = if (zoneKey.isBlank()) deviceZone else TimeZone.getTimeZone(zoneIds[zoneKey] ?: return null)
+    val zoneKey = m.groupValues[5].ifBlank { m.groupValues[6] }
+    val zone = if (zoneKey.isBlank()) deviceZone else resetZone(zoneKey) ?: return null
     val want = weekday.takeIf { it.isNotBlank() }?.let { weekdays[it] }
     val base = Calendar.getInstance(zone).apply { timeInMillis = now }
     for (i in 0..8) {

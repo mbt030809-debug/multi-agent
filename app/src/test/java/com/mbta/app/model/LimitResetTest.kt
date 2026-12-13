@@ -37,6 +37,20 @@ class LimitResetTest {
     }
 
     @Test
+    fun `괄호 안 IANA 시간대는 그 시간대로 계산`() {
+        // 뉴욕(12월, UTC-5) 15:00 = UTC 20:00 (같은 날). 기기 시간대(UTC)로 계산하면 15:00 UTC 가 되던 문제
+        assertEquals(1797192090000L, limitResumeAt("resets 3pm (America/New_York)", now, utc))
+        // 서울 15:00 = UTC 06:00 → 오늘은 지났으니 다음 날
+        assertEquals(1797228090000L, limitResumeAt("resets 3pm (Asia/Seoul)", now, utc))
+    }
+
+    @Test
+    fun `알 수 없는 IANA 시간대는 null`() {
+        assertNull(limitResumeAt("resets 3pm (Mars/Olympus)", now, utc))
+        assertNull(limitResumeAt("resets 3pm (America/)", now, utc))
+    }
+
+    @Test
     fun `해석할 수 없으면 null`() {
         assertNull(limitResumeAt("resets 8:10am (XYZ)", now, utc))
         assertNull(limitResumeAt("resets 25:00 (UTC)", now, utc))
