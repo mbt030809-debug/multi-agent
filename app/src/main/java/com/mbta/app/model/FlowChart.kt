@@ -229,3 +229,17 @@ data class FlowChart(val steps: List<FlowStep> = emptyList(), val updatedAt: Lon
 
 /** 단계에서 다시 보낼 수 있는 기록: 마지막 담당의 실패·정지. 진행 중·완료·질문 대기는 null */
 fun FlowStep.retryTask(): FlowTask? = tasks.lastOrNull()?.takeIf { it.status == FLOW_FAILED || it.status == FLOW_STOPPED }
+
+/**
+ * 화면에 그릴 때만 쓴다(저장된 기록은 그대로). 지금 일하는 세션([working]: 응답 중인 세션 id)이 마지막으로 맡은 단계는
+ * '진행'으로 보임 — 오케 밖에서 서브에 직접 보낸 일처럼 기록에 진행이 없을 때도. 질문 대기는 그대로 둠.
+ */
+fun FlowChart.withWorkingOwners(working: Set<String>): FlowChart {
+    if (working.isEmpty()) return this
+    return copy(steps = steps.map { st ->
+        val last = st.tasks.lastOrNull() ?: return@map st
+        if (last.sessionId !in working || last.status == FLOW_RUNNING || last.status == FLOW_ASKING) st
+        else st.copy(tasks = st.tasks.dropLast(1) + last.copy(status = FLOW_RUNNING))
+    })
+}
+

@@ -255,4 +255,18 @@ class FlowChartTest {
         assertEquals(null, withTasks(FlowTask("w1", "일", FLOW_DONE, "r")).step("b")!!.retryTask())
         assertEquals(null, withTasks(FlowTask("w1", "일", FLOW_RUNNING, "r")).step("b")!!.retryTask())
     }
+
+    @Test
+    fun workingOwnerShowsItsStepAsRunningWithoutChangingTheRecord() {
+        val recorded = withTasks(FlowTask("w1", "일", FLOW_DONE, "r0"))
+        val shown = recorded.withWorkingOwners(setOf("w1"))
+        assertEquals(FLOW_RUNNING, shown.step("b")!!.tasks.single().status)
+        assertEquals(FLOW_DONE, recorded.step("b")!!.tasks.single().status)
+        // 다른 세션이 일하면 그대로, 질문 대기는 진행으로 바꾸지 않음
+        assertSame(recorded, recorded.withWorkingOwners(setOf("w9")))
+        assertSame(recorded, recorded.withWorkingOwners(emptySet()))
+        val asking = withTasks(FlowTask("w1", "일", FLOW_ASKING, "r0"))
+        assertEquals(FLOW_ASKING, asking.withWorkingOwners(setOf("w1")).step("b")!!.tasks.single().status)
+    }
 }
+

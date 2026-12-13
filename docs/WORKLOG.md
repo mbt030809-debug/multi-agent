@@ -43,6 +43,14 @@
 
 ## 작업 기록
 
+### 2026-12-13: 작업 중인 세션이 안 보이던 문제 (review-fix-20261212, 버전 그대로, 커밋 전)
+
+- 증상(사용자 캡처 10:47): 폴더 메인이 취합 중(•••, 정지 버튼)인데 폴더 탭 점이 초록(새 결과), 흐름도는 모두 ✓, 작업 중 표시 없음
+- **원인(코드)**: ① 폴더 탭 마크 입력이 `entry.sessions`(서브만)라 메인의 계획·취합 중이 빠짐. `groupSessionsByFolder` 가 폴더 메인을 거르기 때문(`model/ProjectSession.kt`). 서브가 끝나 남은 '새 결과'(unread)만 초록으로 보임 ② 묶음 마크가 작업 중과 새 결과를 둘 다 올려 작업 중이 우선이 아니었음(`ui/SessionStatusBadge.kt` `FolderStatusBadge`) ③ 흐름도 진행은 저장 기록(`FlowTask.status==RUNNING`)만 보여서, 오케 밖에서 서브에 직접 보내 일하는 경우 단계가 ✓ 로 남음(`ui/MainScreen.kt` `FolderFlow`) ④ 오케 폴더는 탭을 펼치지 않아(`visibleExpandedFolder`) 서브 카드의 작업 중 표시를 볼 곳이 없음 — 설계상 의도, 보고만
+- **고침**: 묶음 마크에 메인을 작업 중일 때 포함, 우선순위는 순수 함수 `folderGroupKinds`(작업 중 > 질문 > 오류 > 새 결과, 작업 중이 있으면 새 결과 안 올림). 흐름도 표시는 `FlowChart.withWorkingOwners`(지금 응답 중인 세션이 마지막으로 맡은 단계를 진행으로, 질문 대기 제외, 저장 기록은 그대로). 색·기호 등 새 디자인 없음
+- **정책 판단(보고)**: 취합 단계에서 카드 머리말이 여전히 "세션별 동시 실행 중"임 — 취합 중이라는 글로 바꿀지 결정 필요. 오케 폴더 서브 카드를 펼쳐 보게 할지도 결정 필요(현재는 탭 마크와 흐름도만)
+- 시험(Kotlin, CI 에서 돎): `FlowChartTest` 1건(표시 진행·저장 불변·질문 대기 유지), `SessionBadgeKindTest` 1건(묶음 우선순위). **폰에서 확인하지 못함**. **Kotlin 컴파일을 못 함(CI 필요)**
+
 ### 2026-12-13: 앱을 켜면 서브 창이 열리던 원인과 고침, 오케 정리 (review-fix-20261212, 버전 그대로, 커밋 전)
 
 - **원인(코드 경로)**: `MainScreen` 의 `activeSessionId` 는 저장값(`WorkspaceStore.loadActiveSessionId`)으로 시작하지만 `activeFolderKey` 는 `remember { null }` 이라 **폴더 키가 저장되지 않음**. 오케 폴더 메인창을 보다 앱이 종료되면 저장된 선택은 그 전에 열었던 서브(흐름도 탭·서브 질문 바로가기·폴더 본문 `showFolderBody` 가 저장함)로 남고, 콜드 스타트에서 서브 화면이 열림. `openFolderMain` 은 저장하지 않음. 저장된 선택이 없거나 맞지 않으면 `validProjectSessions.firstOrNull()` 로 떨어져 서브가 열릴 수도 있음(목록에 서브가 섞여 있음)

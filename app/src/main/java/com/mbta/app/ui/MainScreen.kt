@@ -130,6 +130,7 @@ import com.mbta.app.data.moved
 import com.mbta.app.data.WorkspaceStore
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AgentTokenUsage
+import com.mbta.app.model.withWorkingOwners
 import com.mbta.app.model.AiConnection
 import com.mbta.app.model.AppThemeMode
 import com.mbta.app.model.ChatMessage
@@ -968,8 +969,10 @@ fun MainScreen(
                 s.flowChart?.let { s.copy(flowChart = change(it), prevFlowChart = it) } ?: s
             }
         }
+        // 지금 일하는 서브가 맡은 단계는 '진행'으로 보임 (저장된 기록은 그대로)
+        val workingIds = sessions.filter { sendingMap[it.id] == true }.map { it.id }.toSet()
         FlowChartPanel(
-            chart = chart,
+            chart = chart.withWorkingOwners(workingIds),
             sessionTitles = sessions.filterNot { it.isFolderMain }.associate { it.id to it.title },
             subConnections = normalizedFolderKey(folderKey).let { key ->
                 sessions.filter { !it.isFolderMain && it.groupFolderKey() == key }
@@ -1518,7 +1521,11 @@ fun MainScreen(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                                             ) {
-                                                FolderStatusBadge(entry.sessions, sendingMap, unreadDoneSessions, webQuestionMap)
+                                                // 폴더 묶음에는 메인이 없으므로, 메인이 계획·취합 중이면 메인도 작업 중으로 올림
+                                                FolderStatusBadge(
+                                                    entry.sessions + listOfNotNull(findFolderMain(entry.folderKey)?.takeIf { sendingMap[it.id] == true }),
+                                                    sendingMap, unreadDoneSessions, webQuestionMap
+                                                )
                                                 Row(
                                                     modifier = Modifier.alpha(folderContentAlpha),
                                                     verticalAlignment = Alignment.CenterVertically,
