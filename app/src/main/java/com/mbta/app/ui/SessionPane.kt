@@ -1881,30 +1881,31 @@ fun SessionPane(
                         }
                     }
                     val canSend = inputText.isNotBlank() || attachments.isNotEmpty()
-                    if (session.isFolderMain) {
+                    if (canSend) {
+                        if (session.isFolderMain) {
+                            IconButton(
+                                onClick = { submitInput(onSendMessage) },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.AccountTree,
+                                    contentDescription = "오케 분배",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
                         IconButton(
-                            enabled = canSend,
-                            onClick = { submitInput(onSendMessage) },
+                            onClick = { submitInput(if (session.isFolderMain) onSendDirect else onSendMessage) },
                             modifier = Modifier.size(34.dp)
                         ) {
                             Icon(
-                                Icons.Default.AccountTree,
-                                contentDescription = "오케 분배",
-                                tint = if (canSend) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                                Icons.AutoMirrored.Filled.Send,
+                                contentDescription = "전송",
+                                tint = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
-                    }
-                    IconButton(
-                        enabled = canSend,
-                        onClick = { submitInput(if (session.isFolderMain) onSendDirect else onSendMessage) },
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.Send,
-                            contentDescription = "전송",
-                            modifier = Modifier.size(20.dp)
-                        )
                     }
                 }
             }
