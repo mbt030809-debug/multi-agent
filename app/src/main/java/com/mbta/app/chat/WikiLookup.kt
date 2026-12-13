@@ -12,8 +12,9 @@ import com.mbta.app.model.ConnectionKind
 object WikiLookup {
     const val HINT = "[위키 안내] 이 앱에는 사용자 위키가 있다. 이전 결정·원인·수치가 필요할 때만 답 전체를 " +
         "`[[WIKI: 검색어]]` 한 줄로 쓰면 앱이 찾아서 다음 글로 보낸다. 확인한 사실을 남길 때는 답 끝에 " +
-        "`[[WIKI+ 페이지 | 사실 한 줄 | 출처]]` 줄을 쓴다. 출처(파일·커밋·대화·URL)는 반드시 적고, " +
-        "바뀐 사실이면 끝에 `| f번호` 를 붙여 예전 사실을 끝낸다. 다른 페이지와 관계는 사실 안에 [[페이지]] 로 적는다."
+        "`[[WIKI+ 페이지 | 사실 한 줄 | 출처]]` 줄을 쓴다(프로젝트는 projects/<이름>, 공통 개념은 concepts/<이름>). " +
+        "출처(파일·커밋·대화·URL)는 반드시 적고, 바뀐 사실이면 끝에 `| f번호` 를 붙여 예전 사실을 끝낸다. " +
+        "다른 페이지와 관계는 사실 안에 [[페이지]] 로 적는다."
     const val RESULT_TAG = "[위키 조회 결과"
     private val READ = Regex("""^\[\[WIKI:\s*(.{1,120}?)\s*]]$""", RegexOption.IGNORE_CASE)
     private val WRITE = Regex("""^\[\[WIKI\+\s*(.+)]]$""", RegexOption.IGNORE_CASE)

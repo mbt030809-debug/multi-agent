@@ -373,6 +373,33 @@ def wiki_record(page, fact, source, replaces=""):
         finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)
+        # 카파시 위키(index.md / log.md)가 이미 존재하면 신규 페이지 인덱스와 기록 로그를 자동 동기화
+        if name.lower() not in ("index", "log"):
+            index_path = os.path.join(WIKI_DIR, "index.md")
+            if os.path.isfile(index_path):
+                try:
+                    with open(index_path, encoding="utf-8") as fh:
+                        idx_text = fh.read()
+                    base_name = os.path.basename(name)
+                    idx_links = {l.lower() for l in _wiki_links(idx_text)}
+                    if name.lower() not in idx_links and base_name.lower() not in idx_links:
+                        with open(index_path, "a", encoding="utf-8") as fh:
+                            if idx_text and not idx_text.endswith("\n"):
+                                fh.write("\n")
+                            fh.write(f"- [[{name}]] — {fact[:80]}\n")
+                except OSError:
+                    pass
+            log_path = os.path.join(WIKI_DIR, "log.md")
+            if os.path.isfile(log_path):
+                try:
+                    with open(log_path, encoding="utf-8") as fh:
+                        log_text = fh.read()
+                    with open(log_path, "a", encoding="utf-8") as fh:
+                        if log_text and not log_text.endswith("\n"):
+                            fh.write("\n")
+                        fh.write(f"- [{today}] record | `{name}.md`: {fact[:100]}\n")
+                except OSError:
+                    pass
         # 커밋도 잠금 안에서 해 다른 프로세스의 커밋과 index.lock 을 다투지 않게 함
         synced = wiki_git_sync(name)
     return f"{name} 에 {new_id} 기록" + (f", {replaces.strip()} 종료" if replaces else "") + (f" ({synced})" if synced else "")
@@ -637,19 +664,19 @@ def wiki_search_hits(query, limit=15):
                 score = sum(w in (name + " " + raw).lower() for w in words)
                 if score:
                     matched = True
-                    hits.append((bool(m.group(5)), 0, -score, name, s[2:]))
+                    hits.append((bool(m.group(5)), -score, 0, name, s[2:]))
             elif s and s != title_line and s not in ("---", "***"):
                 sl = s.lower()
                 if any(w in sl for w in words):
                     matched = True
                     score = sum(w in (name + " " + sl).lower() for w in words)
                     disp = s[2:].strip() if s.startswith(("- ", "* ")) else s
-                    hits.append((False, 1, -score, name, disp))
+                    hits.append((False, -score, 1, name, disp))
         if not matched and any(w in name.lower() for w in words):
             score = sum(w in name.lower() for w in words)
-            hits.append((False, 2, -score, name, first_line or name))
+            hits.append((False, -score, 2, name, first_line or name))
     hits.sort()
-    return [(ended, neg_score, page, text) for ended, _, neg_score, page, text in hits[:limit]]
+    return [(ended, neg_score, page, text) for ended, neg_score, _, page, text in hits[:limit]]
 
 
 def wiki_search(query, limit=15):
@@ -663,9 +690,9 @@ WIKI_MCP_TOOLS = [
     {"name": "wiki_read", "description": "위키 페이지 한 장을 읽는다(이 페이지를 가리키는 역링크 포함). page 를 비우면 페이지 목록.",
      "inputSchema": {"type": "object", "properties": {"page": {"type": "string", "description": "페이지(주제) 이름"}}},
      "annotations": {"readOnlyHint": True}},
-    {"name": "wiki_record", "description": "확인한 사실 한 줄을 위키 페이지에 남긴다. 출처(파일·커밋·대화·URL)는 반드시 적는다. 예전 사실이 바뀌었으면 replaces 에 그 id(예: f2)를 주면 지우지 않고 종료일을 붙인다. 다른 페이지와 관계가 있으면 사실 안에 [[페이지]] 로 적는다. 삭제는 못 한다.",
+    {"name": "wiki_record", "description": "확인한 사실 한 줄을 위키 페이지에 남긴다. 프로젝트별 문서는 projects/<이름>, 공통 개념·규칙은 concepts/<이름> 으로 분류한다. 출처(파일·커밋·대화·URL)는 반드시 적는다. 예전 사실이 바뀌었으면 replaces 에 그 id(예: f2)를 주면 지우지 않고 종료일을 붙인다. 다른 페이지와 관계가 있으면 사실 안에 [[페이지]] 로 적는다. 삭제는 못 한다.",
      "inputSchema": {"type": "object", "properties": {
-         "page": {"type": "string", "description": "페이지(주제) 이름. 없으면 새로 만든다"},
+         "page": {"type": "string", "description": "페이지(주제) 이름 (예: projects/MbtA, concepts/workflow-and-rules). 없으면 새로 만든다"},
          "fact": {"type": "string", "description": "사실 한 줄"},
          "source": {"type": "string", "description": "출처"},
          "replaces": {"type": "string", "description": "이 사실로 바뀌는 예전 사실 id (선택)"}},

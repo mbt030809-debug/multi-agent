@@ -523,6 +523,26 @@ class WikiNestedAndMarkdown(unittest.TestCase):
         with self.assertRaises(ValueError):
             bridge.wiki_record("../../outside", "x", "s")
 
+    def test_다중단어_검색은_일치점수_우선(self):
+        # 사실 줄에는 1단어(MbtA)만 일치, 마크다운 본문에는 3단어(MbtA 브릿지 8765) 모두 일치
+        bridge.wiki_record("기타", "MbtA 관련 단편 메모", "대화")
+        hits = bridge.wiki_search_hits("MbtA 브릿지 8765", limit=5)
+        self.assertTrue(hits)
+        self.assertEqual(hits[0][2], "projects/MbtA")
+        self.assertIn("8765", hits[0][3])
+
+    def test_기록시_index와_log_자동동기화(self):
+        with open(os.path.join(bridge.WIKI_DIR, "log.md"), "w", encoding="utf-8") as fh:
+            fh.write("# Log\n")
+        bridge.wiki_record("projects/new-mod", "새 모듈 초기 설계", "대화")
+        with open(os.path.join(bridge.WIKI_DIR, "index.md"), encoding="utf-8") as fh:
+            idx = fh.read()
+        with open(os.path.join(bridge.WIKI_DIR, "log.md"), encoding="utf-8") as fh:
+            log = fh.read()
+        self.assertIn("[[projects/new-mod]]", idx)
+        self.assertIn("projects/new-mod.md", log)
+        self.assertIn("새 모듈 초기 설계", log)
+
 
 if __name__ == "__main__":
     unittest.main()

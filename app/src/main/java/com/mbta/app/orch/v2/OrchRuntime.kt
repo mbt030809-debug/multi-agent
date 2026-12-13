@@ -566,7 +566,7 @@ class OrchRuntime(
     }
 
     private fun openTasksLocked(): List<OpenTask> =
-        board.tasks.values.filter { it.isOpen }.map { OpenTask(it.id, it.state) }
+        board.tasks.values.filter { it.isOpen }.map { OpenTask(it.id, it.state, it.title) }
 
     private suspend fun queueMainLine(line: String) {
         lock.withLock { queueMain += line }

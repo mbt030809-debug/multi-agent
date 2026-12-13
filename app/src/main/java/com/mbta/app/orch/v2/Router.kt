@@ -54,7 +54,11 @@ fun buildRouterUserPrompt(input: RouterInput): String = buildString {
     append("\n[열린 작업]\n")
     val tasks = input.openTasks.take(ROUTER_MAX_TASKS)
     if (tasks.isEmpty()) append("(없음)\n")
-    tasks.forEach { append("- ").append(it.id).append(" | ").append(it.state.name.lowercase()).append('\n') }
+    tasks.forEach {
+        append("- ").append(it.id)
+        if (it.title.isNotBlank()) append(" | ").append(it.title.take(LINE_LIMIT).replace('\n', ' '))
+        append(" | ").append(it.state.name.lowercase()).append('\n')
+    }
     append("\n[최근 대화]\n")
     val recent = input.recent.takeLast(ROUTER_MAX_RECENT)
     if (recent.isEmpty()) append("(없음)\n")

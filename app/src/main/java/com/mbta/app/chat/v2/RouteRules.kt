@@ -14,7 +14,7 @@ data class Incoming(
 )
 
 /** 열린 작업 한 줄 (규칙 분류·배분 직전 확인용) */
-data class OpenTask(val id: String, val state: TaskState)
+data class OpenTask(val id: String, val state: TaskState, val title: String = "")
 
 /** 규칙 분류 결과: 정해짐 또는 모델(라우터)에게 물어야 함 */
 sealed interface RuleResult {

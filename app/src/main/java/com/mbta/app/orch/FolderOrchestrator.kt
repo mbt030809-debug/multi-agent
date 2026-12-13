@@ -68,7 +68,9 @@ data class FolderPlanItem(
     /** 같은 서브가 함께 맡은 다른 단계들 (성격이 비슷한 여러 단계를 한 서브에) */
     val moreStepIds: List<String> = emptyList(),
     /** 독립 평가(골드피쉬 디버깅 세션) 레벨: none | test | adb */
-    val verify: String = "none"
+    val verify: String = "none",
+    val scope: String = "",
+    val acceptance: String = ""
 ) {
     /** 흐름 차트에 표시할 단계들. 단계가 없으면 빈 id 하나(예전과 같게) */
     fun chartSteps(): List<String> = (listOf(stepId) + moreStepIds).filter { it.isNotBlank() }.distinct().ifEmpty { listOf(stepId) }
@@ -716,7 +718,7 @@ class FolderOrchestrator(
                     append("- 사용자가 오케(서브 배분) 버튼으로 보낸 지시입니다. 메인이 직접 구현하거나 일반 답변으로 끝내지 말고 원칙적으로 서브에게 배분하세요.\n")
                     append("- 예외: 지시가 모호해 배분 자체가 불가능할 때만 assignments 를 비우고 directAnswer 에 <<ASK>> 확인 질문을 적으세요.\n")
                     append("- 엘리펀트-골드피쉬 원칙: 큰 작업은 플랜(.mbta/plans/<작업id>.md)을 기준으로 새 서브(newWorkers, 최대 $MAX_NEW_WORKERS 개)에게 깨끗하게 맡기고, 진행 중인 작업의 후속·연속 수정일 때만 기존 서브를 재사용합니다.\n")
-                    append("- 평가/검증(verify: test|adb)이 필요한 구현은 구현 서브와 분리된 디버깅/평가 서브에 독립 검증을 배정하세요(반려 재시도 최대 2회, 단순 문서 수정은 생략).\n")
+                    append("- verify: test|adb 를 지정하면 앱이 자동으로 독립 평가 디버깅 세션을 실행합니다(반려 재시도 최대 2회). 별도 평가 서브를 수동으로 만들지 마세요(단순 문서·조회 작업은 none).\n")
                     append("- 한 단계는 한 서브만 맡습니다. 이미 담당 서브가 있는 단계는 그 서브에게 줍니다(앱이 강제).\n")
                     append("- APK 빌드·커밋·푸시·릴리즈 같은 저장소 작업은 서브에게 배분하지 않습니다(서브가 동시에 하면 기록이 꼬임). 필요하면 서브 작업이 모두 끝난 취합 단계에서 당신(메인)이 하거나 사용자에게 안내합니다.\n")
                     append("- 각 assignment 의 stepId 는 [프로젝트 흐름 차트]에 있거나 chart.add 로 새로 만드는 단계의 id 여야 합니다(없는 id 는 단계 표시 없이 실행됩니다).\n\n")
@@ -724,7 +726,7 @@ class FolderOrchestrator(
                     val chartNow = repo.sessions.find { it.id == mainSession.id }?.flowChart
                     append(FlowPatchParser.prompt(chartNow)).append("\n\n")
                     append("[출력 JSON 형식]\n")
-                    append("""{"summary":"전체 작업 요약(1줄)","newWorkers":[{"key":"new1","title":"새 서브 이름(짧게)","role":"역할"}],"assignments":[{"sessionId":"세션ID 또는 newWorkers 의 key","role":"담당역할","task":"해당 세션에 전달할 구체적 작업 지시","stepId":"단계id","verify":"none|test|adb"}],"chart":{"add":[],"rename":[],"link":[]},"directAnswer":"지시가 모호해 확인 질문(<<ASK>>)이 꼭 필요할 때만 작성, 아니면 빈 문자열"}""")
+                    append("""{"summary":"전체 작업 요약(1줄)","newWorkers":[{"key":"new1","title":"새 서브 이름(짧게)","role":"역할"}],"assignments":[{"sessionId":"세션ID 또는 newWorkers 의 key","role":"담당역할","task":"해당 세션에 전달할 구체적 작업 지시","scope":"수정 대상 파일/범위(선택)","acceptance":"완료 기준(선택)","stepId":"단계id","verify":"none|test|adb"}],"chart":{"add":[],"rename":[],"link":[],"archive":[]},"directAnswer":"지시가 모호해 확인 질문(<<ASK>>)이 꼭 필요할 때만 작성, 아니면 빈 문자열"}""")
                 }
                 val planPrompt = buildString {
                     append("당신은 작업 폴더($effectiveDir)의 메인 오케스트레이터입니다.\n")
@@ -966,6 +968,8 @@ class FolderOrchestrator(
                                                 id = planId,
                                                 title = item.role.ifBlank { worker.title },
                                                 goal = item.task,
+                                                scope = item.scope,
+                                                acceptance = item.acceptance,
                                                 verify = verifyLevel
                                             )
                                         )
@@ -976,6 +980,8 @@ class FolderOrchestrator(
                                         item.task
                                     }
                                     val isCliW = wConn.kind == ConnectionKind.REMOTE_CONTROL || wConn.kind == ConnectionKind.TERMUX_CLI
+                                    // 브리지 CLI(REMOTE_CONTROL)는 no_ship=true 로 NO_SHIP_RULE·VERDICT_MEANING 을 시스템 프롬프트에 주입하므로 중복 제거
+                                    val subRuleSuffix = if (wConn.kind == ConnectionKind.REMOTE_CONTROL) "" else SUB_GUARD_RULE + SUB_VERDICT_RULE
                                     // API 서브도 메인처럼 전역 규칙을 받음 (웹·CLI 는 자기 설정 파일·대화에서 읽음)
                                     val wRules = if (!isWebW && !isCliW) suspendRunCatching { env.fetchGlobalRules() }.getOrDefault("").trim() else ""
                                     val req = AgentRequest(
@@ -986,7 +992,7 @@ class FolderOrchestrator(
                                         // 압축 뒤 첫 작업이면(웹·브리지) 압축 요약을 붙이고 새 대화로 시작
                                         prompt = (if (worker.carryTranscript) HandoffText.carryBlock(wHistory) else "") +
                                             (if (worker.freshConversation && (isWebW || wConn.kind == ConnectionKind.REMOTE_CONTROL)) com.mbta.app.chat.ContextCompaction.carryBlock(worker.messages) else "") +
-                                            taskBody + SUB_GUARD_RULE + SUB_VERDICT_RULE,
+                                            taskBody + subRuleSuffix,
                                         webKey = webSessionKey(effWConn.id, worker.id),
                                         conversationUrl = worker.webConversationUrl,
                                         webModel = worker.selectedModel,
@@ -1141,7 +1147,7 @@ class FolderOrchestrator(
                                             // 반려 피드백으로 구현 재시도 (이전 구현 세션의 cliSessionId·conversationUrl 이어감)
                                             val retryReq = req.copy(
                                                 requestId = if (!isWebW && effWConn.kind == ConnectionKind.REMOTE_CONTROL) "req_${UUID.randomUUID()}" else "",
-                                                prompt = "[평가 디버깅 세션 반려 피드백 #$rejectCount]\n$fb\n\n위 피드백을 반영해 수정하고 다시 보고하세요.$SUB_GUARD_RULE$SUB_VERDICT_RULE",
+                                                prompt = "[평가 디버깅 세션 반려 피드백 #$rejectCount]\n$fb\n\n위 피드백을 반영해 수정하고 다시 보고하세요.$subRuleSuffix",
                                                 cliSessionId = latestReply.cliSessionId.ifBlank { req.cliSessionId },
                                                 conversationUrl = latestReply.conversationUrl ?: req.conversationUrl,
                                                 newConversation = false
@@ -1408,7 +1414,9 @@ class FolderOrchestrator(
                 task = task,
                 status = "pending",
                 stepId = stepId,
-                verify = it.optString("verify").trim().ifBlank { "none" }
+                verify = it.optString("verify").trim().ifBlank { "none" },
+                scope = it.optString("scope").trim(),
+                acceptance = it.optString("acceptance").trim()
             )
         }
         return ParsedPlan(
