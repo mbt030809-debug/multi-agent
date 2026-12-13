@@ -385,6 +385,9 @@ fun SessionPane(
     onCompactSession: () -> Unit = {},
     /** 폴더 메인창: 메인과 팀 세션을 한 번에 압축 */
     onCompactFolder: () -> Unit = {},
+    /** 폴더 메인창: 아카이브된 완료 서브 개수 및 열람·복원 창 열기 */
+    archivedSubCount: Int = 0,
+    onOpenArchivedSubs: () -> Unit = {},
     /** AI 가 컨텍스트를 압축하는 중이면 시작 시각(ms), 아니면 0 */
     compactingSince: Long = 0L,
     /** 오케 버튼·/orchestrate: 이 세션의 폴더를 오케로(이미 오케면 메인창 열기). 없으면 예전 서브 연결 창 */
@@ -595,6 +598,21 @@ fun SessionPane(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                     )
+                }
+                if (archivedSubCount > 0) {
+                    Spacer(modifier = Modifier.size(4.dp))
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        modifier = Modifier.clickable { onOpenArchivedSubs() }
+                    ) {
+                        Text(
+                            text = "보관 $archivedSubCount",
+                            fontSize = 9.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
                 }
             } else {
                 Spacer(modifier = Modifier.size(4.dp))

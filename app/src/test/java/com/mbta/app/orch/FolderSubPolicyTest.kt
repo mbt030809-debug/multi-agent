@@ -197,5 +197,12 @@ class FolderSubPolicyTest {
         assertEquals(false, res.sessions.first { it.id == "s2" }.archived)
         assertEquals(false, res.sessions.first { it.id == "s3" }.archived)
         assertEquals(false, res.sessions.first { it.id == "s4" }.archived)
+
+        val archived = archivedFolderSubs(res.sessions, "/work/a")
+        assertEquals(listOf("s1"), archived.map { it.id })
+
+        val restored = restoreArchivedSub(res.sessions, "s1")
+        assertEquals(emptyList<String>(), archivedFolderSubs(restored, "/work/a").map { it.id })
+        assertEquals(false, restored.first { it.id == "s1" }.archived)
     }
 }

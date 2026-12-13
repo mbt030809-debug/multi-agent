@@ -173,3 +173,15 @@ fun archiveCompletedFolderSubs(
         archivedIds = toArchive
     )
 }
+
+/** 폴더 내 아카이브된 서브 세션 목록 (최근 활동 내림차순) */
+fun archivedFolderSubs(sessions: List<AgentSession>, folderKey: String): List<AgentSession> {
+    val norm = normalizedFolderKey(folderKey)
+    if (norm.isBlank()) return emptyList()
+    return sessions.filter { !it.isFolderMain && it.archived && it.groupFolderKey() == norm }
+        .sortedByDescending { it.lastActivityTimestamp() }
+}
+
+/** 아카이브된 서브 세션을 활성 목록으로 복원 */
+fun restoreArchivedSub(sessions: List<AgentSession>, sessionId: String): List<AgentSession> =
+    sessions.map { if (it.id == sessionId && it.archived) it.copy(archived = false) else it }

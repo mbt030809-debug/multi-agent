@@ -210,6 +210,7 @@ fun MainScreen(
     /** 폴더별로 마지막에 본 세션 (폴더 탭을 펼칠 때 본문을 그 폴더로 맞추는 데 씀) */
     val lastSeenInFolder = remember { mutableStateMapOf<String, String>() }
     var mainPickerFolder by remember { mutableStateOf<String?>(null) }
+    var archivedSubDialogFolder by remember { mutableStateOf<String?>(null) }
     /** 머리줄 마크로 AI 를 바꿀 세션 */
     var aiPickerSessionId by remember { mutableStateOf<String?>(null) }
     // 예전 세션 오케는 폴더 오케로 옮김 (오케는 폴더 오케 하나로 통일)
@@ -2166,6 +2167,10 @@ fun MainScreen(
                             it.copy(role = newRole, rolePinnedByUser = pinnedByUser, autoRoleVersion = AUTO_ROLE_VERSION)
                         }
                     },
+                    archivedSubCount = if (targetSess.isFolderMain) {
+                        com.mbta.app.orch.archivedFolderSubs(sessions, targetSess.groupFolderKey()).size
+                    } else 0,
+                    onOpenArchivedSubs = { archivedSubDialogFolder = targetSess.groupFolderKey() },
                     chatLocked = com.mbta.app.model.isOrchSub(targetSess, sessions),
                     onMakeFolderOrch = {
                         val fk = targetSess.groupFolderKey()
@@ -2553,6 +2558,69 @@ fun MainScreen(
                 activeFolderKey = fk
             },
             onDismiss = { mainPickerFolder = null }
+        )
+    }
+
+    archivedSubDialogFolder?.let { fk ->
+        val archivedList = com.mbta.app.orch.archivedFolderSubs(sessions, fk)
+        AlertDialog(
+            onDismissRequest = { archivedSubDialogFolder = null },
+            title = { Text("보관된 서브 세션 (${archivedList.size})", fontSize = 15.sp) },
+            text = {
+                if (archivedList.isEmpty()) {
+                    Text("보관된 서브 세션이 없습니다.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    Column(
+                        modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        archivedList.forEach { sub ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = sub.title.ifBlank { "서브" },
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = listOfNotNull(
+                                            sub.role.takeIf { it.isNotBlank() },
+                                            "대화 ${sub.messages.size}건"
+                                        ).joinToString(" · "),
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        sessionRepo.update { com.mbta.app.orch.restoreArchivedSub(it, sub.id) }
+                                    }
+                                ) { Text("복원", fontSize = 12.sp) }
+                                TextButton(
+                                    onClick = {
+                                        sessionRepo.update { com.mbta.app.orch.restoreArchivedSub(it, sub.id) }
+                                        archivedSubDialogFolder = null
+                                        activeFolderKey = null
+                                        activeSessionId = sub.id
+                                        store.saveActiveSessionId(sub.id)
+                                    }
+                                ) { Text("열기", fontSize = 12.sp) }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { archivedSubDialogFolder = null }) { Text("닫기") }
+            }
         )
     }
 
