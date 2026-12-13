@@ -39,7 +39,7 @@ private val OtherTone = Color(0xFF56656E)
 /** 마크 안의 무늬·글자 */
 private val MarkInk = Color(0xFFD6D7DE)
 
-private enum class ProviderBrand {
+internal enum class ProviderBrand {
     CLAUDE,
     GEMINI,
     OPENAI,
@@ -49,7 +49,7 @@ private enum class ProviderBrand {
     OTHER
 }
 
-private fun detectProviderBrand(connection: AiConnection?): ProviderBrand {
+internal fun detectProviderBrand(connection: AiConnection?): ProviderBrand {
     if (connection == null) return ProviderBrand.OTHER
     val kind = connection.kind
     val name = connection.name.lowercase()

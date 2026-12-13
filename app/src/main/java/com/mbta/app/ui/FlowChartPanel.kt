@@ -136,7 +136,10 @@ internal fun FlowChartPanel(
         val step = chart.step(id) ?: return
         flowStepOwner(step, sessionTitles.keys)?.let(onOpenSession)
     }
-    val ownerLabel = { step: FlowStep -> flowOwner(step, sessionTitles.keys, subConnections) }
+    val ownerNumbers = remember(chart, sessionTitles.keys, subConnections) {
+        flowOwnerNumbers(chart, sessionTitles.keys, subConnections)
+    }
+    val ownerLabel = { step: FlowStep -> flowOwner(step, sessionTitles.keys, subConnections, ownerNumbers) }
     val ownerIdOf = { step: FlowStep -> flowStepOwner(step, sessionTitles.keys) }
     var zoomed by remember { mutableStateOf(false) }
     var overflow by remember { mutableStateOf(false) }
@@ -318,6 +321,17 @@ private fun FlowNode(
                     is FlowOwner.Sub -> {
                         Spacer(Modifier.width((3f * sc).dp))
                         ProviderMarkIcon(connection = who.connection, size = (9f * sc).dp)
+                        if (who.number > 0) {
+                            Spacer(Modifier.width((2f * sc).dp))
+                            Text(
+                                text = who.number.toString(),
+                                fontSize = (8.5f * sc).sp,
+                                lineHeight = (10f * sc).sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
                     }
                     FlowOwner.Closed -> Text(
                         " 닫힌 세션",

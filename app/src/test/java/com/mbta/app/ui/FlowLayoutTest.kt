@@ -243,6 +243,28 @@ class FlowLayoutTest {
     }
 
     @Test
+    fun `흐름 노드 번호는 AI 모델별로 1부터 매기고 같은 서브가 여러 단계를 맡으면 같은 번호다`() {
+        val agy = com.mbta.app.model.AiConnection("g1", "Antigravity", com.mbta.app.model.ConnectionKind.GEMINI_API)
+        val claude = com.mbta.app.model.AiConnection("c1", "Claude", com.mbta.app.model.ConnectionKind.CLAUDE_API)
+        val chart = FlowChart(
+            steps = listOf(
+                com.mbta.app.model.FlowStep("s1", "일1", tasks = listOf(com.mbta.app.model.FlowTask("w1", "a"))),
+                com.mbta.app.model.FlowStep("s2", "일2", tasks = listOf(com.mbta.app.model.FlowTask("w2", "b"))),
+                com.mbta.app.model.FlowStep("s3", "일3", tasks = listOf(com.mbta.app.model.FlowTask("w3", "c"))),
+                com.mbta.app.model.FlowStep("s4", "일4", tasks = listOf(com.mbta.app.model.FlowTask("w1", "d")))
+            )
+        )
+        val subs = mapOf("w1" to agy, "w2" to agy, "w3" to claude)
+        val known = subs.keys
+        val nums = flowOwnerNumbers(chart, known, subs)
+        assertEquals(mapOf("w1" to 1, "w2" to 2, "w3" to 1), nums)
+        assertEquals(FlowOwner.Sub(agy, 1), flowOwner(chart.step("s1")!!, known, subs, nums))
+        assertEquals(FlowOwner.Sub(agy, 2), flowOwner(chart.step("s2")!!, known, subs, nums))
+        assertEquals(FlowOwner.Sub(claude, 1), flowOwner(chart.step("s3")!!, known, subs, nums))
+        assertEquals(FlowOwner.Sub(agy, 1), flowOwner(chart.step("s4")!!, known, subs, nums))
+    }
+
+    @Test
     fun `안 읽은 서브가 완료한 단계가 여러 개여도 최신 1개만 체크이고 과거·무담당 완료는 읽음 점이다`() {
         val done = com.mbta.app.model.FLOW_DONE
         val chart = FlowChart(

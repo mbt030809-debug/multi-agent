@@ -207,16 +207,44 @@ internal fun flowStampLabel(ms: Long, zone: TimeZone = TimeZone.getDefault()): S
 internal fun flowStepOwner(step: FlowStep, known: Set<String>): String? =
     step.tasks.lastOrNull()?.sessionId?.takeIf { it in known }
 
-/** 단계 노드의 담당 표시. [Sub] 는 담당 서브의 연결(회사 마크로 그림), [Closed] 는 없어진 세션 */
+/** 단계 노드의 담당 표시. [Sub] 는 담당 서브의 연결(회사 마크)과 AI 모델별 순번([number], 1부터), [Closed] 는 없어진 세션 */
 internal sealed interface FlowOwner {
-    data class Sub(val connection: AiConnection?) : FlowOwner
+    data class Sub(val connection: AiConnection?, val number: Int = 0) : FlowOwner
     data object Closed : FlowOwner
 }
 
+/**
+ * 흐름 차트에 등장하는 담당 서브 세션들에게 AI 브랜드(회사 마크)별로 1부터 순번을 매긴다.
+ * 같은 서브 세션이 여러 단계를 맡으면 모든 단계에 같은 번호가 부여된다.
+ */
+internal fun flowOwnerNumbers(
+    chart: FlowChart,
+    known: Set<String>,
+    subs: Map<String, AiConnection?>
+): Map<String, Int> {
+    val assigned = LinkedHashMap<String, Int>()
+    val countByBrand = mutableMapOf<ProviderBrand, Int>()
+    for (step in chart.steps) {
+        val owner = step.tasks.lastOrNull()?.sessionId ?: continue
+        if (owner !in known || owner !in subs) continue
+        if (owner in assigned) continue
+        val brand = detectProviderBrand(subs[owner])
+        val next = (countByBrand[brand] ?: 0) + 1
+        countByBrand[brand] = next
+        assigned[owner] = next
+    }
+    return assigned
+}
+
 /** 단계 노드에 보일 담당: 마지막 담당 서브의 연결([subs] = 폴더 서브 id → 연결). 담당 없음·폴더 서브 아님은 null, 없어진 세션은 [FlowOwner.Closed] */
-internal fun flowOwner(step: FlowStep, known: Set<String>, subs: Map<String, AiConnection?>): FlowOwner? {
+internal fun flowOwner(
+    step: FlowStep,
+    known: Set<String>,
+    subs: Map<String, AiConnection?>,
+    numbers: Map<String, Int> = emptyMap()
+): FlowOwner? {
     val owner = step.tasks.lastOrNull()?.sessionId ?: return null
     if (owner !in known) return FlowOwner.Closed
     if (owner !in subs) return null
-    return FlowOwner.Sub(subs[owner])
+    return FlowOwner.Sub(subs[owner], numbers[owner] ?: 0)
 }
