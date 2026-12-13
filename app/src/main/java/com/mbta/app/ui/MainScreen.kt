@@ -336,6 +336,8 @@ fun MainScreen(
         sess.connectionId != null &&
             enabledConnections.any { c -> c.id == sess.connectionId }
     }
+    // 오케 폴더는 보이는 서브가 1개 이하여도 폴더 묶음으로 보임 (메인창에 갈 길이 폴더 묶음뿐이라서)
+    val orchFolders = com.mbta.app.model.orchFolderKeys(sessions)
     val primarySession: AgentSession? =
         validProjectSessions.find { it.id == activeSessionId } ?: validProjectSessions.firstOrNull()
     val activeWorkDir = primarySession?.effectiveWorkDir().orEmpty()
@@ -516,6 +518,8 @@ fun MainScreen(
         cancelBridge = { sid -> GitBridgeClient.cancelSession(sid) },
         compactor = sessionCompactor
     )
+    // 오케·압축기는 화면을 그릴 때마다 새로 만들어지므로, 오래 도는 효과·코루틴은 처음 것을 붙잡지 말고 이것으로 마지막 것을 읽음
+    val latestFolderOrchestrator by rememberUpdatedState(folderOrchestrator)
 
 
     // 일반 대화 러너가 화면 값·안드로이드 기능을 읽는 통로 (값은 호출 시점의 최신 값)
@@ -732,46 +736,6 @@ fun MainScreen(
         }
     }
 
-    /** 알림을 눌렀을 때: 그 세션을 열고, 알림 버튼 답이 있으면 바로 보냄 */
-    fun applyNotificationAction(targetSid: String, replyText: String?) {
-        val targetSess = sessions.find { it.id == targetSid } ?: return
-        // 오케 폴더의 메인·서브 알림은 메인창을 엶 (버튼 답은 아래에서 그 세션으로 보냄)
-        val folder = notificationFolderKey(targetSess.id, sessions)
-        if (folder != null) {
-            activeFolderKey = folder
-            sessions.firstOrNull { it.isFolderMain && it.groupFolderKey() == folder }?.let { unreadDoneSessions.remove(it.id) }
-        } else {
-            activeFolderKey = null
-            activeSessionId = targetSess.id
-            store.saveActiveSessionId(targetSess.id)
-        }
-        unreadDoneSessions.remove(targetSess.id)
-        if (replyText.isNullOrBlank()) return
-        val targetConn = connections.find { it.id == targetSess.connectionId } ?: return
-        val isPermChoice = replyText in setOf("허용", "허용 안 함", "항상 허용", "거부")
-        if (isPermChoice && targetConn.usesHiddenWebBridge()) {
-            gateway.clickWebActionButton(com.mbta.app.model.webSessionKey(targetConn.id, targetSess.id), replyText) { clicked ->
-                if (!clicked) chatRunner.send(targetSess, targetConn, replyText)
-            }
-        } else {
-            chatRunner.send(targetSess, targetConn, replyText)
-        }
-    }
-
-    // 앱이 이미 떠 있을 때는 화면이 앞으로 오기를 기다리지 않고 알림 버튼 답을 바로 처리 (화면이 멈춰 있으면 화면을 열 때까지 안 보내지던 문제)
-    DisposableEffect(Unit) {
-        NotificationActionBridge.handler = ::applyNotificationAction
-        onDispose { NotificationActionBridge.handler = null }
-    }
-
-    // 앱이 꺼져 있다가 알림으로 시작된 경우: 시작 인텐트에 담긴 값을 처리
-    LaunchedEffect(pendingNotifSessionId, pendingNotifReply) {
-        val targetSid = pendingNotifSessionId ?: return@LaunchedEffect
-        val replyPair = pendingNotifReply
-        applyNotificationAction(targetSid, replyPair?.takeIf { it.first == targetSid }?.second)
-        onConsumeNotifAction()
-    }
-
     /** 웹·CLI 에서 읽은 대화를 앱의 세션에 반영 */
     fun applyFetched(sessionId: String, raw: List<ChatMessage>) {
         // 중지·실패한 인수인계 요약의 요청과 답은 앱 대화에 가져오지 않음
@@ -941,7 +905,7 @@ fun MainScreen(
     LaunchedEffect(Unit) {
         while (true) {
             kotlinx.coroutines.delay(4000L)
-            runCatching { folderOrchestrator.reconcileRunning() }
+            runCatching { latestFolderOrchestrator.reconcileRunning() }
         }
     }
     // 오케 폴더의 메인·서브를 열면 사용자 조치 없이 되는 실패 단계를 한 번 자동으로 다시 보냄 (판단·실행은 오케가 함)
@@ -952,7 +916,7 @@ fun MainScreen(
     LaunchedEffect(primarySession?.id, activeFolderKey) {
         val cur = primarySession
         if (activeFolderKey == null && cur != null) lastSeenInFolder[cur.groupFolderKey()] = cur.id
-        val groups = groupSessionsByFolder(validProjectSessions, sessionSortMode).filterIsInstance<SessionNavEntry.FolderGroup>()
+        val groups = groupSessionsByFolder(validProjectSessions, sessionSortMode, orchFolders).filterIsInstance<SessionNavEntry.FolderGroup>()
         expandedFolderKey = syncedExpandedFolder(expandedFolderKey, activeFolderKey, cur?.id, groups)
     }
 
@@ -1004,23 +968,67 @@ fun MainScreen(
             }
             sessionRepo.updateSession(main.id) { m -> m.flowChart?.let { m.copy(flowChart = it.settleSession(wid, status)) } ?: m }
             val mainNow = sessions.find { it.id == main.id } ?: return@launch
-            val mainConn = connections.find { it.id == mainNow.connectionId && it.enabled } ?: return@launch
             val resultText = last?.content.orEmpty()
             val finished = status == com.mbta.app.model.FLOW_DONE || status == com.mbta.app.model.FLOW_FAILED
             val failed = status == com.mbta.app.model.FLOW_FAILED
-            val canSend = mainNow.flowChart?.activeSessions().isNullOrEmpty() && sendingMap[main.id] != true
             // 질문 때문에 취합을 미룬 라운드가 있으면: 이 서브의 결과를 보관분에 합치고, 마지막 대기 서브가 끝났을 때만 메인이 한 번 취합
             if (chatState.deferredOf(main.id).any { wid in it.pending }) {
                 if (!finished && status != com.mbta.app.model.FLOW_STOPPED) return@launch // 또 질문함: 계속 대기
                 val settled = chatState.settleDeferred(main.id, wid, if (finished) resultText else com.mbta.app.orch.WORKER_STOPPED, failed || !finished)
+                val mainConn = connections.find { it.id == mainNow.connectionId && it.enabled } ?: return@launch
                 // 메인이 다른 라운드로 바쁘면 보내지 않음: 보관분은 준비된 채 남고 그 라운드가 끝날 때 오케가 이어 취합
                 if (settled?.ready == true && sendingMap[main.id] != true) chatRunner.send(mainNow, mainConn, subAnsweredNote(sub.title, resultText, failed, merged = true))
                 return@launch
             }
-            // 보관한 라운드가 없으면(예전 방식): 완료뿐 아니라 막힘·실패로 끝나도 메인에게 결과를 넘김
-            if (finished && canSend) chatRunner.send(mainNow, mainConn, subAnsweredNote(sub.title, resultText, failed))
+            // 보관한 라운드가 없으면(예전 방식): 완료뿐 아니라 막힘·실패로 끝나도 메인에게 결과를 넘김.
+            // 메인이 바쁘거나 다른 서브가 아직 진행·질문 대기면 메인 큐에 넣어 두고 메인이 쉴 때 이어 보냄 (예전에는 버려졌음)
+            if (finished) latestFolderOrchestrator.handSubResultToMain(main.id, subAnsweredNote(sub.title, resultText, failed))
         }
     }
+    /** 알림을 눌렀을 때: 그 세션을 열고, 알림 버튼 답이 있으면 바로 보냄 */
+    fun applyNotificationAction(targetSid: String, replyText: String?) {
+        val targetSess = sessions.find { it.id == targetSid } ?: return
+        // 오케 폴더의 메인·서브 알림은 메인창을 엶 (버튼 답은 아래에서 그 세션으로 보냄)
+        val folder = notificationFolderKey(targetSess.id, sessions)
+        if (folder != null) {
+            activeFolderKey = folder
+            sessions.firstOrNull { it.isFolderMain && it.groupFolderKey() == folder }?.let { unreadDoneSessions.remove(it.id) }
+        } else {
+            activeFolderKey = null
+            activeSessionId = targetSess.id
+            store.saveActiveSessionId(targetSess.id)
+        }
+        unreadDoneSessions.remove(targetSess.id)
+        if (replyText.isNullOrBlank()) return
+        val targetConn = connections.find { it.id == targetSess.connectionId } ?: return
+        val isPermChoice = replyText in setOf("허용", "허용 안 함", "항상 허용", "거부")
+        // 서브 화면에서 답할 때와 같이 오케 서브의 질문 답이면 흐름도 단계를 맞추고 끝나면 메인에 넘김 (아니면 아무 일 안 함)
+        if (isPermChoice && targetConn.usesHiddenWebBridge()) {
+            gateway.clickWebActionButton(com.mbta.app.model.webSessionKey(targetConn.id, targetSess.id), replyText) { clicked ->
+                if (!clicked) { chatRunner.send(targetSess, targetConn, replyText); trackSubAnswer(targetSess) }
+            }
+        } else {
+            chatRunner.send(targetSess, targetConn, replyText)
+            trackSubAnswer(targetSess)
+        }
+    }
+
+    // 앱이 이미 떠 있을 때는 화면이 앞으로 오기를 기다리지 않고 알림 버튼 답을 바로 처리 (화면이 멈춰 있으면 화면을 열 때까지 안 보내지던 문제)
+    // 처음 그릴 때의 함수를 붙잡지 않게 늘 마지막으로 그린 화면의 함수를 부름
+    val latestNotificationAction by rememberUpdatedState<(String, String?) -> Unit> { sid, reply -> applyNotificationAction(sid, reply) }
+    DisposableEffect(Unit) {
+        NotificationActionBridge.handler = { sid, reply -> latestNotificationAction(sid, reply) }
+        onDispose { NotificationActionBridge.handler = null }
+    }
+
+    // 앱이 꺼져 있다가 알림으로 시작된 경우: 시작 인텐트에 담긴 값을 처리
+    LaunchedEffect(pendingNotifSessionId, pendingNotifReply) {
+        val targetSid = pendingNotifSessionId ?: return@LaunchedEffect
+        val replyPair = pendingNotifReply
+        applyNotificationAction(targetSid, replyPair?.takeIf { it.first == targetSid }?.second)
+        onConsumeNotifAction()
+    }
+
     /** 폴더의 프로젝트 흐름 차트. 단계가 없으면 아무것도 그리지 않음 */
     @Composable
     fun FolderFlow(folderKey: String, modifier: Modifier) {
@@ -1384,8 +1392,8 @@ fun MainScreen(
                 Scaffold(
         topBar = {
             if (!isLandscape) Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
-                val navEntries = remember(validProjectSessions, sessionSortMode) {
-                    groupSessionsByFolder(validProjectSessions, sessionSortMode)
+                val navEntries = remember(validProjectSessions, sessionSortMode, orchFolders) {
+                    groupSessionsByFolder(validProjectSessions, sessionSortMode, orchFolders)
                 }
                 val shownExpandedKey = visibleExpandedFolder(expandedFolderKey) { isFolderOrch(findFolderMain(it)) }
                 val expandedGroup = navEntries.filterIsInstance<SessionNavEntry.FolderGroup>()
@@ -1828,6 +1836,8 @@ fun MainScreen(
                 onToggleFolder = { fk -> expandedFolderKey = if (expandedFolderKey == fk) null else fk },
                 onFolderClick = { clickFolder(it) },
                 isFolderOrch = { fk -> isFolderOrch(findFolderMain(fk)) },
+                orchFolders = orchFolders,
+                folderMain = { fk -> findFolderMain(fk) },
                 onMoveSession = { from, to -> sessionRepo.updateUnsaved { list -> list.moved(from, to) } },
                 onMoveSessionEnd = { sessionRepo.save() },
                 enabledConnections = enabledConnections,
@@ -1855,14 +1865,15 @@ fun MainScreen(
             )
             VerticalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
         }
-        val activeFolderGroup = remember(validProjectSessions, sessionSortMode, activeFolderKey) {
+        val activeFolderGroup = remember(validProjectSessions, sessionSortMode, activeFolderKey, orchFolders) {
             activeFolderKey?.let { fk ->
-                groupSessionsByFolder(validProjectSessions, sessionSortMode)
+                groupSessionsByFolder(validProjectSessions, sessionSortMode, orchFolders)
                     .filterIsInstance<SessionNavEntry.FolderGroup>()
                     .find { it.folderKey == fk }
             }
         }
-        val folderMainSess = activeFolderGroup?.let { findFolderMain(it.folderKey) }?.takeIf { isFolderOrch(it) }
+        // 오케 메인은 폴더 키로 바로 찾음 (보이는 서브가 1개 이하라 묶음이 없어도 메인창이 열리게)
+        val folderMainSess = orchFolderMain(activeFolderKey, sessionRepo.sessions)
         // 메인이 없는 폴더의 메인창: 입력을 막고, 누르면 메인 AI 를 골라 오케로 바꿈
         val pendingFolder = activeFolderGroup?.takeIf { folderMainSess == null }
         val displayedSession = folderMainSess ?: primarySession

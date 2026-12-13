@@ -210,14 +210,21 @@ fun sortSessions(sessions: List<AgentSession>, sortMode: SessionSortMode): List<
     return (pinned + sortedUnpinned).map { it.value }
 }
 
+/** 오케 폴더(메인 AI 를 고른 폴더 메인이 있는 폴더)의 폴더 키. [sessions] 에 폴더 메인이 들어 있어야 함 */
+fun orchFolderKeys(sessions: List<AgentSession>): Set<String> =
+    sessions.filter { isOrchMain(it) }.map { it.groupFolderKey() }.filter { it.isNotBlank() }.toSet()
+
 /**
  * 같은 작업 폴더를 쓰는 세션이 2개 이상이면 하나의 폴더 그룹으로 묶고,
  * 1개이거나 폴더가 비어 있으면 최상단에 단독 세션 그대로 둔다.
+ * 오케 폴더([orchFolders])는 보이는 서브가 1개 이하여도 폴더 그룹으로 둔다. 메인창은 폴더를 눌러서만 열리므로,
+ * 단독 세션으로 풀리면 메인창에 갈 길이 없어짐(서브가 하나도 안 보이면 빈 폴더 그룹을 끝에 둠).
  * 핀 고정된 항목은 항상 좌측에 유저가 고정한 순서대로 배치되며, 나머지는 [sortMode] 에 따라 정렬된다.
  */
 fun groupSessionsByFolder(
     sessions: List<AgentSession>,
-    sortMode: SessionSortMode = SessionSortMode.MANUAL
+    sortMode: SessionSortMode = SessionSortMode.MANUAL,
+    orchFolders: Set<String> = orchFolderKeys(sessions)
 ): List<SessionNavEntry> {
     val visibleSessions = sessions.filterNot { it.isFolderMain }
     val byFolder = LinkedHashMap<String, MutableList<AgentSession>>()
@@ -230,13 +237,16 @@ fun groupSessionsByFolder(
     visibleSessions.forEach { s ->
         val fk = s.groupFolderKey()
         val group = if (fk.isNotBlank()) byFolder[fk] else null
-        if (group != null && group.size >= 2) {
+        if (group != null && (group.size >= 2 || fk in orchFolders)) {
             if (emittedFolders.add(fk)) {
                 rawEntries.add(SessionNavEntry.FolderGroup(fk, folderDisplayName(fk), sortSessions(group, sortMode)))
             }
         } else {
             rawEntries.add(SessionNavEntry.Single(s))
         }
+    }
+    orchFolders.filter { it.isNotBlank() && it !in emittedFolders }.forEach { fk ->
+        rawEntries.add(SessionNavEntry.FolderGroup(fk, folderDisplayName(fk), emptyList()))
     }
     fun entryPinOrder(e: SessionNavEntry): Long = when (e) {
         is SessionNavEntry.Single -> if (e.session.isPinned) e.session.pinnedOrder else Long.MAX_VALUE
