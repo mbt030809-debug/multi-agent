@@ -138,7 +138,11 @@ data class AgentSession(
     val carryTranscript: Boolean = false,
     /** 폴더 메인창에만 있는 프로젝트 흐름 차트와 직전 모습 */
     val flowChart: FlowChart? = null,
-    val prevFlowChart: FlowChart? = null
+    val prevFlowChart: FlowChart? = null,
+    /** 메인 계획·취합 요청이 한도 초과로 멈춘 경우 다시 보낼 시각(epoch ms, 0 이면 없음)과 원래 지시, 한도 재개 횟수 */
+    val limitResumeAt: Long = 0L,
+    val limitResumeText: String = "",
+    val limitResumeTries: Int = 0
 ) {
     val isPinned: Boolean get() = pinnedOrder > 0L
 

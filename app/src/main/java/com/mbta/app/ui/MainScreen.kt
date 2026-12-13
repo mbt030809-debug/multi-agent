@@ -874,6 +874,10 @@ fun MainScreen(
     LaunchedEffect(activeSessionId, activeFolderKey, isAppForegroundState) {
         if (isAppForegroundState && activeFolderKey == null) unreadDoneSessions.remove(activeSessionId)
     }
+    // 앱을 켤 때 정리한 낡은 흐름도 실패 기록을 한 번 알림
+    LaunchedEffect(Unit) {
+        if (sessionRepo.tidiedOnRestore > 0) showToast("흐름도의 낡은 실패·정지 기록 ${sessionRepo.tidiedOnRestore}개를 정리했습니다", false)
+    }
     // 앱을 다시 켠 뒤 브리지·웹에서 계속 돌던 서브 일이 끝났는지 살펴 단계 상태에 반영하고 메인 취합으로 이어 감 (판단·실행은 오케가 함)
     LaunchedEffect(Unit) {
         while (true) {
