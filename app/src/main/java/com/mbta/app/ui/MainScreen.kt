@@ -507,6 +507,14 @@ fun MainScreen(
             if (com.mbta.app.orch.PlanFileStore.appendSection(workDir, planId, heading, body)) return true
             return GitBridgeClient.appendPlanFile(workDir, planId, heading, body)
         }
+        override suspend fun fetchDiffStat(workDir: String): String {
+            if (workDir.isBlank()) return ""
+            val st = GitBridgeClient.fetchStatus(workDir)
+            if (!st.isGit || st.files.isEmpty()) return ""
+            val head = st.files.take(30).joinToString("\n")
+            val more = if (st.files.size > 30) "\n... 외 ${st.files.size - 30}개 파일" else ""
+            return head + more
+        }
     }
     val sessionCompactor = com.mbta.app.chat.SessionCompactor(
         repo = sessionRepo,

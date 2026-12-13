@@ -1068,9 +1068,11 @@ class FolderOrchestrator(
                                     if (finalStatus == "done" && !asked && !limited && EvaluatorPolicy.shouldEvaluate(verifyLevel)) {
                                         var rejectCount = 0
                                         while (true) {
+                                            val diffStat = suspendRunCatching { env.fetchDiffStat(wDir) }.getOrDefault("")
                                             val evalPrompt = EvaluatorPolicy.buildEvaluatorPrompt(
                                                 planRelPath = savedPlanPath.orEmpty(),
                                                 verify = verifyLevel,
+                                                diffStat = diffStat,
                                                 attempt = rejectCount + 1,
                                                 fallbackGoal = if (savedPlanPath.isNullOrBlank()) item.task else "",
                                                 implementationSummary = if (savedPlanPath.isNullOrBlank()) resultText else ""
@@ -1105,10 +1107,20 @@ class FolderOrchestrator(
                                                 break
                                             }
                                             val evalRes = EvaluatorPolicy.parseVerdict(evalReply.text)
-                                            if (evalRes.verdict == EvalVerdict.PASS || evalRes.verdict == EvalVerdict.UNKNOWN) {
-                                                if (!savedPlanPath.isNullOrBlank() && evalRes.verdict == EvalVerdict.PASS) {
+                                            if (evalRes.verdict == EvalVerdict.PASS) {
+                                                if (!savedPlanPath.isNullOrBlank()) {
                                                     suspendRunCatching {
                                                         env.appendPlanSection(wDir, planId, "평가 통과 (#${rejectCount + 1})", evalRes.summary.ifBlank { "PASS" })
+                                                    }
+                                                }
+                                                break
+                                            }
+                                            if (evalRes.verdict == EvalVerdict.UNKNOWN) {
+                                                val snippet = evalReply.text.trim().take(300).ifBlank { "(판정 형식 없음)" }
+                                                resultText = "$resultText\n\n[평가 판정 불명확 — 수동 확인 권장]\n$snippet"
+                                                if (!savedPlanPath.isNullOrBlank()) {
+                                                    suspendRunCatching {
+                                                        env.appendPlanSection(wDir, planId, "평가 판정 불명확 (#${rejectCount + 1})", snippet)
                                                     }
                                                 }
                                                 break

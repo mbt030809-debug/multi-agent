@@ -31,4 +31,6 @@ interface OrchEnv {
     /** 작업 플랜 파일에 결과·평가 섹션 추가 */
     suspend fun appendPlanSection(workDir: String, planId: String, heading: String, body: String): Boolean =
         PlanFileStore.appendSection(workDir, planId, heading, body)
+    /** 평가 골드피쉬에 전달할 변경 파일 요약(git status/diff 요약). 실패 시 빈 문자열 */
+    suspend fun fetchDiffStat(workDir: String): String = ""
 }

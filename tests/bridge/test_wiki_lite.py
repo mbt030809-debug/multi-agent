@@ -512,6 +512,17 @@ class WikiNestedAndMarkdown(unittest.TestCase):
             srv.server_close()
             shutil.rmtree(work, ignore_errors=True)
 
+    def test_신규_하위폴더_페이지_생성_및_탈출차단(self):
+        msg = bridge.wiki_record("projects/new-app", "초기 스펙 확정", "대화")
+        self.assertIn("projects/new-app", msg)
+        created = os.path.join(bridge.WIKI_DIR, "projects", "new-app.md")
+        self.assertTrue(os.path.isfile(created))
+        page = bridge.wiki_page("projects/new-app")
+        self.assertIsNotNone(page)
+        self.assertEqual(page["name"], "projects/new-app")
+        with self.assertRaises(ValueError):
+            bridge.wiki_record("../../outside", "x", "s")
+
 
 if __name__ == "__main__":
     unittest.main()

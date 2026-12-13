@@ -284,7 +284,18 @@ def _wiki_clean(text):
 
 
 def _wiki_path(page):
-    name = re.sub(r'[\\/:*?"<>|#^\[\]\r\n\t]+', " ", page or "").strip()[:80].strip()
+    raw = (page or "").strip()
+    if "/" in raw and "\\" not in raw:
+        raw_parts = raw.split("/")
+        if all(p and not p.startswith(".") and ".." not in p for p in raw_parts):
+            cleaned_parts = [re.sub(r'[:*?"<>|#^\[\]\r\n\t]+', " ", p).strip()[:40].strip() for p in raw_parts]
+            if all(p and not p.startswith(".") for p in cleaned_parts):
+                name = "/".join(cleaned_parts)[:100]
+                wiki_root = os.path.realpath(WIKI_DIR)
+                target = os.path.realpath(os.path.join(wiki_root, *cleaned_parts) + ".md")
+                if target.startswith(wiki_root + os.sep):
+                    return name, os.path.join(WIKI_DIR, *cleaned_parts) + ".md"
+    name = re.sub(r'[\\/:*?"<>|#^\[\]\r\n\t]+', " ", raw).strip()[:80].strip()
     if not name or name.startswith("."):
         raise ValueError("페이지 이름이 비었거나 쓸 수 없습니다")
     return name, os.path.join(WIKI_DIR, name + ".md")
