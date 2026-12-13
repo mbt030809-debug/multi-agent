@@ -65,7 +65,7 @@ class FolderSubPolicyTest {
             connectionId = "c1",
             selectedModel = "m0",
             workDir = "/work/a",
-            messages = listOf(ChatMessage(role = MessageRole.USER, content = "hi"))
+            messages = listOf(ChatMessage(id = "m1", role = MessageRole.USER, content = "hi"))
         )
         val busySub = AgentSession(id = "s2", title = "서브2", connectionId = "c1", selectedModel = "m0", workDir = "/work/a")
         val otherFolderSub = AgentSession(id = "s3", title = "다른폴더", connectionId = "c1", selectedModel = "m0", workDir = "/work/b")
@@ -112,13 +112,13 @@ class FolderSubPolicyTest {
             id = "s1",
             title = "서브1",
             workDir = "/work/a",
-            messages = listOf(ChatMessage(role = MessageRole.ASSISTANT, content = "실패", isError = true))
+            messages = listOf(ChatMessage(id = "m2", role = MessageRole.ASSISTANT, content = "실패", isError = true))
         )
         val workingErrSub = AgentSession(
             id = "s2",
             title = "서브2",
             workDir = "/work/a",
-            messages = listOf(ChatMessage(role = MessageRole.ASSISTANT, content = "이전 실패", isError = true))
+            messages = listOf(ChatMessage(id = "m3", role = MessageRole.ASSISTANT, content = "이전 실패", isError = true))
         )
 
         val res = dismissFolderSubErrors(listOf(main, errSub, workingErrSub), "/work/a") { it.id == "s2" }
@@ -138,15 +138,15 @@ class FolderSubPolicyTest {
             id = "s1",
             title = "서브1",
             workDir = "/work/a",
-            messages = listOf(ChatMessage(role = MessageRole.ASSISTANT, content = "err", isError = true))
+            messages = listOf(ChatMessage(id = "m4", role = MessageRole.ASSISTANT, content = "err", isError = true))
         )
         val unlinkedSub = AgentSession(
             id = "s2",
             title = "서브2",
             workDir = "/work/a",
             messages = listOf(
-                ChatMessage(role = MessageRole.USER, content = "do"),
-                ChatMessage(role = MessageRole.ASSISTANT, content = "err", isError = true)
+                ChatMessage(id = "m5", role = MessageRole.USER, content = "do"),
+                ChatMessage(id = "m6", role = MessageRole.ASSISTANT, content = "err", isError = true)
             )
         )
 

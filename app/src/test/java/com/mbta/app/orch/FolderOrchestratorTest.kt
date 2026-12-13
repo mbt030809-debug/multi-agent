@@ -1408,7 +1408,7 @@ class FolderOrchestratorTest {
 
     @Test
     fun newSubSessionUsesFolderSubModelDefaults() = runBlocking {
-        val main = orchMain().copy(
+        val main = orchMain(FlowChart()).copy(
             selectedModel = "main-model",
             subConnectionId = "a",
             subModel = "sub-model-x",
