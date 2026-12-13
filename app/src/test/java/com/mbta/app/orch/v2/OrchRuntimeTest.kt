@@ -116,7 +116,7 @@ private class Rig(
 
 class OrchRuntimeTest {
     @Test
-    fun newMessageStartsWorkerWithoutCallingMain() = runBlocking {
+    fun newMessageStartsWorkerWithoutCallingMain(): Unit = runBlocking {
         val rig = Rig(worker = FakeWorker(ArrayDeque()))
         val rt = rig.runtime()
         rt.start()
@@ -128,7 +128,7 @@ class OrchRuntimeTest {
     }
 
     @Test
-    fun busyMainDoesNotBlockNewTask() = runBlocking {
+    fun busyMainDoesNotBlockNewTask(): Unit = runBlocking {
         val rig = Rig()
         rig.main.gate = CompletableDeferred()
         val rt = rig.runtime()
@@ -141,7 +141,7 @@ class OrchRuntimeTest {
     }
 
     @Test
-    fun needUserThenFollowResumesSameSession() = runBlocking {
+    fun needUserThenFollowResumesSameSession(): Unit = runBlocking {
         val worker = FakeWorker(ArrayDeque(listOf(needUser("어느 파일?"), done())))
         val main = FakeMain(ArrayDeque(listOf(mainSay("어느 파일인가요?"))))
         val rig = Rig(worker = worker, main = main)
@@ -157,7 +157,7 @@ class OrchRuntimeTest {
     }
 
     @Test
-    fun messageArrivingDuringTurnMakesTaskQueuedNotDone() = runBlocking {
+    fun messageArrivingDuringTurnMakesTaskQueuedNotDone(): Unit = runBlocking {
         val worker = FakeWorker(ArrayDeque(listOf(done("첫 번째"), done("두 번째"))))
         worker.gateFirst = CompletableDeferred()
         val rig = Rig(worker = worker)
@@ -173,7 +173,7 @@ class OrchRuntimeTest {
     }
 
     @Test
-    fun brokenReportTwiceGoesToRetryingThenRecovers() = runBlocking {
+    fun brokenReportTwiceGoesToRetryingThenRecovers(): Unit = runBlocking {
         val worker = FakeWorker(ArrayDeque(listOf(broken(), broken(), done())))
         val rig = Rig(worker = worker)
         val rt = rig.runtime()
@@ -185,7 +185,7 @@ class OrchRuntimeTest {
     }
 
     @Test
-    fun thirdProcessFailureMarksFailedAndNotifiesMain() = runBlocking {
+    fun thirdProcessFailureMarksFailedAndNotifiesMain(): Unit = runBlocking {
         val worker = FakeWorker(ArrayDeque(listOf(failure(), failure(), failure())))
         val rig = Rig(worker = worker)
         val rt = rig.runtime()
@@ -197,7 +197,7 @@ class OrchRuntimeTest {
     }
 
     @Test
-    fun budgetOverrunFailsTask() = runBlocking {
+    fun budgetOverrunFailsTask(): Unit = runBlocking {
         val huge = TurnResult("""{"status":"done","summary":"많이 씀"}""", null, 3_000_000L, 0L, "c1")
         val rig = Rig(worker = FakeWorker(ArrayDeque(listOf(huge))))
         val rt = rig.runtime()
@@ -207,7 +207,7 @@ class OrchRuntimeTest {
     }
 
     @Test
-    fun restartRecoversStateFromEvents() = runBlocking {
+    fun restartRecoversStateFromEvents(): Unit = runBlocking {
         val worker = FakeWorker(ArrayDeque(listOf(needUser("질문"))))
         val rig = Rig(worker = worker)
         val rt = rig.runtime()
@@ -224,7 +224,7 @@ class OrchRuntimeTest {
     }
 
     @Test
-    fun runningTaskIsReattachedAfterRestart() = runBlocking {
+    fun runningTaskIsReattachedAfterRestart(): Unit = runBlocking {
         val store = MemStore()
         store.appendInbox("t1", "작업 글")
         store.appendEvent(Start(1L, "t1", "제목"))
@@ -239,7 +239,7 @@ class OrchRuntimeTest {
     }
 
     @Test
-    fun concurrentWorkersAreCappedAtThree() = runBlocking {
+    fun concurrentWorkersAreCappedAtThree(): Unit = runBlocking {
         val worker = FakeWorker(ArrayDeque())
         worker.gateAll = CompletableDeferred()
         val rig = Rig(worker = worker)
@@ -255,7 +255,7 @@ class OrchRuntimeTest {
     }
 
     @Test
-    fun rejectedMainActionRetriesOnceWithoutShowingSay() = runBlocking {
+    fun rejectedMainActionRetriesOnceWithoutShowingSay(): Unit = runBlocking {
         // start_task 에 근거 메시지(src_msg_ids)가 없어 거부 → 거부 알림으로 한 번 더 부름
         val main = FakeMain(ArrayDeque(listOf(
             mainSay("시작할게요", """{"action":"start_task","title":"x","src_msg_ids":[]}"""),
@@ -272,7 +272,7 @@ class OrchRuntimeTest {
     }
 
     @Test
-    fun mainStartTaskCarriesOriginalMessageToWorker() = runBlocking {
+    fun mainStartTaskCarriesOriginalMessageToWorker(): Unit = runBlocking {
         val main = FakeMain(ArrayDeque(listOf(
             mainSay("맡겼어요", """{"action":"start_task","title":"정리","note":"줄여 줘","src_msg_ids":[1]}"""),
         )))
@@ -286,7 +286,7 @@ class OrchRuntimeTest {
     }
 
     @Test
-    fun approvalIsRecordedButNotExecutedWhileDisabled() = runBlocking {
+    fun approvalIsRecordedButNotExecutedWhileDisabled(): Unit = runBlocking {
         val worker = FakeWorker(ArrayDeque(listOf(
             TurnResult("""{"status":"need_approval","summary":"배포 필요","step":"deploy"}""", null, 1L, 1L, "c1"),
             done("배포 뒤 마침"),
@@ -309,7 +309,7 @@ class OrchRuntimeTest {
     }
 
     @Test
-    fun memoryWriteAppendsToMemoryFile() = runBlocking {
+    fun memoryWriteAppendsToMemoryFile(): Unit = runBlocking {
         val main = FakeMain(ArrayDeque(listOf(
             mainSay("기억할게요", """{"action":"memory_write","op":"append","text":"규칙 A"}"""),
         )))
