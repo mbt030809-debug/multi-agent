@@ -6,6 +6,7 @@ with per-session conversation continuity.
 Usage: python3 ~/MbtA/scripts/mbta-bridge.py
 """
 import datetime
+import fcntl
 import glob
 import base64
 import http.server
@@ -24,7 +25,7 @@ import sys
 import threading
 
 # 앱이 켜 둔 브릿지가 옛 복사본인지 알아볼 수 있게 /health 에 담음. 기능을 더할 때 올림
-BRIDGE_VERSION = 37
+BRIDGE_VERSION = 38
 
 
 
@@ -259,6 +260,8 @@ def save_sessions(sessions):
 # 바뀐 사실은 지우지 않고 취소선·종료일·대체 id 를 붙임. 형식: "- [f3] 내용 | 출처: … | 2026-12-11~"
 WIKI_DIR = os.environ.get("MBTA_WIKI") or os.path.expanduser("~/storage/shared/MbtA-Vault/wiki")
 WIKI_LOCK = threading.Lock()
+# claude 실행마다 따로 뜨는 --wiki-mcp 프로세스끼리도 막는 파일 잠금. 위키 폴더(git 에 올라감) 밖에 둠
+WIKI_LOCK_FILE = os.environ.get("MBTA_WIKI_LOCK") or os.path.expanduser("~/.local/share/mbta/wiki.lock")
 WIKI_MCP_SERVER = "mbta_wiki"
 _FACT_RE = re.compile(r"^- \[f(\d+)\] (.*) \| 출처: (.*) \| (\d{4}-\d{2}-\d{2})~(\d{4}-\d{2}-\d{2})?(?: \| 대체: f\d+)?$")
 
@@ -285,7 +288,9 @@ def wiki_record(page, fact, source, replaces=""):
         raise ValueError("출처가 없습니다. 어디서 확인했는지(파일·커밋·대화·URL)를 적으세요")
     name, path = _wiki_path(page)
     today = datetime.date.today().isoformat()
-    with WIKI_LOCK:
+    os.makedirs(os.path.dirname(WIKI_LOCK_FILE), exist_ok=True)
+    with WIKI_LOCK, open(WIKI_LOCK_FILE, "a") as lock_fh:
+        fcntl.flock(lock_fh, fcntl.LOCK_EX)  # 파일을 닫으면 풀림
         try:
             with open(path, encoding="utf-8") as fh:
                 lines = fh.read().splitlines()
@@ -306,11 +311,16 @@ def wiki_record(page, fact, source, replaces=""):
                 raise ValueError(f"{name} 에 f{want} 사실이 없습니다")
         lines.append(f"- [{new_id}] {fact} | 출처: {source} | {today}~")
         os.makedirs(WIKI_DIR, exist_ok=True)
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            fh.write("\n".join(lines) + "\n")
-        os.replace(tmp, path)
-    synced = wiki_git_sync(name)
+        tmp = f"{path}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(lines) + "\n")
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        # 커밋도 잠금 안에서 해 다른 프로세스의 커밋과 index.lock 을 다투지 않게 함
+        synced = wiki_git_sync(name)
     return f"{name} 에 {new_id} 기록" + (f", {replaces.strip()} 종료" if replaces else "") + (f" ({synced})" if synced else "")
 
 
@@ -389,9 +399,21 @@ def _wiki_git(args, cwd, timeout=30):
                           cwd=cwd, capture_output=True, text=True, timeout=timeout)
 
 
+def _wiki_git_retry(args, cwd, tries=10):
+    """index.lock 을 다른 git(뒤에서 도는 푸시·사용자 명령)이 잡고 있으면 잠깐 기다렸다 다시 함. 조용히 건너뛰지 않음"""
+    for i in range(tries):
+        res = _wiki_git(args, cwd)
+        if res.returncode == 0 or "index.lock" not in (res.stderr or ""):
+            return res
+        time.sleep(0.3)
+    return res
+
+
 def wiki_git_sync(page_name):
-    """위키 폴더가 git 저장소 안이면 위키 폴더만 커밋하고, origin 이 있으면 뒤에서 푸시.
-    git 이 없거나 저장소가 아니면 아무것도 안 함. 실패해도 기록은 남고 다음 기록 때 함께 올라감."""
+    """위키 폴더가 그 자체로 git 저장소(최상위)면 커밋하고, origin 이 있으면 뒤에서 푸시.
+    git 이 없거나, 저장소가 아니거나, 더 큰 저장소의 하위 폴더면 아무것도 안 함(init 안 함):
+    pull --rebase·push 가 저장소 전체에 걸려 사용자의 다른 커밋을 올리거나 브랜치를 rebase 하면 안 되므로.
+    실패해도 기록은 남고 다음 기록 때 함께 올라감."""
     if os.environ.get("MBTA_WIKI_GIT", "1") == "0" or not shutil.which("git"):
         return ""
     try:
@@ -399,11 +421,13 @@ def wiki_git_sync(page_name):
         if top.returncode != 0:
             return ""
         root = top.stdout.strip()
+        if os.path.realpath(root) != os.path.realpath(WIKI_DIR):
+            return ""
         ident = []
         if not _wiki_git(["config", "user.email"], root).stdout.strip():
             ident = ["-c", "user.name=MbtA 위키", "-c", "user.email=mbta-wiki@localhost"]
-        _wiki_git(["add", "-A", "--", WIKI_DIR], root)
-        done = _wiki_git(ident + ["commit", "-q", "-m", f"위키: {page_name}", "--", WIKI_DIR], root)
+        _wiki_git_retry(["add", "-A", "--", WIKI_DIR], root)
+        done = _wiki_git_retry(ident + ["commit", "-q", "-m", f"위키: {page_name}", "--", WIKI_DIR], root)
         if done.returncode != 0:
             return ""
         if _wiki_git(["remote", "get-url", "origin"], root).returncode != 0:
@@ -545,6 +569,26 @@ def remember_session_id(session_key, sid):
         if sessions.get(session_key) != sid:
             sessions[session_key] = sid
             save_sessions(sessions)
+
+
+def resolve_cli_session(session_key, data):
+    """이어 갈 CLI 대화 ID. 앱이 기준이다: new_conversation 이면 저장된 연결을 지우고 새 대화(''),
+    앱이 cli_session_id 를 보내면 그 값, 아무것도 안 보냈을 때만 브릿지가 기억한 값.
+    (압축·지우기 뒤 앱이 비운 대화를 브릿지 기록으로 다시 이어 붙이던 문제)"""
+    if data.get("new_conversation"):
+        if session_key:
+            with SESSION_LOCK:
+                sessions = load_sessions()
+                if sessions.pop(session_key, None) is not None:
+                    save_sessions(sessions)
+        return ""
+    sent = str(data.get("cli_session_id") or "").strip()
+    if sent and sent == str(data.get("mbta_session_id") or "").strip():
+        sent = ""  # 예전 버그로 앱이 mbta 세션 ID 를 CLI 대화 ID 로 저장해 보낸 값
+    if sent or not session_key:
+        return sent
+    with SESSION_LOCK:
+        return load_sessions().get(session_key) or ""
 
 
 def extract_json_payload(stdout_text):
@@ -793,15 +837,33 @@ def finish_job(job_id, result):
 
 
 def cancel_session_jobs(session_id):
-    """세션의 실행 중 작업을 취소로 표시 (취소 직후 새 전송이 busy 로 막히지 않게)"""
+    """세션의 실행 중 작업을 취소로 표시 (취소 직후 새 전송이 busy 로 막히지 않게).
+    mbta 세션 ID 없이 온 작업(오케 v2 워커·라우터)은 request_id 로 취소함"""
     if not session_id:
         return
     with JOBS_LOCK:
         for jid, job in JOBS_MAP.items():
-            if job.get("status") == "running" and job.get("session_id") == session_id:
+            if job.get("status") == "running" and session_id in (job.get("session_id"), job.get("request_id")):
                 dispatch_note(f"CANCEL {_job_tag(job)} 실행 {int(time.time() - (job.get('started_at') or time.time()))}초 만에 취소됨")
                 JOBS_MAP[jid] = {**job, "status": "error", "error": "작업이 취소되었습니다 (cancelled)",
                                  "cancelled": True, "finished_at": time.time()}
+
+
+def job_cancelled(request_id):
+    """이 요청의 작업이 이미 취소로 표시됐는지 (CLI 를 띄우기 전에 /cancel 이 먼저 온 경우)"""
+    if not request_id:
+        return False
+    with JOBS_LOCK:
+        job = JOBS_MAP.get(JOBS_BY_REQ.get(request_id, ""))
+        return bool(job and job.get("cancelled"))
+
+
+def run_key_for(data):
+    """실행 상태(진행·취소)의 키: mbta 세션 ID, 없으면 request_id, 그것도 없으면 이번 실행만의 키.
+    세션 ID 없이 온 요청도 같은 경로로 돌려야 /cancel·시간 초과·프로세스 그룹 정리가 됨"""
+    return (data.get("mbta_session_id") or "").strip() or (data.get("request_id") or "").strip()[:80] or f"run:{uuid.uuid4().hex}"
+
+
 ASK_LOCK = threading.Lock()
 ASK_CAPTURE = {}
 
@@ -1576,7 +1638,29 @@ def _kill_proc_group(proc):
             pass
 
 
-def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, session_key="", stdin_text=None):
+# CLI 한 번의 실행 시간 한도. 앱 AiApiClient.BRIDGE_MAX_WAIT_MS(90분)와 같은 값
+# (예전 30분이면 앱은 90분까지 기다리는데 브릿지가 먼저 끊어 날것의 stream-json 이 오류로 보였음)
+CLI_TIMEOUT_SEC = 90 * 60
+CANCELLED_MSG = "작업이 취소되었습니다 (cancelled)"
+
+
+def cli_result_error(obj):
+    """stream-json 의 type=result 줄이 CLI 오류(is_error, 또는 result 없는 error_* subtype)면 보일 오류 글, 아니면 ''"""
+    if not isinstance(obj, dict):
+        return ""
+    sub = str(obj.get("subtype") or "")
+    if not obj.get("is_error") and not (sub.startswith("error") and not obj.get("result")):
+        return ""
+    errs = obj.get("errors")
+    detail = obj.get("result") or ("; ".join(map(str, errs)) if isinstance(errs, list) and errs else "") or sub or "알 수 없는 오류"
+    return f"CLI 오류: {detail}"
+
+
+def _limit_text(sec):
+    return f"{sec // 60}분" if sec >= 60 else f"{sec}초"
+
+
+def run_cli(cmd, cwd=None, timeout=CLI_TIMEOUT_SEC, progress_key="", stream_mode=False, session_key="", stdin_text=None, request_id=""):
     _ensure_shared_dbus()
     expanded = os.path.expanduser(cwd.strip()) if isinstance(cwd, str) and cwd.strip() else ""
     work_dir = expanded if (expanded and os.path.isdir(expanded)) else None
@@ -1584,11 +1668,11 @@ def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, ses
     env = os.environ.copy()
     if work_dir:
         env["PWD"] = work_dir
-    if not progress_key:
-        return subprocess.run(cmd, cwd=work_dir, env=env, capture_output=True, text=True, timeout=timeout, input=stdin_text)
-    with PROGRESS_LOCK:
-        PROGRESS_MAP[progress_key] = [f"▶ {' '.join(cmd[:2])} 실행 중..."]
-        ACTIVE_STARTED[progress_key] = time.time()
+    # 키 없는 호출도 같은 경로(취소·시간 초과·프로세스 그룹 정리)로 돌림
+    progress_key = progress_key or f"run:{uuid.uuid4().hex}"
+    if job_cancelled(request_id):  # CLI 를 띄우기 전에 /cancel 이 먼저 옴
+        return subprocess.CompletedProcess(cmd, -15, "", CANCELLED_MSG)
+    # 실행 상태는 Popen 이 성공한 뒤에만 남김 (실패하면 남은 상태 때문에 앱이 계속 실행 중으로 봄)
     proc = subprocess.Popen(
         cmd,
         cwd=work_dir,
@@ -1600,7 +1684,16 @@ def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, ses
         start_new_session=True,
     )
     with PROGRESS_LOCK:
-        ACTIVE_PROCS[progress_key] = proc
+        # Popen 사이에 /cancel 이 왔으면(잡혀 있던 프로세스가 없어 표시만 됨) 바로 끝냄.
+        # 등록 뒤에 온 /cancel 은 ACTIVE_PROCS 에서 이 프로세스를 찾아 죽임
+        cancelled = job_cancelled(request_id)
+        if not cancelled:
+            PROGRESS_MAP[progress_key] = [f"▶ {' '.join(cmd[:2])} 실행 중..."]
+            ACTIVE_STARTED[progress_key] = time.time()
+            ACTIVE_PROCS[progress_key] = proc
+    if cancelled:
+        _kill_proc_group(proc)
+        return subprocess.CompletedProcess(cmd, -15, "", CANCELLED_MSG)
     if stdin_text is not None:
         def _feed_stdin():
             try:
@@ -1612,6 +1705,8 @@ def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, ses
     stderr_lines = []
     stdout_lines = []
     final_result = None
+    result_error = ""
+    timed_out = threading.Event()
     delta_buf = ""
 
     def _read_err():
@@ -1627,6 +1722,7 @@ def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, ses
 
     def _kill_on_timeout():
         # 스트림 루프는 readline 에서 블록되므로 전체 타임아웃은 워치독으로 강제한다.
+        timed_out.set()
         _kill_proc_group(proc)
 
     watchdog = threading.Timer(timeout, _kill_on_timeout)
@@ -1642,6 +1738,8 @@ def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, ses
                 try:
                     obj = json.loads(s)
                 except Exception:
+                    continue
+                if not isinstance(obj, dict):  # 숫자·배열 같은 줄에 .get 을 부르면 응답 없이 연결이 끊김
                     continue
                 ev = obj.get("event")
                 tp = obj.get("type")
@@ -1705,6 +1803,7 @@ def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, ses
                                         arr.append(label)
                 elif ev == "result":
                     final_result = obj.get("result")
+                    result_error = cli_result_error(obj)
                     res_obj = final_result if isinstance(final_result, dict) else {}
                     res_sid = (
                         obj.get("conversation_id")
@@ -1737,6 +1836,7 @@ def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, ses
                                 append_progress(progress_key, f"💬 {blk['text'][:100].replace(chr(10), ' ')}")
                 elif tp == "result":
                     final_result = obj
+                    result_error = cli_result_error(obj)
                     remember_session_id(session_key, obj.get("session_id") or "")
                     break
             if final_result is not None:
@@ -1752,7 +1852,8 @@ def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, ses
                             proc.wait(timeout=1)
                         except Exception:
                             pass
-                rc = 0
+                # is_error 인 result 는 정상 답이 아니라 오류로 돌려줌 (예전엔 rc=0 으로 오류 글이 답처럼 보였음)
+                rc = 1 if result_error else 0
             else:
                 proc.wait(timeout=timeout)
                 rc = proc.returncode
@@ -1761,15 +1862,25 @@ def run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, ses
             out, _ = proc.communicate(timeout=timeout)
             rc = proc.returncode
     except subprocess.TimeoutExpired:
-        proc.kill()
-        out, _ = proc.communicate()
+        timed_out.set()
+        _kill_proc_group(proc)  # MCP 서버 같은 손자 프로세스까지
+        try:
+            out, _ = proc.communicate(timeout=5)
+        except Exception:
+            out = "".join(stdout_lines)
         rc = proc.returncode
     finally:
         watchdog.cancel()
         _kill_proc_group(proc)
         release_run_state(progress_key, proc)
     t.join(timeout=1)
-    return subprocess.CompletedProcess(cmd, rc, out or "", "".join(stderr_lines))
+    err = "".join(stderr_lines)
+    if timed_out.is_set():
+        rc = 124
+        err = f"⏱️ 시간 초과: CLI 실행이 {_limit_text(timeout)} 한도를 넘어 중단했습니다." + (f"\n{err.strip()[-500:]}" if err.strip() else "")
+    elif result_error:
+        err = result_error
+    return subprocess.CompletedProcess(cmd, rc, out or "", err)
 
 
 TRIVIAL_GREETINGS = {"ㅎㅇ", "ㅎㅇㅎㅇ", "ㅎㅎ", "ㅎㅎㅇ", "ㅇㅇ", "ㅇㅇㅇ", "ㅇㅇㅇ?", "안녕", "안녕하세요", "hi", "hello", "hey", "test", "테스트"}
@@ -2237,6 +2348,15 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(404, {"error": "Not found"})
 
     def do_POST(self):
+        try:
+            self._do_post()
+        except subprocess.TimeoutExpired as e:
+            # git 등 하위 명령이 시간 초과되면 연결만 끊기지 않게 오류로 답함 (응답은 명령이 끝난 뒤에 쓰므로 아직 안 보냄)
+            cmd = " ".join(map(str, e.cmd[:4])) if isinstance(e.cmd, (list, tuple)) else str(e.cmd)[:60]
+            msg = f"⏱️ 시간 초과: '{cmd}' 가 {_limit_text(int(e.timeout))} 안에 끝나지 않았습니다."
+            self._send_json(200, {"ok": False, "isGit": False, "error": msg, "output": msg})
+
+    def _do_post(self):
         if not self._token_ok():
             self._send_json(401, {"error": "Unauthorized"})
             return
@@ -2432,7 +2552,13 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                     if cm.returncode != 0:
                         self._send_json(200, {"ok": False, "error": f"워크트리 자동 커밋 실패: {(cm.stdout + cm.stderr).strip()}"})
                         return
-            mg = subprocess.run(["git", "-C", base_cwd, "merge", "--no-edit", branch], capture_output=True, text=True, timeout=30)
+            # 앱(GitBridgeClient)은 병합 응답을 180초까지 기다림. 이 단계까지 합쳐도 그보다 짧게 둠
+            try:
+                mg = subprocess.run(["git", "-C", base_cwd, "merge", "--no-edit", branch], capture_output=True, text=True, timeout=60)
+            except subprocess.TimeoutExpired:
+                subprocess.run(["git", "-C", base_cwd, "merge", "--abort"], capture_output=True, text=True, timeout=15)
+                self._send_json(200, {"ok": False, "error": "⏱️ 시간 초과: 병합이 60초 안에 끝나지 않아 되돌렸습니다."})
+                return
             if mg.returncode != 0:
                 subprocess.run(["git", "-C", base_cwd, "merge", "--abort"], capture_output=True, text=True, timeout=15)
                 self._send_json(200, {"ok": False, "error": f"병합 충돌로 중단됨: {(mg.stdout + mg.stderr).strip()}"})
@@ -2508,7 +2634,7 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                         headers=req_headers,
                         method="POST",
                     )
-                    with urllib.request.urlopen(req, timeout=1850) as resp:
+                    with urllib.request.urlopen(req, timeout=CLI_TIMEOUT_SEC + 120) as resp:
                         res = json.loads(resp.read().decode("utf-8"))
                     job_result = {
                         "status": "done",
@@ -2516,12 +2642,10 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                         "input_tokens": res.get("input_tokens", 0),
                         "output_tokens": res.get("output_tokens", 0),
                         "model": res.get("model", ""),
-                        "session_id": res.get("session_id", ""),
+                        # 실제 CLI 대화 ID. job 의 session_id 는 finish_job 이 취소·중복 판정용 mbta 세션 ID 로 덮으므로
+                        # 앱은 이 값만 cliSessionId 로 저장해야 함 (mbta ID 를 저장하면 새로고침·재개·복구가 깨짐)
+                        "cli_session_id": res.get("session_id", ""),
                     }
-                    if endpoint == "/opencode":
-                        # 앱이 실제 CLI 세션 ID 를 저장해 대화 미리보기·재개에 쓰게 한다
-                        # (job 의 session_id 는 취소·중복 판정용 mbta 세션 ID 로 남긴다)
-                        job_result["cli_session_id"] = res.get("session_id", "")
                     finish_job(job_id, job_result)
                 except Exception as e:
                     err_msg = str(e)
@@ -2543,6 +2667,9 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             return
 
         mbta_session_id = data.get("mbta_session_id", "")
+        # 진행·취소 키. 세션 ID 없이 온 요청(오케 v2 워커·라우터)은 request_id 로 취소할 수 있음
+        run_key = run_key_for(data)
+        request_id = (data.get("request_id") or "").strip()[:80]
 
         if self.path == "/claude":
             key = f"claude:{mbta_session_id}" if mbta_session_id else ""
@@ -2569,18 +2696,16 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                 cmd.append("--dangerously-skip-permissions")
             elif permission_mode in ("plan", "acceptEdits", "auto", "default", "bypassPermissions", "dontAsk"):
                 cmd.extend(["--permission-mode", permission_mode])
-            if key:
-                with SESSION_LOCK:
-                    cli_sid = load_sessions().get(key)
-                if not cli_sid and data.get("cli_session_id"):
-                    cli_sid = str(data.get("cli_session_id")).strip()
-                if cli_sid:
-                    cmd.extend(["--resume", cli_sid])
+            cli_sid = resolve_cli_session(key, data)
+            if cli_sid:
+                cmd.extend(["--resume", cli_sid])
             with ASK_LOCK:
-                ASK_CAPTURE.pop(mbta_session_id, None)
+                ASK_CAPTURE.pop(run_key, None)
             try:
                 extra = {"stdin_text": prompt} if via_stdin else {}
-                proc = run_cli(cmd, cwd=cwd, progress_key=mbta_session_id, stream_mode=True, session_key=key, **extra)
+                if request_id:
+                    extra["request_id"] = request_id
+                proc = run_cli(cmd, cwd=cwd, progress_key=run_key, stream_mode=True, session_key=key, **extra)
             except OSError as e:
                 self._send_json(500, {"error": f"claude 를 실행하지 못했습니다: {e}"})
                 return
@@ -2590,7 +2715,7 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             parsed = extract_json_payload(proc.stdout)
             if parsed:
                 with ASK_LOCK:
-                    ask = ASK_CAPTURE.pop(mbta_session_id, None)
+                    ask = ASK_CAPTURE.pop(run_key, None)
                 if ask and "<<ASK>>" not in str(parsed.get("result", "")):
                     parsed["result"] = (str(parsed.get("result", "")).rstrip() + "\n\n<<ASK>>"
                                         + json.dumps(ask, ensure_ascii=False) + "<</ASK>>")
@@ -2641,14 +2766,15 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                 cmd.extend(["--mode", "accept-edits"])
             if model:
                 cmd.extend(["--model", model])
-            if key:
-                with SESSION_LOCK:
-                    cli_sid = load_sessions().get(key)
-                if not cli_sid and data.get("cli_session_id"):
-                    cli_sid = str(data.get("cli_session_id")).strip()
-                if cli_sid:
-                    cmd.extend(["--resume", cli_sid])
-            proc = run_cli(cmd, cwd=cwd, progress_key=mbta_session_id, stream_mode=True, session_key=key)
+            cli_sid = resolve_cli_session(key, data)
+            if cli_sid:
+                cmd.extend(["--resume", cli_sid])
+            extra = {"request_id": request_id} if request_id else {}
+            try:
+                proc = run_cli(cmd, cwd=cwd, progress_key=run_key, stream_mode=True, session_key=key, **extra)
+            except OSError as e:
+                self._send_json(500, {"error": f"agy 를 실행하지 못했습니다: {e}"})
+                return
             model_warning = ""
             if proc.returncode != 0 and "invalid model selection" in ((proc.stderr or "") + (proc.stdout or "")).lower():
                 fallback_cmd = []
@@ -2661,7 +2787,12 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                         skip_next = True
                         continue
                     fallback_cmd.append(arg)
-                proc = run_cli(fallback_cmd, cwd=cwd, progress_key=mbta_session_id, stream_mode=True, session_key=key)
+                try:
+                    # 두 번째 실행 전에 온 /cancel 도 run_cli 가 request_id 로 확인함
+                    proc = run_cli(fallback_cmd, cwd=cwd, progress_key=run_key, stream_mode=True, session_key=key, **extra)
+                except OSError as e:
+                    self._send_json(500, {"error": f"agy 를 실행하지 못했습니다: {e}"})
+                    return
                 # 조용히 바꾸면 모델 전환이 된 것처럼 보이므로 답에 알림
                 model_warning = f"⚠️ 모델 전환 실패: agy 가 '{model}' 모델을 받지 않아 기본 모델로 답했습니다.\n\n"
             if proc.returncode != 0:
@@ -2712,28 +2843,24 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                 cmd.extend(["--model", model])
             if data.get("skip_permissions") or permission_mode == "auto":
                 cmd.append("--auto")
-            if key:
-                with SESSION_LOCK:
-                    cli_sid = load_sessions().get(key)
-                if not cli_sid and data.get("cli_session_id"):
-                    cli_sid = str(data.get("cli_session_id")).strip()
-                if cli_sid:
-                    cmd.extend(["--session", cli_sid])
-                    # 세션이 만들어진 폴더에서 이어야 프로젝트 문맥이 유지된다
-                    stored_dir = opencode_session_directory(cli_sid)
-                    if stored_dir and os.path.isdir(stored_dir):
-                        cwd = stored_dir
-                else:
-                    # 세션 목록에 시스템 규칙 대신 실제 요청이 제목으로 보이게 한다
-                    title = clean_session_title(prompt, 60)
-                    if title:
-                        cmd.extend(["--title", title])
+            cli_sid = resolve_cli_session(key, data)
+            if cli_sid:
+                cmd.extend(["--session", cli_sid])
+                # 세션이 만들어진 폴더에서 이어야 프로젝트 문맥이 유지된다
+                stored_dir = opencode_session_directory(cli_sid)
+                if stored_dir and os.path.isdir(stored_dir):
+                    cwd = stored_dir
+            else:
+                # 세션 목록에 시스템 규칙 대신 실제 요청이 제목으로 보이게 한다
+                title = clean_session_title(prompt, 60)
+                if title:
+                    cmd.extend(["--title", title])
             with ASK_LOCK:
-                ASK_CAPTURE.pop(mbta_session_id, None)
+                ASK_CAPTURE.pop(run_key, None)
             try:
                 proc = run_cli(
-                    cmd, cwd=cwd, progress_key=mbta_session_id, stream_mode=True,
-                    session_key=key, stdin_text=prompt_for_cli if via_stdin else None
+                    cmd, cwd=cwd, progress_key=run_key, stream_mode=True,
+                    session_key=key, stdin_text=prompt_for_cli if via_stdin else None, request_id=request_id
                 )
             except OSError as e:
                 self._send_json(500, {"error": f"opencode 를 실행하지 못했습니다: {e}"})

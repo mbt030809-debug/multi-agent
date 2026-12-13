@@ -9,8 +9,9 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -59,8 +60,9 @@ class MbtAAccessibilityService : AccessibilityService() {
 
     private fun handleClient(sock: Socket) {
         sock.use { s ->
-            val reader = BufferedReader(InputStreamReader(s.getInputStream()))
-            val reqLine = reader.readLine() ?: return
+            // Content-Length 는 바이트 수라 글자 단위(Reader)로 읽으면 한글 본문에서 모자라게 기다리다 멈춤. 바이트로 읽음
+            val input = BufferedInputStream(s.getInputStream())
+            val reqLine = readHttpLine(input) ?: return
             val parts = reqLine.split(" ")
             if (parts.size < 2) return
             val method = parts[0]
@@ -68,11 +70,11 @@ class MbtAAccessibilityService : AccessibilityService() {
             var contentLength = 0
             var fromWebPage = false
             while (true) {
-                val line = reader.readLine() ?: break
+                val line = readHttpLine(input) ?: break
                 if (line.isEmpty()) break
                 val lower = line.lowercase()
                 if (lower.startsWith("content-length:")) {
-                    contentLength = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                    contentLength = (line.substringAfter(":").trim().toIntOrNull() ?: 0).coerceIn(0, MAX_BODY_BYTES)
                 } else if (lower.startsWith("origin:")) {
                     // 브라우저 웹페이지가 보낸 요청은 거부 (화면 읽기·조작은 이 기기의 도구만 쓰게)
                     fromWebPage = true
@@ -85,16 +87,7 @@ class MbtAAccessibilityService : AccessibilityService() {
                 s.getOutputStream().write("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
                 return
             }
-            val body = if (method == "POST" && contentLength > 0) {
-                val buf = CharArray(contentLength)
-                var read = 0
-                while (read < contentLength) {
-                    val r = reader.read(buf, read, contentLength - read)
-                    if (r < 0) break
-                    read += r
-                }
-                String(buf, 0, read)
-            } else ""
+            val body = if (method == "POST" && contentLength > 0) readHttpBody(input, contentLength) else ""
 
             val respJson = dispatch(method, path, body)
             val bytes = respJson.toByteArray(Charsets.UTF_8)
@@ -215,4 +208,36 @@ class MbtAAccessibilityService : AccessibilityService() {
         @Volatile var instance: MbtAAccessibilityService? = null
         fun isRunning(): Boolean = instance != null
     }
+}
+
+/** 화면 조작 요청 본문 한도 (머리의 Content-Length 를 그대로 믿고 큰 배열을 만들지 않게) */
+private const val MAX_BODY_BYTES = 4 * 1024 * 1024
+
+/** HTTP 머리 한 줄 (CRLF·LF 제거). 스트림이 끝났으면 null */
+internal fun readHttpLine(input: InputStream): String? {
+    val buf = ByteArrayOutputStream()
+    while (true) {
+        val b = input.read()
+        if (b < 0) {
+            if (buf.size() == 0) return null
+            break
+        }
+        if (b == '\n'.code) break
+        buf.write(b)
+    }
+    val bytes = buf.toByteArray()
+    val end = if (bytes.isNotEmpty() && bytes.last() == '\r'.code.toByte()) bytes.size - 1 else bytes.size
+    return String(bytes, 0, end, Charsets.UTF_8)
+}
+
+/** 본문 length 바이트를 읽어 UTF-8 로 풂 (스트림이 먼저 끝나면 읽은 만큼) */
+internal fun readHttpBody(input: InputStream, length: Int): String {
+    val buf = ByteArray(length)
+    var read = 0
+    while (read < length) {
+        val r = input.read(buf, read, length - read)
+        if (r < 0) break
+        read += r
+    }
+    return String(buf, 0, read, Charsets.UTF_8)
 }

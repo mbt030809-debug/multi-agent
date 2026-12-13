@@ -12,7 +12,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
@@ -65,8 +67,14 @@ object FileDownloader {
                         }
                         val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                             ?: return@use null
-                        context.contentResolver.openOutputStream(uri)?.use { out -> body.byteStream().copyTo(out) }
-                            ?: return@use null
+                        // 복사가 실패하면 반쯤 쓴 항목이 Download 에 남지 않게 지움
+                        val copied = runCatching {
+                            context.contentResolver.openOutputStream(uri)?.use { out -> body.byteStream().copyTo(out) } != null
+                        }.getOrDefault(false)
+                        if (!copied) {
+                            runCatching { context.contentResolver.delete(uri, null, null) }
+                            return@use null
+                        }
                         Saved(uri, safe, mime, "Download/$safe")
                     } else {
                         val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.apply { mkdirs() }
@@ -92,7 +100,8 @@ object FileDownloader {
                     if (!resp.isSuccessful) return@use null
                     val body = resp.body ?: return@use null
                     if (body.contentLength() > maxBytes) return@use null
-                    body.bytes()
+                    // 길이를 모르는(-1) 응답도 읽으면서 한도를 지킴
+                    body.byteStream().use { readAtMost(it, maxBytes) }
                 }
             }.getOrNull()
         }
@@ -105,5 +114,19 @@ object FileDownloader {
                 .get().build()
             client.newCall(req).execute().use { it.isSuccessful }
         }.getOrDefault(false)
+    }
+}
+
+/** 스트림을 끝까지 읽되 maxBytes 를 넘으면 null (넘는 순간 멈춤) */
+internal fun readAtMost(input: InputStream, maxBytes: Long): ByteArray? {
+    val out = ByteArrayOutputStream()
+    val buf = ByteArray(8192)
+    var total = 0L
+    while (true) {
+        val n = input.read(buf)
+        if (n < 0) return out.toByteArray()
+        total += n
+        if (total > maxBytes) return null
+        out.write(buf, 0, n)
     }
 }

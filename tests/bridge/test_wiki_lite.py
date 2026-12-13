@@ -146,7 +146,7 @@ class ClaudeArgs(unittest.TestCase):
                 with urllib.request.urlopen(req, timeout=20) as r:
                     self.assertEqual(json.loads(r.read())["response"], "ok")
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=20) as r:
-                    self.assertEqual(json.loads(r.read()).get("version"), 37)
+                    self.assertEqual(json.loads(r.read()).get("version"), 38)
             finally:
                 server.shutdown()
                 server.server_close()
@@ -235,7 +235,10 @@ class WikiGitSync(unittest.TestCase):
         self.old_dir = bridge.WIKI_DIR
         self.vault = os.path.join(self.tmp.name, "vault")
         bridge.WIKI_DIR = os.path.join(self.vault, "wiki")
+        self.wiki = bridge.WIKI_DIR
         os.makedirs(bridge.WIKI_DIR)
+        self.old_lock = bridge.WIKI_LOCK_FILE
+        bridge.WIKI_LOCK_FILE = os.path.join(self.tmp.name, "wiki.lock")
         self.env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
         self.saved = {k: os.environ.get(k) for k in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM")}
         os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
@@ -247,6 +250,7 @@ class WikiGitSync(unittest.TestCase):
             else:
                 os.environ[k] = v
         bridge.WIKI_DIR = self.old_dir
+        bridge.WIKI_LOCK_FILE = self.old_lock
         self.tmp.cleanup()
 
     def git(self, *args, cwd=None):
@@ -256,17 +260,24 @@ class WikiGitSync(unittest.TestCase):
         self.assertEqual(bridge.wiki_record("p", "f", "s"), "p 에 f1 기록")
         self.assertFalse(os.path.exists(os.path.join(self.vault, ".git")))
 
-    def test_위키_폴더만_커밋하고_푸시(self):
+    def test_위키_폴더가_큰_저장소의_하위면_git_안_건드림(self):
+        # 사용자 저장소 전체에 pull --rebase·push 가 걸리면 안 됨 (다른 커밋을 올리거나 브랜치를 rebase)
         remote = os.path.join(self.tmp.name, "remote.git")
         self.git("init", "-q", "--bare", remote, cwd=self.tmp.name)
         self.git("init", "-q", "-b", "main")
         self.git("remote", "add", "origin", remote)
-        with open(os.path.join(self.vault, "다른파일.md"), "w") as fh:
-            fh.write("손대지 말 것\n")
+        self.assertEqual(bridge.wiki_record("p", "f", "s"), "p 에 f1 기록")
+        self.assertEqual(subprocess.run(["git", "log"], cwd=self.vault, capture_output=True).returncode, 128)  # 커밋 없음
+        self.assertNotEqual(subprocess.run(["git", "--git-dir", remote, "rev-parse", "main"], capture_output=True).returncode, 0)
+
+    def test_위키_폴더만_커밋하고_푸시(self):
+        remote = os.path.join(self.tmp.name, "remote.git")
+        self.git("init", "-q", "--bare", remote, cwd=self.tmp.name)
+        self.git("init", "-q", "-b", "main", cwd=self.wiki)
+        self.git("remote", "add", "origin", remote, cwd=self.wiki)
         self.assertEqual(bridge.wiki_record("p", "f", "s"), "p 에 f1 기록 (git 커밋·푸시 시작)")
-        self.assertEqual(self.git("log", "--format=%s"), "위키: p\n")
-        self.assertEqual(self.git("show", "--name-only", "--format=", "HEAD"), "wiki/p.md\n")
-        self.assertIn("?? 다른파일.md", self.git("-c", "core.quotePath=false", "status", "--porcelain"))
+        self.assertEqual(self.git("log", "--format=%s", cwd=self.wiki), "위키: p\n")
+        self.assertEqual(self.git("show", "--name-only", "--format=", "HEAD", cwd=self.wiki), "p.md\n")
         for _ in range(100):  # 푸시는 뒤에서 돎
             if subprocess.run(["git", "--git-dir", remote, "rev-parse", "main"], capture_output=True).returncode == 0:
                 break
@@ -277,8 +288,8 @@ class WikiGitSync(unittest.TestCase):
         remote = os.path.join(self.tmp.name, "remote.git")
         other = os.path.join(self.tmp.name, "other")
         self.git("init", "-q", "--bare", "-b", "main", remote, cwd=self.tmp.name)
-        self.git("init", "-q", "-b", "main")
-        self.git("remote", "add", "origin", remote)
+        self.git("init", "-q", "-b", "main", cwd=self.wiki)
+        self.git("remote", "add", "origin", remote, cwd=self.wiki)
         bridge.wiki_record("p", "f", "s")
         self.wait_remote(remote, 1)
         self.git("clone", "-q", remote, other, cwd=self.tmp.name)  # 다른 기기에서 먼저 올린 것
@@ -299,8 +310,32 @@ class WikiGitSync(unittest.TestCase):
             time.sleep(0.1)
 
     def test_원격이_없으면_커밋만(self):
-        self.git("init", "-q")
+        self.git("init", "-q", cwd=self.wiki)
         self.assertEqual(bridge.wiki_record("p", "f", "s"), "p 에 f1 기록 (git 커밋)")
+
+    def test_index_lock_이_잠깐_잡혀_있어도_커밋을_건너뛰지_않음(self):
+        self.git("init", "-q", cwd=self.wiki)
+        lock = os.path.join(self.wiki, ".git", "index.lock")
+        open(lock, "w").close()
+        threading.Timer(0.5, os.unlink, [lock]).start()  # 다른 git 이 곧 끝남
+        self.assertEqual(bridge.wiki_record("p", "f", "s"), "p 에 f1 기록 (git 커밋)")
+        self.assertEqual(self.git("log", "--format=%s", cwd=self.wiki), "위키: p\n")
+
+    def test_여러_프로세스가_동시에_기록해도_사실이_사라지지_않음(self):
+        # claude 실행마다 따로 뜨는 --wiki-mcp 프로세스가 같은 페이지에 동시에 씀
+        os.environ["MBTA_WIKI_GIT"] = "0"
+        env = dict(os.environ, MBTA_WIKI=self.wiki, MBTA_WIKI_LOCK=bridge.WIKI_LOCK_FILE)
+        code = ("import importlib.util,sys;s=importlib.util.spec_from_file_location('b',sys.argv[1]);b=importlib.util.module_from_spec(s);"
+                "s.loader.exec_module(b);[b.wiki_record('p',f'{sys.argv[2]}-{i}','s') for i in range(15)]")
+        try:
+            procs = [subprocess.Popen([sys.executable, "-c", code, BRIDGE_PY, str(n)], env=env) for n in range(4)]
+            for pr in procs:
+                self.assertEqual(pr.wait(60), 0)
+        finally:
+            os.environ.pop("MBTA_WIKI_GIT", None)
+        text = open(os.path.join(self.wiki, "p.md"), encoding="utf-8").read()
+        self.assertEqual(len([l for l in text.splitlines() if l.startswith("- [f")]), 60)
+        self.assertEqual(sorted(f for f in os.listdir(self.wiki) if f.endswith(".tmp")), [])
 
 
 if __name__ == "__main__":

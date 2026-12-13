@@ -114,7 +114,8 @@ class AppDirectPort : DirectPort {
             systemPrompt = request.systemPrompt,
             requestId = request.requestId,
             reattach = request.reattach,
-            noShip = request.noShip
+            noShip = request.noShip,
+            newConversation = request.newConversation
         )
         return AgentReply(
             text = reply.text,
