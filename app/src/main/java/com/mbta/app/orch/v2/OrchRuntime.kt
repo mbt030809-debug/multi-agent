@@ -104,7 +104,6 @@ class OrchRuntime(
     private val lock = Mutex()
     private val intake = Mutex()
 
-    private var board = TaskBoard()
     @Volatile private var board = TaskBoard()
     private var seq = 0L
     private var msgSeq = 0L
