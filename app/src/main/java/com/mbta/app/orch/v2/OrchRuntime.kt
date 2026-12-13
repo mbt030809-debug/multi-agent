@@ -193,6 +193,8 @@ class OrchRuntime(
         val busy = lock.withLock { mainBusy }
         return when (whenNeedModel(busy)) {
             NeedModelAction.CallRouter -> {
+                // 버튼 분리 규칙(B안): 열린 작업이 없으면 라우터 호출 없이 바로 새 작업으로 시작
+                if (open.isEmpty()) return Route.NEW to null
                 val recentLines = lock.withLock { recent.takeLast(3) }
                 val d = router.route(RouterInput(text, open, recentLines))
                 d.route to d.taskId

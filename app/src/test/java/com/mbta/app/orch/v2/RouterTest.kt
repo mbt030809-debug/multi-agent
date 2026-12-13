@@ -124,8 +124,9 @@ class RouterTest {
     }
 
     @Test
-    fun systemPromptNamesAllFiveRoutesAndJsonOnly() {
-        listOf("chat", "new", "follow", "ack", "unsure").forEach { assertTrue(ROUTER_SYSTEM_PROMPT.contains(it)) }
+    fun systemPromptNamesWorkRoutesAndJsonOnly() {
+        listOf("new", "follow", "ack", "unsure").forEach { assertTrue(ROUTER_SYSTEM_PROMPT.contains(it)) }
+        assertTrue(ROUTER_SYSTEM_PROMPT.contains("\"route\":\"new|follow|ack|unsure\""))
         assertTrue(ROUTER_SYSTEM_PROMPT.contains("JSON"))
         assertTrue(ROUTER_SYSTEM_PROMPT.contains("도구"))
     }

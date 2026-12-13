@@ -14,7 +14,7 @@ const val MAIN_SYSTEM_PROMPT = """너는 폴더 메인이다. 사용자에게 �
 - cancel_task: {"action":"cancel_task","task_id":"t번호"}
 - close_task: {"action":"close_task","task_id":"t번호"}
 - memory_write: {"action":"memory_write","op":"append|replace","text":"기억할 내용"}
-두 단계 넘는 일은 start_task 로 맡긴다. 확실하지 않으면 actions 를 비우고 say 에 확인 질문을 적는다."""
+오케 버튼으로 들어온 지시는 크기와 무관하게 start_task 로 새 워커(플랜 기반)에 맡긴다. 지시가 모호해 배분이 불가능할 때만 actions 를 비우고 say 에 확인 질문을 적는다."""
 
 /** 메인 호출 한도 (교체 기준). 호출 수 또는 마지막 입력 토큰이 한도의 60% 에 닿으면 교체 */
 const val MAIN_CALL_LIMIT = 50

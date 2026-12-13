@@ -26,7 +26,7 @@ object FlowPatchParser {
                 if (s.after.isNotEmpty()) append(" | 앞 단계: ").append(s.after.joinToString(","))
                 append('\n')
             }
-            append("바뀌는 것만 보내세요. 단계는 지울 수 없습니다.\n")
+            append("프로젝트 흐름은 작업 진행에 따라 유기적으로 갱신합니다(추가·이름변경·연결수정). 바뀌는 것만 보내세요.\n")
         }
         append("단계는 기능·목표 같은 큰 단위이며 파일 하나 고치는 세부 작업은 단계가 아닙니다. 전체 최대 12개.\n")
         append("각 assignment 에는 해당하는 단계의 id 를 \"stepId\" 로 넣으세요.\n")

@@ -711,8 +711,10 @@ class FolderOrchestrator(
                 /** 배분 규칙·팀 목록·차트·JSON 형식 (첫 계획과 라운드 취합이 같이 씀) */
                 fun planGuide(): String = buildString {
                     append("[배분 규칙]\n")
-                    append("- 역할이 맞는 기존 서브가 있으면 그 서브를 다시 씁니다(기본). 맞는 서브가 없을 때만 newWorkers 에 새 서브를 정의하고(최대 $MAX_NEW_WORKERS 개), assignments 의 sessionId 에 그 key 를 씁니다.\n")
-                    append("- 성격이 비슷한 여러 단계는 한 서브에게 맡깁니다(같은 sessionId 로 stepId 만 다른 assignments 여러 개).\n")
+                    append("- 사용자가 오케(서브 배분) 버튼으로 보낸 지시입니다. 메인이 직접 구현하거나 일반 답변으로 끝내지 말고 원칙적으로 서브에게 배분하세요.\n")
+                    append("- 예외: 지시가 모호해 배분 자체가 불가능할 때만 assignments 를 비우고 directAnswer 에 <<ASK>> 확인 질문을 적으세요.\n")
+                    append("- 엘리펀트-골드피쉬 원칙: 큰 작업은 플랜(.mbta/plans/<작업id>.md)을 기준으로 새 서브(newWorkers, 최대 $MAX_NEW_WORKERS 개)에게 깨끗하게 맡기고, 진행 중인 작업의 후속·연속 수정일 때만 기존 서브를 재사용합니다.\n")
+                    append("- 평가/검증(verify: test|adb)이 필요한 구현은 구현 서브와 분리된 디버깅/평가 서브에 독립 검증을 배정하세요(반려 재시도 최대 2회, 단순 문서 수정은 생략).\n")
                     append("- 한 단계는 한 서브만 맡습니다. 이미 담당 서브가 있는 단계는 그 서브에게 줍니다(앱이 강제).\n")
                     append("- APK 빌드·커밋·푸시·릴리즈 같은 저장소 작업은 서브에게 배분하지 않습니다(서브가 동시에 하면 기록이 꼬임). 필요하면 서브 작업이 모두 끝난 취합 단계에서 당신(메인)이 하거나 사용자에게 안내합니다.\n")
                     append("- 각 assignment 의 stepId 는 [프로젝트 흐름 차트]에 있거나 chart.add 로 새로 만드는 단계의 id 여야 합니다(없는 id 는 단계 표시 없이 실행됩니다).\n\n")
@@ -720,7 +722,7 @@ class FolderOrchestrator(
                     val chartNow = repo.sessions.find { it.id == mainSession.id }?.flowChart
                     append(FlowPatchParser.prompt(chartNow)).append("\n\n")
                     append("[출력 JSON 형식]\n")
-                    append("""{"summary":"전체 작업 요약(1줄)","newWorkers":[{"key":"new1","title":"새 서브 이름(짧게)","role":"역할"}],"assignments":[{"sessionId":"세션ID 또는 newWorkers 의 key","role":"담당역할","task":"해당 세션에 전달할 구체적 작업 지시","stepId":"단계id"}],"chart":{"add":[],"rename":[],"link":[]},"directAnswer":"하위 세션 배분 없이 직접 답할 경우에만 작성, 아니면 빈 문자열"}""")
+                    append("""{"summary":"전체 작업 요약(1줄)","newWorkers":[{"key":"new1","title":"새 서브 이름(짧게)","role":"역할"}],"assignments":[{"sessionId":"세션ID 또는 newWorkers 의 key","role":"담당역할","task":"해당 세션에 전달할 구체적 작업 지시","stepId":"단계id"}],"chart":{"add":[],"rename":[],"link":[]},"directAnswer":"지시가 모호해 확인 질문(<<ASK>>)이 꼭 필요할 때만 작성, 아니면 빈 문자열"}""")
                 }
                 val planPrompt = buildString {
                     append("당신은 작업 폴더($effectiveDir)의 메인 오케스트레이터입니다.\n")
@@ -762,7 +764,7 @@ class FolderOrchestrator(
                         val prompt = buildString {
                             append("[배분 형식 오류] ").append(reason).append("\n")
                             append("방금 낸 답:\n").append(planRaw.take(3000)).append("\n\n")
-                            append("아래 형식에 맞는 올바른 JSON 객체 하나만 다시 출력하세요(설명·마크다운 금지). 배분하지 않을 거면 directAnswer 에 답을 쓰세요.\n")
+                            append("아래 형식에 맞는 올바른 JSON 객체 하나만 다시 출력하세요(설명·마크다운 금지). 지시가 모호해 확인 질문이 꼭 필요할 때만 directAnswer 에 <<ASK>> 질문을 쓰세요.\n")
                             if (keyMap.isNotEmpty()) append("이미 만든 새 서브는 팀 목록에 있으니 newWorkers 는 비우고 그 sessionId 를 쓰세요.\n")
                             append("\n").append(planGuide())
                         }
