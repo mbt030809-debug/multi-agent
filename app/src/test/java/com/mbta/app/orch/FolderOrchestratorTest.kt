@@ -1418,7 +1418,7 @@ class FolderOrchestratorTest {
             {
               "summary": "새 서브 생성",
               "newWorkers": [{"key": "k1", "title": "새서브", "role": "구현"}],
-              "assignments": [{"sessionId": "new:k1", "task": "일1"}],
+              "assignments": [{"sessionId": "k1", "task": "일1", "stepId": ""}],
               "directAnswer": ""
             }
         """.trimIndent()
