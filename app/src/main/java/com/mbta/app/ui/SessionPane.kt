@@ -81,6 +81,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -1469,11 +1470,11 @@ fun SessionPane(
                                                         if (clicked) {
                                                             android.widget.Toast.makeText(context, "'$choice' 버튼을 클릭했습니다.", android.widget.Toast.LENGTH_SHORT).show()
                                                         } else {
-                                                            onSendMessage(choice)
+                                                            (if (session.isFolderMain) onSendDirect else onSendMessage)(choice)
                                                         }
                                                     }
                                                 } else {
-                                                    onSendMessage(choice)
+                                                    (if (session.isFolderMain) onSendDirect else onSendMessage)(choice)
                                                 }
                                             },
                                             shape = RoundedCornerShape(10.dp),
@@ -1640,11 +1641,11 @@ fun SessionPane(
                                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
                                             onClick = { expandedQuestionMsgId = questionKey }
                                         ) { Text("열기") }
-                                    } else Button(
-                                        modifier = Modifier.height(34.dp),
-                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                                        enabled = selectedOpts.isNotEmpty() || customAnswer.isNotBlank(),
-                                        onClick = {
+                                    } else {
+                                        val canSubmitAnswer = selectedOpts.isNotEmpty() || customAnswer.isNotBlank()
+                                        val showDualAskSend = session.isFolderMain && !workerMode && !detectedQuestion.webCard &&
+                                            detectedQuestion.step >= detectedQuestion.total - 1
+                                        fun submitAskAnswer(deliver: (String) -> Unit) {
                                             val chosenText = selectedOpts.sorted().mapNotNull { detectedQuestion.options.getOrNull(it) }
                                             val replyBody = buildString {
                                                 if (chosenText.isNotEmpty()) {
@@ -1696,11 +1697,41 @@ fun SessionPane(
                                                     onWorkerAnswer?.invoke(detectedQuestion.title, selectedOpts.sorted(), customAnswer.trim(), all) { ok ->
                                                         if (!ok) expandedQuestionMsgId = questionKey
                                                     }
-                                                } else onSendMessage(all)
+                                                } else deliver(all)
                                             }
                                         }
-                                    ) {
-                                        Text("답변 전송")
+                                        if (showDualAskSend) {
+                                            OutlinedButton(
+                                                modifier = Modifier.height(34.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                                enabled = canSubmitAnswer,
+                                                onClick = { submitAskAnswer(onSendMessage) }
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.AccountTree,
+                                                    contentDescription = "오케로 전송",
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("오케", fontSize = 12.sp)
+                                            }
+                                            Spacer(modifier = Modifier.size(6.dp))
+                                            Button(
+                                                modifier = Modifier.height(34.dp),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                                enabled = canSubmitAnswer,
+                                                onClick = { submitAskAnswer(onSendDirect) }
+                                            ) {
+                                                Text("전송", fontSize = 12.sp)
+                                            }
+                                        } else Button(
+                                            modifier = Modifier.height(34.dp),
+                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                                            enabled = canSubmitAnswer,
+                                            onClick = { submitAskAnswer(onSendMessage) }
+                                        ) {
+                                            Text("답변 전송")
+                                        }
                                     }
                                 }
                                 }
