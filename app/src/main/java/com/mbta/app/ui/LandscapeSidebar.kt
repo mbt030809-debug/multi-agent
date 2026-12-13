@@ -57,7 +57,6 @@ import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AiConnection
 import com.mbta.app.model.SessionNavEntry
 import com.mbta.app.model.groupSessionsByFolder
-import com.mbta.app.ui.common.EffortDropdownChip
 import com.mbta.app.ui.common.ModelDropdownMenu
 import com.mbta.app.ui.common.rememberDynamicModels
 import com.mbta.app.model.availableEffortsFor
@@ -339,11 +338,14 @@ private fun SidebarModelPicker(
         activeModel
     }
     val activeEffort = when {
+        connection.readsWebEffort() -> session.selectedEffort
         session.selectedEffort.isNotBlank() && efforts.any { it.equals(session.selectedEffort, ignoreCase = true) } -> session.selectedEffort
         com.mbta.app.model.extractParenEffort(activeModel).isNotBlank() -> com.mbta.app.model.extractParenEffort(activeModel)
+        session.selectedEffort.isBlank() -> ""
         efforts.any { it.equals("medium", ignoreCase = true) } -> "medium"
         else -> efforts.firstOrNull().orEmpty()
     }
+    val chipLabel = if (activeEffort.isNotBlank()) "$displayModel · $activeEffort ▾" else "$displayModel ▾"
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -356,12 +358,12 @@ private fun SidebarModelPicker(
                 modifier = Modifier.clickable { showModel = true }
             ) {
                 Text(
-                    text = "$displayModel ▾",
+                    text = chipLabel,
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.primary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 130.dp).padding(horizontal = 7.dp, vertical = 3.dp)
+                    modifier = Modifier.widthIn(max = 180.dp).padding(horizontal = 7.dp, vertical = 3.dp)
                 )
             }
             ModelDropdownMenu(
@@ -373,21 +375,9 @@ private fun SidebarModelPicker(
                 activeModel = activeModel,
                 loading = dyn.loading,
                 stale = dyn.stale,
-                onSelectModel = { onSelectModel(session, connection, it) }
-            )
-        }
-        if (connection.readsWebEffort()) {
-            WebEffortChip(connection, com.mbta.app.model.webSessionKey(connection.id, session.id), session.selectedEffort, 11.sp) {
-                onSelectEffort(session, connection, it)
-            }
-        } else if (efforts.isNotEmpty()) {
-            EffortDropdownChip(
+                onSelectModel = { onSelectModel(session, connection, it) },
                 efforts = efforts,
                 activeEffort = activeEffort,
-                fontSize = 11.sp,
-                cornerRadius = 6.dp,
-                horizontalPadding = 7.dp,
-                verticalPadding = 3.dp,
                 onSelectEffort = { onSelectEffort(session, connection, it) }
             )
         }

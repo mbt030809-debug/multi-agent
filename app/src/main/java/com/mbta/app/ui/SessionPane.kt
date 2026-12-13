@@ -136,7 +136,6 @@ import com.mbta.app.model.ConnectionKind
 import com.mbta.app.model.CustomSkill
 import com.mbta.app.model.MessageRole
 import com.mbta.app.model.Project
-import com.mbta.app.ui.common.EffortDropdownChip
 import com.mbta.app.ui.common.ModelDropdownMenu
 import com.mbta.app.ui.common.rememberDynamicModels
 import com.mbta.app.model.availableEffortsFor
@@ -427,8 +426,9 @@ fun SessionPane(
         if (restored.isNotEmpty()) attachments = attachments + restored
     }
     // 팬딩으로 닫힌 웹 창은 글을 쓰기 시작하면 미리 열어 전송 대기를 줄임 (입력 중에는 닫히지 않음)
-    LaunchedEffect(session.id, inputText) {
-        if (inputText.isNotBlank() && connection != null && connection.kind.isHiddenWebBridge()) {
+    val hasInputText = inputText.isNotBlank()
+    LaunchedEffect(session.id, hasInputText) {
+        if (hasInputText && connection != null && connection.kind.isHiddenWebBridge()) {
             webHost.prewake(
                 com.mbta.app.model.webSessionKey(connection.id, session.id),
                 session.webConversationUrl.ifBlank { connection.endpointUrl }
@@ -535,8 +535,12 @@ fun SessionPane(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                // 마크는 AI 바꾸기, 이름은 이름 수정
-                Box(modifier = Modifier.clickable { onChangeAi() }.padding(top = 4.dp, bottom = 4.dp, end = 4.dp)) {
+                // 마크는 AI 바꾸기(폴더 메인창이면 메인 AI 선택), 이름은 이름 수정
+                Box(
+                    modifier = Modifier
+                        .clickable { if (session.isFolderMain) onChangeMainAi() else onChangeAi() }
+                        .padding(top = 4.dp, bottom = 4.dp, end = 4.dp)
+                ) {
                     ProviderMarkIcon(connection = connection, size = 14.dp)
                 }
                 Text(
@@ -571,50 +575,7 @@ fun SessionPane(
                     modifier = Modifier.size(13.dp)
                 )
             }
-            if (session.isFolderMain) {
-                Spacer(modifier = Modifier.size(4.dp))
-                Surface(
-                    shape = RoundedCornerShape(4.dp),
-                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f),
-                    modifier = Modifier.clickable { onChangeMainAi() }
-                ) {
-                    Text(
-                        text = "폴더 메인창 ▾",
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onTertiaryContainer,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.size(4.dp))
-                Surface(
-                    shape = RoundedCornerShape(4.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                    modifier = Modifier.clickable { onCompactFolder() }
-                ) {
-                    Text(
-                        text = "팀 압축",
-                        fontSize = 9.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                    )
-                }
-                if (archivedSubCount > 0) {
-                    Spacer(modifier = Modifier.size(4.dp))
-                    Surface(
-                        shape = RoundedCornerShape(4.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                        modifier = Modifier.clickable { onOpenArchivedSubs() }
-                    ) {
-                        Text(
-                            text = "보관 $archivedSubCount",
-                            fontSize = 9.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                        )
-                    }
-                }
-            } else {
+            if (!session.isFolderMain) {
                 Spacer(modifier = Modifier.size(4.dp))
                 Surface(
                     shape = RoundedCornerShape(4.dp),
@@ -656,6 +617,15 @@ fun SessionPane(
                             com.mbta.app.model.webSessionKey(connection.id, session.id), activeModel
                         )
                     }
+                    val activeEffort = when {
+                        connection.readsWebEffort() -> session.selectedEffort
+                        parenEffort.isNotBlank() -> parenEffort
+                        session.selectedEffort.isNotBlank() && efforts.any { it.equals(session.selectedEffort, ignoreCase = true) } -> session.selectedEffort
+                        session.selectedEffort.isBlank() -> ""
+                        efforts.any { it.equals("medium", ignoreCase = true) } -> efforts.first { it.equals("medium", ignoreCase = true) }
+                        else -> efforts.firstOrNull().orEmpty()
+                    }
+                    val chipText = if (activeEffort.isNotBlank()) "$modelBadgeLabel · $activeEffort ▾" else "$modelBadgeLabel ▾"
                     Spacer(modifier = Modifier.size(6.dp))
                     Box {
                         Surface(
@@ -664,7 +634,7 @@ fun SessionPane(
                             modifier = Modifier.clickable { showModelMenu = true }
                         ) {
                             Text(
-                                text = "$modelBadgeLabel ▾",
+                                text = chipText,
                                 fontSize = 9.5.sp,
                                 color = MaterialTheme.colorScheme.primary,
                                 maxLines = 1,
@@ -683,28 +653,9 @@ fun SessionPane(
                             loading = dyn.loading,
                             stale = dyn.stale,
                             onSelectModel = onSelectModel,
-                            onCustomInput = { showCustomModelDialog = true }
-                        )
-                    }
-                    if (connection.readsWebEffort()) {
-                        Spacer(modifier = Modifier.size(4.dp))
-                        WebEffortChip(connection, com.mbta.app.model.webSessionKey(connection.id, session.id), session.selectedEffort, 9.5.sp, onSelectEffort)
-                    } else if (efforts.isNotEmpty()) {
-                        val activeEffort = when {
-                            parenEffort.isNotBlank() -> parenEffort
-                            session.selectedEffort.isNotBlank() && efforts.any { it.equals(session.selectedEffort, ignoreCase = true) } -> session.selectedEffort
-                            session.selectedEffort.isBlank() -> "기본"
-                            efforts.any { it.equals("medium", ignoreCase = true) } -> efforts.first { it.equals("medium", ignoreCase = true) }
-                            else -> efforts.first()
-                        }
-                        Spacer(modifier = Modifier.size(4.dp))
-                        EffortDropdownChip(
+                            onCustomInput = { showCustomModelDialog = true },
                             efforts = efforts,
                             activeEffort = activeEffort,
-                            fontSize = 9.5.sp,
-                            cornerRadius = 4.dp,
-                            horizontalPadding = 5.dp,
-                            verticalPadding = 1.dp,
                             onSelectEffort = onSelectEffort
                         )
                     }
@@ -1860,44 +1811,62 @@ fun SessionPane(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Box(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        if (inputText.isEmpty()) {
-                            Text(
-                                text = "메세지 입력",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f),
-                                maxLines = 1
-                            )
-                        }
-                        var inputFieldValue by remember(session.id) {
-                            mutableStateOf(TextFieldValue(inputText, TextRange(inputText.length)))
-                        }
+                    var inputFieldValue by remember(session.id) {
+                        mutableStateOf(TextFieldValue(inputText, TextRange(inputText.length)))
+                    }
+                    // 스킬 선택·인용·전송 초기화 등 코드로 글자를 바꿀 때만 composition 을 비워 IME 조합 충돌과 중복 입력을 방지
+                    LaunchedEffect(session.id, inputText) {
                         if (inputFieldValue.text != inputText) {
-                            // 스킬 선택·인용·전송 초기화 등 코드로 글자를 바꿀 때 IME 조합 버퍼를 비워 중복 입력(/compact/compact)을 방지
                             inputFieldValue = TextFieldValue(
                                 text = inputText,
                                 selection = TextRange(inputText.length),
                                 composition = null
                             )
                         }
-                        BasicTextField(
-                            value = inputFieldValue,
-                            onValueChange = { next ->
-                                inputFieldValue = next
-                                if (inputText != next.text) inputText = next.text
-                            },
-                            maxLines = 4,
-                            textStyle = TextStyle(
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurface
-                            ),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            modifier = Modifier.fillMaxWidth()
+                    }
+                    val displayFieldValue = if (inputFieldValue.text == inputText) {
+                        inputFieldValue
+                    } else {
+                        TextFieldValue(
+                            text = inputText,
+                            selection = TextRange(inputText.length),
+                            composition = null
                         )
                     }
+                    BasicTextField(
+                        value = displayFieldValue,
+                        onValueChange = { next ->
+                            inputFieldValue = next
+                            if (inputText != next.text) inputText = next.text
+                        },
+                        maxLines = 4,
+                        textStyle = TextStyle(
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 34.dp),
+                        decorationBox = { innerTextField ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                if (inputText.isEmpty()) {
+                                    Text(
+                                        text = "메세지 입력",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f),
+                                        maxLines = 1
+                                    )
+                                }
+                                innerTextField()
+                            }
+                        }
+                    )
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

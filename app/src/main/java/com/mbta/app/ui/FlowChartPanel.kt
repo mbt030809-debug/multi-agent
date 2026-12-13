@@ -127,6 +127,7 @@ internal fun FlowChartPanel(
     onDelete: (String) -> Unit,
     onClearAttention: (String) -> Unit = {},
     onToggleArchive: (String) -> Unit = {},
+    onCompactFolder: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var openedId by remember { mutableStateOf<String?>(null) }
@@ -139,9 +140,7 @@ internal fun FlowChartPanel(
     val ownerIdOf = { step: FlowStep -> flowStepOwner(step, sessionTitles.keys) }
     var zoomed by remember { mutableStateOf(false) }
     var overflow by remember { mutableStateOf(false) }
-    var showArchived by remember { mutableStateOf(false) }
-    val archivedCount = chart.archivedSteps().size
-    val visibleChart = if (showArchived || archivedCount == 0) chart else chart.activeChart()
+    val visibleChart = chart.activeChart().takeIf { it.steps.isNotEmpty() } ?: chart
     val stamp = formatFlowTime(chart.updatedAt)
     val running = visibleChart.steps.firstOrNull { it.status() == FlowStatus.RUNNING }
     val attention = visibleChart.steps.firstOrNull { it.status() == FlowStatus.ATTENTION }
@@ -170,11 +169,11 @@ internal fun FlowChartPanel(
                 if (stamp.isNotEmpty()) {
                     Text(stamp, fontSize = 9.sp, lineHeight = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                if (!collapsed && archivedCount > 0) {
+                if (onCompactFolder != null) {
                     Text(
-                        if (showArchived) "보관 접기" else "보관 $archivedCount",
+                        "팀 압축",
                         fontSize = 10.sp, lineHeight = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.clickable { showArchived = !showArchived }.padding(start = 8.dp)
+                        modifier = Modifier.clickable { onCompactFolder() }.padding(start = 8.dp)
                     )
                 }
                 if (!collapsed) {

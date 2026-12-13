@@ -1161,6 +1161,7 @@ fun MainScreen(
                     onDelete = { stepId -> edit { it.delete(stepId) } },
                     onClearAttention = { stepId -> edit { it.clearAttention(stepId) } },
                     onToggleArchive = { stepId -> edit { if (it.step(stepId)?.archived == true) it.unarchiveStep(stepId) else it.archiveStep(stepId) } },
+                    onCompactFolder = { compactFolderTeam(main) },
                     modifier = Modifier.fillMaxWidth()
                 )
             }
