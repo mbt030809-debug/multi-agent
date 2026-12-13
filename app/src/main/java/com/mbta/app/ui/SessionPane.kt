@@ -1789,48 +1789,29 @@ fun SessionPane(
                     }
                     val canSend = inputText.isNotBlank() || attachments.isNotEmpty()
                     if (session.isFolderMain) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (canSend) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(enabled = canSend) { submitInput(onSendMessage) }
-                        ) {
-                            Text(
-                                text = "오케",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (canSend) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
-                            )
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (canSend) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(enabled = canSend) { submitInput(onSendDirect) }
-                        ) {
-                            Text(
-                                text = "보내기",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (canSend) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
-                            )
-                        }
-                    } else {
                         IconButton(
                             enabled = canSend,
                             onClick = { submitInput(onSendMessage) },
                             modifier = Modifier.size(34.dp)
                         ) {
                             Icon(
-                                Icons.AutoMirrored.Filled.Send,
-                                contentDescription = "전송",
+                                Icons.Default.AccountTree,
+                                contentDescription = "오케 분배",
+                                tint = if (canSend) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
                                 modifier = Modifier.size(20.dp)
                             )
                         }
+                    }
+                    IconButton(
+                        enabled = canSend,
+                        onClick = { submitInput(if (session.isFolderMain) onSendDirect else onSendMessage) },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Send,
+                            contentDescription = "전송",
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 }
             }
