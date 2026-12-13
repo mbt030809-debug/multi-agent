@@ -236,10 +236,12 @@ fun FlowStep.retryTask(): FlowTask? = tasks.lastOrNull()?.takeIf { it.status == 
  */
 fun FlowChart.withWorkingOwners(working: Set<String>): FlowChart {
     if (working.isEmpty()) return this
-    return copy(steps = steps.map { st ->
+    var changed = false
+    val next = steps.map { st ->
         val last = st.tasks.lastOrNull() ?: return@map st
         if (last.sessionId !in working || last.status == FLOW_RUNNING || last.status == FLOW_ASKING) st
-        else st.copy(tasks = st.tasks.dropLast(1) + last.copy(status = FLOW_RUNNING))
-    })
+        else { changed = true; st.copy(tasks = st.tasks.dropLast(1) + last.copy(status = FLOW_RUNNING)) }
+    }
+    return if (changed) copy(steps = next) else this
 }
 
