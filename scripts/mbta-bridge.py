@@ -446,6 +446,88 @@ def wiki_page(page):
     return {"name": name, "lines": lines, "links": _wiki_links(text), "backlinks": wiki_backlinks(name)}
 
 
+def _wiki_extract_title(text, fallback):
+    for line in (text or "").splitlines():
+        s = line.strip()
+        if s.startswith("# "):
+            t = s[2:].strip()
+            if t:
+                return t
+            break
+    return fallback
+
+
+def wiki_graph():
+    """위키 문서 간 [[링크]] 연결 관계도 데이터 (노드·엣지·미작성 링크 포함)"""
+    entries = _wiki_entries()
+    by_full = {}
+    by_base = {}
+    for name, _ in entries:
+        low = name.lower()
+        by_full.setdefault(low, name)
+        by_base.setdefault(os.path.basename(low), name)
+
+    nodes_by_id = {}
+    texts = {}
+    for name, path in entries:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read()
+        except OSError:
+            continue
+        texts[name] = text
+        group = name.split("/", 1)[0] if "/" in name else "root"
+        nodes_by_id[name] = {
+            "id": name,
+            "name": name,
+            "title": _wiki_extract_title(text, os.path.basename(name)),
+            "group": group,
+            "degree": 0,
+            "missing": False,
+        }
+
+    missing_canonical = {}
+    edges = []
+    seen_edges = set()
+    neighbors = {}
+
+    for source, text in texts.items():
+        for raw_link in _wiki_links(text):
+            norm = raw_link.strip().replace("\\", "/")
+            if norm.lower().endswith(".md"):
+                norm = norm[:-3]
+            if not norm or norm.startswith(".") or norm.startswith("/") or ".." in norm.split("/"):
+                continue
+            ql = norm.lower()
+            target = by_full.get(ql) or by_base.get(ql)
+            if target is None:
+                target = missing_canonical.setdefault(ql, norm)
+                if target not in nodes_by_id:
+                    nodes_by_id[target] = {
+                        "id": target,
+                        "name": target,
+                        "title": os.path.basename(target),
+                        "group": "missing",
+                        "degree": 0,
+                        "missing": True,
+                    }
+            if target == source:
+                continue
+            pair = (source, target)
+            if pair not in seen_edges:
+                seen_edges.add(pair)
+                edges.append({"source": source, "target": target})
+            neighbors.setdefault(source, set()).add(target)
+            neighbors.setdefault(target, set()).add(source)
+
+    for nid, node in nodes_by_id.items():
+        node["degree"] = len(neighbors.get(nid, ()))
+
+    existing = [n for n in nodes_by_id.values() if not n["missing"]]
+    missing = sorted((n for n in nodes_by_id.values() if n["missing"]), key=lambda n: n["id"])
+    return {"dir": WIKI_DIR, "nodes": existing + missing, "edges": edges}
+
+
 def _wiki_git(args, cwd, timeout=30):
     return subprocess.run(["git", "-c", "safe.directory=*", "-c", "core.fileMode=false"] + args,
                           cwd=cwd, capture_output=True, text=True, timeout=timeout)
@@ -2278,6 +2360,8 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             qs = parse_qs(u.query)
             if u.path == "/wiki/pages":
                 self._send_json(200, {"dir": WIKI_DIR, "pages": wiki_pages()})
+            elif u.path == "/wiki/graph":
+                self._send_json(200, wiki_graph())
             elif u.path == "/wiki/page":
                 page = wiki_page((qs.get("name") or [""])[0])
                 if page is None:

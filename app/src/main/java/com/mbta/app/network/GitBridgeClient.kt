@@ -51,6 +51,25 @@ data class WikiPage(val name: String, val lines: List<WikiLine>, val links: List
 
 data class WikiHit(val page: String, val line: String, val ended: Boolean)
 
+/** 위키 관계도(그래프 뷰) 노드 */
+data class WikiGraphNode(
+    val id: String,
+    val name: String,
+    val title: String,
+    val group: String,
+    val degree: Int,
+    val missing: Boolean = false
+)
+
+/** 위키 관계도 간선 */
+data class WikiGraphEdge(val source: String, val target: String)
+
+/** 위키 관계도 전체 데이터 */
+data class WikiGraph(
+    val nodes: List<WikiGraphNode>,
+    val edges: List<WikiGraphEdge>
+)
+
 object GitBridgeClient {
     const val BASE_URL = com.mbta.app.model.LOCAL_BRIDGE_BASE
     private const val BASE = BASE_URL
@@ -548,6 +567,34 @@ object GitBridgeClient {
                     o["ended"]?.jsonPrimitive?.intOrNull ?: 0
                 )
             }
+        }.getOrNull()
+    }
+
+    /** 위키 연결 관계도 그래프. 실패면 null */
+    suspend fun wikiGraph(): WikiGraph? = withContext(Dispatchers.IO) {
+        runCatching {
+            val (code, obj) = wikiGet("/wiki/graph")
+            if (code != 200 || obj == null) return@runCatching null
+            val nodes = obj["nodes"]?.jsonArray.orEmpty().map { el ->
+                val o = el.jsonObject
+                val id = o["id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val name = o["name"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { id }
+                WikiGraphNode(
+                    id = id,
+                    name = name,
+                    title = o["title"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { name },
+                    group = o["group"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "root" },
+                    degree = o["degree"]?.jsonPrimitive?.intOrNull ?: 0,
+                    missing = o["missing"]?.jsonPrimitive?.booleanOrNull == true
+                )
+            }
+            val edges = obj["edges"]?.jsonArray.orEmpty().mapNotNull { el ->
+                val o = el.jsonObject
+                val s = o["source"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val t = o["target"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                if (s.isNotBlank() && t.isNotBlank()) WikiGraphEdge(s, t) else null
+            }
+            WikiGraph(nodes, edges)
         }.getOrNull()
     }
 

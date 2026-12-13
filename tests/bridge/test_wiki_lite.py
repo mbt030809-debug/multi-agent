@@ -223,6 +223,10 @@ class WikiLinksAndRoutes(unittest.TestCase):
             self.assertEqual(get(f"/wiki/page?name={q}")[1]["lines"][0]["text"], "포트 8765")
             self.assertEqual(get("/wiki/page?name=%EC%97%86%EC%9D%8C")[0], 404)
             self.assertEqual(get("/wiki/search?q=8765")[1]["results"], [{"page": "브리지", "line": f"[f1] 포트 8765 | 출처: s | {TODAY}~", "ended": False}])
+            g_status, g_body = get("/wiki/graph")
+            self.assertEqual(g_status, 200)
+            self.assertEqual(g_body["nodes"], [{"id": "브리지", "name": "브리지", "title": "브리지", "group": "root", "degree": 0, "missing": False}])
+            self.assertEqual(g_body["edges"], [])
         finally:
             server.shutdown()
             server.server_close()
@@ -405,6 +409,52 @@ class WikiNestedAndMarkdown(unittest.TestCase):
                 os.environ["MBTA_WIKI"] = old_env
             else:
                 os.environ.pop("MBTA_WIKI", None)
+
+    def test_그래프_생성_하위폴더_미작성_링크(self):
+        # 미작성 링크·자기참조·중복 링크 추가
+        with open(os.path.join(bridge.WIKI_DIR, "projects", "MbtA.md"), "a", encoding="utf-8") as fh:
+            fh.write("- [[MbtA]] 자기참조와 [[미작성문서|별칭]]·[[미작성문서#섹션]] 링크\n")
+        with open(os.path.join(bridge.WIKI_DIR, "projects", "keyboard.md"), "a", encoding="utf-8") as fh:
+            fh.write("- 관련: [[projects/MbtA]] 및 [[미작성문서]]\n")
+
+        g = bridge.wiki_graph()
+        nodes = {n["id"]: n for n in g["nodes"]}
+        edges = [(e["source"], e["target"]) for e in g["edges"]]
+
+        # 기존 4개 + 미작성 1개 = 5개 노드
+        self.assertEqual(set(nodes.keys()), {
+            "index", "projects/MbtA", "projects/keyboard", "concepts/workflow-and-rules", "미작성문서"
+        })
+        # 그룹·제목·미작성 구분
+        self.assertEqual(nodes["index"]["group"], "root")
+        self.assertEqual(nodes["index"]["title"], "LLM Wiki Index")
+        self.assertFalse(nodes["index"]["missing"])
+
+        self.assertEqual(nodes["projects/MbtA"]["group"], "projects")
+        self.assertEqual(nodes["projects/MbtA"]["title"], "MbtA (모바일 AI 멀티세션 앱)")
+        self.assertFalse(nodes["projects/MbtA"]["missing"])
+
+        self.assertEqual(nodes["concepts/workflow-and-rules"]["group"], "concepts")
+        self.assertEqual(nodes["concepts/workflow-and-rules"]["title"], "규칙")
+
+        self.assertEqual(nodes["미작성문서"]["group"], "missing")
+        self.assertTrue(nodes["미작성문서"]["missing"])
+        self.assertEqual(nodes["미작성문서"]["degree"], 2)
+
+        # 하위폴더 basename 링크([[MbtA]], [[workflow-and-rules]]) 및 상대경로 링크([[projects/MbtA]]) 모두 정상 해석
+        self.assertIn(("index", "projects/MbtA"), edges)
+        self.assertIn(("index", "projects/keyboard"), edges)
+        self.assertIn(("projects/MbtA", "concepts/workflow-and-rules"), edges)
+        self.assertIn(("projects/MbtA", "미작성문서"), edges)
+        self.assertIn(("projects/keyboard", "projects/MbtA"), edges)
+        self.assertIn(("projects/keyboard", "미작성문서"), edges)
+        # 자기참조 제외 및 중복 엣지 제거
+        self.assertNotIn(("projects/MbtA", "projects/MbtA"), edges)
+        self.assertEqual(len(edges), len(set(edges)))
+        # 연결 수(degree): MbtA <-> index, keyboard, workflow-and-rules, 미작성문서 = 4
+        self.assertEqual(nodes["projects/MbtA"]["degree"], 4)
+        self.assertEqual(nodes["index"]["degree"], 2)
+        self.assertEqual(nodes["concepts/workflow-and-rules"]["degree"], 1)
 
 
 if __name__ == "__main__":
