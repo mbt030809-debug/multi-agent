@@ -43,6 +43,14 @@
 
 ## 작업 기록
 
+### 2026-12-13: 실기기(test252) 4건 수정 — '모두 ! 해제' 누락·읽음 회색 점·'다시 보내지 않음' 꼬임·허위 동시 진행 표시 (Kotlin CI·폰 확인 없음)
+
+1. **'모두 ! 해제' 누락(`FolderSubPolicy.kt`, `MainScreen.kt`)**: `dismissFolderSubErrors`가 `last.isError == true`인 서브와 그 `retryTask` 단계만 정리해 흐름도의 다른 `FlowStatus.ATTENTION` 단계가 남던 문제를 수정. 폴더 내 `ATTENTION` 단계를 모두 `clearAttention`으로 해제하고, `FolderErrorBanner`도 흐름도 `ATTENTION` 단계만 남은 경우까지 표시하도록 보완.
+2. **프로젝트 흐름 `✓` → 읽음 시 회색 점 `●`(`FlowChartPanel.kt`, `MainScreen.kt`)**: `FlowChartPanel`/`FlowNode`에 `unreadDoneIds`를 전달해 `FlowStatus.DONE` 단계의 담당 세션을 열어 확인(`unreadDoneIds`에서 제거)한 뒤에는 회색 `●`로 표시되도록 구현.
+3. **'!' 단계 터치 시 '다시 보내지 않음' 꼬임 제거(`FlowChartPanel.kt`, `MainScreen.kt`)**: `tapStep`의 `onRetryStep` 가로채기를 제거해 단계 터치 시 항상 담당 세션으로 이동하도록 정리(일괄 재시도는 `FolderErrorBanner`의 '모두 재시도' 사용).
+4. **과거 단계 전체 파랑(동시 진행) 오표시 수정(`FlowChart.kt`, `MainScreen.kt`)**: `FlowChart.withWorkingOwners`가 이미 `FLOW_RUNNING` 단계를 가진 세션의 과거 `FLOW_DONE` 단계까지 모두 `FLOW_RUNNING`으로 덮어쓰던 문제를 수정(이미 진행 중 단계가 있으면 유지, 없으면 가장 최근 갱신 1개만 표시). `workingIds`도 해당 폴더의 비메인 서브로 한정.
+- 테스트: `FolderSubPolicyTest` 1건, `FlowChartTest` 1건 추가. `node --test tests/injected-js/*.test.js tests/architecture/*.test.js` 통과. Kotlin 컴파일·단위 테스트·폰 확인 없음.
+
 ### 2026-12-13: 폴더 메인 업무 배분 카드 활성·중복 정리 (Kotlin CI·폰 확인 없음)
 
 - 원인: `SessionPane.ChatBubble`이 `<<FOLDER_PLAN>>` 마커가 있는 모든 과거·완료 메시지에 `FolderPlanCard`를 그대로 그려 이전 라운드 배분과 끝난 항목이 계속 쌓이고, 한 배분 내 동일 `sessionId` 항목도 중복 노출될 수 있었음.

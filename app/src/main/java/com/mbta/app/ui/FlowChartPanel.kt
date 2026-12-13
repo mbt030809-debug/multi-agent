@@ -76,6 +76,9 @@ private const val UNBOUNDED = 1e6f
 private const val SMALL_MAX_H = 160f
 private const val LANE = 3f
 
+internal fun isFlowStepDoneRead(step: FlowStep, ownerId: String?, unreadDoneIds: Set<String>): Boolean =
+    step.status() == FlowStatus.DONE && ownerId != null && ownerId !in unreadDoneIds
+
 @Composable
 private fun statusStyle(status: FlowStatus): Pair<String, Color> = when (status) {
     FlowStatus.WAITING -> "○ 대기" to MaterialTheme.colorScheme.onSurfaceVariant
@@ -91,24 +94,23 @@ internal fun FlowChartPanel(
     sessionTitles: Map<String, String>,
     /** 폴더 서브 id → 연결. 단계 노드에 담당 서브의 회사 마크를 그림 */
     subConnections: Map<String, AiConnection?>,
+    unreadDoneIds: Set<String> = emptySet(),
     collapsed: Boolean,
     onToggle: () -> Unit,
     onOpenSession: (String) -> Unit,
     onRename: (String, String) -> Unit,
     onDelete: (String) -> Unit,
     onClearAttention: (String) -> Unit = {},
-    /** 실패·정지 단계를 한 번 터치: 같은 서브에 같은 지시를 다시 보냄 (오케가 진행 중·원래 지시 확인 등을 판단) */
-    onRetryStep: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var openedId by remember { mutableStateOf<String?>(null) }
     /** 단계를 누르면 담당 서브로 이동 (한 단계는 한 서브). 아직 담당이 없으면(대기) 반응 없음 */
     fun tapStep(id: String) {
-        val step = chart.step(id)
-        if (step != null && step.retryTask() != null && flowStepOwner(step, sessionTitles.keys) != null) { onRetryStep(id); return }
-        step?.let { flowStepOwner(it, sessionTitles.keys) }?.let(onOpenSession)
+        val step = chart.step(id) ?: return
+        flowStepOwner(step, sessionTitles.keys)?.let(onOpenSession)
     }
     val ownerLabel = { step: FlowStep -> flowOwner(step, sessionTitles.keys, subConnections) }
+    val ownerIdOf = { step: FlowStep -> flowStepOwner(step, sessionTitles.keys) }
     var zoomed by remember { mutableStateOf(false) }
     var overflow by remember { mutableStateOf(false) }
     val stamp = formatFlowTime(chart.updatedAt)
@@ -148,7 +150,7 @@ internal fun FlowChartPanel(
             }
             if (!collapsed) {
                 FlowGraph(
-                    chart, ownerLabel, focusId = (running ?: attention)?.id, capped = true,
+                    chart, ownerLabel, ownerIdOf, unreadDoneIds, focusId = (running ?: attention)?.id, capped = true,
                     // 차트 위에 두 손가락을 대면 확대 창이 열림 (이벤트를 가로채지 않아 단계 누르기·스크롤은 그대로)
                     modifier = Modifier.pointerInput(Unit) {
                         awaitEachGesture {
@@ -168,7 +170,7 @@ internal fun FlowChartPanel(
     }
     if (zoomed) {
         FlowZoomDialog(
-            chart, ownerLabel, "프로젝트 흐름", stamp,
+            chart, ownerLabel, ownerIdOf, unreadDoneIds, "프로젝트 흐름", stamp,
             onOpen = { id ->
                 if (chart.step(id)?.let { flowStepOwner(it, sessionTitles.keys) } != null) zoomed = false
                 tapStep(id)
@@ -194,7 +196,8 @@ internal fun FlowChartPanel(
 
 @Composable
 private fun FlowGraph(
-    chart: FlowChart, ownerLabel: (FlowStep) -> FlowOwner?, focusId: String?, capped: Boolean,
+    chart: FlowChart, ownerLabel: (FlowStep) -> FlowOwner?, ownerIdOf: (FlowStep) -> String?, unreadDoneIds: Set<String>,
+    focusId: String?, capped: Boolean,
     modifier: Modifier = Modifier, onOverflow: (Boolean) -> Unit = {}, onLongPress: (String) -> Unit = {}, onOpen: (String) -> Unit
 ) {
     val columns = remember(chart) { chart.columns() }
@@ -236,7 +239,7 @@ private fun FlowGraph(
                 chart.steps.forEach { step ->
                     val place = layout.places[step.id] ?: return@forEach
                     FlowNode(
-                        step, ownerLabel(step), sc, full = !capped,
+                        step, ownerLabel(step), isFlowStepDoneRead(step, ownerIdOf(step), unreadDoneIds), sc, full = !capped,
                         Modifier.offset(geom.x(place).dp, geom.y(place).dp).size(plan.nodeW.dp, geom.nodeH.dp),
                         onLongClick = { onLongPress(step.id) }
                     ) { onOpen(step.id) }
@@ -249,10 +252,12 @@ private fun FlowGraph(
 @Composable
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 private fun FlowNode(
-    step: FlowStep, who: FlowOwner?, sc: Float, full: Boolean, modifier: Modifier,
+    step: FlowStep, who: FlowOwner?, doneRead: Boolean, sc: Float, full: Boolean, modifier: Modifier,
     onLongClick: () -> Unit, onClick: () -> Unit
 ) {
-    val (label, color) = statusStyle(step.status())
+    val (rawLabel, rawColor) = statusStyle(step.status())
+    val markText = if (doneRead) "●" else rawLabel.substringBefore(' ')
+    val color = if (doneRead) MaterialTheme.colorScheme.onSurfaceVariant else rawColor
     // 한 단계는 한 서브: 마지막 담당의 회사 마크만 보임 (세션 이름은 안 보임)
     val stamp = formatFlowTime(step.updatedAt)
     // 누르면 담당 서브로 이동, 길게 누르면 단계 창(이름 바꾸기·삭제 등)
@@ -269,7 +274,7 @@ private fun FlowNode(
         ) {
             Text(step.title, fontSize = (9f * sc).sp, lineHeight = (10f * sc).sp, fontWeight = FontWeight.SemiBold, maxLines = if (full) FLOW_TITLE_LINES else 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(label.substringBefore(' '), fontSize = (9f * sc).sp, lineHeight = (10f * sc).sp, color = color, fontWeight = FontWeight.Bold)
+                Text(markText, fontSize = (9f * sc).sp, lineHeight = (10f * sc).sp, color = color, fontWeight = FontWeight.Bold)
                 when (who) {
                     is FlowOwner.Sub -> {
                         Spacer(Modifier.width((3f * sc).dp))
@@ -295,7 +300,8 @@ private fun FlowNode(
 /** 전체 화면 확대 창: 한 손가락 이동, 두 손가락 확대·이동. 단계를 누르면 같은 단계 창이 열림 */
 @Composable
 private fun FlowZoomDialog(
-    chart: FlowChart, ownerLabel: (FlowStep) -> FlowOwner?, title: String, stamp: String,
+    chart: FlowChart, ownerLabel: (FlowStep) -> FlowOwner?, ownerIdOf: (FlowStep) -> String?, unreadDoneIds: Set<String>,
+    title: String, stamp: String,
     onOpen: (String) -> Unit, onLongPress: (String) -> Unit, onDismiss: () -> Unit
 ) {
     androidx.compose.ui.window.Dialog(
@@ -335,7 +341,7 @@ private fun FlowZoomDialog(
                 ) {
                     // 작은 보기와 같은 나무 배치를 원래 크기(날짜 포함)로 그리고 배율만 곱함
                     FlowGraph(
-                        chart, ownerLabel, focusId = null, capped = false,
+                        chart, ownerLabel, ownerIdOf, unreadDoneIds, focusId = null, capped = false,
                         modifier = Modifier.wrapContentSize(Alignment.TopStart, unbounded = true).graphicsLayer(
                             scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y,
                             transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)

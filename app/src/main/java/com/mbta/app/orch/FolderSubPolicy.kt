@@ -2,6 +2,7 @@ package com.mbta.app.orch
 
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AiConnection
+import com.mbta.app.model.FlowStatus
 import com.mbta.app.model.forgetsAppHistory
 import com.mbta.app.model.normalizedFolderKey
 import com.mbta.app.model.retryTask
@@ -77,7 +78,7 @@ data class FolderErrorDismissResult(
 
 /**
  * 폴더 내 '!' 오류(`last?.isError == true`)가 있는 비작업 서브의 마지막 오류 표시를 해제하고,
- * 해당 서브가 연결된 흐름도 단계의 확인 필요 상태도 함께 정리한다.
+ * 폴더 메인 흐름도에 남은 모든 확인 필요(`FlowStatus.ATTENTION`) 단계도 함께 정리한다.
  */
 fun dismissFolderSubErrors(
     sessions: List<AgentSession>,
@@ -89,7 +90,12 @@ fun dismissFolderSubErrors(
     val clearedIds = sessions.filter { s ->
         !s.isFolderMain && s.groupFolderKey() == norm && !isWorking(s) && s.messages.lastOrNull()?.isError == true
     }.map { it.id }.toSet()
-    if (clearedIds.isEmpty()) return FolderErrorDismissResult(sessions, 0)
+    val main = sessions.find { it.isFolderMain && it.groupFolderKey() == norm }
+    val attentionStepIds = main?.flowChart?.steps
+        ?.filter { it.status() == FlowStatus.ATTENTION }
+        ?.map { it.id }
+        .orEmpty()
+    if (clearedIds.isEmpty() && attentionStepIds.isEmpty()) return FolderErrorDismissResult(sessions, 0)
 
     val next = sessions.map { s ->
         when {
@@ -97,20 +103,14 @@ fun dismissFolderSubErrors(
                 val last = s.messages.last()
                 s.copy(messages = s.messages.dropLast(1) + last.copy(isError = false))
             }
-            s.isFolderMain && s.groupFolderKey() == norm && s.flowChart != null -> {
-                val stepIdsToClear = s.flowChart.steps
-                    .filter { st -> st.retryTask()?.sessionId in clearedIds }
-                    .map { it.id }
-                if (stepIdsToClear.isEmpty()) s
-                else {
-                    val updatedChart = stepIdsToClear.fold(s.flowChart) { acc, stepId -> acc.clearAttention(stepId) }
-                    s.copy(flowChart = updatedChart)
-                }
+            s.isFolderMain && s.groupFolderKey() == norm && s.flowChart != null && attentionStepIds.isNotEmpty() -> {
+                val updatedChart = attentionStepIds.fold(s.flowChart) { acc, stepId -> acc.clearAttention(stepId) }
+                s.copy(flowChart = updatedChart)
             }
             else -> s
         }
     }
-    return FolderErrorDismissResult(next, clearedIds.size)
+    return FolderErrorDismissResult(next, maxOf(clearedIds.size, attentionStepIds.size))
 }
 
 /** 폴더 내 '!' 오류 서브 일괄 재시도 대상 */

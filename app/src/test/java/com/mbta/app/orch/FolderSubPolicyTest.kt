@@ -154,4 +154,27 @@ class FolderSubPolicyTest {
         assertEquals(listOf("st1"), targets.stepIds)
         assertEquals(listOf("s2"), targets.fallbackSubs.map { it.id })
     }
+
+    @Test
+    fun `dismissFolderSubErrors clears orphan flow attention steps even when sub isError is false`() {
+        val chart = FlowChart(
+            steps = listOf(
+                FlowStep(id = "st1", title = "닫힌세션실패", tasks = listOf(FlowTask("gone", "일1", FLOW_FAILED, "r1"))),
+                FlowStep(id = "st2", title = "정상세션이전실패", tasks = listOf(FlowTask("s1", "일2", FLOW_FAILED, "r2")))
+            )
+        )
+        val main = AgentSession(id = "m", title = "메인", workDir = "/work/a", isFolderMain = true, flowChart = chart)
+        val okSub = AgentSession(
+            id = "s1",
+            title = "서브1",
+            workDir = "/work/a",
+            messages = listOf(ChatMessage(id = "m7", role = MessageRole.ASSISTANT, content = "완료", isError = false))
+        )
+
+        val res = dismissFolderSubErrors(listOf(main, okSub), "/work/a") { false }
+        assertEquals(2, res.clearedCount)
+        val nextChart = res.sessions.first { it.id == "m" }.flowChart!!
+        assertEquals(FlowStatus.WAITING, nextChart.step("st1")!!.status())
+        assertEquals(FlowStatus.WAITING, nextChart.step("st2")!!.status())
+    }
 }

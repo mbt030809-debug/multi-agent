@@ -303,5 +303,22 @@ class FlowChartTest {
         assertSame(set, set.setResumeAt("b", "w1", "r0", 12345L, now = 2L))
         assertEquals(0L, set.setResumeAt("b", "w1", "r0", 0L, now = 3L).step("b")!!.tasks.single().resumeAt)
     }
+
+    @Test
+    fun `withWorkingOwners는 이미 진행 중 단계가 있으면 과거 완료 단계를 덮어쓰지 않고, 없으면 최신 1개만 진행으로 본다`() {
+        val multi = FlowChart(
+            steps = listOf(
+                FlowStep("s1", "옛날", tasks = listOf(FlowTask("w1", "일1", FLOW_DONE, "r1")), updatedAt = 100L),
+                FlowStep("s2", "최근", tasks = listOf(FlowTask("w1", "일2", FLOW_DONE, "r2")), updatedAt = 200L),
+                FlowStep("s3", "진행", tasks = listOf(FlowTask("w2", "일3", FLOW_RUNNING, "r3")), updatedAt = 300L),
+                FlowStep("s4", "과거", tasks = listOf(FlowTask("w2", "일4", FLOW_DONE, "r2")), updatedAt = 150L)
+            )
+        )
+        val shown = multi.withWorkingOwners(setOf("w1", "w2"))
+        assertEquals(FlowStatus.DONE, shown.step("s1")!!.status())
+        assertEquals(FlowStatus.RUNNING, shown.step("s2")!!.status())
+        assertEquals(FlowStatus.RUNNING, shown.step("s3")!!.status())
+        assertEquals(FlowStatus.DONE, shown.step("s4")!!.status())
+    }
 }
 

@@ -1121,7 +1121,9 @@ fun MainScreen(
                 !isSessionWorking(s, sendingMap[s.id] == true) &&
                 s.messages.lastOrNull()?.isError == true
         }
-        if (chart == null && errorSubs.isEmpty()) return
+        val attentionSteps = chart?.steps?.filter { it.status() == com.mbta.app.model.FlowStatus.ATTENTION }.orEmpty()
+        val bannerErrorCount = if (errorSubs.isNotEmpty()) errorSubs.size else attentionSteps.size
+        if (chart == null && bannerErrorCount == 0) return
         fun edit(change: (com.mbta.app.model.FlowChart) -> com.mbta.app.model.FlowChart) {
             sessionRepo.updateSession(main.id) { s ->
                 s.flowChart?.let { s.copy(flowChart = change(it), prevFlowChart = it) } ?: s
@@ -1130,7 +1132,7 @@ fun MainScreen(
         Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (chart != null) {
                 // 지금 일하는 서브가 맡은 단계는 '진행'으로 보임 (저장된 기록은 그대로)
-                val workingIds = sessions.filter { sendingMap[it.id] == true }.map { it.id }.toSet()
+                val workingIds = sessions.filter { !it.isFolderMain && it.groupFolderKey() == normKey && sendingMap[it.id] == true }.map { it.id }.toSet()
                 FlowChartPanel(
                     chart = chart.withWorkingOwners(workingIds),
                     sessionTitles = sessions.filterNot { it.isFolderMain }.associate { it.id to it.title },
@@ -1138,6 +1140,7 @@ fun MainScreen(
                         sessions.filter { !it.isFolderMain && it.groupFolderKey() == key }
                             .associate { s -> s.id to enabledConnections.find { it.id == s.connectionId } }
                     },
+                    unreadDoneIds = unreadDoneSessions.filterValues { it }.keys,
                     collapsed = folderKey in flowCollapsed,
                     onToggle = {
                         flowCollapsed = if (folderKey in flowCollapsed) flowCollapsed - folderKey else flowCollapsed + folderKey
@@ -1155,13 +1158,12 @@ fun MainScreen(
                     onRename = { stepId, title -> edit { it.rename(stepId, title) } },
                     onDelete = { stepId -> edit { it.delete(stepId) } },
                     onClearAttention = { stepId -> edit { it.clearAttention(stepId) } },
-                    onRetryStep = { stepId -> folderOrchestrator.retrySteps(main, listOf(stepId), auto = false) },
                     modifier = Modifier.fillMaxWidth()
                 )
             }
-            if (errorSubs.isNotEmpty()) {
+            if (bannerErrorCount > 0) {
                 FolderErrorBanner(
-                    errorCount = errorSubs.size,
+                    errorCount = bannerErrorCount,
                     onRetryAll = {
                         val targets = com.mbta.app.orch.collectFolderErrorRetryTargets(sessionRepo.sessions, folderKey) {
                             isSessionWorking(it, sendingMap[it.id] == true)

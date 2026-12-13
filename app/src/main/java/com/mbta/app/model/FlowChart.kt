@@ -252,18 +252,35 @@ data class FlowChart(val steps: List<FlowStep> = emptyList(), val updatedAt: Lon
 fun FlowStep.retryTask(): FlowTask? = tasks.lastOrNull()?.takeIf { it.status == FLOW_FAILED || it.status == FLOW_STOPPED }
 
 /**
- * 화면에 그릴 때만 쓴다(저장된 기록은 그대로). 지금 일하는 세션([working]: 응답 중인 세션 id)이 마지막으로 맡은 단계는
- * '진행'으로 보임 — 오케 밖에서 서브에 직접 보낸 일처럼 기록에 진행이 없을 때도. 질문 대기는 그대로 둠.
+ * 화면에 그릴 때만 쓴다(저장된 기록은 그대로). 오케 밖에서 서브에 직접 보낸 일처럼 차트에 진행 중 단계가 없는
+ * 세션([working])에 한해, 그 세션이 마지막으로 맡은 가장 최근 단계 1개만 '진행'으로 보인다.
+ * 이미 차트에 진행 중 단계가 있는 세션은 배분된 단계만 진행으로 두고 과거 완료 단계를 덮어쓰지 않는다.
  */
 fun FlowChart.withWorkingOwners(working: Set<String>): FlowChart {
     if (working.isEmpty()) return this
-    var changed = false
-    val next = steps.map { st ->
-        val last = st.tasks.lastOrNull() ?: return@map st
-        if (last.sessionId !in working || last.status == FLOW_RUNNING || last.status == FLOW_ASKING) st
-        else { changed = true; st.copy(tasks = st.tasks.dropLast(1) + last.copy(status = FLOW_RUNNING)) }
+    val alreadyRunning = steps.mapNotNull { st ->
+        st.tasks.lastOrNull()?.takeIf { it.status == FLOW_RUNNING }?.sessionId
+    }.toSet()
+    val targetStepBySession = mutableMapOf<String, Int>()
+    steps.forEachIndexed { idx, st ->
+        val last = st.tasks.lastOrNull() ?: return@forEachIndexed
+        val sid = last.sessionId
+        if (sid !in working || sid in alreadyRunning || last.status == FLOW_ASKING) return@forEachIndexed
+        val prevIdx = targetStepBySession[sid]
+        if (prevIdx == null || st.updatedAt >= steps[prevIdx].updatedAt) {
+            targetStepBySession[sid] = idx
+        }
     }
-    return if (changed) copy(steps = next) else this
+    if (targetStepBySession.isEmpty()) return this
+    val targetIndices = targetStepBySession.values.toSet()
+    val next = steps.mapIndexed { idx, st ->
+        if (idx !in targetIndices) st
+        else {
+            val last = st.tasks.last()
+            st.copy(tasks = st.tasks.dropLast(1) + last.copy(status = FLOW_RUNNING))
+        }
+    }
+    return copy(steps = next)
 }
 
 /** 저장돼 있던 낡은 실패·정지 기록을 정리한 차트와 정리한 기록 수 (앱을 켤 때 한 번) */
