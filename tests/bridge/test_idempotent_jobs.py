@@ -50,7 +50,7 @@ class BridgeJobs(unittest.TestCase):
         self.gate = threading.Event()
         self.runs = []
 
-        def fake_run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, session_key=""):
+        def fake_run_cli(cmd, cwd=None, timeout=1800, progress_key="", stream_mode=False, session_key="", **_):
             self.runs.append(cmd)
             self.gate.wait(10)
             out = json.dumps({"type": "result", "result": "답:" + cmd[2], "session_id": "cli1", "usage": {}})

@@ -24,14 +24,21 @@ val WORKER_CONNECTION = AiConnection(
     permissionMode = "acceptEdits",
 )
 
-/** 워커 창구: AgentGateway 로 브리지 CLI 를 부른다 (작업 폴더·재개 세션·요청 id 를 그대로 넘김) */
-private class GatewayWorkerPort(private val gateway: AgentGateway) : OrchWorkerPort {
-    override suspend fun turn(prompt: String, meta: TaskMeta, reattach: Boolean): TurnResult {
+/**
+ * 워커 창구: AgentGateway 로 브리지 CLI 를 부른다 (작업 폴더·재개 세션·요청 id 를 그대로 넘김).
+ * 작업마다 정해진 세션 이름([workerSessionId])을 넘겨 브리지에서 진행 표시·중지를 그 이름으로 할 수 있게 함
+ */
+private class GatewayWorkerPort(
+    private val gateway: AgentGateway,
+    private val cancelBridge: suspend (String) -> Unit,
+) : OrchWorkerPort {
+    override suspend fun turn(taskId: String, prompt: String, meta: TaskMeta, reattach: Boolean): TurnResult {
         val reply = gateway.ask(
             AgentRequest(
                 connection = WORKER_CONNECTION,
                 prompt = prompt,
                 webKey = "",
+                sessionId = workerSessionId(taskId),
                 cwd = meta.cwd,
                 cliSessionId = meta.cliSessionId,
                 requestId = meta.requestId,
@@ -42,6 +49,8 @@ private class GatewayWorkerPort(private val gateway: AgentGateway) : OrchWorkerP
         )
         return TurnResult(reply.text, reply.error, reply.inputTokens, reply.outputTokens, reply.cliSessionId)
     }
+
+    override suspend fun cancel(taskId: String) = cancelBridge(workerSessionId(taskId))
 }
 
 /** 메인 창구: 폴더 메인이 쓰는 연결·모델 그대로 (새 연결 없음). [conn] 은 배분 때마다 최신 값으로 바뀐다 */
@@ -87,6 +96,8 @@ class OrchV2Engine(
     private val host: OrchV2Host,
     private val gateway: AgentGateway,
     private val scope: CoroutineScope,
+    /** 브리지 세션 중지 (워커 작업 취소). 화면이 넘김, 기본은 아무것도 안 함 */
+    private val cancelBridge: suspend (String) -> Unit = {},
 ) : OrchV2Entry {
     private val runtimes = HashMap<String, OrchRuntime>()
     private val mainPorts = HashMap<String, GatewayMainPort>()
@@ -118,12 +129,14 @@ class OrchV2Engine(
         return OrchRuntime(
             folderId = folderId,
             store = FileOrchStore(dir),
-            worker = GatewayWorkerPort(gateway),
+            worker = GatewayWorkerPort(gateway, cancelBridge),
             main = port,
             router = Router(BridgeRouterBackend { gateway.ask(it) }),
             host = host,
             scope = scope,
-            workDirOf = { taskId -> File(dir, "tasks/$taskId/work").apply { mkdirs() }.path },
+            // 워커는 브리지(Termux)에서 돌므로 앱 내부 폴더는 보이지 않음: 폴더 메인이 쓰는 프로젝트 폴더에서 일함 (v1 서브와 같은 폴더).
+            // 폴더를 모르면 빈 값(브리지 기본 폴더). 앱 내부 폴더(`dir`)는 앱이 쓰는 기록 파일에만 씀
+            workDirOf = { _ -> host.session(folderId)?.effectiveWorkDir().orEmpty() },
         )
     }
 

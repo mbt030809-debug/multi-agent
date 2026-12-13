@@ -45,6 +45,15 @@ internal fun syncedExpandedFolder(
 internal fun isFolderOrch(main: AgentSession?): Boolean = com.mbta.app.model.isOrchMain(main)
 
 /**
+ * 폴더 메인창으로 보일 오케 메인 (없으면 null). 펼친 폴더 키만으로 찾고 폴더 묶음(서브 2개 이상)이 있는지는 보지 않음.
+ * 예전에는 묶음에서 찾아, 보이는 서브가 1개 이하인 오케 폴더는 메인창이 안 열리고 '← 메인'도 아무 일을 안 했음
+ */
+internal fun orchFolderMain(folderKey: String?, sessions: List<AgentSession>): AgentSession? {
+    val key = folderKey?.let { normalizedFolderKey(it) }?.ifBlank { null } ?: return null
+    return sessions.firstOrNull { it.isFolderMain && it.groupFolderKey() == key }?.takeIf { isFolderOrch(it) }
+}
+
+/**
  * 질문 답을 받은 서브가 끝났을 때 메인에게 자동으로 보내는 글. [failed] 면 막힘·실패로 끝난 것,
  * [merged] 면 앞서 보관한 라운드 결과와 합쳐 한 번에 취합(결과는 보관분에 있어 글에 안 붙임)
  */
@@ -58,15 +67,38 @@ internal fun subAnsweredNote(subTitle: String, result: String, failed: Boolean =
 /**
  * 앱을 켰을 때 처음 열 폴더 메인창의 폴더 키 (없으면 null = 세션 화면).
  * - 저장된 폴더 키가 오케 폴더(메인 AI 를 고른 폴더)면 그 메인창을 다시 연다.
- * - 저장된 폴더 키가 없는데 저장된 선택이 오케 폴더의 서브(또는 메인)면 그 폴더 메인창을 연다.
- *   서브를 열어 둔 채 나간 것도 여기서는 메인창으로 돌아간다. 알림으로 서브를 여는 경우는 앱 실행 뒤 알림 처리가 바꿈.
+ * - 아니면 세션 화면이 실제로 보일 세션으로 정한다. 저장된 선택이 오케 폴더의 메인이거나 서브면 그 폴더 메인창.
+ *   저장된 선택이 없거나 지워졌거나 연결이 꺼져 [shownSessions] 의 첫 세션이 보이게 될 때도 같은 규칙을 쓴다
+ *   (예전에는 이 경우를 보지 않아, 첫 세션이 오케 서브면 서브 창으로 시작했음).
+ * [shownSessions] 는 세션 화면이 고를 수 있는 세션(폴더 메인 제외, 켜진 연결)이며 순서대로 첫 세션을 대신 보인다.
  */
-internal fun startupFolderKey(savedFolderKey: String, savedSessionId: String, sessions: List<AgentSession>): String? {
+internal fun startupFolderKey(
+    savedFolderKey: String,
+    savedSessionId: String,
+    sessions: List<AgentSession>,
+    shownSessions: List<AgentSession> = sessions.filterNot { it.isFolderMain }
+): String? {
     fun orchFolder(key: String): String? =
-        key.takeIf { k -> isFolderOrch(sessions.firstOrNull { it.isFolderMain && it.groupFolderKey() == k }) }
-    if (savedFolderKey.isNotBlank()) return orchFolder(normalizedFolderKey(savedFolderKey))
-    val saved = sessions.firstOrNull { it.id == savedSessionId } ?: return null
-    val folder = saved.groupFolderKey()
-    if (folder.isBlank()) return null
-    return orchFolder(folder)
+        key.takeIf { k -> k.isNotBlank() && isFolderOrch(sessions.firstOrNull { it.isFolderMain && it.groupFolderKey() == k }) }
+    if (savedFolderKey.isNotBlank()) orchFolder(normalizedFolderKey(savedFolderKey))?.let { return it }
+    val saved = sessions.firstOrNull { it.id == savedSessionId }
+    val shown = saved?.takeIf { it.isFolderMain || shownSessions.any { s -> s.id == it.id } } ?: shownSessions.firstOrNull() ?: return null
+    return orchFolder(shown.groupFolderKey())
+}
+
+/**
+ * 알림을 눌렀을 때 열 폴더 메인창의 폴더 키 (null 이면 그 세션 화면).
+ * - 폴더 메인의 알림(오케 완료·오류·서브 질문)은 그 메인창. 폴더 메인은 세션 화면에 없어서, 예전에는 세션 화면이
+ *   첫 세션(대개 오케 서브)을 대신 보였음.
+ * - 오케 폴더의 서브 알림(응답 완료·질문·권한)도 메인창. 서브 질문은 메인창의 바로가기로 들어가 답하고,
+ *   알림 버튼 답은 화면과 상관없이 그 서브로 보낸다.
+ */
+internal fun notificationFolderKey(targetId: String, sessions: List<AgentSession>): String? {
+    val target = sessions.firstOrNull { it.id == targetId } ?: return null
+    val folder = target.groupFolderKey().ifBlank { return null }
+    return when {
+        target.isFolderMain -> folder
+        com.mbta.app.model.isOrchSub(target, sessions) -> folder
+        else -> null
+    }
 }

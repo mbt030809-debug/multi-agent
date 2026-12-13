@@ -60,8 +60,15 @@ object GitBridgeClient {
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
+    /** 병합·푸시는 브릿지에서 여러 git 명령을 거쳐 60초를 넘을 수 있음 (브릿지는 성공했는데 앱만 실패로 보던 문제).
+     *  브릿지 병합 단계들의 시간 한도 합보다 길게 둠 */
+    private val slowGitClient = client.newBuilder()
+        .readTimeout(180, TimeUnit.SECONDS)
+        .build()
 
-    const val MIN_BRIDGE_VERSION = 11
+    /** 이보다 낮은 브릿지는 구버전으로 알림 (전송은 막지 않음).
+     *  v38: no_ship(서브의 커밋·푸시 차단), new_conversation(새 CLI 대화), 작업 결과의 cli_session_id */
+    const val MIN_BRIDGE_VERSION = 38
 
     /** /health 응답의 version 정수. 꺼져 있거나 응답 실패면 null. */
     suspend fun fetchBridgeVersion(): Int? = withContext(Dispatchers.IO) {
@@ -313,7 +320,7 @@ object GitBridgeClient {
                 put("removeAfter", JsonPrimitive(removeAfter))
             }.toString()
             val req = Request.Builder().url("$BASE/git/worktree/merge").post(body.toRequestBody(jsonMedia)).build()
-            client.newCall(req).execute().use { resp ->
+            slowGitClient.newCall(req).execute().use { resp ->
                 val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
                 val ok = obj["ok"]?.jsonPrimitive?.booleanOrNull == true
                 val msg = obj["output"]?.jsonPrimitive?.contentOrNull
@@ -373,7 +380,7 @@ object GitBridgeClient {
         try {
             val body = buildJsonObject { put("cwd", JsonPrimitive(cwd)) }.toString()
             val req = Request.Builder().url("$BASE/git/push").post(body.toRequestBody(jsonMedia)).build()
-            client.newCall(req).execute().use { resp ->
+            slowGitClient.newCall(req).execute().use { resp ->
                 val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
                 val ok = obj["ok"]?.jsonPrimitive?.booleanOrNull == true
                 val out = obj["output"]?.jsonPrimitive?.contentOrNull.orEmpty()

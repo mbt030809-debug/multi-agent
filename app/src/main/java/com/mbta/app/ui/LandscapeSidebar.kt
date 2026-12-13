@@ -75,6 +75,10 @@ internal fun LandscapeSidebar(
     onToggleFolder: (String) -> Unit,
     onFolderClick: (SessionNavEntry.FolderGroup) -> Unit,
     isFolderOrch: (String) -> Boolean = { false },
+    /** 오케 폴더 키 (보이는 서브가 1개 이하여도 폴더 묶음으로 보임) */
+    orchFolders: Set<String> = emptySet(),
+    /** 폴더 키의 폴더 메인 (묶음 마크에 일하는 메인을 넣을 때) */
+    folderMain: (String) -> AgentSession? = { null },
     onMoveSession: (String, String) -> Unit,
     onMoveSessionEnd: () -> Unit,
     enabledConnections: List<AiConnection>,
@@ -92,7 +96,7 @@ internal fun LandscapeSidebar(
     onSelectEffort: (AgentSession, AiConnection, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val navEntries = remember(sessions, sortMode) { groupSessionsByFolder(sessions, sortMode) }
+    val navEntries = remember(sessions, sortMode, orchFolders) { groupSessionsByFolder(sessions, sortMode, orchFolders) }
     Column(
         modifier = modifier
             .width(224.dp)
@@ -172,7 +176,11 @@ internal fun LandscapeSidebar(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
-                                    FolderStatusBadge(entry.sessions, sendingMap, unreadDoneSessions, webQuestionMap)
+                                    // 폴더 묶음에는 메인이 없으므로, 메인이 계획·취합 중이면 메인도 작업 중으로 올림 (세로 화면과 같게)
+                                    FolderStatusBadge(
+                                        entry.sessions + listOfNotNull(folderMain(entry.folderKey)?.takeIf { sendingMap[it.id] == true }),
+                                        sendingMap, unreadDoneSessions, webQuestionMap
+                                    )
                                     Row(
                                         modifier = Modifier.weight(1f).alpha(if (hasActive) 1f else 0.52f),
                                         verticalAlignment = Alignment.CenterVertically,

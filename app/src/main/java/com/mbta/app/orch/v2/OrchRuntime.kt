@@ -53,8 +53,14 @@ data class TurnResult(
 
 /** 워커 호출 창구. 구현은 AgentGateway (브리지 Claude Code). 시험은 가짜로 바꾼다 */
 interface OrchWorkerPort {
-    suspend fun turn(prompt: String, meta: TaskMeta, reattach: Boolean): TurnResult
+    /** [taskId] 는 브리지에서 이 작업을 가리키는 세션 이름(진행 표시·중지)에 쓴다 */
+    suspend fun turn(taskId: String, prompt: String, meta: TaskMeta, reattach: Boolean): TurnResult
+    /** 돌고 있는 이 작업의 브리지 실행을 멈춤 (메인이 작업을 취소했을 때) */
+    suspend fun cancel(taskId: String) {}
 }
+
+/** 워커 작업 하나의 브리지 세션 이름 (작업마다 늘 같음: 진행 표시·중지를 이 이름으로 함) */
+fun workerSessionId(taskId: String): String = "orch2-$taskId"
 
 /** 메인 호출 창구. 구현은 폴더 메인이 쓰는 연결 그대로 */
 interface OrchMainPort {
@@ -118,12 +124,16 @@ class OrchRuntime(
     private var mainLastInput = 0L
     private var mainCli = ""
     private var started = false
+    /** 메인 호출이 실패해 늦춰 둔 재시도가 있음: 그때까지 메인을 다시 부르지 않음 (실패를 곧바로 되풀이해 사용량을 태우지 않게) */
+    private var mainRetryScheduled = false
+    private var reqSeq = 0L
 
     private class Plan(val gen: Int, val meta: TaskMeta, val prompt: String)
 
     private sealed interface MainOutcome {
         data class Rejected(val rejections: List<Rejection>) : MainOutcome
-        data class Done(val approved: List<Pair<String, String>>) : MainOutcome
+        /** [cancelled]: 실행 중이던 작업 중 이번에 취소된 것 (브리지 실행도 멈춤) */
+        data class Done(val approved: List<Pair<String, String>>, val cancelled: List<String> = emptyList()) : MainOutcome
     }
 
     // ------------------------------------------------------------ 시작 (재생 복구)
@@ -242,24 +252,27 @@ class OrchRuntime(
             val plan = lock.withLock { prepareTurnLocked(taskId, reattach) }
             if (plan == null) {
                 val exhausted = lock.withLock { board.tasks[taskId]?.state == TaskState.FAILED }
-                if (exhausted) queueMainLine("[작업 실패] $taskId: 예산 상한에 닿음")
+                if (exhausted) notifyBudgetFailed(taskId)
                 return
             }
-            var turn = worker.turn(plan.prompt, plan.meta, reattach)
+            var turn = worker.turn(taskId, plan.prompt, plan.meta, reattach)
             var meta = plan.meta.copy(cliSessionId = turn.cliSessionId.ifBlank { plan.meta.cliSessionId })
             store.writeMeta(taskId, meta)
-            spend(taskId, plan.gen, turn)
+            // 이번 사용으로 예산 상한에 닿아 실패로 끝났으면 보고·실패 처리는 받아들여지지 않으므로 여기서 끝냄 (메인에는 알림)
+            if (spend(taskId, plan.gen, turn)) return
             if (turn.error != null) {
                 failTask(taskId, plan.gen, "워커 실행 오류")
                 return
             }
             var report = parseWorkerReport(turn.text)
             if (report == null) {
-                // 보고 형식이 깨졌으면 같은 세션에 한 번 더 요청
-                turn = worker.turn(buildWorkerFormatRetryPrompt(), meta, reattach = false)
+                // 보고 형식이 깨졌으면 같은 세션에 한 번 더 요청. 새 턴이므로 새 요청 id (같은 id 면 브리지가 중복으로 보고 첫 답을 돌려줌)
+                meta = lock.withLock { meta.copy(requestId = newRequestIdLocked(taskId, plan.gen)) }
+                store.writeMeta(taskId, meta)
+                turn = worker.turn(taskId, buildWorkerFormatRetryPrompt(), meta, reattach = false)
                 meta = meta.copy(cliSessionId = turn.cliSessionId.ifBlank { meta.cliSessionId })
                 store.writeMeta(taskId, meta)
-                spend(taskId, plan.gen, turn)
+                if (spend(taskId, plan.gen, turn)) return
                 if (turn.error == null) report = parseWorkerReport(turn.text)
             }
             val rep = report
@@ -293,7 +306,7 @@ class OrchRuntime(
         val old = store.meta(taskId)
         val meta = if (reattach && old != null) old else TaskMeta(
             cliSessionId = old?.cliSessionId.orEmpty(),
-            requestId = "orch2-$taskId-${t.generation}-${clock()}",
+            requestId = newRequestIdLocked(taskId, t.generation),
             cwd = workDirOf(taskId),
         )
         store.writeMeta(taskId, meta)
@@ -302,8 +315,25 @@ class OrchRuntime(
         return Plan(t.generation, meta, prompt)
     }
 
-    private suspend fun spend(taskId: String, gen: Int, turn: TurnResult) {
-        lock.withLock { applyLocked(Spend(nextSeq(), taskId, gen, turn.inputTokens + turn.outputTokens)) }
+    /** 턴마다 새 요청 id (같은 밀리초에 두 턴이 나도 겹치지 않게 순번을 붙임) */
+    private fun newRequestIdLocked(taskId: String, gen: Int): String {
+        reqSeq += 1
+        return "orch2-$taskId-$gen-${clock()}-$reqSeq"
+    }
+
+    /** 사용량을 적음. 이번 사용으로 예산 상한에 닿아 작업이 실패로 끝났으면 메인에 알리고 true */
+    private suspend fun spend(taskId: String, gen: Int, turn: TurnResult): Boolean {
+        val exhausted = lock.withLock {
+            applyLocked(Spend(nextSeq(), taskId, gen, turn.inputTokens + turn.outputTokens)) is Move.Applied &&
+                board.tasks[taskId]?.state == TaskState.FAILED
+        }
+        if (exhausted) notifyBudgetFailed(taskId)
+        return exhausted
+    }
+
+    private suspend fun notifyBudgetFailed(taskId: String) {
+        queueMainLine("[작업 실패] $taskId: 예산 상한에 닿음")
+        flushLater()
     }
 
     private suspend fun failTask(taskId: String, gen: Int, reason: String) {
@@ -356,7 +386,7 @@ class OrchRuntime(
     /** 메인 호출은 동시에 하나. 호출 중에 들어온 이벤트는 다음 호출에 한꺼번에 간다 */
     private suspend fun flushMain() {
         val go = lock.withLock {
-            if (mainBusy) false else {
+            if (mainBusy || mainRetryScheduled) false else {
                 mainBusy = true
                 true
             }
@@ -372,7 +402,8 @@ class OrchRuntime(
         } finally {
             val again = lock.withLock {
                 mainBusy = false
-                queueMain.isNotEmpty()
+                // 실패 뒤 늦춘 재시도가 있으면 그때 묶어서 보냄 (여기서 곧바로 다시 부르면 실패가 되풀이됨)
+                queueMain.isNotEmpty() && !mainRetryScheduled
             }
             if (again) flushLater()
         }
@@ -389,15 +420,17 @@ class OrchRuntime(
         }
         val first = main.turn(prompt, cli)
         if (first.error != null) {
-            lock.withLock {
+            val errors = lock.withLock {
                 mainErrors += 1
                 queueMain.addAll(0, batch)
+                mainRetryScheduled = true
+                mainErrors
             }
-            val errors = lock.withLock { mainErrors }
             if (errors == 1) host.notice(folderId, "응답 지연")
             val d = mainRetryDelaysMs[(errors - 1).coerceIn(0, mainRetryDelaysMs.size - 1)]
             scope.launch {
                 delay(d)
+                lock.withLock { mainRetryScheduled = false }
                 flushMain()
             }
             return false
@@ -441,6 +474,8 @@ class OrchRuntime(
                 }
             }
             is MainOutcome.Done -> {
+                // 실행 중이던 작업을 취소했으면 브리지에서 도는 실행도 멈춤 (보고는 상태 전이가 받지 않음)
+                for (taskId in outcome.cancelled) scope.launch { worker.cancel(taskId) }
                 for ((taskId, step) in outcome.approved) host.notice(folderId, approved.run(taskId, step))
                 if (parsed.say.isNotBlank()) {
                     host.appendAssistant(folderId, parsed.say)
@@ -466,6 +501,7 @@ class OrchRuntime(
         if (rejections.isNotEmpty()) return MainOutcome.Rejected(rejections)
         taskSeq += k
         val approvedSteps = ArrayList<Pair<String, String>>()
+        val cancelled = ArrayList<String>()
         reply.actions.forEachIndexed { i, a ->
             when (a) {
                 is MainAction.StartTask -> {
@@ -478,7 +514,10 @@ class OrchRuntime(
                 is MainAction.Approve -> {
                     if (approveLocked(a.taskId, a.stepId)) approvedSteps += a.taskId to a.stepId
                 }
-                is MainAction.CancelTask -> applyLocked(Cancel(nextSeq(), a.taskId))
+                is MainAction.CancelTask -> {
+                    val wasRunning = board.tasks[a.taskId]?.state == TaskState.RUNNING
+                    if (applyLocked(Cancel(nextSeq(), a.taskId)) is Move.Applied && wasRunning) cancelled += a.taskId
+                }
                 is MainAction.CloseTask -> applyLocked(Close(nextSeq(), a.taskId))
                 is MainAction.MemoryWrite -> {
                     val t = a.text.trim()
@@ -486,7 +525,7 @@ class OrchRuntime(
                 }
             }
         }
-        return MainOutcome.Done(approvedSteps)
+        return MainOutcome.Done(approvedSteps, cancelled)
     }
 
     private fun approveLocked(taskId: String, step: String): Boolean {

@@ -126,3 +126,57 @@ test('claude.ai/code: 글이 대기 중이면 QUEUED, 대화에 올라간 뒤에
   assert.strictEqual(checks[0].anchor, first);
   assert.strictEqual(window.__mbtaAnchor, null);
 });
+
+// claude.ai/code 에서 끼워넣은 글이 대화에 끝내 올라가지 않는 경우. onTick(now, window) 으로 웹 상태를 바꿈
+function simulateNeverShown({ until, onTick = () => {} }) {
+  let now = 0, seq = 0;
+  const timers = new Map(), holds = [];
+  const node = extra => Object.assign({ nodeType: 1, innerText: '', children: [], shadowRoot: null, tagName: 'DIV',
+    getAttribute: () => null, getBoundingClientRect: () => ({ width: 100, height: 30 }), focus() {}, dispatchEvent() {} }, extra);
+  const editor = node({});
+  const users = [node({ innerText: 'first question' })];
+  const send = node({ getAttribute: a => (a === 'aria-label' ? '보내기' : null), click() { editor.innerText = ''; } });
+  const match = s => s.includes('contenteditable') ? [editor] : s.includes('user-message') ? users.slice()
+    : s === 'button[aria-label="보내기"]' ? [send] : [];
+  const window = { getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' }), __mbtaReqId: 'r1', __mbtaSentReqId: 'r1' };
+  class FakeDate extends Date { static now() { return now; } }
+  const context = { window, Date: FakeDate, Event: class {}, InputEvent: class {}, KeyboardEvent: class {},
+    location: { pathname: '/code/session_x' },
+    document: { body: node({}), querySelector: s => match(s)[0] || null, querySelectorAll: s => (s === '*' ? [] : match(s)),
+      execCommand: (c, _, v) => { editor.innerText = c === 'insertText' ? v : ''; return true; } },
+    setTimeout: (f, ms) => { timers.set(++seq, { f, at: now + ms }); return seq; } };
+  vm.createContext(context);
+  vm.runInContext(insertScript({ kind: 'REMOTE_WEB', prompt: 'Keep going' }), context);
+  while (timers.size && now < until) {
+    const [id, t] = [...timers].reduce((a, b) => (b[1].at < a[1].at ? b : a));
+    now = t.at; timers.delete(id);
+    onTick(now, window);
+    t.f();
+    holds.push({ at: now, hold: window.__mbtaHoldUntil });
+  }
+  return { window, holds, timersLeft: timers.size };
+}
+
+test('claude.ai/code: 글이 끝내 안 올라가도 웹이 멈춘 뒤 2분 넘게 감시를 붙잡지 않음', () => {
+  const r = simulateNeverShown({ until: 600000 });
+  assert.strictEqual(r.window.__mbtaInsert.result, 'QUEUED');
+  assert.ok(r.window.__mbtaHoldUntil <= 120000, `붙잡는 시간이 끝없이 늘어남: ${r.window.__mbtaHoldUntil}`);
+});
+
+test('claude.ai/code: 웹이 일하는 동안은 붙잡고, 멈춘 뒤 2분까지만', () => {
+  // 웹이 5분 동안 일함 (자동화 감시가 일하는 시각을 남김)
+  const r = simulateNeverShown({ until: 900000, onTick: (now, w) => { if (now <= 300000) w.__mbtaWorkingAt = now; } });
+  assert.ok(r.holds.some(h => h.at > 250000 && h.hold > 290000));
+  assert.ok(r.window.__mbtaHoldUntil <= 300000 + 120000, `멈춘 뒤에도 계속 붙잡음: ${r.window.__mbtaHoldUntil}`);
+});
+
+test('claude.ai/code: 요청이 끝나면 대기를 멈추고 전달로 알리며, 다음 요청의 감시는 건드리지 않음', () => {
+  const r = simulateNeverShown({ until: 600000, onTick: (now, w) => {
+    // 30초에 요청이 끝나고(자동화가 표시를 지움) 40초에 새 요청이 시작됨
+    if (now >= 30000 && w.__mbtaReqId === 'r1') { w.__mbtaReqId = null; w.__mbtaHoldUntil = 0; }
+    if (now >= 40000 && w.__mbtaReqId === null) { w.__mbtaReqId = 'r2'; w.__mbtaHoldUntil = 0; }
+  } });
+  assert.strictEqual(r.window.__mbtaInsert.result, 'OK');
+  assert.strictEqual(r.window.__mbtaHoldUntil, 0);
+  assert.strictEqual(r.timersLeft, 0);
+});

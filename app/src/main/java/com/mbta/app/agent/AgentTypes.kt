@@ -31,7 +31,9 @@ data class AgentRequest(
     /** true 면 새로 보내지 않고 브릿지에서 이미 돌고 있는 작업(requestId)에 다시 붙음 (앱을 다시 켠 뒤 이어받기) */
     val reattach: Boolean = false,
     /** true 면 브리지가 커밋·푸시·빌드 명령을 막음 (오케 서브: 빌드·커밋은 메인만) */
-    val noShip: Boolean = false
+    val noShip: Boolean = false,
+    /** true 면 브리지가 기억한 CLI 대화를 지우고 새 대화로 시작 (압축·지우기 뒤 예전 큰 대화를 이어 붙이지 않게) */
+    val newConversation: Boolean = false
 )
 
 /** 답을 기다리는 동안의 알림. 필요한 것만 구현 */

@@ -35,6 +35,8 @@ class MainActivity : ComponentActivity() {
     private var isAppInForeground = true
     private var pendingNotifSessionId by mutableStateOf<String?>(null)
     private var pendingNotifReply by mutableStateOf<Pair<String, String>?>(null)
+    /** 오류 화면만 띄우고 앱 본체를 시작하지 않았는지. 이때 받은 알림 인텐트는 처리하지 않고 '다시 시작' 뒤에 처리함 */
+    private var showingCrashScreen = false
 
     private fun handleNotificationIntent(intent: android.content.Intent?) {
         if (intent == null) return
@@ -132,6 +134,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         com.mbta.app.util.CrashReport.install(this)
         com.mbta.app.util.CrashReport.read(this)?.let {
+            showingCrashScreen = true
             showCrashScreen(it)
             return
         }
@@ -142,7 +145,13 @@ class MainActivity : ComponentActivity() {
 
         store = WorkspaceStore(this)
         com.mbta.app.debug.DebugHook.install(this)
-        handleNotificationIntent(intent)
+        // 다시 만들어진 화면(프로세스가 정리된 뒤 최근 앱·아이콘으로 복귀 등)은 처음 띄운 인텐트를 그대로 받음.
+        // 그 인텐트가 예전 알림이면 이미 처리한 세션 열기·버튼 답을 또 하게 되므로, 새로 띄운 경우에만 처리
+        // 오류 화면의 '다시 시작'(recreate)도 저장 상태를 받지만, 그 화면은 알림 인텐트를 처리하지 않았으므로 여기서 한 번 처리
+        val fromCrashScreen = savedInstanceState?.getBoolean(KEY_NOTIF_INTENT_UNHANDLED) == true
+        val relaunched = (savedInstanceState != null && !fromCrashScreen) ||
+            ((intent?.flags ?: 0) and android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        if (!relaunched) handleNotificationIntent(intent)
         themeMode = store.loadThemeMode()
         tokenUsageMap.putAll(store.loadTokenUsage())
         headlessWebBridge = HeadlessWebBridge(
@@ -214,7 +223,14 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        // 오류 화면에서는 앱 본체가 없어 처리할 곳이 없음: 인텐트를 그대로 두고 '다시 시작' 뒤 onCreate 가 처리
+        if (showingCrashScreen) return
         handleNotificationIntent(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (showingCrashScreen) outState.putBoolean(KEY_NOTIF_INTENT_UNHANDLED, true)
     }
 
     override fun onResume() {
@@ -244,5 +260,10 @@ class MainActivity : ComponentActivity() {
         }
         if (::headlessWebBridge.isInitialized) headlessWebBridge.destroyAll()
         super.onDestroy()
+    }
+
+    private companion object {
+        /** 오류 화면이 처리하지 않은 알림 인텐트가 남아 있음 ('다시 시작' 뒤 한 번 처리) */
+        const val KEY_NOTIF_INTENT_UNHANDLED = "mbta_notif_intent_unhandled"
     }
 }

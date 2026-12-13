@@ -16,6 +16,8 @@ class BridgeRouterBackend(private val send: suspend (AgentRequest) -> AgentReply
                 connection = ROUTER_CONNECTION,
                 prompt = user,
                 webKey = "",
+                // 호출마다 새 세션 이름: 브리지에서 진행 표시·중지를 이 호출에 할 수 있게 (다른 호출과 겹치지 않게)
+                sessionId = "orch2-router-${java.util.UUID.randomUUID()}",
                 systemPrompt = system,
                 effort = "low",
             )

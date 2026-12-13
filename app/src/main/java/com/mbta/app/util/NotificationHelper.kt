@@ -10,6 +10,21 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.mbta.app.MainActivity
 
+/** 알림 번호의 처음 값. 백그라운드 실행 알림(8765)과 겹치지 않게 그보다 크게 */
+internal const val FIRST_NOTIF_ID = 10_000
+/** 알림 번호의 마지막 값. 넘으면 처음으로 돌아감 (요청 코드 = 번호×3+2 가 Int 안에 들게) */
+internal const val LAST_NOTIF_ID = 50_000_000
+
+/** 다음 알림 번호: 지난 번호 다음 (범위 밖이면 처음 값). 시각으로 만들면 같은 ms 의 두 알림이 서로를 덮었음 */
+internal fun nextNotifId(last: Int): Int = if (last < FIRST_NOTIF_ID || last >= LAST_NOTIF_ID) FIRST_NOTIF_ID else last + 1
+
+/**
+ * 알림 하나의 PendingIntent 요청 코드. 본문은 번호×3, 버튼은 번호×3+1·+2 라 다른 알림의 요청 코드와 겹치지 않음.
+ * (예전에는 버튼 코드 번호×10+1 이 다른 알림의 본문 코드와 겹쳐 FLAG_UPDATE_CURRENT 가 서로의 내용을 덮었음)
+ */
+internal fun notifBodyRequestCode(notifId: Int): Int = notifId * 3
+internal fun notifActionRequestCode(notifId: Int, actionIdx: Int): Int = notifId * 3 + 1 + actionIdx
+
 object NotificationHelper {
     private const val CHANNEL_DONE = "mbta_done"
     private const val CHANNEL_ACTION = "mbta_action"
@@ -17,6 +32,18 @@ object NotificationHelper {
     const val EXTRA_SESSION_ID = "mbta_notif_session_id"
     const val EXTRA_QUICK_REPLY = "mbta_notif_quick_reply"
     const val EXTRA_NOTIF_ID = "mbta_notif_id"
+
+    private const val PREFS = "mbta_notifications"
+    private const val KEY_LAST_ID = "last_id"
+
+    /** 겹치지 않는 알림 번호. 앱을 다시 켜도 이어지게 저장 (예전 알림이 남아 있어도 번호·요청 코드가 겹치지 않게) */
+    @Synchronized
+    private fun allocateNotifId(context: Context): Int {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val id = nextNotifId(prefs.getInt(KEY_LAST_ID, 0))
+        prefs.edit().putInt(KEY_LAST_ID, id).apply()
+        return id
+    }
 
     private fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -55,7 +82,7 @@ object NotificationHelper {
         actions: List<String> = emptyList()
     ) {
         ensureChannels(context)
-        val notifId = ((System.currentTimeMillis() and 0x7FFFFFFF) % 100000).toInt().coerceAtLeast(100)
+        val notifId = allocateNotifId(context)
         val channelId = if (isUrgent) CHANNEL_ACTION else CHANNEL_DONE
 
         val openIntent = Intent(context, MainActivity::class.java).apply {
@@ -65,7 +92,7 @@ object NotificationHelper {
         }
         val openPi = PendingIntent.getActivity(
             context,
-            notifId,
+            notifBodyRequestCode(notifId),
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             launchOptions()
@@ -90,7 +117,7 @@ object NotificationHelper {
                 }
                 val actionPi = PendingIntent.getActivity(
                     context,
-                    notifId * 10 + idx + 1,
+                    notifActionRequestCode(notifId, idx),
                     actionIntent,
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                     launchOptions()

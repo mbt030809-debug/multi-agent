@@ -109,6 +109,33 @@ $transcript
         return listOf(summaryMsg) + recent
     }
 
+    /**
+     * [snapshot](요약을 시작할 때의 대화)으로 만든 압축을 지금 대화 [latest] 에 적용한다.
+     * 요약에 들어간 글만 빼고, 요약하는 사이 더해진 글은 모두 남긴다 (예전에는 '지금 목록의 마지막 2건'만 남겨 그 사이 글이 사라졌음).
+     * 압축할 것이 없으면 [latest] 를 그대로 돌려준다.
+     */
+    fun applySummaryTo(snapshot: List<ChatMessage>, latest: List<ChatMessage>, aiSummary: String?): List<ChatMessage> {
+        val compacted = applySummary(snapshot, aiSummary)
+        if (compacted === snapshot) return latest
+        val kept = compacted.drop(1).map { it.id }.toSet()
+        val summarized = snapshot.filter { !it.id.startsWith(IMPORTED_ID_PREFIX) && it.id !in kept }.map { it.id }.toSet()
+        return listOf(compacted.first()) + latest.filterNot { it.id in summarized || it.id.startsWith(IMPORTED_ID_PREFIX) }
+    }
+
+    /**
+     * 압축 뒤 새 대화로 시작하는 웹·브리지 전송 앞에 붙이는 앞 대화(마지막 압축 요약과 그 뒤 글).
+     * 웹·브리지는 history 를 읽지 않으므로 이것이 없으면 압축 전 맥락을 모두 잃는다. 압축 요약이 없으면 빈 글
+     */
+    fun carryBlock(messages: List<ChatMessage>): String {
+        val from = messages.indexOfLast { it.id.startsWith(COMPACT_ID_PREFIX) }
+        if (from < 0) return ""
+        val text = HandoffText.transcript(
+            messages.drop(from).filter { it.role != MessageRole.SYSTEM && !it.id.startsWith(IMPORTED_ID_PREFIX) }
+        )
+        if (text.isBlank()) return ""
+        return "[이전 대화 요약 — 앞 대화를 압축한 것입니다. 아래를 참고해 이어서 마지막 요청에 답하세요]\n$text\n\n[이번 요청]\n"
+    }
+
     /** 압축 요약 말풍선 끝에 압축 전 원문 파일 경로를 남긴다. */
     fun withBackupPath(compacted: List<ChatMessage>, path: String): List<ChatMessage> =
         compacted.mapIndexed { i, m ->

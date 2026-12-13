@@ -103,6 +103,8 @@ class HandoffRunner(
                 is Summary.Failed -> {
                     finish(source.id)
                     env.onSummaryFailed(request, result.connection, result.reason)
+                    // 요약하는 동안 원래 세션에 쌓인 대기열은 실패해도 이어 보냄 (다른 실패 경로와 같게)
+                    if (previous != null) chat.sendNextInQueue(source.id, previous)
                     return
                 }
             }
@@ -119,6 +121,7 @@ class HandoffRunner(
         if (receiving == null || target == null) {
             finish(current.id)
             chatEnv.toast("받을 세션이 닫혔거나 AI 연결이 없어 인수인계를 보내지 않았습니다", true)
+            if (previous != null) chat.sendNextInQueue(current.id, previous)
             return
         }
         val connections = chatEnv.connectionList()

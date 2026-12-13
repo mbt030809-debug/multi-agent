@@ -254,7 +254,8 @@ object AiApiClient {
         systemPrompt: String = "",
         requestId: String = "",
         reattach: Boolean = false,
-        noShip: Boolean = false
+        noShip: Boolean = false,
+        newConversation: Boolean = false
     ): AiReply = withContext(Dispatchers.IO) {
         if (connection.kind != ConnectionKind.TERMUX_CLI &&
             connection.kind != ConnectionKind.REMOTE_CONTROL &&
@@ -272,7 +273,7 @@ object AiApiClient {
                 ConnectionKind.OPENAI_API -> sendOpenAi(connection, history, userMessage, effort, systemPrompt)
                 ConnectionKind.GEMINI_API -> sendGemini(connection, history, userMessage, effort, systemPrompt)
                 ConnectionKind.TERMUX_CLI -> sendTermuxCli(connection, userMessage)
-                ConnectionKind.REMOTE_CONTROL -> sendRemoteControl(connection, history, userMessage, sessionId, cwd, cliSessionId, effort, skipPermissions, systemPrompt, requestId, reattach, noShip)
+                ConnectionKind.REMOTE_CONTROL -> sendRemoteControl(connection, history, userMessage, sessionId, cwd, cliSessionId, effort, skipPermissions, systemPrompt, requestId, reattach, noShip, newConversation)
                 else -> AiReply(text = "", error = "지원하지 않는 연결 형식입니다.")
             }
         } catch (e: CancellationException) {
@@ -590,8 +591,12 @@ object AiApiClient {
         systemPrompt: String = "",
         requestId: String = "",
         reattach: Boolean = false,
-        noShip: Boolean = false
+        noShip: Boolean = false,
+        newConversation: Boolean = false
     ): AiReply {
+        // 새 대화면 예전 CLI 대화로 이어 가거나(cli_session_id) 그 기록으로 복구하지 않음.
+        // 예전 버그로 mbta 세션 ID 가 cliSessionId 에 저장된 세션은 그 값을 보내지 않음 (브릿지가 앱 값을 우선하므로 --resume 이 실패함)
+        val resumeCliId = if (newConversation || cliSessionId == sessionId) "" else cliSessionId
         val url = connection.endpointUrl.ifBlank { defaultEndpointFor(ConnectionKind.REMOTE_CONTROL) }
         val lowerUrl = url.lowercase()
         val isLocalBridge = (lowerUrl.contains("127.0.0.1:8765/agy") || lowerUrl.contains("127.0.0.1:8765/claude") ||
@@ -619,9 +624,11 @@ object AiApiClient {
             if (sessionId.isNotBlank()) {
                 put("mbta_session_id", JsonPrimitive(sessionId))
             }
-            if (cliSessionId.isNotBlank()) {
-                put("cli_session_id", JsonPrimitive(cliSessionId))
+            if (resumeCliId.isNotBlank()) {
+                put("cli_session_id", JsonPrimitive(resumeCliId))
             }
+            // 브릿지(v38~)가 기억한 대화 연결을 지우고 --resume 없이 새로 시작
+            if (newConversation) put("new_conversation", JsonPrimitive(true))
             if (cwd.isNotBlank()) {
                 put("cwd", JsonPrimitive(cwd))
             }
@@ -648,7 +655,7 @@ object AiApiClient {
         if (isLocalBridge) {
             // 이어받기: 이미 브릿지에서 돌고 있는 작업(request_id)에 다시 붙음. 새로 시작하지 않음
             if (reattach && requestId.isNotBlank()) {
-                return pollBridgeJob("request_id=${java.net.URLEncoder.encode(requestId, "UTF-8")}", sessionId, cliSessionId, history, bridgeEndpoint, detachOnCancel = true)
+                return pollBridgeJob("request_id=${java.net.URLEncoder.encode(requestId, "UTF-8")}", sessionId, resumeCliId, history, bridgeEndpoint, detachOnCancel = true)
             }
             when (val start = startBridgeJobWaitingIfBusy(payload)) {
                 is JobStart.Failed -> return AiReply(text = "", error = start.error)
@@ -656,7 +663,7 @@ object AiApiClient {
                     // request_id 를 돌려주는 브릿지(v11~)는 그 값으로, 아니면 job_id 로 조회
                     val query = if (start.pollByRequest) "request_id=${java.net.URLEncoder.encode(start.requestId, "UTF-8")}" else "job_id=${start.jobId}"
                     // 요청 ID 를 붙여 보낸 작업은 앱 화면이 사라져도(다시 시작 등) 중지하지 않고 다시 붙을 수 있게 둠. 사용자가 누른 중지는 따로 브릿지에 전달됨
-                    return pollBridgeJob(query, sessionId, cliSessionId, history, bridgeEndpoint, detachOnCancel = requestId.isNotBlank())
+                    return pollBridgeJob(query, sessionId, resumeCliId, history, bridgeEndpoint, detachOnCancel = requestId.isNotBlank())
                 }
                 JobStart.Busy -> return AiReply(text = "", error = "이 세션의 앞 작업이 끝나지 않아 보내지 못했습니다. (busy)")
                 JobStart.Unsupported -> Unit // 작업 API 가 없는 아주 오래된 브릿지만 아래 직접 호출로 보냄
@@ -827,9 +834,9 @@ object AiApiClient {
                     val inTok = pollResult["input_tokens"]?.jsonPrimitive?.longOrNull ?: 0L
                     val outTok = pollResult["output_tokens"]?.jsonPrimitive?.longOrNull ?: 0L
                     val served = pollResult["model"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    // OpenCode 는 실제 CLI 세션 ID(cli_session_id)를 따로 준다. 없으면 예전처럼 session_id 사용
-                    val sid = pollResult["cli_session_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
-                        ?: pollResult["session_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    // 실제 CLI 대화 ID 는 cli_session_id 에만 있음. 작업의 session_id 는 브릿지가 mbta 세션 ID 로 덮으므로
+                    // 쓰지 않음 (그 값을 cliSessionId 로 저장하면 새로고침·재개·job not found 복구가 깨짐)
+                    val sid = bridgeCliSessionId(pollResult, sessionId)
                     return AiReply(text = text, inputTokens = inTok, outputTokens = outTok, servedModel = served, cliSessionId = sid)
                 } else if (status == "error") {
                     finished = true
@@ -854,6 +861,12 @@ object AiApiClient {
         } finally {
             if (!finished && !detachOnCancel) cancelBridgeSession(sessionId)
         }
+    }
+
+    /** 작업 결과에서 저장할 CLI 대화 ID. cli_session_id 만 보고, mbta 세션 ID 와 같으면 버림 (예전 브릿지) */
+    internal fun bridgeCliSessionId(result: JsonObject, mbtaSessionId: String): String {
+        val sid = result["cli_session_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        return if (sid == mbtaSessionId) "" else sid
     }
 
     private fun extractError(bodyStr: String): String {
