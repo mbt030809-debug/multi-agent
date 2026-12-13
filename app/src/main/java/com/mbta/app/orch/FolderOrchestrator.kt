@@ -559,7 +559,7 @@ class FolderOrchestrator(
         val enabled = env.enabledConnections()
         val folderKey = mainSession.groupFolderKey()
         var workers = repo.sessions.filter {
-            !it.isFolderMain && it.id != mainSession.id && it.groupFolderKey() == folderKey && folderKey.isNotBlank()
+            !it.isFolderMain && !it.archived && it.id != mainSession.id && it.groupFolderKey() == folderKey && folderKey.isNotBlank()
         }
         val sessionProject = env.projectFor(mainSession)
         val effectiveDir = mainSession.effectiveWorkDir(sessionProject.workDir)
@@ -953,6 +953,21 @@ class FolderOrchestrator(
                                     val modelFinal = modelWithEffort(worker.selectedModel, worker.selectedEffort, availableModelsFor(wConn))
                                     val effWConn = if (modelFinal.isNotBlank()) wConn.copy(model = modelFinal) else wConn
                                     val wDir = worker.effectiveWorkDir(effectiveDir)
+                                    val planId = "${placeholderId.takeLast(8)}_${item.stepId.ifBlank { worker.id.take(6) }}"
+                                    val savedPlan = PlanFileStore.writePlan(
+                                        wDir,
+                                        TaskPlan(
+                                            id = planId,
+                                            title = item.role.ifBlank { worker.title },
+                                            goal = item.task,
+                                            verify = VerifyLevel.TEST
+                                        )
+                                    )
+                                    val taskBody = if (savedPlan != null) {
+                                        PlanFileStore.formatWorkerDirective(PlanFileStore.relativePath(planId), item.task, VerifyLevel.TEST)
+                                    } else {
+                                        item.task
+                                    }
                                     val isCliW = wConn.kind == ConnectionKind.REMOTE_CONTROL || wConn.kind == ConnectionKind.TERMUX_CLI
                                     // API 서브도 메인처럼 전역 규칙을 받음 (웹·CLI 는 자기 설정 파일·대화에서 읽음)
                                     val wRules = if (!isWebW && !isCliW) suspendRunCatching { env.fetchGlobalRules() }.getOrDefault("").trim() else ""
@@ -964,7 +979,7 @@ class FolderOrchestrator(
                                         // 압축 뒤 첫 작업이면(웹·브리지) 압축 요약을 붙이고 새 대화로 시작
                                         prompt = (if (worker.carryTranscript) HandoffText.carryBlock(wHistory) else "") +
                                             (if (worker.freshConversation && (isWebW || wConn.kind == ConnectionKind.REMOTE_CONTROL)) com.mbta.app.chat.ContextCompaction.carryBlock(worker.messages) else "") +
-                                            item.task + SUB_GUARD_RULE + SUB_VERDICT_RULE,
+                                            taskBody + SUB_GUARD_RULE + SUB_VERDICT_RULE,
                                         webKey = webSessionKey(effWConn.id, worker.id),
                                         conversationUrl = worker.webConversationUrl,
                                         webModel = worker.selectedModel,
@@ -1035,6 +1050,9 @@ class FolderOrchestrator(
                                         resultText = reply.text.ifBlank { "(응답 없음)" }
                                         // 서브 스스로 막힘·실패로 판정하면 완료로 보이지 않게
                                         if (subVerdict(reply.text) in setOf("막힘", "실패")) finalStatus = "error"
+                                    }
+                                    if (savedPlan != null) {
+                                        PlanFileStore.appendSection(wDir, planId, "구현 결과 ($finalStatus)", resultText.take(1500))
                                     }
                                     val finalMsg = ChatMessage(
                                         id = wPhId,

@@ -11,7 +11,8 @@ import org.json.JSONObject
 object FlowPatchParser {
     fun prompt(chart: FlowChart?): String = buildString {
         append("[프로젝트 흐름 차트]\n")
-        val steps = chart?.steps.orEmpty()
+        val steps = chart?.activeSteps().orEmpty()
+        val archivedCount = chart?.archivedSteps()?.size ?: 0
         if (steps.isEmpty()) {
             append("아직 없습니다. 프로젝트 전체를 큰 단계 4~8개로 만들어 chart.add 에 넣으세요. 이미 끝난 단계는 \"done\":true 를 붙이세요.\n")
         } else {
@@ -26,11 +27,12 @@ object FlowPatchParser {
                 if (s.after.isNotEmpty()) append(" | 앞 단계: ").append(s.after.joinToString(","))
                 append('\n')
             }
-            append("프로젝트 흐름은 작업 진행에 따라 유기적으로 갱신합니다(추가·이름변경·연결수정). 바뀌는 것만 보내세요.\n")
+            if (archivedCount > 0) append("(완료 보관된 이전 단계: ").append(archivedCount).append("개)\n")
+            append("프로젝트 흐름은 작업 진행에 따라 유기적으로 갱신합니다(추가·이름변경·연결수정·완료단계 archive). 바뀌는 것만 보내세요.\n")
         }
-        append("단계는 기능·목표 같은 큰 단위이며 파일 하나 고치는 세부 작업은 단계가 아닙니다. 전체 최대 12개.\n")
+        append("단계는 기능·목표 같은 큰 단위이며 파일 하나 고치는 세부 작업은 단계가 아닙니다. 활성 단계 최대 12개.\n")
         append("각 assignment 에는 해당하는 단계의 id 를 \"stepId\" 로 넣으세요.\n")
-        append("\"chart\" 형식: {\"add\":[{\"id\":\"s1\",\"title\":\"단계 이름\",\"after\":[]}],\"rename\":[{\"id\":\"s1\",\"title\":\"새 이름\"}],\"link\":[{\"id\":\"s2\",\"after\":[\"s1\"]}]}")
+        append("\"chart\" 형식: {\"add\":[{\"id\":\"s1\",\"title\":\"단계 이름\",\"after\":[]}],\"rename\":[{\"id\":\"s1\",\"title\":\"새 이름\"}],\"link\":[{\"id\":\"s2\",\"after\":[\"s1\"]}],\"archive\":[\"s1\"]}")
     }
 
     /** "chart" 가 없거나 깨졌으면 빈 변경 */
@@ -44,7 +46,8 @@ object FlowPatchParser {
                 FlowNewStep(it.optString("id"), it.optString("title"), it.optJSONArray("after").strings(), it.optBoolean("done"))
             },
             rename = chart.objects("rename").associate { it.optString("id") to it.optString("title") },
-            link = chart.objects("link").associate { it.optString("id") to it.optJSONArray("after").strings() }
+            link = chart.objects("link").associate { it.optString("id") to it.optJSONArray("after").strings() },
+            archive = chart.optJSONArray("archive").strings()
         )
     }
 

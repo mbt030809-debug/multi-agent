@@ -138,9 +138,12 @@ internal fun FlowChartPanel(
     val ownerIdOf = { step: FlowStep -> flowStepOwner(step, sessionTitles.keys) }
     var zoomed by remember { mutableStateOf(false) }
     var overflow by remember { mutableStateOf(false) }
+    var showArchived by remember { mutableStateOf(false) }
+    val archivedCount = chart.archivedSteps().size
+    val visibleChart = if (showArchived || archivedCount == 0) chart else chart.activeChart()
     val stamp = formatFlowTime(chart.updatedAt)
-    val running = chart.steps.firstOrNull { it.status() == FlowStatus.RUNNING }
-    val attention = chart.steps.firstOrNull { it.status() == FlowStatus.ATTENTION }
+    val running = visibleChart.steps.firstOrNull { it.status() == FlowStatus.RUNNING }
+    val attention = visibleChart.steps.firstOrNull { it.status() == FlowStatus.ATTENTION }
     Surface(
         shape = RoundedCornerShape(9.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -152,9 +155,9 @@ internal fun FlowChartPanel(
                 modifier = Modifier.fillMaxWidth().clickable { onToggle() }.padding(horizontal = 8.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val done = chart.steps.count { it.status() == FlowStatus.DONE }
+                val done = visibleChart.steps.count { it.status() == FlowStatus.DONE }
                 Text(
-                    "${if (collapsed) "▶" else "▼"} 프로젝트 흐름 $done/${chart.steps.size}",
+                    "${if (collapsed) "▶" else "▼"} 프로젝트 흐름 $done/${visibleChart.steps.size}",
                     fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold
                 )
                 val note = running?.let { "진행: ${it.title}" } ?: attention?.let { "확인 필요: ${it.title}" }
@@ -166,6 +169,13 @@ internal fun FlowChartPanel(
                 if (stamp.isNotEmpty()) {
                     Text(stamp, fontSize = 9.sp, lineHeight = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                if (!collapsed && archivedCount > 0) {
+                    Text(
+                        if (showArchived) "보관 접기" else "보관 $archivedCount",
+                        fontSize = 10.sp, lineHeight = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.clickable { showArchived = !showArchived }.padding(start = 8.dp)
+                    )
+                }
                 if (!collapsed) {
                     Text(
                         if (overflow) "전체 보기" else "확대", fontSize = 10.sp, lineHeight = 14.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold,
@@ -175,7 +185,7 @@ internal fun FlowChartPanel(
             }
             if (!collapsed) {
                 FlowGraph(
-                    chart, ownerLabel, ownerIdOf, unreadDoneIds, focusId = (running ?: attention)?.id, capped = true,
+                    visibleChart, ownerLabel, ownerIdOf, unreadDoneIds, focusId = (running ?: attention)?.id, capped = true,
                     // 차트 위에 두 손가락을 대면 확대 창이 열림 (이벤트를 가로채지 않아 단계 누르기·스크롤은 그대로)
                     modifier = Modifier.pointerInput(Unit) {
                         awaitEachGesture {

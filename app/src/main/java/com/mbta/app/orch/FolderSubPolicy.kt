@@ -139,3 +139,37 @@ fun collectFolderErrorRetryTargets(
     val fallbackSubs = errorSubs.filter { it.id !in coveredSubIds }
     return FolderErrorRetryTargets(main, stepIds, fallbackSubs)
 }
+
+/** 완료 서브 자동 아카이브 결과 */
+data class FolderSubArchiveResult(
+    val sessions: List<AgentSession>,
+    val archivedIds: Set<String>
+)
+
+/**
+ * 취합·평가가 완료된 오케 서브 세션을 자동 아카이브한다(핀 고정·진행 중·오류·폴더 메인 제외).
+ * 매 작업마다 새 서브 세션을 열어도 폴더 탭 목록이 무한정 쌓이지 않게 유지한다.
+ */
+fun archiveCompletedFolderSubs(
+    sessions: List<AgentSession>,
+    folderKey: String,
+    candidateIds: Set<String>,
+    isBusy: (String) -> Boolean
+): FolderSubArchiveResult {
+    val norm = normalizedFolderKey(folderKey)
+    if (norm.isBlank() || candidateIds.isEmpty()) return FolderSubArchiveResult(sessions, emptySet())
+    val toArchive = sessions.filter { s ->
+        s.id in candidateIds &&
+            !s.isFolderMain &&
+            !s.isPinned &&
+            !s.archived &&
+            s.groupFolderKey() == norm &&
+            !isBusy(s.id) &&
+            s.messages.lastOrNull()?.isError != true
+    }.map { it.id }.toSet()
+    if (toArchive.isEmpty()) return FolderSubArchiveResult(sessions, emptySet())
+    return FolderSubArchiveResult(
+        sessions = sessions.map { if (it.id in toArchive) it.copy(archived = true) else it },
+        archivedIds = toArchive
+    )
+}

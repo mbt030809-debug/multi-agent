@@ -200,7 +200,7 @@ fun MainScreen(
     var expandedFolderKey by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     // 앱을 켠 직후 여는 창: 오케 폴더의 메인창(저장된 폴더 키, 또는 세션 화면에 보일 세션이 오케 폴더의 메인·서브일 때). 그 밖에는 세션 화면
     var activeFolderKey by remember {
-        val shown = sessionRepo.sessions.filter { s -> !s.isFolderMain && connections.any { c -> c.enabled && c.id == s.connectionId } }
+        val shown = sessionRepo.sessions.filter { s -> !s.isFolderMain && !s.archived && connections.any { c -> c.enabled && c.id == s.connectionId } }
         mutableStateOf(startupFolderKey(store.loadActiveFolderKey(), store.loadActiveSessionId(), sessionRepo.sessions, shown))
     }
     // 폴더 메인창을 보고 있는지 저장 (다음 실행에서 같은 창을 열기 위함)

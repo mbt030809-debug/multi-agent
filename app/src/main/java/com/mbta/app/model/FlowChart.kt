@@ -40,7 +40,9 @@ data class FlowStep(
     /** 이 단계가 마지막으로 바뀐 시각(ms). 0 이면 모름(예전 저장분) */
     val updatedAt: Long = 0L,
     /** 실패해서 앱이 자동으로 한 번 다시 보냈음 (다시 실패하면 사용자가 터치로 재시도). 단계가 완료되거나 사용자가 다시 보내면 풀림 */
-    val autoRetried: Boolean = false
+    val autoRetried: Boolean = false,
+    /** 완료 후 정리(아카이브)된 단계 여부. 기본 흐름도에서 접어 두고 활성 단계만 표시한다 */
+    val archived: Boolean = false
 ) {
     /**
      * 단계 상태. 최신 실행(마지막 기록의 runId)이 모두 끝났으면 그보다 앞선 실행의 기록은 셈하지 않음(최신 실행이 성공하면 앞선 실패·정지는 정리됨).
@@ -69,13 +71,14 @@ data class FlowStep(
 
 data class FlowNewStep(val id: String, val title: String, val after: List<String> = emptyList(), val done: Boolean = false)
 
-/** 메인 AI 가 보내는 바꿀 것. 삭제는 없음 */
+/** 메인 AI 가 보내는 유기적 흐름 변경. 완료 단계는 archive 로 접어 새 단계 공간을 확보한다 */
 data class FlowPatch(
     val add: List<FlowNewStep> = emptyList(),
     val rename: Map<String, String> = emptyMap(),
-    val link: Map<String, List<String>> = emptyMap()
+    val link: Map<String, List<String>> = emptyMap(),
+    val archive: List<String> = emptyList()
 ) {
-    val isEmpty: Boolean get() = add.isEmpty() && rename.isEmpty() && link.isEmpty()
+    val isEmpty: Boolean get() = add.isEmpty() && rename.isEmpty() && link.isEmpty() && archive.isEmpty()
 }
 
 @Serializable
@@ -91,15 +94,28 @@ data class FlowChart(val steps: List<FlowStep> = emptyList(), val updatedAt: Lon
 
     fun step(id: String): FlowStep? = steps.find { it.id == id }
 
-    /** 잘못된 항목(중복·없는 id, 순환, 개수 초과)은 그 항목만 무시 */
+    fun activeSteps(): List<FlowStep> = steps.filterNot { it.archived }
+
+    fun archivedSteps(): List<FlowStep> = steps.filter { it.archived }
+
+    fun activeChart(): FlowChart = copy(steps = activeSteps())
+
+    fun archiveStep(id: String, now: Long = System.currentTimeMillis()): FlowChart =
+        stamped(change(id) { it.copy(archived = true) }, now)
+
+    fun unarchiveStep(id: String, now: Long = System.currentTimeMillis()): FlowChart =
+        stamped(change(id) { it.copy(archived = false) }, now)
+
+    /** 잘못된 항목(중복·없는 id, 순환, 활성 개수 초과)은 그 항목만 무시 */
     fun apply(patch: FlowPatch, now: Long = System.currentTimeMillis()): FlowChart {
         val first = steps.isEmpty()
-        val next = steps.toMutableList()
+        val archiveSet = patch.archive.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val next = steps.map { if (it.id in archiveSet) it.copy(archived = true) else it }.toMutableList()
         val added = mutableListOf<FlowNewStep>()
         patch.add.forEach { n ->
             val id = n.id.trim()
             val title = n.title.trim().take(FLOW_TITLE_MAX)
-            if (id.isEmpty() || title.isEmpty() || next.size >= FLOW_MAX_STEPS || next.any { it.id == id }) return@forEach
+            if (id.isEmpty() || title.isEmpty() || next.count { !it.archived } >= FLOW_MAX_STEPS || next.any { it.id == id }) return@forEach
             next.add(FlowStep(id = id, title = title, doneAtStart = first && n.done))
             added.add(n.copy(id = id))
         }
