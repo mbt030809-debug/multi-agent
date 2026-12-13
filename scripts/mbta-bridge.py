@@ -548,13 +548,24 @@ def remember_session_id(session_key, sid):
 
 
 def extract_json_payload(stdout_text):
+    first = None
+    last_result = None
     for line in stdout_text.splitlines():
         s = line.strip()
         if s.startswith("{") and s.endswith("}"):
             try:
-                return json.loads(s)
+                obj = json.loads(s)
             except Exception:
-                pass
+                continue
+            if first is None:
+                first = obj
+            # stream-json 출력은 훅·init 이벤트가 앞에 오고 답은 마지막 type=result 줄에 있음
+            if isinstance(obj, dict) and obj.get("type") == "result":
+                last_result = obj
+    if last_result is not None:
+        return last_result
+    if first is not None:
+        return first
     idx = stdout_text.find("{")
     if idx != -1:
         try:
