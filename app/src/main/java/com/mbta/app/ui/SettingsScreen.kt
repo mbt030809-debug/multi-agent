@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Refresh
@@ -802,11 +803,14 @@ fun SettingsScreen(
                 var bridgeVersions by remember { mutableStateOf<TermuxRemote.BridgeVersions?>(null) }
                 var bridgeUpdating by remember { mutableStateOf(false) }
                 var confirmBridgeUpdate by remember { mutableStateOf(false) }
+                var confirmBridgePull by remember { mutableStateOf(false) }
+                var latestBridge by remember { mutableStateOf<Int?>(null) }
                 var bridgeUpdateMessage by remember { mutableStateOf<String?>(null) }
                 suspend fun refreshBridgeInfo() {
                     bridgeVersion = GitBridgeClient.fetchBridgeVersion()
                     bridgeChecked = true
                     bridgeVersions = if (TermuxRemote.hasPermission(context)) TermuxRemote.bridgeVersions(context).getOrNull() else null
+                    latestBridge = AppUpdater.fetchLatestBridgeVersion()
                 }
                 LaunchedEffect(Unit) { refreshBridgeInfo() }
                 if (confirmBridgeUpdate) {
@@ -836,6 +840,32 @@ fun SettingsScreen(
                     )
                 }
 
+                if (confirmBridgePull) {
+                    AlertDialog(
+                        onDismissRequest = { confirmBridgePull = false },
+                        title = { Text("브릿지 업데이트") },
+                        text = {
+                            val target = latestBridge?.let { " (원격 v$it)" } ?: ""
+                            Text("Termux 의 MbtA 저장소를 원격 main 으로 받고$target, 브릿지가 바뀌었으면 다시 시작합니다.\nmain 이 아닌 브랜치면 main 으로 바꿉니다 (원래 브랜치는 남음). 로컬 변경이 있으면 받지 않습니다.\n다시 시작하면 실행 중인 Claude Code·agy 작업은 끊깁니다.")
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                confirmBridgePull = false
+                                bridgeUpdating = true
+                                bridgeUpdateMessage = null
+                                bridgeScope.launch {
+                                    val result = TermuxRemote.updateBridge(context)
+                                    bridgeUpdateMessage = result.getOrElse { it.message ?: "브릿지 업데이트 실패" }
+                                    android.widget.Toast.makeText(context, bridgeUpdateMessage, android.widget.Toast.LENGTH_LONG).show()
+                                    refreshBridgeInfo()
+                                    bridgeUpdating = false
+                                }
+                            }) { Text("업데이트") }
+                        },
+                        dismissButton = { TextButton(onClick = { confirmBridgePull = false }) { Text("취소") } }
+                    )
+                }
+
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
@@ -849,11 +879,13 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             val v = bridgeVersion
+                            val latest = latestBridge
                             val ok = bridgeChecked && v != null && v >= GitBridgeClient.MIN_BRIDGE_VERSION
                             val badgeText = when {
                                 !bridgeChecked -> "확인 중"
                                 v == null -> "미실행"
                                 v < GitBridgeClient.MIN_BRIDGE_VERSION -> "v$v (구버전)"
+                                latest != null && latest > maxOf(v, bridgeVersions?.disk ?: 0) -> "v$v → v$latest 받기 가능"
                                 bridgeVersions?.updatable == true -> "v$v → v${bridgeVersions?.disk} 업데이트 가능"
                                 else -> "v$v"
                             }
@@ -862,6 +894,13 @@ fun SettingsScreen(
                                 SettingsStatusBadge(badgeText, ok = ok)
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { confirmBridgePull = true },
+                                    enabled = !bridgeUpdating,
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Default.Download, contentDescription = "브릿지 업데이트", modifier = Modifier.size(18.dp))
+                                }
                                 IconButton(
                                     onClick = { confirmBridgeUpdate = true },
                                     enabled = !bridgeUpdating,

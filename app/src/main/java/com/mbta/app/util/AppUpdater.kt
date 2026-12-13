@@ -30,6 +30,11 @@ object AppUpdater {
     private const val LATEST_RELEASE_API =
         "https://api.github.com/repos/mbt030809-debug/multi-agent/releases/latest"
 
+    /** 원격 main 의 브릿지 스크립트. 첫 부분의 BRIDGE_VERSION 만 읽음 */
+    private const val MAIN_BRIDGE_RAW =
+        "https://raw.githubusercontent.com/mbt030809-debug/multi-agent/main/scripts/mbta-bridge.py"
+    private val BRIDGE_VERSION_LINE = Regex("^BRIDGE_VERSION\\s*=\\s*(\\d+)")
+
     private val json = Json { ignoreUnknownKeys = true }
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -43,6 +48,18 @@ object AppUpdater {
     }
 
     fun isNewerVersion(remote: String, current: String): Boolean = VersionCompare.isNewer(remote, current)
+
+    /** 원격 main 의 브릿지 버전 (설정의 브릿지 업데이트 표시). 확인하지 못하면 null */
+    suspend fun fetchLatestBridgeVersion(): Int? = withContext(Dispatchers.IO) {
+        runCatching {
+            client.newCall(Request.Builder().url(MAIN_BRIDGE_RAW).build()).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val src = resp.body?.source() ?: return@use null
+                generateSequence { src.readUtf8Line() }.take(200)
+                    .firstNotNullOfOrNull { BRIDGE_VERSION_LINE.find(it)?.groupValues?.get(1)?.toIntOrNull() }
+            }
+        }.getOrNull()
+    }
 
     suspend fun checkLatestRelease(context: Context): UpdateInfo? = withContext(Dispatchers.IO) {
         runCatching {

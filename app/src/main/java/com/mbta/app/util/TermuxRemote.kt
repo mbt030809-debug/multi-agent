@@ -112,6 +112,18 @@ object TermuxRemote {
     /** 최신이어도 브릿지를 끄고 다시 켬 (설정의 재실행 버튼). 진행 중인 작업은 끊김 */
     suspend fun restartBridge(context: Context): Result<String> = runScript(context, "mbta-bridge.sh", "restart")
 
+    /**
+     * 브릿지가 든 저장소(~/MbtA 등)를 원격 main 으로 받고, 브릿지 스크립트가 바뀌었으면 다시 켬.
+     * main 이 아니면 main 으로 바꾸고(원래 브랜치는 남음), 로컬 변경이 있으면 받지 않음. 새 브릿지가 안 켜지면 스크립트가 되돌림.
+     * 성공하면 결과 한 줄 (예: "브릿지 v38 → v39")
+     */
+    suspend fun updateBridge(context: Context): Result<String> =
+        runScriptWith(context, "mbta-bridge.sh", arrayOf("update")) { out ->
+            out.lines().lastOrNull { it.startsWith(UPDATE_PREFIX) }?.removePrefix(UPDATE_PREFIX)?.trim()
+        }
+
+    private const val UPDATE_PREFIX = "update: "
+
     /** 떠 있는 브릿지 버전과 디스크의 브릿지 스크립트 버전 (0 이면 없음) */
     data class BridgeVersions(val running: Int, val disk: Int) {
         /** 디스크 스크립트가 더 새로워 업데이트(재시작)할 수 있음 */
