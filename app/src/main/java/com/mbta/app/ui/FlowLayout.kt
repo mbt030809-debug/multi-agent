@@ -2,6 +2,7 @@ package com.mbta.app.ui
 
 import androidx.compose.ui.graphics.Color
 import com.mbta.app.model.AiConnection
+import com.mbta.app.model.FlowChart
 import com.mbta.app.model.FlowStep
 import java.text.SimpleDateFormat
 import java.util.Date
