@@ -477,8 +477,9 @@ fun MainScreen(
         override fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) =
             onNotifyEvent(sessionId, title, body, isUrgent, actions)
         override fun recordReplyUsage(conn: AiConnection, reply: AgentReply) = recordUsage(conn, reply)
+        // 큐에서 꺼낸 글은 남은 큐 뒤로 다시 서지 않게 바로 보냄
         override fun sendNextQueued(session: AgentSession, conn: AiConnection, prompt: String) =
-            chatRunner.send(session, conn, prompt)
+            chatRunner.sendQueued(session, conn, prompt)
         override fun isOnline(): Boolean = runCatching {
             val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
             cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
@@ -498,16 +499,18 @@ fun MainScreen(
         gateway = gateway,
         scope = scope,
         // Termux 연결은 보낸 글을 셸 명령으로 실행하므로 요약을 맡기지 않음 (없으면 로컬 압축)
+        // 압축은 오래 걸릴 수 있으므로 만든 때의 목록이 아니라 부를 때의 최신 연결 목록을 읽음
         connectionFor = { sess ->
-            enabledConnections.find { it.id == sess.connectionId && it.kind != ConnectionKind.TERMUX_CLI }
-                ?: enabledConnections.firstOrNull { it.kind != ConnectionKind.TERMUX_CLI }
+            val live = connections.filter { it.enabled }
+            live.find { it.id == sess.connectionId && it.kind != ConnectionKind.TERMUX_CLI }
+                ?: live.firstOrNull { it.kind != ConnectionKind.TERMUX_CLI }
         },
         workDirFor = { sess -> sess.worktreePath.ifBlank { projectOf(sess).workDir } },
         toast = { msg, long -> showToast(msg, long) },
         onFinished = { sid ->
             // 압축 중에 보관된 글을 이어 보냄
             val sess = sessions.find { it.id == sid }
-            val c = sess?.let { s -> enabledConnections.find { it.id == s.connectionId } }
+            val c = sess?.let { s -> connections.find { it.enabled && it.id == s.connectionId } }
             if (c != null) chatRunner.sendNextInQueue(sid, c)
         },
         releaseWeb = { key ->
@@ -653,6 +656,8 @@ fun MainScreen(
             if (conn != null) { chatRunner.reattach(sess, conn); attached++ }
         }
         android.util.Log.i("MbtARefresh", "되받기: 대기 ${pending.size}개 중 ${attached}개 시도 (연결 ${connections.size}개, 복귀 $returnCount)")
+        // 되살린 대기열을 이어 보냄 (되받을 세션·전송 중인 세션은 건너뜀)
+        chatRunner.drainRestoredQueues()
     }
 
     // 재접속이 일시 실패해 요청 ID 가 남은 세션은 열 때마다 다시 붙음 (이미 붙는 중이면 무시)

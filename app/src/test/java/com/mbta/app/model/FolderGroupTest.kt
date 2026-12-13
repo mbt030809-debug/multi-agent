@@ -46,6 +46,18 @@ class FolderGroupTest {
     }
 
     @Test
+    fun reorderKeepsFolderMainsThatAreNotShownInTheList() {
+        val main = AgentSession(id = "m", title = "메인", workDir = "~/MbtA", isFolderMain = true)
+        val s1 = AgentSession(id = "1", title = "단독", workDir = "~/a")
+        val s2 = AgentSession(id = "2", title = "폴더1", workDir = "~/MbtA")
+        val s3 = AgentSession(id = "3", title = "폴더2", workDir = "~/MbtA")
+
+        val moved = reorderSessionsByNavKey(listOf(main, s1, s2, s3), "s:1", "f:~/MbtA")
+        assertEquals(setOf("m", "1", "2", "3"), moved.map { it.id }.toSet())
+        assertEquals(4, moved.size)
+    }
+
+    @Test
     fun sortModesAndPinnedOrderWorkCorrectly() {
         val a = AgentSession(id = "a", title = "다", createdAt = 100L)
         val b = AgentSession(id = "b", title = "가", createdAt = 200L, pinnedOrder = 20L)

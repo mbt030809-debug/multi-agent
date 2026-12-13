@@ -608,7 +608,10 @@ class FolderOrchestrator(
                     val live = repo.sessions.find { it.id == mainSession.id } ?: mainSession
                     // 다른 AI 로 바꾼 뒤 첫 요청: 새 AI 가 앞 대화를 모르므로 이번 지시 전 대화 원문을 붙임
                     val carry = live.carryTranscript
-                    val prompt = if (carry) HandoffText.carryBlock(baseHistory) + promptIn else promptIn
+                    // 압축·대화 비우기 뒤 첫 요청: 웹 창·브리지 대화를 새로 시작하고, history 를 안 읽는 웹·브리지에는 압축 요약을 붙임
+                    val fresh = live.freshConversation
+                    val freshCarry = if (fresh && (isWebMain || effectiveMainConn.kind == ConnectionKind.REMOTE_CONTROL)) com.mbta.app.chat.ContextCompaction.carryBlock(live.messages) else ""
+                    val prompt = (if (carry) HandoffText.carryBlock(baseHistory) else "") + freshCarry + promptIn
                     val reqId = if (!isWebMain && effectiveMainConn.kind == ConnectionKind.REMOTE_CONTROL) "req_${UUID.randomUUID()}" else ""
                     if (reqId.isNotBlank()) repo.updateSession(mainSession.id) { it.copy(pendingRequestId = reqId) }
                     val mainReq = AgentRequest(
@@ -626,7 +629,8 @@ class FolderOrchestrator(
                         cliSessionId = live.cliSessionId,
                         effort = mainSession.selectedEffort,
                         skipPermissions = mainSession.skipPermissions,
-                        systemPrompt = mainRules
+                        systemPrompt = mainRules,
+                        newConversation = fresh
                     )
                     val mainListener = object : AgentListener {
                         override fun onNotice(message: String, long: Boolean) = env.toast(message, long)
@@ -642,6 +646,7 @@ class FolderOrchestrator(
                     }
                     if (reqId.isNotBlank()) repo.updateSession(mainSession.id) { it.copy(pendingRequestId = "") }
                     if (carry && reply.error == null && !reply.heldForQuestion) repo.updateSession(mainSession.id) { it.copy(carryTranscript = false) }
+                    if (fresh && reply.error == null && !reply.heldForQuestion) repo.updateSession(mainSession.id) { it.copy(freshConversation = false) }
                     env.recordReplyUsage(effectiveMainConn, reply)
                     totalIn += reply.inputTokens
                     totalOut += reply.outputTokens
@@ -903,7 +908,10 @@ class FolderOrchestrator(
                                         requestId = wReqId,
                                         // 끝에 판정 줄을 쓰게 해 메인이 취합 때 완료·막힘·실패를 구분
                                         // 다른 AI 로 바꾼 뒤 첫 작업이면 앞 대화 원문을 붙임
-                                        prompt = (if (worker.carryTranscript) HandoffText.carryBlock(wHistory) else "") + item.task + SUB_GUARD_RULE + SUB_VERDICT_RULE,
+                                        // 압축 뒤 첫 작업이면(웹·브리지) 압축 요약을 붙이고 새 대화로 시작
+                                        prompt = (if (worker.carryTranscript) HandoffText.carryBlock(wHistory) else "") +
+                                            (if (worker.freshConversation && (isWebW || wConn.kind == ConnectionKind.REMOTE_CONTROL)) com.mbta.app.chat.ContextCompaction.carryBlock(worker.messages) else "") +
+                                            item.task + SUB_GUARD_RULE + SUB_VERDICT_RULE,
                                         webKey = webSessionKey(effWConn.id, worker.id),
                                         conversationUrl = worker.webConversationUrl,
                                         webModel = worker.selectedModel,
@@ -915,7 +923,8 @@ class FolderOrchestrator(
                                         effort = worker.selectedEffort,
                                         skipPermissions = worker.skipPermissions,
                                         noShip = true,
-                                        systemPrompt = wRules
+                                        systemPrompt = wRules,
+                                        newConversation = worker.freshConversation
                                     )
                                     // 웹 질문 카드는 그 세션 화면과 폴더 메인창의 질문창에 띄움 (일반 대화와 같은 방식)
                                     val wListener = object : AgentListener {
@@ -945,6 +954,9 @@ class FolderOrchestrator(
                                     env.recordReplyUsage(effWConn, reply)
                                     if (worker.carryTranscript && reply.error == null && !reply.heldForQuestion) {
                                         repo.updateSession(worker.id) { it.copy(carryTranscript = false) }
+                                    }
+                                    if (worker.freshConversation && reply.error == null && !reply.heldForQuestion) {
+                                        repo.updateSession(worker.id) { it.copy(freshConversation = false) }
                                     }
                                     if (reply.heldForQuestion) {
                                         // 앞서 남은 질문 카드에 답이 없어 보내지 못함 → 완료로 보지 않음

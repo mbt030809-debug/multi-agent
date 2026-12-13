@@ -288,12 +288,15 @@ fun reorderSessionsByNavKey(sessions: List<AgentSession>, fromKey: String, toKey
     val mutable = entries.toMutableList()
     val moved = mutable.removeAt(fromIdx)
     mutable.add(toIdx, moved)
-    return mutable.flatMap { e ->
+    val reordered = mutable.flatMap { e ->
         when (e) {
             is SessionNavEntry.Single -> listOf(e.session)
             is SessionNavEntry.FolderGroup -> e.sessions
         }
     }
+    // 목록 항목에 안 보이는 세션(폴더 메인 등)은 빠뜨리지 않고 뒤에 그대로 둠 (끌어 옮기면 폴더 메인이 지워지던 문제)
+    val shown = reordered.map { it.id }.toSet()
+    return reordered + sessions.filter { it.id !in shown }
 }
 
 val attMarkerRegex = Regex("<<ATT>>([\\s\\S]*?)<</ATT>>")
