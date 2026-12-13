@@ -959,17 +959,19 @@ class FolderOrchestrator(
                                     val wDir = worker.effectiveWorkDir(effectiveDir)
                                     val verifyLevel = VerifyLevel.parse(item.verify.ifBlank { "none" })
                                     val planId = "${placeholderId.takeLast(8)}_${item.stepId.ifBlank { worker.id.take(6) }}"
-                                    val savedPlan = PlanFileStore.writePlan(
-                                        wDir,
-                                        TaskPlan(
-                                            id = planId,
-                                            title = item.role.ifBlank { worker.title },
-                                            goal = item.task,
-                                            verify = verifyLevel
+                                    val savedPlanPath = suspendRunCatching {
+                                        env.writePlanFile(
+                                            wDir,
+                                            TaskPlan(
+                                                id = planId,
+                                                title = item.role.ifBlank { worker.title },
+                                                goal = item.task,
+                                                verify = verifyLevel
+                                            )
                                         )
-                                    )
-                                    val taskBody = if (savedPlan != null) {
-                                        PlanFileStore.formatWorkerDirective(PlanFileStore.relativePath(planId), item.task, verifyLevel)
+                                    }.getOrNull()
+                                    val taskBody = if (!savedPlanPath.isNullOrBlank()) {
+                                        PlanFileStore.formatWorkerDirective(savedPlanPath, item.task, verifyLevel)
                                     } else {
                                         item.task
                                     }
@@ -1056,18 +1058,22 @@ class FolderOrchestrator(
                                         // 서브 스스로 막힘·실패로 판정하면 완료로 보이지 않게
                                         if (subVerdict(reply.text) in setOf("막힘", "실패")) finalStatus = "error"
                                     }
-                                    if (savedPlan != null) {
-                                        PlanFileStore.appendSection(wDir, planId, "구현 결과 ($finalStatus)", resultText.take(1500))
+                                    if (!savedPlanPath.isNullOrBlank()) {
+                                        suspendRunCatching {
+                                            env.appendPlanSection(wDir, planId, "구현 결과 ($finalStatus)", resultText.take(1500))
+                                        }
                                     }
+                                    var latestReply = reply
                                     // 평가 골드피쉬(독립 디버깅 세션): 구현 대화 맥락 없이 플랜 기준 PASS/FAIL 판정 (반려 최대 2회 재구현)
                                     if (finalStatus == "done" && !asked && !limited && EvaluatorPolicy.shouldEvaluate(verifyLevel)) {
                                         var rejectCount = 0
-                                        val planPath = PlanFileStore.relativePath(planId)
                                         while (true) {
                                             val evalPrompt = EvaluatorPolicy.buildEvaluatorPrompt(
-                                                planRelPath = planPath,
+                                                planRelPath = savedPlanPath.orEmpty(),
                                                 verify = verifyLevel,
-                                                attempt = rejectCount + 1
+                                                attempt = rejectCount + 1,
+                                                fallbackGoal = if (savedPlanPath.isNullOrBlank()) item.task else "",
+                                                implementationSummary = if (savedPlanPath.isNullOrBlank()) resultText else ""
                                             )
                                             val evalReq = AgentRequest(
                                                 connection = effWConn,
@@ -1075,6 +1081,7 @@ class FolderOrchestrator(
                                                 prompt = evalPrompt,
                                                 webKey = webSessionKey(effWConn.id, "eval_${UUID.randomUUID()}"),
                                                 webModel = worker.selectedModel,
+                                                webEffort = worker.selectedEffort,
                                                 history = emptyList(),
                                                 sessionId = "eval_${UUID.randomUUID()}",
                                                 cwd = wDir,
@@ -1093,28 +1100,39 @@ class FolderOrchestrator(
                                                 gateway.ask(evalReq)
                                             }
                                             env.recordReplyUsage(effWConn, evalReply)
+                                            if (evalReply.error != null) {
+                                                resultText = "$resultText\n\n[평가 디버깅 세션 오류 — 수동 확인 권장: ${evalReply.error}]"
+                                                break
+                                            }
                                             val evalRes = EvaluatorPolicy.parseVerdict(evalReply.text)
                                             if (evalRes.verdict == EvalVerdict.PASS || evalRes.verdict == EvalVerdict.UNKNOWN) {
-                                                if (savedPlan != null && evalRes.verdict == EvalVerdict.PASS) {
-                                                    PlanFileStore.appendSection(wDir, planId, "평가 통과 (#${rejectCount + 1})", evalRes.summary.ifBlank { "PASS" })
+                                                if (!savedPlanPath.isNullOrBlank() && evalRes.verdict == EvalVerdict.PASS) {
+                                                    suspendRunCatching {
+                                                        env.appendPlanSection(wDir, planId, "평가 통과 (#${rejectCount + 1})", evalRes.summary.ifBlank { "PASS" })
+                                                    }
                                                 }
                                                 break
                                             }
                                             // FAIL (반려)
                                             rejectCount++
                                             val fb = evalRes.feedback.ifBlank { evalRes.summary.ifBlank { "평가 반려" } }
-                                            if (savedPlan != null) {
-                                                PlanFileStore.appendSection(wDir, planId, "평가 반려 #$rejectCount", fb)
+                                            if (!savedPlanPath.isNullOrBlank()) {
+                                                suspendRunCatching {
+                                                    env.appendPlanSection(wDir, planId, "평가 반려 #$rejectCount", fb)
+                                                }
                                             }
                                             if (!EvaluatorPolicy.canRetryAfterReject(rejectCount - 1)) {
                                                 finalStatus = "error"
                                                 resultText = "$resultText\n\n[평가 반려 ${rejectCount}회 초과 — 사용자 확인 필요]\n$fb"
                                                 break
                                             }
-                                            // 반려 피드백으로 구현 재시도
+                                            // 반려 피드백으로 구현 재시도 (이전 구현 세션의 cliSessionId·conversationUrl 이어감)
                                             val retryReq = req.copy(
                                                 requestId = if (!isWebW && effWConn.kind == ConnectionKind.REMOTE_CONTROL) "req_${UUID.randomUUID()}" else "",
-                                                prompt = "[평가 디버깅 세션 반려 피드백 #$rejectCount]\n$fb\n\n위 피드백을 반영해 수정하고 다시 보고하세요.$SUB_GUARD_RULE$SUB_VERDICT_RULE"
+                                                prompt = "[평가 디버깅 세션 반려 피드백 #$rejectCount]\n$fb\n\n위 피드백을 반영해 수정하고 다시 보고하세요.$SUB_GUARD_RULE$SUB_VERDICT_RULE",
+                                                cliSessionId = latestReply.cliSessionId.ifBlank { req.cliSessionId },
+                                                conversationUrl = latestReply.conversationUrl ?: req.conversationUrl,
+                                                newConversation = false
                                             )
                                             val retryReply = if (isWebW) {
                                                 webLock.withLock { gateway.ask(retryReq, wListener) }
@@ -1124,14 +1142,26 @@ class FolderOrchestrator(
                                                 gateway.ask(retryReq, wListener)
                                             }
                                             env.recordReplyUsage(effWConn, retryReply)
+                                            latestReply = retryReply
                                             if (retryReply.error != null) {
                                                 finalStatus = "error"
                                                 resultText = retryReply.error
                                                 break
                                             }
+                                            if (com.mbta.app.agent.askMarkerRegex.containsMatchIn(retryReply.text)) {
+                                                asked = true
+                                                resultText = "$ASKED_RESULT_PREFIX(사용자 답 필요, 완료 아님).\n" + retryReply.text
+                                                break
+                                            }
                                             resultText = retryReply.text.ifBlank { resultText }
-                                            if (savedPlan != null) {
-                                                PlanFileStore.appendSection(wDir, planId, "재구현 결과 #$rejectCount", resultText.take(1500))
+                                            if (subVerdict(retryReply.text) in setOf("막힘", "실패")) {
+                                                finalStatus = "error"
+                                                break
+                                            }
+                                            if (!savedPlanPath.isNullOrBlank()) {
+                                                suspendRunCatching {
+                                                    env.appendPlanSection(wDir, planId, "재구현 결과 #$rejectCount", resultText.take(1500))
+                                                }
                                             }
                                         }
                                     }
@@ -1139,16 +1169,16 @@ class FolderOrchestrator(
                                         id = wPhId,
                                         role = MessageRole.ASSISTANT,
                                         content = resultText,
-                                        inputTokens = reply.inputTokens,
-                                        outputTokens = reply.outputTokens,
+                                        inputTokens = latestReply.inputTokens,
+                                        outputTokens = latestReply.outputTokens,
                                         agentName = effWConn.labelIn(connections),
                                         isError = finalStatus == "error"
                                     )
                                     repo.updateSession(worker.id) { s ->
                                         s.copy(
                                             messages = s.messages.map { m -> if (m.id == wPhId) finalMsg else m },
-                                            webConversationUrl = reply.conversationUrl ?: s.webConversationUrl,
-                                            cliSessionId = reply.cliSessionId.ifBlank { s.cliSessionId },
+                                            webConversationUrl = latestReply.conversationUrl ?: reply.conversationUrl ?: s.webConversationUrl,
+                                            cliSessionId = latestReply.cliSessionId.ifBlank { reply.cliSessionId }.ifBlank { s.cliSessionId },
                                             limitResumeTries = if (finalStatus == "done") 0 else s.limitResumeTries,
                                             pendingRequestId = ""
                                         )

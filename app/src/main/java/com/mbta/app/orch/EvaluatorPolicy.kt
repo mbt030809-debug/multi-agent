@@ -28,11 +28,21 @@ object EvaluatorPolicy {
         planRelPath: String,
         verify: VerifyLevel,
         diffStat: String = "",
-        attempt: Int = 1
+        attempt: Int = 1,
+        fallbackGoal: String = "",
+        implementationSummary: String = ""
     ): String = buildString {
         append("당신은 구현 세션과 완전히 분리된 독립 평가·디버깅 세션(골드피쉬)입니다.\n")
         append("구현 과정의 가정에 기대지 말고, 저장된 플랜 파일의 완료 기준과 실제 코드·테스트 결과만으로 냉정하게 판정하세요.\n\n")
-        append("[플랜 파일] ").append(planRelPath).append('\n')
+        if (planRelPath.isNotBlank()) {
+            append("[플랜 파일] ").append(planRelPath).append('\n')
+        }
+        if (fallbackGoal.isNotBlank()) {
+            append("[작업 목표]\n").append(fallbackGoal.trim()).append('\n')
+        }
+        if (implementationSummary.isNotBlank()) {
+            append("\n[구현 보고 요약]\n").append(implementationSummary.trim().take(1200)).append('\n')
+        }
         append("[검증 레벨] ").append(verify.wire).append(" (시도 #").append(attempt).append(")\n")
         if (verify == VerifyLevel.ADB) {
             append("- UI·실기기 검증 포함: 가능하면 가상 화면(android-vdisplay-debug) 또는 adb logcat 크래시 여부를 확인하세요.\n")

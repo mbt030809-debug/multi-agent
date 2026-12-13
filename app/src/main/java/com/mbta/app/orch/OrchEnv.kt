@@ -25,4 +25,10 @@ interface OrchEnv {
     suspend fun pickNewWorkerModels(
         mainSessionId: String, specs: List<NewWorkerSpec>, mainConn: AiConnection, mainModel: String
     ): List<Pair<AiConnection, String>> = specs.map { mainConn to mainModel }
+    /** 작업 플랜 파일 저장(.mbta/plans/<id>.md). 성공 시 상대 경로, 실패 시 null */
+    suspend fun writePlanFile(workDir: String, plan: TaskPlan): String? =
+        if (PlanFileStore.writePlan(workDir, plan) != null) PlanFileStore.relativePath(plan.id) else null
+    /** 작업 플랜 파일에 결과·평가 섹션 추가 */
+    suspend fun appendPlanSection(workDir: String, planId: String, heading: String, body: String): Boolean =
+        PlanFileStore.appendSection(workDir, planId, heading, body)
 }

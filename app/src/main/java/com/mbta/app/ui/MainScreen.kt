@@ -493,6 +493,20 @@ fun MainScreen(
             workerPicks.add(req)
             return try { req.result.await() } finally { workerPicks.remove(req) }
         }
+        override suspend fun writePlanFile(workDir: String, plan: com.mbta.app.orch.TaskPlan): String? {
+            if (com.mbta.app.orch.PlanFileStore.writePlan(workDir, plan) != null) {
+                return com.mbta.app.orch.PlanFileStore.relativePath(plan.id)
+            }
+            return GitBridgeClient.writePlanFile(
+                workDir = workDir,
+                planId = plan.id,
+                content = com.mbta.app.orch.PlanFileStore.formatMarkdown(plan)
+            )
+        }
+        override suspend fun appendPlanSection(workDir: String, planId: String, heading: String, body: String): Boolean {
+            if (com.mbta.app.orch.PlanFileStore.appendSection(workDir, planId, heading, body)) return true
+            return GitBridgeClient.appendPlanFile(workDir, planId, heading, body)
+        }
     }
     val sessionCompactor = com.mbta.app.chat.SessionCompactor(
         repo = sessionRepo,

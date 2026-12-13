@@ -368,13 +368,20 @@ def wiki_record(page, fact, source, replaces=""):
 
 
 _LINK_RE = re.compile(r"\[\[([^\[\]]+?)\]\]")
+_CODE_FENCE_RE = re.compile(r"```[\s\S]*?```")
+_INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
 
 
 def _wiki_links(text):
-    """[[페이지]]·[[페이지|별칭]]·[[페이지#제목]] 의 페이지 이름들 (순서 유지, 중복 제거)"""
+    """[[페이지]]·[[페이지|별칭]]·[[페이지#제목]] 의 페이지 이름들 (코드 블록/백틱·WIKI 표식 제외, 순서 유지, 중복 제거)"""
+    cleaned = _INLINE_CODE_RE.sub("", _CODE_FENCE_RE.sub("", text or ""))
     out = []
-    for raw in _LINK_RE.findall(text or ""):
-        name = re.split(r"[|#]", raw, maxsplit=1)[0].strip()
+    for raw in _LINK_RE.findall(cleaned):
+        raw_s = raw.strip()
+        low = raw_s.lower()
+        if low.startswith("wiki:") or low.startswith("wiki+"):
+            continue
+        name = re.split(r"[|#]", raw_s, maxsplit=1)[0].strip()
         if name and name not in out:
             out.append(name)
     return out
@@ -2556,6 +2563,41 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": True, "message": msg})
             except (ValueError, OSError) as e:
                 self._send_json(400, {"ok": False, "error": str(e)})
+            return
+
+        if self.path in ("/plan/write", "/plan/append"):
+            work_raw = str(data.get("workDir") or "").strip()
+            plan_id_raw = str(data.get("planId") or "").strip()
+            safe_id = re.sub(r"[^A-Za-z0-9._-]", "_", plan_id_raw)[:64] or "plan"
+            if not work_raw:
+                self._send_json(400, {"ok": False, "error": "workDir 이 비어 있습니다"})
+                return
+            root = os.path.realpath(os.path.expanduser(work_raw))
+            if not os.path.isdir(root):
+                self._send_json(400, {"ok": False, "error": f"작업 폴더를 찾을 수 없습니다: {work_raw}"})
+                return
+            plans_dir = os.path.join(root, ".mbta", "plans")
+            target = os.path.realpath(os.path.join(plans_dir, f"{safe_id}.md"))
+            if not target.startswith(os.path.realpath(plans_dir) + os.sep):
+                self._send_json(400, {"ok": False, "error": "잘못된 planId 입니다"})
+                return
+            try:
+                if self.path == "/plan/write":
+                    content = str(data.get("content") or "")
+                    os.makedirs(plans_dir, exist_ok=True)
+                    with open(target, "w", encoding="utf-8") as fh:
+                        fh.write(content)
+                else:
+                    heading = str(data.get("heading") or "").strip()
+                    body = str(data.get("body") or "").strip()
+                    if not os.path.isfile(target) or not body:
+                        self._send_json(400, {"ok": False, "error": "플랜 파일이 없거나 내용이 비어 있습니다"})
+                        return
+                    with open(target, "a", encoding="utf-8") as fh:
+                        fh.write(f"\n## {heading}\n{body}\n")
+                self._send_json(200, {"ok": True, "path": f".mbta/plans/{safe_id}.md"})
+            except OSError as e:
+                self._send_json(500, {"ok": False, "error": str(e)})
             return
 
         if self.path == "/mkdir":

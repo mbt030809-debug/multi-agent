@@ -98,6 +98,7 @@ fun WikiDialog(onDismiss: () -> Unit) {
     var query by remember { mutableStateOf("") }
     var hits by remember { mutableStateOf<List<WikiHit>>(emptyList()) }
     var page by remember { mutableStateOf<WikiPage?>(null) }
+    var pageLoading by remember { mutableStateOf(false) }
     // 지나온 페이지 (뒤로 가기용)
     val trail = remember { mutableStateListOf<String>() }
     var openName by remember { mutableStateOf<String?>(null) }
@@ -129,9 +130,13 @@ fun WikiDialog(onDismiss: () -> Unit) {
         hits = GitBridgeClient.wikiSearch(query).orEmpty()
     }
     LaunchedEffect(openName) {
-        val name = openName ?: run { page = null; return@LaunchedEffect }
-        page = GitBridgeClient.wikiPage(name)
-        if (page == null) error = "'$name' 페이지가 없습니다"
+        val name = openName ?: run { page = null; pageLoading = false; return@LaunchedEffect }
+        page = null
+        pageLoading = true
+        val loaded = GitBridgeClient.wikiPage(name)
+        page = loaded
+        pageLoading = false
+        if (loaded == null) error = "'$name' 페이지가 없습니다"
     }
 
     fun open(name: String) {
@@ -149,7 +154,14 @@ fun WikiDialog(onDismiss: () -> Unit) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 error?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error) }
                 val current = page
-                if (openName != null && current != null) {
+                if (openName != null && pageLoading) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().height(200.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                    }
+                } else if (openName != null && current != null) {
                     PageView(current, onOpen = ::open)
                 } else if (openName == null) {
                     TabRow(selectedTabIndex = activeTab) {

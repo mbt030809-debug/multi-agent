@@ -456,6 +456,62 @@ class WikiNestedAndMarkdown(unittest.TestCase):
         self.assertEqual(nodes["index"]["degree"], 2)
         self.assertEqual(nodes["concepts/workflow-and-rules"]["degree"], 1)
 
+    def test_코드블록과_백틱과_WIKI표식은_링크에서_제외(self):
+        log_path = os.path.join(bridge.WIKI_DIR, "log.md")
+        with open(log_path, "w", encoding="utf-8") as fh:
+            fh.write(
+                "# Log\n"
+                "- 설명용 `[[링크]]` 백틱 예시\n"
+                "- 조회 표식 [[WIKI: 검색어]] 와 [[WIKI+ 페이지 | 사실 | 출처]]\n"
+                "```md\n"
+                "[[코드안문서]]\n"
+                "```\n"
+                "- 실제 링크 [[MbtA]]\n"
+            )
+        with open(log_path, encoding="utf-8") as fh:
+            links = bridge._wiki_links(fh.read())
+        self.assertEqual(links, ["MbtA"])
+        graph = bridge.wiki_graph()
+        node_ids = {n["id"] for n in graph["nodes"]}
+        self.assertNotIn("링크", node_ids)
+        self.assertNotIn("코드안문서", node_ids)
+
+    def test_플랜_파일_HTTP_쓰기와_추가(self):
+        from http.server import ThreadingHTTPServer
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), bridge.BridgeHandler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        work = tempfile.mkdtemp(prefix="mbta_plan_work_")
+        try:
+            def post(path, payload):
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}{path}",
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    return r.status, json.loads(r.read().decode("utf-8"))
+
+            st, body = post("/plan/write", {"workDir": work, "planId": "../evil/p1", "content": "# 플랜\n목표\n"})
+            self.assertEqual(st, 200)
+            self.assertTrue(body["ok"])
+            self.assertTrue(body["path"].startswith(".mbta/plans/"))
+            plan_file = os.path.join(work, body["path"])
+            self.assertTrue(os.path.isfile(plan_file))
+
+            st2, body2 = post("/plan/append", {"workDir": work, "planId": "../evil/p1", "heading": "평가 통과", "body": "PASS"})
+            self.assertEqual(st2, 200)
+            self.assertTrue(body2["ok"])
+            with open(plan_file, encoding="utf-8") as fh:
+                text = fh.read()
+            self.assertIn("## 평가 통과\nPASS", text)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            shutil.rmtree(work, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

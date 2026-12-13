@@ -652,4 +652,41 @@ object GitBridgeClient {
             false to "브리지에 연결하지 못했습니다"
         }
     }
+
+    /** 브리지를 통해 작업 폴더의 `.mbta/plans/<planId>.md` 플랜 파일을 생성/덮어씀 */
+    suspend fun writePlanFile(workDir: String, planId: String, content: String): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = buildJsonObject {
+                put("workDir", JsonPrimitive(workDir))
+                put("planId", JsonPrimitive(planId))
+                put("content", JsonPrimitive(content))
+            }.toString()
+            val req = Request.Builder().url("$BASE/plan/write").post(body.toRequestBody(jsonMedia)).build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val obj = runCatching { json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject }.getOrNull()
+                if (obj?.get("ok")?.jsonPrimitive?.booleanOrNull == true) {
+                    obj["path"]?.jsonPrimitive?.contentOrNull
+                } else null
+            }
+        }.getOrNull()
+    }
+
+    /** 브리지를 통해 기존 플랜 파일 하단에 구현·평가 섹션을 누적 기록 */
+    suspend fun appendPlanFile(workDir: String, planId: String, heading: String, bodyText: String): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = buildJsonObject {
+                put("workDir", JsonPrimitive(workDir))
+                put("planId", JsonPrimitive(planId))
+                put("heading", JsonPrimitive(heading))
+                put("body", JsonPrimitive(bodyText))
+            }.toString()
+            val req = Request.Builder().url("$BASE/plan/append").post(body.toRequestBody(jsonMedia)).build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching false
+                val obj = runCatching { json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject }.getOrNull()
+                obj?.get("ok")?.jsonPrimitive?.booleanOrNull == true
+            }
+        }.getOrDefault(false)
+    }
 }
