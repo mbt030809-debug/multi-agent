@@ -733,7 +733,7 @@ fun MainScreen(
     // 모델·effort 는 여기서 저장만 하고, 웹 화면에는 다음 명령을 보내기 직전에 적용 (AgentGateway)
     fun selectModelForSession(session: AgentSession, conn: AiConnection, model: String) {
         val fk = session.groupFolderKey()
-        if (!session.isFolderMain && fk.isNotBlank() && findFolderMain(fk) != null) {
+        if (!session.isFolderMain && fk.isNotBlank() && sessionRepo.sessions.any { it.isFolderMain && it.groupFolderKey() == fk }) {
             var res = com.mbta.app.orch.FolderSubSyncResult(emptyList(), 0, 0)
             sessionRepo.update { list ->
                 res = com.mbta.app.orch.applySubModelToFolder(
@@ -760,7 +760,7 @@ fun MainScreen(
             session.selectedModel
         }
         val fk = session.groupFolderKey()
-        if (!session.isFolderMain && fk.isNotBlank() && findFolderMain(fk) != null) {
+        if (!session.isFolderMain && fk.isNotBlank() && sessionRepo.sessions.any { it.isFolderMain && it.groupFolderKey() == fk }) {
             var res = com.mbta.app.orch.FolderSubSyncResult(emptyList(), 0, 0)
             sessionRepo.update { list ->
                 res = com.mbta.app.orch.applySubModelToFolder(
