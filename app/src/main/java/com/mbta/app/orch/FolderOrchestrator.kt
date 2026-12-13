@@ -462,6 +462,20 @@ class FolderOrchestrator(
         }
     }
 
+    /**
+     * 질문 답을 받고 끝난 서브의 결과 글([note])을 메인에 넘김 (화면의 `trackSubAnswer` 가 부름, 보관 라운드가 없을 때).
+     * 지금 못 보내도 버리지 않게 늘 메인의 보낼 글 큐에 넣고(사용자가 줄 세운 글 뒤), 메인이 쉬고 진행·질문 대기 서브가 없을 때만 바로 큐를 비움.
+     * 그렇지 않으면 메인 라운드가 끝날 때나 남은 서브가 끝나 이 함수를 다시 부를 때 큐에서 차례로 보내짐 (대기 서브가 둘이면 둘 다 넘어감)
+     */
+    fun handSubResultToMain(mainId: String, note: String) {
+        val main = repo.sessions.find { it.id == mainId } ?: return
+        setQueueOf(main.id, queueWithUserPrompt(queueOfMain(main.id), note))
+        com.mbta.app.util.AppEvents.emit("sub-answer-queued") { "main=${main.id.take(8)} mainBusy=${state.sendingMap[main.id] == true}" }
+        if (state.sendingMap[main.id] == true || !main.flowChart?.activeSessions().isNullOrEmpty()) return
+        val conn = env.enabledConnections().find { it.id == main.connectionId } ?: return
+        drainQueueOf(main.id, conn)
+    }
+
     /** 대기열의 다음 글을 보냄 (응답이 끝난 세션에서 호출). 보냈으면 true */
     private fun drainQueueOf(sessionId: String, conn: AiConnection): Boolean {
         val q = state.queuedPromptsMap[sessionId] ?: repo.sessions.find { it.id == sessionId }?.queuedPrompts.orEmpty()

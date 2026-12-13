@@ -45,6 +45,15 @@ internal fun syncedExpandedFolder(
 internal fun isFolderOrch(main: AgentSession?): Boolean = com.mbta.app.model.isOrchMain(main)
 
 /**
+ * 폴더 메인창으로 보일 오케 메인 (없으면 null). 펼친 폴더 키만으로 찾고 폴더 묶음(서브 2개 이상)이 있는지는 보지 않음.
+ * 예전에는 묶음에서 찾아, 보이는 서브가 1개 이하인 오케 폴더는 메인창이 안 열리고 '← 메인'도 아무 일을 안 했음
+ */
+internal fun orchFolderMain(folderKey: String?, sessions: List<AgentSession>): AgentSession? {
+    val key = folderKey?.let { normalizedFolderKey(it) }?.ifBlank { null } ?: return null
+    return sessions.firstOrNull { it.isFolderMain && it.groupFolderKey() == key }?.takeIf { isFolderOrch(it) }
+}
+
+/**
  * 질문 답을 받은 서브가 끝났을 때 메인에게 자동으로 보내는 글. [failed] 면 막힘·실패로 끝난 것,
  * [merged] 면 앞서 보관한 라운드 결과와 합쳐 한 번에 취합(결과는 보관분에 있어 글에 안 붙임)
  */
