@@ -132,6 +132,39 @@ object FolderPlanCodec {
 }
 
 /**
+ * 화면에 표시할 활성 업무 배분만 추린다.
+ * - 종료(`done`/`cancelled`)된 배분은 숨기고 `running` 배분만 남긴다.
+ * - 진행 중(`running`)·대기(`pending`) 항목만 남기고 완료·오류·중단 항목은 제외한다.
+ * - 같은 `sessionId`가 여러 개면 진행 중(`running`) 우선, 동순위면 최신 1건만 남긴다.
+ */
+fun activePlanForDisplay(plan: FolderPlanView): FolderPlanView? {
+    if (plan.state != "running") return null
+    val active = plan.items.filter { it.status == "running" || it.status == "pending" }
+    if (active.isEmpty()) return null
+    val bestIndexBySession = mutableMapOf<String, Int>()
+    active.forEachIndexed { idx, item ->
+        val key = item.sessionId.trim()
+        if (key.isEmpty()) return@forEachIndexed
+        val prevIdx = bestIndexBySession[key]
+        if (prevIdx == null) {
+            bestIndexBySession[key] = idx
+        } else {
+            val prev = active[prevIdx]
+            // running 우선, 같은 상태면 더 뒤에 나온 최신 항목 선택
+            val wins = item.status == "running" && prev.status != "running" ||
+                item.status == prev.status
+            if (wins) bestIndexBySession[key] = idx
+        }
+    }
+    val deduped = active.filterIndexed { idx, item ->
+        val key = item.sessionId.trim()
+        key.isEmpty() || bestIndexBySession[key] == idx
+    }
+    if (deduped.isEmpty()) return null
+    return plan.copy(items = deduped)
+}
+
+/**
  * 폴더 기반 오케스트레이션 실행기.
  * 같은 작업 폴더(`workDir`)에 속한 하위 세션들에게 역할을 배분하고,
  * 배분 결과를 카드로 보여 주며 바로 실행한다.
@@ -385,6 +418,17 @@ class FolderOrchestrator(
             if (state.sendingMap[main.id] != true) {
                 tidyFinishedFailures(main)
                 resumeLimited(main)
+            }
+            // 흐름도에 진행 중 단계가 없어도 폴더 내 서브에 낡은 '답 이어받는 중'이 남았으면 정리 (폴더 배지가 파랑으로 고정되는 현상 방지)
+            val folderKey = main.groupFolderKey()
+            if (folderKey.isNotBlank()) {
+                repo.sessions.filter { !it.isFolderMain && it.groupFolderKey() == folderKey }.forEach { sub ->
+                    if (state.sendingMap[sub.id] != true && !state.activeJobs.containsKey(sub.id) &&
+                        sub.messages.lastOrNull()?.let { InterruptedMessages.isChecking(it) } == true
+                    ) {
+                        settleUnreattachable(main.id, sub)
+                    }
+                }
             }
             val chart = main.flowChart ?: return@forEach
             if (state.sendingMap[main.id] == true) return@forEach
@@ -732,20 +776,27 @@ class FolderOrchestrator(
                         if (!rewritePlan(reason)) break
                     }
 
-                    // 새 서브: 사용자가 서브마다 AI·모델을 고른 뒤(기본 = 메인) 폴더에 만듦
+                    // 새 서브: 사용자가 서브마다 AI·모델을 고른 뒤(기본 = 폴더 서브 설정, 없으면 메인) 폴더에 만듦
                     val newSpecs = usedNewWorkers(planRaw, parseNewWorkers(planRaw))
                     if (newSpecs.isNotEmpty()) {
+                        val latestMain = repo.sessions.find { it.id == mainSession.id } ?: mainSession
+                        val subDef = resolveSubDefaults(latestMain, connections)
+                        val defaultSubConn = subDef.connection ?: conn
+                        val defaultSubModel = if (subDef.connection != null) subDef.model else mainSession.selectedModel
+                        val defaultSubEffort = if (subDef.connection != null) subDef.effort else mainSession.selectedEffort
                         updatePlaceholder("⏳ 새 서브 ${newSpecs.size}개의 AI·모델 선택을 기다리는 중...")
                         env.notifyEvent(mainSession.id, "새 서브 ${newSpecs.size}개", "서브의 AI·모델을 골라 주세요", true, emptyList())
-                        val picks = env.pickNewWorkerModels(mainSession.id, newSpecs, conn, mainSession.selectedModel)
+                        val picks = env.pickNewWorkerModels(mainSession.id, newSpecs, defaultSubConn, defaultSubModel)
                         val created = newSpecs.mapIndexed { i, spec ->
-                            val (pc, pm) = picks.getOrNull(i) ?: (conn to mainSession.selectedModel)
+                            val (pc, pm) = picks.getOrNull(i) ?: (defaultSubConn to defaultSubModel)
+                            val pe = if (pc.id == defaultSubConn.id && pm == defaultSubModel) defaultSubEffort else ""
                             AgentSession(
                                 id = UUID.randomUUID().toString(),
                                 projectId = mainSession.projectId,
                                 title = spec.title.ifBlank { spec.role.ifBlank { "서브 ${i + 1}" } }.take(24),
                                 connectionId = pc.id,
                                 selectedModel = pm,
+                                selectedEffort = pe,
                                 workDir = folderKey,
                                 role = spec.role.take(18)
                             ).also { keyMap[spec.key] = it.id }

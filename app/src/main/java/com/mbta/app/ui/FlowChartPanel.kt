@@ -415,3 +415,63 @@ private fun FlowStepDialog(
         }
     )
 }
+
+/** 폴더 내 '!' 오류 서브가 1개 이상일 때 흐름도 아래에 띄우는 1줄 경고 배너 */
+@Composable
+internal fun FolderErrorBanner(
+    errorCount: Int,
+    onRetryAll: () -> Unit,
+    onDismissAll: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (errorCount <= 0) return
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = "! 오류 서브 ${errorCount}개",
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.error,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Surface(
+                shape = RoundedCornerShape(5.dp),
+                color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
+                modifier = Modifier.clickable { onRetryAll() }
+            ) {
+                Text(
+                    text = "모두 재시도",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(5.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+                modifier = Modifier.clickable { onDismissAll() }
+            ) {
+                Text(
+                    text = "모두 ! 해제",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                )
+            }
+        }
+    }
+}

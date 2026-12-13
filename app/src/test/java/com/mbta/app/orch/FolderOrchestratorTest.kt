@@ -1391,6 +1391,82 @@ class FolderOrchestratorTest {
         until { f.state.sendingMap["m"] == false }
     }
 
+    @Test
+    fun orphanedCheckingSubIsSettledEvenWhenNoStepIsRunning() = runBlocking {
+        // 흐름도에 진행 중 단계가 없어도 서브에 낡은 '답 이어받는 중'이 남았으면 정리돼 폴더 배지가 파랑으로 고정되지 않음
+        val checkingMsg = ChatMessage(
+            id = "chk1",
+            role = MessageRole.ASSISTANT,
+            content = com.mbta.app.model.InterruptedMessages.CHECKING
+        )
+        val chart = FlowChart(steps = listOf(FlowStep("s1", "가", tasks = listOf(FlowTask("w1", "일", FLOW_DONE, "r1")))))
+        val f = Fixture(listOf(orchMain(chart), session("w1").copy(messages = listOf(checkingMsg))), mutableMapOf(), api, this)
+        f.orch.reconcileRunning()
+        until { f.s("w1").messages.last().content == com.mbta.app.model.InterruptedMessages.RESTARTED }
+        assertEquals(true, f.s("w1").messages.last().isError)
+    }
+
+    @Test
+    fun newSubSessionUsesFolderSubModelDefaults() = runBlocking {
+        val main = orchMain().copy(
+            selectedModel = "main-model",
+            subConnectionId = "a",
+            subModel = "sub-model-x",
+            subEffort = "high"
+        )
+        val plan = """
+            {
+              "summary": "새 서브 생성",
+              "newWorkers": [{"key": "k1", "title": "새서브", "role": "구현"}],
+              "assignments": [{"sessionId": "new:k1", "task": "일1"}],
+              "directAnswer": ""
+            }
+        """.trimIndent()
+        val script = mutableMapOf<String, MutableList<Any>>(
+            "m" to mutableListOf(plan, "취합 완료")
+        )
+        val f = Fixture(listOf(main), script, api, this)
+        f.orch.run(main, api, "지시", "지시")
+        until { f.repo.sessions.any { !it.isFolderMain } }
+        val created = f.repo.sessions.first { !it.isFolderMain }
+        assertEquals("a", created.connectionId)
+        assertEquals("sub-model-x", created.selectedModel)
+        assertEquals("high", created.selectedEffort)
+        until { f.state.sendingMap["m"] == false }
+    }
+
+    @Test
+    fun activePlanForDisplayShowsOnlyActiveAndDedupsBySession() {
+        val donePlan = FolderPlanView(
+            state = "done",
+            summary = "끝",
+            items = listOf(FolderPlanItem("s1", "서브1", "r", "AI", "일1", status = "done"))
+        )
+        assertNull(activePlanForDisplay(donePlan))
+
+        val mixedPlan = FolderPlanView(
+            state = "running",
+            summary = "진행",
+            items = listOf(
+                FolderPlanItem("s1", "서브1", "r", "AI", "완료된 일", status = "done"),
+                FolderPlanItem("s1", "서브1", "r", "AI", "대기 일", status = "pending"),
+                FolderPlanItem("s1", "서브1", "r", "AI", "지금 하는 일", status = "running"),
+                FolderPlanItem("s2", "서브2", "r", "AI", "오류 일", status = "error"),
+                FolderPlanItem("s3", "서브3", "r", "AI", "첫 대기", status = "pending"),
+                FolderPlanItem("s3", "서브3", "r", "AI", "최신 대기", status = "pending")
+            )
+        )
+        val filtered = activePlanForDisplay(mixedPlan)!!
+        assertEquals(listOf("s1" to "지금 하는 일", "s3" to "최신 대기"), filtered.items.map { it.sessionId to it.task })
+
+        val onlyFinishedItems = FolderPlanView(
+            state = "running",
+            summary = "모두 끝남",
+            items = listOf(FolderPlanItem("s1", "서브1", "r", "AI", "일1", status = "done"))
+        )
+        assertNull(activePlanForDisplay(onlyFinishedItems))
+    }
+
 }
 
 private const val HANG = "__HANG__"

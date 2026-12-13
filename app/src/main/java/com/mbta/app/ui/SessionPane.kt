@@ -886,12 +886,21 @@ fun SessionPane(
                     }
                 }
                 val lastMsgId = session.messages.lastOrNull()?.id
+                val activeFolderPlanMsgId = remember(session.messages) {
+                    val lastPlanMsg = session.messages.lastOrNull { m ->
+                        m.role == MessageRole.ASSISTANT &&
+                            com.mbta.app.orch.FolderPlanCodec.extract(m.content).first != null
+                    }
+                    val plan = lastPlanMsg?.let { com.mbta.app.orch.FolderPlanCodec.extract(it.content).first }
+                    if (plan != null && com.mbta.app.orch.activePlanForDisplay(plan) != null) lastPlanMsg.id else null
+                }
                 items(session.messages.asReversed(), key = { it.id }) { msg ->
                     ChatBubble(
                         message = msg,
                         isCli = connection.kind == ConnectionKind.TERMUX_CLI,
                         fontScale = zoomScale,
                         isStreaming = isSending && msg.id == lastMsgId && msg.role == MessageRole.ASSISTANT,
+                        showFolderPlan = msg.id == activeFolderPlanMsgId,
                         onRetryLast = onRetryLast,
                         onQuoteToInput = { quoted ->
                             inputText = if (inputText.isBlank()) quoted else "$inputText\n$quoted"
@@ -2157,6 +2166,7 @@ private fun ChatBubble(
     isCli: Boolean,
     fontScale: Float = 1f,
     isStreaming: Boolean = false,
+    showFolderPlan: Boolean = false,
     onRetryLast: () -> Unit,
     onQuoteToInput: (String) -> Unit = {},
     onA2UiAction: (String) -> Unit = {},
@@ -2361,9 +2371,12 @@ private fun ChatBubble(
                             val (folderPlan, cleanBody) = remember(displayBody) {
                                 com.mbta.app.orch.FolderPlanCodec.extract(displayBody)
                             }
-                            if (folderPlan != null) {
+                            val activePlan = remember(folderPlan, showFolderPlan) {
+                                if (showFolderPlan) folderPlan?.let { com.mbta.app.orch.activePlanForDisplay(it) } else null
+                            }
+                            if (activePlan != null) {
                                 FolderPlanCard(
-                                    plan = folderPlan,
+                                    plan = activePlan,
                                     onStop = onStopSending
                                 )
                                 if (cleanBody.isNotEmpty()) Spacer(modifier = Modifier.height(6.dp))

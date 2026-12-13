@@ -1,0 +1,141 @@
+package com.mbta.app.orch
+
+import com.mbta.app.model.AgentSession
+import com.mbta.app.model.AiConnection
+import com.mbta.app.model.forgetsAppHistory
+import com.mbta.app.model.normalizedFolderKey
+import com.mbta.app.model.retryTask
+
+/** 폴더 단위 서브 기본 AI·모델·effort 해석 (미지정 시 메인 값 사용) */
+data class SubModelDefaults(
+    val connection: AiConnection?,
+    val model: String,
+    val effort: String
+)
+
+fun resolveSubDefaults(main: AgentSession, connections: List<AiConnection>): SubModelDefaults {
+    val subConn = main.subConnectionId?.let { id -> connections.find { it.id == id } }
+    if (subConn != null) {
+        return SubModelDefaults(subConn, main.subModel, main.subEffort)
+    }
+    val mainConn = main.connectionId?.let { id -> connections.find { it.id == id } }
+    return SubModelDefaults(mainConn, main.selectedModel, main.selectedEffort)
+}
+
+/** 폴더 서브 일괄 반영 결과 */
+data class FolderSubSyncResult(
+    val sessions: List<AgentSession>,
+    val updatedSubCount: Int,
+    val skippedBusyCount: Int
+)
+
+/**
+ * 폴더 메인에 서브 기본 AI·모델을 저장하고, 폴더 내 유휴 서브 세션들에 일괄 반영한다.
+ * 실행 중인 서브([isBusy] == true)는 건드리지 않고 건너뛴 개수를 함께 돌려준다.
+ */
+fun applySubModelToFolder(
+    sessions: List<AgentSession>,
+    folderKey: String,
+    conn: AiConnection,
+    model: String,
+    effort: String? = null,
+    isBusy: (String) -> Boolean
+): FolderSubSyncResult {
+    val norm = normalizedFolderKey(folderKey)
+    if (norm.isBlank()) return FolderSubSyncResult(sessions, 0, 0)
+    var updated = 0
+    var skipped = 0
+    val next = sessions.map { s ->
+        if (s.groupFolderKey() != norm) return@map s
+        if (s.isFolderMain) {
+            val nextEffort = effort ?: if (s.subConnectionId != conn.id) "" else s.subEffort
+            return@map s.copy(subConnectionId = conn.id, subModel = model, subEffort = nextEffort)
+        }
+        if (isBusy(s.id)) {
+            skipped++
+            return@map s
+        }
+        updated++
+        val changedAi = s.connectionId != conn.id
+        s.copy(
+            connectionId = conn.id,
+            selectedModel = model,
+            selectedEffort = effort ?: if (changedAi) "" else s.selectedEffort,
+            webConversationUrl = if (changedAi) "" else s.webConversationUrl,
+            cliSessionId = if (changedAi) "" else s.cliSessionId,
+            carryTranscript = if (changedAi) s.messages.isNotEmpty() && conn.forgetsAppHistory() else s.carryTranscript
+        )
+    }
+    return FolderSubSyncResult(next, updated, skipped)
+}
+
+/** 폴더 내 '!' 오류 서브 정리 결과 */
+data class FolderErrorDismissResult(
+    val sessions: List<AgentSession>,
+    val clearedCount: Int
+)
+
+/**
+ * 폴더 내 '!' 오류(`last?.isError == true`)가 있는 비작업 서브의 마지막 오류 표시를 해제하고,
+ * 해당 서브가 연결된 흐름도 단계의 확인 필요 상태도 함께 정리한다.
+ */
+fun dismissFolderSubErrors(
+    sessions: List<AgentSession>,
+    folderKey: String,
+    isWorking: (AgentSession) -> Boolean
+): FolderErrorDismissResult {
+    val norm = normalizedFolderKey(folderKey)
+    if (norm.isBlank()) return FolderErrorDismissResult(sessions, 0)
+    val clearedIds = sessions.filter { s ->
+        !s.isFolderMain && s.groupFolderKey() == norm && !isWorking(s) && s.messages.lastOrNull()?.isError == true
+    }.map { it.id }.toSet()
+    if (clearedIds.isEmpty()) return FolderErrorDismissResult(sessions, 0)
+
+    val next = sessions.map { s ->
+        when {
+            s.id in clearedIds -> {
+                val last = s.messages.last()
+                s.copy(messages = s.messages.dropLast(1) + last.copy(isError = false))
+            }
+            s.isFolderMain && s.groupFolderKey() == norm && s.flowChart != null -> {
+                val stepIdsToClear = s.flowChart.steps
+                    .filter { st -> st.retryTask()?.sessionId in clearedIds }
+                    .map { it.id }
+                if (stepIdsToClear.isEmpty()) s
+                else {
+                    val updatedChart = stepIdsToClear.fold(s.flowChart) { acc, stepId -> acc.clearAttention(stepId) }
+                    s.copy(flowChart = updatedChart)
+                }
+            }
+            else -> s
+        }
+    }
+    return FolderErrorDismissResult(next, clearedIds.size)
+}
+
+/** 폴더 내 '!' 오류 서브 일괄 재시도 대상 */
+data class FolderErrorRetryTargets(
+    val mainSession: AgentSession?,
+    val stepIds: List<String>,
+    val fallbackSubs: List<AgentSession>
+)
+
+fun collectFolderErrorRetryTargets(
+    sessions: List<AgentSession>,
+    folderKey: String,
+    isWorking: (AgentSession) -> Boolean
+): FolderErrorRetryTargets {
+    val norm = normalizedFolderKey(folderKey)
+    if (norm.isBlank()) return FolderErrorRetryTargets(null, emptyList(), emptyList())
+    val main = sessions.find { it.isFolderMain && it.groupFolderKey() == norm }
+    val errorSubs = sessions.filter { s ->
+        !s.isFolderMain && s.groupFolderKey() == norm && !isWorking(s) && s.messages.lastOrNull()?.isError == true
+    }
+    if (errorSubs.isEmpty()) return FolderErrorRetryTargets(main, emptyList(), emptyList())
+    val errorIds = errorSubs.map { it.id }.toSet()
+    val chartSteps = main?.flowChart?.steps.orEmpty()
+    val stepIds = chartSteps.filter { st -> st.retryTask()?.sessionId in errorIds }.map { it.id }
+    val coveredSubIds = chartSteps.mapNotNull { st -> st.retryTask()?.sessionId?.takeIf { it in errorIds } }.toSet()
+    val fallbackSubs = errorSubs.filter { it.id !in coveredSubIds }
+    return FolderErrorRetryTargets(main, stepIds, fallbackSubs)
+}

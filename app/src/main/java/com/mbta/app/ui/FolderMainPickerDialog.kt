@@ -3,12 +3,14 @@ package com.mbta.app.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -18,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mbta.app.model.AiConnection
@@ -27,6 +30,78 @@ import com.mbta.app.model.labelIn
 import com.mbta.app.model.usesHiddenWebBridge
 import com.mbta.app.ui.common.ModelDropdownMenu
 import com.mbta.app.ui.common.rememberDynamicModels
+
+@Composable
+private fun AiModelPickerBody(
+    sessionId: String,
+    connections: List<AiConnection>,
+    selectedConn: AiConnection?,
+    selectedModel: String?,
+    onSelectConn: (AiConnection) -> Unit,
+    onSelectModel: (String) -> Unit,
+    maxListHeightDp: Int = 280
+) {
+    var menuOpen by remember(selectedConn?.id, sessionId) { mutableStateOf(false) }
+    val dyn = selectedConn?.let { rememberDynamicModels(it, sessionId, menuOpen) }
+    val models = selectedConn?.let { c -> dyn?.models.orEmpty().ifEmpty { availableModelsFor(c) } }.orEmpty()
+    val needsModel = selectedConn != null && (models.isNotEmpty() || selectedConn.usesHiddenWebBridge())
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // AI 목록만 스크롤. 모델 버튼은 목록 밖에 두어 항상 보임
+        Column(
+            modifier = Modifier.heightIn(max = maxListHeightDp.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            connections.forEach { c ->
+                FilterChip(
+                    selected = c.id == selectedConn?.id,
+                    onClick = { onSelectConn(c) },
+                    label = { Text(c.labelIn(connections), fontSize = 12.sp) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+        if (selectedConn != null && needsModel) {
+            Box {
+                OutlinedButton(onClick = { menuOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                    val label = when (selectedModel) {
+                        null -> "모델 선택 (필수)"
+                        "" -> "웹 기본"
+                        else -> selectedModel
+                    }
+                    Text("$label ▾", fontSize = 12.sp)
+                }
+                ModelDropdownMenu(
+                    expanded = menuOpen,
+                    onDismiss = { menuOpen = false },
+                    connection = selectedConn,
+                    sessionId = sessionId,
+                    models = models,
+                    activeModel = selectedModel.orEmpty(),
+                    loading = dyn?.loading == true,
+                    stale = dyn?.stale == true,
+                    onSelectModel = onSelectModel
+                )
+            }
+        }
+    }
+}
+
+private fun isPickerSelectionReady(conn: AiConnection?, model: String?): Boolean {
+    if (conn == null) return false
+    val needsModel = availableModelsFor(conn).isNotEmpty() || conn.usesHiddenWebBridge()
+    return !needsModel || model != null
+}
+
+private fun pickerSummaryLabel(conn: AiConnection?, model: String?, connections: List<AiConnection>): String {
+    if (conn == null) return "미선택"
+    val ai = conn.labelIn(connections)
+    val m = when (model) {
+        null -> "모델 미선택"
+        "" -> "웹 기본"
+        else -> model
+    }
+    return "$ai · $m"
+}
 
 /**
  * 폴더 메인창의 AI 와 모델을 고름. 메인은 미리 골라 두지 않음.
@@ -49,67 +124,150 @@ internal fun FolderMainPickerDialog(
 ) {
     var picked by remember { mutableStateOf(initialConn) }
     var model by remember { mutableStateOf(initialModel) }
-    var menuOpen by remember { mutableStateOf(false) }
-    val conn = picked
-    val dyn = conn?.let { rememberDynamicModels(it, sessionId, menuOpen) }
-    val models = conn?.let { c -> dyn?.models.orEmpty().ifEmpty { availableModelsFor(c) } }.orEmpty()
-    // 웹 연결은 '웹 기본'을 고를 수 있어 목록이 비어도 메뉴를 보여줌
-    val needsModel = conn != null && (models.isNotEmpty() || conn.usesHiddenWebBridge())
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title, fontSize = 15.sp) },
         text = {
+            AiModelPickerBody(
+                sessionId = sessionId,
+                connections = connections,
+                selectedConn = picked,
+                selectedModel = model,
+                onSelectConn = { picked = it; model = null },
+                onSelectModel = { model = it }
+            )
+        },
+        confirmButton = {
+            TextButton(
+                enabled = isPickerSelectionReady(picked, model),
+                onClick = { picked?.let { onConfirm(it, model ?: initialModelFor(it)) } }
+            ) { Text(confirmLabel) }
+        },
+        dismissButton = {
+            Row {
+                if (extraLabel != null) TextButton(onClick = onExtra) { Text(extraLabel) }
+                TextButton(onClick = onDismiss) { Text(dismissLabel) }
+            }
+        }
+    )
+}
+
+/**
+ * [폴더 메인창 ▼] 통합 다이얼로그: '메인 AI·모델'과 '서브 AI·모델'을 함께 설정한다.
+ * 서브를 따로 고르지 않으면 메인 선택을 자동으로 따르며, 확인 시 유휴 서브 세션에 일괄 반영한다.
+ */
+@Composable
+internal fun FolderMainAndSubPickerDialog(
+    folderLabel: String,
+    sessionId: String,
+    connections: List<AiConnection>,
+    initialMainConn: AiConnection? = null,
+    initialMainModel: String? = null,
+    initialSubConn: AiConnection? = null,
+    initialSubModel: String? = null,
+    idleSubCount: Int = 0,
+    busySubCount: Int = 0,
+    onConfirm: (mainConn: AiConnection, mainModel: String, subConn: AiConnection, subModel: String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var activeTab by remember { mutableStateOf(0) }
+    var mainConn by remember { mutableStateOf(initialMainConn) }
+    var mainModel by remember { mutableStateOf(initialMainModel) }
+    var subCustomized by remember { mutableStateOf(initialSubConn != null) }
+    var subConn by remember { mutableStateOf(initialSubConn ?: initialMainConn) }
+    var subModel by remember { mutableStateOf(if (initialSubConn != null) initialSubModel else initialMainModel) }
+
+    val mainReady = isPickerSelectionReady(mainConn, mainModel)
+    val subReady = isPickerSelectionReady(subConn, subModel)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("$folderLabel 메인·서브 AI", fontSize = 15.sp) },
+        text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                // AI 목록만 스크롤. 모델 버튼은 목록 밖에 두어 항상 보임
-                Column(
-                    modifier = Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    connections.forEach { c ->
-                        FilterChip(
-                            selected = c.id == conn?.id,
-                            onClick = { picked = c; model = null },
-                            label = { Text(c.labelIn(connections), fontSize = 12.sp) },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = activeTab == 0,
+                        onClick = { activeTab = 0 },
+                        label = { Text("메인 AI·모델", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilterChip(
+                        selected = activeTab == 1,
+                        onClick = { activeTab = 1 },
+                        label = { Text("서브 AI·모델", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        modifier = Modifier.weight(1f)
+                    )
                 }
-                if (conn != null && needsModel) {
-                    Box {
-                        OutlinedButton(onClick = { menuOpen = true }, modifier = Modifier.fillMaxWidth()) {
-                            val label = when (model) {
-                                null -> "모델 선택 (필수)"
-                                "" -> "웹 기본"
-                                else -> model.orEmpty()
-                            }
-                            Text("$label ▾", fontSize = 12.sp)
-                        }
-                        ModelDropdownMenu(
-                            expanded = menuOpen,
-                            onDismiss = { menuOpen = false },
-                            connection = conn,
-                            sessionId = sessionId,
-                            models = models,
-                            activeModel = model.orEmpty(),
-                            loading = dyn?.loading == true,
-                            stale = dyn?.stale == true,
-                            onSelectModel = { model = it }
-                        )
+                Text(
+                    text = "메인: ${pickerSummaryLabel(mainConn, mainModel, connections)}\n서브: ${pickerSummaryLabel(subConn, subModel, connections)}",
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (idleSubCount > 0 || busySubCount > 0) {
+                    val note = buildString {
+                        append("서브 변경 시 유휴 ${idleSubCount}개 일괄 반영")
+                        if (busySubCount > 0) append(" (실행 중 ${busySubCount}개 제외)")
                     }
+                    Text(note, fontSize = 10.sp, color = MaterialTheme.colorScheme.primary)
+                }
+                if (activeTab == 0) {
+                    AiModelPickerBody(
+                        sessionId = sessionId,
+                        connections = connections,
+                        selectedConn = mainConn,
+                        selectedModel = mainModel,
+                        onSelectConn = { c ->
+                            mainConn = c
+                            mainModel = null
+                            if (!subCustomized) {
+                                subConn = c
+                                subModel = null
+                            }
+                        },
+                        onSelectModel = { m ->
+                            mainModel = m
+                            if (!subCustomized) subModel = m
+                        },
+                        maxListHeightDp = 220
+                    )
+                } else {
+                    AiModelPickerBody(
+                        sessionId = "${sessionId}_sub",
+                        connections = connections,
+                        selectedConn = subConn,
+                        selectedModel = subModel,
+                        onSelectConn = { c ->
+                            subCustomized = true
+                            subConn = c
+                            subModel = null
+                        },
+                        onSelectModel = { m ->
+                            subCustomized = true
+                            subModel = m
+                        },
+                        maxListHeightDp = 220
+                    )
                 }
             }
         },
         confirmButton = {
             TextButton(
-                enabled = conn != null && (!needsModel || model != null),
-                onClick = { conn?.let { onConfirm(it, model ?: initialModelFor(it)) } }
-            ) { Text(confirmLabel) }
+                enabled = mainReady && subReady,
+                onClick = {
+                    val mc = mainConn ?: return@TextButton
+                    val sc = subConn ?: mc
+                    val mm = mainModel ?: initialModelFor(mc)
+                    val sm = subModel ?: initialModelFor(sc)
+                    onConfirm(mc, mm, sc, sm)
+                }
+            ) { Text(if (initialMainConn == null) "시작" else "적용") }
         },
         dismissButton = {
-            androidx.compose.foundation.layout.Row {
-                if (extraLabel != null) TextButton(onClick = onExtra) { Text(extraLabel) }
-                TextButton(onClick = onDismiss) { Text(dismissLabel) }
-            }
+            TextButton(onClick = onDismiss) { Text("취소") }
         }
     )
 }

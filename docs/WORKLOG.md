@@ -43,6 +43,31 @@
 
 ## 작업 기록
 
+### 2026-12-13: 폴더 메인 업무 배분 카드 활성·중복 정리 (Kotlin CI·폰 확인 없음)
+
+- 원인: `SessionPane.ChatBubble`이 `<<FOLDER_PLAN>>` 마커가 있는 모든 과거·완료 메시지에 `FolderPlanCard`를 그대로 그려 이전 라운드 배분과 끝난 항목이 계속 쌓이고, 한 배분 내 동일 `sessionId` 항목도 중복 노출될 수 있었음.
+- 수정:
+  - `FolderOrchestrator.kt`에 `activePlanForDisplay` 추가: `state == "running"`이고 `running`/`pending` 항목만 남기며, 동일 `sessionId`는 `running` 우선·최신 1건만 유지(완료/종료 배분은 `null`).
+  - `SessionPane.kt`: 메시지 원문은 그대로 보존하되 가장 최근 `<<FOLDER_PLAN>>` 메시지 1건에만 `activePlanForDisplay` 결과를 `FolderPlanCard`로 표시(다른 과거 메시지는 `cleanBody`만 표시).
+- 테스트: `FolderOrchestratorTest.activePlanForDisplayShowsOnlyActiveAndDedupsBySession` 추가, `node --test tests/injected-js/*.test.js tests/architecture/*.test.js` 통과. Kotlin 컴파일·단위 테스트·폰 확인 없음.
+
+### 2026-12-13: 메인·서브 모델 통합 다이얼로그/일괄 반영(A-3) 및 '!' 오류 일괄 배너(C-2) (Kotlin CI·폰 확인 없음)
+
+- **A-3 (메인·서브 AI·모델 지정 및 유휴 서브 일괄 반영)**:
+  - `FolderMainAndSubPickerDialog`(`FolderMainPickerDialog.kt`) 추가: `[폴더 메인창 ▼]` 팝업에서 '메인 AI·모델'과 '서브 AI·모델'을 함께 선택(서브 미지정 시 메인 따름)하고 `AgentSession.subConnectionId`/`subModel`/`subEffort`에 저장.
+  - `FolderSubPolicy.kt` 추가: `applySubModelToFolder`로 다이얼로그 또는 폴더 내 임의 서브의 AI·모델·effort 변경 시 폴더 내 유휴 서브(`sendingMap[id] != true`)에 일괄 반영(실행 중 서브는 제외·안내). `FolderOrchestrator`가 새 서브 생성 시 `resolveSubDefaults`로 폴더 서브 기본값 적용.
+- **B (서브 상태 마크)**: `SessionStatusBadge.kt` 기존 유지.
+- **C-2 ('!' 오류 일괄 재시도·해제 배너)**:
+  - `FolderErrorBanner`(`FlowChartPanel.kt`) 추가 및 `MainScreen.FolderFlow` 연결: 폴더 내 비작업 오류 서브(`last?.isError == true`)가 1개 이상일 때만 흐름도 아래 1줄 배너('모두 재시도' / '모두 ! 해제') 표시, 0개면 자동 숨김.
+  - '모두 재시도'는 `collectFolderErrorRetryTargets`로 흐름도 연결 단계는 `retrySteps`, 미연결 오류 서브는 마지막 사용자 프롬프트 재전송. '모두 ! 해제'는 `dismissFolderSubErrors`로 `isError` 및 연결 단계 `ATTENTION` 정리.
+- 테스트: `FolderSubPolicyTest`(5건), `FolderOrchestratorTest.newSubSessionUsesFolderSubModelDefaults` 추가. `node --test tests/injected-js/*.test.js tests/architecture/*.test.js` 통과. Kotlin 컴파일·단위 테스트·폰 확인 없음.
+
+### 2026-12-13: 폴더 배지 파랑(진행 중) 잔류 원인 수정 (Kotlin CI·폰 확인 없음)
+
+- 원인: (1) 스크린샷 시점에는 `MbtA (메인)`이 응답 중(`sendingMap[main.id] == true`)이라 의도대로 폴더 배지에 `WORKING`이 포함됨 (`MainScreen.kt:1617`, `LandscapeSidebar.kt:181`, `DebugDumpTest`). (2) 별개로, `FolderOrchestrator.reconcileRunning()`이 흐름도에 `FLOW_RUNNING` 단계가 없으면(`running.isEmpty()`) 바로 반환해, 단계에서 빠졌거나 정리된 서브에 남은 낡은 `InterruptedMessages.CHECKING`("⏳ 답 이어받는 중")이 `settleUnreattachable`로 정리되지 않고 `isSessionWorking`에서 계속 `WORKING`(파랑)으로 잡히는 버그가 있었음.
+- 수정: `FolderOrchestrator.reconcileRunning()`에서 `running.isEmpty()` 여부와 무관하게 폴더 내 모든 서브의 `CHECKING` 상태를 `settleUnreattachable`로 확인·정리하도록 수정. `FolderOrchestratorTest.orphanedCheckingSubIsSettledEvenWhenNoStepIsRunning` 단위 테스트 추가.
+- 확인: `node --test tests/injected-js/*.test.js tests/architecture/*.test.js` 통과. Kotlin 컴파일·단위 테스트는 CI 확인 필요, 폰 확인 없음.
+
 ### 2026-12-13: 설정에 브릿지 업데이트 버튼 (bridge-update-20261213, 0.8.72-test251 (378), 브리지 변경 없음, 폰 확인 없음)
 
 - 원인: 앱은 폰 디스크의 브릿지 스크립트 버전만 보고 `업데이트 가능`을 띄움. ~/MbtA 를 손으로 git pull 하기 전에는 디스크 버전이 안 올라 버튼·표시가 안 생김

@@ -722,8 +722,32 @@ fun MainScreen(
         }
     }
 
+    fun notifySubBatchResult(updated: Int, skipped: Int) {
+        when {
+            skipped > 0 && updated > 0 -> showToast("유휴 서브 ${updated}개에 반영 (실행 중 ${skipped}개 제외)", true)
+            skipped > 0 -> showToast("실행 중인 서브 ${skipped}개는 완료 후 유지됩니다", false)
+            updated > 1 -> showToast("유휴 서브 ${updated}개에 AI·모델 일괄 반영", false)
+        }
+    }
+
     // 모델·effort 는 여기서 저장만 하고, 웹 화면에는 다음 명령을 보내기 직전에 적용 (AgentGateway)
     fun selectModelForSession(session: AgentSession, conn: AiConnection, model: String) {
+        val fk = session.groupFolderKey()
+        if (!session.isFolderMain && fk.isNotBlank() && findFolderMain(fk) != null) {
+            var res = com.mbta.app.orch.FolderSubSyncResult(emptyList(), 0, 0)
+            sessionRepo.update { list ->
+                res = com.mbta.app.orch.applySubModelToFolder(
+                    sessions = list,
+                    folderKey = fk,
+                    conn = conn,
+                    model = model,
+                    isBusy = { id -> id != session.id && sendingMap[id] == true }
+                )
+                res.sessions
+            }
+            notifySubBatchResult(res.updatedSubCount, res.skippedBusyCount)
+            return
+        }
         sessionRepo.update { list -> list.map { if (it.id == session.id) it.copy(selectedModel = model) else it } }
     }
 
@@ -734,6 +758,23 @@ fun MainScreen(
             "${com.mbta.app.model.stripParenEffort(curModel)} ($effort)"
         } else {
             session.selectedModel
+        }
+        val fk = session.groupFolderKey()
+        if (!session.isFolderMain && fk.isNotBlank() && findFolderMain(fk) != null) {
+            var res = com.mbta.app.orch.FolderSubSyncResult(emptyList(), 0, 0)
+            sessionRepo.update { list ->
+                res = com.mbta.app.orch.applySubModelToFolder(
+                    sessions = list,
+                    folderKey = fk,
+                    conn = conn,
+                    model = updatedModel,
+                    effort = effort,
+                    isBusy = { id -> id != session.id && sendingMap[id] == true }
+                )
+                res.sessions
+            }
+            notifySubBatchResult(res.updatedSubCount, res.skippedBusyCount)
+            return
         }
         sessionRepo.update { list ->
             list.map {
@@ -838,12 +879,30 @@ fun MainScreen(
         }
     }
 
-    fun setFolderMain(folderKey: String, conn: AiConnection, model: String) {
+    fun setFolderMain(
+        folderKey: String,
+        conn: AiConnection,
+        model: String,
+        subConn: AiConnection = conn,
+        subModel: String = model
+    ) {
         val norm = normalizedFolderKey(folderKey)
         if (norm.isBlank()) return
         val existing = findFolderMain(norm)
         if (existing != null) {
             changeSessionAi(existing.id, conn, model) { it.copy(mainAiChosen = true) }
+            var res = com.mbta.app.orch.FolderSubSyncResult(emptyList(), 0, 0)
+            sessionRepo.update { list ->
+                res = com.mbta.app.orch.applySubModelToFolder(
+                    sessions = list,
+                    folderKey = norm,
+                    conn = subConn,
+                    model = subModel,
+                    isBusy = { id -> sendingMap[id] == true }
+                )
+                res.sessions
+            }
+            notifySubBatchResult(res.updatedSubCount, res.skippedBusyCount)
             return
         }
         val firstMember = sessionRepo.sessions.firstOrNull { it.groupFolderKey() == norm }
@@ -854,6 +913,8 @@ fun MainScreen(
                 title = "${com.mbta.app.model.folderDisplayName(norm).ifBlank { "폴더" }} 메인창",
                 connectionId = conn.id,
                 selectedModel = model,
+                subConnectionId = subConn.id,
+                subModel = subModel,
                 workDir = norm,
                 isFolderMain = true,
                 mainAiChosen = true
@@ -1049,46 +1110,87 @@ fun MainScreen(
         onConsumeNotifAction()
     }
 
-    /** 폴더의 프로젝트 흐름 차트. 단계가 없으면 아무것도 그리지 않음 */
+    /** 폴더의 프로젝트 흐름 차트 및 '!' 오류 일괄 배너. 둘 다 없으면 아무것도 그리지 않음 */
     @Composable
     fun FolderFlow(folderKey: String, modifier: Modifier) {
         val main = findFolderMain(folderKey) ?: return
-        val chart = main.flowChart ?: return
-        if (chart.steps.isEmpty()) return
+        val normKey = normalizedFolderKey(folderKey)
+        val chart = main.flowChart?.takeIf { it.steps.isNotEmpty() }
+        val errorSubs = sessions.filter { s ->
+            !s.isFolderMain && s.groupFolderKey() == normKey &&
+                !isSessionWorking(s, sendingMap[s.id] == true) &&
+                s.messages.lastOrNull()?.isError == true
+        }
+        if (chart == null && errorSubs.isEmpty()) return
         fun edit(change: (com.mbta.app.model.FlowChart) -> com.mbta.app.model.FlowChart) {
             sessionRepo.updateSession(main.id) { s ->
                 s.flowChart?.let { s.copy(flowChart = change(it), prevFlowChart = it) } ?: s
             }
         }
-        // 지금 일하는 서브가 맡은 단계는 '진행'으로 보임 (저장된 기록은 그대로)
-        val workingIds = sessions.filter { sendingMap[it.id] == true }.map { it.id }.toSet()
-        FlowChartPanel(
-            chart = chart.withWorkingOwners(workingIds),
-            sessionTitles = sessions.filterNot { it.isFolderMain }.associate { it.id to it.title },
-            subConnections = normalizedFolderKey(folderKey).let { key ->
-                sessions.filter { !it.isFolderMain && it.groupFolderKey() == key }
-                    .associate { s -> s.id to enabledConnections.find { it.id == s.connectionId } }
-            },
-            collapsed = folderKey in flowCollapsed,
-            onToggle = {
-                flowCollapsed = if (folderKey in flowCollapsed) flowCollapsed - folderKey else flowCollapsed + folderKey
-                com.mbta.app.data.AppPrefs.setFlowCollapsedFolders(context, flowCollapsed)
-            },
-            onOpenSession = { id ->
-                sessions.find { it.id == id }?.let { sess ->
-                    unreadDoneSessions.remove(sess.id)
-                    activeFolderKey = null
-                    activeSessionId = sess.id
-                    store.saveActiveSessionId(sess.id)
-                    refreshSessionFromRemote(sess)
-                }
-            },
-            onRename = { stepId, title -> edit { it.rename(stepId, title) } },
-            onDelete = { stepId -> edit { it.delete(stepId) } },
-            onClearAttention = { stepId -> edit { it.clearAttention(stepId) } },
-            onRetryStep = { stepId -> folderOrchestrator.retrySteps(main, listOf(stepId), auto = false) },
-            modifier = modifier
-        )
+        Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (chart != null) {
+                // 지금 일하는 서브가 맡은 단계는 '진행'으로 보임 (저장된 기록은 그대로)
+                val workingIds = sessions.filter { sendingMap[it.id] == true }.map { it.id }.toSet()
+                FlowChartPanel(
+                    chart = chart.withWorkingOwners(workingIds),
+                    sessionTitles = sessions.filterNot { it.isFolderMain }.associate { it.id to it.title },
+                    subConnections = normKey.let { key ->
+                        sessions.filter { !it.isFolderMain && it.groupFolderKey() == key }
+                            .associate { s -> s.id to enabledConnections.find { it.id == s.connectionId } }
+                    },
+                    collapsed = folderKey in flowCollapsed,
+                    onToggle = {
+                        flowCollapsed = if (folderKey in flowCollapsed) flowCollapsed - folderKey else flowCollapsed + folderKey
+                        com.mbta.app.data.AppPrefs.setFlowCollapsedFolders(context, flowCollapsed)
+                    },
+                    onOpenSession = { id ->
+                        sessions.find { it.id == id }?.let { sess ->
+                            unreadDoneSessions.remove(sess.id)
+                            activeFolderKey = null
+                            activeSessionId = sess.id
+                            store.saveActiveSessionId(sess.id)
+                            refreshSessionFromRemote(sess)
+                        }
+                    },
+                    onRename = { stepId, title -> edit { it.rename(stepId, title) } },
+                    onDelete = { stepId -> edit { it.delete(stepId) } },
+                    onClearAttention = { stepId -> edit { it.clearAttention(stepId) } },
+                    onRetryStep = { stepId -> folderOrchestrator.retrySteps(main, listOf(stepId), auto = false) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            if (errorSubs.isNotEmpty()) {
+                FolderErrorBanner(
+                    errorCount = errorSubs.size,
+                    onRetryAll = {
+                        val targets = com.mbta.app.orch.collectFolderErrorRetryTargets(sessionRepo.sessions, folderKey) {
+                            isSessionWorking(it, sendingMap[it.id] == true)
+                        }
+                        if (targets.stepIds.isNotEmpty() && targets.mainSession != null) {
+                            folderOrchestrator.retrySteps(targets.mainSession, targets.stepIds, auto = false)
+                        }
+                        targets.fallbackSubs.forEach { sub ->
+                            val prompt = sub.messages.lastOrNull { it.role == com.mbta.app.model.MessageRole.USER }?.content
+                            val subConn = enabledConnections.find { it.id == sub.connectionId }
+                            if (!prompt.isNullOrBlank() && subConn != null) {
+                                chatRunner.sendQueued(sub, subConn, prompt)
+                            }
+                        }
+                    },
+                    onDismissAll = {
+                        var cleared = 0
+                        sessionRepo.update { list ->
+                            val res = com.mbta.app.orch.dismissFolderSubErrors(list, folderKey) {
+                                isSessionWorking(it, sendingMap[it.id] == true)
+                            }
+                            cleared = res.clearedCount
+                            res.sessions
+                        }
+                        if (cleared > 0) showToast("오류 ! 표시 ${cleared}개를 해제했습니다", false)
+                    }
+                )
+            }
+        }
     }
 
     // 앱을 켜거나 백그라운드에서 돌아오면 종료되지 않은 모든 열려 있는 세션을 바로 리프레시
@@ -2419,13 +2521,29 @@ fun MainScreen(
 
     workerPicks.firstOrNull()?.let { req -> WorkerModelPickerDialogs(req, enabledConnections) }
     mainPickerFolder?.let { fk ->
-        FolderMainPickerDialog(
+        val existingMain = findFolderMain(fk)
+        val normFk = normalizedFolderKey(fk)
+        val folderSubs = sessions.filter { !it.isFolderMain && it.groupFolderKey() == normFk }
+        val busySubCount = folderSubs.count { sendingMap[it.id] == true }
+        val idleSubCount = folderSubs.size - busySubCount
+        val initialMainConn = existingMain?.connectionId?.let { cid -> enabledConnections.find { it.id == cid } }
+        val initialMainModel = existingMain?.selectedModel
+        val subDefaults = existingMain?.takeIf { it.subConnectionId != null }?.let {
+            com.mbta.app.orch.resolveSubDefaults(it, enabledConnections)
+        }
+        FolderMainAndSubPickerDialog(
             folderLabel = com.mbta.app.model.folderDisplayName(fk).ifBlank { "폴더" },
-            sessionId = findFolderMain(fk)?.id ?: "folder_main_$fk",
+            sessionId = existingMain?.id ?: "folder_main_$fk",
             connections = enabledConnections,
-            onConfirm = { conn, model ->
+            initialMainConn = initialMainConn,
+            initialMainModel = initialMainModel,
+            initialSubConn = subDefaults?.connection,
+            initialSubModel = subDefaults?.model,
+            idleSubCount = idleSubCount,
+            busySubCount = busySubCount,
+            onConfirm = { mainConn, mainModel, subConn, subModel ->
                 mainPickerFolder = null
-                setFolderMain(fk, conn, model)
+                setFolderMain(fk, mainConn, mainModel, subConn, subModel)
                 activeFolderKey = fk
             },
             onDismiss = { mainPickerFolder = null }
@@ -2445,7 +2563,23 @@ fun MainScreen(
             confirmLabel = "바꾸기",
             onConfirm = { conn, model ->
                 aiPickerSessionId = null
-                changeSessionAi(target.id, conn, model)
+                val fk = target.groupFolderKey()
+                if (!target.isFolderMain && fk.isNotBlank() && findFolderMain(fk) != null) {
+                    var res = com.mbta.app.orch.FolderSubSyncResult(emptyList(), 0, 0)
+                    sessionRepo.update { list ->
+                        res = com.mbta.app.orch.applySubModelToFolder(
+                            sessions = list,
+                            folderKey = fk,
+                            conn = conn,
+                            model = model,
+                            isBusy = { id -> id != target.id && sendingMap[id] == true }
+                        )
+                        res.sessions
+                    }
+                    notifySubBatchResult(res.updatedSubCount, res.skippedBusyCount)
+                } else {
+                    changeSessionAi(target.id, conn, model)
+                }
             },
             onDismiss = { aiPickerSessionId = null }
         )
