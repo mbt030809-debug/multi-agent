@@ -148,7 +148,7 @@ class FolderOrchestrator(
     /** 다른 일로 바쁜 서브를 기다리는 최대 시간. 넘으면 그 서브는 건너뛰고 메인에 알림 */
     private val busyWaitMs: Long = BUSY_WAIT_MS,
     /** 현재 시각(ms). 한도 재개 시각 계산·점검에 쓰며 시험에서 바꿀 수 있게 함 */
-    private val clock: () -> Long = { System.currentTimeMillis() }
+    private val clock: () -> Long = { com.mbta.app.util.AppClock.now() }
 ) {
     /** 웹에 질문 카드가 떠 있으면 새 지시를 보내지 못하므로, 답할 때까지(최대 [QUESTION_WAIT_MS]) 기다림 */
     private suspend fun waitWebQuestion(sessionId: String, webKey: String) {
@@ -217,6 +217,7 @@ class FolderOrchestrator(
      */
     fun retrySteps(mainSession: AgentSession, stepIds: List<String>, auto: Boolean, fromQueue: Boolean = false, limitResume: Boolean = false): RetryOutcome {
         val main = repo.sessions.find { it.id == mainSession.id } ?: return RetryOutcome.NOTHING
+        com.mbta.app.util.AppEvents.emit("retry-steps") { "main=${main.id.take(8)} steps=${stepIds.joinToString(",")} auto=$auto fromQueue=$fromQueue limit=$limitResume" }
         val chart = main.flowChart ?: return RetryOutcome.NOTHING
         val conn = env.enabledConnections().find { it.id == main.connectionId } ?: return RetryOutcome.NOTHING
         class Pick(val stepId: String, val sub: AgentSession, val task: String)
@@ -245,6 +246,7 @@ class FolderOrchestrator(
         val queueNow = queueOfMain(main.id)
         if (state.sendingMap[main.id] == true || (!fromQueue && queueNow.isNotEmpty())) {
             val titles = chart.steps.associate { it.id to it.title }
+            com.mbta.app.util.AppEvents.emit("retry-queued") { "main=${main.id.take(8)} steps=${picks.joinToString(",") { it.stepId }} mainBusy=${state.sendingMap[main.id] == true}" }
             val next = queueWithRetry(queueNow, titles, picks.map { it.stepId }, auto)
             if (next != queueNow) setQueueOf(main.id, next)
             if (!auto) env.toast("앞의 일이 끝난 뒤 다시 보냅니다(보낼 글 큐에 줄 섬)", false)
@@ -274,7 +276,7 @@ class FolderOrchestrator(
     }
 
     private fun updateMainChart(mainId: String, change: (FlowChart) -> FlowChart) {
-        repo.updateSession(mainId) { m -> m.flowChart?.let { c -> val n = change(c); if (n == c) m else m.copy(flowChart = n) } ?: m }
+        repo.updateSession(mainId) { m -> m.flowChart?.let { c -> val n = change(c); if (n != c) com.mbta.app.util.AppEvents.emit("flow") { flowDiffText(mainId, c, n) }; if (n == c) m else m.copy(flowChart = n) } ?: m }
     }
 
     /** 줄 서 있다 순서가 온 다시 보내기: 그 사이 새 지시를 받았거나 완료됐으면 보낼 것이 없어 다음 큐 글로 넘어감 */
@@ -295,7 +297,10 @@ class FolderOrchestrator(
         if (!com.mbta.app.model.isOrchMain(main)) return
         if (state.compactingSince.containsKey(main.id) || !env.isOnline()) return
         val ids = autoRetryStepIds(main.flowChart, repo.sessions, onlySub = opened.id.takeUnless { opened.isFolderMain }) { state.sendingMap[it] == true }
-        if (ids.isNotEmpty()) retrySteps(main, ids, auto = true)
+        if (ids.isNotEmpty()) {
+            com.mbta.app.util.AppEvents.emit("auto-retry") { "main=${main.id.take(8)} steps=${ids.joinToString(",")} opened=${opened.id.take(8)}" }
+            retrySteps(main, ids, auto = true)
+        }
     }
 
     /** 메인 계획·취합 요청이 한도로 멈췄음을 기록: 리셋 뒤 재개 시각과 원래 지시, 재개 횟수 */
@@ -304,6 +309,7 @@ class FolderOrchestrator(
         repo.updateSession(mainId) { s ->
             val tries = s.limitResumeTries + 1
             val at = if (tries <= MAX_LIMIT_RESUMES) com.mbta.app.model.limitResumeAt(src, now) ?: 0L else 0L
+            com.mbta.app.util.AppEvents.emit("limit-main") { "main=${mainId.take(8)} resumeAt=$at tries=$tries" }
             s.copy(limitResumeAt = at, limitResumeText = original.take(4000), limitResumeTries = tries)
         }
     }
@@ -333,10 +339,16 @@ class FolderOrchestrator(
      */
     private fun resumeLimited(main: AgentSession) {
         val now = clock()
+        main.flowChart?.steps?.forEach { st ->
+            val t = st.tasks.lastOrNull() ?: return@forEach
+            if (t.status == FLOW_FAILED && t.resumeAt > 0L && now >= t.resumeAt) com.mbta.app.util.AppEvents.emit("limit-due") { "main=${main.id.take(8)} step=${st.id} sub=${t.sessionId.take(8)}" }
+        }
+        if (main.limitResumeAt in 1..now) com.mbta.app.util.AppEvents.emit("limit-due") { "main=${main.id.take(8)} mainRun=true" }
         val conn = env.enabledConnections().find { it.id == main.connectionId } ?: return
         main.flowChart?.steps?.forEach { st ->
             val t = st.tasks.lastOrNull() ?: return@forEach
             if (t.status != FLOW_FAILED || t.resumeAt <= 0L || now < t.resumeAt) return@forEach
+            com.mbta.app.util.AppEvents.emit("limit-resume") { "main=${main.id.take(8)} step=${st.id} sub=${t.sessionId.take(8)}" }
             updateMainChart(main.id) { it.setResumeAt(st.id, t.sessionId, t.runId, 0L) }
             val latest = repo.sessions.find { it.id == main.id } ?: return
             retrySteps(latest, listOf(st.id), auto = true, limitResume = true)
@@ -357,6 +369,7 @@ class FolderOrchestrator(
      * 서브가 아직 응답 중이거나 이어받는 중이면 실패로 보지 않고 그대로 둠 (화면이 주기적으로 부름)
      */
     fun reconcileRunning() {
+        com.mbta.app.util.AppEvents.emit("reconcile") { "mains=${repo.sessions.count { it.isFolderMain }}" }
         repo.sessions.filter { it.isFolderMain && com.mbta.app.model.isOrchMain(it) }.forEach { main ->
             // 주기 점검: 실패 뒤 서브가 끝난 답을 썼으면 그 단계를 완료로, 한도 재개 시각이 지났으면 다시 보냄 (메인이 쉴 때만)
             if (state.sendingMap[main.id] != true) {
@@ -398,6 +411,7 @@ class FolderOrchestrator(
         val q = state.queuedPromptsMap[sessionId] ?: repo.sessions.find { it.id == sessionId }?.queuedPrompts.orEmpty()
         if (q.isEmpty()) return false
         val rest = q.drop(1)
+        com.mbta.app.util.AppEvents.emit("queue-drain") { "session=${sessionId.take(8)} left=${rest.size}" }
         if (rest.isEmpty()) state.queuedPromptsMap.remove(sessionId) else state.queuedPromptsMap[sessionId] = rest
         repo.updateSession(sessionId) { it.copy(queuedPrompts = rest) }
         val latest = repo.sessions.find { it.id == sessionId } ?: return false
@@ -411,6 +425,7 @@ class FolderOrchestrator(
      * [presetPlan]: 앞 라운드 취합에서 이미 받은 다음 배분(다시 묻지 않음)
      */
     fun run(mainSession: AgentSession, conn: AiConnection, textRaw: String, text: String, roundArg: Int = 1, presetPlan: String? = null) {
+        com.mbta.app.util.AppEvents.emit("orch-run-start") { "main=${mainSession.id.take(8)} round=$roundArg text=${textRaw.length}자 preset=${presetPlan != null}" }
         // 줄 서 있던 '실패 단계 다시 보내기'가 순서가 와서 들어옴: 단계를 다시 검증해 보냄 (새 사용자 글처럼 계획을 묻지 않음)
         if (roundArg == 1 && isRetryQueueText(textRaw)) {
             runQueuedRetry(mainSession, conn, textRaw)
@@ -461,6 +476,7 @@ class FolderOrchestrator(
         fun resumeReadyDeferred(): Boolean {
             if (state.deferredOf(mainSession.id).none { it.ready }) return false
             val latest = repo.sessions.find { it.id == mainSession.id } ?: return false
+            com.mbta.app.util.AppEvents.emit("round-deferred-resume") { "main=${mainSession.id.take(8)}" }
             env.sendNextQueued(latest, conn, DEFERRED_RESUME_PREFIX + "이전 라운드' 의 질문 대기가 끝나 보관해 둔 결과를 취합합니다.")
             return true
         }
@@ -486,6 +502,7 @@ class FolderOrchestrator(
             repo.updateSession(mainSession.id) { s ->
                 val current = s.flowChart ?: FlowChart()
                 val next = transform(current)
+                if (next != current) com.mbta.app.util.AppEvents.emit("flow") { flowDiffText(mainSession.id, current, next) }
                 if (next == current) s else s.copy(flowChart = next)
             }
         }
@@ -756,6 +773,7 @@ class FolderOrchestrator(
                                     content = "[메인 배분 · ${item.role.ifBlank { worker.title }}]\n${item.task}"
                                 )
                                 val wPhId = "msg_${UUID.randomUUID()}"
+                                com.mbta.app.util.AppEvents.emit("sub-dispatch") { "main=${mainSession.id.take(8)} sub=${item.sessionId.take(8)} steps=${item.chartSteps().joinToString(",")} run=${wPhId.takeLast(6)}" }
                                 val wPh = ChatMessage(
                                     id = wPhId,
                                     role = MessageRole.ASSISTANT,
@@ -902,6 +920,7 @@ class FolderOrchestrator(
                                         finalStatus == "cancelled" -> FLOW_STOPPED
                                         else -> FLOW_FAILED
                                     }
+                                    com.mbta.app.util.AppEvents.emit("sub-result") { "sub=${worker.id.take(8)} status=$flowStatus limited=$limited resumeAt=${limitAt ?: 0L} kind=${if (flowStatus == FLOW_FAILED) com.mbta.app.model.classifyFailure(resultText) else "-"} len=${resultText.length}" }
                                     updateChart { c -> item.chartSteps().fold(c) { cc, st -> cc.finish(st, item.sessionId, placeholderId, flowStatus) } }
                                     if (limited) {
                                         // 한도로 멈춘 단계: 재개 시각을 기록(없으면 0) 하고 이 서브의 한도 재개 횟수를 올림
@@ -939,6 +958,7 @@ class FolderOrchestrator(
                 val askedItems = results.filter { (_, res) -> res.startsWith(ASKED_RESULT_PREFIX) }.map { it.first }
                 if (askedItems.isNotEmpty() && !hasQueued) {
                     currentView = currentView.copy(state = "done")
+                    com.mbta.app.util.AppEvents.emit("round-deferred") { "main=${mainSession.id.take(8)} round=$round asking=${askedItems.size}" }
                     state.deferredRounds[placeholderId] = DeferredRound(
                         id = placeholderId, mainId = mainSession.id, round = round, text = promptText, planBlock = FolderPlanCodec.encode(currentView),
                         results = results.filter { (item, _) -> askedItems.none { it.sessionId == item.sessionId } }.associate { (item, res) -> item.sessionId to res },
@@ -989,6 +1009,7 @@ class FolderOrchestrator(
                 val reportText = if (nextPlan != null) "🔁 라운드 $round 취합 → 다음 배분 (라운드 ${round + 1}/$MAX_ROUNDS)"
                     else finalErr?.let { e -> limitSourceOf(e, "")?.let { src -> recordMainLimit(mainSession.id, text, src); limitNotice(src, mainLimitAt(mainSession.id)) } ?: "❌ 취합 오류: $e" } ?: mainReplyForDisplay(finalAns).ifBlank { "작업이 완료되었습니다." }
                 val finalBody = FolderPlanCodec.encode(currentView) + "\n\n" + reportText
+                com.mbta.app.util.AppEvents.emit("orch-run-end") { "main=${mainSession.id.take(8)} round=$round err=${finalErr != null} next=${nextPlan != null}" }
                 state.folderActiveWorkerIds.remove(mainSession.id)
                 state.activeJobs.remove(mainSession.id)
                 state.sendingMap[mainSession.id] = false
@@ -1317,3 +1338,15 @@ internal const val WORKER_BUSY = "⚠️ 이 서브는 다른 작업에 응답 �
 private const val WORKER_RETRY_DELAY_MS = 2_000L
 private const val QUESTION_WAIT_MS = 10 * 60_000L
 private const val QUESTION_POLL_MS = 1_500L
+
+/** 흐름도 변경 중 단계 상태가 달라진 것만 한 줄로 (이벤트 로그용, 대화 내용 없음) */
+internal fun flowDiffText(mainId: String, old: FlowChart, next: FlowChart): String {
+    val before = old.steps.associate { it.id to it.status() }
+    val parts = next.steps.mapNotNull { st ->
+        val b = before[st.id]
+        val a = st.status()
+        if (b == a && old.step(st.id)?.tasks?.size == st.tasks.size) null
+        else "${st.id}:${b ?: "new"}->$a(t=${st.tasks.size})"
+    }
+    return "main=${mainId.take(8)} " + parts.joinToString(" ").ifBlank { "(상태 그대로, 기록 변경)" }
+}

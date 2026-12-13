@@ -87,12 +87,12 @@ private fun StatusIcon(description: String, color: Color, mark: Mark, rotation: 
     }
 }
 
-private fun isSessionWorking(sess: AgentSession, sending: Boolean): Boolean {
+internal fun isSessionWorking(sess: AgentSession, sending: Boolean): Boolean {
     val last = sess.messages.lastOrNull()
     return sending || (last != null && com.mbta.app.model.InterruptedMessages.isChecking(last))
 }
 
-private fun hasPendingQuestion(sess: AgentSession, isWorking: Boolean, webQuestion: Boolean): Boolean {
+internal fun hasPendingQuestion(sess: AgentSession, isWorking: Boolean, webQuestion: Boolean): Boolean {
     if (webQuestion) return true
     if (isWorking) return false
     val last = sess.messages.lastOrNull() ?: return false

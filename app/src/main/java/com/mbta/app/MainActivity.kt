@@ -141,6 +141,7 @@ class MainActivity : ComponentActivity() {
         }
 
         store = WorkspaceStore(this)
+        com.mbta.app.debug.DebugHook.install(this)
         handleNotificationIntent(intent)
         themeMode = store.loadThemeMode()
         tokenUsageMap.putAll(store.loadTokenUsage())

@@ -992,6 +992,30 @@ fun SettingsScreen(
                                         }
                                     )
                                 }
+
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+                                var debugDiagOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isDebugDiagEnabled(context)) }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("개발자 · adb 진단", fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                                        Text(
+                                            "adb 로 상태 덤프·사건 로그·시험 명령을 받음 (바로 적용, 기본 꺼짐)",
+                                            fontSize = 10.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Switch(
+                                        checked = debugDiagOn,
+                                        onCheckedChange = { enabled ->
+                                            debugDiagOn = enabled
+                                            com.mbta.app.data.AppPrefs.setDebugDiagEnabled(context, enabled)
+                                        }
+                                    )
+                                }
                             }
                         }
                     }

@@ -62,3 +62,37 @@ test('화면이 웹 브리지를 직접 부르는 곳은 늘리지 않음 (줄�
   const direct = violations('ui', /\b(headlessWebBridge|webBridge)\??\.(?!queries\b)\w+/);  // .queries 는 읽기 조회 창구(WebQueries)
   assert.ok(direct.length <= BASELINE, `화면의 웹 브리지 직접 호출 ${direct.length}곳 (기준 ${BASELINE})\n${direct.join('\n')}`);
 });
+
+test('debug 패키지는 앱 시작 지점(MainActivity)에서만 import 되고, 그 밖의 본 코드는 debug 를 참조하지 않음', () => {
+  const pattern = /com\.mbta\.app\.debug\./;
+  const allowed = ['MainActivity.kt'];
+  const hits = [];
+  const walk = (dir) => fs.readdirSync(path.join(ROOT, dir), { recursive: true })
+    .filter(n => n.endsWith('.kt')).map(n => `${dir}${dir ? '/' : ''}${n}`);
+  for (const name of walk('')) {
+    if (name.startsWith('debug/') || allowed.includes(name)) continue;
+    fs.readFileSync(path.join(ROOT, name), 'utf8').split('\n').forEach((line, i) => {
+      if (!line.trim().startsWith('//') && !line.trim().startsWith('*') && pattern.test(line)) hits.push(`${name}:${i + 1}`);
+    });
+  }
+  assert.deepStrictEqual(hits, []);
+  const main = fs.readFileSync(path.join(ROOT, 'MainActivity.kt'), 'utf8');
+  assert.strictEqual((main.match(/com\.mbta\.app\.debug\./g) || []).length, 1, 'MainActivity 는 DebugHook.install 한 줄만');
+});
+
+test('debug 패키지는 저장·전송 경로를 직접 부르지 않고 읽기 창구(AppProbe)·시험 세션 변경만 씀', () => {
+  const direct = /AiApiClient\.send\(|\bsaveSessions\(|GitBridgeClient\.|HeadlessWebBridge/;
+  assert.deepStrictEqual(violations('debug', direct), []);
+});
+
+test('본 코드의 이벤트 알림은 AppEvents.emit 한 줄 진입점만 쓰고 debug 의 로그를 직접 부르지 않음', () => {
+  for (const dir of ['orch', 'chat', 'ui', 'model']) {
+    assert.deepStrictEqual(violations(dir, /\bDebugLog\b|\bDebugHook\b/), [], dir);
+  }
+});
+
+test('chat·orch·model 은 AppProbe(화면 창구)를 쓰지 않음', () => {
+  for (const dir of ['chat', 'orch', 'model']) {
+    assert.deepStrictEqual(violations(dir, /\bAppProbe\b/), [], dir);
+  }
+});

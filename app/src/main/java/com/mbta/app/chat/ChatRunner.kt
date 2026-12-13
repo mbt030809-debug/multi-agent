@@ -98,6 +98,7 @@ class ChatRunner(
         val text = stripAttMarker(textRaw)
         if (text.isBlank()) return
         // 응답 중이거나 질문 카드가 떠 있으면 대기열에 보관 (질문은 사용자가 질문창에서 답하거나 건너뜀)
+        com.mbta.app.util.AppEvents.emit("chat-send") { "session=${session.id.take(8)} len=${text.length} busy=${state.sendingMap[session.id] == true} folderMain=${session.isFolderMain}" }
         if (state.sendingMap[session.id] == true || state.webQuestionMap[session.id] != null) {
             hold(session.id, textRaw)
             return

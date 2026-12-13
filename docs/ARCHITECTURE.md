@@ -73,6 +73,7 @@
 | 로컬 브릿지 켜기 (`브릿지 꺼짐` 줄의 `켜기`) | `assets/mbta-bridge.sh`, `ui/ReconnectBar.kt` 의 `BridgeBar` | 유지 | - |
 | 끊긴 리모트 세션의 `재실행` (같은 폴더·대화로 다시 연결) | 끊김 확인·버튼 `ui/ReconnectBar.kt`, 실행은 `util/TermuxRemote.kt` + `assets/mbta-rc.sh --resume` | 유지 | - |
 | 백그라운드 서비스·알림·업데이트 | `service/`, `util/` | 유지 | - |
+| 개발자 · adb 진단 (상태 덤프·사건 로그·시험 명령, 설정에서 켬, 기본 꺼짐) | `debug/` 패키지(진입 `DebugHook.install` 한 곳). 본 코드와 잇는 얇은 창구는 `util/AppEvents.kt`(사건 알림), `util/AppClock.kt`(시계 주입), `ui/AppProbe.kt`(화면이 내놓는 읽기·동작 창구). Termux 실행기 `scripts/adb_selftest.py`. 설명 `docs/ADB_TEST.md` | 유지 | - |
 
 ## 의존 방향
 
@@ -108,6 +109,7 @@
 |---|---|---|
 | Kotlin 단위 테스트 | `app/src/test/` | CI `gradle testDebugUnitTest` |
 | 주입 스크립트 모의 시험 | `tests/injected-js/` | `node --test tests/injected-js/*.test.js` |
-| 계층 규칙 | `tests/architecture/` | `node --test tests/architecture/*.test.js` |
+| 계층 규칙 (debug 패키지 격리 포함) | `tests/architecture/` | `node --test tests/architecture/*.test.js` |
+| adb 실행기 비교 로직 | `tests/selftest/` | `python3 -m unittest discover -s tests/selftest` |
 
 모의 시험은 실제 AI 웹 페이지의 변경을 잡지 못합니다. 웹 연결을 바꾸면 실기기에서도 확인합니다.

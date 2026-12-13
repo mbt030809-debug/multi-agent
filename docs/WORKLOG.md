@@ -43,6 +43,18 @@
 
 ## 작업 기록
 
+### 2026-12-13: adb 진단·자체 시험 장치 (review-fix-20261212, 버전 그대로, 커밋 전, Kotlin 컴파일 못 함)
+
+- **만든 것**: `debug/` 패키지(DebugHook·DebugCommands·DebugDump·DebugLog·DebugRedact), 본 코드 창구 `util/AppEvents.kt`·`util/AppClock.kt`·`ui/AppProbe.kt`, 설정 '개발자 · adb 진단' 토글(기본 꺼짐, 바로 적용), Termux 실행기 `scripts/adb_selftest.py`, 문서 `docs/ADB_TEST.md`. 설계·보안·명령·덤프 필드는 그 문서에.
+- **본 코드 변경**: `MainActivity` 에 `DebugHook.install` 한 줄, `MainScreen`(AppProbe 꽂기·시작 창 사건), `SettingsScreen`(토글 한 줄), `AppPrefs`(키), `FolderOrchestrator`·`ChatRunner`(`AppEvents.emit` 한 줄씩, 시계 기본값을 `AppClock.now()` 로), `SessionStatusBadge`(두 함수 private→internal). 진단이 꺼져 있으면 `AppClock.offsetMs`=0 이고 emit 은 아무것도 안 해 동작은 같음.
+- **시험**: `node --test tests/injected-js/*.test.js tests/architecture/*.test.js`(debug 격리 규칙 4개 추가), `python3 -m unittest discover -s tests/selftest`(실행기 로직), Kotlin 단위 테스트 `app/src/test/.../debug/`(Redact·Log·Dump) 추가.
+- **확인하지 못함**: Kotlin 컴파일·Kotlin 단위 테스트(CI 에서만), 실제 폰에서 방송 수신·결과 파일 읽기(`Android/data` 를 shell 이 읽는지), `adb_selftest.py` 의 실기기 시나리오. 설치 뒤 이 세션이 `adb_selftest.py` 로 확인.
+
+### 2026-12-13: adb 실기기 읽기 전용 점검 (test240, 코드 변경 없음)
+
+- **폰에서 확인함**: adb 연결, 설치 버전 0.8.72-test240 (367), 설치 시각 11:21:17(`killDueToPackageUpdate` 로 앱 종료 후 재시작 1회, 설치 때문). 12-13 00:20 이후 로그에서 mbta 프로세스의 FATAL·ANR·lowmemorykiller 없음. 크래시 버퍼의 mbta 기록은 12-02·03 의 `AgentKeepAliveService.onStartCommand` null 인텐트 건뿐이고, 현재 코드는 `intent?.` 로 처리됨. 메모리 PSS 118MB, 스레드 77, 앱 WebView 0(메인 화면 기준). 브리지 `/health` 200(버전 37), Origin 이 다른 요청은 401, 접근성 서버 8766 응답 200. `MbtARefresh` 로그로 앱 복귀 때 세션 18개 새로고침·되받기(대기 0개)가 도는 것을 봄.
+- **확인하지 못함**: 12-12 기록(로그 버퍼가 12-13 00:20 부터), test235~240 의 폴더 메인창 열림·탭 마크·흐름도 표시·낡은 실패 정리 토스트·한도 자동 재개 예약·retrySteps·줄 서기(앱이 이 로그를 남기지 않고 화면 확인은 금지됨). 앱 → 브리지 요청의 401·403 은 앱 쪽 로그가 없어 못 봄.
+
 ### 2026-12-13: 흐름도 '!' 정리 규칙, 5시간 한도 자동 재개 (review-fix-20261212, 버전 그대로, 커밋 전)
 
 - **[1] '!' 원인(코드)**: `FlowStep.status()` 가 단계의 모든 기록(`tasks.any`)을 셈(`model/FlowChart.kt`). 단계 담당 표시·재전송은 마지막 기록만 씀. 그래서 앞선 실행의 실패·정지 기록이 뒤 실행이 끝나도 남으면 계속 '!'. 또 서브가 앱 밖 직접 대화로 일을 끝내면 흐름도는 그것을 모름(`finish`·`settleSession` 은 실행 이벤트에서만 호출) → 재전송 판정(`retryVerdict`)도 사용자 직접 글이 있으면 건너뜀 → 영원히 '!'. 확인 완료 말고는 지울 길이 없었음

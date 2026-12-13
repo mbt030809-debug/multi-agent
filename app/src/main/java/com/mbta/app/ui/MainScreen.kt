@@ -874,8 +874,32 @@ fun MainScreen(
     LaunchedEffect(activeSessionId, activeFolderKey, isAppForegroundState) {
         if (isAppForegroundState && activeFolderKey == null) unreadDoneSessions.remove(activeSessionId)
     }
+    // adb 진단: 화면이 읽을 값·동작을 내놓음 (진단이 꺼져 있으면 아무도 읽지 않음) / 시작 창과 창 전환을 사건 로그로 알림
+    androidx.compose.runtime.SideEffect {
+        AppProbe.bind(AppProbe.Handle(
+            repo = sessionRepo, chatState = chatState,
+            activeSessionId = { activeSessionId }, activeFolderKey = { activeFolderKey }, foreground = { isAppForegroundState },
+            openSession = { id -> unreadDoneSessions.remove(id); activeFolderKey = null; activeSessionId = id; store.saveActiveSessionId(id) },
+            openFolder = { key -> openFolderMain(key) },
+            sendText = { sid, text ->
+                val sess = sessionRepo.sessions.find { it.id == sid }
+                val conn = sess?.let { s -> connections.filter { it.enabled }.find { it.id == s.connectionId } }
+                if (sess != null && conn != null) { chatRunner.send(sess, conn, text); true } else false
+            }
+        ))
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { AppProbe.unbind() } }
+    LaunchedEffect(Unit) {
+        com.mbta.app.util.AppEvents.emit("startup-window") {
+            "kind=${if (activeFolderKey != null) "folderMain" else "session"} session=${activeSessionId.take(8)} savedFolder=${store.loadActiveFolderKey().isNotBlank()}"
+        }
+    }
+    LaunchedEffect(activeSessionId, activeFolderKey) {
+        com.mbta.app.util.AppEvents.emit("window") { "kind=${if (activeFolderKey != null) "folderMain" else "session"} session=${activeSessionId.take(8)}" }
+    }
     // 앱을 켤 때 정리한 낡은 흐름도 실패 기록을 한 번 알림
     LaunchedEffect(Unit) {
+        com.mbta.app.util.AppEvents.emit("tidy-restore") { "removed=${sessionRepo.tidiedOnRestore}" }
         if (sessionRepo.tidiedOnRestore > 0) showToast("흐름도의 낡은 실패·정지 기록 ${sessionRepo.tidiedOnRestore}개를 정리했습니다", false)
     }
     // 앱을 다시 켠 뒤 브리지·웹에서 계속 돌던 서브 일이 끝났는지 살펴 단계 상태에 반영하고 메인 취합으로 이어 감 (판단·실행은 오케가 함)
