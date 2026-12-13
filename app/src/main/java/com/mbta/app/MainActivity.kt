@@ -142,7 +142,11 @@ class MainActivity : ComponentActivity() {
 
         store = WorkspaceStore(this)
         com.mbta.app.debug.DebugHook.install(this)
-        handleNotificationIntent(intent)
+        // 다시 만들어진 화면(프로세스가 정리된 뒤 최근 앱·아이콘으로 복귀 등)은 처음 띄운 인텐트를 그대로 받음.
+        // 그 인텐트가 예전 알림이면 이미 처리한 세션 열기·버튼 답을 또 하게 되므로, 새로 띄운 경우에만 처리
+        val relaunched = savedInstanceState != null ||
+            ((intent?.flags ?: 0) and android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        if (!relaunched) handleNotificationIntent(intent)
         themeMode = store.loadThemeMode()
         tokenUsageMap.putAll(store.loadTokenUsage())
         headlessWebBridge = HeadlessWebBridge(

@@ -29,7 +29,36 @@ class StartupFolderTest {
         assertNull(startupFolderKey("", "us", listOf(unchosenMain, unchosenSub)))
         assertNull(startupFolderKey("/f/c", "", listOf(unchosenMain, unchosenSub)))
         assertNull(startupFolderKey("", "p", listOf(main, sub, plain)))
-        assertNull(startupFolderKey("", "", listOf(main, sub, plain)))
-        assertNull(startupFolderKey("", "없는 세션", listOf(main, sub, plain)))
+        assertNull(startupFolderKey("", "", listOf(plain, main, sub)))
+        assertNull(startupFolderKey("", "없는 세션", listOf(plain, main, sub)))
+    }
+
+    @Test
+    fun missingSavedSessionFallsBackToFirstShownAndOpensItsOrchMain() {
+        // 저장된 선택이 없거나 지워졌으면 세션 화면은 첫 세션을 보임: 그게 오케 서브면 서브 창 대신 메인창
+        assertEquals("/f/a", startupFolderKey("", "", listOf(main, sub, plain)))
+        assertEquals("/f/a", startupFolderKey("", "없는 세션", listOf(main, sub, plain)))
+        // 저장된 선택이 연결이 꺼져 보이지 않는 세션이면 보이는 첫 세션 기준
+        assertEquals("/f/a", startupFolderKey("", "p", listOf(main, sub, plain), shownSessions = listOf(sub)))
+        assertNull(startupFolderKey("", "s", listOf(main, sub, plain), shownSessions = listOf(plain)))
+    }
+
+    @Test
+    fun savedMainSessionOrNonOrchFolderKeyStillChecksTheShownSession() {
+        assertEquals("/f/a", startupFolderKey("", "m", listOf(main, sub, plain), shownSessions = listOf(plain, sub)))
+        // 저장된 폴더 키가 오케가 아니어도 보일 세션이 오케 서브면 그 메인창
+        assertEquals("/f/a", startupFolderKey("/f/c", "s", listOf(main, sub, unchosenMain, unchosenSub)))
+    }
+
+    @Test
+    fun notificationOfOrchMainOrSubOpensTheMainWindow() {
+        val all = listOf(main, sub, plain, unchosenMain, unchosenSub)
+        assertEquals("/f/a", notificationFolderKey("m", all))
+        assertEquals("/f/a", notificationFolderKey("s", all))
+        // 메인이 아직 없는(AI 미정) 폴더의 메인 알림은 그 메인창, 서브 알림은 그 세션
+        assertEquals("/f/c", notificationFolderKey("u", all))
+        assertNull(notificationFolderKey("us", all))
+        assertNull(notificationFolderKey("p", all))
+        assertNull(notificationFolderKey("없는 세션", all))
     }
 }

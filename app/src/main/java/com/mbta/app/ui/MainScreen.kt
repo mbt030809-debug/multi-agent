@@ -198,9 +198,10 @@ fun MainScreen(
     var sessionSortMode by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getSessionSortMode(context)) }
     /** 세로·가로에서 현재 펼쳐진 폴더 그룹 키 (null 이면 1줄 유지) */
     var expandedFolderKey by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
-    // 앱을 켠 직후 여는 창: 오케 폴더의 메인창(저장된 폴더 키나 저장된 선택이 오케 폴더의 서브일 때). 그 밖에는 세션 화면
+    // 앱을 켠 직후 여는 창: 오케 폴더의 메인창(저장된 폴더 키, 또는 세션 화면에 보일 세션이 오케 폴더의 메인·서브일 때). 그 밖에는 세션 화면
     var activeFolderKey by remember {
-        mutableStateOf(startupFolderKey(store.loadActiveFolderKey(), store.loadActiveSessionId(), sessionRepo.sessions))
+        val shown = sessionRepo.sessions.filter { s -> !s.isFolderMain && connections.any { c -> c.enabled && c.id == s.connectionId } }
+        mutableStateOf(startupFolderKey(store.loadActiveFolderKey(), store.loadActiveSessionId(), sessionRepo.sessions, shown))
     }
     // 폴더 메인창을 보고 있는지 저장 (다음 실행에서 같은 창을 열기 위함)
     LaunchedEffect(activeFolderKey) { store.saveActiveFolderKey(activeFolderKey.orEmpty()) }
@@ -734,9 +735,16 @@ fun MainScreen(
     /** 알림을 눌렀을 때: 그 세션을 열고, 알림 버튼 답이 있으면 바로 보냄 */
     fun applyNotificationAction(targetSid: String, replyText: String?) {
         val targetSess = sessions.find { it.id == targetSid } ?: return
-        activeFolderKey = null
-        activeSessionId = targetSess.id
-        store.saveActiveSessionId(targetSess.id)
+        // 오케 폴더의 메인·서브 알림은 메인창을 엶 (버튼 답은 아래에서 그 세션으로 보냄)
+        val folder = notificationFolderKey(targetSess.id, sessions)
+        if (folder != null) {
+            activeFolderKey = folder
+            sessions.firstOrNull { it.isFolderMain && it.groupFolderKey() == folder }?.let { unreadDoneSessions.remove(it.id) }
+        } else {
+            activeFolderKey = null
+            activeSessionId = targetSess.id
+            store.saveActiveSessionId(targetSess.id)
+        }
         unreadDoneSessions.remove(targetSess.id)
         if (replyText.isNullOrBlank()) return
         val targetConn = connections.find { it.id == targetSess.connectionId } ?: return
