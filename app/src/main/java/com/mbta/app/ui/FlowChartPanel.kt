@@ -76,8 +76,33 @@ private const val UNBOUNDED = 1e6f
 private const val SMALL_MAX_H = 160f
 private const val LANE = 3f
 
-internal fun isFlowStepDoneRead(step: FlowStep, ownerId: String?, unreadDoneIds: Set<String>): Boolean =
-    step.status() == FlowStatus.DONE && ownerId != null && ownerId !in unreadDoneIds
+/**
+ * 아직 사용자가 확인하지 않은 완료('✓')로 표시할 단계 id 집합.
+ * 같은 서브가 과거에 완료한 단계까지 한꺼번에 '✓'로 부활하지 않도록,
+ * unreadDoneIds 에 포함된 서브별로 가장 최근(updatedAt 최대) 완료 단계 1개만 '✓'로 표시한다.
+ * 담당 서브가 없거나 이미 읽은 완료 단계는 모두 회색 점('●')으로 표시된다.
+ */
+internal fun unreadDoneStepIds(
+    chart: FlowChart,
+    ownerIdOf: (FlowStep) -> String?,
+    unreadDoneIds: Set<String>
+): Set<String> {
+    if (unreadDoneIds.isEmpty()) return emptySet()
+    val latestByOwner = mutableMapOf<String, FlowStep>()
+    for (step in chart.steps) {
+        if (step.status() != FlowStatus.DONE) continue
+        val ownerId = ownerIdOf(step) ?: continue
+        if (ownerId !in unreadDoneIds) continue
+        val prev = latestByOwner[ownerId]
+        if (prev == null || step.updatedAt >= prev.updatedAt) {
+            latestByOwner[ownerId] = step
+        }
+    }
+    return latestByOwner.values.map { it.id }.toSet()
+}
+
+internal fun isFlowStepDoneRead(step: FlowStep, unreadStepIds: Set<String>): Boolean =
+    step.status() == FlowStatus.DONE && step.id !in unreadStepIds
 
 @Composable
 private fun statusStyle(status: FlowStatus): Pair<String, Color> = when (status) {
@@ -236,10 +261,13 @@ private fun FlowGraph(
                         for (i in 0 until pts.size - 1) drawLine(line, o(pts[i].first, pts[i].second), o(pts[i + 1].first, pts[i + 1].second), stroke)
                     }
                 }
+                val unreadStepIds = remember(chart, unreadDoneIds) {
+                    unreadDoneStepIds(chart, ownerIdOf, unreadDoneIds)
+                }
                 chart.steps.forEach { step ->
                     val place = layout.places[step.id] ?: return@forEach
                     FlowNode(
-                        step, ownerLabel(step), isFlowStepDoneRead(step, ownerIdOf(step), unreadDoneIds), sc, full = !capped,
+                        step, ownerLabel(step), isFlowStepDoneRead(step, unreadStepIds), sc, full = !capped,
                         Modifier.offset(geom.x(place).dp, geom.y(place).dp).size(plan.nodeW.dp, geom.nodeH.dp),
                         onLongClick = { onLongPress(step.id) }
                     ) { onOpen(step.id) }

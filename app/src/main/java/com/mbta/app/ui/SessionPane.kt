@@ -303,7 +303,10 @@ data class PendingAttachment(
     val name: String,
     val mimeType: String,
     val bytes: ByteArray,
-    val uri: Uri? = null
+    val uri: Uri? = null,
+    val prebuiltRawBlock: String = "",
+    val prebuiltSize: Long = -1L,
+    val prebuiltThumbPath: String = ""
 )
 
 private data class SlashSkill(
@@ -395,6 +398,30 @@ fun SessionPane(
     val attachmentsState = remember(drafts) { drafts?.attsState ?: mutableStateOf<List<PendingAttachment>>(emptyList()) }
     var inputText by inputState
     var attachments by attachmentsState
+    // 대기큐·이전 메시지의 첨부 마커(<<ATT>>, [📎 첨부: ...])를 분리해 입력창에는 순수 글자만, 첨부칩에는 첨부 항목을 복원
+    fun restoreMessageToInput(raw: String) {
+        val msgAtts = parseAttMarker(raw)
+        val fullText = stripAttMarker(raw)
+        val parsed = CollapsibleMessageParser.parseUserMessageAttachments(
+            fullText,
+            msgAtts.map { AttachmentEntry(name = it.name, size = it.size, thumbPath = it.thumbPath, mime = it.mime) }
+        )
+        val body = if (parsed.attachments.isNotEmpty() && parsed.bodyText == "첨부한 파일을 확인해줘.") "" else parsed.bodyText
+        if (body.isNotBlank()) {
+            inputText = if (inputText.isBlank()) body else inputText.trimEnd() + "\n" + body
+        }
+        val restored = parsed.attachments.filterNot { it.failed }.map { a ->
+            PendingAttachment(
+                name = a.name,
+                mimeType = a.mime.ifBlank { if (a.thumbPath.isNotBlank()) "image/*" else "application/octet-stream" },
+                bytes = ByteArray(0),
+                prebuiltRawBlock = a.rawBlock,
+                prebuiltSize = a.size,
+                prebuiltThumbPath = a.thumbPath
+            )
+        }
+        if (restored.isNotEmpty()) attachments = attachments + restored
+    }
     // 팬딩으로 닫힌 웹 창은 글을 쓰기 시작하면 미리 열어 전송 대기를 줄임 (입력 중에는 닫히지 않음)
     LaunchedEffect(session.id, inputText) {
         if (inputText.isNotBlank() && connection != null && connection.kind.isHiddenWebBridge()) {
@@ -904,7 +931,7 @@ fun SessionPane(
                         showFolderPlan = msg.id == activeFolderPlanMsgId,
                         onRetryLast = onRetryLast,
                         onQuoteToInput = { quoted ->
-                            inputText = if (inputText.isBlank()) quoted else "$inputText\n$quoted"
+                            restoreMessageToInput(quoted)
                         },
                         onA2UiAction = onSendMessage,
                         onStopSending = onCancelSending
@@ -1129,12 +1156,28 @@ fun SessionPane(
                         color = MaterialTheme.colorScheme.primary
                     )
                     queuedMessages.forEachIndexed { idx, q ->
+                        val parsedQueued = remember(q) {
+                            val msgAtts = parseAttMarker(q)
+                            CollapsibleMessageParser.parseUserMessageAttachments(
+                                stripAttMarker(q),
+                                msgAtts.map { AttachmentEntry(name = it.name, size = it.size, thumbPath = it.thumbPath, mime = it.mime) }
+                            )
+                        }
+                        val queuedLabel = remember(parsedQueued) {
+                            CollapsibleMessageParser.formatQueuedPromptLabel(parsedQueued)
+                        }
+                        val firstThumb = parsedQueued.attachments.firstOrNull { it.thumbPath.isNotBlank() }?.thumbPath.orEmpty()
+                        val thumbBmp = remember(firstThumb) {
+                            if (firstThumb.isNotBlank()) {
+                                runCatching { android.graphics.BitmapFactory.decodeFile(firstThumb)?.asImageBitmap() }.getOrNull()
+                            } else null
+                        }
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = MaterialTheme.colorScheme.tertiaryContainer,
-                            // 글자를 누르면 큐에서 빼서 입력창으로 되돌려 수정 (입력 중인 글이 있으면 뒤에 이어 붙임)
+                            // 글자를 누르면 큐에서 빼서 입력창으로 되돌려 수정 (첨부 마커는 첨부 칩으로 복원)
                             modifier = Modifier.clickable {
-                                inputText = if (inputText.isBlank()) q else inputText.trimEnd() + "\n" + q
+                                restoreMessageToInput(q)
                                 onRemoveQueued(idx)
                             }
                         ) {
@@ -1143,8 +1186,18 @@ fun SessionPane(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
+                                if (thumbBmp != null) {
+                                    androidx.compose.foundation.Image(
+                                        bitmap = thumbBmp,
+                                        contentDescription = null,
+                                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                    )
+                                }
                                 Text(
-                                    text = q.take(24) + if (q.length > 24) "…" else "",
+                                    text = queuedLabel,
                                     fontSize = 11.sp,
                                     maxLines = 1
                                 )
@@ -1194,6 +1247,11 @@ fun SessionPane(
                         }
                     }
                     attachments.forEachIndexed { idx, att ->
+                        val chipThumb = remember(att.prebuiltThumbPath) {
+                            if (att.prebuiltThumbPath.isNotBlank()) {
+                                runCatching { android.graphics.BitmapFactory.decodeFile(att.prebuiltThumbPath)?.asImageBitmap() }.getOrNull()
+                            } else null
+                        }
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = MaterialTheme.colorScheme.secondaryContainer
@@ -1203,6 +1261,16 @@ fun SessionPane(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
+                                if (chipThumb != null) {
+                                    androidx.compose.foundation.Image(
+                                        bitmap = chipThumb,
+                                        contentDescription = att.name,
+                                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                    )
+                                }
                                 Text(
                                     text = "📎 ${att.name}",
                                     fontSize = 11.sp,
@@ -1656,7 +1724,34 @@ fun SessionPane(
                         val extra = StringBuilder()
                         val textExts = setOf("txt", "md", "kt", "java", "py", "js", "ts", "json", "xml", "yml", "yaml", "sh", "log", "csv", "html", "css", "c", "cpp", "h", "rs", "go")
                         var webAttached = false
+                        val attMeta = mutableListOf<MsgAttachment>()
                         for (att in pendingAtts) {
+                            if (att.prebuiltSize >= 0L) {
+                                if (att.prebuiltRawBlock.isNotBlank()) {
+                                    if (att.prebuiltRawBlock.contains("\n```")) extra.append("\n\n") else extra.append("\n")
+                                    extra.append(att.prebuiltRawBlock)
+                                } else if (connection.usesHiddenWebBridge() && att.prebuiltThumbPath.isNotBlank()) {
+                                    val orig = java.io.File(att.prebuiltThumbPath.removeSuffix(".jpg") + ".orig")
+                                    val origBytes = if (orig.exists()) runCatching { orig.readBytes() }.getOrNull() else null
+                                    if (origBytes != null && origBytes.isNotEmpty()) {
+                                        val attached = gateway.attachWebFile(
+                                            key = com.mbta.app.model.webSessionKey(connection.id, session.id),
+                                            url = connection.endpointUrl,
+                                            conversationUrl = session.webConversationUrl,
+                                            filename = att.name,
+                                            mimeType = att.mimeType,
+                                            bytes = origBytes,
+                                            contentUri = null
+                                        )
+                                        if (attached) {
+                                            webAttached = true
+                                            kotlinx.coroutines.delay(350L)
+                                        }
+                                    }
+                                }
+                                attMeta.add(MsgAttachment(att.name, att.mimeType, att.prebuiltSize, att.prebuiltThumbPath))
+                                continue
+                            }
                             val ext = att.name.substringAfterLast('.', "").lowercase()
                             if ((att.mimeType.startsWith("text/") || ext in textExts) && att.bytes.size <= 65536) {
                                 extra.append("\n\n[📎 첨부: ${att.name}]\n```\n${att.bytes.toString(Charsets.UTF_8)}\n```")
@@ -1684,14 +1779,12 @@ fun SessionPane(
                                     extra.append("\n[📎 첨부 실패: ${att.name}]")
                                 }
                             }
-                        }
-                        if (webAttached) kotlinx.coroutines.delay(500L)
-                        val attMeta = pendingAtts.map { att ->
                             val thumb = if (att.mimeType.startsWith("image/")) {
                                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { makeAttachmentThumb(context, att.bytes) }
                             } else ""
-                            MsgAttachment(att.name, att.mimeType, att.bytes.size.toLong(), thumb)
+                            attMeta.add(MsgAttachment(att.name, att.mimeType, att.bytes.size.toLong(), thumb))
                         }
+                        if (webAttached) kotlinx.coroutines.delay(500L)
                         val combined = (text + extra.toString()).trim().ifBlank { "첨부한 파일을 확인해줘." } + buildAttMarker(attMeta)
                         deliver(combined)
                     }
@@ -2329,7 +2422,7 @@ private fun ChatBubble(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             ActionSquareBadge("C") { clipboard.setText(AnnotatedString(stripAttMarker(message.content))) }
-                            ActionSquareBadge("P") { onQuoteToInput(stripAttMarker(message.content)) }
+                            ActionSquareBadge("P") { onQuoteToInput(message.content) }
                             if (showRawButton) {
                                 ActionSquareBadge("R") { openRaw(message) }
                             }

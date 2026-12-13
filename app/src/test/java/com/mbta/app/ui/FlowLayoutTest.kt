@@ -241,4 +241,32 @@ class FlowLayoutTest {
         assertEquals(null, flowOwner(owned("a", "m"), known, subs))
         assertEquals(FlowOwner.Closed, flowOwner(owned("a", "gone"), known, subs))
     }
+
+    @Test
+    fun `안 읽은 서브가 완료한 단계가 여러 개여도 최신 1개만 체크이고 과거·무담당 완료는 읽음 점이다`() {
+        val done = com.mbta.app.model.FLOW_DONE
+        val chart = FlowChart(
+            steps = listOf(
+                com.mbta.app.model.FlowStep("s1", "무담당", updatedAt = 100L, tasks = listOf(com.mbta.app.model.FlowTask("", "초기", status = done))),
+                com.mbta.app.model.FlowStep("s2", "과거1", updatedAt = 200L, tasks = listOf(com.mbta.app.model.FlowTask("w1", "일1", status = done))),
+                com.mbta.app.model.FlowStep("s3", "과거2", updatedAt = 300L, tasks = listOf(com.mbta.app.model.FlowTask("w1", "일2", status = done))),
+                com.mbta.app.model.FlowStep("s5", "최신", updatedAt = 500L, tasks = listOf(com.mbta.app.model.FlowTask("w1", "일3", status = done))),
+                com.mbta.app.model.FlowStep("s9", "다른서브", updatedAt = 400L, tasks = listOf(com.mbta.app.model.FlowTask("w2", "일4", status = done)))
+            )
+        )
+        val known = setOf("w1", "w2")
+        val ownerOf = { st: com.mbta.app.model.FlowStep -> flowStepOwner(st, known) }
+
+        val unread = unreadDoneStepIds(chart, ownerOf, setOf("w1"))
+        assertEquals(setOf("s5"), unread)
+        assertTrue(isFlowStepDoneRead(chart.step("s1")!!, unread))
+        assertTrue(isFlowStepDoneRead(chart.step("s2")!!, unread))
+        assertTrue(isFlowStepDoneRead(chart.step("s3")!!, unread))
+        assertTrue(!isFlowStepDoneRead(chart.step("s5")!!, unread))
+        assertTrue(isFlowStepDoneRead(chart.step("s9")!!, unread))
+
+        val afterRead = unreadDoneStepIds(chart, ownerOf, emptySet())
+        assertEquals(emptySet<String>(), afterRead)
+        assertTrue(isFlowStepDoneRead(chart.step("s5")!!, afterRead))
+    }
 }

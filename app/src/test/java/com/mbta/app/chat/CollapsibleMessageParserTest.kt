@@ -70,10 +70,39 @@ class CollapsibleMessageParserTest {
 
         val webOnly = CollapsibleMessageParser.parseUserMessageAttachments(
             "웹 첨부 확인",
-            listOf(AttachmentEntry(name = "pic.png", size = 500L, thumbPath = "/t.jpg"))
+            listOf(AttachmentEntry(name = "pic.png", size = 500L, thumbPath = "/t.jpg", mime = "image/png"))
         )
         assertEquals("웹 첨부 확인", webOnly.bodyText)
         assertEquals(1, webOnly.attachments.size)
         assertEquals("pic.png", webOnly.attachments[0].name)
+        assertEquals("image/png", webOnly.attachments[0].mime)
+    }
+
+    @Test
+    fun `parseUserMessageAttachments preserves rawBlock for round-trip restore`() {
+        val raw = "봐줘\n[📎 첨부: shot.jpg]\n경로: /tmp/shot.jpg"
+        val parsed = CollapsibleMessageParser.parseUserMessageAttachments(
+            raw,
+            listOf(AttachmentEntry(name = "shot.jpg", size = 321L, thumbPath = "/thumb/s.jpg", mime = "image/jpeg"))
+        )
+        assertEquals("봐줘", parsed.bodyText)
+        assertEquals("[📎 첨부: shot.jpg]\n경로: /tmp/shot.jpg", parsed.attachments.single().rawBlock)
+        assertEquals("image/jpeg", parsed.attachments.single().mime)
+    }
+
+    @Test
+    fun `formatQueuedPromptLabel hides attachment markup and keeps plain text`() {
+        val plain = CollapsibleMessageParser.parseUserMessageAttachments("일반 대기 텍스트")
+        assertEquals("일반 대기 텍스트", CollapsibleMessageParser.formatQueuedPromptLabel(plain))
+
+        val attOnly = CollapsibleMessageParser.parseUserMessageAttachments(
+            "[📎 첨부: shot.jpg]\n경로: /data/data/com.termux/files/home/mbta-uploads/shot.jpg"
+        )
+        assertEquals("📎 shot.jpg", CollapsibleMessageParser.formatQueuedPromptLabel(attOnly))
+
+        val withBody = CollapsibleMessageParser.parseUserMessageAttachments(
+            "이 화면 확인해줘\n[📎 첨부: a.jpg]\n경로: /tmp/a.jpg\n[📎 첨부: b.png]\n경로: /tmp/b.png"
+        )
+        assertEquals("📎2 이 화면 확인해줘", CollapsibleMessageParser.formatQueuedPromptLabel(withBody))
     }
 }

@@ -101,6 +101,16 @@
 - 확인: JS·경계 132, 브리지 84 통과. Kotlin 은 CI 에서 확인. **Termux 브리지 v38 로 재시작 필요.** 폰 확인 없음
 - 남은 것: 미뤄진 라운드는 메모리에만 있음, v2 워커들이 같은 폴더를 잠금 없이 씀
 
+### 2026-12-13: 대기큐·다시보내기 첨부파일 평문 노출 수정 (폰 확인 없음)
+
+- 증상·원인:
+  - `SessionPane.kt`: 대기 큐(`queuedMessages`) 칩이 원문 `q.take(24)`를 그대로 표시하고, 칩 클릭 시 `q` 전체(`[📎 첨부: ...]\n경로: ...` + `<<ATT>>...<</ATT>>`)를 `inputText`에 그대로 넣어 평문으로 노출됨.
+  - `SessionPane.kt`: 사용자 말풍선 `P`(입력창 인용)가 `stripAttMarker(message.content)`를 넘겨 `<<ATT>>` 메타데이터(썸네일·크기)가 유실되고 `[📎 첨부: ...]\n경로: ...`가 `inputText`에 평문으로 들어감.
+- 수정:
+  - `chat/CollapsibleMessageParser.kt`: `AttachmentEntry`에 `mime`·`rawBlock` 보존 추가, 대기큐 칩 요약 함수 `formatQueuedPromptLabel` 추가.
+  - `ui/SessionPane.kt`: 대기큐 칩에 `formatQueuedPromptLabel` + 이미지 썸네일 표시. 대기큐 칩 클릭 및 사용자 말풍선 `P` 클릭 시 `restoreMessageToInput`으로 순수 본문만 `inputText`에 넣고 첨부 항목은 `PendingAttachment`(썸네일·`prebuiltRawBlock` 포함)로 첨부 칩에 복원하며, `submitInput`에서 재업로드 없이 기존 첨부 블록·`<<ATT>>` 마커를 유지해 전송.
+- 확인: `CollapsibleMessageParserTest` 단위 시험 2건 추가, `node --test tests/injected-js/*.test.js tests/architecture/*.test.js` 통과. Kotlin 컴파일·단위 시험·폰 확인은 CI 빌드 후 확인 필요.
+
 ### 2026-12-13: 앱을 켜면 오케 메인창 대신 서브 창이 뜨던 문제 (startup-main-window-20261213, 0.8.72-test249 (376), 폰 확인 없음)
 
 - 증상(사용자, test248): 앱을 켜면 MbtA 오케 폴더의 메인창이 아니라 서브 MbtA2 화면('← 메인')이 뜸

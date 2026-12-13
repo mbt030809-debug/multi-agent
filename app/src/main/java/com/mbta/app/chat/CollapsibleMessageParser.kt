@@ -13,7 +13,9 @@ data class AttachmentEntry(
     val path: String = "",
     val size: Long = 0L,
     val thumbPath: String = "",
-    val failed: Boolean = false
+    val failed: Boolean = false,
+    val mime: String = "",
+    val rawBlock: String = ""
 )
 
 /** 사용자 메시지에서 첨부 블록을 분리한 결과 */
@@ -82,7 +84,12 @@ object CollapsibleMessageParser {
 
         // 1) 인라인 텍스트 첨부 블록 제거
         remaining = inlineTextAttRegex.replace(remaining) { m ->
-            extracted.add(AttachmentEntry(name = m.groupValues[1].trim()))
+            extracted.add(
+                AttachmentEntry(
+                    name = m.groupValues[1].trim(),
+                    rawBlock = m.value.trimStart('\r', '\n')
+                )
+            )
             ""
         }
         // 2) 경로 첨부 블록 제거
@@ -90,14 +97,21 @@ object CollapsibleMessageParser {
             extracted.add(
                 AttachmentEntry(
                     name = m.groupValues[1].trim(),
-                    path = m.groupValues[2].trim()
+                    path = m.groupValues[2].trim(),
+                    rawBlock = m.value.trimStart('\r', '\n')
                 )
             )
             ""
         }
         // 3) 첨부 실패 블록 제거
         remaining = failedAttRegex.replace(remaining) { m ->
-            extracted.add(AttachmentEntry(name = m.groupValues[1].trim(), failed = true))
+            extracted.add(
+                AttachmentEntry(
+                    name = m.groupValues[1].trim(),
+                    failed = true,
+                    rawBlock = m.value.trimStart('\r', '\n')
+                )
+            )
             ""
         }
 
@@ -115,7 +129,8 @@ object CollapsibleMessageParser {
                 val cur = merged[matchIdx]
                 merged[matchIdx] = cur.copy(
                     size = if (m.size > 0L) m.size else cur.size,
-                    thumbPath = m.thumbPath.ifBlank { cur.thumbPath }
+                    thumbPath = m.thumbPath.ifBlank { cur.thumbPath },
+                    mime = m.mime.ifBlank { cur.mime }
                 )
             } else {
                 merged.add(m)
@@ -126,5 +141,17 @@ object CollapsibleMessageParser {
             bodyText = remaining.trim(),
             attachments = merged
         )
+    }
+
+    /** 대기 큐 칩에 표시할 짧은 요약 문구 (첨부 마커·경로 평문은 숨기고 첨부 요약으로 표시) */
+    fun formatQueuedPromptLabel(parsed: ParsedUserMessage, maxChars: Int = 24): String {
+        val body = parsed.bodyText.replace('\n', ' ').trim()
+        val atts = parsed.attachments
+        if (atts.isEmpty()) {
+            return body.take(maxChars) + if (body.length > maxChars) "…" else ""
+        }
+        val attBadge = if (atts.size == 1) "📎 ${atts[0].name}" else "📎 ${atts[0].name} 외 ${atts.size - 1}개"
+        val combined = if (body.isBlank() || body == "첨부한 파일을 확인해줘.") attBadge else "📎${atts.size} $body"
+        return combined.take(maxChars) + if (combined.length > maxChars) "…" else ""
     }
 }
