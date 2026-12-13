@@ -42,6 +42,8 @@ fun hasCancelOrApproveWord(text: String): Boolean = CANCEL_OR_APPROVE.any { text
 
 /** 명시 명령: "/new" 는 새 작업, "/t<id>" 는 그 작업으로 가는 후속 메시지 */
 private val TASK_COMMAND = Regex("""^/t(\S+)""")
+/** "/new" 뒤에 공백이나 줄바꿈이 오거나 끝일 때만 (/newer 같은 말은 아님) */
+private val NEW_COMMAND = Regex("""^/new(\s|$)""")
 
 /**
  * 모델 없는 규칙 분류 (설계 "메시지 흐름 2번"). 맞으면 라우터를 부르지 않는다.
@@ -49,7 +51,7 @@ private val TASK_COMMAND = Regex("""^/t(\S+)""")
  */
 fun classifyByRule(msg: Incoming, tasks: List<OpenTask>): RuleResult {
     val text = msg.text.trim()
-    if (text == "/new" || text.startsWith("/new ")) return RuleResult.Decided(Route.NEW, why = "명시 명령 /new")
+    if (NEW_COMMAND.containsMatchIn(text)) return RuleResult.Decided(Route.NEW, why = "명시 명령 /new")
     TASK_COMMAND.find(text)?.let { m ->
         val id = "t" + m.groupValues[1]
         return if (tasks.any { it.id == id }) RuleResult.Decided(Route.FOLLOW, id, "명시 명령 /t")

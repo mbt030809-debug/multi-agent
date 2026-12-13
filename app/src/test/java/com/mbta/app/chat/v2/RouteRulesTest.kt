@@ -82,6 +82,7 @@ class RouteRulesTest {
             "/new 새 기능" to Route.NEW, "/new 고쳐" to Route.NEW, "/new 정리" to Route.NEW, "/new a" to Route.NEW, "/new b" to Route.NEW, "/new c" to Route.NEW,
             "/t1 ㅎ" to Route.FOLLOW, "/t1 다음" to Route.FOLLOW, "/t1 질문" to Route.FOLLOW, "/t1 x" to Route.FOLLOW, "/t1 y" to Route.FOLLOW, "/t1 z" to Route.FOLLOW,
             "고마워" to Route.ACK, "감사해요" to Route.ACK, "오케이" to Route.ACK, "굿" to Route.ACK, "수고했어" to Route.ACK, "ok" to Route.ACK,
+            "고맙습니다" to Route.ACK, "땡큐" to Route.ACK, "thanks" to Route.ACK, "ㅇㅋ" to Route.ACK, "좋아요" to Route.ACK, "👍" to Route.ACK,
             "취소" to Route.UNSURE, "승인" to Route.UNSURE, "중단해" to Route.UNSURE, "허가" to Route.UNSURE, "그만" to Route.UNSURE, "멈춰줘" to Route.UNSURE,
         )
         cases.forEach { (text, want) ->
