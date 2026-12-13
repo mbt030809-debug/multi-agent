@@ -87,8 +87,11 @@ class ChatRunnerTest {
         override fun cancelWebRequest(key: String) {}
         var acceptInsert = false
         val inserted = mutableListOf<String>()
+        /** 끼워넣는 순간에 일어날 일 (예: 그 사이 답이 끝남) */
+        var onInsert: () -> Unit = {}
         override suspend fun insertWhileAnswering(key: String, kind: ConnectionKind, text: String): Boolean {
             if (acceptInsert) inserted.add(text)
+            onInsert()
             return acceptInsert
         }
         override suspend fun cancelBridgeSession(sessionId: String) {}
@@ -617,6 +620,9 @@ class ChatRunnerTest {
         until { f.direct.replies.size == 2 }
         assertEquals("다음 글", f.direct.requests[1].prompt)
         assertFalse(f.direct.requests[1].reattach)
+        // 다음 글로 넘어가며 앞의 '답 이어받는 중' 자리를 끝맺음 (영영 ⏳ 로 남지 않게)
+        assertFalse(f.session.messages.any { InterruptedMessages.isChecking(it) })
+        assertTrue(f.texts.contains(UNSETTLED_REPLY_NOTE))
         f.direct.replies[1].complete(AgentReply("답"))
         until { f.state.sendingMap["s"] == false }
     }
@@ -812,7 +818,8 @@ class ChatRunnerTest {
         state.webQuestionMap["s"] = "{}"
         state.webActivityMap["s"] = "{}"
         state.unreadDoneSessions["s"] = true
-        state.stopCounts["s"] = 2
+        val waiting = kotlinx.coroutines.Job()
+        state.pendingSendNow["s"] = waiting
         state.folderActiveWorkerIds["s"] = setOf("w")
         state.folderActiveWorkerIds["m"] = setOf("s", "w")
         state.sendingMap["다른"] = true
@@ -824,7 +831,8 @@ class ChatRunnerTest {
         assertFalse(state.webQuestionMap.containsKey("s"))
         assertFalse(state.webActivityMap.containsKey("s"))
         assertFalse(state.unreadDoneSessions.containsKey("s"))
-        assertFalse(state.stopCounts.containsKey("s"))
+        assertTrue(waiting.isCancelled)
+        assertFalse(state.pendingSendNow.containsKey("s"))
         assertFalse(state.folderActiveWorkerIds.containsKey("s"))
         assertEquals(setOf("w"), state.folderActiveWorkerIds["m"])
         assertEquals(true, state.sendingMap["다른"])
@@ -890,4 +898,224 @@ class ChatRunnerTest {
         until { f.env.wikiRecords.size == 1 }
         assertEquals(WikiLookup.Record("브리지", "포트 9000, [[앱]] 이 씀", "커밋 abc", "f1"), f.env.wikiRecords[0])
     }
+
+    private val compactSummary = ChatMessage(id = "${ContextCompaction.COMPACT_ID_PREFIX}1", role = MessageRole.ASSISTANT, content = "요약 본문", agentName = "컨텍스트 압축")
+
+    @Test
+    fun firstSendAfterCompactionStartsNewBridgeConversationWithSummaryThenStops() = runBlocking {
+        val compacted = AgentSession(
+            id = "s", projectId = "p", title = "t", connectionId = bridge.id, freshConversation = true,
+            messages = listOf(compactSummary, ChatMessage(id = "u9", role = MessageRole.USER, content = "최근 질문"), ChatMessage(id = "a9", role = MessageRole.ASSISTANT, content = "최근 답"))
+        )
+        val f = Fixture(this, bridge, initial = compacted)
+        f.runner.send(f.session, bridge, "이어서")
+        until { f.direct.replies.size == 1 }
+        val first = f.direct.requests[0]
+        assertTrue(first.newConversation)
+        assertTrue(first.prompt.startsWith("[이전 대화 요약"))
+        assertTrue(first.prompt.contains("요약 본문") && first.prompt.contains("최근 질문") && first.prompt.contains("최근 답"))
+        assertTrue(first.prompt.endsWith("[이번 요청]\n이어서"))
+        f.direct.replies[0].complete(AgentReply("답", cliSessionId = "새대화"))
+        until { f.state.sendingMap["s"] == false }
+        assertFalse(f.session.freshConversation)
+        f.runner.send(f.session, bridge, "다음")
+        until { f.direct.replies.size == 2 }
+        assertFalse(f.direct.requests[1].newConversation)
+        assertEquals("다음", f.direct.requests[1].prompt)
+        assertEquals("새대화", f.direct.requests[1].cliSessionId)
+        f.direct.replies[1].complete(AgentReply("답2"))
+        until { f.state.sendingMap["s"] == false }
+    }
+
+    @Test
+    fun failedFirstSendAfterCompactionKeepsNewConversationForTheNextTry() = runBlocking {
+        val compacted = AgentSession(id = "s", projectId = "p", title = "t", connectionId = bridge.id, freshConversation = true, messages = listOf(compactSummary))
+        val f = Fixture(this, bridge, initial = compacted)
+        f.env.activeId = "s" // 보고 있는 세션: 오류를 미루지 않음
+        f.runner.send(f.session, bridge, "이어서")
+        until { f.direct.replies.size == 1 }
+        f.direct.replies[0].complete(AgentReply("", error = "연결 실패"))
+        until { f.state.sendingMap["s"] == false }
+        assertTrue(f.session.freshConversation)
+    }
+
+    @Test
+    fun apiAfterCompactionGetsSummaryThroughHistoryNotPrompt() = runBlocking {
+        val compacted = AgentSession(id = "s", projectId = "p", title = "t", connectionId = api.id, freshConversation = true, messages = listOf(compactSummary))
+        val f = Fixture(this, api, initial = compacted)
+        f.runner.send(f.session, api, "이어서")
+        until { f.direct.replies.size == 1 }
+        assertEquals("이어서", f.direct.requests[0].prompt)
+        assertEquals(listOf(compactSummary.id), f.direct.requests[0].history.map { it.id })
+        f.direct.replies[0].complete(AgentReply("답"))
+        until { f.state.sendingMap["s"] == false }
+    }
+
+    @Test
+    fun sendBuildsRequestFromLatestSavedSessionNotCallersCopy() = runBlocking {
+        val f = Fixture(this, bridge, initial = AgentSession(id = "s", projectId = "p", title = "t", connectionId = bridge.id, cliSessionId = "옛대화"))
+        val stale = f.session
+        f.repo.updateSession("s") { it.copy(cliSessionId = "새대화") }
+        f.runner.send(stale, bridge, "안녕")
+        until { f.direct.replies.size == 1 }
+        assertEquals("새대화", f.direct.requests[0].cliSessionId)
+        f.direct.replies[0].complete(AgentReply("답"))
+        until { f.state.sendingMap["s"] == false }
+    }
+
+    @Test
+    fun stopWhileSendNowWaitsKeepsBothMessagesAndSendsNothing() = runBlocking {
+        val f = Fixture(this, api)
+        f.state.sendingMap["s"] = true
+        val gate = CompletableDeferred<Unit>()
+        f.state.activeJobs["s"] = launch {
+            try { awaitCancellation() } finally { withContext(NonCancellable) { gate.await() } }
+        }
+        f.runner.setQueue("s", listOf("대기"))
+        f.runner.sendNow(f.session, api, "지금")
+        until { f.state.pendingSendNow.containsKey("s") }
+        // 기다리는 사이 사용자가 정지(화면의 정지는 대기열 처리도 요청함)
+        f.runner.cancelSessionTask(f.session, api)
+        gate.complete(Unit)
+        until { f.runner.queueOf("s") == listOf("지금", "대기") }
+        repeat(50) { yield() }
+        assertTrue(f.direct.requests.isEmpty())
+        assertEquals(false, f.state.sendingMap["s"])
+        assertFalse(f.state.activeJobs.containsKey("s"))
+    }
+
+    @Test
+    fun webErrorStillSendsTheNextQueuedMessage() = runBlocking {
+        val webConn = AiConnection(id = "w", name = "웹", kind = ConnectionKind.CLAUDE_WEB)
+        val web = ManualWeb()
+        val f = Fixture(this, webConn, web = web)
+        f.env.activeId = "s"
+        f.runner.send(f.session, webConn, "하나")
+        until { web.prompts.size == 1 }
+        f.runner.send(f.session, webConn, "둘")
+        web.reply.complete(AgentReply("", error = "전송 실패"))
+        until { web.prompts.size == 2 }
+        assertEquals("둘", web.prompts[1])
+        web.reply.complete(AgentReply("답"))
+        until { f.state.sendingMap["s"] == false }
+    }
+
+    @Test
+    fun deferredBridgeErrorWaitsForReattachAndNextSendSettlesTheOldReply() = runBlocking {
+        val f = Fixture(this, bridge) // 보고 있지 않은 세션: 오류를 미룸
+        f.runner.send(f.session, bridge, "하나")
+        until { f.direct.replies.size == 1 }
+        f.runner.send(f.session, bridge, "둘")
+        val firstId = f.direct.requests[0].requestId
+        f.direct.replies[0].complete(AgentReply("", error = "연결 끊김"))
+        until { f.state.sendingMap["s"] == false }
+        repeat(50) { yield() }
+        // 다시 붙을 요청이 있으니 대기열을 보내지 않음 (보내면 요청 ID 가 덮임)
+        assertEquals(1, f.direct.requests.size)
+        assertEquals(firstId, f.session.pendingRequestId)
+        assertEquals(listOf("둘"), f.runner.queueOf("s"))
+        assertTrue(InterruptedMessages.isChecking(f.session.messages.last()))
+        // 사용자가 새 글을 보내면 대기열 뒤에 서고, 맨 앞 글부터 나가며 앞 자리는 끝맺음
+        f.runner.send(f.session, bridge, "셋")
+        until { f.direct.replies.size == 2 }
+        assertEquals("둘", f.direct.requests[1].prompt)
+        assertEquals(listOf("셋"), f.runner.queueOf("s"))
+        assertFalse(f.session.messages.any { InterruptedMessages.isChecking(it) })
+        f.direct.replies[1].complete(AgentReply("답2"))
+        until { f.direct.replies.size == 3 }
+        f.direct.replies[2].complete(AgentReply("답3"))
+        until { f.state.sendingMap["s"] == false }
+    }
+
+    @Test
+    fun newMessageGoesBehindLeftoverQueueEvenWhenIdle() = runBlocking {
+        val f = Fixture(this, api, initial = AgentSession(id = "s", projectId = "p", title = "t", connectionId = api.id, queuedPrompts = listOf("남은 글")))
+        f.runner.send(f.session, api, "새 글")
+        until { f.direct.replies.size == 1 }
+        assertEquals("남은 글", f.direct.requests[0].prompt)
+        assertEquals(listOf("새 글"), f.runner.queueOf("s"))
+        f.direct.replies[0].complete(AgentReply("답1"))
+        until { f.direct.replies.size == 2 }
+        assertEquals("새 글", f.direct.requests[1].prompt)
+        f.direct.replies[1].complete(AgentReply("답2"))
+        until { f.state.sendingMap["s"] == false }
+    }
+
+    @Test
+    fun restoredQueueIsSentAfterRestartButNotForSessionsAwaitingReattach() = runBlocking {
+        val f = Fixture(this, api, initial = AgentSession(id = "s", projectId = "p", title = "t", connectionId = api.id, queuedPrompts = listOf("남은 글")))
+        f.runner.drainRestoredQueues()
+        until { f.direct.replies.size == 1 }
+        assertEquals("남은 글", f.direct.requests[0].prompt)
+        f.direct.replies[0].complete(AgentReply("답"))
+        until { f.state.sendingMap["s"] == false }
+
+        val g = Fixture(this, bridge, initial = interruptedBridgeSession("req_r").copy(queuedPrompts = listOf("기다림")))
+        g.runner.drainRestoredQueues()
+        repeat(50) { yield() }
+        assertTrue(g.direct.requests.isEmpty())
+        assertEquals(listOf("기다림"), g.runner.queueOf("s"))
+    }
+
+    @Test
+    fun webGlobalRulesAreSentAgainWhenTheFirstSendFailed() = runBlocking {
+        val webConn = AiConnection(id = "w", name = "웹", kind = ConnectionKind.CLAUDE_WEB)
+        val web = ManualWeb()
+        val f = Fixture(this, webConn, web = web)
+        f.env.activeId = "s"
+        f.env.globalRules = "규칙"
+        f.runner.send(f.session, webConn, "첫")
+        until { web.prompts.size == 1 }
+        assertTrue(web.prompts[0].startsWith("[전역 지침]\n규칙"))
+        web.reply.complete(AgentReply("", error = "전송 실패"))
+        until { f.state.sendingMap["s"] == false }
+        f.runner.send(f.session, webConn, "다시")
+        until { web.prompts.size == 2 }
+        assertTrue(web.prompts[1].startsWith("[전역 지침]\n규칙"))
+        web.reply.complete(AgentReply("답"))
+        until { f.state.sendingMap["s"] == false }
+        f.runner.send(f.session, webConn, "셋째")
+        until { web.prompts.size == 3 }
+        assertEquals("셋째", web.prompts[2])
+        web.reply.complete(AgentReply("답3"))
+        until { f.state.sendingMap["s"] == false }
+    }
+
+    @Test
+    fun clearedWebConversationGetsGlobalRulesAgain() = runBlocking {
+        val webConn = AiConnection(id = "w", name = "웹", kind = ConnectionKind.CLAUDE_WEB)
+        val web = ManualWeb()
+        val f = Fixture(this, webConn, web = web)
+        f.env.globalRules = "규칙"
+        f.runner.send(f.session, webConn, "첫")
+        until { web.prompts.size == 1 }
+        web.reply.complete(AgentReply("답"))
+        until { f.state.sendingMap["s"] == false }
+        // 화면의 '대화 비우기'
+        f.repo.updateSession("s") { it.copy(messages = emptyList(), webConversationUrl = "", freshConversation = true) }
+        f.runner.send(f.session, webConn, "새로")
+        until { web.prompts.size == 2 }
+        assertTrue(web.prompts[1].startsWith("[전역 지침]\n규칙"))
+        web.reply.complete(AgentReply("답2"))
+        until { f.state.sendingMap["s"] == false }
+        assertFalse(f.session.freshConversation)
+    }
+
+    @Test
+    fun insertAcceptedRightAsTheAnswerEndsStillKeepsTheUserMessage() = runBlocking {
+        val webConn = AiConnection(id = "w", name = "웹", kind = ConnectionKind.REMOTE_WEB, endpointUrl = "https://claude.ai/code")
+        val web = ManualWeb()
+        val f = Fixture(this, webConn, web = web)
+        f.env.acceptInsert = true
+        f.runner.send(f.session, webConn, "하나")
+        until { web.prompts.size == 1 }
+        // 끼워넣는 사이 답이 끝남
+        f.env.onInsert = { f.state.liveWebRuns.remove("s") }
+        f.runner.sendNow(f.session, webConn, "추가")
+        until { f.texts.contains("추가") }
+        assertEquals(MessageRole.USER, f.session.messages.last().role)
+        web.reply.complete(AgentReply("답"))
+        until { f.state.sendingMap["s"] == false }
+    }
+
 }

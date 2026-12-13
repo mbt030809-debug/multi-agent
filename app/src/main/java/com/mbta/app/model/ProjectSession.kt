@@ -138,6 +138,11 @@ data class AgentSession(
     val mainAiChosen: Boolean = false,
     /** 다른 AI 로 바꾼 뒤 아직 원문을 넘기지 않음. 다음 전송에 앞 대화 원문을 붙이고, 답을 받으면 끔 */
     val carryTranscript: Boolean = false,
+    /**
+     * 압축·대화 비우기 뒤 아직 새 대화로 보내지 않음. 다음 전송은 웹 창·브리지 대화를 이어가지 않고 새로 시작하며
+     * (AgentRequest.newConversation), 첫 답을 받으면 끔. 예전 저장분은 기본값 false
+     */
+    val freshConversation: Boolean = false,
     /** 폴더 메인창에만 있는 프로젝트 흐름 차트와 직전 모습 */
     val flowChart: FlowChart? = null,
     val prevFlowChart: FlowChart? = null,

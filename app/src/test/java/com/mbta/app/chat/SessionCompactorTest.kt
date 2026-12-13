@@ -1,0 +1,143 @@
+package com.mbta.app.chat
+
+import com.mbta.app.agent.AgentGateway
+import com.mbta.app.agent.AgentReply
+import com.mbta.app.agent.AgentRequest
+import com.mbta.app.agent.DirectPort
+import com.mbta.app.agent.WebPort
+import com.mbta.app.data.SessionRepository
+import com.mbta.app.data.SessionStorage
+import com.mbta.app.model.AgentSession
+import com.mbta.app.model.AiConnection
+import com.mbta.app.model.ChatMessage
+import com.mbta.app.model.ConnectionKind
+import com.mbta.app.model.MessageRole
+import com.mbta.app.model.Project
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SessionCompactorTest {
+    private val api = AiConnection(id = "a", name = "API", kind = ConnectionKind.CLAUDE_API)
+    private val termux = AiConnection(id = "t", name = "Termux", kind = ConnectionKind.TERMUX_CLI)
+
+    private class FakeStorage(var stored: List<AgentSession>) : SessionStorage {
+        override fun loadSessions(): List<AgentSession> = stored
+        override fun saveSessions(sessions: List<AgentSession>) { stored = sessions }
+    }
+
+    private class NoWeb : WebPort {
+        override suspend fun ensureLoaded(key: String, url: String) = error("web")
+        override suspend fun readQuestion(key: String): String? = error("web")
+        override suspend fun switchSetting(isModel: Boolean, key: String, value: String): String = error("web")
+        override suspend fun showsModel(key: String, model: String): Boolean? = error("web")
+        override suspend fun send(request: AgentRequest, onChunk: (String) -> Unit): AgentReply = error("web")
+        override fun currentUrl(key: String) = ""
+        override fun checkIntervalMs(key: String) = 5L
+    }
+
+    private class ManualDirect : DirectPort {
+        val requests = mutableListOf<AgentRequest>()
+        val replies = mutableListOf<CompletableDeferred<AgentReply>>()
+        override suspend fun send(request: AgentRequest): AgentReply {
+            val reply = CompletableDeferred<AgentReply>()
+            requests.add(request)
+            replies.add(reply)
+            return reply.await()
+        }
+        override suspend fun progress(sessionId: String): List<String> = emptyList()
+        override suspend fun uploadFile(filename: String, bytes: ByteArray): String? = "/home/mbta-uploads/$filename"
+    }
+
+    private class Env(private val conn: AiConnection) : ChatEnv {
+        override fun connectionList() = listOf(conn)
+        override fun enabledConnections() = listOf(conn)
+        override fun projectFor(session: AgentSession) = Project(id = "p", name = "프로젝트")
+        override fun projectContextOn() = false
+        override fun currentActiveSessionId() = "s"
+        override fun toast(message: String, long: Boolean) {}
+        override fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) {}
+        override fun recordReplyUsage(conn: AiConnection, reply: AgentReply) {}
+        override fun cancelWebRequest(key: String) {}
+        override suspend fun cancelBridgeSession(sessionId: String) {}
+        override val webCancelDelayMs = 0L
+    }
+
+    private val talk = (1..6).map { i ->
+        ChatMessage(id = "m$i", role = if (i % 2 == 1) MessageRole.USER else MessageRole.ASSISTANT, content = "글 $i")
+    }
+
+    private class Fixture(scope: CoroutineScope, conn: AiConnection, connectionFor: AiConnection?) {
+        val repo = SessionRepository(FakeStorage(listOf(
+            AgentSession(id = "s", projectId = "p", title = "t", connectionId = conn.id, webConversationUrl = "https://x/c/1", cliSessionId = "cli")
+        )))
+        val state = ChatRunState()
+        val direct = ManualDirect()
+        val gateway = AgentGateway(NoWeb(), direct)
+        val released = mutableListOf<String>()
+        val finished = mutableListOf<String>()
+        val compactor = SessionCompactor(
+            repo = repo, state = state, gateway = gateway, scope = scope,
+            connectionFor = { connectionFor }, workDirFor = { "" }, toast = { _, _ -> },
+            onFinished = { finished.add(it) }, releaseWeb = { released.add(it) }
+        )
+        val runner = ChatRunner(repo, state, gateway, scope, Env(conn))
+        val session get() = repo.sessions.single()
+    }
+
+    private suspend fun until(condition: () -> Boolean) = withTimeout(5000L) { while (!condition()) yield() }
+
+    @Test
+    fun termuxIsNeverAskedToSummarizeAndLocalCompactionIsUsed() = runBlocking {
+        val f = Fixture(this, termux, termux)
+        f.repo.updateSession("s") { it.copy(messages = talk) }
+        f.compactor.compact("s")?.join()
+        assertTrue(f.direct.requests.isEmpty())
+        assertTrue(f.session.messages.first().id.startsWith(ContextCompaction.COMPACT_ID_PREFIX))
+        assertTrue(f.session.freshConversation)
+        assertEquals("", f.session.webConversationUrl)
+        assertEquals("", f.session.cliSessionId)
+        assertEquals(listOf("t#s"), f.released)
+        assertEquals(false, f.state.sendingMap["s"])
+        assertEquals(listOf("s"), f.finished)
+    }
+
+    @Test
+    fun messagesAddedWhileSummarizingAreKept() = runBlocking {
+        val f = Fixture(this, api, api)
+        f.repo.updateSession("s") { it.copy(messages = talk) }
+        val job = f.compactor.compact("s")
+        until { f.direct.replies.size == 1 }
+        assertTrue(f.state.activeJobs["s"] === job)
+        f.repo.updateSession("s") { it.copy(messages = it.messages + ChatMessage(id = "n1", role = MessageRole.SYSTEM, content = "그 사이 글")) }
+        f.direct.replies[0].complete(AgentReply("요약"))
+        job?.join()
+        assertEquals(listOf("m5", "m6", "n1"), f.session.messages.drop(1).map { it.id })
+        assertTrue(f.session.freshConversation)
+        assertFalse(f.state.activeJobs.containsKey("s"))
+    }
+
+    @Test
+    fun stopCancelsCompactionWithoutApplyingALossySummary() = runBlocking {
+        val f = Fixture(this, api, api)
+        f.repo.updateSession("s") { it.copy(messages = talk) }
+        val job = f.compactor.compact("s")
+        until { f.direct.replies.size == 1 }
+        f.runner.cancelSessionTask(f.session, api)
+        job?.join()
+        assertTrue(job?.isCancelled == true)
+        // 요약 실패로 바꿔 로컬 압축을 적용하지 않음: 원래 대화가 그대로
+        assertEquals(talk.map { it.id }, f.session.messages.filter { it.role != MessageRole.SYSTEM }.map { it.id })
+        assertFalse(f.session.freshConversation)
+        assertEquals(false, f.state.sendingMap["s"])
+        assertFalse(f.state.compactingSince.containsKey("s"))
+        // 정지한 압축은 끝날 때 대기열 처리(onFinished)를 다시 하지 않음 (정지 쪽이 함)
+        assertTrue(f.finished.isEmpty())
+    }
+}

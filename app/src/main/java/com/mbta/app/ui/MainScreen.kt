@@ -495,7 +495,11 @@ fun MainScreen(
         state = chatState,
         gateway = gateway,
         scope = scope,
-        connectionFor = { sess -> enabledConnections.find { it.id == sess.connectionId } ?: enabledConnections.firstOrNull() },
+        // Termux 연결은 보낸 글을 셸 명령으로 실행하므로 요약을 맡기지 않음 (없으면 로컬 압축)
+        connectionFor = { sess ->
+            enabledConnections.find { it.id == sess.connectionId && it.kind != ConnectionKind.TERMUX_CLI }
+                ?: enabledConnections.firstOrNull { it.kind != ConnectionKind.TERMUX_CLI }
+        },
         workDirFor = { sess -> sess.worktreePath.ifBlank { projectOf(sess).workDir } },
         toast = { msg, long -> showToast(msg, long) },
         onFinished = { sid ->
@@ -503,6 +507,10 @@ fun MainScreen(
             val sess = sessions.find { it.id == sid }
             val c = sess?.let { s -> enabledConnections.find { it.id == s.connectionId } }
             if (c != null) chatRunner.sendNextInQueue(sid, c)
+        },
+        releaseWeb = { key ->
+            webHost.releaseWebView(key)
+            forgetWebApplied(key)
         }
     )
 
@@ -694,8 +702,15 @@ fun MainScreen(
     }
 
     fun clearSessionMessages(session: AgentSession) {
-        forgetWebApplied(com.mbta.app.model.webSessionKey(session.connectionId.orEmpty(), session.id))
-        sessionRepo.update { list -> list.map { if (it.id == session.id) it.copy(webConversationUrl = "", messages = emptyList()) else it } }
+        val key = com.mbta.app.model.webSessionKey(session.connectionId.orEmpty(), session.id)
+        forgetWebApplied(key)
+        // 웹 창을 남기면 다음 전송이 그 창의 예전 대화를 그대로 이어 씀. 닫고, 다음 전송은 웹·브리지 모두 새 대화로 시작
+        webHost.releaseWebView(key)
+        sessionRepo.update { list ->
+            list.map {
+                if (it.id == session.id) it.copy(webConversationUrl = "", cliSessionId = "", freshConversation = true, messages = emptyList()) else it
+            }
+        }
     }
 
     // 모델·effort 는 여기서 저장만 하고, 웹 화면에는 다음 명령을 보내기 직전에 적용 (AgentGateway)

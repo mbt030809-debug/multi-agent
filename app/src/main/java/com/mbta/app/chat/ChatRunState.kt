@@ -51,8 +51,11 @@ class ChatRunState {
     internal val wikiHinted = mutableSetOf<String>()
     /** 바로 보내기를 누른 순서대로 처리 */
     internal val sendNowLocks = mutableMapOf<String, Mutex>()
-    /** 사용자가 정지를 누른 횟수 (세션별). '바로 보내기'가 기다리는 사이 정지가 눌렸는지 가리는 데 씀 */
-    internal val stopCounts = mutableMapOf<String, Int>()
+    /**
+     * '바로 보내기'가 실행 중이던 작업이 멈추길 기다리는 작업 (세션별). 정지를 누르면 이것을 취소해 그 글을 보내지 않고,
+     * 기다리는 동안에는 대기열도 보내지 않음 (정지가 대기열을 보내면 기다리던 글과 겹쳐 두 작업이 돌았음)
+     */
+    internal val pendingSendNow = mutableMapOf<String, Job>()
     /** 세션별 전송 중 여부 */
     val sendingMap = mutableStateMapOf<String, Boolean>()
     /** 컨텍스트 압축 중인 세션 → 시작 시각(ms). 알림 줄 표시와 오케가 압축 끝나길 기다리는 데 씀 */
@@ -82,7 +85,7 @@ class ChatRunState {
         webActivityMap.remove(id)
         unreadDoneSessions.remove(id)
         liveWebRuns.remove(id)
-        stopCounts.remove(id)
+        pendingSendNow.remove(id)?.cancel()
         compactingSince.remove(id)
         sendNowLocks.remove(id)
         globalRulesSent.remove(id)
