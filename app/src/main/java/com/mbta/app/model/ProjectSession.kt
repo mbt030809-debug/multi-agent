@@ -110,6 +110,8 @@ data class AgentSession(
     val messages: List<ChatMessage> = emptyList(),
     val createdAt: Long = System.currentTimeMillis(),
     val isOrchestration: Boolean = false,
+    /** 오케 v2 (기능 플래그, 기본 꺼짐). 폴더 메인 세션 단위. 예전 저장분은 기본값 false */
+    val orchV2: Boolean = false,
     val subConnectionId: String? = null,
     val subModel: String = "",
     val subEffort: String = "",

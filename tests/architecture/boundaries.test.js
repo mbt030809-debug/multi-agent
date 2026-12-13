@@ -107,9 +107,15 @@ test('오케 v2 라우터 규칙(chat/v2)은 안드로이드·화면을 참조�
 test('오케 v2 라우터(orch/v2)는 화면·기존 흐름 오케스트레이터를 참조하지 않음', () => {
   assert.deepStrictEqual(violations('orch/v2', /com\.mbta\.app\.ui\.|\bFolderOrchestrator\b|\bChatRunner\b/), []);
 });
-test('오케 v2 코드는 S4 전까지 기존 흐름(화면·FolderOrchestrator·ChatRunner·debug 밖)에서 부르지 않음', () => {
+test('오케 v2 패키지는 정해진 연결 지점에서만 import 됨 (ChatEnv 진입점, 화면의 엔진 생성, 저장 인터페이스, debug 진단)', () => {
   const v2 = /com\.mbta\.app\.(model\.orch2|chat\.v2|orch\.v2)\b/;
-  const allowed = ['debug/RouteProbeCommand.kt'];
+  const allowed = [
+    'chat/ChatEnv.kt',            // 진입점 인터페이스 (기본 null)
+    'ui/MainScreen.kt',           // 엔진 생성과 화면 창구 (생성 지점은 이 파일 한 곳)
+    'data/OrchStore.kt',          // 저장 인터페이스가 이벤트 타입을 씀
+    'debug/RouteProbeCommand.kt', // adb 라우터 측정
+    'debug/DebugCommands.kt',     // adb v2-on·v2-off·v2-status
+  ];
   const hits = [];
   const walk = fs.readdirSync(ROOT, { recursive: true }).filter(n => n.endsWith('.kt'));
   for (const name of walk) {
@@ -120,4 +126,9 @@ test('오케 v2 코드는 S4 전까지 기존 흐름(화면·FolderOrchestrator�
     });
   }
   assert.deepStrictEqual(hits, []);
+});
+test('채팅 발송의 오케 v2 분기는 ChatRunner 에 한 곳뿐이고 v2 를 직접 참조하지 않음', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'chat/ChatRunner.kt'), 'utf8');
+  assert.strictEqual((src.match(/env\.orchV2\(\)/g) || []).length, 1);
+  assert.deepStrictEqual(violations('chat', /com\.mbta\.app\.(orch\.v2|model\.orch2)\b/).filter(x => !x.startsWith('chat/v2/')), []);
 });

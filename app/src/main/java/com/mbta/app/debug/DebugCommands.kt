@@ -17,6 +17,7 @@ import com.mbta.app.ui.AppProbe
 import com.mbta.app.util.AppClock
 import com.mbta.app.util.AppEvents
 import kotlinx.serialization.json.JsonElement
+import com.mbta.app.orch.v2.OrchV2Engine
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -62,6 +63,13 @@ class DebugCommands(
     }
 
     private fun runWithScreen(h: AppProbe.Handle, cmd: String, a1: String, text: String): DebugResult = when (cmd) {
+        // 오케 v2: 폴더 메인 세션 하나만 켜고 끈다 (기본 꺼짐). 상태는 읽기 전용 요약
+        "v2-on", "v2-off" -> resolve(h.repo, a1)?.takeIf { it.isFolderMain }?.let { s ->
+            h.repo.updateSession(s.id) { it.copy(orchV2 = cmd == "v2-on") }
+            log.add(cmd, s.id.take(8))
+            DebugResult(true, "$cmd ${s.id.take(8)}")
+        } ?: DebugResult(false, "폴더 메인 세션 id 앞 4자 이상(하나만 맞아야 함) 필요")
+        "v2-status" -> DebugResult(true, (OrchV2Engine.latest?.dumpNow() ?: listOf("엔진 없음")).joinToString(" | "))
         "open-session" -> resolve(h.repo, a1)?.let { h.openSession(it.id); log.add("open-session", it.id.take(8)); DebugResult(true, "opened ${it.id.take(8)}") }
             ?: DebugResult(false, "세션 id 앞 4자 이상(하나만 맞아야 함) 필요")
         "open-folder" -> {

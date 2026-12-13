@@ -1,0 +1,545 @@
+package com.mbta.app.orch.v2
+
+import com.mbta.app.chat.v2.Incoming
+import com.mbta.app.chat.v2.NeedModelAction
+import com.mbta.app.chat.v2.OpenTask
+import com.mbta.app.chat.v2.OrchV2Host
+import com.mbta.app.chat.v2.Route
+import com.mbta.app.chat.v2.RuleResult
+import com.mbta.app.chat.v2.checkBeforeDispatch
+import com.mbta.app.chat.v2.classifyByRule
+import com.mbta.app.chat.v2.whenNeedModel
+import com.mbta.app.data.OrchStore
+import com.mbta.app.data.TaskMeta
+import com.mbta.app.model.orch2.Approve
+import com.mbta.app.model.orch2.Cancel
+import com.mbta.app.model.orch2.Close
+import com.mbta.app.model.orch2.InboxAppended
+import com.mbta.app.model.orch2.InboxRead
+import com.mbta.app.model.orch2.MAX_ATTEMPTS
+import com.mbta.app.model.orch2.MainAction
+import com.mbta.app.model.orch2.MainReply
+import com.mbta.app.model.orch2.Move
+import com.mbta.app.model.orch2.OrchEvent
+import com.mbta.app.model.orch2.ProcessFailed
+import com.mbta.app.model.orch2.Rejection
+import com.mbta.app.model.orch2.Report
+import com.mbta.app.model.orch2.ReportKind
+import com.mbta.app.model.orch2.RetryDue
+import com.mbta.app.model.orch2.SlotGranted
+import com.mbta.app.model.orch2.Spend
+import com.mbta.app.model.orch2.Start
+import com.mbta.app.model.orch2.TaskBoard
+import com.mbta.app.model.orch2.TaskState
+import com.mbta.app.model.orch2.parseMainReply
+import com.mbta.app.model.orch2.replay
+import com.mbta.app.model.orch2.transition
+import com.mbta.app.model.orch2.validateBatch
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/** 모델 한 번의 결과 (워커·메인 공통). 실패는 [error] 가 채워짐 */
+data class TurnResult(
+    val text: String,
+    val error: String?,
+    val inputTokens: Long,
+    val outputTokens: Long,
+    val cliSessionId: String,
+    val conversationUrl: String? = null,
+)
+
+/** 워커 호출 창구. 구현은 AgentGateway (브리지 Claude Code). 시험은 가짜로 바꾼다 */
+interface OrchWorkerPort {
+    suspend fun turn(prompt: String, meta: TaskMeta, reattach: Boolean): TurnResult
+}
+
+/** 메인 호출 창구. 구현은 폴더 메인이 쓰는 연결 그대로 */
+interface OrchMainPort {
+    suspend fun turn(prompt: String, cliSessionId: String): TurnResult
+}
+
+/** 승인된 위험 단계를 앱이 실행하는 창구. 기본은 실행하지 않음 (아래 [DisabledApprovedCommandRunner]) */
+interface ApprovedCommandRunner {
+    /** 사용자에게 보일 결과 글(고정 문구) */
+    suspend fun run(taskId: String, step: String): String
+}
+
+/**
+ * 기본 구현: 실행하지 않고 사용자가 직접 실행하라는 안내만 한다.
+ * 이유: 브리지 `/exec` 인증 문제가 해결되기 전에는 앱이 명령을 실행하는 길을 열지 않는다 (ORCH_V2.md D6).
+ */
+object DisabledApprovedCommandRunner : ApprovedCommandRunner {
+    override suspend fun run(taskId: String, step: String): String =
+        "승인됨($taskId $step): 자동 실행이 꺼져 있어 사용자가 직접 실행해야 합니다"
+}
+
+/** 동시에 도는 워커 최대 수 (설정 상수) */
+const val MAX_WORKERS = 3
+
+/** 메인 세션의 메타 파일 키 (작업 id 와 겹치지 않는 이름) */
+const val MAIN_META_KEY = "_main"
+
+/**
+ * 오케 v2 런타임 (한 폴더). 상태 변경은 [lock] 안에서 S2 전이 함수로만 하고, 모든 적용 이벤트를 저장소에 먼저 기록한다.
+ * 사용자 메시지 배분은 [intake] 로 한 줄씩(msg_id 순서) 하고, 메인 호출과 워커 실행은 그 밖의 코루틴에서 돈다.
+ */
+class OrchRuntime(
+    private val folderId: String,
+    private val store: OrchStore,
+    private val worker: OrchWorkerPort,
+    private val main: OrchMainPort,
+    private val router: Router,
+    private val host: OrchV2Host,
+    private val scope: CoroutineScope,
+    private val workDirOf: (String) -> String,
+    private val approved: ApprovedCommandRunner = DisabledApprovedCommandRunner,
+    private val workerRetryDelaysMs: LongArray = longArrayOf(30_000L, 120_000L),
+    private val mainRetryDelaysMs: LongArray = longArrayOf(30_000L, 120_000L, 300_000L),
+    private val maxWorkers: Int = MAX_WORKERS,
+    private val clock: () -> Long = { System.currentTimeMillis() },
+) {
+    private val lock = Mutex()
+    private val intake = Mutex()
+
+    @Volatile private var board = TaskBoard()
+    private var seq = 0L
+    private var msgSeq = 0L
+    private var taskSeq = 0
+    private val queueMain = ArrayList<String>()
+    private val msgText = HashMap<Long, String>()
+    private val recent = ArrayList<String>()
+    private val running = HashSet<String>()
+    private var mainBusy = false
+    private var mainErrors = 0
+    private var mainCalls = 0
+    private var mainLastInput = 0L
+    private var mainCli = ""
+    private var started = false
+
+    private class Plan(val gen: Int, val meta: TaskMeta, val prompt: String)
+
+    private sealed interface MainOutcome {
+        data class Rejected(val rejections: List<Rejection>) : MainOutcome
+        data class Done(val approved: List<Pair<String, String>>) : MainOutcome
+    }
+
+    // ------------------------------------------------------------ 시작 (재생 복구)
+
+    suspend fun start() = intake.withLock { startLocked() }
+
+    /** 저장소 이벤트를 재생해 상태를 되살린다. 실행 중이던 작업은 이어받기를 시도하고, 안 되면 재시도 경로 */
+    private suspend fun startLocked() {
+        if (started) return
+        started = true
+        val events = store.events()
+        val r = replay(events)
+        lock.withLock {
+            board = r.board
+            seq = maxOf(r.board.lastSeq, events.maxOfOrNull { it.seq } ?: 0L)
+            taskSeq = board.tasks.keys.maxOfOrNull { numOf(it) } ?: 0
+            mainCli = store.meta(MAIN_META_KEY)?.cliSessionId.orEmpty()
+            recent.addAll(store.recentChat(20))
+        }
+        val tasks = lock.withLock { board.tasks.values.sortedBy { numOf(it.id) } }
+        for (t in tasks) {
+            when (t.state) {
+                TaskState.RUNNING -> {
+                    lock.withLock { running += t.id }
+                    scope.launch { runWorker(t.id, reattach = true) }
+                }
+                TaskState.RETRYING -> scheduleRetry(t.id)
+                else -> Unit
+            }
+        }
+        startWorkers()
+    }
+
+    // ------------------------------------------------------------ 사용자 메시지 배분
+
+    /** 사용자 메시지 한 건: 규칙 → (메인이 바쁠 때만) 라우터 → 배분. 메인을 기다리지 않는다 */
+    suspend fun onUserMessage(textRaw: String) = intake.withLock {
+        startLocked()
+        val text = textRaw.trim()
+        if (text.isEmpty()) return@withLock
+        val msgId = lock.withLock {
+            msgSeq += 1
+            msgText[msgSeq] = text
+            recent.add("사용자: $text")
+            msgSeq
+        }
+        store.appendChat("사용자: $text")
+        val open = lock.withLock { openTasksLocked() }
+        val (route, taskId) = decide(text, msgId, open)
+        val checked = checkBeforeDispatch(route, taskId, lock.withLock { openTasksLocked() })
+        dispatch(checked, taskId, msgId, text)
+    }
+
+    private suspend fun decide(text: String, msgId: Long, open: List<OpenTask>): Pair<Route, String?> {
+        val rule = classifyByRule(Incoming(msgId, text), open)
+        if (rule is RuleResult.Decided) return rule.route to rule.taskId
+        val busy = lock.withLock { mainBusy }
+        return when (whenNeedModel(busy)) {
+            NeedModelAction.CallRouter -> {
+                val recentLines = lock.withLock { recent.takeLast(3) }
+                val d = router.route(RouterInput(text, open, recentLines))
+                d.route to d.taskId
+            }
+            NeedModelAction.SendToMain -> Route.UNSURE to null
+        }
+    }
+
+    private suspend fun dispatch(route: Route, taskId: String?, msgId: Long, text: String) {
+        when (route) {
+            Route.NEW -> newTask(text)
+            Route.FOLLOW -> {
+                val ok = taskId != null && lock.withLock { appendInboxLocked(taskId, text) }
+                if (!ok) queueMainLine("[사용자] #$msgId: $text")
+            }
+            // 맺음말은 말풍선만 남기고 아무 작업에도 가지 않는다
+            Route.ACK -> Unit
+            Route.CHAT, Route.UNSURE -> queueMainLine("[사용자] #$msgId: $text")
+        }
+        startWorkers()
+        flushLater()
+    }
+
+    private suspend fun newTask(text: String) {
+        val title = text.lineSequence().first().trim().take(40)
+        val id = lock.withLock {
+            taskSeq += 1
+            "t$taskSeq"
+        }
+        val ok = lock.withLock { addTaskLocked(id, title, listOf(text)) }
+        if (ok) host.notice(folderId, "작업 시작됨: $id")
+    }
+
+    // ------------------------------------------------------------ 워커 실행
+
+    /** 빈 슬롯만큼 큐의 작업을 실행 상태로 바꾸고 워커 코루틴을 띄운다 (동시 최대 [maxWorkers]) */
+    private suspend fun startWorkers() {
+        val starts = lock.withLock {
+            val out = ArrayList<String>()
+            var slots = maxWorkers - running.size
+            for (t in board.tasks.values.sortedBy { numOf(it.id) }) {
+                if (slots <= 0) break
+                if (t.state != TaskState.QUEUED || t.id in running) continue
+                if (applyLocked(SlotGranted(nextSeq(), t.id)) is Move.Applied) {
+                    running += t.id
+                    out += t.id
+                    slots -= 1
+                }
+            }
+            out
+        }
+        for (id in starts) scope.launch { runWorker(id, reattach = false) }
+    }
+
+    private suspend fun runWorker(taskId: String, reattach: Boolean) {
+        try {
+            val plan = lock.withLock { prepareTurnLocked(taskId, reattach) }
+            if (plan == null) {
+                val exhausted = lock.withLock { board.tasks[taskId]?.state == TaskState.FAILED }
+                if (exhausted) queueMainLine("[작업 실패] $taskId: 예산 상한에 닿음")
+                return
+            }
+            var turn = worker.turn(plan.prompt, plan.meta, reattach)
+            var meta = plan.meta.copy(cliSessionId = turn.cliSessionId.ifBlank { plan.meta.cliSessionId })
+            store.writeMeta(taskId, meta)
+            spend(taskId, plan.gen, turn)
+            if (turn.error != null) {
+                failTask(taskId, plan.gen, "워커 실행 오류")
+                return
+            }
+            var report = parseWorkerReport(turn.text)
+            if (report == null) {
+                // 보고 형식이 깨졌으면 같은 세션에 한 번 더 요청
+                turn = worker.turn(buildWorkerFormatRetryPrompt(), meta, reattach = false)
+                meta = meta.copy(cliSessionId = turn.cliSessionId.ifBlank { meta.cliSessionId })
+                store.writeMeta(taskId, meta)
+                spend(taskId, plan.gen, turn)
+                if (turn.error == null) report = parseWorkerReport(turn.text)
+            }
+            val rep = report
+            if (rep == null) {
+                failTask(taskId, plan.gen, "보고 형식이 맞지 않음(재요청 뒤에도)")
+                return
+            }
+            val applied = lock.withLock {
+                val t = board.tasks[taskId] ?: return@withLock false
+                // 실행 중에 도착한 후속 메시지가 있으면 unread > 0 → 전이 함수가 done 대신 queued 로 보냄
+                applyLocked(Report(nextSeq(), taskId, plan.gen, rep.kind, t.inboxLines - t.cursor, rep.step)) is Move.Applied
+            }
+            if (applied) reportToMain(taskId, rep)
+        } finally {
+            lock.withLock { running -= taskId }
+            startWorkers()
+        }
+    }
+
+    /** 턴 준비: 상태 확인, 예산 확인, 안 읽은 줄 표시(cursor), 브리프 또는 재개 글 조립. 시작할 수 없으면 null */
+    private fun prepareTurnLocked(taskId: String, reattach: Boolean): Plan? {
+        val t = board.tasks[taskId] ?: return null
+        if (t.state != TaskState.RUNNING) return null
+        if (t.spentTokens >= t.budgetTokens) {
+            applyLocked(Spend(nextSeq(), taskId, t.generation, 0L))
+            return null
+        }
+        val lines = store.inbox(taskId).take(t.inboxLines)
+        val unread = lines.drop(t.cursor)
+        if (lines.size > t.cursor) applyLocked(InboxRead(nextSeq(), taskId, lines.size))
+        val old = store.meta(taskId)
+        val meta = if (reattach && old != null) old else TaskMeta(
+            cliSessionId = old?.cliSessionId.orEmpty(),
+            requestId = "orch2-$taskId-${t.generation}-${clock()}",
+            cwd = workDirOf(taskId),
+        )
+        store.writeMeta(taskId, meta)
+        val prompt = if (meta.cliSessionId.isBlank()) buildWorkerPrompt(t.title, lines, store.memory())
+        else buildWorkerResumePrompt(unread)
+        return Plan(t.generation, meta, prompt)
+    }
+
+    private suspend fun spend(taskId: String, gen: Int, turn: TurnResult) {
+        lock.withLock { applyLocked(Spend(nextSeq(), taskId, gen, turn.inputTokens + turn.outputTokens)) }
+    }
+
+    private suspend fun failTask(taskId: String, gen: Int, reason: String) {
+        val ok = lock.withLock { applyLocked(ProcessFailed(nextSeq(), taskId, gen)) is Move.Applied }
+        if (ok) {
+            queueMainLine("[워커 멈춤] $taskId: $reason")
+            scheduleRetry(taskId)
+        }
+    }
+
+    /** 재시도 대기 (30초 → 2분). 세 번째 실패는 대기 없이 바로 failed */
+    private suspend fun scheduleRetry(taskId: String) {
+        val attempts = lock.withLock { board.tasks[taskId]?.attempts ?: 0 }
+        val delayMs = if (attempts > MAX_ATTEMPTS) 0L
+        else workerRetryDelaysMs[(attempts - 1).coerceIn(0, workerRetryDelaysMs.size - 1)]
+        scope.launch {
+            delay(delayMs)
+            val moved = lock.withLock { applyLocked(RetryDue(nextSeq(), taskId)) is Move.Applied }
+            if (moved) {
+                val failed = lock.withLock { board.tasks[taskId]?.state == TaskState.FAILED }
+                if (failed) queueMainLine("[작업 실패] $taskId: 재시도 한도 초과")
+                startWorkers()
+                flushLater()
+            }
+        }
+    }
+
+    private suspend fun reportToMain(taskId: String, r: WorkerReport) {
+        val head = when (r.kind) {
+            ReportKind.DONE -> "완료"
+            ReportKind.NEED_USER -> "질문"
+            ReportKind.NEED_APPROVAL -> "승인 필요(단계 ${r.step.orEmpty()})"
+        }
+        val body = buildString {
+            append("[워커 보고] ").append(taskId).append(' ').append(head).append(": ").append(r.summary)
+            if (r.question.isNotEmpty()) append(" / 질문: ").append(r.question)
+            if (r.outputs.isNotEmpty()) append(" / 결과 파일: ").append(r.outputs.joinToString(", "))
+            if (r.memorySuggestions.isNotEmpty()) append(" / 메모 후보: ").append(r.memorySuggestions.joinToString(" | "))
+        }
+        queueMainLine(body)
+        flushLater()
+    }
+
+    // ------------------------------------------------------------ 메인 호출
+
+    private fun flushLater() {
+        scope.launch { flushMain() }
+    }
+
+    /** 메인 호출은 동시에 하나. 호출 중에 들어온 이벤트는 다음 호출에 한꺼번에 간다 */
+    private suspend fun flushMain() {
+        val go = lock.withLock {
+            if (mainBusy) false else {
+                mainBusy = true
+                true
+            }
+        }
+        if (!go) return
+        try {
+            while (true) {
+                val batch = lock.withLock {
+                    if (queueMain.isEmpty()) null else ArrayList(queueMain).also { queueMain.clear() }
+                } ?: break
+                if (!mainOnce(batch, depth = 0)) break
+            }
+        } finally {
+            val again = lock.withLock {
+                mainBusy = false
+                queueMain.isNotEmpty()
+            }
+            if (again) flushLater()
+        }
+        // 메인 액션(start_task·approve 등)으로 생긴 queued 작업을 실행 슬롯에 올린다
+        startWorkers()
+    }
+
+    /** 메인 호출 한 번. true 면 다음 묶음을 계속, false 면 오류로 묶음을 되돌리고 나중에 다시 */
+    private suspend fun mainOnce(batch: List<String>, depth: Int): Boolean {
+        val rotate = lock.withLock { shouldRotate(mainCalls, mainLastInput) }
+        val lines = if (rotate) listOf("[교체 예고] 메모리에 남길 것이 있으면 memory_write 로 적으세요.") + batch else batch
+        val (prompt, cli) = lock.withLock {
+            buildMainPrompt(lines, store.memory(), board.tasks.values.toList(), recent.toList(), fresh = mainCli.isBlank()) to mainCli
+        }
+        val first = main.turn(prompt, cli)
+        if (first.error != null) {
+            lock.withLock {
+                mainErrors += 1
+                queueMain.addAll(0, batch)
+            }
+            val errors = lock.withLock { mainErrors }
+            if (errors == 1) host.notice(folderId, "응답 지연")
+            val d = mainRetryDelaysMs[(errors - 1).coerceIn(0, mainRetryDelaysMs.size - 1)]
+            scope.launch {
+                delay(d)
+                flushMain()
+            }
+            return false
+        }
+        var res = first
+        var reply = parseMainReply(first.text)
+        if (reply == null) {
+            // 형식이 깨졌으면 한 번 더 요청
+            val (again, c2) = lock.withLock {
+                buildMainPrompt(listOf("[형식 오류] JSON 객체 하나로만 다시 답하라.") + batch, store.memory(), board.tasks.values.toList(), recent.toList(), fresh = false) to mainCli
+            }
+            res = main.turn(again, c2)
+            reply = parseMainReply(res.text)
+        }
+        lock.withLock {
+            mainErrors = 0
+            mainCalls += 1
+            mainLastInput = res.inputTokens
+            if (res.cliSessionId.isNotBlank()) mainCli = res.cliSessionId
+            if (rotate) {
+                mainCalls = 0
+                mainLastInput = 0L
+                mainCli = ""
+            }
+            store.writeMeta(MAIN_META_KEY, TaskMeta(cliSessionId = mainCli))
+        }
+        res.conversationUrl?.let { host.saveMainWebUrl(folderId, it) }
+        val parsed = reply
+        if (parsed == null) {
+            host.notice(folderId, "메인 답 형식 오류 — 이 묶음은 건너뜀")
+            return true
+        }
+        val outcome = lock.withLock { executeMainReplyLocked(parsed) }
+        return when (outcome) {
+            is MainOutcome.Rejected -> {
+                // 거부된 액션이 있으면 말은 보이지 않고, 거부 알림으로 한 번만 다시 부른다
+                if (depth == 0) mainOnce(listOf(rejectionNotice(outcome.rejections)) + batch, depth = 1)
+                else {
+                    host.notice(folderId, "메인 액션 거부 — 이 묶음은 건너뜀")
+                    true
+                }
+            }
+            is MainOutcome.Done -> {
+                for ((taskId, step) in outcome.approved) host.notice(folderId, approved.run(taskId, step))
+                if (parsed.say.isNotBlank()) {
+                    host.appendAssistant(folderId, parsed.say)
+                    lock.withLock { recent.add("메인: ${parsed.say}") }
+                    store.appendChat("메인: ${parsed.say}")
+                }
+                true
+            }
+        }
+    }
+
+    /** 액션 검증과 실행을 한 번에 (잠금 안에서 접근 중간에 다른 배분이 끼지 않게) */
+    private fun executeMainReplyLocked(reply: MainReply): MainOutcome {
+        val idMap = HashMap<Int, String>()
+        var k = 0
+        reply.actions.forEachIndexed { i, a ->
+            if (a is MainAction.StartTask) {
+                k += 1
+                idMap[i] = "t${taskSeq + k}"
+            }
+        }
+        val rejections = validateBatch(board.tasks, reply.actions) { idMap[it] ?: "t?" }
+        if (rejections.isNotEmpty()) return MainOutcome.Rejected(rejections)
+        taskSeq += k
+        val approvedSteps = ArrayList<Pair<String, String>>()
+        reply.actions.forEachIndexed { i, a ->
+            when (a) {
+                is MainAction.StartTask -> {
+                    val id = idMap[i] ?: return@forEachIndexed
+                    val src = a.srcMsgIds.mapNotNull { msgText[it] }
+                    val lines = src + listOfNotNull(a.note.trim().takeIf { it.isNotEmpty() })
+                    addTaskLocked(id, a.title.trim(), lines)
+                }
+                is MainAction.SendToTask -> appendInboxLocked(a.taskId, a.text.trim())
+                is MainAction.Approve -> {
+                    if (approveLocked(a.taskId, a.stepId)) approvedSteps += a.taskId to a.stepId
+                }
+                is MainAction.CancelTask -> applyLocked(Cancel(nextSeq(), a.taskId))
+                is MainAction.CloseTask -> applyLocked(Close(nextSeq(), a.taskId))
+                is MainAction.MemoryWrite -> {
+                    val t = a.text.trim()
+                    store.writeMemory(if (a.op == "replace") t else (store.memory().trimEnd() + "\n" + t).trimStart())
+                }
+            }
+        }
+        return MainOutcome.Done(approvedSteps)
+    }
+
+    private fun approveLocked(taskId: String, step: String): Boolean {
+        if (transition(board.tasks[taskId], Approve(0L, taskId, step)) !is Move.Applied) return false
+        store.appendInbox(taskId, "승인됨 $step: 앱은 이 단계를 자동으로 실행하지 않는다. 사용자가 직접 실행했다고 보고 나머지를 이어 가라.")
+        return applyLocked(Approve(nextSeq(), taskId, step)) is Move.Applied
+    }
+
+    // ------------------------------------------------------------ 저장과 상태 (잠금 안에서만 호출)
+
+    private fun addTaskLocked(id: String, title: String, lines: List<String>): Boolean {
+        if (applyLocked(Start(nextSeq(), id, title)) !is Move.Applied) return false
+        lines.forEach { appendInboxLocked(id, it) }
+        return true
+    }
+
+    /** 먼저 전이를 확인하고, 되면 저장소에 쓰고 이벤트를 적용한다 (파일과 상태가 어긋나지 않게) */
+    private fun appendInboxLocked(id: String, text: String): Boolean {
+        if (transition(board.tasks[id], InboxAppended(0L, id)) !is Move.Applied) return false
+        store.appendInbox(id, text)
+        return applyLocked(InboxAppended(nextSeq(), id)) is Move.Applied
+    }
+
+    private fun applyLocked(ev: OrchEvent): Move {
+        val m = transition(board.tasks[ev.taskId], ev)
+        if (m is Move.Applied) {
+            store.appendEvent(ev)
+            board = board.copy(lastSeq = ev.seq, tasks = board.tasks + (ev.taskId to m.task))
+        }
+        return m
+    }
+
+    private fun nextSeq(): Long {
+        seq += 1
+        return seq
+    }
+
+    private fun openTasksLocked(): List<OpenTask> =
+        board.tasks.values.filter { it.isOpen }.map { OpenTask(it.id, it.state) }
+
+    private suspend fun queueMainLine(line: String) {
+        lock.withLock { queueMain += line }
+        store.appendChat("알림: $line")
+    }
+
+    /** 진단용 요약 줄 (adb 덤프). 잠금 없이 읽는다: 화면 스레드에서 교착하지 않게 (값은 조금 늦을 수 있음) */
+    fun dumpNow(): List<String> {
+        val tasks = board.tasks.values.sortedBy { numOf(it.id) }.map { t ->
+            "${t.id} ${t.state.name.lowercase()} gen=${t.generation} attempts=${t.attempts} " +
+                "spent=${t.spentTokens}/${t.budgetTokens} inbox=${t.inboxLines} cursor=${t.cursor} title=${t.title}"
+        }
+        return tasks + "main calls=$mainCalls queued=${queueMain.size} errors=$mainErrors"
+    }
+
+    private fun numOf(id: String): Int = id.drop(1).toIntOrNull() ?: 0
+}

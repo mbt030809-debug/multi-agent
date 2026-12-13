@@ -63,6 +63,9 @@ class ChatRunnerTest {
 
     private class FakeEnv(private val conn: AiConnection) : ChatEnv {
         val notices = mutableListOf<String>()
+        /** 오케 v2 진입점 (기본 없음 = 기존 경로만) */
+        var v2: com.mbta.app.chat.v2.OrchV2Entry? = null
+        override fun orchV2(): com.mbta.app.chat.v2.OrchV2Entry? = v2
         val usage = mutableListOf<AgentReply>()
         var projects = mapOf("p" to Project(id = "p", name = "내 프로젝트", memoryText = "세션 프로젝트 지침"))
         var contextOn = false
@@ -141,6 +144,34 @@ class ChatRunnerTest {
         until { f.direct.replies.size == 1 }
         f.direct.replies[0].complete(AgentReply("답"))
         until { f.state.sendingMap["s"] == false }
+    }
+
+    @Test
+    fun orchV2EntryThatDeclinesKeepsOldPath() = runBlocking {
+        val f = Fixture(this, api)
+        f.env.v2 = object : com.mbta.app.chat.v2.OrchV2Entry {
+            override fun accepts(session: AgentSession): Boolean = false
+            override fun submit(session: AgentSession, conn: AiConnection, textRaw: String) = error("호출되면 안 됨")
+        }
+        f.runner.send(f.session, api, "짧은 질문")
+        until { f.direct.replies.size == 1 }
+        f.direct.replies[0].complete(AgentReply("답"))
+        until { f.state.sendingMap["s"] == false }
+    }
+
+    @Test
+    fun acceptingFolderMainGoesToEntryEvenWhileBusy() = runBlocking {
+        val folder = AgentSession(id = "s", projectId = "p", title = "t", connectionId = api.id, isFolderMain = true, orchV2 = true)
+        val f = Fixture(this, api, initial = folder)
+        val got = mutableListOf<String>()
+        f.env.v2 = object : com.mbta.app.chat.v2.OrchV2Entry {
+            override fun accepts(session: AgentSession): Boolean = session.isFolderMain && session.orchV2
+            override fun submit(session: AgentSession, conn: AiConnection, textRaw: String) { got += textRaw }
+        }
+        f.state.sendingMap["s"] = true // 응답 중이어도 v2 는 기다리지 않음
+        f.runner.send(f.session, api, "새 지시")
+        assertEquals(listOf("새 지시"), got)
+        assertTrue(f.direct.replies.isEmpty())
     }
 
     @Test

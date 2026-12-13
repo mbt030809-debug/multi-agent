@@ -1016,6 +1016,28 @@ fun SettingsScreen(
                                         }
                                     )
                                 }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("오케 v2 전체 허용", fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                                        Text(
+                                            "켜도 폴더마다 따로 켜야 쓰임 (adb 진단 명령 v2-on). 기본 꺼짐",
+                                            fontSize = 10.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    var orchV2On by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isOrchV2Allowed(context)) }
+                                    Switch(
+                                        checked = orchV2On,
+                                        onCheckedChange = { enabled ->
+                                            orchV2On = enabled
+                                            com.mbta.app.data.AppPrefs.setOrchV2Allowed(context, enabled)
+                                        }
+                                    )
+                                }
                             }
                         }
                     }

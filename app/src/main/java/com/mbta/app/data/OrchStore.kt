@@ -1,0 +1,88 @@
+package com.mbta.app.data
+
+import com.mbta.app.model.orch2.OrchEvent
+import com.mbta.app.model.orch2.OrchEventCodec
+import java.io.File
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
+
+/** 작업별 실행 정보 (재개·이어받기용). 런타임만 쓴다. "_main" 키는 메인 세션 */
+@Serializable
+data class TaskMeta(val cliSessionId: String = "", val requestId: String = "", val cwd: String = "")
+
+/**
+ * 오케 v2 저장소. 파일마다 쓰는 주인은 런타임 하나다(워커는 자기 작업 폴더만 씀).
+ * 인터페이스를 data 에 둬서 시험은 메모리 구현을, 앱은 [FileOrchStore] 를 쓴다.
+ */
+interface OrchStore {
+    fun events(): List<OrchEvent>
+    fun appendEvent(event: OrchEvent)
+    fun inbox(taskId: String): List<String>
+    fun appendInbox(taskId: String, text: String)
+    fun meta(taskId: String): TaskMeta?
+    fun writeMeta(taskId: String, meta: TaskMeta)
+    fun memory(): String
+    fun writeMemory(text: String)
+    fun appendChat(line: String)
+    fun recentChat(n: Int): List<String>
+}
+
+/** 앱 파일 영역의 폴더별 디렉터리 구현. 한 줄 한 기록(추가 전용)이 원칙 */
+class FileOrchStore(private val dir: File) : OrchStore {
+    private val eventFile = File(dir, "events.jsonl")
+    private val chatFile = File(dir, "chat.jsonl")
+    private val memoryFile = File(dir, "memory.md")
+    private val inboxDir = File(dir, "inbox")
+    private val taskDir = File(dir, "tasks")
+    private val json = Json { ignoreUnknownKeys = true }
+
+    init {
+        inboxDir.mkdirs()
+        taskDir.mkdirs()
+    }
+
+    private fun safe(id: String): String = id.filter { it.isLetterOrDigit() || it == '-' || it == '_' }
+
+    override fun events(): List<OrchEvent> =
+        if (!eventFile.exists()) emptyList() else eventFile.readLines().mapNotNull { OrchEventCodec.decode(it) }
+
+    override fun appendEvent(event: OrchEvent) {
+        eventFile.appendText(OrchEventCodec.encode(event) + "\n")
+    }
+
+    override fun inbox(taskId: String): List<String> {
+        val f = File(inboxDir, safe(taskId) + ".jsonl")
+        if (!f.exists()) return emptyList()
+        return f.readLines().mapNotNull { runCatching { json.decodeFromString(String.serializer(), it) }.getOrNull() }
+    }
+
+    override fun appendInbox(taskId: String, text: String) {
+        File(inboxDir, safe(taskId) + ".jsonl").appendText(json.encodeToString(String.serializer(), text) + "\n")
+    }
+
+    override fun meta(taskId: String): TaskMeta? {
+        val f = File(taskDir, safe(taskId) + ".json")
+        if (!f.exists()) return null
+        return runCatching { json.decodeFromString(TaskMeta.serializer(), f.readText()) }.getOrNull()
+    }
+
+    override fun writeMeta(taskId: String, meta: TaskMeta) {
+        File(taskDir, safe(taskId) + ".json").writeText(json.encodeToString(TaskMeta.serializer(), meta))
+    }
+
+    override fun memory(): String = if (memoryFile.exists()) memoryFile.readText() else ""
+
+    override fun writeMemory(text: String) {
+        memoryFile.writeText(text)
+    }
+
+    override fun appendChat(line: String) {
+        chatFile.appendText(json.encodeToString(String.serializer(), line) + "\n")
+    }
+
+    override fun recentChat(n: Int): List<String> {
+        if (!chatFile.exists()) return emptyList()
+        return chatFile.readLines().mapNotNull { runCatching { json.decodeFromString(String.serializer(), it) }.getOrNull() }.takeLast(n)
+    }
+}

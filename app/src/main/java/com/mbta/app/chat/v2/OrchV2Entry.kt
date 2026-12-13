@@ -1,0 +1,28 @@
+package com.mbta.app.chat.v2
+
+import com.mbta.app.model.AiConnection
+import com.mbta.app.model.AgentSession
+
+/**
+ * 오케 v2 진입점 (채팅 쪽 인터페이스). [com.mbta.app.chat.ChatRunner.send] 의 분기 한 곳만 이 인터페이스를 부른다.
+ * 구현은 orch/v2 의 [com.mbta.app.orch.v2.OrchV2Engine]. 기능 플래그가 꺼져 있으면 [accepts] 가 false 라서 기존 경로를 탄다.
+ */
+interface OrchV2Entry {
+    /** 이 메시지를 v2 가 맡을지 (폴더 메인 세션 + 세션의 v2 켜짐 + 전체 허용) */
+    fun accepts(session: AgentSession): Boolean
+    /** 사용자 메시지를 넘긴다. 응답 중이어도 받는다(메인이 기다리지 않음) */
+    fun submit(session: AgentSession, conn: AiConnection, textRaw: String)
+}
+
+/** 화면이 채우는 창구: 설정 읽기, 세션 읽기·말풍선 추가·고정 알림. 오케 v2 는 화면 객체를 직접 모른다 */
+interface OrchV2Host {
+    /** 전체 허용 스위치 (개발자 · adb 진단 구역, 기본 꺼짐) */
+    fun v2Allowed(): Boolean
+    fun session(folderSessionId: String): AgentSession?
+    fun appendUser(folderSessionId: String, text: String)
+    fun appendAssistant(folderSessionId: String, text: String)
+    /** 고정 문구 알림만 (생성 문장 아님) */
+    fun notice(folderSessionId: String, text: String)
+    /** 웹 메인의 대화 주소 저장 (다음 호출을 같은 대화로 잇기 위해) */
+    fun saveMainWebUrl(folderSessionId: String, url: String)
+}
