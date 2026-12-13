@@ -17,7 +17,9 @@ object AppProbe {
         val openSession: (String) -> Unit,
         val openFolder: (String) -> Unit,
         /** 세션의 연결로 글을 보냄(화면에서 보내는 것과 같은 경로). 보낼 수 없으면 false */
-        val sendText: (sessionId: String, text: String) -> Boolean
+        val sendText: (sessionId: String, text: String) -> Boolean,
+        /** 활성 연결 목록 (fixture-create 연결 지정·auto 선택용) */
+        val enabledConnections: () -> List<com.mbta.app.model.AiConnection> = { emptyList() }
     )
 
     @Volatile

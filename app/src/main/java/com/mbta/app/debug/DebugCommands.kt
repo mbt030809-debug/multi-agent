@@ -3,6 +3,7 @@ package com.mbta.app.debug
 import com.mbta.app.data.SessionRepository
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.ChatMessage
+import com.mbta.app.model.ConnectionKind
 import com.mbta.app.model.FLOW_DONE
 import com.mbta.app.model.FLOW_FAILED
 import com.mbta.app.model.FLOW_RUNNING
@@ -100,7 +101,7 @@ class DebugCommands(
             AppEvents.emit("tidy-run") { "removed=$total" }
             DebugResult(true, "removed=$total")
         }
-        "fixture-create" -> { fixtureCreate(h); DebugResult(true, "fixture created") }
+        "fixture-create" -> fixtureCreate(h, a1, text)
         "fixture-remove" -> {
             val ids = h.repo.sessions.filter { it.id.startsWith(FIXTURE_PREFIX) }.map { it.id }.toSet()
             ids.forEach { h.chatState.forgetSession(it) }
@@ -138,11 +139,42 @@ class DebugCommands(
         return DebugResult(at != null, if (at != null) "resumeAt=$at" else "리셋 시각을 해석하지 못함", buildJsonObject { put("resumeAt", at ?: 0L); put("step", step.id) })
     }
 
-    private fun fixtureCreate(h: AppProbe.Handle) {
-        if (h.repo.sessions.any { it.id == FIXTURE_MAIN }) return
+    private fun resolveFixtureConnection(h: AppProbe.Handle, arg: String): String {
+        val raw = arg.trim()
+        if (raw.isBlank()) return "adbtest-none"
+        val enabled = h.enabledConnections()
+        if (raw.equals("auto", ignoreCase = true)) {
+            return enabled.firstOrNull { it.kind == ConnectionKind.REMOTE_CONTROL }?.id
+                ?: enabled.firstOrNull { it.kind in setOf(ConnectionKind.CLAUDE_API, ConnectionKind.GEMINI_API, ConnectionKind.OPENAI_API) }?.id
+                ?: enabled.firstOrNull()?.id
+                ?: "adbtest-none"
+        }
+        return enabled.firstOrNull { c ->
+            c.id == raw || c.id.startsWith(raw) || c.name.equals(raw, ignoreCase = true) || c.kind.name.equals(raw, ignoreCase = true)
+        }?.id ?: raw
+    }
+
+    private fun fixtureCreate(h: AppProbe.Handle, connArg: String = "", workDirArg: String = ""): DebugResult {
+        val connId = resolveFixtureConnection(h, connArg)
+        val dir = workDirArg.trim().ifBlank { FIXTURE_DIR }
+        if (h.repo.sessions.any { it.id == FIXTURE_MAIN }) {
+            if (connArg.isNotBlank() || workDirArg.isNotBlank()) {
+                h.repo.update { list ->
+                    list.map { s ->
+                        if (!s.id.startsWith(FIXTURE_PREFIX)) s
+                        else s.copy(
+                            connectionId = if (connArg.isNotBlank()) connId else s.connectionId,
+                            workDir = if (workDirArg.isNotBlank()) dir else s.workDir
+                        )
+                    }
+                }
+                log.add("fixture", "updated conn=$connId dir=$dir")
+            }
+            return DebugResult(true, "fixture ready conn=$connId", buildJsonObject { put("connectionId", connId); put("workDir", dir) })
+        }
         val now = AppClock.now()
         fun sub(id: String, n: Int) = AgentSession(
-            id = id, title = "[ADB-TEST] 서브$n", workDir = FIXTURE_DIR, connectionId = "adbtest-none", createdAt = now + n,
+            id = id, title = "[ADB-TEST] 서브$n", workDir = dir, connectionId = connId, createdAt = now + n,
             messages = listOf(ChatMessage(id = "$id-m1", role = MessageRole.ASSISTANT, content = "시험용 응답"))
         )
         val chart = FlowChart(
@@ -158,12 +190,13 @@ class DebugCommands(
             updatedAt = now
         )
         val main = AgentSession(
-            id = FIXTURE_MAIN, title = "[ADB-TEST] 메인", workDir = FIXTURE_DIR, isFolderMain = true, mainAiChosen = true,
-            connectionId = "adbtest-none", createdAt = now, flowChart = chart,
+            id = FIXTURE_MAIN, title = "[ADB-TEST] 메인", workDir = dir, isFolderMain = true, mainAiChosen = true,
+            connectionId = connId, createdAt = now, flowChart = chart,
             messages = listOf(ChatMessage(id = "$FIXTURE_MAIN-m1", role = MessageRole.ASSISTANT, content = "시험용 메인"))
         )
         h.repo.update { it + main + sub(FIXTURE_SUB1, 1) + sub(FIXTURE_SUB2, 2) }
-        log.add("fixture", "created")
+        log.add("fixture", "created conn=$connId dir=$dir")
+        return DebugResult(true, "fixture created conn=$connId", buildJsonObject { put("connectionId", connId); put("workDir", dir) })
     }
 
     companion object {

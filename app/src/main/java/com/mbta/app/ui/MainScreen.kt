@@ -966,7 +966,8 @@ fun MainScreen(
                 val sess = sessionRepo.sessions.find { it.id == sid }
                 val conn = sess?.let { s -> connections.filter { it.enabled }.find { it.id == s.connectionId } }
                 if (sess != null && conn != null) { chatRunner.send(sess, conn, text); true } else false
-            }
+            },
+            enabledConnections = { enabledConnections }
         ))
     }
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { AppProbe.unbind() } }
