@@ -43,6 +43,15 @@
 
 ## 작업 기록
 
+### 2026-12-13: 오케 v2 적용 계획서 작성 (코드 변경 없음)
+
+- 원본 `orchestration design 20261213.md` 전체를 읽고 앱 방식으로 옮긴 계획서 `docs/ORCH_V2.md` 를 만듦. Claude Code 내부 기능(`-p`·`--bare`·`--json-schema`·`-r`·훅·`--max-budget-usd`·서브에이전트)은 쓰지 않고, 앱의 AgentGateway·API·브리지 CLI 위에서 구현하는 방식
+- 코드로 확인한 사실: API 연결은 도구 호출이 없어 워커 불가(워커는 브리지 CLI 만), 브리지 `/claude` 는 `--json-schema`·`--bare` 를 쓰지 않음, 훅이 없어 실행 전 명령 차단과 도구 사이 주입 불가, `SessionRepository` 는 화면 수명이라 런타임 분리 전제가 필요, 화면 파일 크기(MainScreen 2,520행·SessionPane 2,689행)
+- 계획서 구성: 요약·현재 사실·4계층의 앱 매핑·CLI 기능 대응표·연결 종류별 지원 범위·재사용과 신규 목록·지금 오케와의 관계·화면 변화·구현 단계 S1–S7(단계마다 검증 기준과 파일)·측정 항목 M1–M7·문제 비교·결정 항목 D1–D15(선택지와 추천)·제약·원본과의 차이
+- 결정이 필요한 항목은 `docs/ORCH_V2.md` 10장. 핵심: 라우터·메인·워커 연결(D1–D3), 웹 AI 워커 제외(D4), 후속 메시지와 위험 명령 방식(D5·D6, 훅 없음), 백그라운드 실행(D12), 1차 범위(D14)
+- 시험: 코드 변경 없음. JS·브리지 시험은 변경 없음을 확인만. Kotlin 은 해당 없음. 폰 확인 없음
+- `docs/ARCHITECTURE.md` 는 코드가 없어 바꾸지 않음
+
 ### 2026-12-13: adb 진단·자체 시험 장치 (review-fix-20261212, 버전 그대로, 커밋 전, Kotlin 컴파일 못 함)
 
 - **만든 것**: `debug/` 패키지(DebugHook·DebugCommands·DebugDump·DebugLog·DebugRedact), 본 코드 창구 `util/AppEvents.kt`·`util/AppClock.kt`·`ui/AppProbe.kt`, 설정 '개발자 · adb 진단' 토글(기본 꺼짐, 바로 적용), Termux 실행기 `scripts/adb_selftest.py`, 문서 `docs/ADB_TEST.md`. 설계·보안·명령·덤프 필드는 그 문서에.
