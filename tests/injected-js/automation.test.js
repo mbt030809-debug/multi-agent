@@ -6,7 +6,7 @@ const { automationScript } = require('./extract');
 
 const PROMPT = 'hello world prompt';
 
-function simulate({ checkMs, genStart = 2000, genEnd = 7300 }) {
+function simulate({ checkMs, genStart = 2000, genEnd = 7300, initWindow = {} }) {
   let now = 0, seq = 0;
   const timers = new Map(), observers = [], events = [];
   const addTimer = (f, ms, repeat) => { const id = ++seq; timers.set(id, { f, at: now + ms, ms, repeat }); return id; };
@@ -54,7 +54,7 @@ function simulate({ checkMs, genStart = 2000, genEnd = 7300 }) {
   }
   const record = type => (_, value) => events.push({ at: now, type, value });
   const getComputedStyle = () => ({ display: 'block', visibility: 'visible', opacity: '1' });
-  const window = { getComputedStyle, MbtABridge: { onChunk: record('chunk'), onDone: record('done'), onError: record('error') } };
+  const window = { ...initWindow, getComputedStyle, MbtABridge: { onChunk: record('chunk'), onDone: record('done'), onError: record('error') } };
   class FakeDate extends Date { static now() { return now; } }
   const context = {
     window, document, MutationObserver, getComputedStyle, Date: FakeDate,
@@ -73,7 +73,7 @@ function simulate({ checkMs, genStart = 2000, genEnd = 7300 }) {
   }
   return {
     last: events[events.length - 1], clicks,
-    observersLeft: observers.filter(o => o.on).length, intervalHookLeft: Boolean(window.__mbtaSetInterval),
+    observersLeft: observers.filter(o => o.on).length, intervalHookLeft: Boolean(window.__mbtaSetInterval), window,
   };
 }
 
@@ -97,4 +97,12 @@ test('안 보는 중(15초): 생성 종료는 확인 간격을 기다리지 않�
 
 test('안 보는 중(15초): 긴 생성도 종료 직후 완료', () => {
   assertDone(simulate({ checkMs: 15000, genEnd: 20000 }), '최종 답변', 26000);
+});
+
+test('이전 요청의 끼워넣기가 남긴 붙잡기 표시는 새 요청의 완료를 막지 않고, 끝나면 요청 표시를 지움', () => {
+  const r = simulate({ checkMs: 3000, initWindow: { __mbtaHoldUntil: 90 * 60 * 1000, __mbtaReqId: 'old', __mbtaAnchor: {} } });
+  assertDone(r, '최종 답변', 12000);
+  assert.strictEqual(r.window.__mbtaReqId, null);
+  assert.strictEqual(r.window.__mbtaHoldUntil, 0);
+  assert.strictEqual(r.window.__mbtaAnchor, null);
 });

@@ -165,6 +165,10 @@ class HeadlessWebBridge(
     private val pendingSendRunnables = mutableMapOf<String, Runnable>()
     /** 메인 프레임 로드 실패가 난 key — 이후 onPageFinished 가 loaded=true 로 덮어쓰지 않게 함 */
     internal val loadFailedKeys = mutableSetOf<String>()
+    /** 이번 전송을 위해 로드 실패한 창을 이미 한 번 다시 불러온 key — 또 실패하면 전송을 오류로 끝냄 */
+    private val sendReloadedKeys = mutableSetOf<String>()
+    /** 전송 스크립트를 이미 화면에 넣은 요청 (key → 요청 ID). 화면이 다시 열리면 감시가 사라지므로 오류로 끝냄 */
+    private val injectedReqByKey = mutableMapOf<String, String>()
 
     init {
         mainHandler.postDelayed({ idleSweep.run() }, IdleWebViewPolicy.SWEEP_MS)
@@ -177,6 +181,7 @@ class HeadlessWebBridge(
 
     fun cancelActiveRequest(key: String) {
         pendingSendRunnables.remove(key)?.let { mainHandler.removeCallbacks(it) }
+        sendReloadedKeys.remove(key)
         val reqId = activeReqByKey.remove(key)
         if (reqId != null) { pending.remove(reqId); lastProgressAt.remove(reqId) }
         val wv = pool[key] ?: return
@@ -208,7 +213,8 @@ class HeadlessWebBridge(
         @JavascriptInterface
         fun onChunk(requestId: String, text: String) {
             mainHandler.post {
-                lastProgressAt[requestId] = System.currentTimeMillis()
+                // "__" 로 시작하는 내부 조회(사용량 등)는 호출마다 ID 가 달라 진행 시각을 남기지 않음 (쌓이지 않게)
+                if (!requestId.startsWith("__")) lastProgressAt[requestId] = System.currentTimeMillis()
                 pending[requestId]?.onChunk?.invoke(cleanWebText(requestId, text))
             }
         }
@@ -246,11 +252,27 @@ class HeadlessWebBridge(
         }
     }
 
-    /** 메인 프레임 로드 실패: 진행 중 요청이 있으면 오류로 끝내고 로드 상태를 미완료로 둠 */
-    private fun markLoadFailed(key: String, msg: String) {
+    /**
+     * 메인 프레임 로드 실패: 로드 상태를 미완료로 두고 진행 중 요청을 오류로 끝냄.
+     * 전송이 페이지를 기다리는 중이고 아직 다시 불러오지 않았으면, 전송 쪽에서 한 번 다시 불러오게 둠
+     */
+    private fun markLoadFailed(key: String, msg: String, canRetrySend: Boolean = true) {
         loadFailedKeys.add(key)
         loadedUrls[key] = false
+        if (canRetrySend && pendingSendRunnables.containsKey(key) && key !in sendReloadedKeys) {
+            log("loadFailed key=$key 전송 전에 한 번 다시 불러옴")
+            return
+        }
+        failActiveRequest(key, msg)
+    }
+
+    /** key 의 진행 중 요청을 오류로 끝냄. 아직 넣지 않은 지연 전송도 취소해 프롬프트가 뒤늦게 입력되지 않게 함 */
+    private fun failActiveRequest(key: String, msg: String) {
+        pendingSendRunnables.remove(key)?.let { mainHandler.removeCallbacks(it) }
+        sendReloadedKeys.remove(key)
+        injectedReqByKey.remove(key)
         val reqId = activeReqByKey.remove(key) ?: return
+        lastProgressAt.remove(reqId)
         val req = pending.remove(reqId) ?: return
         req.onError(msg)
     }
@@ -296,6 +318,12 @@ class HeadlessWebBridge(
                     super.onPageStarted(view, url, favicon)
                     loadFailedKeys.remove(key)
                     log("onPageStarted key=$key url=$url")
+                    // 답을 읽던 화면이 다시 열리면 감시 스크립트가 사라져 완료·오류가 오지 않음 → 기다리지 않게 오류로 끝냄
+                    val injected = injectedReqByKey.remove(key)
+                    if (injected != null && activeReqByKey[key] == injected && pending.containsKey(injected)) {
+                        log("onPageStarted key=$key 답변 중 화면이 다시 열려 요청 종료 req=$injected")
+                        failActiveRequest(key, "답을 기다리는 중에 웹 화면이 다시 열려 답을 끝까지 읽지 못했습니다. 👁️ 웹 화면에서 답을 확인해 주세요.")
+                    }
                     view?.evaluateJavascript(
                         """
                         (function(){
@@ -359,7 +387,8 @@ class HeadlessWebBridge(
 
                 override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
                     log("onRenderProcessGone key=$key didCrash=${detail?.didCrash()}")
-                    markLoadFailed(key, "페이지 로드 실패: 웹 렌더러가 종료되었습니다")
+                    // 창 자체를 버리므로 다시 불러오지 않고 바로 오류로 끝냄
+                    markLoadFailed(key, "페이지 로드 실패: 웹 렌더러가 종료되었습니다", canRetrySend = false)
                     // 죽은 WebView 는 풀에서 빼고 해제 — 다음 요청 때 새로 만든다
                     pool.remove(key)?.let { dead ->
                         (dead.parent as? ViewGroup)?.removeView(dead)
@@ -834,6 +863,11 @@ class HeadlessWebBridge(
         val cur = wv.url.orEmpty().trimEnd('/')
         val target = desiredUrl.trimEnd('/')
         if (cur == target) return false
+        // 답을 읽는 중에 다른 주소로 가면 감시 스크립트가 사라져 요청이 끝나지 않음 → 이동하지 않음
+        if (isBusy(key)) {
+            log("navigateIfNeeded 건너뜀 key=$key (답변 중) to=$desiredUrl")
+            return false
+        }
         targetUrls[key] = desiredUrl
         loadedUrls[key] = false
         log("navigateIfNeeded key=$key to=$desiredUrl")
@@ -1025,26 +1059,49 @@ class HeadlessWebBridge(
     ) {
         sendTargets[key] = kind to url
         val wv = getOrCreateWebView(key, conversationUrl.ifBlank { url })
+        // 백그라운드에서 pauseIdle 로 멈춘 창이면 다시 켬 (멈춘 채로는 화면이 그려지지 않아 전송·읽기가 늦어짐)
+        runCatching { wv.onResume() }
         // 모델 목록을 읽으려고 버튼을 기다리는 중이면, 전송 도중에 메뉴가 열리지 않게 중단
         wv.evaluateJavascript("window.__mbtaListAbort = true;", null)
-        val navigated = if (conversationUrl.isNotBlank()) navigateIfNeeded(key, conversationUrl) else false
-        val reqId = UUID.randomUUID().toString()
         // 같은 WebView에서 진행 중이던 이전 요청은 새 요청이 타이머를 정리하므로 끝나지 않음 → 오류로 종료시켜 대기 상태로 남지 않게 함
+        // (이동 전에 정리해야 navigateIfNeeded 가 이전 요청 때문에 이동을 건너뛰지 않음)
         activeReqByKey[key]?.let { oldId ->
             pending.remove(oldId)?.let { old -> mainHandler.post { old.onError("새 요청이 시작되어 이전 요청을 중단했습니다.") } }
         }
+        // 같은 key 의 이전 지연 전송은 새 요청으로 대체되므로 취소 (이전 프롬프트가 뒤늦게 주입되지 않게)
+        pendingSendRunnables.remove(key)?.let { mainHandler.removeCallbacks(it) }
+        sendReloadedKeys.remove(key)
+        injectedReqByKey.remove(key)
+        val navigated = if (conversationUrl.isNotBlank()) navigateIfNeeded(key, conversationUrl) else false
+        val reqId = UUID.randomUUID().toString()
         activeReqByKey[key] = reqId
-        log("sendPrompt key=$key kind=${kind.name} navigated=$navigated loaded=${loadedUrls[key]} wvUrl=${wv.url}")
+        log("sendPrompt key=$key kind=${kind.name} navigated=$navigated loaded=${loadedUrls[key]} failed=${key in loadFailedKeys} wvUrl=${wv.url}")
         val estInput = ceil(prompt.length / 3.0).toLong().coerceAtLeast(1L)
         pending[reqId] = PendingRequest(estInput, onChunk, onDone, onError)
 
         val ready = !navigated && loadedUrls[key] == true
-        // 같은 key 의 이전 지연 전송은 새 요청으로 대체되므로 취소 (이전 프롬프트가 뒤늦게 주입되지 않게)
-        pendingSendRunnables.remove(key)?.let { mainHandler.removeCallbacks(it) }
         var waitedMs = 0L
         val sendRunnable = object : Runnable {
             var settled = ready
             override fun run() {
+                // 로드에 실패한 창(오류 화면)에는 넣지 않음: 한 번 다시 불러오고, 또 실패하면 네트워크 오류로 끝냄 (로그인 만료로 오인하지 않게)
+                if (key in loadFailedKeys) {
+                    if (key in sendReloadedKeys) {
+                        failActiveRequest(key, "웹 페이지를 다시 불러와도 열리지 않았습니다. 네트워크 연결을 확인한 뒤 다시 보내 주세요.")
+                        return
+                    }
+                    sendReloadedKeys.add(key)
+                    val reloadUrl = conversationUrl.ifBlank { targetUrls[key] ?: url }
+                    log("sendPrompt 로드 실패 창을 다시 불러옴 key=$key url=$reloadUrl")
+                    loadFailedKeys.remove(key)
+                    loadedUrls[key] = false
+                    targetUrls[key] = reloadUrl
+                    wv.loadUrl(reloadUrl)
+                    settled = false
+                    waitedMs = 0L
+                    mainHandler.postDelayed(this, 500L)
+                    return
+                }
                 if (!settled) {
                     if (loadedUrls[key] != true && waitedMs < 15000L) {
                         waitedMs += 250L
@@ -1057,6 +1114,8 @@ class HeadlessWebBridge(
                     return
                 }
                 pendingSendRunnables.remove(key)
+                sendReloadedKeys.remove(key)
+                injectedReqByKey[key] = reqId
                 touch(key)
                 lastProgressAt[reqId] = System.currentTimeMillis()
                 wv.evaluateJavascript(buildAutomationJs(siteJs, reqId, kind.name, prompt, checkIntervalFor(key)), null)
@@ -1096,7 +1155,14 @@ class HeadlessWebBridge(
     }
 
     override fun reload(key: String) {
-        pool[key]?.reload()
+        val wv = pool[key] ?: return
+        // 답을 읽는 중에 다시 불러오면 감시 스크립트가 사라져 요청이 끝나지 않음 → 새로고침하지 않음
+        if (isBusy(key)) {
+            log("reload 건너뜀 key=$key (답변 중)")
+            android.widget.Toast.makeText(context, "답을 받는 중이라 새로고침하지 않았습니다. 중지한 뒤 다시 눌러 주세요", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        wv.reload()
     }
 
     override fun goBack(key: String) {
@@ -1599,6 +1665,8 @@ class HeadlessWebBridge(
     /** 세션 삭제 시 해당 세션 전용 WebView 해제 */
     override fun releaseWebView(key: String) {
         pendingSendRunnables.remove(key)?.let { mainHandler.removeCallbacks(it) }
+        sendReloadedKeys.remove(key)
+        injectedReqByKey.remove(key)
         activeReqByKey.remove(key)?.let { pending.remove(it); lastProgressAt.remove(it) }
         sleptUrls.remove(key)
         lastUsedAt.remove(key)
@@ -1690,6 +1758,8 @@ class HeadlessWebBridge(
         lastProgressAt.clear()
         pendingSendRunnables.values.forEach { mainHandler.removeCallbacks(it) }
         pendingSendRunnables.clear()
+        sendReloadedKeys.clear()
+        injectedReqByKey.clear()
         pending.clear()
         pool.values.forEach { wv ->
             (wv.parent as? ViewGroup)?.removeView(wv)
