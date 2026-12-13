@@ -43,6 +43,13 @@
 
 ## 작업 기록
 
+### 2026-12-13: test248 설치와 실기기 확인 (adb 세션, 폰 확인)
+
+- **확인함**: test248 (375) 설치(`adb install -r` 성공, 16:03:38), 설치 직후 크래시 없음, 세션 19개 유지. 진단 장치 켠 뒤 `dump`·`cmd` 동작, **shell 이 `Android/data/com.mbta.app/files/adbdiag/result.json` 을 읽음**(logcat 대체 경로 불필요). v2-on·v2-off·v2-status·fixture-create·fixture-remove 명령 동작, 시험 폴더 정리 확인(adbtest 세션 0개).
+- **라우터 측정(`--only 8`) 실패 — 원인은 브리지**: 30건 모두 UNSURE, JSON 준수 0%. 브리지 작업 기록에 라우터의 올바른 답(`{"route":"chat","task_id":"","conf":0.62}`)이 있었지만 응답 필드에 스트림 전체(12KB)가 들어갔음. 세션 id 가 없는 호출은 `run_cli` 가 `subprocess.run` 으로 가서 stream-json 원문을 돌려주고, `extract_json_payload` 가 첫 JSON 줄(SessionStart 훅 이벤트)을 골라 `result` 를 못 찾음(`scripts/mbta-bridge.py` 의 `extract_json_payload`, `claude` 호출부 `resp_text`). 마지막 `type=result` 줄을 고르도록 고치고 `tests/bridge/test_extract_payload.py` 추가(브리지 시험 65개 통과). **실행 중인 브리지에는 아직 반영되지 않음**(재시작하면 돌고 있는 오케 CLI 가 끊김).
+- **라우터 지연은 신뢰 못 함**: 브리지 기록상 정상 응답 7건은 7초(한 건 12초), 앱 쪽 측정 8.0~10.0초. 나머지 약 22건은 3.4초로 끝났는데 브리지 로그가 16:29:02 에서 끊김(그 뒤 브리지 재시작 16:39) — 측정 중 브리지가 내려갔을 가능성이 큼. 라우터 호출마다 훅·전역 지침이 실려 입력 약 2만 토큰(캐시 생성)이고 호출당 약 0.08달러.
+- **확인하지 못함**: v2 시험 세션에서 작업 생성·상태 전이(queued→running)·워커 실행·메인 say(시험 메인의 연결이 `adbtest-none` 이라 `send` 가 "연결 없음"으로 거절됨). 이벤트 파일(events.jsonl)·재생 복구(앱 재시작 필요, 안 함). v2 가 꺼진 폴더의 일반 대화 한 건(실제 AI 요청이라 생략).
+
 ### 2026-12-13: 오케 v2 S4–S6 구현 (기능 플래그 꺼짐이 기본, 폰 확인 없음)
 - 추가: `orch/v2/OrchRuntime.kt`(한 폴더 런타임), `WorkerProtocol.kt`·`MainProtocol.kt`(순수 함수와 상수 프롬프트), `OrchV2Engine.kt`(폴더 메인마다 런타임, AgentGateway 창구), `chat/v2/OrchV2Entry.kt`(진입·화면 창구 인터페이스), `data/OrchStore.kt`(파일 저장소)
 - 연결: `chat/ChatRunner.kt` `send()` 분기 한 줄, `chat/ChatEnv.kt` `orchV2()`(기본 null), `ui/MainScreen.kt` 엔진 생성과 창구, `model/ProjectSession.kt` `AgentSession.orchV2`(기본 false), `data/AppPrefs.kt` 전체 허용, `ui/SettingsScreen.kt` 개발자 구역 스위치, `debug/DebugCommands.kt` `v2-on`·`v2-off`·`v2-status`
