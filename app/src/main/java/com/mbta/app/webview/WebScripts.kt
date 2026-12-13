@@ -38,6 +38,10 @@ internal fun buildInsertJs(insertId: String, kindName: String, prompt: String): 
             if (kind === 'GEMINI_WEB') inputSelectors.unshift('rich-textarea [contenteditable]', 'div.ql-editor');
 
             var startedAt = Date.now();
+            // 글을 넣을 때 진행 중이던 요청. 그 요청이 끝나거나 바뀌면 더 기다리지 않고 감시도 붙잡지 않음
+            var ownerReq = null;
+            // 글이 대화에 올라가지 않은 채 웹이 일을 멈추면 이 시간까지만 감시를 붙잡음 (답 완료를 끝없이 막지 않게)
+            var QUEUED_HOLD_MS = 120000;
             window.__mbtaHoldUntil = startedAt + 40000;
             var box = null;
             function typed() { return ((box.value !== undefined ? box.value : box.innerText) || '').trim(); }
@@ -86,9 +90,12 @@ internal fun buildInsertJs(insertId: String, kindName: String, prompt: String): 
                 var users = userMessages();
                 var last = users[users.length - 1];
                 var shown = !!last && last !== anchor && key(last.innerText).indexOf(key(text).slice(0, 40)) >= 0;
-                if (!shown && window.__mbtaReqId) {
+                // 요청이 이미 끝났거나 새 요청으로 바뀜: 웹은 글을 받았으므로 전달로 알리고, 다음 요청의 감시는 건드리지 않음
+                if (window.__mbtaReqId !== ownerReq) { state.result = 'OK'; return; }
+                if (!shown) {
                     state.result = 'QUEUED';
-                    window.__mbtaHoldUntil = Date.now() + 40000;
+                    var since = Math.max(startedAt, window.__mbtaWorkingAt || 0);
+                    window.__mbtaHoldUntil = Math.min(Date.now() + 40000, since + QUEUED_HOLD_MS);
                     return void setTimeout(waitUntilShown, 500);
                 }
                 // 앞의 답의 끝부분을 먼저 보낸 뒤 알림. 새 답은 앱이 말풍선을 나눌 시간을 둔 뒤부터 읽음
@@ -100,9 +107,12 @@ internal fun buildInsertJs(insertId: String, kindName: String, prompt: String): 
                 }, 2000);
             }
             function finish(result) {
-                if (result !== 'OK') window.__mbtaAnchor = null;
-                // 받아들인 글은 웹이 이어받을 시간을 줌
-                window.__mbtaHoldUntil = result === 'OK' ? Date.now() + 15000 : 0;
+                // 그 사이 요청이 끝났거나 바뀌었으면 다음 요청의 감시 표시는 건드리지 않음
+                if (!ownerReq || window.__mbtaReqId === ownerReq) {
+                    if (result !== 'OK') window.__mbtaAnchor = null;
+                    // 받아들인 글은 웹이 이어받을 시간을 줌
+                    window.__mbtaHoldUntil = result === 'OK' ? Date.now() + 15000 : 0;
+                }
                 state.result = result;
             }
             var pressedAt = 0, entered = false;
@@ -117,6 +127,7 @@ internal fun buildInsertJs(insertId: String, kindName: String, prompt: String): 
                     }
                     box = firstVisible(inputSelectors);
                     if (!box) return finish('NO_INPUT');
+                    ownerReq = window.__mbtaReqId;
                     if (isCodeWeb) {
                         var before = userMessages();
                         anchor = before[before.length - 1] || null;
@@ -166,6 +177,10 @@ internal fun buildAutomationJs(siteJs: String, reqId: String, kindName: String, 
             prevTimers.forEach(function(t) { clearTimeout(t); clearInterval(t); });
             window.__mbtaTimers = [];
             window.__mbtaReqId = reqId;
+            // 이전 요청의 끼워넣기가 남긴 표시는 이 요청의 완료 판정을 막지 않게 지움
+            window.__mbtaHoldUntil = 0;
+            window.__mbtaAnchor = null;
+            window.__mbtaWorkingAt = 0;
 
             $DEEP_QUERY_JS
 
@@ -567,6 +582,11 @@ internal fun buildAutomationJs(siteJs: String, reqId: String, kindName: String, 
                     var timer = null, observer = null, confirmTimer = null, finished = false;
                     function stopWatch() {
                         finished = true;
+                        // 끝난 요청을 진행 중으로 보고 끼워넣기가 기다리지 않게 함 (다른 요청이 이어받았으면 그대로 둠)
+                        if (window.__mbtaReqId === reqId) {
+                            window.__mbtaReqId = null;
+                            window.__mbtaHoldUntil = 0;
+                        }
                         clearInterval(timer);
                         clearTimeout(confirmTimer);
                         if (observer) observer.disconnect();
@@ -628,6 +648,8 @@ internal fun buildAutomationJs(siteJs: String, reqId: String, kindName: String, 
                             if (activity || !streamingNow) lastActivityAt = now;
                             streamingNow = streamingNow && (now - lastActivityAt) < 600000;
                         }
+                        // 끼워넣은 글이 대기 중일 때 웹이 아직 일하는지 보는 기준
+                        if (streamingNow) window.__mbtaWorkingAt = now;
                         // 끼워넣은 글을 웹이 이어받는 동안에는 지금 답이 멈춰 보여도 끝내지 않음
                         if (now < (window.__mbtaHoldUntil || 0)) streamingNow = true;
                         if (activity || streamingNow) lastActiveAt = now;
@@ -752,6 +774,7 @@ internal fun buildAutomationJs(siteJs: String, reqId: String, kindName: String, 
                             } catch(e) {}
                         }
                         var ta = queryAllDeep('textarea, input, [contenteditable]').length;
+                        if (window.__mbtaReqId === reqId) window.__mbtaReqId = null;
                         window.MbtABridge.onError(reqId, 'NEED_LOGIN', '입력창을 찾을 수 없습니다 (' + loc + ', iframe=' + iframes + iframeInfo + ', editable=' + ta + '). 상단 👁️ 버튼으로 화면 상태를 확인해주세요.');
                     }
                 }

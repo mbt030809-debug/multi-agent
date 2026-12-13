@@ -126,7 +126,8 @@ internal fun HeadlessWebBridge.fetchWebSessionMessagesImpl(
         open
     }
     val navigated = !passive && navigateIfNeeded(key, url)
-    val reloaded = if (!passive && !navigated && forceReload) {
+    // 답을 읽는 중에는 다시 불러오지 않음 (감시 스크립트가 사라져 요청이 끝나지 않음). 열린 화면을 그대로 읽음
+    val reloaded = if (!passive && !navigated && forceReload && !isAnswering(key)) {
         loadedUrls[key] = false
         log("fetchWebSessionMessages reload key=$key url=$url")
         mainHandler.post { wv.reload() }

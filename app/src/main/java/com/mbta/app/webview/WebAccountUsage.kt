@@ -48,8 +48,12 @@ internal fun HeadlessWebBridge.fetchClaudeWebUsagePercentImpl(key: String, onRes
         onResult(null, "", 0L, 0L)
         return
     }
+    // 같은 연결을 동시에 두 번 조회해도 결과가 섞이지 않게 호출마다 다른 ID
+    val usageReqId = "__usage_${key}_${UUID.randomUUID()}"
+    val quotedUsageId = JSONObject.quote(usageReqId)
     val js = """
         (function() {
+            var usageId = $quotedUsageId;
             try {
                 fetch('/api/organizations', { credentials: 'include' })
                     .then(function(r) { return r.ok ? r.json() : null; })
@@ -62,13 +66,13 @@ internal fun HeadlessWebBridge.fetchClaudeWebUsagePercentImpl(key: String, onRes
                     })
                     .then(function(data) {
                         if (!data) {
-                            window.MbtABridge && window.MbtABridge.onChunk('__usage_' + '$key', '');
+                            window.MbtABridge && window.MbtABridge.onChunk(usageId, '');
                             return;
                         }
                         var h5 = data.five_hour && typeof data.five_hour.utilization === 'number' ? Math.max(0, Math.min(100, Math.round(100 - data.five_hour.utilization))) : null;
                         var d7 = data.seven_day && typeof data.seven_day.utilization === 'number' ? Math.max(0, Math.min(100, Math.round(100 - data.seven_day.utilization))) : null;
                         if (h5 === null && d7 === null) {
-                            window.MbtABridge && window.MbtABridge.onChunk('__usage_' + '$key', '');
+                            window.MbtABridge && window.MbtABridge.onChunk(usageId, '');
                             return;
                         }
                         var primary = h5 !== null ? h5 : d7;
@@ -78,13 +82,12 @@ internal fun HeadlessWebBridge.fetchClaudeWebUsagePercentImpl(key: String, onRes
                         var r5 = data.five_hour && data.five_hour.resets_at ? (new Date(data.five_hour.resets_at).getTime() || 0) : 0;
                         var r7 = data.seven_day && data.seven_day.resets_at ? (new Date(data.seven_day.resets_at).getTime() || 0) : 0;
                         var payload = primary + '|' + parts.join(' · ') + '|' + r5 + '|' + r7;
-                        window.MbtABridge && window.MbtABridge.onChunk('__usage_' + '$key', payload);
+                        window.MbtABridge && window.MbtABridge.onChunk(usageId, payload);
                     })
-                    .catch(function(){ window.MbtABridge && window.MbtABridge.onChunk('__usage_' + '$key', ''); });
-            } catch(e) { window.MbtABridge && window.MbtABridge.onChunk('__usage_' + '$key', ''); }
+                    .catch(function(){ window.MbtABridge && window.MbtABridge.onChunk(usageId, ''); });
+            } catch(e) { window.MbtABridge && window.MbtABridge.onChunk(usageId, ''); }
         })();
     """.trimIndent()
-    val usageReqId = "__usage_$key"
     var settled = false
     fun finish(remPct: Int?, lbl: String, r5: Long, r7: Long) {
         if (settled) return
@@ -119,8 +122,12 @@ internal fun HeadlessWebBridge.fetchChatGptWebUsagePercentImpl(key: String, onRe
         onResult(null, "")
         return
     }
+    // 같은 연결을 동시에 두 번 조회해도 결과가 섞이지 않게 호출마다 다른 ID
+    val usageReqId = "__usage_${key}_${UUID.randomUUID()}"
+    val quotedUsageId = JSONObject.quote(usageReqId)
     val js = """
         (function() {
+            var usageId = $quotedUsageId;
             try {
                 fetch('/backend-api/wham/usage', { credentials: 'include' })
                     .then(function(r) { return r.ok ? r.json() : null; })
@@ -134,7 +141,7 @@ internal fun HeadlessWebBridge.fetchChatGptWebUsagePercentImpl(key: String, onRe
                                 var parts = [];
                                 if (p !== null) parts.push('5시간 ' + p + '%');
                                 if (s !== null) parts.push('주간 ' + s + '%');
-                                window.MbtABridge && window.MbtABridge.onChunk('__usage_' + '$key', primary + '|' + parts.join(' · '));
+                                window.MbtABridge && window.MbtABridge.onChunk(usageId, primary + '|' + parts.join(' · '));
                                 return;
                             }
                         }
@@ -143,17 +150,16 @@ internal fun HeadlessWebBridge.fetchChatGptWebUsagePercentImpl(key: String, onRe
                             .then(function(d2) {
                                 if (d2 && typeof d2.remaining === 'number' && typeof d2.limit === 'number' && d2.limit > 0) {
                                     var pct = Math.max(0, Math.min(100, Math.round((d2.remaining / d2.limit) * 100)));
-                                    window.MbtABridge && window.MbtABridge.onChunk('__usage_' + '$key', pct + '|' + d2.remaining + '/' + d2.limit + ' 남음');
+                                    window.MbtABridge && window.MbtABridge.onChunk(usageId, pct + '|' + d2.remaining + '/' + d2.limit + ' 남음');
                                 } else {
-                                    window.MbtABridge && window.MbtABridge.onChunk('__usage_' + '$key', '');
+                                    window.MbtABridge && window.MbtABridge.onChunk(usageId, '');
                                 }
                             });
                     })
-                    .catch(function(){ window.MbtABridge && window.MbtABridge.onChunk('__usage_' + '$key', ''); });
-            } catch(e) { window.MbtABridge && window.MbtABridge.onChunk('__usage_' + '$key', ''); }
+                    .catch(function(){ window.MbtABridge && window.MbtABridge.onChunk(usageId, ''); });
+            } catch(e) { window.MbtABridge && window.MbtABridge.onChunk(usageId, ''); }
         })();
     """.trimIndent()
-    val usageReqId = "__usage_$key"
     var settled = false
     fun finish(remPct: Int?, lbl: String) {
         if (settled) return
@@ -224,6 +230,12 @@ internal fun HeadlessWebBridge.fetchGeminiWebUsagePercentImpl(key: String, onRes
         wv.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 if (!finished) mainHandler.postDelayed({ pollUsageText(0) }, 800L)
+            }
+
+            // 공용 렌더러가 죽었을 때 기본값(false)이면 앱 프로세스까지 종료됨 → 이 임시 창만 정리하고 조회를 결과 없음으로 끝냄
+            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                mainHandler.post { finish(null, "", 0L, 0L) }
+                return true
             }
         }
         wv.loadUrl("https://gemini.google.com/usage")
