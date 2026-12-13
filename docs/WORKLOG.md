@@ -43,6 +43,12 @@
 
 ## 작업 기록
 
+### 2026-12-13: 폴더 메인창 입력바 '오케' / '보내기' 2버튼 분리 (Kotlin CI·폰 확인 없음)
+
+- `ChatRunner.kt`: `sendDirect` 추가(`directMain = true`로 `orchV2` 및 `startFolderOrchestration`을 건너뛰고 폴더 메인 세션에서 `sendGeneral`로 직접 전송).
+- `SessionPane.kt` · `MainScreen.kt`: `session.isFolderMain`일 때만 입력창 오른쪽에 **오케**(기존 `onSendMessage` 오케 분배)와 **보내기**(`onSendDirect` 직접 전송) 버튼 2개를 배치. 일반 세션은 기존 단일 전송 아이콘 버튼 그대로 유지. 양쪽 모두 `submitInput`과 `canSend`(`inputText.isNotBlank() || attachments.isNotEmpty()`)를 공유해 빈 입력 비활성화·첨부/이미지·전송 중 대기열 처리를 일관 적용.
+- 테스트: `ChatRunnerTest.sendDirectOnFolderMainSkipsOrchestrationAndSendsDirectly` 추가, `node --test tests/injected-js/*.test.js tests/architecture/*.test.js` 통과. Kotlin 컴파일·단위 테스트·폰 확인 없음.
+
 ### 2026-12-13: 실기기(test252) 4건 수정 — '모두 ! 해제' 누락·읽음 회색 점·'다시 보내지 않음' 꼬임·허위 동시 진행 표시 (Kotlin CI·폰 확인 없음)
 
 1. **'모두 ! 해제' 누락(`FolderSubPolicy.kt`, `MainScreen.kt`)**: `dismissFolderSubErrors`가 `last.isError == true`인 서브와 그 `retryTask` 단계만 정리해 흐름도의 다른 `FlowStatus.ATTENTION` 단계가 남던 문제를 수정. 폴더 내 `ATTENTION` 단계를 모두 `clearAttention`으로 해제하고, `FolderErrorBanner`도 흐름도 `ATTENTION` 단계만 남은 경우까지 표시하도록 보완.

@@ -1118,4 +1118,16 @@ class ChatRunnerTest {
         until { f.state.sendingMap["s"] == false }
     }
 
+    @Test
+    fun sendDirectOnFolderMainSkipsOrchestrationAndSendsDirectly() = runBlocking {
+        val folder = AgentSession(id = "s", projectId = "p", title = "메인", connectionId = api.id, isFolderMain = true)
+        val f = Fixture(this, api, initial = folder)
+        f.runner.sendDirect(f.session, api, "직접 질문")
+        until { f.direct.replies.size == 1 }
+        assertTrue(f.env.orch.isEmpty())
+        f.direct.replies[0].complete(AgentReply("직접 답"))
+        until { f.state.sendingMap["s"] == false }
+        assertEquals("직접 답", f.session.messages.last().content)
+    }
+
 }
