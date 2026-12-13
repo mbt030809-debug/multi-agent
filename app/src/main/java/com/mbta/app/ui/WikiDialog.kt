@@ -286,9 +286,9 @@ private fun nodeGroupColor(node: WikiGraphNode): Color {
     }
 }
 
-private fun nodeBaseRadiusDp(degree: Int): Float = (6f + min(degree, 12) * 1.15f)
+internal fun nodeBaseRadiusDp(degree: Int): Float = (3.5f + min(degree, 12) * 0.45f)
 
-private fun computeForceLayout(graph: WikiGraph): Map<String, Offset> {
+internal fun computeForceLayout(graph: WikiGraph): Map<String, Offset> {
     val nodes = graph.nodes
     val n = nodes.size
     if (n == 0) return emptyMap()
@@ -301,7 +301,7 @@ private fun computeForceLayout(graph: WikiGraph): Map<String, Offset> {
     val ys = FloatArray(n)
     val goldenAngle = 2.3999632f
     for (i in 0 until n) {
-        val r = sqrt((i + 1f) / n.toFloat()) * 0.85f
+        val r = sqrt((i + 1f) / n.toFloat()) * 1.45f
         val theta = i * goldenAngle
         xs[i] = cos(theta) * r
         ys[i] = sin(theta) * r
@@ -309,6 +309,7 @@ private fun computeForceLayout(graph: WikiGraph): Map<String, Offset> {
 
     val edgeU = IntArray(graph.edges.size)
     val edgeV = IntArray(graph.edges.size)
+    val deg = IntArray(n)
     var edgeCount = 0
     for (e in graph.edges) {
         val u = idToIdx[e.source]
@@ -316,27 +317,33 @@ private fun computeForceLayout(graph: WikiGraph): Map<String, Offset> {
         if (u != null && v != null && u != v) {
             edgeU[edgeCount] = u
             edgeV[edgeCount] = v
+            deg[u]++
+            deg[v]++
             edgeCount++
         }
     }
 
     val dx = FloatArray(n)
     val dy = FloatArray(n)
-    val k = sqrt(4.0f / n.toFloat())
-    val iterations = if (n > 150) 75 else 130
-    var temp = 0.55f
+    val idealDist = sqrt(9.0f / n.toFloat()) * 1.15f
+    val minSep = idealDist * 0.78f
+    val iterations = if (n > 150) 90 else 160
+    var temp = 0.85f
 
     for (iter in 0 until iterations) {
         dx.fill(0f)
         dy.fill(0f)
 
-        // 반발력 (Repulsion)
+        // 반발력 (충분한 간격 확보 + 근접 시 추가 밀어내기)
         for (i in 0 until n) {
             for (j in i + 1 until n) {
                 val vx = xs[i] - xs[j]
                 val vy = ys[i] - ys[j]
                 val dist = max(0.015f, hypot(vx, vy))
-                val force = (k * k) / dist
+                var force = (idealDist * idealDist * 1.6f) / dist
+                if (dist < minSep) {
+                    force += (minSep - dist) * 2.5f
+                }
                 val fx = (vx / dist) * force
                 val fy = (vy / dist) * force
                 dx[i] += fx
@@ -346,14 +353,18 @@ private fun computeForceLayout(graph: WikiGraph): Map<String, Offset> {
             }
         }
 
-        // 인력 (Spring attraction)
+        // 목표 엣지 길이 기반 스프링 (길면 당기고 너무 짧으면 살짝 밀어 선 길이 확보)
         for (e in 0 until edgeCount) {
             val u = edgeU[e]
             val v = edgeV[e]
             val vx = xs[u] - xs[v]
             val vy = ys[u] - ys[v]
             val dist = max(0.015f, hypot(vx, vy))
-            val force = (dist * dist) / k * 0.85f
+            val force = if (dist > idealDist) {
+                (dist - idealDist) * 0.55f
+            } else {
+                -(idealDist - dist) * 0.35f
+            }
             val fx = (vx / dist) * force
             val fy = (vy / dist) * force
             dx[u] -= fx
@@ -362,10 +373,11 @@ private fun computeForceLayout(graph: WikiGraph): Map<String, Offset> {
             dy[v] += fy
         }
 
-        // 중앙 중력 (분리된 컴포넌트가 멀어지지 않게 유지)
+        // 중앙 중력 (고립 노드가 멀리 밀려 정규화 스케일을 축소시키지 않도록 차등 적용)
         for (i in 0 until n) {
-            dx[i] -= xs[i] * 0.05f
-            dy[i] -= ys[i] * 0.05f
+            val gravity = if (deg[i] == 0) 0.45f else 0.06f
+            dx[i] -= xs[i] * gravity
+            dy[i] -= ys[i] * gravity
         }
 
         for (i in 0 until n) {
@@ -376,7 +388,7 @@ private fun computeForceLayout(graph: WikiGraph): Map<String, Offset> {
                 ys[i] += (dy[i] / disp) * step
             }
         }
-        temp *= 0.96f
+        temp *= 0.965f
     }
 
     var sumX = 0f
@@ -395,21 +407,21 @@ private fun computeForceLayout(graph: WikiGraph): Map<String, Offset> {
     }
 
     val out = HashMap<String, Offset>(n * 2)
-    val norm = 0.92f / maxSpan
+    val norm = 0.94f / maxSpan
     for (i in 0 until n) {
         out[nodes[i].id] = Offset(xs[i] * norm, ys[i] * norm)
     }
     return out
 }
 
-private fun graphToScreen(
+internal fun graphToScreen(
     normPos: Offset,
     width: Float,
     height: Float,
     scale: Float,
     pan: Offset
 ): Offset {
-    val base = min(width, height) * 0.40f
+    val base = min(width, height) * 0.45f
     return Offset(
         x = width / 2f + normPos.x * base * scale + pan.x,
         y = height / 2f + normPos.y * base * scale + pan.y
@@ -478,14 +490,14 @@ private fun WikiGraphView(
                         val w = size.width.toFloat()
                         val h = size.height.toFloat()
                         if (positions.isEmpty() || w <= 0f || h <= 0f) return@detectTapGestures
-                        val touchMinPx = 24.dp.toPx()
+                        val touchMinPx = 26.dp.toPx()
                         var bestId: String? = null
                         var bestDist = Float.MAX_VALUE
                         for (node in graph.nodes) {
                             val norm = positions[node.id] ?: continue
                             val p = graphToScreen(norm, w, h, scale, pan)
-                            val radiusPx = nodeBaseRadiusDp(node.degree).dp.toPx() * scale.coerceIn(0.65f, 1.9f)
-                            val hitR = max(radiusPx + 8f, touchMinPx)
+                            val radiusPx = nodeBaseRadiusDp(node.degree).dp.toPx() * scale.coerceIn(0.75f, 1.45f)
+                            val hitR = max(radiusPx + 10.dp.toPx(), touchMinPx)
                             val d = hypot(tap.x - p.x, tap.y - p.y)
                             if (d <= hitR && d < bestDist) {
                                 bestDist = d
@@ -516,7 +528,7 @@ private fun WikiGraphView(
                             hasSelection -> GraphEdgeColor.copy(alpha = 0.14f)
                             else -> GraphEdgeColor.copy(alpha = 0.45f)
                         }
-                        val strokeWidth = if (isHighlighted) 2.2.dp.toPx() else 1.dp.toPx()
+                        val strokeWidth = if (isHighlighted) 2.dp.toPx() else 1.dp.toPx()
                         drawLine(
                             color = strokeColor,
                             start = p1,
@@ -538,20 +550,20 @@ private fun WikiGraphView(
                             isSelected || isNeighbor -> 1f
                             else -> 0.22f
                         }
-                        val radiusPx = nodeBaseRadiusDp(node.degree).dp.toPx() * scale.coerceIn(0.65f, 1.9f)
+                        val radiusPx = nodeBaseRadiusDp(node.degree).dp.toPx() * scale.coerceIn(0.75f, 1.45f)
                         val baseColor = nodeGroupColor(node)
 
                         if (isSelected) {
                             drawCircle(
                                 color = Color.White.copy(alpha = 0.28f),
-                                radius = radiusPx + 6.dp.toPx(),
+                                radius = radiusPx + 4.5.dp.toPx(),
                                 center = pos
                             )
                             drawCircle(
                                 color = Color.White.copy(alpha = 0.95f),
-                                radius = radiusPx + 2.5.dp.toPx(),
+                                radius = radiusPx + 2.dp.toPx(),
                                 center = pos,
-                                style = Stroke(width = 2.dp.toPx())
+                                style = Stroke(width = 1.6.dp.toPx())
                             )
                         }
 
@@ -565,7 +577,7 @@ private fun WikiGraphView(
                                 color = baseColor.copy(alpha = alpha),
                                 radius = radiusPx,
                                 center = pos,
-                                style = Stroke(width = 1.8.dp.toPx())
+                                style = Stroke(width = 1.5.dp.toPx())
                             )
                         } else {
                             drawCircle(
@@ -588,7 +600,7 @@ private fun WikiGraphView(
                             drawContext.canvas.nativeCanvas.drawText(
                                 label,
                                 pos.x,
-                                pos.y + radiusPx + 12.dp.toPx(),
+                                pos.y + radiusPx + 11.dp.toPx(),
                                 labelPaint
                             )
                         }

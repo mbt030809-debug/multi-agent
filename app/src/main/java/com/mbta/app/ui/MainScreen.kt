@@ -334,6 +334,7 @@ fun MainScreen(
     val enabledConnections = connections.filter { it.enabled }
     val validProjectSessions = sessions.filter { sess ->
         !sess.isFolderMain &&
+        !sess.archived &&
         sess.connectionId != null &&
             enabledConnections.any { c -> c.id == sess.connectionId }
     }

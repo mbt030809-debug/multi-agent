@@ -576,7 +576,7 @@ class FolderOrchestrator(
         val placeholder = ChatMessage(
             id = placeholderId,
             role = MessageRole.ASSISTANT,
-            content = if (carried != null) "⏳ 서브 결과를 취합하는 중..." else if (workers.isEmpty()) "⏳ 작업을 계획하는 중..." else "⏳ 폴더 팀원(${workers.size}개)에게 작업을 배분하는 중...",
+            content = if (carried != null) "⏳ 서브 결과를 취합하는 중..." else "⏳ 작업 계획을 세우는 중...",
             agentName = agentLabel
         )
         val baseHistory = mainSession.messages
