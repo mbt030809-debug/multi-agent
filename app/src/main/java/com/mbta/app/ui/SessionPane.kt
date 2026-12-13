@@ -180,11 +180,11 @@ internal fun cleanPathTail(raw: String): String {
     }
 }
 
-/** 답 아래 복사 버튼으로 보일 경로 (주소 안의 경로는 뺌, 최대 4개) */
-internal fun extractCopyPaths(text: String, urls: List<String>): List<String> =
+/** 원문보기에서 복사 버튼으로 보일 경로 (주소 안의 경로는 뺌) */
+internal fun extractCopyPaths(text: String, urls: List<String>, limit: Int = 4): List<String> =
     copyPathRegex.findAll(text).map { cleanPathTail(it.value) }
         .filter { p -> urls.none { it.contains(p) } }
-        .distinct().take(4).toList()
+        .distinct().take(limit).toList()
 
 private val mdFileLinkRegex = Regex("\\[([^\\]\\n]+)]\\((https?://[^)\\s]+)\\)")
 // agy 는 기기의 파일을 [이름](file:///경로) 로 돌려줌
@@ -2300,7 +2300,8 @@ private fun ChatBubble(
     onA2UiAction: (String) -> Unit = {},
     onStopSending: () -> Unit = {}
 ) {
-    val showRawButton = com.mbta.app.data.AppPrefs.isRawViewEnabled(LocalContext.current)
+    val rawContext = LocalContext.current
+    val showRawButton = com.mbta.app.data.AppPrefs.isRawViewEnabled(rawContext)
     val clipboardForRaw = LocalClipboardManager.current
     var rawDialogTitle by remember { mutableStateOf("") }
     var rawDialogBody by remember { mutableStateOf<String?>(null) }
@@ -2328,31 +2329,83 @@ private fun ChatBubble(
     }
 
     if (rawDialogBody != null) {
+        val rawText = rawDialogBody.orEmpty()
+        val rawPaths = remember(rawText) {
+            val rawUrls = Regex("https?://[^\\s<>)\"'`\\]]+").findAll(rawText).map { it.value.trimEnd('.', ',', ';') }.distinct().toList()
+            extractCopyPaths(rawText, rawUrls, limit = 20)
+        }
         AlertDialog(
             onDismissRequest = { rawDialogBody = null },
             title = { Text(rawDialogTitle, fontSize = 15.sp, fontWeight = FontWeight.Bold) },
             text = {
-                Box(
-                    modifier = Modifier
-                        .heightIn(max = 420.dp)
-                        .verticalScroll(rememberScrollState())
-                        .horizontalScroll(rememberScrollState())
-                ) {
-                    Text(
-                        text = rawDialogBody.orEmpty(),
-                        fontSize = 10.5.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (rawPaths.isNotEmpty()) {
+                        Text(
+                            text = "경로 복사 (${rawPaths.size})",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 150.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            rawPaths.forEach { p ->
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = p,
+                                            fontSize = 10.5.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        ActionSquareBadge("C") {
+                                            clipboardForRaw.setText(AnnotatedString(p))
+                                            android.widget.Toast.makeText(rawContext, "경로를 복사했습니다", android.widget.Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalDivider()
+                    }
+                    Box(
+                        modifier = Modifier
+                            .heightIn(max = if (rawPaths.isNotEmpty()) 280.dp else 420.dp)
+                            .verticalScroll(rememberScrollState())
+                            .horizontalScroll(rememberScrollState())
+                    ) {
+                        SelectionContainer {
+                            Text(
+                                text = rawText,
+                                fontSize = 10.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
                 }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        clipboardForRaw.setText(AnnotatedString(rawDialogBody.orEmpty()))
+                        clipboardForRaw.setText(AnnotatedString(rawText))
                         rawDialogBody = null
                     }
-                ) { Text("복사") }
+                ) { Text("전체 복사") }
             },
             dismissButton = {
                 TextButton(onClick = { rawDialogBody = null }) { Text("닫기") }
@@ -2645,7 +2698,6 @@ private fun FormattedMessageContent(text: String, isCli: Boolean, fontScale: Flo
         val urls = remember(text) {
             Regex("https?://[^\\s<>)\"'`\\]]+").findAll(text).map { it.value.trimEnd('.', ',', ';') }.distinct().take(4).toList()
         }
-        val paths = remember(text) { extractCopyPaths(text, urls) }
         urls.forEach { u ->
             Surface(
                 shape = RoundedCornerShape(6.dp),
@@ -2679,29 +2731,6 @@ private fun FormattedMessageContent(text: String, isCli: Boolean, fontScale: Flo
                             }
                         }
                     }
-                }
-            }
-        }
-        paths.forEach { p ->
-            Surface(
-                shape = RoundedCornerShape(6.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = p,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    ActionSquareBadge("C") { clipboard.setText(AnnotatedString(p)) }
                 }
             }
         }
