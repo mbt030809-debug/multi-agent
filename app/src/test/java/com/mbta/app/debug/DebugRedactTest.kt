@@ -35,6 +35,7 @@ class DebugRedactTest {
     @Test
     fun line_은_한_줄로_줄이고_길이를_자른다() {
         assertEquals("a b c", DebugRedact.line("a\n b\t c"))
-        assertEquals(5, DebugRedact.line("x".repeat(50), 5).length)
+        // 긴 영숫자 덩어리는 비밀로 보아 가려지므로 공백이 섞인 보통 글로 자름을 확인
+        assertEquals(5, DebugRedact.line("가나 다라 ".repeat(20), 5).length)
     }
 }
