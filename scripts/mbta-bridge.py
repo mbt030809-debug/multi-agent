@@ -279,7 +279,7 @@ WIKI_MCP_SERVER = "mbta_wiki"
 # 위키 핵심 로직은 scripts/mbta_wiki/ 에 있고 여기서는 얇게 부름. 폴더·잠금·git 동기화는 호출 시점에 이 파일의 전역을 읽음(테스트가 패치함)
 if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from mbta_wiki import store as _wiki_store, search as _wiki_search_mod, ontology as _wiki_ontology, router as _wiki_router  # noqa: E402
+from mbta_wiki import store as _wiki_store, search as _wiki_search_mod, ontology as _wiki_ontology, router as _wiki_router, raw as _wiki_raw, scope as _wiki_scope  # noqa: E402
 from mbta_wiki.index import DEFAULT_DB as _WIKI_INDEX_DB, WikiIndex as _WikiIndex  # noqa: E402
 
 _DEFAULT_WIKI_DIR = WIKI_DIR
@@ -342,9 +342,29 @@ def wiki_route(query, mode="auto"):
 
 
 def wiki_search_routed(query, limit=15, mode="auto"):
-    """라우터 기반 검색: {'route', 'hits', 'edges', 'text'}."""
+    """라우터 기반 검색: {'route', 'hits', 'edges', 'raw_hits', 'text'}."""
     _wiki_bind()
     return _wiki_router.routed_search(query, limit=limit, mode=mode)
+
+
+def wiki_raw_dir():
+    """raw/ 원문 폴더 경로(읽기 전용). MBTA_WIKI_RAW 우선, 없으면 WIKI_DIR 형제 raw/."""
+    env = os.environ.get("MBTA_WIKI_RAW")
+    if env:
+        return os.path.expanduser(env)
+    return _wiki_raw.default_raw_dir(WIKI_DIR)
+
+
+def wiki_raw_ingest(rebuild=False):
+    """raw/ 원문 읽기 전용 인덱싱 통계 반환."""
+    _wiki_bind()
+    return _wiki_raw.ingest_raw(_WikiIndex(_wiki_index_path()), wiki_raw_dir(), rebuild=rebuild)
+
+
+def wiki_raw_search(query, pages=None, limit=8):
+    """raw/ Scoped RAG 검색."""
+    _wiki_bind()
+    return _wiki_scope.scoped_search(query, pages=pages, raw_dir=wiki_raw_dir(), index_path=_wiki_index_path(), limit=limit)
 
 
 
@@ -2267,17 +2287,24 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                 mode_param = (qs.get("mode") or [""])[0].strip()
                 if mode_param:
                     res = wiki_search_routed(q_str, limit=50, mode=mode_param)
-                    self._send_json(200, {
+                    payload = {
                         "results": [{"page": page, "line": text, "ended": ended} for ended, _, page, text in res["hits"]],
                         "route": res["route"],
                         "edges": res["edges"],
-                    })
+                    }
+                    if res.get("raw_hits"):
+                        payload["raw_hits"] = res["raw_hits"]
+                    self._send_json(200, payload)
                 else:
                     hits = wiki_search_hits(q_str, limit=50)
                     self._send_json(200, {"results": [{"page": page, "line": text, "ended": ended} for ended, _, page, text in hits]})
             elif u.path == "/wiki/edges":
                 pg = (qs.get("page") or [""])[0]
                 self._send_json(200, {"page": pg, "class": _wiki_ontology.infer_class(pg), "edges": wiki_edges(pg)})
+            elif u.path == "/wiki/raw":
+                q_str = (qs.get("q") or [""])[0]
+                pages_param = [p.strip() for p in (qs.get("pages") or [""])[0].split(",") if p.strip()]
+                self._send_json(200, {"results": wiki_raw_search(q_str, pages=pages_param or None, limit=15)})
             else:
                 self._send_json(404, {"error": "Not found"})
         elif self.path.startswith("/progress"):

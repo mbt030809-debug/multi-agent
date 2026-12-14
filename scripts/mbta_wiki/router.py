@@ -5,6 +5,7 @@
 - ONTOLOGY_WIKI: 원인·의존·영향·제약 질의 + 관련 wiki_edges 존재 시 관계 확장
 - WIKI_THEN_RAG: 위키 정확 일치 0건일 때 FTS5 파생 인덱스 폴백
 """
+from . import scope as scope_mod
 from . import search as search_mod
 from . import store
 from .index import WikiIndex
@@ -90,11 +91,12 @@ def route(query, mode="auto"):
 
 
 def routed_search(query, limit=15, mode="auto"):
-    """라우팅 실행 결과: {'route': str, 'hits': list, 'edges': list, 'text': str}."""
+    """라우팅 실행 결과: {'route': str, 'hits': list, 'edges': list, 'raw_hits': list, 'text': str}."""
     chosen = route(query, mode=mode)
     pages = _matched_pages(query)
     edges = []
     hits = []
+    raw_hits = []
 
     if chosen == ROUTE_WIKI_ONLY:
         hits = store.exact_hits(query, limit)
@@ -118,11 +120,21 @@ def routed_search(query, limit=15, mode="auto"):
                 hits = WikiIndex(search_mod._index_path_getter()).search(query, limit)
             except Exception:
                 hits = []
+        if not hits or (mode or "").strip().lower() == "rag":
+            try:
+                scope_pages = list(dict.fromkeys(pages + [h[2] for h in hits]))
+                raw_hits = scope_mod.scoped_search(query, pages=scope_pages, limit=min(limit, 8))
+            except Exception:
+                raw_hits = []
 
     lines = [f"{page} | {text}" for _, _, page, text in hits]
     if edges:
         rel_str = ", ".join(f"{e['src_page']} --{e['predicate']}--> {e['dst_page']}" for e in edges[:10])
         lines.append(f"관계: {rel_str}")
+    if raw_hits:
+        for rh in raw_hits[:5]:
+            hd = f" ({rh['heading']})" if rh.get("heading") else ""
+            lines.append(f"원문(raw): {rh['rel_path']}{hd} — {rh['snippet']}")
     body = "\n".join(lines) if lines else "일치하는 사실이 없습니다"
     text = f"{body}\n[경로: {chosen}]"
-    return {"route": chosen, "hits": hits, "edges": edges, "text": text}
+    return {"route": chosen, "hits": hits, "edges": edges, "raw_hits": raw_hits, "text": text}

@@ -6,6 +6,7 @@ wiki_chunks 한 행 = 사실 한 줄. wiki_fts 는 trigram 토크나이저(exter
 import os
 import sqlite3
 
+from . import raw as raw_mod
 from . import store
 
 DEFAULT_DB = os.path.expanduser("~/.local/share/mbta/wiki-index.db")
@@ -22,6 +23,14 @@ CREATE TABLE IF NOT EXISTS wiki_edges(
   UNIQUE(src_page, src_fact, predicate, dst_page));
 CREATE VIRTUAL TABLE IF NOT EXISTS wiki_fts USING fts5(
   text, src, page, content='wiki_chunks', content_rowid='id', tokenize='trigram');
+CREATE TABLE IF NOT EXISTS raw_sources(
+  rel_path TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS raw_chunks(
+  id INTEGER PRIMARY KEY, rel_path TEXT NOT NULL, chunk_idx INTEGER NOT NULL,
+  heading TEXT NOT NULL DEFAULT '', text TEXT NOT NULL,
+  UNIQUE(rel_path, chunk_idx));
+CREATE VIRTUAL TABLE IF NOT EXISTS raw_fts USING fts5(
+  text, heading, rel_path, content='raw_chunks', content_rowid='id', tokenize='trigram');
 """
 
 
@@ -228,6 +237,146 @@ class WikiIndex:
                 params += [like, like, like]
         sql = ('SELECT c.id, c.page, c.fact_id, c.text, c.src, c.start, c."end", c.ended FROM wiki_chunks c WHERE '
                + " AND ".join(conds))
+        return con.execute(sql, params).fetchall()
+
+    # ── Phase 4: raw/ 원문 읽기 전용 파생 인덱스 ──
+
+    @staticmethod
+    def _drop_raw(con, rel_path):
+        for rid, text, heading, rp in con.execute(
+            "SELECT id, text, heading, rel_path FROM raw_chunks WHERE rel_path=?", (rel_path,)
+        ).fetchall():
+            con.execute(
+                "INSERT INTO raw_fts(raw_fts, rowid, text, heading, rel_path) VALUES('delete', ?, ?, ?, ?)",
+                (rid, text, heading, rp),
+            )
+        con.execute("DELETE FROM raw_chunks WHERE rel_path=?", (rel_path,))
+        con.execute("DELETE FROM raw_sources WHERE rel_path=?", (rel_path,))
+
+    def _index_raw_file(self, con, rel_path, abs_path):
+        try:
+            with open(abs_path, "r", encoding="utf-8", errors="replace") as fh:
+                content = fh.read()
+            st = os.stat(abs_path)
+            digest = raw_mod.sha256_file(abs_path)
+        except OSError:
+            return
+        self._drop_raw(con, rel_path)
+        for idx_i, (heading, text) in enumerate(raw_mod.chunk_markdown(content)):
+            cur = con.execute(
+                "INSERT OR REPLACE INTO raw_chunks(rel_path, chunk_idx, heading, text) VALUES(?,?,?,?)",
+                (rel_path, idx_i, heading, text),
+            )
+            con.execute(
+                "INSERT INTO raw_fts(rowid, text, heading, rel_path) VALUES(?,?,?,?)",
+                (cur.lastrowid, text, heading, rel_path),
+            )
+        con.execute(
+            "INSERT OR REPLACE INTO raw_sources(rel_path, mtime_ns, size, sha256) VALUES(?,?,?,?)",
+            (rel_path, st.st_mtime_ns, st.st_size, digest),
+        )
+
+    def rebuild_raw(self, raw_dir):
+        """raw_dir 전체를 처음부터 다시 색인(읽기 전용). 색인된 파일 수 반환."""
+        files = raw_mod.iter_raw_files(raw_dir)
+        con = self._connect()
+        try:
+            con.execute("DELETE FROM raw_chunks")
+            con.execute("DELETE FROM raw_sources")
+            con.execute("INSERT INTO raw_fts(raw_fts) VALUES('delete-all')")
+            for rel, full in files:
+                self._index_raw_file(con, rel, full)
+            con.commit()
+        finally:
+            con.close()
+        return len(files)
+
+    def sync_raw(self, raw_dir):
+        """mtime+size가 바뀐 raw/ 파일만 증분 재색인(읽기 전용). 총 대상 파일 수 반환."""
+        files = raw_mod.iter_raw_files(raw_dir)
+        con = self._connect()
+        try:
+            current = {rel for rel, _ in files}
+            for (rp,) in con.execute("SELECT rel_path FROM raw_sources").fetchall():
+                if rp not in current:
+                    self._drop_raw(con, rp)
+            for rel, full in files:
+                try:
+                    st = os.stat(full)
+                except OSError:
+                    continue
+                row = con.execute("SELECT mtime_ns, size FROM raw_sources WHERE rel_path=?", (rel,)).fetchone()
+                if row != (st.st_mtime_ns, st.st_size):
+                    self._index_raw_file(con, rel, full)
+            con.commit()
+        finally:
+            con.close()
+        return len(files)
+
+    def raw_count(self):
+        con = self._connect()
+        try:
+            return con.execute("SELECT COUNT(*) FROM raw_chunks").fetchone()[0]
+        finally:
+            con.close()
+
+    def raw_source_paths(self):
+        con = self._connect()
+        try:
+            return [r[0] for r in con.execute("SELECT rel_path FROM raw_sources ORDER BY rel_path").fetchall()]
+        finally:
+            con.close()
+
+    def page_sources(self, page):
+        self.sync_all()
+        con = self._connect()
+        try:
+            return [r[0] for r in con.execute("SELECT DISTINCT src FROM wiki_chunks WHERE page=?", (page,)).fetchall()]
+        finally:
+            con.close()
+
+    def search_raw(self, query, scope_paths=None, limit=8):
+        """raw_chunks 검색: 3글자+ FTS5 trigram, 2글자 이하 LIKE, 조사 1자 제거 재시도."""
+        words = [w for w in (query or "").lower().split() if w]
+        if not words:
+            return []
+        con = self._connect()
+        try:
+            rows = self._query_raw(con, words, scope_paths)
+            if not rows:
+                trimmed = [w[:-1] if len(w) >= 4 else w for w in words]
+                if trimmed != words:
+                    rows = self._query_raw(con, trimmed, scope_paths)
+        finally:
+            con.close()
+        hits = []
+        for rel_path, chunk_idx, heading, text in rows:
+            low = f"{rel_path} {heading} {text}".lower()
+            score = sum(w in low for w in words)
+            snippet = " ".join(text.split())[:240]
+            hits.append((-score, rel_path, chunk_idx, heading, snippet))
+        hits.sort(key=lambda h: (h[0], h[1], h[2]))
+        return [
+            {"rel_path": rp, "chunk_idx": cidx, "heading": hd, "snippet": sn}
+            for _, rp, cidx, hd, sn in hits[:limit]
+        ]
+
+    @staticmethod
+    def _query_raw(con, words, scope_paths=None):
+        conds, params = [], []
+        if scope_paths:
+            placeholders = ",".join("?" for _ in scope_paths)
+            conds.append(f"c.rel_path IN ({placeholders})")
+            params.extend(scope_paths)
+        for w in words:
+            if len(w) >= 3:
+                conds.append("c.id IN (SELECT rowid FROM raw_fts WHERE raw_fts MATCH ?)")
+                params.append('"' + w.replace('"', '""') + '"')
+            else:
+                like = "%" + w.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+                conds.append("(LOWER(c.text) LIKE ? ESCAPE '\\' OR LOWER(c.heading) LIKE ? ESCAPE '\\' OR LOWER(c.rel_path) LIKE ? ESCAPE '\\')")
+                params += [like, like, like]
+        sql = "SELECT c.rel_path, c.chunk_idx, c.heading, c.text FROM raw_chunks c WHERE " + " AND ".join(conds)
         return con.execute(sql, params).fetchall()
 
 
