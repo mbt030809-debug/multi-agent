@@ -627,6 +627,64 @@ fun MainScreen(
         sessionCompactor.compact(sessionId)
     }
 
+    var idleCompactEnabled by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isIdleCompactEnabled(context)) }
+    var idleCompactMinutes by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getIdleCompactMinutes(context)) }
+    DisposableEffect(context) {
+        val prefs = com.mbta.app.data.AppPrefs.uiPrefs(context)
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+            idleCompactEnabled = com.mbta.app.data.AppPrefs.isIdleCompactEnabled(context)
+            idleCompactMinutes = com.mbta.app.data.AppPrefs.getIdleCompactMinutes(context)
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
+    fun triggerIdleCompactIfDue() {
+        if (!com.mbta.app.data.AppPrefs.isIdleCompactEnabled(context)) return
+        val idleMs = com.mbta.app.data.AppPrefs.getIdleCompactMinutes(context) * 60_000L
+        val jobs = sessionCompactor.compactIdle(System.currentTimeMillis(), idleMs)
+        if (jobs.isEmpty()) return
+        com.mbta.app.service.AgentKeepAliveService.start(context, "유휴 세션 ${jobs.size}개 자동 컴팩트 중...")
+        scope.launch {
+            try {
+                jobs.forEach { it.join() }
+            } finally {
+                if (sendingMap.values.none { it }) {
+                    com.mbta.app.service.AgentKeepAliveService.stop(context)
+                }
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        com.mbta.app.service.IdleCompactScheduler.registerHandler {
+            scope.launch { triggerIdleCompactIfDue() }
+        }
+        onDispose { com.mbta.app.service.IdleCompactScheduler.registerHandler(null) }
+    }
+
+    val idleBusyKey = sendingMap.filterValues { it }.keys.sorted()
+    val idleActivityKey = sessions.map { "${it.id}:${it.archived}:${it.messages.size}:${it.lastActivityTimestamp()}" }
+    LaunchedEffect(idleCompactEnabled, idleCompactMinutes, idleBusyKey, idleActivityKey) {
+        if (!idleCompactEnabled) {
+            com.mbta.app.service.IdleCompactScheduler.cancel(context)
+            return@LaunchedEffect
+        }
+        val now = System.currentTimeMillis()
+        val idleMs = idleCompactMinutes * 60_000L
+        val nextAt = com.mbta.app.chat.ContextCompaction.nextIdleCompactAtMs(
+            sessions = sessions,
+            nowMs = now,
+            idleMs = idleMs,
+            busyIds = idleBusyKey.toSet()
+        )
+        when {
+            nextAt == null -> com.mbta.app.service.IdleCompactScheduler.cancel(context)
+            nextAt <= now -> triggerIdleCompactIfDue()
+            else -> com.mbta.app.service.IdleCompactScheduler.schedule(context, nextAt)
+        }
+    }
+
     fun compactFolderTeam(mainSession: AgentSession) {
         if (sendingMap[mainSession.id] == true) {
             showToast("메인창 작업이 끝난 뒤 압축해 주세요", false)

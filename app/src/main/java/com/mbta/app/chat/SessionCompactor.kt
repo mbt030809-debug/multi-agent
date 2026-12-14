@@ -77,6 +77,27 @@ class SessionCompactor(
     }
 
     /**
+     * 마지막 활동 이후 [idleMs] 이상 지난 유휴 세션들을 자동 압축.
+     * 동시에 2개까지만 요약을 돌리며, 시작된 압축 Job 목록을 반환(호출측에서 완료 대기 후 서비스 종료 가능).
+     */
+    fun compactIdle(nowMs: Long, idleMs: Long): List<Job> {
+        val busyIds = state.sendingMap.filterValues { it }.keys
+        val targets = ContextCompaction.findIdleCompactTargets(repo.sessions, nowMs, idleMs, busyIds)
+        if (targets.isEmpty()) return emptyList()
+        val gate = Semaphore(2)
+        return targets.map { s ->
+            launchCompaction(s.id) {
+                gate.withPermit {
+                    val latest = repo.sessions.find { it.id == s.id }
+                    if (latest != null && ContextCompaction.isIdleCompactCandidate(latest, emptySet())) {
+                        run(latest)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
      * 압축을 세션의 실행 작업(activeJobs)으로 등록해 정지 버튼이 실제로 멈추게 함.
      * 정지·바로 보내기로 빠진 작업(activeJobs 에서 이미 내려감)은 끝날 때 전송 중 표시·대기열을 건드리지 않음 (그 사이 시작된 다른 전송을 '쉬는 중'으로 만들지 않도록)
      */
@@ -137,12 +158,43 @@ class SessionCompactor(
     /** AI 에 요약을 맡김. 실패하면 null (취소는 그대로 넘겨 압축을 적용하지 않음) */
     private suspend fun summarize(sess: AgentSession, conn: AiConnection): String? {
         val sessionId = sess.id
-        val prompt = ContextCompaction.buildSummarizePrompt(sess.messages)
         // 세션의 모델·effort 는 세션의 AI 로 요약할 때만 맞춤 (다른 AI 면 그 AI 의 설정 그대로)
         val ownConn = conn.id == sess.connectionId
         val modelFinal = if (ownConn) modelWithEffort(sess.selectedModel, sess.selectedEffort, availableModelsFor(conn)) else ""
         val effort = if (ownConn) sess.selectedEffort else ""
         val effectiveConn = if (modelFinal.isNotBlank()) conn.copy(model = modelFinal) else conn
+
+        // 브리지 CLI 세션(Claude Code·Antigravity)이 살아있으면 기존 cliSessionId(--resume)로 요약해 1시간 프롬프트 캐시 재사용
+        val reuseCliCache = ownConn &&
+            effectiveConn.kind == ConnectionKind.REMOTE_CONTROL &&
+            !sess.freshConversation &&
+            sess.cliSessionId.isNotBlank()
+        if (reuseCliCache) {
+            val cachedReply = suspendRunCatching {
+                gateway.ask(
+                    AgentRequest(
+                        connection = effectiveConn,
+                        prompt = ContextCompaction.buildCachedSummarizePrompt(),
+                        webKey = "",
+                        conversationUrl = "",
+                        webModel = modelFinal,
+                        webEffort = effort,
+                        history = emptyList(),
+                        sessionId = sess.cliSessionId,
+                        cwd = workDirFor(sess),
+                        effort = effort,
+                        skipPermissions = true
+                    ),
+                    object : AgentListener {
+                        override fun onNotice(message: String, long: Boolean) = toast(message, long)
+                    }
+                )
+            }.getOrNull()
+            val cachedText = cachedReply?.takeIf { it.error == null && it.text.isNotBlank() }?.text?.trim()
+            if (!cachedText.isNullOrBlank()) return cachedText
+        }
+
+        val prompt = ContextCompaction.buildSummarizePrompt(sess.messages)
         val webKey = webSessionKey(effectiveConn.id, "compact_$sessionId")
         val reply = try {
             suspendRunCatching {

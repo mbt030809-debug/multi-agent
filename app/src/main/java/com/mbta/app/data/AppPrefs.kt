@@ -13,6 +13,8 @@ object AppPrefs {
     private const val KEY_A2UI_AUTO_PROMPT = "a2ui_auto_prompt"
     private const val KEY_SESSION_SORT_MODE = "session_sort_mode"
     private const val KEY_RAW_VIEW = "raw_view_enabled"
+    private const val KEY_IDLE_COMPACT_ENABLED = "idle_compact_enabled"
+    private const val KEY_IDLE_COMPACT_MINUTES = "idle_compact_minutes"
     private const val KEY_FLOW_COLLAPSED = "flow_chart_collapsed_folders"
     /** 개발자 · adb 진단 켜짐 키 (진단 장치가 값 변화를 바로 알아챔) */
     const val KEY_DEBUG_DIAG = "debug_adb_diag"
@@ -77,6 +79,19 @@ object AppPrefs {
         context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_RAW_VIEW, false)
     fun setRawViewEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_RAW_VIEW, enabled).apply()
+    }
+
+    /** 마지막 명령 이후 일정 시간(기본 59분) 유휴 시 백그라운드 자동 컴팩트 여부 (기본 꺼짐) */
+    fun isIdleCompactEnabled(context: Context): Boolean =
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_IDLE_COMPACT_ENABLED, false)
+    fun setIdleCompactEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_IDLE_COMPACT_ENABLED, enabled).apply()
+    }
+    /** 유휴 자동 컴팩트 대기 시간(분, 기본 59분 · 1시간 프롬프트 캐시 만료 직전) */
+    fun getIdleCompactMinutes(context: Context): Int =
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getInt(KEY_IDLE_COMPACT_MINUTES, 59).coerceIn(5, 180)
+    fun setIdleCompactMinutes(context: Context, minutes: Int) {
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_IDLE_COMPACT_MINUTES, minutes.coerceIn(5, 180)).apply()
     }
 
     fun isOrchV2Allowed(context: Context): Boolean =

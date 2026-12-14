@@ -1,5 +1,6 @@
 package com.mbta.app.chat
 
+import com.mbta.app.model.AgentSession
 import com.mbta.app.model.ChatMessage
 import com.mbta.app.model.IMPORTED_ID_PREFIX
 import com.mbta.app.model.MessageRole
@@ -56,6 +57,56 @@ object ContextCompaction {
             }
         }
         return null
+    }
+
+    /**
+     * 이미 앞 대화를 기억하고 있는 기존 CLI 세션(--resume)에 보내는 짧은 요약 프롬프트.
+     * 전체 대화 원문을 다시 넣지 않아 Anthropic 1시간 프롬프트 캐시(cache_read)를 그대로 재사용한다.
+     */
+    fun buildCachedSummarizePrompt(): String = """
+지금까지 이 세션에서 진행한 대화를 다음 턴에서도 맥락 손실 없이 이어갈 수 있도록 핵심만 간결하게 요약해 주세요.
+도구 실행·파일 수정·명령 실행은 하지 말고, 아래 4개 항목만 한국어 마크다운으로 정리하세요.
+
+1. **목표 및 현재 상태**
+2. **변경된 파일·코드 핵심**
+3. **확정된 결정 사항·규칙**
+4. **남은 작업 / 미검증 항목**
+    """.trimIndent()
+
+    /** 유휴 자동 컴팩트 대상 후보인지 판정 (시간 조건 제외) */
+    fun isIdleCompactCandidate(sess: AgentSession, busyIds: Set<String>): Boolean {
+        if (sess.archived || sess.id in busyIds) return false
+        val active = sess.messages.filterNot { it.id.startsWith(IMPORTED_ID_PREFIX) }
+        if (active.size <= 3) return false
+        val lastCompactIdx = active.indexOfLast { it.id.startsWith(COMPACT_ID_PREFIX) }
+        if (lastCompactIdx >= 0 && active.size - 1 - lastCompactIdx < 4) return false
+        return sess.lastActivityTimestamp() > 0L
+    }
+
+    /** 마지막 활동 이후 [idleMs] 이상 지난 유휴 컴팩트 대상 세션 목록 */
+    fun findIdleCompactTargets(
+        sessions: List<AgentSession>,
+        nowMs: Long,
+        idleMs: Long,
+        busyIds: Set<String>
+    ): List<AgentSession> {
+        if (idleMs <= 0L) return emptyList()
+        return sessions.filter { sess ->
+            isIdleCompactCandidate(sess, busyIds) && (nowMs - sess.lastActivityTimestamp()) >= idleMs
+        }
+    }
+
+    /** 다음 유휴 자동 컴팩트가 실행돼야 할 가장 빠른 시각(epoch ms). 후보가 없으면 null */
+    fun nextIdleCompactAtMs(
+        sessions: List<AgentSession>,
+        nowMs: Long,
+        idleMs: Long,
+        busyIds: Set<String>
+    ): Long? {
+        if (idleMs <= 0L) return null
+        return sessions
+            .filter { isIdleCompactCandidate(it, busyIds) }
+            .minOfOrNull { sess -> (sess.lastActivityTimestamp() + idleMs).coerceAtLeast(nowMs) }
     }
 
     /**

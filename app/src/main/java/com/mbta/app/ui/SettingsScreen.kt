@@ -1009,6 +1009,53 @@ fun SettingsScreen(
                                 }
 
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+                                var idleCompactOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isIdleCompactEnabled(context)) }
+                                var idleCompactMin by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getIdleCompactMinutes(context)) }
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("유휴 시 자동 컴팩트 (캐시 만료 전)", fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                                            Text(
+                                                "마지막 명령 후 ${idleCompactMin}분 지나면 백그라운드에서도 자동 압축 (Claude 1시간 캐시 재사용)",
+                                                fontSize = 10.5.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Switch(
+                                            checked = idleCompactOn,
+                                            onCheckedChange = { enabled ->
+                                                idleCompactOn = enabled
+                                                com.mbta.app.data.AppPrefs.setIdleCompactEnabled(context, enabled)
+                                                if (!enabled) com.mbta.app.service.IdleCompactScheduler.cancel(context)
+                                            }
+                                        )
+                                    }
+                                    if (idleCompactOn) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("대기 시간:", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            listOf(55, 58, 59).forEach { minOpt ->
+                                                FilterChip(
+                                                    selected = idleCompactMin == minOpt,
+                                                    onClick = {
+                                                        idleCompactMin = minOpt
+                                                        com.mbta.app.data.AppPrefs.setIdleCompactMinutes(context, minOpt)
+                                                    },
+                                                    label = { Text("${minOpt}분", fontSize = 11.sp) },
+                                                    modifier = Modifier.height(28.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
                                 var rawViewOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isRawViewEnabled(context)) }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),

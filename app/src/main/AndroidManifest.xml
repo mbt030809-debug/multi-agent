@@ -49,6 +49,9 @@
             android:name=".service.AgentKeepAliveService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <receiver
+            android:name=".service.IdleCompactReceiver"
+            android:exported="false" />
         <service
             android:name=".service.MbtAAccessibilityService"
             android:exported="false"
