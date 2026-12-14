@@ -736,6 +736,13 @@ private fun WikiLineRow(line: WikiLine) {
             "출처: ${line.source} · ${line.start}~${line.end}" + if (line.by.isNotBlank()) " · 대체 ${line.by}" else "",
             fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        if (line.relation.isNotBlank()) {
+            Text(
+                "관계: ${line.relation}",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
     }
 }
 

@@ -279,7 +279,7 @@ WIKI_MCP_SERVER = "mbta_wiki"
 # 위키 핵심 로직은 scripts/mbta_wiki/ 에 있고 여기서는 얇게 부름. 폴더·잠금·git 동기화는 호출 시점에 이 파일의 전역을 읽음(테스트가 패치함)
 if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from mbta_wiki import store as _wiki_store, search as _wiki_search_mod, ontology as _wiki_ontology  # noqa: E402
+from mbta_wiki import store as _wiki_store, search as _wiki_search_mod, ontology as _wiki_ontology, router as _wiki_router  # noqa: E402
 from mbta_wiki.index import DEFAULT_DB as _WIKI_INDEX_DB, WikiIndex as _WikiIndex  # noqa: E402
 
 _DEFAULT_WIKI_DIR = WIKI_DIR
@@ -335,6 +335,18 @@ def wiki_edges(page=""):
     return _WikiIndex(_wiki_index_path()).edges(page)
 
 
+def wiki_route(query, mode="auto"):
+    """질의의 라우팅 경로 반환(WIKI_ONLY | ONTOLOGY_WIKI | WIKI_THEN_RAG)."""
+    _wiki_bind()
+    return _wiki_router.route(query, mode=mode)
+
+
+def wiki_search_routed(query, limit=15, mode="auto"):
+    """라우터 기반 검색: {'route', 'hits', 'edges', 'text'}."""
+    _wiki_bind()
+    return _wiki_router.routed_search(query, limit=limit, mode=mode)
+
+
 
 def wiki_pages():
     """페이지 목록: 이름, 현재·끝난 사실 수"""
@@ -366,8 +378,11 @@ def wiki_page(page):
         m = _FACT_RE.match(line)
         if m:
             by = re.search(r"\| 대체: (f\d+)$", line)
-            lines.append({"id": f"f{m.group(1)}", "text": m.group(2).replace("~~", ""), "source": m.group(3),
-                          "start": m.group(4), "end": m.group(5) or "", "by": by.group(1) if by else ""})
+            item = {"id": f"f{m.group(1)}", "text": m.group(2).replace("~~", ""), "source": m.group(3),
+                    "start": m.group(4), "end": m.group(5) or "", "by": by.group(1) if by else ""}
+            if m.group(6) and m.group(7):
+                item["relation"] = f"{m.group(6)} -> {m.group(7)}"
+            lines.append(item)
         elif line.strip() and line.strip() != f"# {name}":
             lines.append({"text": line})
     return {"name": name, "lines": lines, "links": _wiki_links(text), "backlinks": wiki_backlinks(name)}
@@ -2248,8 +2263,18 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                 else:
                     self._send_json(200, page)
             elif u.path == "/wiki/search":
-                hits = wiki_search_hits((qs.get("q") or [""])[0], limit=50)
-                self._send_json(200, {"results": [{"page": page, "line": text, "ended": ended} for ended, _, page, text in hits]})
+                q_str = (qs.get("q") or [""])[0]
+                mode_param = (qs.get("mode") or [""])[0].strip()
+                if mode_param:
+                    res = wiki_search_routed(q_str, limit=50, mode=mode_param)
+                    self._send_json(200, {
+                        "results": [{"page": page, "line": text, "ended": ended} for ended, _, page, text in res["hits"]],
+                        "route": res["route"],
+                        "edges": res["edges"],
+                    })
+                else:
+                    hits = wiki_search_hits(q_str, limit=50)
+                    self._send_json(200, {"results": [{"page": page, "line": text, "ended": ended} for ended, _, page, text in hits]})
             elif u.path == "/wiki/edges":
                 pg = (qs.get("page") or [""])[0]
                 self._send_json(200, {"page": pg, "class": _wiki_ontology.infer_class(pg), "edges": wiki_edges(pg)})

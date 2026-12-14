@@ -37,4 +37,20 @@ class WikiLookupTest {
         assertTrue(WikiLookup.isResult(text))
         assertTrue(text.contains("관련 기록 없음"))
     }
+
+    @Test
+    fun ignoresRelationAndRouteLinesWhenParsingRecords() {
+        val answer = """
+            작업 요약입니다.
+            관계: projects/MbtA --depends_on--> concepts/compact
+            [경로: ONTOLOGY_WIKI]
+            [[WIKI+ projects/MbtA | 유휴 컴팩트 55분 | AppPrefs.kt]]
+            [[WIKI+ projects/MbtA | 유휴 컴팩트 60분 | AppPrefs.kt | f1]]
+        """.trimIndent()
+        val recs = WikiLookup.records(answer)
+        assertEquals(2, recs.size)
+        assertEquals("projects/MbtA", recs[0].page)
+        assertEquals("f1", recs[1].replaces)
+        assertNull(WikiLookup.query("[[WIKI: 유휴 컴팩트]]\n[경로: WIKI_ONLY]"))
+    }
 }

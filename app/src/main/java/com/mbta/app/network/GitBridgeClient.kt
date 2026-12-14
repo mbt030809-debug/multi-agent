@@ -44,7 +44,8 @@ data class WikiLine(
     val source: String = "",
     val start: String = "",
     val end: String = "",
-    val by: String = ""
+    val by: String = "",
+    val relation: String = ""
 )
 
 data class WikiPage(val name: String, val lines: List<WikiLine>, val links: List<String>, val backlinks: List<String>)
@@ -608,7 +609,7 @@ object GitBridgeClient {
                 name = str(obj, "name"),
                 lines = obj["lines"]?.jsonArray.orEmpty().map { el ->
                     val o = el.jsonObject
-                    WikiLine(str(o, "text"), str(o, "id"), str(o, "source"), str(o, "start"), str(o, "end"), str(o, "by"))
+                    WikiLine(str(o, "text"), str(o, "id"), str(o, "source"), str(o, "start"), str(o, "end"), str(o, "by"), str(o, "relation"))
                 },
                 links = obj["links"]?.jsonArray.orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull },
                 backlinks = obj["backlinks"]?.jsonArray.orEmpty().mapNotNull { it.jsonPrimitive.contentOrNull }
