@@ -216,7 +216,7 @@ async fn wiki_list() -> Result<Vec<WikiPageSummary>, String> {
             let active_facts = facts.iter().filter(|f| f.end.is_empty()).count();
             let ended_facts = facts.len() - active_facts;
             out.push(WikiPageSummary {
-                class: ontology::infer_class(&name).to_string(),
+                class: ontology::infer_class(&name).unwrap_or("Component").to_string(),
                 name,
                 active_facts,
                 ended_facts,
@@ -259,7 +259,7 @@ async fn wiki_page(name: String) -> Result<WikiPageDetail, String> {
         let backlinks = store.backlinks(&resolved_name);
         let edges = idx.edges(&store, &resolved_name).unwrap_or_default();
         Ok(WikiPageDetail {
-            class: ontology::infer_class(&resolved_name).to_string(),
+            class: ontology::infer_class(&resolved_name).unwrap_or("Component").to_string(),
             name: resolved_name,
             facts,
             backlinks,
