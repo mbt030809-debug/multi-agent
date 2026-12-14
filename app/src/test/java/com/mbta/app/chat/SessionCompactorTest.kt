@@ -148,7 +148,9 @@ class SessionCompactorTest {
         f.repo.updateSession("s") { it.copy(messages = talk, cliSessionId = "cli-live-123", freshConversation = false) }
         val job = f.compactor.compact("s")
         until { f.direct.replies.size == 1 }
-        assertEquals("cli-live-123", f.direct.requests[0].sessionId)
+        assertEquals("s", f.direct.requests[0].sessionId)
+        assertEquals("cli-live-123", f.direct.requests[0].cliSessionId)
+        assertFalse(f.direct.requests[0].newConversation)
         assertEquals(ContextCompaction.buildCachedSummarizePrompt(), f.direct.requests[0].prompt)
         f.direct.replies[0].complete(AgentReply("캐시 요약 완료"))
         job?.join()
@@ -162,7 +164,7 @@ class SessionCompactorTest {
         val remote = AiConnection(id = "r", name = "Claude Code", kind = ConnectionKind.REMOTE_CONTROL)
         val f = Fixture(this, remote, remote)
         val now = 10_000_000L
-        val idleMs = 59 * 60_000L
+        val idleMs = 55 * 60_000L
         val oldTalk = talk.mapIndexed { i, m -> m.copy(timestamp = now - idleMs - 1_000L + i) }
         val freshTalk = talk.mapIndexed { i, m -> m.copy(timestamp = now - 60_000L + i) }
         f.repo.updateSession("s") { it.copy(messages = freshTalk) }
@@ -172,7 +174,8 @@ class SessionCompactorTest {
         val jobs = f.compactor.compactIdle(now, idleMs)
         assertEquals(1, jobs.size)
         until { f.direct.replies.size == 1 }
-        assertEquals("cli-idle-1", f.direct.requests[0].sessionId)
+        assertEquals("s", f.direct.requests[0].sessionId)
+        assertEquals("cli-idle-1", f.direct.requests[0].cliSessionId)
         f.direct.replies[0].complete(AgentReply("유휴 자동 요약"))
         jobs.forEach { it.join() }
         assertTrue(f.session.messages.first().id.startsWith(ContextCompaction.COMPACT_ID_PREFIX))

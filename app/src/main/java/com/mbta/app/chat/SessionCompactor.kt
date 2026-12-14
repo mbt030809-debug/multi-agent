@@ -180,10 +180,12 @@ class SessionCompactor(
                         webModel = modelFinal,
                         webEffort = effort,
                         history = emptyList(),
-                        sessionId = sess.cliSessionId,
+                        sessionId = sessionId,
                         cwd = workDirFor(sess),
+                        cliSessionId = sess.cliSessionId,
                         effort = effort,
-                        skipPermissions = true
+                        skipPermissions = true,
+                        newConversation = false
                     ),
                     object : AgentListener {
                         override fun onNotice(message: String, long: Boolean) = toast(message, long)

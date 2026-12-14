@@ -13,10 +13,18 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.mbta.app.MainActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 class AgentKeepAliveService : Service() {
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var headlessCompactJob: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -72,10 +80,24 @@ class AgentKeepAliveService : Service() {
             }
         }
 
+        if (intent?.getBooleanExtra(EXTRA_HEADLESS_IDLE_COMPACT, false) == true) {
+            if (headlessCompactJob?.isActive != true) {
+                headlessCompactJob = serviceScope.launch {
+                    try {
+                        IdleCompactRunner.runHeadless(applicationContext, serviceScope)
+                    } finally {
+                        stopSelf()
+                    }
+                }
+            }
+            return START_NOT_STICKY
+        }
+
         return START_STICKY
     }
 
     override fun onDestroy() {
+        serviceScope.cancel()
         runCatching {
             if (wakeLock?.isHeld == true) {
                 wakeLock?.release()
@@ -90,11 +112,21 @@ class AgentKeepAliveService : Service() {
         private const val CHANNEL_ID = "mbta_bg_service"
         private const val NOTIFICATION_ID = 8765
         private const val EXTRA_STATUS = "status"
+        private const val EXTRA_HEADLESS_IDLE_COMPACT = "headless_idle_compact"
 
         fun start(context: Context, status: String) {
             runCatching {
                 val intent = Intent(context, AgentKeepAliveService::class.java)
                     .putExtra(EXTRA_STATUS, status)
+                ContextCompat.startForegroundService(context, intent)
+            }
+        }
+
+        fun startHeadlessIdleCompact(context: Context) {
+            runCatching {
+                val intent = Intent(context, AgentKeepAliveService::class.java)
+                    .putExtra(EXTRA_STATUS, "유휴 세션 백그라운드 자동 컴팩트 중...")
+                    .putExtra(EXTRA_HEADLESS_IDLE_COMPACT, true)
                 ContextCompat.startForegroundService(context, intent)
             }
         }

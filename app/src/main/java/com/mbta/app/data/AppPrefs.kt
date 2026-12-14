@@ -87,9 +87,9 @@ object AppPrefs {
     fun setIdleCompactEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_IDLE_COMPACT_ENABLED, enabled).apply()
     }
-    /** 유휴 자동 컴팩트 대기 시간(분, 기본 59분 · 1시간 프롬프트 캐시 만료 직전) */
+    /** 유휴 자동 컴팩트 대기 시간(분, 기본 55분 · 1시간 프롬프트 캐시 만료 전 Doze 여유 포함) */
     fun getIdleCompactMinutes(context: Context): Int =
-        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getInt(KEY_IDLE_COMPACT_MINUTES, 59).coerceIn(5, 180)
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getInt(KEY_IDLE_COMPACT_MINUTES, 55).coerceIn(5, 180)
     fun setIdleCompactMinutes(context: Context, minutes: Int) {
         context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_IDLE_COMPACT_MINUTES, minutes.coerceIn(5, 180)).apply()
     }

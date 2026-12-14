@@ -52,7 +52,13 @@ object IdleCompactScheduler {
     fun dispatchAlarm(context: Context) {
         lastScheduledAtMs = 0L
         if (!AppPrefs.isIdleCompactEnabled(context)) return
-        alarmHandler?.invoke()
+        val handler = alarmHandler
+        if (handler != null) {
+            handler.invoke()
+        } else {
+            // 앱 UI(MainScreen)가 꺼져 있거나 프로세스가 종료된 상태: 헤드리스 포그라운드 서비스로 브리지·API 직접 압축
+            AgentKeepAliveService.startHeadlessIdleCompact(context)
+        }
     }
 
     private fun pendingIntent(context: Context): PendingIntent {
