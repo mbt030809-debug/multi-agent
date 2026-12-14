@@ -1014,10 +1014,7 @@ fun SettingsScreen(
                                 var idleCompactOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isIdleCompactEnabled(context)) }
                                 var idleCompactMin by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getIdleCompactMinutes(context)) }
                                 var idleCompactMinK by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getIdleCompactMinTokensK(context)) }
-                                var showCustomMinKDialog by remember { mutableStateOf(false) }
-                                var customMinKInput by remember { mutableStateOf(idleCompactMinK.toString()) }
-                                val minKPresets = listOf(0, 20, 30, 50, 80, 100)
-                                val isCustomMinK = idleCompactMinK !in minKPresets
+                                var idleCompactMinKText by remember { mutableStateOf(idleCompactMinK.toString()) }
                                 val minKSummary = if (idleCompactMinK == 0) "크기 제한 없음" else "${idleCompactMinK}K 이상"
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row(
@@ -1060,86 +1057,37 @@ fun SettingsScreen(
                                                 )
                                             }
                                         }
-                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Text("최소 컨텍스트 (K 토큰):", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            FlowRow(
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                                            ) {
-                                                minKPresets.forEach { kOpt ->
-                                                    FilterChip(
-                                                        selected = idleCompactMinK == kOpt,
-                                                        onClick = {
-                                                            idleCompactMinK = kOpt
-                                                            com.mbta.app.data.AppPrefs.setIdleCompactMinTokensK(context, kOpt)
-                                                        },
-                                                        label = { Text(if (kOpt == 0) "제한 없음" else "${kOpt}K", fontSize = 11.sp) },
-                                                        modifier = Modifier.height(28.dp)
-                                                    )
-                                                }
-                                                FilterChip(
-                                                    selected = isCustomMinK,
-                                                    onClick = {
-                                                        customMinKInput = idleCompactMinK.toString()
-                                                        showCustomMinKDialog = true
-                                                    },
-                                                    label = { Text(if (isCustomMinK) "${idleCompactMinK}K (직접)" else "직접 입력", fontSize = 11.sp) },
-                                                    modifier = Modifier.height(28.dp)
-                                                )
-                                            }
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("최소 컨텍스트:", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            OutlinedTextField(
+                                                value = idleCompactMinKText,
+                                                onValueChange = { next ->
+                                                    if (next.length <= 4 && next.all { it.isDigit() }) {
+                                                        idleCompactMinKText = next
+                                                        val parsed = next.toIntOrNull()?.coerceIn(0, 1000)
+                                                        if (parsed != null) {
+                                                            idleCompactMinK = parsed
+                                                            com.mbta.app.data.AppPrefs.setIdleCompactMinTokensK(context, parsed)
+                                                        }
+                                                    }
+                                                },
+                                                singleLine = true,
+                                                suffix = { Text("K", fontSize = 12.sp) },
+                                                placeholder = { Text("0", fontSize = 12.sp) },
+                                                textStyle = androidx.compose.material3.LocalTextStyle.current.copy(fontSize = 12.sp),
+                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                                modifier = Modifier.width(108.dp)
+                                            )
                                             Text(
-                                                if (idleCompactMinK == 0) "현재 설정: 크기 제한 없음 (유휴 시간이 지난 모든 대상 세션 압축)"
-                                                else "현재 설정: 추정 대화량 ${idleCompactMinK}K 토큰 미만 세션은 자동 압축 제외",
-                                                fontSize = 10.sp,
+                                                if (idleCompactMinK == 0) "0 = 제한 없음" else "${idleCompactMinK}K 미만 제외",
+                                                fontSize = 10.5.sp,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
                                     }
-                                }
-                                if (showCustomMinKDialog) {
-                                    AlertDialog(
-                                        onDismissRequest = { showCustomMinKDialog = false },
-                                        title = { Text("최소 컨텍스트 크기 (K)", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
-                                        text = {
-                                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                Text(
-                                                    "유휴 자동 컴팩트를 실행할 최소 추정 토큰 수(K 단위, 0~1000)를 입력하세요. 0을 입력하면 크기 제한 없이 압축합니다.",
-                                                    fontSize = 12.sp,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                                OutlinedTextField(
-                                                    value = customMinKInput,
-                                                    onValueChange = { next ->
-                                                        if (next.length <= 4 && next.all { it.isDigit() }) {
-                                                            customMinKInput = next
-                                                        }
-                                                    },
-                                                    singleLine = true,
-                                                    label = { Text("최소 크기") },
-                                                    suffix = { Text("K") },
-                                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                                    modifier = Modifier.fillMaxWidth()
-                                                )
-                                            }
-                                        },
-                                        confirmButton = {
-                                            TextButton(
-                                                onClick = {
-                                                    val parsed = customMinKInput.trim().toIntOrNull()?.coerceIn(0, 1000) ?: 0
-                                                    idleCompactMinK = parsed
-                                                    com.mbta.app.data.AppPrefs.setIdleCompactMinTokensK(context, parsed)
-                                                    showCustomMinKDialog = false
-                                                }
-                                            ) {
-                                                Text("저장")
-                                            }
-                                        },
-                                        dismissButton = {
-                                            TextButton(onClick = { showCustomMinKDialog = false }) {
-                                                Text("취소")
-                                            }
-                                        }
-                                    )
                                 }
 
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
