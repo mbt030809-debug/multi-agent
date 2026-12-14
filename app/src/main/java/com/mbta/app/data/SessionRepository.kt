@@ -2,7 +2,6 @@ package com.mbta.app.data
 
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
-import com.mbta.app.chat.ContextCompaction
 import com.mbta.app.model.InterruptedMessages
 import com.mbta.app.model.tidiedSupersededFailures
 import com.mbta.app.model.AgentSession
@@ -84,9 +83,13 @@ class SessionRepository(
     }
 
     private fun latestCompactTimestamp(session: AgentSession): Long {
-        val id = session.messages.lastOrNull { it.id.startsWith(ContextCompaction.COMPACT_ID_PREFIX) }?.id
+        val id = session.messages.lastOrNull { it.id.startsWith(COMPACT_ID_PREFIX) }?.id
             ?: return -1L
-        return id.removePrefix(ContextCompaction.COMPACT_ID_PREFIX).toLongOrNull() ?: 0L
+        return id.removePrefix(COMPACT_ID_PREFIX).toLongOrNull() ?: 0L
+    }
+
+    companion object {
+        private const val COMPACT_ID_PREFIX = "cmp_"
     }
 
     private fun hasNewerCompaction(stored: AgentSession, local: AgentSession): Boolean {
