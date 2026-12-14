@@ -88,8 +88,10 @@ class FolderOrchestratorTest {
         var online = true
         override fun isOnline() = online
         override suspend fun fetchGlobalRules() = rules
-        override fun connectionList() = listOf(conn)
-        override fun enabledConnections() = listOf(conn)
+        override fun connectionList() = enabledConnections()
+        /** [conn] 말고 더 켜 둔 연결 */
+        var others: List<AiConnection> = emptyList()
+        override fun enabledConnections() = listOf(conn) + others
         override fun projectFor(session: AgentSession) = Project(id = "p", name = "p", workDir = "/d")
         override fun projectContextOn() = false
         override fun currentActiveSessionId() = "m"
@@ -101,10 +103,10 @@ class FolderOrchestratorTest {
         var pickModel: String? = null
         val picked = mutableListOf<List<NewWorkerSpec>>()
         override suspend fun pickNewWorkerModels(
-            mainSessionId: String, specs: List<NewWorkerSpec>, mainConn: AiConnection, mainModel: String
+            mainSessionId: String, specs: List<NewWorkerSpec>, defaults: List<Pair<AiConnection, String>>
         ): List<Pair<AiConnection, String>> {
             picked.add(specs)
-            return specs.map { mainConn to (pickModel ?: mainModel) }
+            return defaults.map { (c, m) -> c to (pickModel ?: m) }
         }
     }
 
@@ -1404,6 +1406,28 @@ class FolderOrchestratorTest {
         f.orch.reconcileRunning()
         until { f.s("w1").messages.last().content == com.mbta.app.model.InterruptedMessages.RESTARTED }
         assertEquals(true, f.s("w1").messages.last().isError)
+    }
+
+    @Test
+    fun newWorkerAiFieldIsParsedWithConnectionIdAlias() {
+        val specs = parseNewWorkers("""{"newWorkers":[{"key":"a","ai":" Claude Code "},{"key":"b","connectionId":"c9"},{"key":"c","ai":null},{"key":"d"}],"assignments":[]}""")
+        assertEquals(listOf("Claude Code", "c9", "", ""), specs.map { it.ai })
+    }
+
+    @Test
+    fun newWorkerOpensWithAiNamedByMainAndFallsBackToFolderDefault() = runBlocking {
+        val main = orchMain(FlowChart()).copy(subConnectionId = "a", subModel = "sub-model-x", subEffort = "high")
+        val plan = """{"summary":"배분","newWorkers":[{"key":"k1","title":"검토","role":"검토","ai":"claude code"},{"key":"k2","title":"기본","role":"구현"},{"key":"k3","title":"없음","role":"기타","ai":"없는AI"}],"assignments":[{"sessionId":"k1","task":"일1"},{"sessionId":"k2","task":"일2"},{"sessionId":"k3","task":"일3"}]}"""
+        val f = Fixture(listOf(main), mutableMapOf("m" to mutableListOf<Any>(plan, "취합 완료")), api, this)
+        f.env.others = listOf(AiConnection(id = "cc", name = "Claude Code", kind = ConnectionKind.REMOTE_CONTROL, model = "opus"))
+        f.orch.run(main, api, "지시", "지시")
+        until { f.state.sendingMap["m"] == false }
+        val made = f.repo.sessions.filter { !it.isFolderMain }.associateBy { it.title }
+        assertEquals(Triple("cc", "opus", ""), made.getValue("검토").let { Triple(it.connectionId, it.selectedModel, it.selectedEffort) })
+        listOf("기본", "없음").forEach { t ->
+            assertEquals(Triple("a", "sub-model-x", "high"), made.getValue(t).let { Triple(it.connectionId, it.selectedModel, it.selectedEffort) })
+        }
+        assertTrue(f.direct.requests.first().prompt.contains("- \"Claude Code\""))
     }
 
     @Test

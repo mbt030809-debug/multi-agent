@@ -28,6 +28,7 @@ adb exec-out cat /sdcard/Android/data/com.mbta.app/files/adbdiag/result.json
 | `log` / `log-clear` | 사건 로그(최근 500줄) 읽기 / 비우기 |
 | `open-session <id앞4자+>` | 그 세션 화면을 엶 |
 | `open-folder <폴더메인 id앞4자 또는 폴더경로>` | 폴더 메인창을 엶 |
+| `open-sub <폴더메인 id앞4자+> [AI 이름·종류]` | 그 폴더에 지정한 AI 로 임시 서브(`adbtest-*`)를 만들어 엶(비우면 폴더 서브 기본 AI). `fixture-remove` 로 지워짐 |
 | `send <id앞4자+> <글>` | 세션의 실제 연결로 글 전송(화면에서 보내는 것과 같은 `ChatRunner.send`). **실제 AI 에 보내짐** |
 | `limit-inject <서브id> [문구]` | 그 서브의 흐름도 단계를 한도 초과 실패로 바꾸고 문구의 리셋 시각(기본 `resets 8:10am (UTC)`)으로 재개 예약. 실제 파서(`limitResumeAt`)·`FlowChart.finish/setResumeAt` 사용 |
 | `clock-advance <ms>` / `clock-reset` | 앱 시계를 앞당김 / 되돌림 (재개 시각 도달 시험) |

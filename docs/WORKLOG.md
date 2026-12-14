@@ -43,6 +43,14 @@
 
 ## 작업 기록
 
+### 2026-12-14: 새 서브를 지정한 AI 로 열기 (Kotlin CI·폰 확인 없음)
+
+- 메인 계획 `newWorkers` 에 선택 필드 `ai`(별칭 `connectionId`) 추가. 연결 ID·이름 → 이름 일부 → 종류 순으로 찾음(`findConnectionByName`). 비었거나 못 찾으면 기존처럼 폴더 서브 기본 AI(못 찾으면 알림). 계획 지시문에 켜 둔 AI 목록을 같이 보냄
+- AI·모델 선택 창은 그대로 뜨고 지정한 AI 가 미리 골라져 있음. '기본값'·'모두 기본값'도 서브별 지정 AI 를 따름(`pickNewWorkerModels` 의 `defaults`)
+- adb 진단 `open-sub <폴더메인 id> [AI]`: 그 AI 로 임시 서브(`adbtest-*`)를 만들어 엶
+- 화면: 세로 화면은 폴더 줄의 서브 탭·'+', 흐름도 단계의 '(열기)'가 이미 있어 그대로 둠. 가로 화면 '새 세션'은 폴더 메인을 보고 있을 때 그 폴더를 미리 채움
+- 범위 밖: `verify` 자동 평가는 여전히 담당 서브와 같은 AI 로 실행됨
+
 ### 2026-12-13: 폴더 메인창 입력바 '오케' / '보내기' 2버튼 분리 (Kotlin CI·폰 확인 없음)
 
 - `ChatRunner.kt`: `sendDirect` 추가(`directMain = true`로 `orchV2` 및 `startFolderOrchestration`을 건너뛰고 폴더 메인 세션에서 `sendGeneral`로 직접 전송).

@@ -493,9 +493,9 @@ fun MainScreen(
         }.getOrDefault(true)
         override suspend fun fetchGlobalRules(): String = loadGlobalRulesForSend()
         override suspend fun pickNewWorkerModels(
-            mainSessionId: String, specs: List<com.mbta.app.orch.NewWorkerSpec>, mainConn: AiConnection, mainModel: String
+            mainSessionId: String, specs: List<com.mbta.app.orch.NewWorkerSpec>, defaults: List<Pair<AiConnection, String>>
         ): List<Pair<AiConnection, String>> {
-            val req = WorkerPickRequest(specs, mainConn, mainModel, kotlinx.coroutines.CompletableDeferred())
+            val req = WorkerPickRequest(specs, defaults, kotlinx.coroutines.CompletableDeferred())
             workerPicks.add(req)
             return try { req.result.await() } finally { workerPicks.remove(req) }
         }
@@ -2072,7 +2072,8 @@ fun MainScreen(
                 },
                 onDeleteSession = { sessionPendingDelete = it },
                 onNewSession = {
-                    newSessionDefaultFolder = null
+                    // 폴더 메인을 보고 있으면 그 폴더의 서브로 (세로 화면 폴더 줄의 '+' 와 같음)
+                    newSessionDefaultFolder = activeFolderKey
                     showNewSessionDialog = true
                 },
                 onSelectModel = { sess, conn, m -> selectModelForSession(sess, conn, m) },

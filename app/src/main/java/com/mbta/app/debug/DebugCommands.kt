@@ -11,6 +11,9 @@ import com.mbta.app.model.FlowChart
 import com.mbta.app.model.FlowStep
 import com.mbta.app.model.FlowTask
 import com.mbta.app.model.MessageRole
+import com.mbta.app.model.findConnectionByName
+import com.mbta.app.model.initialModelFor
+import com.mbta.app.model.labelIn
 import com.mbta.app.model.limitResumeAt
 import com.mbta.app.model.setResumeAt
 import com.mbta.app.model.tidiedSupersededFailures
@@ -18,12 +21,14 @@ import com.mbta.app.ui.AppProbe
 import com.mbta.app.util.AppClock
 import com.mbta.app.util.AppEvents
 import kotlinx.serialization.json.JsonElement
+import com.mbta.app.orch.resolveSubDefaults
 import com.mbta.app.orch.v2.OrchV2Engine
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.put
+import java.util.UUID
 
 /** 명령 하나의 결과 */
 class DebugResult(val ok: Boolean, val message: String, val payload: JsonElement = JsonNull)
@@ -78,6 +83,7 @@ class DebugCommands(
             if (key.isNullOrBlank()) DebugResult(false, "폴더 메인 id 앞 4자 또는 폴더 경로 필요")
             else { h.openFolder(key); log.add("open-folder", key.substringAfterLast('/')); DebugResult(true, "opened folder") }
         }
+        "open-sub" -> openSub(h, a1, text)
         "send" -> {
             val s = resolve(h.repo, a1)
             when {
@@ -117,6 +123,26 @@ class DebugCommands(
             DebugResult(true, "sub1 sending=$on")
         }
         else -> DebugResult(false, "알 수 없는 명령: $cmd")
+    }
+
+    /** 폴더 메인의 폴더에 지정한 AI 로 임시 서브(`adbtest-*`)를 만들어 바로 엶. [ai] 가 비면 폴더 서브 기본 AI */
+    private fun openSub(h: AppProbe.Handle, mainArg: String, ai: String): DebugResult {
+        val main = resolve(h.repo, mainArg)?.takeIf { it.isFolderMain }
+            ?: return DebugResult(false, "폴더 메인 세션 id 앞 4자 이상(하나만 맞아야 함) 필요")
+        val enabled = h.enabledConnections()
+        val def = resolveSubDefaults(main, enabled)
+        val conn = (if (ai.isBlank()) def.connection else findConnectionByName(enabled, ai, prefer = def.connection))
+            ?: return DebugResult(false, "AI 연결을 찾지 못함. 가능: ${enabled.joinToString { it.labelIn(enabled) }}")
+        val same = conn.id == def.connection?.id
+        val sub = AgentSession(
+            id = FIXTURE_PREFIX + UUID.randomUUID(), projectId = main.projectId, title = "[ADB-TEST] ${conn.labelIn(enabled)}".take(40),
+            connectionId = conn.id, selectedModel = if (same) def.model else initialModelFor(conn), selectedEffort = if (same) def.effort else "",
+            workDir = main.groupFolderKey(), createdAt = AppClock.now()
+        )
+        h.repo.update { it + sub }
+        h.openSession(sub.id)
+        log.add("open-sub", "session=${sub.id} conn=${conn.id}")
+        return DebugResult(true, "opened ${sub.id}", buildJsonObject { put("sessionId", sub.id); put("connectionId", conn.id) })
     }
 
     /** 서브의 흐름도 단계 기록을 '한도 초과로 실패'로 바꾸고 문구의 리셋 시각으로 재개를 예약 (실제 실행 경로와 같은 순수 함수를 씀) */

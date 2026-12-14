@@ -97,6 +97,29 @@ fun AiConnection.labelIn(all: List<AiConnection>): String {
     return base
 }
 
+/**
+ * 글로 적은 AI 이름([wanted])에 맞는 연결. 연결 ID·이름 일치 → 이름 일부 → 종류(예: CLAUDE_API, "로컬 브릿지") 순으로 찾고,
+ * 대소문자·공백·기호는 무시한다. 여럿이 맞으면 [prefer] 가 그중에 있을 때 그것, 아니면 첫 번째. 없으면 null
+ */
+fun findConnectionByName(all: List<AiConnection>, wanted: String, prefer: AiConnection? = null): AiConnection? {
+    val raw = wanted.trim()
+    fun norm(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
+    val w = norm(raw)
+    if (w.isEmpty()) return null
+    all.find { it.id == raw }?.let { return it }
+    val tiers = listOf<(AiConnection) -> Boolean>(
+        { it.labelIn(all).equals(raw, ignoreCase = true) },
+        { norm(it.name) == w || norm(it.labelIn(all)) == w },
+        { norm(it.name).contains(w) || norm(it.labelIn(all)).contains(w) },
+        { norm(it.kind.name).contains(w) || norm(it.kind.displayLabel()).contains(w) }
+    )
+    for (match in tiers) {
+        val hits = all.filter(match)
+        if (hits.isNotEmpty()) return hits.find { it.id == prefer?.id } ?: hits.first()
+    }
+    return null
+}
+
 /** 그룹(웹/브릿지/API/Remote)으로 설명되는 "(계정)", "(웹)" 접미사를 뗀 짧은 이름 */
 fun ConnectionKind.shortLabel(): String =
     displayLabel().replace(Regex("\\s*\\((?:계정|웹)\\)"), "").trim()

@@ -22,6 +22,9 @@ import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AiConnection
 import com.mbta.app.model.ChatMessage
 import com.mbta.app.model.ConnectionKind
+import com.mbta.app.model.kindBadge
+import com.mbta.app.model.initialModelFor
+import com.mbta.app.model.findConnectionByName
 import com.mbta.app.model.FLOW_ASKING
 import com.mbta.app.model.FLOW_DONE
 import com.mbta.app.model.FLOW_FAILED
@@ -76,8 +79,8 @@ data class FolderPlanItem(
     fun chartSteps(): List<String> = (listOf(stepId) + moreStepIds).filter { it.isNotBlank() }.distinct().ifEmpty { listOf(stepId) }
 }
 
-/** 메인 계획이 새로 만들라고 한 서브. [key] 는 계획 안에서만 쓰는 이름(assignments 의 sessionId) */
-data class NewWorkerSpec(val key: String, val title: String, val role: String)
+/** 메인 계획이 새로 만들라고 한 서브. [key] 는 계획 안에서만 쓰는 이름(assignments 의 sessionId), [ai] 는 메인이 지정한 AI 연결 이름·종류(비면 기본 연결) */
+data class NewWorkerSpec(val key: String, val title: String, val role: String, val ai: String = "")
 
 data class FolderPlanView(
     val state: String, // running, done, cancelled
@@ -722,11 +725,14 @@ class FolderOrchestrator(
                     append("- 한 단계는 한 서브만 맡습니다. 이미 담당 서브가 있는 단계는 그 서브에게 줍니다(앱이 강제).\n")
                     append("- APK 빌드·커밋·푸시·릴리즈 같은 저장소 작업은 서브에게 배분하지 않습니다(서브가 동시에 하면 기록이 꼬임). 필요하면 서브 작업이 모두 끝난 취합 단계에서 당신(메인)이 하거나 사용자에게 안내합니다.\n")
                     append("- 각 assignment 의 stepId 는 [프로젝트 흐름 차트]에 있거나 chart.add 로 새로 만드는 단계의 id 여야 합니다(없는 id 는 단계 표시 없이 실행됩니다).\n\n")
+                    append("[새 서브에 쓸 수 있는 AI]\n")
+                    append(env.enabledConnections().let { all -> all.joinToString("\n") { "- \"${it.labelIn(all)}\" (${it.kindBadge()})" } }.ifBlank { "(없음)" }).append("\n")
+                    append("- 사용자가 특정 AI 를 지정했거나 다른 AI 의 검토·토론·디버깅이 필요할 때만 newWorkers 의 ai 에 위 이름을 적고, 아니면 비우세요(폴더 기본 AI 사용).\n\n")
                     append("[팀 세션 목록]\n").append(teamDesc().ifBlank { "(없음)" }).append("\n\n")
                     val chartNow = repo.sessions.find { it.id == mainSession.id }?.flowChart
                     append(FlowPatchParser.prompt(chartNow)).append("\n\n")
                     append("[출력 JSON 형식]\n")
-                    append("""{"summary":"전체 작업 요약(1줄)","newWorkers":[{"key":"new1","title":"새 서브 이름(짧게)","role":"역할"}],"assignments":[{"sessionId":"세션ID 또는 newWorkers 의 key","role":"담당역할","task":"해당 세션에 전달할 구체적 작업 지시","scope":"수정 대상 파일/범위(선택)","acceptance":"완료 기준(선택)","stepId":"단계id","verify":"none|test|adb"}],"chart":{"add":[],"rename":[],"link":[],"archive":[]},"directAnswer":"지시가 모호해 확인 질문(<<ASK>>)이 꼭 필요할 때만 작성, 아니면 빈 문자열"}""")
+                    append("""{"summary":"전체 작업 요약(1줄)","newWorkers":[{"key":"new1","title":"새 서브 이름(짧게)","role":"역할","ai":"사용할 AI 이름(선택)"}],"assignments":[{"sessionId":"세션ID 또는 newWorkers 의 key","role":"담당역할","task":"해당 세션에 전달할 구체적 작업 지시","scope":"수정 대상 파일/범위(선택)","acceptance":"완료 기준(선택)","stepId":"단계id","verify":"none|test|adb"}],"chart":{"add":[],"rename":[],"link":[],"archive":[]},"directAnswer":"지시가 모호해 확인 질문(<<ASK>>)이 꼭 필요할 때만 작성, 아니면 빈 문자열"}""")
                 }
                 val planPrompt = buildString {
                     append("당신은 작업 폴더($effectiveDir)의 메인 오케스트레이터입니다.\n")
@@ -793,9 +799,15 @@ class FolderOrchestrator(
                         val defaultSubEffort = if (subDef.connection != null) subDef.effort else mainSession.selectedEffort
                         updatePlaceholder("⏳ 새 서브 ${newSpecs.size}개의 AI·모델 선택을 기다리는 중...")
                         env.notifyEvent(mainSession.id, "새 서브 ${newSpecs.size}개", "서브의 AI·모델을 골라 주세요", true, emptyList())
-                        val picks = env.pickNewWorkerModels(mainSession.id, newSpecs, defaultSubConn, defaultSubModel)
+                        val enabled = env.enabledConnections()
+                        val defaults = newSpecs.map { spec ->
+                            val wanted = findConnectionByName(enabled, spec.ai, prefer = defaultSubConn)
+                            if (wanted == null && spec.ai.isNotBlank()) env.toast("'${spec.ai}' AI 연결을 찾지 못해 기본 AI 로 엽니다", true)
+                            if (wanted == null || wanted.id == defaultSubConn.id) defaultSubConn to defaultSubModel else wanted to initialModelFor(wanted)
+                        }
+                        val picks = env.pickNewWorkerModels(mainSession.id, newSpecs, defaults)
                         val created = newSpecs.mapIndexed { i, spec ->
-                            val (pc, pm) = picks.getOrNull(i) ?: (defaultSubConn to defaultSubModel)
+                            val (pc, pm) = picks.getOrNull(i) ?: defaults[i]
                             val pe = if (pc.id == defaultSubConn.id && pm == defaultSubModel) defaultSubEffort else ""
                             AgentSession(
                                 id = UUID.randomUUID().toString(),
@@ -1570,7 +1582,10 @@ internal fun parseNewWorkers(raw: String): List<NewWorkerSpec> {
     return (0 until arr.length()).mapNotNull { i ->
         val o = arr.optJSONObject(i) ?: return@mapNotNull null
         val key = o.optString("key").trim()
-        if (key.isBlank()) null else NewWorkerSpec(key, o.optString("title").trim(), o.optString("role").trim())
+        if (key.isBlank()) null else NewWorkerSpec(
+            key, o.optString("title").trim(), o.optString("role").trim(),
+            ai = listOf("ai", "connectionId").firstNotNullOfOrNull { k -> if (o.isNull(k)) null else o.optString(k).trim().ifBlank { null } }.orEmpty()
+        )
     }.distinctBy { it.key }.take(MAX_NEW_WORKERS)
 }
 
