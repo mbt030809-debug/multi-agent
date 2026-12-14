@@ -89,4 +89,23 @@ class FolderGroupTest {
         assertEquals(listOf("new", "old"), order(SessionSortMode.RECENT))
         assertEquals(listOf("old", "new"), order(SessionSortMode.NAME))
     }
+
+    @Test
+    fun folderMainRecentActivityUpdatesFolderGroupRecentOrder() {
+        val solo = AgentSession(id = "solo", title = "단독", workDir = "~/solo", createdAt = 200L)
+        val sub1 = AgentSession(id = "s1", title = "서브1", workDir = "~/MbtA", createdAt = 100L)
+        val sub2 = AgentSession(id = "s2", title = "서브2", workDir = "~/MbtA", createdAt = 150L)
+
+        // 폴더 메인 시각이 없으면 solo(200)가 MbtA(150)보다 앞
+        val withoutMain = groupSessionsByFolder(listOf(solo, sub1, sub2), SessionSortMode.RECENT)
+        assertEquals(listOf("s:solo", "f:~/MbtA"), withoutMain.map { it.key })
+
+        // 폴더 메인 최근 활동 시각(500)이 전달되면 MbtA가 solo보다 앞
+        val withMain = groupSessionsByFolder(
+            listOf(solo, sub1, sub2),
+            SessionSortMode.RECENT,
+            folderMainRecent = mapOf("~/MbtA" to 500L)
+        )
+        assertEquals(listOf("f:~/MbtA", "s:solo"), withMain.map { it.key })
+    }
 }

@@ -231,8 +231,18 @@ fun orchFolderKeys(sessions: List<AgentSession>): Set<String> =
 fun groupSessionsByFolder(
     sessions: List<AgentSession>,
     sortMode: SessionSortMode = SessionSortMode.MANUAL,
-    orchFolders: Set<String> = orchFolderKeys(sessions)
+    orchFolders: Set<String> = orchFolderKeys(sessions),
+    folderMainRecent: Map<String, Long> = emptyMap()
 ): List<SessionNavEntry> {
+    val mainRecentByFolder = LinkedHashMap<String, Long>(folderMainRecent)
+    sessions.filter { it.isFolderMain }.forEach { m ->
+        val fk = m.groupFolderKey()
+        if (fk.isNotBlank()) {
+            val ts = m.lastActivityTimestamp()
+            val prev = mainRecentByFolder[fk] ?: 0L
+            if (ts > prev) mainRecentByFolder[fk] = ts
+        }
+    }
     val visibleSessions = sessions.filterNot { it.isFolderMain }
     val byFolder = LinkedHashMap<String, MutableList<AgentSession>>()
     visibleSessions.forEach { s ->
@@ -261,7 +271,10 @@ fun groupSessionsByFolder(
     }
     fun entryRecent(e: SessionNavEntry): Long = when (e) {
         is SessionNavEntry.Single -> e.session.lastActivityTimestamp()
-        is SessionNavEntry.FolderGroup -> e.sessions.maxOfOrNull { it.lastActivityTimestamp() } ?: 0L
+        is SessionNavEntry.FolderGroup -> maxOf(
+            e.sessions.maxOfOrNull { it.lastActivityTimestamp() } ?: 0L,
+            mainRecentByFolder[e.folderKey] ?: 0L
+        )
     }
     fun entryName(e: SessionNavEntry): String = when (e) {
         is SessionNavEntry.Single -> e.session.title.lowercase()

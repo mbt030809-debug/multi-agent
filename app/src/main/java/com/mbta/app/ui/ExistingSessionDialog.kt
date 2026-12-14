@@ -287,11 +287,18 @@ internal fun ExistingSessionList(
                         com.mbta.app.network.AiApiClient.webListStatus(loading, stale)?.let {
                             Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                        val sortedItems = remember(items) {
+                            if (items.any { it.updatedAt > 0L }) {
+                                items.withIndex()
+                                    .sortedWith(compareByDescending<IndexedValue<ExternalSessionItem>> { it.value.updatedAt }.thenBy { it.index })
+                                    .map { it.value }
+                            } else items
+                        }
                         LazyColumn(
                             modifier = Modifier.heightIn(max = 320.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            items(items, key = { it.id }) { item ->
+                            items(sortedItems, key = { it.id }) { item ->
                                 val isSelected = item.id == selectedItemId
                                 val timeText = remember(item.updatedAt, item.updatedLabel) {
                                     formatExternalSessionTime(item.updatedAt, item.updatedLabel)

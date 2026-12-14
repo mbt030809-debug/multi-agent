@@ -1,9 +1,72 @@
 package com.mbta.app.agent
 
 /** 웹·CLI 응답을 다루는 순수 함수 */
-val askMarkerRegex = Regex("<<ASK>>\\s*(\\{(?:(?!<<ASK>>)[\\s\\S])*?\\})\\s*<</ASK>>")
+val askMarkerRegex = Regex("<<ASK>>\\s*(\\{(?:(?!<<ASK>>)[\\s\\S])*?\\})\\s*(?:<</ASK>>|<<ASK>>|</ASK>>|<</ASK>|</ASK>)")
 
-fun stripAskMarker(text: String): String = text.replace(askMarkerRegex, "").trim()
+private val askCodeFenceRegex = Regex("```[\\s\\S]*?```")
+private val askInlineCodeRegex = Regex("`[^`\\n]+`")
+
+/** 코드 블록·인라인 코드 범위를 구해, 문서 설명용 예시가 실제 질문 마커로 오인되지 않게 함 */
+private fun codeSpanRanges(text: String): List<IntRange> {
+    val ranges = mutableListOf<IntRange>()
+    askCodeFenceRegex.findAll(text).forEach { ranges.add(it.range) }
+    askInlineCodeRegex.findAll(text).forEach { m ->
+        if (ranges.none { r -> m.range.first >= r.first && m.range.last <= r.last }) ranges.add(m.range)
+    }
+    return ranges
+}
+
+private fun isInsideCode(range: IntRange, codeRanges: List<IntRange>): Boolean =
+    codeRanges.any { r -> range.first >= r.first && range.last <= r.last }
+
+/** 코드 블록·인라인 코드 밖에 있는 마지막 <<ASK>> 마커 매치를 반환 */
+fun lastAskMarkerMatch(text: String): MatchResult? {
+    val codes = codeSpanRanges(text)
+    return askMarkerRegex.findAll(text).lastOrNull { !isInsideCode(it.range, codes) }
+}
+
+/** 코드 블록·인라인 코드 밖에 있는 마지막 <<ASK>> 마커의 JSON 본문 */
+fun lastAskMarkerJson(text: String): String? =
+    lastAskMarkerMatch(text)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+
+/** 실제 유효한 질문 JSON(question/header + options 2개 이상 또는 questions 배열)인지 검증 */
+private fun isValidAskJson(body: String): Boolean = runCatching {
+    val obj = org.json.JSONObject(body)
+    val qs = obj.optJSONArray("questions")
+    val target = if (qs != null && qs.length() > 0) qs.getJSONObject(0) else obj
+    val q = target.optString("question").ifBlank { target.optString("header") }
+    val opts = target.optJSONArray("options")
+    q.isNotBlank() && opts != null && opts.length() >= 2
+}.getOrDefault(false)
+
+/**
+ * 서브/AI 응답이 실제로 사용자 질문을 던지고 멈춘 상태인지 판정.
+ * - 코드 블록·인라인 코드 안의 문법 예시는 무시
+ * - 유효한 질문 JSON이어야 함
+ * - 마커 뒤에 긴 본문이나 '[결과] 완료'가 이어지면 설명용 인용으로 보고 질문 대기로 판정하지 않음
+ */
+fun hasActiveAskMarker(text: String): Boolean {
+    val match = lastAskMarkerMatch(text) ?: return false
+    val body = match.groupValues.getOrNull(1)?.trim().orEmpty()
+    if (!isValidAskJson(body)) return false
+    val trailing = text.substring(match.range.last + 1).trim()
+    if (trailing.length > 80) return false
+    if (Regex("""(?m)^\s*`?\[결과]\s*완료""").containsMatchIn(trailing)) return false
+    return true
+}
+
+fun stripAskMarker(text: String): String {
+    val codes = codeSpanRanges(text)
+    val sb = StringBuilder(text.length)
+    var lastEnd = 0
+    for (m in askMarkerRegex.findAll(text)) {
+        if (isInsideCode(m.range, codes)) continue
+        sb.append(text, lastEnd, m.range.first)
+        lastEnd = m.range.last + 1
+    }
+    sb.append(text, lastEnd, text.length)
+    return sb.toString().trim()
+}
 
 /** 메시지 끝에 질문 카드 표시를 붙임 (화면이 이 표시를 읽어 질문창을 그림) */
 fun withAskMarker(text: String, cardJson: String?): String =

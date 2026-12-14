@@ -78,6 +78,8 @@ internal fun LandscapeSidebar(
     orchFolders: Set<String> = emptySet(),
     /** 폴더 키의 폴더 메인 (묶음 마크에 일하는 메인을 넣을 때) */
     folderMain: (String) -> AgentSession? = { null },
+    /** 폴더 키별 폴더 메인 최근 활동 시각 (시간순 정렬 반영) */
+    folderMainRecent: Map<String, Long> = emptyMap(),
     onMoveSession: (String, String) -> Unit,
     onMoveSessionEnd: () -> Unit,
     enabledConnections: List<AiConnection>,
@@ -95,7 +97,9 @@ internal fun LandscapeSidebar(
     onSelectEffort: (AgentSession, AiConnection, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val navEntries = remember(sessions, sortMode, orchFolders) { groupSessionsByFolder(sessions, sortMode, orchFolders) }
+    val navEntries = remember(sessions, sortMode, orchFolders, folderMainRecent) {
+        groupSessionsByFolder(sessions, sortMode, orchFolders, folderMainRecent)
+    }
     Column(
         modifier = modifier
             .width(224.dp)

@@ -38,4 +38,4 @@ internal fun questionForPanel(mainCard: String?, worker: WorkerQ?): WorkerQ? = i
 
 /** 메시지 끝의 질문 표식(`<<ASK>>{json}<</ASK>>`)의 JSON. 없으면 null */
 internal fun askJsonOf(content: String): String? =
-    com.mbta.app.agent.askMarkerRegex.findAll(content).lastOrNull()?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+    com.mbta.app.agent.lastAskMarkerJson(content)

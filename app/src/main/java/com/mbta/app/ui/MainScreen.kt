@@ -340,6 +340,11 @@ fun MainScreen(
     }
     // 오케 폴더는 보이는 서브가 1개 이하여도 폴더 묶음으로 보임 (메인창에 갈 길이 폴더 묶음뿐이라서)
     val orchFolders = com.mbta.app.model.orchFolderKeys(sessions)
+    // 폴더 메인창의 최근 활동 시각도 폴더 그룹 시간순 정렬에 반영
+    val folderMainRecent = sessions.filter { it.isFolderMain }
+        .groupBy { it.groupFolderKey() }
+        .filterKeys { it.isNotBlank() }
+        .mapValues { (_, list) -> list.maxOfOrNull { it.lastActivityTimestamp() } ?: 0L }
     val primarySession: AgentSession? =
         validProjectSessions.find { it.id == activeSessionId } ?: validProjectSessions.firstOrNull()
     val activeWorkDir = primarySession?.effectiveWorkDir().orEmpty()
@@ -1601,8 +1606,8 @@ fun MainScreen(
                 Scaffold(
         topBar = {
             if (!isLandscape) Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
-                val navEntries = remember(validProjectSessions, sessionSortMode, orchFolders) {
-                    groupSessionsByFolder(validProjectSessions, sessionSortMode, orchFolders)
+                val navEntries = remember(validProjectSessions, sessionSortMode, orchFolders, folderMainRecent) {
+                    groupSessionsByFolder(validProjectSessions, sessionSortMode, orchFolders, folderMainRecent)
                 }
                 val shownExpandedKey = visibleExpandedFolder(expandedFolderKey) { isFolderOrch(findFolderMain(it)) }
                 val expandedGroup = navEntries.filterIsInstance<SessionNavEntry.FolderGroup>()
@@ -2047,6 +2052,7 @@ fun MainScreen(
                 isFolderOrch = { fk -> isFolderOrch(findFolderMain(fk)) },
                 orchFolders = orchFolders,
                 folderMain = { fk -> findFolderMain(fk) },
+                folderMainRecent = folderMainRecent,
                 onMoveSession = { from, to -> sessionRepo.updateUnsaved { list -> list.moved(from, to) } },
                 onMoveSessionEnd = { sessionRepo.save() },
                 enabledConnections = enabledConnections,
@@ -2074,9 +2080,9 @@ fun MainScreen(
             )
             VerticalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
         }
-        val activeFolderGroup = remember(validProjectSessions, sessionSortMode, activeFolderKey, orchFolders) {
+        val activeFolderGroup = remember(validProjectSessions, sessionSortMode, activeFolderKey, orchFolders, folderMainRecent) {
             activeFolderKey?.let { fk ->
-                groupSessionsByFolder(validProjectSessions, sessionSortMode, orchFolders)
+                groupSessionsByFolder(validProjectSessions, sessionSortMode, orchFolders, folderMainRecent)
                     .filterIsInstance<SessionNavEntry.FolderGroup>()
                     .find { it.folderKey == fk }
             }

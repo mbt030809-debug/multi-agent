@@ -55,7 +55,7 @@ internal fun toggleChoice(selected: Set<Int>, index: Int, multiSelect: Boolean):
 
 /** AI가 보낸 구조화 질문(<<ASK>>{json}<</ASK>>)을 그대로 파싱 — AskUserQuestion 입력 형식과 단순 형식 모두 지원 */
 internal fun parseAskMarker(raw: String, index: Int = 0): DetectedQuestion? {
-    val body = com.mbta.app.agent.askMarkerRegex.findAll(raw).lastOrNull()?.groupValues?.getOrNull(1)?.trim() ?: return null
+    val body = com.mbta.app.agent.lastAskMarkerJson(raw) ?: return null
     return runCatching {
         val obj = org.json.JSONObject(body)
         val qs = obj.optJSONArray("questions")

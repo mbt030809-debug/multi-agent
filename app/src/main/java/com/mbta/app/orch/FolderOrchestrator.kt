@@ -624,7 +624,7 @@ class FolderOrchestrator(
                 list.map { s ->
                     if (s.id != mainSession.id) s
                     else s.copy(messages = s.messages.map { m ->
-                        if (m.id == placeholderId) m.copy(content = content, isError = isErr, inputTokens = inTok, outputTokens = outTok) else m
+                        if (m.id == placeholderId) m.copy(content = content, isError = isErr, inputTokens = inTok, outputTokens = outTok, timestamp = System.currentTimeMillis()) else m
                     })
                 }
             }
@@ -1055,7 +1055,7 @@ class FolderOrchestrator(
                                     } else if (reply.error != null) {
                                         finalStatus = "error"
                                         resultText = reply.error
-                                    } else if (com.mbta.app.agent.askMarkerRegex.containsMatchIn(reply.text)) {
+                                    } else if (com.mbta.app.agent.hasActiveAskMarker(reply.text)) {
                                         // 답이 질문으로 끝남: 완료가 아니라 사용자 답을 기다리는 중
                                         asked = true
                                         resultText = "$ASKED_RESULT_PREFIX(사용자 답 필요, 완료 아님).\n" + reply.text
@@ -1166,7 +1166,7 @@ class FolderOrchestrator(
                                                 resultText = retryReply.error
                                                 break
                                             }
-                                            if (com.mbta.app.agent.askMarkerRegex.containsMatchIn(retryReply.text)) {
+                                            if (com.mbta.app.agent.hasActiveAskMarker(retryReply.text)) {
                                                 asked = true
                                                 resultText = "$ASKED_RESULT_PREFIX(사용자 답 필요, 완료 아님).\n" + retryReply.text
                                                 break
@@ -1482,7 +1482,7 @@ internal fun restoredTaskStatus(sub: AgentSession?, sending: Boolean, task: Flow
         last.role != MessageRole.ASSISTANT -> FLOW_STOPPED
         stillProgress -> FLOW_STOPPED
         last.isError || com.mbta.app.model.InterruptedMessages.isStoppedNotice(last.content) -> FLOW_FAILED
-        com.mbta.app.agent.askMarkerRegex.containsMatchIn(last.content) -> FLOW_ASKING
+        com.mbta.app.agent.hasActiveAskMarker(last.content) -> FLOW_ASKING
         subVerdict(last.content) in setOf("막힘", "실패") -> FLOW_FAILED
         else -> FLOW_DONE
     }
@@ -1499,7 +1499,7 @@ internal fun finishedAfterDispatch(task: FlowTask, sub: AgentSession): Boolean {
     val last = msgs.last()
     if (last.role != MessageRole.ASSISTANT || last.isError) return false
     if (com.mbta.app.model.InterruptedMessages.isChecking(last) || com.mbta.app.model.InterruptedMessages.isStoppedNotice(last.content)) return false
-    if (com.mbta.app.agent.askMarkerRegex.containsMatchIn(last.content)) return false
+    if (com.mbta.app.agent.hasActiveAskMarker(last.content)) return false
     if (subVerdict(last.content) in setOf("막힘", "실패")) return false
     if (last.content.trimStart().startsWith("⏳") && com.mbta.app.model.InterruptedMessages.close(last.content, "x") != null) return false
     if (limitSourceOf(null, last.content) != null) return false

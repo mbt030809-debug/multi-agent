@@ -452,6 +452,7 @@ fun SessionPane(
     var showRoleDialog by remember { mutableStateOf(false) }
     var dismissedQuestionMsgId by remember(session.id) { mutableStateOf("") }
     var showQuotaDetail by remember { mutableStateOf(false) }
+    var showCompactConfirmDialog by remember { mutableStateOf(false) }
     // 로그인이 필요한 웹 연결이면 팝업으로 경고 (시작 직후 로그인 확인 중 깜빡임을 피하려고 잠깐 기다린 뒤 표시)
     var showLoginWarning by remember { mutableStateOf(false) }
     val needsLogin = connection != null && connection.kind.isHiddenWebBridge() && !isLoggedIn
@@ -679,9 +680,10 @@ fun SessionPane(
                     customRemPct != null -> "남음 ${customRemPct.roundToInt()}%"
                     else -> null
                 }
+                val isDarkBg = MaterialTheme.colorScheme.background.luminance() < 0.5f
                 val ctxColor = when {
-                    historyCtxTokens >= 160_000L -> MaterialTheme.colorScheme.error
-                    historyCtxTokens >= 100_000L -> androidx.compose.ui.graphics.Color(0xFFFF9800)
+                    historyCtxTokens >= 300_000L -> MaterialTheme.colorScheme.error
+                    historyCtxTokens >= 50_000L -> if (isDarkBg) androidx.compose.ui.graphics.Color(0xFFFACC15) else androidx.compose.ui.graphics.Color(0xFFCA8A04)
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 }
                 Surface(
@@ -689,7 +691,7 @@ fun SessionPane(
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
                     modifier = Modifier
                         .padding(end = 4.dp)
-                        .clickable { onOpenTokenDashboard() }
+                        .clickable { showCompactConfirmDialog = true }
                 ) {
                     Text(
                         text = "대화 ${formatTokens(historyCtxTokens)}",
@@ -1093,21 +1095,6 @@ fun SessionPane(
                     }
                 }
                 NoticeBar("컨텍스트 압축 중 · ${((nowMs - compactingSince) / 1000L).coerceAtLeast(0L)}초", alert = false, working = true) {}
-            }
-            var dismissedCompactAtCount by remember(session.id) { mutableStateOf(-1) }
-            val compactReason = if (!isSending && !isSummarizing && webQuestion == null && session.messages.size != dismissedCompactAtCount) {
-                com.mbta.app.chat.ContextCompaction.shouldSuggest(session.messages)
-                    ?.takeIf { it !is com.mbta.app.chat.CompactionReason.FeatureDone }  // '작업 완료' 제안 줄은 숨김
-            } else null
-            if (compactReason != null) {
-                val compactLabel = when (compactReason) {
-                    is com.mbta.app.chat.CompactionReason.Length -> "대화가 길어졌습니다 (${compactReason.totalChars / 1000}k자) · 컨텍스트 압축"
-                    com.mbta.app.chat.CompactionReason.FeatureDone -> "작업이 완료되었습니다 · 컨텍스트 압축"
-                }
-                NoticeBar(compactLabel, alert = false) {
-                    NoticeAction("압축", onClick = onCompactSession)
-                    NoticeAction("무시", onClick = { dismissedCompactAtCount = session.messages.size })
-                }
             }
 
             if (queuedMessages.isNotEmpty()) {
@@ -1954,6 +1941,41 @@ fun SessionPane(
         )
     }
 
+    if (showCompactConfirmDialog) {
+        val estTokens = session.messages.sumOf { (it.content.length / 3L).coerceAtLeast(0L) }
+        AlertDialog(
+            onDismissRequest = { showCompactConfirmDialog = false },
+            title = { Text("컨텍스트 압축", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    text = if (compactingSince > 0L) {
+                        "현재 컨텍스트 압축이 진행 중입니다."
+                    } else {
+                        "현재 대화(약 ${formatTokens(estTokens)})를 요약해 컨텍스트를 압축할까요?\n원문은 저장되며 최근 대화를 유지한 채 이어집니다."
+                    },
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                if (compactingSince > 0L) {
+                    TextButton(onClick = { showCompactConfirmDialog = false }) { Text("확인") }
+                } else {
+                    TextButton(
+                        onClick = {
+                            showCompactConfirmDialog = false
+                            onCompactSession()
+                        }
+                    ) { Text("압축") }
+                }
+            },
+            dismissButton = {
+                if (compactingSince <= 0L) {
+                    TextButton(onClick = { showCompactConfirmDialog = false }) { Text("취소") }
+                }
+            }
+        )
+    }
+
     if (showQuotaDetail && tokenUsage != null) {
         val weeklyRem = remember(tokenUsage.quotaLabel) {
             Regex("주간\\s*(\\d{1,3})%").find(tokenUsage.quotaLabel)?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 100)
@@ -2505,6 +2527,51 @@ private fun ChatBubble(
         }
         MessageRole.ASSISTANT -> {
             val clipboard = LocalClipboardManager.current
+            val isCompactSummary = !isStreaming && (
+                message.id.startsWith(com.mbta.app.chat.ContextCompaction.COMPACT_ID_PREFIX) ||
+                    message.agentName == "컨텍스트 압축" ||
+                    message.content.trimStart().startsWith("[컨텍스트 압축 요약")
+                )
+            var expandedCompact by remember(message.id) { mutableStateOf(false) }
+            if (isCompactSummary && !expandedCompact) {
+                val firstLine = remember(message.content) {
+                    message.content.lineSequence()
+                        .firstOrNull { it.isNotBlank() }
+                        ?.trim()
+                        ?.removePrefix("[")
+                        ?.removeSuffix("]")
+                        .orEmpty()
+                        .ifBlank { "컨텍스트 압축 요약" }
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { expandedCompact = true }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "📦 $firstLine",
+                            fontSize = (10f * fontScale).sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "펼치기 ▾",
+                            fontSize = (9.5f * fontScale).sp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                return
+            }
             val bubbleColor = if (message.isError) {
                 MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
             } else {
@@ -2517,6 +2584,28 @@ private fun ChatBubble(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)) {
+                        if (isCompactSummary) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { expandedCompact = false }
+                                    .padding(bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "📦 컨텍스트 압축 요약",
+                                    fontSize = (10f * fontScale).sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "접기 ▴",
+                                    fontSize = (9.5f * fontScale).sp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
                         if (isStreaming && (stripAskMarker(message.content) == "응답 대기 중..." || stripAskMarker(message.content) == "⏳ 작업 중...")) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,

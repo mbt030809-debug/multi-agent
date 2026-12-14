@@ -406,8 +406,8 @@ class ChatRunner(
                             } else s.messages.map { m ->
                                 if (m.id != placeholderId) m
                                 else if (deferError) m.copy(content = InterruptedMessages.CHECKING, isError = false)
-                                else if (error != null) m.copy(content = content, isError = true)
-                                else m.copy(content = content, inputTokens = reply.inputTokens, outputTokens = reply.outputTokens)
+                                else if (error != null) m.copy(content = content, isError = true, timestamp = System.currentTimeMillis())
+                                else m.copy(content = content, inputTokens = reply.inputTokens, outputTokens = reply.outputTokens, timestamp = System.currentTimeMillis())
                             }
                         )
                     } else s
@@ -674,7 +674,7 @@ class ChatRunner(
                         cliSessionId = reply.cliSessionId.ifBlank { s.cliSessionId },
                         messages = s.messages.map { m ->
                             if (m.id != placeholderId) m
-                            else m.copy(content = shown, isError = error != null, inputTokens = reply.inputTokens, outputTokens = reply.outputTokens)
+                            else m.copy(content = shown, isError = error != null, inputTokens = reply.inputTokens, outputTokens = reply.outputTokens, timestamp = System.currentTimeMillis())
                         }
                     )
                 }

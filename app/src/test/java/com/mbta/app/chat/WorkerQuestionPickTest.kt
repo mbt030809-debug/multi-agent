@@ -95,4 +95,26 @@ class WorkerQuestionPickTest {
         assertEquals(listOf("왼쪽 — 좌", "오른쪽"), q1.options)
         assertTrue(q1.multiSelect)
     }
+
+    @Test
+    fun `코드 블록과 인라인 코드 안의 ASK 예시는 질문으로 오인하지 않고 닫는 태그 오타는 허용한다`() {
+        val simpleJson = """{"question":"진행할까요?","options":["예","아니오"]}"""
+        // 닫는 태그 오타 <<ASK>>, </ASK> 모두 허용
+        assertEquals(simpleJson, askJsonOf("질문입니다\n<<ASK>>$simpleJson<<ASK>>"))
+        assertEquals(simpleJson, askJsonOf("질문입니다\n<<ASK>>$simpleJson</ASK>"))
+        assertTrue(com.mbta.app.agent.hasActiveAskMarker("질문입니다\n<<ASK>>$simpleJson<<ASK>>"))
+
+        // 인라인 코드·코드 블록 안의 예시는 무시
+        val inlineDoc = "파서 분석 결과: `<<ASK>>$simpleJson<</ASK>>` 형식을 씁니다.\n[결과] 완료 — 분석 완료"
+        assertNull(askJsonOf(inlineDoc))
+        assertTrue(!com.mbta.app.agent.hasActiveAskMarker(inlineDoc))
+
+        val fencedDoc = "예시:\n```text\n<<ASK>>$simpleJson<</ASK>>\n```\n[결과] 완료 — 보고 완료"
+        assertNull(askJsonOf(fencedDoc))
+        assertTrue(!com.mbta.app.agent.hasActiveAskMarker(fencedDoc))
+
+        // 코드 밖이지만 뒤에 [결과] 완료가 이어지면 설명 인용으로 보고 질문 대기 아님
+        val finishedDoc = "참고: <<ASK>>$simpleJson<</ASK>>\n[결과] 완료 — 정리 끝"
+        assertTrue(!com.mbta.app.agent.hasActiveAskMarker(finishedDoc))
+    }
 }

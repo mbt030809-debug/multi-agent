@@ -153,17 +153,17 @@ internal fun FlowChartPanel(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
         modifier = modifier.fillMaxWidth()
     ) {
-        Column {
+        val done = visibleChart.steps.count { it.status() == FlowStatus.DONE }
+        val note = running?.let { "진행: ${it.title}" } ?: attention?.let { "확인 필요: ${it.title}" }
+        if (collapsed) {
             Row(
                 modifier = Modifier.fillMaxWidth().clickable { onToggle() }.padding(horizontal = 8.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val done = visibleChart.steps.count { it.status() == FlowStatus.DONE }
                 Text(
-                    "${if (collapsed) "▶" else "▼"} 프로젝트 흐름 $done/${visibleChart.steps.size}",
+                    "▶ Flowchart $done/${visibleChart.steps.size}",
                     fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.SemiBold
                 )
-                val note = running?.let { "진행: ${it.title}" } ?: attention?.let { "확인 필요: ${it.title}" }
                 Text(
                     note.orEmpty(), fontSize = 10.sp, lineHeight = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     color = if (running != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
@@ -179,14 +179,10 @@ internal fun FlowChartPanel(
                         modifier = Modifier.clickable { onCompactFolder() }.padding(start = 8.dp)
                     )
                 }
-                if (!collapsed) {
-                    Text(
-                        if (overflow) "전체 보기" else "확대", fontSize = 10.sp, lineHeight = 14.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.clickable { zoomed = true }.padding(start = 8.dp)
-                    )
-                }
             }
-            if (!collapsed) {
+        } else {
+            val overlayBg = MaterialTheme.colorScheme.surface.copy(alpha = 0.80f)
+            Box(modifier = Modifier.fillMaxWidth()) {
                 FlowGraph(
                     visibleChart, ownerLabel, ownerIdOf, unreadDoneIds, focusId = (running ?: attention)?.id, capped = true,
                     // 차트 위에 두 손가락을 대면 확대 창이 열림 (이벤트를 가로채지 않아 단계 누르기·스크롤은 그대로)
@@ -203,12 +199,57 @@ internal fun FlowChartPanel(
                     onOverflow = { overflow = it },
                     onLongPress = { openedId = it }
                 ) { tapStep(it) }
+                // 열림 시 상단 헤더 행을 없애고 좌하단(접기·이름) / 우하단(수정시간·팀 압축·확대)에 반투명 오버레이로 배치
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = overlayBg,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(start = 6.dp, bottom = 4.dp)
+                        .clickable { onToggle() }
+                ) {
+                    Text(
+                        "▲ Flowchart $done/${visibleChart.steps.size}",
+                        fontSize = 10.5.sp, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = overlayBg,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 6.dp, bottom = 4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (stamp.isNotEmpty()) {
+                            Text(stamp, fontSize = 9.sp, lineHeight = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (onCompactFolder != null) {
+                            Text(
+                                "팀 압축",
+                                fontSize = 10.sp, lineHeight = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.clickable { onCompactFolder() }
+                            )
+                        }
+                        Text(
+                            if (overflow) "전체 보기" else "확대",
+                            fontSize = 10.sp, lineHeight = 13.sp,
+                            color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.clickable { zoomed = true }
+                        )
+                    }
+                }
             }
         }
     }
     if (zoomed) {
         FlowZoomDialog(
-            chart, ownerLabel, ownerIdOf, unreadDoneIds, "프로젝트 흐름", stamp,
+            chart, ownerLabel, ownerIdOf, unreadDoneIds, "Flowchart", stamp,
             onOpen = { id ->
                 if (chart.step(id)?.let { flowStepOwner(it, sessionTitles.keys) } != null) zoomed = false
                 tapStep(id)
