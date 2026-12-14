@@ -78,8 +78,6 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - uses: taiki-e/install-action@tauri-cli
-
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -92,7 +90,7 @@ jobs:
 
       - name: Build Tauri GUI (.deb + binary)
         working-directory: mbta-wiki-gui/src-tauri
-        run: cargo tauri build --bundles deb
+        run: npx --yes @tauri-apps/cli@2 build --bundles deb
 
       - name: Package Linux GUI artifact
         run: |
@@ -117,8 +115,6 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - uses: taiki-e/install-action@tauri-cli
-
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
@@ -131,7 +127,7 @@ jobs:
 
       - name: Build Tauri GUI (NSIS installer + exe)
         working-directory: mbta-wiki-gui/src-tauri
-        run: cargo tauri build --bundles nsis
+        run: npx --yes @tauri-apps/cli@2 build --bundles nsis
 
       - name: Package Windows GUI artifact
         shell: bash
