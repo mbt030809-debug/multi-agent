@@ -22,7 +22,7 @@ import kotlinx.coroutines.CoroutineScope
  */
 internal object IdleCompactRunner {
     private object HeadlessNoWebPort : WebPort {
-        override suspend fun ensureLoaded(key: String, url: String) = false
+        override suspend fun ensureLoaded(key: String, url: String) = Unit
         override suspend fun readQuestion(key: String): String? = null
         override suspend fun switchSetting(isModel: Boolean, key: String, value: String) = ""
         override suspend fun showsModel(key: String, model: String): Boolean? = null
