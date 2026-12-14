@@ -9,6 +9,8 @@ import re
 import threading
 import uuid
 
+from . import ontology
+
 _dir_getter = lambda: ""  # noqa: E731
 _lock_file_getter = lambda: os.path.expanduser("~/.local/share/mbta/wiki.lock")  # noqa: E731
 _lock_getter = lambda: _DEFAULT_LOCK  # noqa: E731
@@ -31,7 +33,11 @@ def wiki_dir():
     return _dir_getter()
 
 
-_FACT_RE = re.compile(r"^- \[f(\d+)\] (.*) \| 출처: (.*) \| (\d{4}-\d{2}-\d{2})~(\d{4}-\d{2}-\d{2})?(?: \| 대체: f\d+)?$")
+_FACT_RE = re.compile(
+    r"^- \[f(\d+)\] (.*) \| 출처: (.*) \| (\d{4}-\d{2}-\d{2})~(\d{4}-\d{2}-\d{2})?"
+    r"(?: \| 관계: ([a-z_]+) -> \[\[([^\[\]]+)\]\])?"
+    r"(?: \| 대체: f\d+)?$"
+)
 
 
 def _wiki_clean(text):
@@ -90,13 +96,17 @@ def _wiki_resolve(page):
     return None
 
 
-def wiki_record(page, fact, source, replaces=""):
-    """사실 한 줄 추가. replaces(예: f2)를 주면 그 사실에 종료일·대체 id 를 붙이고 남겨 둠."""
+def wiki_record(page, fact, source, replaces="", relation=None):
+    """사실 한 줄 추가. replaces(예: f2)를 주면 그 사실에 종료일·대체 id 를 붙이고 남겨 둠.
+    relation(선택): {"predicate": ..., "target": ...} — 허용된 6개 predicate enum 검증 후 기록.
+    """
     fact, source = _wiki_clean(fact), _wiki_clean(source)
     if not fact:
         raise ValueError("사실 내용이 비었습니다")
     if not source:
         raise ValueError("출처가 없습니다. 어디서 확인했는지(파일·커밋·대화·URL)를 적으세요")
+    rel = ontology.validate_relation(relation)
+    rel_suffix = f" | 관계: {rel[0]} -> [[{rel[1]}]]" if rel else ""
     name, path = _wiki_resolve(page) or _wiki_path(page)
     today = datetime.date.today().isoformat()
     os.makedirs(os.path.dirname(_lock_file_getter()), exist_ok=True)
@@ -116,11 +126,12 @@ def wiki_record(page, fact, source, replaces=""):
                 if m and m.group(1) == want:
                     if m.group(5):
                         raise ValueError(f"f{want} 는 이미 {m.group(5)} 에 끝난 사실입니다")
-                    lines[i] = f"- [f{want}] ~~{m.group(2)}~~ | 출처: {m.group(3)} | {m.group(4)}~{today} | 대체: {new_id}"
+                    old_rel = f" | 관계: {m.group(6)} -> [[{m.group(7)}]]" if m.group(6) and m.group(7) else ""
+                    lines[i] = f"- [f{want}] ~~{m.group(2)}~~ | 출처: {m.group(3)} | {m.group(4)}~{today}{old_rel} | 대체: {new_id}"
                     break
             else:
                 raise ValueError(f"{name} 에 f{want} 사실이 없습니다")
-        lines.append(f"- [{new_id}] {fact} | 출처: {source} | {today}~")
+        lines.append(f"- [{new_id}] {fact} | 출처: {source} | {today}~{rel_suffix}")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = f"{path}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
         try:
@@ -211,6 +222,31 @@ def wiki_backlinks(name):
     return out
 
 
+def _page_relations(name, text):
+    """페이지 내 명시적 관계와 다른 페이지에서 이 페이지로 들어오는 명시적 관계 목록."""
+    out_rels = []
+    for m in map(_FACT_RE.match, (text or "").splitlines()):
+        if m and m.group(6) and m.group(7) and not m.group(5):
+            out_rels.append(f"{m.group(6)} -> {m.group(7)}")
+    want = name.strip().lower()
+    want_set = {want, os.path.basename(want)}
+    in_rels = []
+    for other, path in _wiki_entries():
+        if other.lower() == want:
+            continue
+        try:
+            with open(path, encoding="utf-8") as fh:
+                other_lines = fh.read().splitlines()
+        except OSError:
+            continue
+        for m in map(_FACT_RE.match, other_lines):
+            if m and m.group(6) and m.group(7) and not m.group(5):
+                tgt = m.group(7).strip().lower()
+                if tgt in want_set or os.path.basename(tgt) in want_set:
+                    in_rels.append(f"{other} --{m.group(6)}--> {name}")
+    return out_rels + in_rels
+
+
 def wiki_read(page=""):
     """페이지 전문. 이름을 안 주거나 없으면 페이지 목록."""
     if page:
@@ -221,7 +257,13 @@ def wiki_read(page=""):
                 with open(path, encoding="utf-8") as fh:
                     text = fh.read()
                 back = wiki_backlinks(name)
-                return text + (f"\n역링크: {', '.join(back)}\n" if back else "")
+                rels = _page_relations(name, text)
+                extra = ""
+                if rels:
+                    extra += f"\n관계: {', '.join(rels)}\n"
+                if back:
+                    extra += f"\n역링크: {', '.join(back)}\n"
+                return text + extra
             except OSError:
                 pass
     names = _wiki_names()

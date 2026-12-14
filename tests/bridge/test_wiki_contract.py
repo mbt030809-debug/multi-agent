@@ -65,7 +65,7 @@ class WikiMcpContractTest(unittest.TestCase):
         self.assertEqual(by_name["wiki_record"]["inputSchema"]["required"], ["page", "fact", "source"])
         self.assertEqual(
             set(by_name["wiki_record"]["inputSchema"]["properties"].keys()),
-            {"page", "fact", "source", "replaces"},
+            {"page", "fact", "source", "replaces", "relation"},
         )
 
     def test_mcp_handle_protocol_contract(self):

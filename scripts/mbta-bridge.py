@@ -279,8 +279,8 @@ WIKI_MCP_SERVER = "mbta_wiki"
 # 위키 핵심 로직은 scripts/mbta_wiki/ 에 있고 여기서는 얇게 부름. 폴더·잠금·git 동기화는 호출 시점에 이 파일의 전역을 읽음(테스트가 패치함)
 if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from mbta_wiki import store as _wiki_store, search as _wiki_search_mod  # noqa: E402
-from mbta_wiki.index import DEFAULT_DB as _WIKI_INDEX_DB  # noqa: E402
+from mbta_wiki import store as _wiki_store, search as _wiki_search_mod, ontology as _wiki_ontology  # noqa: E402
+from mbta_wiki.index import DEFAULT_DB as _WIKI_INDEX_DB, WikiIndex as _WikiIndex  # noqa: E402
 
 _DEFAULT_WIKI_DIR = WIKI_DIR
 
@@ -327,6 +327,12 @@ def wiki_search_hits(query, limit=15):
     """(끝남, -점수, 페이지, 줄) 목록. 기존 검색이 0건일 때만 FTS5 인덱스로 폴백"""
     _wiki_bind()
     return _wiki_search_mod.hybrid_search(query, limit)
+
+
+def wiki_edges(page=""):
+    """온톨로지 관계(wiki_edges) 조회. page 비우면 전체."""
+    _wiki_bind()
+    return _WikiIndex(_wiki_index_path()).edges(page)
 
 
 
@@ -516,7 +522,13 @@ WIKI_MCP_TOOLS = [
          "page": {"type": "string", "description": "페이지(주제) 이름 (예: projects/MbtA, concepts/workflow-and-rules). 없으면 새로 만든다"},
          "fact": {"type": "string", "description": "사실 한 줄"},
          "source": {"type": "string", "description": "출처"},
-         "replaces": {"type": "string", "description": "이 사실로 바뀌는 예전 사실 id (선택)"}},
+         "replaces": {"type": "string", "description": "이 사실로 바뀌는 예전 사실 id (선택)"},
+         "relation": {"type": "object", "description": "다른 페이지와의 온톨로지 관계 (선택)",
+                      "properties": {
+                          "predicate": {"type": "string", "enum": list(_wiki_ontology.PREDICATES)},
+                          "target": {"type": "string", "description": "대상 페이지 이름"},
+                      },
+                      "required": ["predicate", "target"]}},
          "required": ["page", "fact", "source"]}},
 ]
 
@@ -539,7 +551,8 @@ def wiki_mcp_handle(msg):
             elif name == "wiki_read":
                 text = wiki_read(args.get("page", ""))
             elif name == "wiki_record":
-                text = wiki_record(args.get("page", ""), args.get("fact", ""), args.get("source", ""), args.get("replaces", ""))
+                text = wiki_record(args.get("page", ""), args.get("fact", ""), args.get("source", ""),
+                                   args.get("replaces", ""), args.get("relation"))
             else:
                 raise ValueError(f"모르는 도구: {name}")
             result = {"content": [{"type": "text", "text": text}]}
@@ -2237,6 +2250,9 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             elif u.path == "/wiki/search":
                 hits = wiki_search_hits((qs.get("q") or [""])[0], limit=50)
                 self._send_json(200, {"results": [{"page": page, "line": text, "ended": ended} for ended, _, page, text in hits]})
+            elif u.path == "/wiki/edges":
+                pg = (qs.get("page") or [""])[0]
+                self._send_json(200, {"page": pg, "class": _wiki_ontology.infer_class(pg), "edges": wiki_edges(pg)})
             else:
                 self._send_json(404, {"error": "Not found"})
         elif self.path.startswith("/progress"):
@@ -2418,7 +2434,8 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
         if self.path == "/wiki/record":
             try:
                 msg = wiki_record(str(data.get("page") or ""), str(data.get("fact") or ""),
-                                  str(data.get("source") or ""), str(data.get("replaces") or ""))
+                                  str(data.get("source") or ""), str(data.get("replaces") or ""),
+                                  data.get("relation"))
                 self._send_json(200, {"ok": True, "message": msg})
             except (ValueError, OSError) as e:
                 self._send_json(400, {"ok": False, "error": str(e)})

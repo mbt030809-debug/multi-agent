@@ -16,13 +16,17 @@ CREATE TABLE IF NOT EXISTS wiki_chunks(
   src TEXT NOT NULL, start TEXT NOT NULL, "end" TEXT NOT NULL DEFAULT '', ended INTEGER NOT NULL DEFAULT 0,
   UNIQUE(page, fact_id));
 CREATE TABLE IF NOT EXISTS wiki_pages(page TEXT PRIMARY KEY, mtime_ns INTEGER NOT NULL, size INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS wiki_edges(
+  src_page TEXT NOT NULL, src_fact TEXT NOT NULL, predicate TEXT NOT NULL,
+  dst_page TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active',
+  UNIQUE(src_page, src_fact, predicate, dst_page));
 CREATE VIRTUAL TABLE IF NOT EXISTS wiki_fts USING fts5(
   text, src, page, content='wiki_chunks', content_rowid='id', tokenize='trigram');
 """
 
 
 def _parse(path):
-    """파일 → [(fact_id, text, src, start, end)] (사실 줄만)"""
+    """파일 → [(fact_id, text, src, start, end, rel_pred, rel_target)] (사실 줄만)"""
     try:
         with open(path, encoding="utf-8") as fh:
             lines = fh.read().splitlines()
@@ -31,7 +35,10 @@ def _parse(path):
     out = []
     for m in map(store._FACT_RE.match, lines):
         if m:
-            out.append((f"f{m.group(1)}", m.group(2), m.group(3), m.group(4), m.group(5) or ""))
+            out.append((
+                f"f{m.group(1)}", m.group(2), m.group(3), m.group(4),
+                m.group(5) or "", m.group(6) or "", m.group(7) or "",
+            ))
     return out
 
 
@@ -50,6 +57,7 @@ class WikiIndex:
         for rid, text, src, pg in con.execute("SELECT id, text, src, page FROM wiki_chunks WHERE page=?", (page,)).fetchall():
             con.execute("INSERT INTO wiki_fts(wiki_fts, rowid, text, src, page) VALUES('delete', ?, ?, ?, ?)", (rid, text, src, pg))
         con.execute("DELETE FROM wiki_chunks WHERE page=?", (page,))
+        con.execute("DELETE FROM wiki_edges WHERE src_page=?", (page,))
         con.execute("DELETE FROM wiki_pages WHERE page=?", (page,))
 
     def _index_page(self, con, name, path):
@@ -57,12 +65,38 @@ class WikiIndex:
         self._drop_page(con, name)
         if facts is None:
             return
-        for fid, text, src, start, end in facts:
+        for fid, text, src, start, end, rel_pred, rel_target in facts:
             cur = con.execute('INSERT OR REPLACE INTO wiki_chunks(page, fact_id, text, src, start, "end", ended) VALUES(?,?,?,?,?,?,?)',
                               (name, fid, text, src, start, end, 1 if end else 0))
             con.execute("INSERT INTO wiki_fts(rowid, text, src, page) VALUES(?,?,?,?)", (cur.lastrowid, text, src, name))
+            if rel_pred and rel_target:
+                resolved = store._wiki_resolve(rel_target)
+                dst_name = resolved[0] if resolved else rel_target
+                status = "active" if resolved else "missing"
+                con.execute(
+                    "INSERT OR REPLACE INTO wiki_edges(src_page, src_fact, predicate, dst_page, status) VALUES(?,?,?,?,?)",
+                    (name, fid, rel_pred, dst_name, status),
+                )
         st = os.stat(path)
         con.execute("INSERT OR REPLACE INTO wiki_pages(page, mtime_ns, size) VALUES(?,?,?)", (name, st.st_mtime_ns, st.st_size))
+
+    @staticmethod
+    def _refresh_edge_statuses(con):
+        """새 페이지가 생기거나 사라졌을 때 기존 wiki_edges 의 dst_page 정규화·status 갱신."""
+        rows = con.execute("SELECT src_page, src_fact, predicate, dst_page, status FROM wiki_edges").fetchall()
+        for src_page, src_fact, pred, dst_page, old_status in rows:
+            resolved = store._wiki_resolve(dst_page)
+            new_dst = resolved[0] if resolved else dst_page
+            new_status = "active" if resolved else "missing"
+            if new_dst != dst_page or new_status != old_status:
+                con.execute(
+                    "DELETE FROM wiki_edges WHERE src_page=? AND src_fact=? AND predicate=? AND dst_page=?",
+                    (src_page, src_fact, pred, dst_page),
+                )
+                con.execute(
+                    "INSERT OR REPLACE INTO wiki_edges(src_page, src_fact, predicate, dst_page, status) VALUES(?,?,?,?,?)",
+                    (src_page, src_fact, pred, new_dst, new_status),
+                )
 
     def rebuild(self, wiki_dir=None):
         """모든 페이지를 처음부터 다시 색인"""
@@ -70,10 +104,12 @@ class WikiIndex:
         con = self._connect()
         try:
             con.execute("DELETE FROM wiki_chunks")
+            con.execute("DELETE FROM wiki_edges")
             con.execute("DELETE FROM wiki_pages")
             con.execute("INSERT INTO wiki_fts(wiki_fts) VALUES('delete-all')")
             for name, path in entries:
                 self._index_page(con, name, path)
+            self._refresh_edge_statuses(con)
             con.commit()
         finally:
             con.close()
@@ -124,6 +160,35 @@ class WikiIndex:
             return con.execute("SELECT COUNT(*) FROM wiki_chunks").fetchone()[0]
         finally:
             con.close()
+
+    def edges(self, page=""):
+        """페이지 관련(출발 또는 도착) 또는 전체 wiki_edges 목록. 최신 파일 동기화 후 반환."""
+        self.sync_all()
+        con = self._connect()
+        try:
+            self._refresh_edge_statuses(con)
+            con.commit()
+            q = (page or "").strip()
+            if q:
+                resolved = store._wiki_resolve(q)
+                canonical = resolved[0] if resolved else q
+                low = canonical.lower()
+                rows = con.execute(
+                    "SELECT src_page, src_fact, predicate, dst_page, status FROM wiki_edges "
+                    "WHERE LOWER(src_page)=? OR LOWER(dst_page)=? ORDER BY src_page, src_fact, predicate, dst_page",
+                    (low, low),
+                ).fetchall()
+            else:
+                rows = con.execute(
+                    "SELECT src_page, src_fact, predicate, dst_page, status FROM wiki_edges "
+                    "ORDER BY src_page, src_fact, predicate, dst_page"
+                ).fetchall()
+        finally:
+            con.close()
+        return [
+            {"src_page": r[0], "src_fact": r[1], "predicate": r[2], "dst_page": r[3], "status": r[4]}
+            for r in rows
+        ]
 
     def search(self, query, limit=15):
         """[(ended, -score, page, line)] 현재 사실 먼저. 먼저 바뀐 파일을 자동 재색인"""
