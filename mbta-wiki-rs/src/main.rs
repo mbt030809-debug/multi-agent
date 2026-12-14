@@ -4,22 +4,18 @@ use std::process;
 
 use clap::{Parser, Subcommand};
 
+use mbta_wiki_rs::doc_parser;
+use mbta_wiki_rs::ingest::{self, CommitIngestRequest};
 use mbta_wiki_rs::mcp::{self, WikiContext};
 use mbta_wiki_rs::ontology::Relation;
 use mbta_wiki_rs::router;
 
 fn default_wiki_dir() -> PathBuf {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    home.join(".local/share/mbta/wiki")
+    ingest::default_user_home().join(".local/share/mbta/wiki")
 }
 
 fn default_db_path() -> PathBuf {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    home.join(".local/share/mbta/wiki-index.db")
+    ingest::default_user_home().join(".local/share/mbta/wiki-index.db")
 }
 
 #[derive(Parser, Debug)]
@@ -113,6 +109,21 @@ enum Commands {
 
     /// Rebuild derived SQLite FTS5 index from wiki/ and raw/
     Rebuild,
+
+    /// Parse a document (PDF/PPTX/DOCX/MD/TXT), extract wiki/ontology via Claude Code CLI, and optionally apply
+    Ingest {
+        /// Path to source document
+        file: PathBuf,
+        /// Optional Claude model name (e.g. sonnet, opus, haiku)
+        #[arg(long)]
+        model: Option<String>,
+        /// Apply extracted facts and raw import immediately (default: dry-run preview JSON)
+        #[arg(long, default_value_t = false)]
+        apply: bool,
+        /// Skip calling Claude Code CLI and use local draft preview only
+        #[arg(long, default_value_t = false)]
+        no_claude: bool,
+    },
 }
 
 fn run() -> Result<(), String> {
@@ -188,6 +199,48 @@ fn run() -> Result<(), String> {
         Commands::Rebuild => {
             let out = mcp::rebuild_all(&ctx).map_err(|e| e.to_string())?;
             println!("{}", out);
+        }
+        Commands::Ingest {
+            file,
+            model,
+            apply,
+            no_claude,
+        } => {
+            let doc = doc_parser::parse_file(&file).map_err(|e| e.to_string())?;
+            let existing: Vec<String> = ctx
+                .store
+                .entries()
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect();
+            let preview = if no_claude {
+                ingest::fallback_preview(&doc, model.as_deref(), "CLI --no-claude 옵션으로 로컬 초안 생성".into())
+            } else {
+                ingest::extract_with_claude(&doc, &existing, model.as_deref())
+            };
+            if apply {
+                let raw_dir = ctx
+                    .raw_dir
+                    .clone()
+                    .unwrap_or_else(|| ctx.store.wiki_dir.parent().unwrap_or(&ctx.store.wiki_dir).join("raw"));
+                let req = CommitIngestRequest {
+                    document: preview.document,
+                    facts: preview.facts,
+                    save_raw: true,
+                    rebuild_index: true,
+                };
+                let res = ingest::commit_ingest(&req, &ctx.store.wiki_dir, &raw_dir, &ctx.index.db_path)
+                    .map_err(|e| e.to_string())?;
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&preview).map_err(|e| e.to_string())?
+                );
+            }
         }
     }
     Ok(())

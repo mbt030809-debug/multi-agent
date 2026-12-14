@@ -4,9 +4,8 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use rusqlite::{params, types::Value, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -63,8 +62,12 @@ pub struct WikiIndex {
 
 fn file_mtime_size(path: &Path) -> std::io::Result<(i64, i64)> {
     let meta = fs::metadata(path)?;
-    let mtime_ns = meta.mtime().saturating_mul(1_000_000_000) + meta.mtime_nsec();
-    let size = meta.size() as i64;
+    let mtime_ns = meta
+        .modified()?
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos() as i64;
+    let size = meta.len() as i64;
     Ok((mtime_ns, size))
 }
 

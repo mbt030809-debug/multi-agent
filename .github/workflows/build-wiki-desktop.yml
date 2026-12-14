@@ -1,0 +1,150 @@
+name: Build MbtA Wiki (Linux & Windows CLI/MCP + Tauri GUI)
+
+on:
+  push:
+    branches: ["main", "mbta/**"]
+    paths:
+      - "mbta-wiki-rs/**"
+      - "mbta-wiki-gui/**"
+      - ".github/workflows/build-wiki-desktop.yml"
+  workflow_dispatch:
+
+jobs:
+  build-cli-mcp:
+    name: CLI & MCP (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            label: linux-x86_64
+            bin: mbta-wiki
+          - os: windows-latest
+            label: windows-x86_64
+            bin: mbta-wiki.exe
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: mbta-wiki-rs
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: mbta-wiki-rs
+
+      - name: Run Rust tests
+        run: cargo test
+
+      - name: Build release CLI/MCP binary
+        run: cargo build --release
+
+      - name: Package artifact
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "target/release/${{ matrix.bin }}" "dist/${{ matrix.bin }}"
+          cp README.md dist/README.md
+          ls -lh dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mbta-wiki-cli-${{ matrix.label }}
+          path: mbta-wiki-rs/dist/
+          retention-days: 30
+
+  build-gui-linux:
+    name: Tauri GUI (linux-x86_64)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Tauri v2 Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: taiki-e/install-action@tauri-cli
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            mbta-wiki-rs
+            mbta-wiki-gui/src-tauri
+
+      - name: Build mbta-wiki CLI/MCP side binary
+        working-directory: mbta-wiki-rs
+        run: cargo build --release
+
+      - name: Build Tauri GUI (.deb + binary)
+        working-directory: mbta-wiki-gui/src-tauri
+        run: cargo tauri build --bundles deb
+
+      - name: Package Linux GUI artifact
+        run: |
+          mkdir -p mbta-wiki-gui/dist-linux
+          cp mbta-wiki-gui/src-tauri/target/release/mbta-wiki-gui mbta-wiki-gui/dist-linux/
+          cp mbta-wiki-rs/target/release/mbta-wiki mbta-wiki-gui/dist-linux/
+          cp mbta-wiki-gui/src-tauri/target/release/bundle/deb/*.deb mbta-wiki-gui/dist-linux/ || true
+          cp mbta-wiki-gui/README.md mbta-wiki-gui/dist-linux/
+          ls -lh mbta-wiki-gui/dist-linux/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mbta-wiki-gui-linux-x86_64
+          path: mbta-wiki-gui/dist-linux/
+          retention-days: 30
+
+  build-gui-windows:
+    name: Tauri GUI (windows-x86_64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: taiki-e/install-action@tauri-cli
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            mbta-wiki-rs
+            mbta-wiki-gui/src-tauri
+
+      - name: Build mbta-wiki.exe CLI/MCP side binary
+        working-directory: mbta-wiki-rs
+        run: cargo build --release
+
+      - name: Build Tauri GUI (NSIS installer + exe)
+        working-directory: mbta-wiki-gui/src-tauri
+        run: cargo tauri build --bundles nsis
+
+      - name: Package Windows GUI artifact
+        shell: bash
+        run: |
+          mkdir -p mbta-wiki-gui/dist-windows
+          cp mbta-wiki-gui/src-tauri/target/release/mbta-wiki-gui.exe mbta-wiki-gui/dist-windows/
+          cp mbta-wiki-rs/target/release/mbta-wiki.exe mbta-wiki-gui/dist-windows/
+          cp mbta-wiki-gui/src-tauri/target/release/bundle/nsis/*.exe mbta-wiki-gui/dist-windows/ || true
+          cp mbta-wiki-gui/README.md mbta-wiki-gui/dist-windows/
+          ls -lh mbta-wiki-gui/dist-windows/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mbta-wiki-gui-windows-x86_64
+          path: mbta-wiki-gui/dist-windows/
+          retention-days: 30

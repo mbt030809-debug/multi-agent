@@ -1,0 +1,367 @@
+(() => {
+  const invoke = window.__TAURI__?.core?.invoke;
+  const dialogOpen = window.__TAURI__?.dialog?.open;
+  const getCurrentWebview = window.__TAURI__?.webview?.getCurrentWebview;
+
+  let currentPreview = null;
+  let currentConfig = null;
+
+  const $ = (id) => document.getElementById(id);
+
+  function showStatus(msg, kind = "") {
+    const el = $("ingest-status");
+    el.textContent = msg;
+    el.className = "status-banner " + kind;
+    el.classList.remove("hidden");
+  }
+
+  function escapeHtml(s) {
+    return String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  // Tab navigation
+  document.querySelectorAll(".nav-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".nav-btn").forEach((b) => b.classList.remove("active"));
+      document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
+      btn.classList.add("active");
+      const tab = btn.dataset.tab;
+      $("tab-" + tab).classList.add("active");
+      if (tab === "wiki") loadWikiList();
+      if (tab === "settings") refreshMcpSnippet();
+    });
+  });
+
+  async function init() {
+    if (!invoke) {
+      showStatus("Tauri 런타임이 감지되지 않았습니다. 데스크톱 앱으로 실행하세요.", "warn");
+      return;
+    }
+
+    currentConfig = await invoke("get_config");
+    $("cfg-wiki-dir").value = currentConfig.wiki_dir;
+    $("cfg-raw-dir").value = currentConfig.raw_dir;
+    $("cfg-db-path").value = currentConfig.db_path;
+    $("cfg-claude-model").value = currentConfig.claude_model || "";
+    refreshMcpSnippet();
+
+    try {
+      const status = await invoke("check_claude_cli");
+      const pill = $("claude-pill");
+      if (status.available) {
+        pill.textContent = `Claude CLI 연결됨 (${status.version || status.binary})`;
+        pill.className = "pill pill-ok";
+      } else {
+        pill.textContent = "Claude CLI 미설치 (로컬 초안 가능)";
+        pill.className = "pill pill-warn";
+      }
+    } catch {
+      $("claude-pill").textContent = "Claude CLI 확인 실패";
+    }
+
+    // Native Tauri v2 file drag & drop
+    if (getCurrentWebview) {
+      const dropzone = $("dropzone");
+      try {
+        await getCurrentWebview().onDragDropEvent((event) => {
+          const payload = event.payload;
+          if (payload.type === "over" || payload.type === "enter") {
+            dropzone.classList.add("dragover");
+          } else if (payload.type === "leave") {
+            dropzone.classList.remove("dragover");
+          } else if (payload.type === "drop") {
+            dropzone.classList.remove("dragover");
+            const paths = payload.paths || [];
+            if (paths.length > 0) {
+              handleDocumentPath(paths[0]);
+            }
+          }
+        });
+      } catch (e) {
+        console.warn("dragDrop listener error:", e);
+      }
+    }
+  }
+
+  async function handleDocumentPath(filePath) {
+    showStatus(`문서 파싱 중: ${filePath}`, "");
+    $("preview-panel").classList.add("hidden");
+    try {
+      const doc = await invoke("parse_document", { path: filePath });
+      const useClaude = $("ingest-use-claude").checked;
+      const model = $("ingest-model").value || null;
+      showStatus(
+        useClaude
+          ? `파싱 완료(${doc.char_count}자). Claude Code 모델로 위키·온톨로지 추출 중...`
+          : `파싱 완료(${doc.char_count}자). 로컬 초안 생성 중...`,
+        ""
+      );
+      const preview = await invoke("extract_document_with_claude", {
+        doc,
+        model,
+        useClaude,
+      });
+      currentPreview = preview;
+      renderPreview(preview);
+      if (preview.warning) {
+        showStatus(preview.warning, "warn");
+      } else {
+        showStatus("추출 완료! 아래 미리보기를 확인·편집한 뒤 반영 버튼을 눌러주세요.", "ok");
+      }
+    } catch (e) {
+      showStatus(`문서 처리 오류: ${e}`, "err");
+    }
+  }
+
+  function renderPreview(preview) {
+    const doc = preview.document;
+    $("doc-title").textContent = doc.title;
+    $("doc-meta").textContent = `${doc.source_path} · ${doc.units} 단위 · ${doc.char_count.toLocaleString()}자`;
+    $("doc-format-badge").textContent = doc.format.toUpperCase();
+    $("claude-used-badge").textContent = preview.used_claude ? "Claude 추출" : "로컬 초안";
+    $("doc-summary").textContent = preview.summary || "(요약 없음)";
+    $("doc-raw-preview").textContent = doc.markdown.slice(0, 12000);
+
+    renderFactsEditor();
+    $("preview-panel").classList.remove("hidden");
+  }
+
+  function renderFactsEditor() {
+    const container = $("facts-editor");
+    container.innerHTML = "";
+    const facts = currentPreview?.facts || [];
+    if (facts.length === 0) {
+      container.innerHTML = `<div class="muted">추출된 사실이 없습니다. '+ 행 추가'로 직접 입력하거나 raw/ 원문만 저장할 수 있습니다.</div>`;
+      return;
+    }
+
+    facts.forEach((f, idx) => {
+      const row = document.createElement("div");
+      row.className = "fact-row";
+      row.innerHTML = `
+        <input type="checkbox" ${f.selected ? "checked" : ""} data-k="selected" />
+        <input class="input" type="text" value="${escapeHtml(f.page)}" placeholder="projects/이름" data-k="page" />
+        <input class="input" type="text" value="${escapeHtml(f.fact)}" placeholder="핵심 사실 한 줄" data-k="fact" />
+        <input class="input" type="text" value="${escapeHtml(f.relation || "")}" placeholder="예: part_of -> projects/MbtA" data-k="relation" />
+        <button class="fact-del" title="삭제">×</button>
+      `;
+      row.querySelectorAll("input").forEach((inp) => {
+        inp.addEventListener("input", () => {
+          const k = inp.dataset.k;
+          if (k === "selected") f.selected = inp.checked;
+          else if (k === "relation") f.relation = inp.value.trim() || null;
+          else f[k] = inp.value;
+        });
+      });
+      row.querySelector(".fact-del").addEventListener("click", () => {
+        currentPreview.facts.splice(idx, 1);
+        renderFactsEditor();
+      });
+      container.appendChild(row);
+    });
+  }
+
+  $("btn-pick-file").addEventListener("click", async () => {
+    if (!dialogOpen) return;
+    const selected = await dialogOpen({
+      multiple: false,
+      filters: [{ name: "문서 파일", extensions: ["pdf", "pptx", "docx", "md", "markdown", "txt"] }],
+    });
+    if (typeof selected === "string" && selected) {
+      handleDocumentPath(selected);
+    }
+  });
+
+  $("btn-add-fact").addEventListener("click", () => {
+    if (!currentPreview) return;
+    currentPreview.facts.push({
+      page: currentPreview.suggested_page || "concepts/note",
+      fact: "",
+      source: `${currentPreview.document.title}.${currentPreview.document.format}`,
+      relation: null,
+      selected: true,
+    });
+    renderFactsEditor();
+  });
+
+  $("btn-commit-ingest").addEventListener("click", async () => {
+    if (!currentPreview) return;
+    const btn = $("btn-commit-ingest");
+    btn.disabled = true;
+    showStatus("위키 기록 · raw/ 저장 · SQLite FTS5 인덱스 재색인 중...", "");
+    try {
+      const res = await invoke("commit_ingest_preview", {
+        req: {
+          document: currentPreview.document,
+          facts: currentPreview.facts,
+          save_raw: $("opt-save-raw").checked,
+          rebuild_index: $("opt-rebuild").checked,
+        },
+      });
+      const errNote = res.errors.length ? ` · 오류 ${res.errors.length}건` : "";
+      showStatus(
+        `반영 완료! 위키 ${res.recorded_ids.length}건 기록 · wiki 청크 ${res.indexed_wiki_chunks} · raw 청크 ${res.indexed_raw_chunks}${errNote}`,
+        res.errors.length ? "warn" : "ok"
+      );
+    } catch (e) {
+      showStatus(`반영 실패: ${e}`, "err");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // Search tab
+  async function runSearch() {
+    const query = $("search-input").value.trim();
+    if (!query) return;
+    const mode = $("search-mode").value;
+    try {
+      const res = await invoke("wiki_search", { query, mode, limit: 20 });
+      const routeBar = $("search-route-bar");
+      routeBar.textContent = `라우팅 경로: [${res.route}] · 위키 ${res.hits.length}건 · 관계 ${res.edges.length}건 · raw 원문 ${res.raw_hits.length}건`;
+      routeBar.classList.remove("hidden");
+
+      const box = $("search-results");
+      box.innerHTML = "";
+      res.hits.forEach((h) => {
+        const card = document.createElement("div");
+        card.className = "result-card";
+        card.innerHTML = `<div class="result-title">${escapeHtml(h.page)}</div><div>${escapeHtml(h.line)}</div>`;
+        box.appendChild(card);
+      });
+      if (res.edges.length > 0) {
+        const card = document.createElement("div");
+        card.className = "result-card";
+        card.innerHTML = `<div class="result-title">온톨로지 관계 (${res.edges.length})</div>` +
+          res.edges.map((e) => `<div class="rel-line">${escapeHtml(e.src_page)} --${escapeHtml(e.predicate)}--> ${escapeHtml(e.dst_page)} (${escapeHtml(e.status)})</div>`).join("");
+        box.appendChild(card);
+      }
+      res.raw_hits.forEach((r) => {
+        const card = document.createElement("div");
+        card.className = "result-card";
+        card.innerHTML = `<div class="result-title">[RAW] ${escapeHtml(r.rel_path)} #${r.chunk_idx}</div><div>${escapeHtml(r.snippet)}</div>`;
+        box.appendChild(card);
+      });
+      if (!res.hits.length && !res.edges.length && !res.raw_hits.length) {
+        box.innerHTML = `<div class="muted">검색 결과가 없습니다.</div>`;
+      }
+    } catch (e) {
+      $("search-results").innerHTML = `<div class="status-banner err">검색 오류: ${escapeHtml(e)}</div>`;
+    }
+  }
+
+  $("btn-search").addEventListener("click", runSearch);
+  $("search-input").addEventListener("keydown", (e) => { if (e.key === "Enter") runSearch(); });
+
+  // Wiki tab
+  async function loadWikiList() {
+    try {
+      const items = await invoke("wiki_list");
+      const list = $("wiki-list");
+      list.innerHTML = "";
+      if (!items.length) {
+        list.innerHTML = `<div class="muted">위키 페이지가 아직 없습니다. 문서를 넣어 첫 페이지를 만들어보세요.</div>`;
+        return;
+      }
+      items.forEach((item) => {
+        const div = document.createElement("div");
+        div.className = "wiki-item";
+        div.innerHTML = `
+          <div class="wiki-item-name">${escapeHtml(item.name)}</div>
+          <div class="wiki-item-meta">${escapeHtml(item.class)} · 활성 ${item.active_facts} · 종료 ${item.ended_facts}</div>
+        `;
+        div.addEventListener("click", () => {
+          list.querySelectorAll(".wiki-item").forEach((el) => el.classList.remove("active"));
+          div.classList.add("active");
+          loadWikiPage(item.name);
+        });
+        list.appendChild(div);
+      });
+    } catch (e) {
+      $("wiki-list").innerHTML = `<div class="muted">목록 오류: ${escapeHtml(e)}</div>`;
+    }
+  }
+
+  async function loadWikiPage(name) {
+    try {
+      const p = await invoke("wiki_page", { name });
+      const detail = $("wiki-detail");
+      const factsHtml = p.facts.map((f) => `
+        <div class="result-card" style="margin-bottom:8px;">
+          <div class="${f.end ? "ended-fact" : ""}"><b>[${escapeHtml(f.id)}]</b> ${escapeHtml(f.text)}</div>
+          <div class="muted" style="margin-top:4px;">출처: ${escapeHtml(f.source)} · ${escapeHtml(f.start)}${f.end ? " ~ " + escapeHtml(f.end) : ""}</div>
+          ${f.relation ? `<div class="rel-line">관계: ${escapeHtml(f.relation)}</div>` : ""}
+        </div>
+      `).join("");
+      const backlinksHtml = p.backlinks.length
+        ? `<div class="muted" style="margin-top:10px;">역링크: ${p.backlinks.map(escapeHtml).join(", ")}</div>`
+        : "";
+      detail.innerHTML = `
+        <div class="card-row">
+          <h2>${escapeHtml(p.name)}</h2>
+          <span class="badge badge-accent">${escapeHtml(p.class)}</span>
+        </div>
+        ${factsHtml || '<div class="muted">기록된 사실이 없습니다.</div>'}
+        ${backlinksHtml}
+      `;
+    } catch (e) {
+      $("wiki-detail").innerHTML = `<div class="status-banner err">${escapeHtml(e)}</div>`;
+    }
+  }
+
+  $("btn-refresh-wiki").addEventListener("click", loadWikiList);
+
+  // Settings & MCP
+  function refreshMcpSnippet() {
+    const w = $("cfg-wiki-dir").value.trim() || "/path/to/wiki";
+    const r = $("cfg-raw-dir").value.trim() || "/path/to/raw";
+    const d = $("cfg-db-path").value.trim() || "/path/to/wiki-index.db";
+    const isWin = navigator.userAgent.includes("Windows");
+    const bin = isWin ? "mbta-wiki.exe" : "mbta-wiki";
+    $("mcp-cmd-box").textContent =
+      `claude mcp add mbta-wiki -- ${bin} --wiki-dir "${w}" --raw-dir "${r}" --db "${d}" mcp`;
+  }
+
+  $("btn-save-cfg").addEventListener("click", async () => {
+    const cfg = {
+      wiki_dir: $("cfg-wiki-dir").value.trim(),
+      raw_dir: $("cfg-raw-dir").value.trim(),
+      db_path: $("cfg-db-path").value.trim(),
+      claude_model: $("cfg-claude-model").value.trim(),
+    };
+    try {
+      currentConfig = await invoke("save_config", { cfg });
+      $("cfg-saved-msg").textContent = "저장되었습니다.";
+      refreshMcpSnippet();
+    } catch (e) {
+      $("cfg-saved-msg").textContent = `저장 실패: ${e}`;
+    }
+  });
+
+  $("btn-copy-mcp").addEventListener("click", async () => {
+    await navigator.clipboard.writeText($("mcp-cmd-box").textContent);
+    $("btn-copy-mcp").textContent = "복사됨!";
+    setTimeout(() => ($("btn-copy-mcp").textContent = "명령어 복사"), 1500);
+  });
+
+  $("btn-quick-rebuild").addEventListener("click", async () => {
+    const btn = $("btn-quick-rebuild");
+    btn.disabled = true;
+    btn.textContent = "재색인 중...";
+    try {
+      const s = await invoke("wiki_rebuild");
+      btn.textContent = `완료 (${s.wiki_chunks}/${s.raw_chunks})`;
+      setTimeout(() => (btn.textContent = "인덱스 재색인"), 2200);
+    } catch {
+      btn.textContent = "재색인 실패";
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  init();
+})();

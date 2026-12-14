@@ -1,0 +1,19 @@
+[package]
+name = "mbta-wiki-gui"
+version = "0.1.0"
+edition = "2021"
+description = "Cross-platform (Linux/Windows) Tauri v2 GUI for MbtA Wiki + Ontology + Scoped RAG + Claude Code Document Ingestion"
+
+[lib]
+name = "mbta_wiki_gui_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+mbta-wiki-rs = { path = "../../mbta-wiki-rs" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"

@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,6 +11,7 @@ use std::sync::OnceLock;
 
 use chrono::Local;
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use crate::error::{Result, WikiError};
@@ -29,7 +31,7 @@ pub struct ParsedFact {
     pub rel_target: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchHit {
     pub ended: bool,
     pub neg_score: i64,
@@ -314,10 +316,13 @@ impl WikiStore {
             .create(true)
             .append(true)
             .open(&self.lock_file)?;
-        // Exclusive flock; automatically released when lock_fh is dropped.
-        let rc = unsafe { libc::flock(lock_fh.as_raw_fd(), libc::LOCK_EX) };
-        if rc != 0 {
-            return Err(WikiError::Io(std::io::Error::last_os_error()));
+        // Exclusive flock on Unix; automatically released when lock_fh is dropped.
+        #[cfg(unix)]
+        {
+            let rc = unsafe { libc::flock(lock_fh.as_raw_fd(), libc::LOCK_EX) };
+            if rc != 0 {
+                return Err(WikiError::Io(std::io::Error::last_os_error()));
+            }
         }
 
         let mut lines: Vec<String> = match fs::read_to_string(&path) {

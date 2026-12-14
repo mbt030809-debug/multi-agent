@@ -1,5 +1,7 @@
+pub mod doc_parser;
 pub mod error;
 pub mod index;
+pub mod ingest;
 pub mod mcp;
 pub mod ontology;
 pub mod raw;
