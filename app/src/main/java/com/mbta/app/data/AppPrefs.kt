@@ -15,6 +15,7 @@ object AppPrefs {
     private const val KEY_RAW_VIEW = "raw_view_enabled"
     private const val KEY_IDLE_COMPACT_ENABLED = "idle_compact_enabled"
     private const val KEY_IDLE_COMPACT_MINUTES = "idle_compact_minutes"
+    private const val KEY_IDLE_COMPACT_MIN_TOKENS_K = "idle_compact_min_tokens_k"
     private const val KEY_FLOW_COLLAPSED = "flow_chart_collapsed_folders"
     /** 개발자 · adb 진단 켜짐 키 (진단 장치가 값 변화를 바로 알아챔) */
     const val KEY_DEBUG_DIAG = "debug_adb_diag"
@@ -93,6 +94,15 @@ object AppPrefs {
     fun setIdleCompactMinutes(context: Context, minutes: Int) {
         context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_IDLE_COMPACT_MINUTES, minutes.coerceIn(5, 180)).apply()
     }
+    /** 유휴 자동 컴팩트 최소 컨텍스트 크기(K 토큰 단위, 기본 30K, 0이면 크기 제한 없음) */
+    fun getIdleCompactMinTokensK(context: Context): Int =
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getInt(KEY_IDLE_COMPACT_MIN_TOKENS_K, 30).coerceIn(0, 1000)
+    fun setIdleCompactMinTokensK(context: Context, k: Int) {
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_IDLE_COMPACT_MIN_TOKENS_K, k.coerceIn(0, 1000)).apply()
+    }
+    /** 유휴 자동 컴팩트 최소 컨텍스트 크기(토큰 단위, 0이면 크기 제한 없음) */
+    fun getIdleCompactMinTokens(context: Context): Long =
+        getIdleCompactMinTokensK(context).toLong() * 1_000L
 
     fun isOrchV2Allowed(context: Context): Boolean =
         context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ORCH_V2_ALLOWED, false)

@@ -181,4 +181,72 @@ class SessionCompactorTest {
         assertTrue(f.session.messages.first().id.startsWith(ContextCompaction.COMPACT_ID_PREFIX))
         assertEquals(null, ContextCompaction.nextIdleCompactAtMs(f.repo.sessions, now, idleMs, emptySet()))
     }
+
+    @Test
+    fun compactIdleRespectsMinTokensThreshold() = runBlocking {
+        val remote = AiConnection(id = "r", name = "Claude Code", kind = ConnectionKind.REMOTE_CONTROL)
+        val f = Fixture(this, remote, remote)
+        val now = 20_000_000L
+        val idleMs = 55 * 60_000L
+        val minTokens = ContextCompaction.minTokensFromK(30)
+
+        val smallTalk = (1..4).map { i ->
+            ChatMessage(
+                id = "sm$i",
+                role = if (i % 2 == 1) MessageRole.USER else MessageRole.ASSISTANT,
+                content = "a".repeat(3_000),
+                timestamp = now - idleMs - 5_000L + i
+            )
+        }
+        f.repo.updateSession("s") { it.copy(messages = smallTalk, cliSessionId = "cli-small") }
+        assertTrue(f.compactor.compactIdle(now, idleMs, minTokens).isEmpty())
+
+        val largeTalk = (1..4).map { i ->
+            ChatMessage(
+                id = "lg$i",
+                role = if (i % 2 == 1) MessageRole.USER else MessageRole.ASSISTANT,
+                content = "a".repeat(25_000),
+                timestamp = now - idleMs - 5_000L + i
+            )
+        }
+        f.repo.updateSession("s") { it.copy(messages = largeTalk, cliSessionId = "cli-large") }
+        val jobs = f.compactor.compactIdle(now, idleMs, minTokens)
+        assertEquals(1, jobs.size)
+        until { f.direct.replies.size == 1 }
+        f.direct.replies[0].complete(AgentReply("30K 이상 요약"))
+        jobs.forEach { it.join() }
+        assertTrue(f.session.messages.first().id.startsWith(ContextCompaction.COMPACT_ID_PREFIX))
+    }
+
+    @Test
+    fun syncCompactedFromStorageMergesHeadlessResultWithoutOverwritingBusySessions() {
+        val s1 = AgentSession(id = "s1", projectId = "p", title = "1", messages = talk, cliSessionId = "cli-1")
+        val s2 = AgentSession(id = "s2", projectId = "p", title = "2", messages = talk, cliSessionId = "cli-2")
+        val storage = FakeStorage(listOf(s1, s2))
+        val uiRepo = SessionRepository(storage, restoreInterrupted = false)
+
+        // 백그라운드 헤드리스 저장소가 s1, s2 를 압축해 디스크에 저장한 상황 시뮬레이션
+        val compactedMsg = ChatMessage(
+            id = "${ContextCompaction.COMPACT_ID_PREFIX}999999",
+            role = MessageRole.ASSISTANT,
+            content = "헤드리스 요약"
+        )
+        storage.saveSessions(
+            listOf(
+                s1.copy(messages = listOf(compactedMsg) + talk.takeLast(2), cliSessionId = "", freshConversation = true),
+                s2.copy(messages = listOf(compactedMsg) + talk.takeLast(2), cliSessionId = "", freshConversation = true)
+            )
+        )
+
+        // s2 는 포그라운드에서 실행 중(busy)이므로 덮어쓰지 않고 s1 만 동기화되어야 함
+        val synced = uiRepo.syncCompactedFromStorage(compactedIds = setOf("s1", "s2"), busyIds = setOf("s2"))
+        assertEquals(1, synced)
+        val uiS1 = uiRepo.sessions.first { it.id == "s1" }
+        val uiS2 = uiRepo.sessions.first { it.id == "s2" }
+        assertTrue(uiS1.messages.first().id.startsWith(ContextCompaction.COMPACT_ID_PREFIX))
+        assertTrue(uiS1.freshConversation)
+        assertEquals("", uiS1.cliSessionId)
+        assertEquals(talk, uiS2.messages)
+        assertEquals("cli-2", uiS2.cliSessionId)
+    }
 }

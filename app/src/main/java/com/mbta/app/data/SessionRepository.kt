@@ -2,6 +2,7 @@ package com.mbta.app.data
 
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
+import com.mbta.app.chat.ContextCompaction
 import com.mbta.app.model.InterruptedMessages
 import com.mbta.app.model.tidiedSupersededFailures
 import com.mbta.app.model.AgentSession
@@ -22,8 +23,11 @@ interface SessionStorage {
  * - updateUnsaved / updateSessionUnsaved: 상태만 바꾸고 저장하지 않음 (기존 코드가 저장하지 않던 곳)
  * - save: 변경과 저장이 떨어져 있어 위 함수로 묶을 수 없을 때만 쓴다
  */
-class SessionRepository(private val storage: SessionStorage) {
-    private val restored = restore()
+class SessionRepository(
+    private val storage: SessionStorage,
+    restoreInterrupted: Boolean = true
+) {
+    private val restored = if (restoreInterrupted) restore() else (storage.loadSessions() to 0)
     private val _sessions = mutableStateOf(restored.first)
     /** 앱을 켤 때 정리한 낡은 흐름도 실패·정지 기록 수 (화면이 한 번 알림) */
     val tidiedOnRestore: Int = restored.second
@@ -50,6 +54,46 @@ class SessionRepository(private val storage: SessionStorage) {
 
     fun save() {
         storage.saveSessions(_sessions.value)
+    }
+
+    /**
+     * 헤드리스 백그라운드 압축이 저장소에 반영한 세션 결과를 현재 메모리 상태에 동기화한다.
+     * 실행 중인 세션([busyIds])이나 압축되지 않은 세션은 덮어쓰지 않는다.
+     */
+    fun syncCompactedFromStorage(
+        compactedIds: Set<String> = emptySet(),
+        busyIds: Set<String> = emptySet()
+    ): Int {
+        val storedById = storage.loadSessions().associateBy { it.id }
+        if (storedById.isEmpty()) return 0
+        var synced = 0
+        val merged = _sessions.value.map { local ->
+            if (local.id in busyIds) return@map local
+            val stored = storedById[local.id] ?: return@map local
+            if ((local.id in compactedIds || hasNewerCompaction(stored, local)) && stored != local) {
+                synced++
+                stored
+            } else {
+                local
+            }
+        }
+        if (synced > 0) {
+            _sessions.value = merged
+        }
+        return synced
+    }
+
+    private fun latestCompactTimestamp(session: AgentSession): Long {
+        val id = session.messages.lastOrNull { it.id.startsWith(ContextCompaction.COMPACT_ID_PREFIX) }?.id
+            ?: return -1L
+        return id.removePrefix(ContextCompaction.COMPACT_ID_PREFIX).toLongOrNull() ?: 0L
+    }
+
+    private fun hasNewerCompaction(stored: AgentSession, local: AgentSession): Boolean {
+        val storedTs = latestCompactTimestamp(stored)
+        if (storedTs < 0L) return false
+        val localTs = latestCompactTimestamp(local)
+        return storedTs > localTs
     }
 
     /** 화면을 새로 만든 시점에는 실행 중인 작업이 없으므로, 남아 있는 진행 표시는 중단된 것 */

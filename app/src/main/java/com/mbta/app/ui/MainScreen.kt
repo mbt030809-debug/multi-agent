@@ -634,20 +634,30 @@ fun MainScreen(
 
     var idleCompactEnabled by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isIdleCompactEnabled(context)) }
     var idleCompactMinutes by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getIdleCompactMinutes(context)) }
+    var idleCompactMinTokensK by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getIdleCompactMinTokensK(context)) }
     DisposableEffect(context) {
         val prefs = com.mbta.app.data.AppPrefs.uiPrefs(context)
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
             idleCompactEnabled = com.mbta.app.data.AppPrefs.isIdleCompactEnabled(context)
             idleCompactMinutes = com.mbta.app.data.AppPrefs.getIdleCompactMinutes(context)
+            idleCompactMinTokensK = com.mbta.app.data.AppPrefs.getIdleCompactMinTokensK(context)
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
+    fun syncHeadlessCompactedSessions(compactedIds: Set<String> = emptySet()) {
+        val pendingIds = compactedIds + com.mbta.app.service.IdleCompactScheduler.consumePendingHeadlessCompactedIds()
+        val busyIds = sendingMap.filterValues { it }.keys
+        sessionRepo.syncCompactedFromStorage(compactedIds = pendingIds, busyIds = busyIds)
+    }
+
     fun triggerIdleCompactIfDue() {
         if (!com.mbta.app.data.AppPrefs.isIdleCompactEnabled(context)) return
+        if (com.mbta.app.service.IdleCompactScheduler.isHeadlessRunning) return
         val idleMs = com.mbta.app.data.AppPrefs.getIdleCompactMinutes(context) * 60_000L
-        val jobs = sessionCompactor.compactIdle(System.currentTimeMillis(), idleMs)
+        val minTokens = com.mbta.app.data.AppPrefs.getIdleCompactMinTokens(context)
+        val jobs = sessionCompactor.compactIdle(System.currentTimeMillis(), idleMs, minTokens)
         if (jobs.isEmpty()) return
         com.mbta.app.service.AgentKeepAliveService.start(context, "유휴 세션 ${jobs.size}개 자동 컴팩트 중...")
         scope.launch {
@@ -661,31 +671,65 @@ fun MainScreen(
         }
     }
 
-    DisposableEffect(Unit) {
-        com.mbta.app.service.IdleCompactScheduler.registerHandler {
-            scope.launch { triggerIdleCompactIfDue() }
+    val idleLifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    val latestTriggerIdleCompact by rememberUpdatedState { triggerIdleCompactIfDue() }
+    val latestSyncHeadlessCompacted by rememberUpdatedState { ids: Set<String> -> syncHeadlessCompactedSessions(ids) }
+    DisposableEffect(idleLifecycleOwner) {
+        fun registerForegroundHandler() {
+            com.mbta.app.service.IdleCompactScheduler.registerHandler {
+                scope.launch { latestTriggerIdleCompact() }
+            }
         }
-        onDispose { com.mbta.app.service.IdleCompactScheduler.registerHandler(null) }
+        com.mbta.app.service.IdleCompactScheduler.registerHeadlessCompactedListener { ids ->
+            scope.launch { latestSyncHeadlessCompacted(ids) }
+        }
+        if (idleLifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            registerForegroundHandler()
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> registerForegroundHandler()
+                Lifecycle.Event.ON_RESUME -> {
+                    latestSyncHeadlessCompacted(emptySet())
+                    registerForegroundHandler()
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    // 백그라운드 진입 즉시 포그라운드 핸들러를 해제해 알람이 헤드리스 포그라운드 서비스로 실행되게 함
+                    com.mbta.app.service.IdleCompactScheduler.registerHandler(null)
+                }
+                else -> Unit
+            }
+        }
+        idleLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            idleLifecycleOwner.lifecycle.removeObserver(observer)
+            com.mbta.app.service.IdleCompactScheduler.registerHandler(null)
+            com.mbta.app.service.IdleCompactScheduler.registerHeadlessCompactedListener(null)
+        }
     }
 
     val idleBusyKey = sendingMap.filterValues { it }.keys.sorted()
-    val idleActivityKey = sessions.map { "${it.id}:${it.archived}:${it.messages.size}:${it.lastActivityTimestamp()}" }
-    LaunchedEffect(idleCompactEnabled, idleCompactMinutes, idleBusyKey, idleActivityKey) {
+    val idleActivityKey = sessions.map {
+        "${it.id}:${it.archived}:${it.pendingRequestId.isNotBlank()}:${it.messages.size}:${com.mbta.app.chat.ContextCompaction.estimateTokens(it.messages)}:${it.lastActivityTimestamp()}"
+    }
+    LaunchedEffect(idleCompactEnabled, idleCompactMinutes, idleCompactMinTokensK, idleBusyKey, idleActivityKey, isAppForegroundState) {
         if (!idleCompactEnabled) {
             com.mbta.app.service.IdleCompactScheduler.cancel(context)
             return@LaunchedEffect
         }
         val now = System.currentTimeMillis()
         val idleMs = idleCompactMinutes * 60_000L
+        val minTokens = com.mbta.app.chat.ContextCompaction.minTokensFromK(idleCompactMinTokensK)
         val nextAt = com.mbta.app.chat.ContextCompaction.nextIdleCompactAtMs(
             sessions = sessions,
             nowMs = now,
             idleMs = idleMs,
-            busyIds = idleBusyKey.toSet()
+            busyIds = idleBusyKey.toSet(),
+            minTokens = minTokens
         )
         when {
             nextAt == null -> com.mbta.app.service.IdleCompactScheduler.cancel(context)
-            nextAt <= now -> triggerIdleCompactIfDue()
+            nextAt <= now && isAppForegroundState -> triggerIdleCompactIfDue()
             else -> com.mbta.app.service.IdleCompactScheduler.schedule(context, nextAt)
         }
     }
@@ -1297,6 +1341,7 @@ fun MainScreen(
             }
             if (event == Lifecycle.Event.ON_RESUME) {
                 isAppForegroundState = true
+                syncHeadlessCompactedSessions()
                 webHost.restartStallClocks()
                 if (first || stoppedAt > 0L) returnCount++
                 first = false

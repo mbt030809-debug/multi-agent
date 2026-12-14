@@ -33,50 +33,75 @@ internal object IdleCompactRunner {
     }
 
     suspend fun runHeadless(context: Context, scope: CoroutineScope): Int {
-        if (!AppPrefs.isIdleCompactEnabled(context)) return 0
         val appCtx = context.applicationContext
-        val store = WorkspaceStore(appCtx)
-        val connections = store.loadConnections().filter { it.enabled }
-        val directConnections = connections.filter { !it.usesHiddenWebBridge() && it.kind != ConnectionKind.TERMUX_CLI }
-        val projects = store.loadProjects()
-        val repo = SessionRepository(store)
-        val state = ChatRunState()
-        val gateway = AgentGateway(HeadlessNoWebPort, AppDirectPort())
+        if (!AppPrefs.isIdleCompactEnabled(appCtx)) return 0
+        IdleCompactScheduler.setHeadlessRunning(true)
+        try {
+            val store = WorkspaceStore(appCtx)
+            val connections = store.loadConnections().filter { it.enabled }
+            val directConnections = connections.filter { !it.usesHiddenWebBridge() && it.kind != ConnectionKind.TERMUX_CLI }
+            val projects = store.loadProjects()
+            val repo = SessionRepository(store, restoreInterrupted = false)
+            val state = ChatRunState()
+            val gateway = AgentGateway(HeadlessNoWebPort, AppDirectPort())
 
-        val compactor = SessionCompactor(
-            repo = repo,
-            state = state,
-            gateway = gateway,
-            scope = scope,
-            connectionFor = { sess ->
-                directConnections.find { it.id == sess.connectionId }
-                    ?: directConnections.firstOrNull()
-            },
-            workDirFor = { sess ->
-                sess.worktreePath.ifBlank {
-                    projects.find { it.id == sess.projectId }?.workDir ?: sess.workDir
+            val compactor = SessionCompactor(
+                repo = repo,
+                state = state,
+                gateway = gateway,
+                scope = scope,
+                connectionFor = { sess ->
+                    directConnections.find { it.id == sess.connectionId }
+                        ?: directConnections.firstOrNull()
+                },
+                workDirFor = { sess ->
+                    sess.worktreePath.ifBlank {
+                        projects.find { it.id == sess.projectId }?.workDir ?: sess.workDir
+                    }
+                },
+                toast = { _, _ -> }
+            )
+
+            val now = System.currentTimeMillis()
+            val idleMs = AppPrefs.getIdleCompactMinutes(appCtx) * 60_000L
+            val minTokens = AppPrefs.getIdleCompactMinTokens(appCtx)
+            val beforeFirstMsgIds = repo.sessions.associate { it.id to it.messages.firstOrNull()?.id }
+            val jobs = compactor.compactIdle(now, idleMs, minTokens)
+            jobs.forEach { it.join() }
+
+            val compactedIds = repo.sessions.mapNotNull { sess ->
+                val afterFirstId = sess.messages.firstOrNull()?.id
+                if (afterFirstId != null &&
+                    afterFirstId.startsWith(ContextCompaction.COMPACT_ID_PREFIX) &&
+                    afterFirstId != beforeFirstMsgIds[sess.id]
+                ) {
+                    sess.id
+                } else {
+                    null
                 }
-            },
-            toast = { _, _ -> }
-        )
+            }.toSet()
+            if (compactedIds.isNotEmpty()) {
+                IdleCompactScheduler.notifyHeadlessCompacted(compactedIds)
+            }
 
-        val now = System.currentTimeMillis()
-        val idleMs = AppPrefs.getIdleCompactMinutes(appCtx) * 60_000L
-        val jobs = compactor.compactIdle(now, idleMs)
-        jobs.forEach { it.join() }
-
-        // 다음 유휴 세션이 남아 있으면 후속 알람 예약
-        val nextAt = ContextCompaction.nextIdleCompactAtMs(
-            sessions = repo.sessions,
-            nowMs = System.currentTimeMillis(),
-            idleMs = idleMs,
-            busyIds = emptySet()
-        )
-        if (nextAt != null && nextAt > System.currentTimeMillis()) {
-            IdleCompactScheduler.schedule(appCtx, nextAt)
-        } else if (nextAt == null) {
-            IdleCompactScheduler.cancel(appCtx)
+            // 다음 유휴 세션이 남아 있으면 후속 알람 예약 (실패로 아직 due 상태면 재시도 백오프 적용)
+            val afterNow = System.currentTimeMillis()
+            val nextAt = ContextCompaction.nextIdleCompactAtMs(
+                sessions = repo.sessions,
+                nowMs = afterNow,
+                idleMs = idleMs,
+                busyIds = emptySet(),
+                minTokens = minTokens
+            )
+            val followUpAt = IdleCompactScheduler.resolveFollowUpTriggerAtMs(nextAt, afterNow)
+            if (followUpAt != null) {
+                IdleCompactScheduler.schedule(appCtx, followUpAt, force = true)
+            } else {
+                IdleCompactScheduler.cancel(appCtx)
+            }
+            return compactedIds.size
+        } finally {
+            IdleCompactScheduler.setHeadlessRunning(false)
         }
-        return jobs.size
     }
 }

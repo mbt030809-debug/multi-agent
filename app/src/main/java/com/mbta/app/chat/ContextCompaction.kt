@@ -73,13 +73,27 @@ object ContextCompaction {
 4. **남은 작업 / 미검증 항목**
     """.trimIndent()
 
-    /** 유휴 자동 컴팩트 대상 후보인지 판정 (시간 조건 제외) */
-    fun isIdleCompactCandidate(sess: AgentSession, busyIds: Set<String>): Boolean {
-        if (sess.archived || sess.id in busyIds) return false
+    /** K 토큰 설정값을 토큰 수로 변환 (0 이하이면 0 = 크기 제한 없음) */
+    fun minTokensFromK(minTokensK: Int): Long = minTokensK.coerceAtLeast(0).toLong() * 1_000L
+
+    /** 세션 상단 배지(`대화 XXK`)와 동일한 공식으로 활성 대화 컨텍스트 토큰 추정치를 계산 */
+    fun estimateTokens(messages: List<ChatMessage>): Long =
+        messages.asSequence()
+            .filterNot { it.id.startsWith(IMPORTED_ID_PREFIX) }
+            .sumOf { (it.content.length / 3L).coerceAtLeast(0L) }
+
+    /** 유휴 자동 컴팩트 대상 후보인지 판정 (시간 조건 제외). [minTokens] > 0 이면 추정 컨텍스트가 그 이상일 때만 대상 */
+    fun isIdleCompactCandidate(
+        sess: AgentSession,
+        busyIds: Set<String>,
+        minTokens: Long = 0L
+    ): Boolean {
+        if (sess.archived || sess.id in busyIds || sess.pendingRequestId.isNotBlank()) return false
         val active = sess.messages.filterNot { it.id.startsWith(IMPORTED_ID_PREFIX) }
         if (active.size <= 3) return false
         val lastCompactIdx = active.indexOfLast { it.id.startsWith(COMPACT_ID_PREFIX) }
         if (lastCompactIdx >= 0 && active.size - 1 - lastCompactIdx < 4) return false
+        if (minTokens > 0L && estimateTokens(active) < minTokens) return false
         return sess.lastActivityTimestamp() > 0L
     }
 
@@ -88,11 +102,12 @@ object ContextCompaction {
         sessions: List<AgentSession>,
         nowMs: Long,
         idleMs: Long,
-        busyIds: Set<String>
+        busyIds: Set<String>,
+        minTokens: Long = 0L
     ): List<AgentSession> {
         if (idleMs <= 0L) return emptyList()
         return sessions.filter { sess ->
-            isIdleCompactCandidate(sess, busyIds) && (nowMs - sess.lastActivityTimestamp()) >= idleMs
+            isIdleCompactCandidate(sess, busyIds, minTokens) && (nowMs - sess.lastActivityTimestamp()) >= idleMs
         }
     }
 
@@ -101,11 +116,12 @@ object ContextCompaction {
         sessions: List<AgentSession>,
         nowMs: Long,
         idleMs: Long,
-        busyIds: Set<String>
+        busyIds: Set<String>,
+        minTokens: Long = 0L
     ): Long? {
         if (idleMs <= 0L) return null
         return sessions
-            .filter { isIdleCompactCandidate(it, busyIds) }
+            .filter { isIdleCompactCandidate(it, busyIds, minTokens) }
             .minOfOrNull { sess -> (sess.lastActivityTimestamp() + idleMs).coerceAtLeast(nowMs) }
     }
 
