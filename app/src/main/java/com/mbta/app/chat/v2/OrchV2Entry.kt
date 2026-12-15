@@ -18,6 +18,10 @@ interface OrchV2Entry {
     fun uiBoardSnapshot(folderSessionId: String): OrchV2BoardSnapshot? = null
     /** 전체 활성 폴더들의 상태 요약 (설정 화면 표시용. 열린 작업이 없으면 null) */
     fun overallStatusSummary(): String? = null
+    /** 사용자가 보드 상세 시트에서 완료·대기·실패 작업을 직접 닫음 */
+    fun closeTask(folderSessionId: String, taskId: String) {}
+    /** 사용자가 보드 상세 시트에서 실행·대기 중인 작업을 직접 취소함 */
+    fun cancelTask(folderSessionId: String, taskId: String) {}
 }
 
 /** S2 상단 보드 및 상세 시트 표시용 불변 스냅샷 (UI 계층과 orch/v2 사이의 경계 DTO) */

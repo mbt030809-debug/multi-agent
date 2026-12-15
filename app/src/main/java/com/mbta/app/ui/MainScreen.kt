@@ -2253,6 +2253,8 @@ fun MainScreen(
                             }
                             OrchV2BoardPanel(
                                 board = v2Board,
+                                onCloseTask = { tid -> orchV2Engine.closeTask(folderMainSess.id, tid) },
+                                onCancelTask = { tid -> orchV2Engine.cancelTask(folderMainSess.id, tid) },
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                             )
                         } else {

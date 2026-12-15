@@ -111,6 +111,8 @@ private fun resolveS2Mode(board: OrchV2BoardUi): S2Mode {
 @Composable
 internal fun OrchV2BoardPanel(
     board: OrchV2BoardUi,
+    onCloseTask: (String) -> Unit = {},
+    onCancelTask: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showDetail by remember { mutableStateOf(false) }
@@ -139,7 +141,12 @@ internal fun OrchV2BoardPanel(
     }
 
     if (showDetail) {
-        OrchV2DetailDialog(board = board, onDismiss = { showDetail = false })
+        OrchV2DetailDialog(
+            board = board,
+            onCloseTask = onCloseTask,
+            onCancelTask = onCancelTask,
+            onDismiss = { showDetail = false },
+        )
     }
 }
 
@@ -242,10 +249,11 @@ private fun S2ActiveStrip(board: OrchV2BoardUi, mode: S2Mode) {
         S2Mode.ALERT -> S2Red.copy(alpha = 0.6f)
         else -> MaterialTheme.colorScheme.outlineVariant
     }
+    val trackPrefix = if (board.isFullTrack) "FULL" else "FAST"
     val (trackLabel, trackFg, trackBg) = when (mode) {
         S2Mode.FAST -> Triple("FAST · Track A", S2Cyan, S2CyanBg)
-        S2Mode.WAITING -> Triple("FULL · 확인 필요", S2Amber, Color(0xFF2E2412))
-        S2Mode.ALERT -> Triple("FULL · 재작업", S2Red, Color(0xFF30161A))
+        S2Mode.WAITING -> Triple("$trackPrefix · 확인 필요", S2Amber, Color(0xFF2E2412))
+        S2Mode.ALERT -> Triple("$trackPrefix · 재작업", S2Red, Color(0xFF30161A))
         else -> Triple("FULL · Track B", S2Purple, S2PurpleBg)
     }
 
@@ -447,6 +455,8 @@ private fun S2Chip(text: String, fg: Color, bg: Color) {
 @Composable
 private fun OrchV2DetailDialog(
     board: OrchV2BoardUi,
+    onCloseTask: (String) -> Unit,
+    onCancelTask: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     AlertDialog(
@@ -544,6 +554,22 @@ private fun OrchV2DetailDialog(
                                         fontSize = 10.sp,
                                         color = S2Amber,
                                     )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    val canClose = lane.stateName == "WAITING_USER" || lane.stateName == "DONE" || lane.stateName == "FAILED"
+                                    if (canClose) {
+                                        TextButton(onClick = { onCloseTask(lane.id) }) {
+                                            Text("닫기", fontSize = 11.sp)
+                                        }
+                                    } else {
+                                        TextButton(onClick = { onCancelTask(lane.id) }) {
+                                            Text("취소", fontSize = 11.sp, color = S2Red)
+                                        }
+                                    }
                                 }
                             }
                         }

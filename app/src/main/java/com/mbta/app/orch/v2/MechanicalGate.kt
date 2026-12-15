@@ -34,6 +34,7 @@ data class GateRequest(
     val baseRef: String = "HEAD",
     val branch: String = "",
     val scopeGlobs: List<String> = emptyList(),
+    val siblingScopeGlobs: List<String> = emptyList(),
     val contractId: String? = null,
     val expectedContractHash: String? = null,
     val testCommand: String = "",
@@ -88,7 +89,10 @@ class MechanicalGate(
             outOfScope = if (req.scopeGlobs.isEmpty()) {
                 emptyList()
             } else {
-                changed.filterNot { file -> req.scopeGlobs.any { glob -> matchesScope(file, glob) } }
+                changed.filterNot { file ->
+                    req.scopeGlobs.any { glob -> matchesScope(file, glob) } ||
+                        req.siblingScopeGlobs.any { glob -> matchesScope(file, glob) }
+                }
             }
             scopeOk = outOfScope.isEmpty()
             if (!scopeOk) {

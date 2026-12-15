@@ -154,6 +154,14 @@ class OrchV2Engine(
         return if (summaries.isEmpty()) null else summaries.joinToString(" | ")
     }
 
+    override fun closeTask(folderSessionId: String, taskId: String) {
+        ensureRestored(folderSessionId)?.userCloseTask(taskId)
+    }
+
+    override fun cancelTask(folderSessionId: String, taskId: String) {
+        ensureRestored(folderSessionId)?.userCancelTask(taskId)
+    }
+
     /** 앱 재시작 뒤에도 디스크에 남아 있는 폴더 오케 기록을 자동으로 되살린다 */
     private fun ensureRestored(folderId: String): OrchRuntime? {
         var created: OrchRuntime? = null

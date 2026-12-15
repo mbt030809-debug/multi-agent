@@ -353,10 +353,14 @@ class OrchRuntime(
                     latest.state == TaskState.RUNNING
                 if (shouldRunGate) {
                     val spec = workSpecs[taskId]
+                    val siblingGlobs = workSpecs.values
+                        .filter { it.taskId != taskId }
+                        .flatMap { it.scopeGlobs }
                     val req = GateRequest(
                         taskId = taskId,
                         cwd = plan.meta.cwd,
                         scopeGlobs = spec?.scopeGlobs.orEmpty(),
+                        siblingScopeGlobs = siblingGlobs,
                         contractId = latest.contractId,
                         expectedContractHash = latest.contractHash,
                     )
@@ -809,6 +813,30 @@ class OrchRuntime(
             mainCalls = mainCalls,
             mainErrors = mainErrors,
         )
+    }
+
+    /** 사용자가 보드 상세 시트에서 완료·대기·실패 작업을 직접 닫음 */
+    fun userCloseTask(taskId: String) {
+        scope.launch {
+            lock.withLock {
+                val t = board.tasks[taskId] ?: return@withLock
+                if (t.state == TaskState.WAITING_USER || t.state == TaskState.DONE || t.state == TaskState.FAILED) {
+                    applyLocked(Close(nextSeq(), taskId))
+                } else if (t.isOpen) {
+                    applyLocked(Cancel(nextSeq(), taskId))
+                }
+            }
+        }
+    }
+
+    /** 사용자가 보드 상세 시트에서 작업을 직접 취소하고 브리지 실행을 중지 */
+    fun userCancelTask(taskId: String) {
+        scope.launch {
+            val cancelled = lock.withLock {
+                applyLocked(Cancel(nextSeq(), taskId)) is Move.Applied
+            }
+            if (cancelled) runCatching { worker.cancel(taskId) }
+        }
     }
 
     /** UI 상단 상태 줄용 요약 (열린 작업이 없으면 null) */
