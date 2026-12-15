@@ -2,6 +2,7 @@ package com.mbta.app.orch.v2
 
 import com.mbta.app.agent.AgentGateway
 import com.mbta.app.agent.AgentRequest
+import com.mbta.app.chat.v2.OrchV2BoardSnapshot
 import com.mbta.app.chat.v2.OrchV2Entry
 import com.mbta.app.chat.v2.OrchV2Host
 import com.mbta.app.data.FileOrchStore
@@ -126,6 +127,9 @@ class OrchV2Engine(
 
     override fun statusSummary(folderSessionId: String): String? =
         synchronized(this) { runtimes[folderSessionId] }?.statusSummary()
+
+    override fun uiBoardSnapshot(folderSessionId: String): OrchV2BoardSnapshot? =
+        synchronized(this) { runtimes[folderSessionId] }?.uiBoardSnapshot()
 
     override fun overallStatusSummary(): String? {
         val summaries = synchronized(this) { runtimes.values.toList() }.mapNotNull { it.statusSummary() }

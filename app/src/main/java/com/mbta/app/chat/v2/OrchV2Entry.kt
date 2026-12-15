@@ -14,9 +14,47 @@ interface OrchV2Entry {
     fun submit(session: AgentSession, conn: AiConnection, textRaw: String)
     /** 폴더 메인 상단 표시용 상태 요약 (트랙·레인·계약·머지 큐. 열린 작업이 없으면 null) */
     fun statusSummary(folderSessionId: String): String? = null
+    /** 폴더 메인 상단 S2 보드 표시용 구조화 스냅샷 (런타임 미생성 시 null) */
+    fun uiBoardSnapshot(folderSessionId: String): OrchV2BoardSnapshot? = null
     /** 전체 활성 폴더들의 상태 요약 (설정 화면 표시용. 열린 작업이 없으면 null) */
     fun overallStatusSummary(): String? = null
 }
+
+/** S2 상단 보드 및 상세 시트 표시용 불변 스냅샷 (UI 계층과 orch/v2 사이의 경계 DTO) */
+data class OrchV2BoardSnapshot(
+    val isFullTrack: Boolean = false,
+    val lanes: List<OrchV2LaneSnapshot> = emptyList(),
+    val contracts: List<OrchV2ContractSnapshot> = emptyList(),
+    val activeMergeTaskId: String? = null,
+    val mergeQueueTaskIds: List<String> = emptyList(),
+    val mainCalls: Int = 0,
+    val mainErrors: Int = 0,
+)
+
+data class OrchV2LaneSnapshot(
+    val id: String,
+    val title: String,
+    val stateName: String,
+    val trackName: String,
+    val generation: Int,
+    val attempts: Int,
+    val maxAttempts: Int,
+    val spentTokens: Long,
+    val budgetTokens: Long,
+    val unreadInbox: Int,
+    val contractId: String?,
+    val contractHash: String?,
+    val pendingStep: String?,
+    val isMerging: Boolean,
+)
+
+data class OrchV2ContractSnapshot(
+    val id: String,
+    val hash: String,
+    val version: Int,
+    val affectedTaskIds: Set<String>,
+    val changeRequestCount: Int,
+)
 
 /** 화면이 채우는 창구: 설정 읽기, 세션 읽기·말풍선 추가·고정 알림. 오케 v2 는 화면 객체를 직접 모른다 */
 interface OrchV2Host {

@@ -2080,7 +2080,18 @@ fun MainScreen(
                             }
                         }
                     }
-                    FolderFlow(expandedGroup.folderKey, Modifier.padding(start = 4.dp, end = 4.dp, bottom = 2.dp))
+                    val expandedMain = findFolderMain(expandedGroup.folderKey)
+                    if (expandedMain != null && orchV2AllowedState && orchV2Engine.accepts(expandedMain)) {
+                        val expBoard = remember(orchV2Tick, expandedMain.id) {
+                            orchV2Engine.uiBoardSnapshot(expandedMain.id).toBoardUi()
+                        }
+                        OrchV2BoardPanel(
+                            board = expBoard,
+                            modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 4.dp),
+                        )
+                    } else {
+                        FolderFlow(expandedGroup.folderKey, Modifier.padding(start = 4.dp, end = 4.dp, bottom = 2.dp))
+                    }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
             }
@@ -2205,41 +2216,46 @@ fun MainScreen(
                 val workerQ = if (targetSess.isFolderMain) com.mbta.app.chat.questionForPanel(webQuestionMap[targetSess.id], workerQuestionFor(targetSess)) else null
                 val targetConn = enabledConnections.find { it.id == targetSess.connectionId }
                 Column(modifier = Modifier.fillMaxSize()) {
-                    // 오케 메인창: 흐름도와 v2 엔진 상태 줄을 맨 위에 (세로 화면도 폴더 탭을 펼치지 않으므로 여기서 보임)
+                    // 오케 메인창: v2 활성 시 기존 v1 Flowchart 대신 S2 전용 파이프라인 보드 표시 (v1 폴백 시에만 기존 Flowchart 표시)
                     if (folderMainSess != null) {
-                        FolderFlow(folderMainSess.groupFolderKey(), Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
-                        val v2Summary = remember(orchV2Tick, folderMainSess.id) { orchV2Engine.statusSummary(folderMainSess.id) }
                         val v2Active = orchV2AllowedState && orchV2Engine.accepts(folderMainSess)
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 2.dp),
-                            shape = RoundedCornerShape(6.dp),
-                            color = if (v2Active) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                            },
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        if (v2Active) {
+                            val v2Board = remember(orchV2Tick, folderMainSess.id) {
+                                orchV2Engine.uiBoardSnapshot(folderMainSess.id).toBoardUi()
+                            }
+                            OrchV2BoardPanel(
+                                board = v2Board,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        } else {
+                            FolderFlow(folderMainSess.groupFolderKey(), Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                             ) {
-                                Text(
-                                    text = if (v2Active) "오케 v2" else "오케 v1 폴백",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (v2Active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    text = if (v2Active) (v2Summary ?: "대기 중 · 트랙 자동(FAST/FULL)") else "설정에서 v2 엔진을 켤 수 있음",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = "오케 v1 폴백",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = "설정에서 v2 엔진을 켤 수 있음",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
                             }
                         }
                     }
@@ -2967,4 +2983,42 @@ fun MainScreen(
             }
         )
     }
+}
+
+private fun com.mbta.app.chat.v2.OrchV2BoardSnapshot?.toBoardUi(): OrchV2BoardUi {
+    val snap = this ?: return OrchV2BoardUi()
+    return OrchV2BoardUi(
+        isFullTrack = snap.isFullTrack,
+        lanes = snap.lanes.map { l ->
+            OrchV2LaneUi(
+                id = l.id,
+                title = l.title,
+                stateName = l.stateName,
+                trackName = l.trackName,
+                generation = l.generation,
+                attempts = l.attempts,
+                maxAttempts = l.maxAttempts,
+                spentTokens = l.spentTokens,
+                budgetTokens = l.budgetTokens,
+                unreadInbox = l.unreadInbox,
+                contractId = l.contractId,
+                contractHash = l.contractHash,
+                pendingStep = l.pendingStep,
+                isMerging = l.isMerging,
+            )
+        },
+        contracts = snap.contracts.map { c ->
+            OrchV2ContractUi(
+                id = c.id,
+                hash = c.hash,
+                version = c.version,
+                affectedTaskIds = c.affectedTaskIds,
+                changeRequestCount = c.changeRequestCount,
+            )
+        },
+        activeMergeTaskId = snap.activeMergeTaskId,
+        mergeQueueTaskIds = snap.mergeQueueTaskIds,
+        mainCalls = snap.mainCalls,
+        mainErrors = snap.mainErrors,
+    )
 }

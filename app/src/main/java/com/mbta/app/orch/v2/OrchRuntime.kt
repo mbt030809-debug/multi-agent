@@ -3,7 +3,10 @@ package com.mbta.app.orch.v2
 import com.mbta.app.chat.v2.Incoming
 import com.mbta.app.chat.v2.NeedModelAction
 import com.mbta.app.chat.v2.OpenTask
+import com.mbta.app.chat.v2.OrchV2BoardSnapshot
+import com.mbta.app.chat.v2.OrchV2ContractSnapshot
 import com.mbta.app.chat.v2.OrchV2Host
+import com.mbta.app.chat.v2.OrchV2LaneSnapshot
 import com.mbta.app.chat.v2.Route
 import com.mbta.app.chat.v2.RuleResult
 import com.mbta.app.chat.v2.checkBeforeDispatch
@@ -745,6 +748,52 @@ class OrchRuntime(
     private suspend fun queueMainLine(line: String) {
         lock.withLock { queueMain += line }
         store.appendChat("알림: $line")
+    }
+
+    /** S2 상단 보드 및 상세 시트용 구조화 스냅샷 (잠금 없이 현재 불변 board를 읽음) */
+    fun uiBoardSnapshot(): OrchV2BoardSnapshot {
+        val snap = board
+        val open = snap.open.sortedBy { numOf(it.id) }
+        val activeMerge = snap.mergeQueue.activeTaskId
+        val isFull = open.any { it.track == com.mbta.app.model.orch2.OrchTrack.FULL } ||
+            open.size > 1 ||
+            snap.contracts.contracts.isNotEmpty()
+        val lanes = open.map { t ->
+            OrchV2LaneSnapshot(
+                id = t.id,
+                title = t.title,
+                stateName = t.state.name,
+                trackName = t.track.name,
+                generation = t.generation,
+                attempts = t.attempts,
+                maxAttempts = MAX_ATTEMPTS,
+                spentTokens = t.spentTokens,
+                budgetTokens = t.budgetTokens,
+                unreadInbox = t.unread,
+                contractId = t.contractId,
+                contractHash = t.contractHash,
+                pendingStep = t.pendingStep,
+                isMerging = activeMerge == t.id || snap.mergeQueue.entries.any { it.taskId == t.id },
+            )
+        }
+        val contracts = snap.contracts.contracts.values.sortedBy { it.id }.map { c ->
+            OrchV2ContractSnapshot(
+                id = c.id,
+                hash = c.hash,
+                version = c.version,
+                affectedTaskIds = c.affectedTaskIds,
+                changeRequestCount = c.changeRequestCount,
+            )
+        }
+        return OrchV2BoardSnapshot(
+            isFullTrack = isFull,
+            lanes = lanes,
+            contracts = contracts,
+            activeMergeTaskId = activeMerge,
+            mergeQueueTaskIds = snap.mergeQueue.entries.map { it.taskId },
+            mainCalls = mainCalls,
+            mainErrors = mainErrors,
+        )
     }
 
     /** UI 상단 상태 줄용 요약 (열린 작업이 없으면 null) */

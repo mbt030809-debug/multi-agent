@@ -402,6 +402,11 @@ class OrchRuntimePhase3Test {
             waitUntil { rt.boardSnapshot().tasks["t1"]?.state == TaskState.DONE }
             assertEquals(2, mergeCalls)
             assertTrue("재시도 프롬프트에 머지 반려 사유가 전달되어야 함", receivedPrompts.any { it.contains("[머지 반려]") })
+            val uiSnap = rt.uiBoardSnapshot()
+            assertEquals(1, uiSnap.lanes.size)
+            assertEquals("DONE", uiSnap.lanes.first().stateName)
+            assertTrue(uiSnap.mergeQueueTaskIds.isEmpty())
+            assertEquals(null, uiSnap.activeMergeTaskId)
         } finally {
             sc.cancel()
         }
