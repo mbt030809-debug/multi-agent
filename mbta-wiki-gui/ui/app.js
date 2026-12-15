@@ -1,7 +1,53 @@
 (() => {
-  const invoke = window.__TAURI__?.core?.invoke;
+  const tauriInvoke = window.__TAURI__?.core?.invoke;
   const dialogOpen = window.__TAURI__?.dialog?.open;
   const getCurrentWebview = window.__TAURI__?.webview?.getCurrentWebview;
+  const isTauri = Boolean(tauriInvoke);
+
+  // Tauri 환경에서는 IPC invoke, `mbta-wiki serve` 브라우저 환경에서는 HTTP POST /api/<cmd> 사용
+  async function invoke(cmd, args = {}) {
+    if (tauriInvoke) {
+      return tauriInvoke(cmd, args);
+    }
+    const resp = await fetch(`/api/${encodeURIComponent(cmd)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(args ?? {}),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(data.error || `HTTP ${resp.status}`);
+    }
+    return data;
+  }
+
+  function fileToBase64(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const res = String(reader.result || "");
+        const idx = res.indexOf(",");
+        resolve(idx >= 0 ? res.slice(idx + 1) : res);
+      };
+      reader.onerror = () => reject(reader.error || new Error("파일 읽기 실패"));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function uploadBrowserFile(file) {
+    if (!file) return;
+    showStatus(`문서 업로드 중: ${file.name}`, "");
+    try {
+      const data_base64 = await fileToBase64(file);
+      const up = await invoke("upload_document", {
+        filename: file.name,
+        data_base64,
+      });
+      await handleDocumentPath(up.path);
+    } catch (e) {
+      showStatus(`문서 업로드 오류: ${e}`, "err");
+    }
+  }
 
   let currentPreview = null;
   let currentConfig = null;
@@ -37,11 +83,6 @@
   });
 
   async function init() {
-    if (!invoke) {
-      showStatus("Tauri 런타임이 감지되지 않았습니다. 데스크톱 앱으로 실행하세요.", "warn");
-      return;
-    }
-
     currentConfig = await invoke("get_config");
     $("cfg-wiki-dir").value = currentConfig.wiki_dir;
     $("cfg-raw-dir").value = currentConfig.raw_dir;
@@ -63,9 +104,9 @@
       $("claude-pill").textContent = "Claude CLI 확인 실패";
     }
 
-    // Native Tauri v2 file drag & drop
-    if (getCurrentWebview) {
-      const dropzone = $("dropzone");
+    // Native Tauri v2 file drag & drop OR browser HTML5 drag & drop
+    const dropzone = $("dropzone");
+    if (isTauri && getCurrentWebview) {
       try {
         await getCurrentWebview().onDragDropEvent((event) => {
           const payload = event.payload;
@@ -84,6 +125,20 @@
       } catch (e) {
         console.warn("dragDrop listener error:", e);
       }
+    } else if (dropzone) {
+      dropzone.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        dropzone.classList.add("dragover");
+      });
+      dropzone.addEventListener("dragleave", () => {
+        dropzone.classList.remove("dragover");
+      });
+      dropzone.addEventListener("drop", (e) => {
+        e.preventDefault();
+        dropzone.classList.remove("dragover");
+        const file = e.dataTransfer?.files?.[0];
+        if (file) uploadBrowserFile(file);
+      });
     }
   }
 
@@ -166,14 +221,24 @@
   }
 
   $("btn-pick-file").addEventListener("click", async () => {
-    if (!dialogOpen) return;
-    const selected = await dialogOpen({
-      multiple: false,
-      filters: [{ name: "문서 파일", extensions: ["pdf", "pptx", "docx", "md", "markdown", "txt"] }],
-    });
-    if (typeof selected === "string" && selected) {
-      handleDocumentPath(selected);
+    if (dialogOpen) {
+      const selected = await dialogOpen({
+        multiple: false,
+        filters: [{ name: "문서 파일", extensions: ["pdf", "pptx", "docx", "md", "markdown", "txt"] }],
+      });
+      if (typeof selected === "string" && selected) {
+        handleDocumentPath(selected);
+      }
+      return;
     }
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".pdf,.pptx,.docx,.md,.markdown,.txt";
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (file) uploadBrowserFile(file);
+    };
+    input.click();
   });
 
   $("btn-add-fact").addEventListener("click", () => {

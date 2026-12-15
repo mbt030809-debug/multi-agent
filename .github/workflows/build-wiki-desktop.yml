@@ -164,13 +164,61 @@ jobs:
           path: mbta-wiki-gui/dist-windows/
           retention-days: 30
 
+  build-linux-static:
+    name: Static Linux Binary + Web GUI (x86_64-musl, glibc-free)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install musl-tools for static SQLite/C linking
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: mbta-wiki-rs
+
+      - name: Build fully static musl binary (CLI + MCP + embedded Web GUI)
+        working-directory: mbta-wiki-rs
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+        run: cargo build --release --target x86_64-unknown-linux-musl
+
+      - name: Verify static linking and package
+        run: |
+          BIN="mbta-wiki-rs/target/x86_64-unknown-linux-musl/release/mbta-wiki"
+          file "$BIN"
+          ldd "$BIN" || true
+          mkdir -p mbta-wiki-rs/dist-static mbta-wiki-rs/static-pkg
+          cp "$BIN" mbta-wiki-rs/static-pkg/mbta-wiki
+          chmod +x mbta-wiki-rs/static-pkg/mbta-wiki
+          cp mbta-wiki-gui/README.md mbta-wiki-rs/static-pkg/README.md
+          tar -czf mbta-wiki-rs/dist-static/MbtA-Wiki-Linux-x86_64-static.tar.gz -C mbta-wiki-rs/static-pkg .
+          ls -lh mbta-wiki-rs/dist-static/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mbta-wiki-linux-static-x86_64
+          path: mbta-wiki-rs/dist-static/
+          retention-days: 30
+
   publish-release:
     name: Publish GitHub Release (wiki-desktop-latest)
-    needs: [build-cli-mcp, build-gui-linux, build-gui-windows]
+    needs: [build-cli-mcp, build-linux-static, build-gui-linux, build-gui-windows]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: mbta-wiki-linux-static-x86_64
+          path: release-assets/linux-static
 
       - uses: actions/download-artifact@v4
         with:
@@ -192,9 +240,11 @@ jobs:
             "release-assets/windows/MbtA-Wiki-Windows-x64-portable.zip"
             "release-assets/linux/MbtA-Wiki-Linux-amd64.deb"
             "release-assets/linux/MbtA-Wiki-Linux-x86_64-portable.tar.gz"
+            "release-assets/linux-static/MbtA-Wiki-Linux-x86_64-static.tar.gz"
           )
           NOTES="MbtA Wiki 데스크톱 GUI (Tauri v2) + CLI/MCP (mbta-wiki) 통합 번들 (Linux & Windows).
-          설치판·포터블 모두 GUI와 mbta-wiki CLI/MCP 바이너리가 함께 포함되어 있으며, GUI 설정 탭에서 Claude Code MCP 원클릭 등록 및 Vault/DB 경로 자동 공유를 지원합니다."
+          - Windows / Ubuntu 22.04+ Linux: Tauri 데스크톱 GUI + mbta-wiki CLI/MCP 동봉
+          - 구형 리눅스·서버(glibc 2.28 이하 / libwebkit2gtk 미설치): MbtA-Wiki-Linux-x86_64-static.tar.gz (musl 정적 바이너리, './mbta-wiki serve' 로 내장 웹 GUI 실행)"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${ASSETS[@]}" --clobber
           else

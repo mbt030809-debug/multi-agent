@@ -9,7 +9,14 @@
 | 플랫폼 | 설치판 (추천) | 포터블 (압축 해제 후 바로 실행) |
 | --- | --- | --- |
 | **Windows (x64)** | [MbtA-Wiki-Windows-x64-setup.exe](https://github.com/mbt030809-debug/multi-agent/releases/download/wiki-desktop-latest/MbtA-Wiki-Windows-x64-setup.exe) | [MbtA-Wiki-Windows-x64-portable.zip](https://github.com/mbt030809-debug/multi-agent/releases/download/wiki-desktop-latest/MbtA-Wiki-Windows-x64-portable.zip) |
-| **Linux (Ubuntu/Debian x64)** | [MbtA-Wiki-Linux-amd64.deb](https://github.com/mbt030809-debug/multi-agent/releases/download/wiki-desktop-latest/MbtA-Wiki-Linux-amd64.deb) | [MbtA-Wiki-Linux-x86_64-portable.tar.gz](https://github.com/mbt030809-debug/multi-agent/releases/download/wiki-desktop-latest/MbtA-Wiki-Linux-x86_64-portable.tar.gz) |
+| **Linux (Ubuntu 22.04+ x64)** | [MbtA-Wiki-Linux-amd64.deb](https://github.com/mbt030809-debug/multi-agent/releases/download/wiki-desktop-latest/MbtA-Wiki-Linux-amd64.deb) | [MbtA-Wiki-Linux-x86_64-portable.tar.gz](https://github.com/mbt030809-debug/multi-agent/releases/download/wiki-desktop-latest/MbtA-Wiki-Linux-x86_64-portable.tar.gz) |
+| **Linux 범용/구형·서버 (glibc 2.28 이하 · libwebkit2gtk 없음)** | — | [MbtA-Wiki-Linux-x86_64-static.tar.gz](https://github.com/mbt030809-debug/multi-agent/releases/download/wiki-desktop-latest/MbtA-Wiki-Linux-x86_64-static.tar.gz) *(musl 정적 바이너리 + 내장 웹 GUI)* |
+
+### 구형 리눅스·서버 (glibc 2.28 / libwebkit2gtk 미설치) 실행법
+```bash
+tar -xzf MbtA-Wiki-Linux-x86_64-static.tar.gz
+./mbta-wiki serve   # 브라우저에서 http://127.0.0.1:8766 열기 (CLI/MCP와 동일 파일)
+```
 
 - **릴리즈 페이지**: [wiki-desktop-latest](https://github.com/mbt030809-debug/multi-agent/releases/tag/wiki-desktop-latest)
 

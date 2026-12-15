@@ -10,3 +10,4 @@ pub mod router;
 pub mod scope;
 pub mod search;
 pub mod store;
+pub mod web;

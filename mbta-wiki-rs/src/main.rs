@@ -10,6 +10,7 @@ use mbta_wiki_rs::ingest::{self, CommitIngestRequest};
 use mbta_wiki_rs::mcp::{self, WikiContext};
 use mbta_wiki_rs::ontology::Relation;
 use mbta_wiki_rs::router;
+use mbta_wiki_rs::web;
 
 fn default_wiki_dir() -> PathBuf {
     ingest::default_user_home().join(".local/share/mbta/wiki")
@@ -110,6 +111,16 @@ enum Commands {
 
     /// Rebuild derived SQLite FTS5 index from wiki/ and raw/
     Rebuild,
+
+    /// Run embedded Web GUI server (no WebKitGTK/Tauri required — ideal for Linux servers & glibc 2.28+)
+    Serve {
+        /// Bind host address
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        /// Bind port
+        #[arg(long, default_value_t = 8766)]
+        port: u16,
+    },
 
     /// Parse a document (PDF/PPTX/DOCX/MD/TXT), extract wiki/ontology via Claude Code CLI, and optionally apply
     Ingest {
@@ -221,6 +232,9 @@ fn run() -> Result<(), String> {
         Commands::Rebuild => {
             let out = mcp::rebuild_all(&ctx).map_err(|e| e.to_string())?;
             println!("{}", out);
+        }
+        Commands::Serve { host, port } => {
+            web::serve_web_gui(&host, port)?;
         }
         Commands::Ingest {
             file,
