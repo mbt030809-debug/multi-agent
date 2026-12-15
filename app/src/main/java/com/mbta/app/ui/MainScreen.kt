@@ -576,13 +576,8 @@ fun MainScreen(
                 }
             }
             override fun appendAssistant(folderSessionId: String, text: String) {
-                val askJson = if (com.mbta.app.agent.hasActiveAskMarker(text)) com.mbta.app.agent.lastAskMarkerJson(text) else null
-                val cleanText = if (askJson != null) com.mbta.app.agent.stripAskMarker(text).ifBlank { text } else text
-                if (askJson != null) {
-                    scope.launch { webQuestionMap[folderSessionId] = askJson }
-                }
                 sessionRepo.updateSession(folderSessionId) { s ->
-                    s.copy(messages = s.messages + com.mbta.app.model.ChatMessage(id = "msg_${java.util.UUID.randomUUID()}", role = com.mbta.app.model.MessageRole.ASSISTANT, content = cleanText))
+                    s.copy(messages = s.messages + com.mbta.app.model.ChatMessage(id = "msg_${java.util.UUID.randomUUID()}", role = com.mbta.app.model.MessageRole.ASSISTANT, content = text))
                 }
             }
             override fun notice(folderSessionId: String, text: String) {
