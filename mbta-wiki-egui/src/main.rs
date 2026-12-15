@@ -772,7 +772,7 @@ impl WikiEguiApp {
                     for h in &res.hits {
                         ui.group(|ui| {
                             ui.strong(&h.page);
-                            ui.label(&h.text);
+                            ui.label(&h.line);
                         });
                     }
                     ui.add_space(6.0);
