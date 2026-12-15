@@ -189,9 +189,123 @@ fun SettingsScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 0. 최상단: 세션 정렬 방식 (핀 고정 세션은 항상 좌측 고정)
+            // 1. 최상단: 자주 쓰는 도구 (위키 · 토큰 · 브릿지 · 55분 자동 컴팩트 — 항상 펼침)
             item {
-                SettingsSectionHeader("세션 정렬")
+                SettingsSectionHeader("자주 쓰는 도구")
+                val wikiIngestScope = rememberCoroutineScope()
+                var wikiIngestBusy by remember { mutableStateOf(false) }
+                var wikiIngestStatus by remember { mutableStateOf<String?>(null) }
+                val wikiDocPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+                    contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+                ) { uri ->
+                    if (uri == null || wikiIngestBusy) return@rememberLauncherForActivityResult
+                    wikiIngestBusy = true
+                    wikiIngestStatus = "문서 파싱 · 위키/RAG 저장 중..."
+                    wikiIngestScope.launch {
+                        val (ok, msg) = try {
+                            val name = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                context.contentResolver.query(
+                                    uri,
+                                    arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                                    null, null, null
+                                )?.use { c ->
+                                    if (c.moveToFirst()) c.getString(0) else null
+                                }
+                            } ?: "document.txt"
+                            val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                            }
+                            when {
+                                bytes == null || bytes.isEmpty() -> false to "파일을 읽지 못했습니다"
+                                bytes.size > 25 * 1024 * 1024 -> false to "25MB 이하 문서만 업로드할 수 있습니다"
+                                else -> com.mbta.app.network.GitBridgeClient.wikiIngest(name, bytes)
+                            }
+                        } catch (e: Exception) {
+                            false to "문서 읽기 오류: ${e.message ?: "알 수 없음"}"
+                        }
+                        wikiIngestBusy = false
+                        wikiIngestStatus = msg
+                        android.widget.Toast.makeText(
+                            context,
+                            msg,
+                            if (ok) android.widget.Toast.LENGTH_LONG else android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+
+                var bridgeVersion by remember { mutableStateOf<Int?>(null) }
+                var bridgeChecked by remember { mutableStateOf(false) }
+                var bridgeVersions by remember { mutableStateOf<TermuxRemote.BridgeVersions?>(null) }
+                var bridgeUpdating by remember { mutableStateOf(false) }
+                var confirmBridgeUpdate by remember { mutableStateOf(false) }
+                var confirmBridgePull by remember { mutableStateOf(false) }
+                var latestBridge by remember { mutableStateOf<Int?>(null) }
+                var bridgeUpdateMessage by remember { mutableStateOf<String?>(null) }
+                suspend fun refreshBridgeInfo() {
+                    bridgeVersion = GitBridgeClient.fetchBridgeVersion()
+                    bridgeChecked = true
+                    bridgeVersions = if (TermuxRemote.hasPermission(context)) TermuxRemote.bridgeVersions(context).getOrNull() else null
+                    latestBridge = AppUpdater.fetchLatestBridgeVersion()
+                }
+                LaunchedEffect(Unit) { refreshBridgeInfo() }
+
+                if (confirmBridgeUpdate) {
+                    AlertDialog(
+                        onDismissRequest = { confirmBridgeUpdate = false },
+                        title = { Text("브릿지 재실행") },
+                        text = {
+                            val v = bridgeVersions
+                            val change = if (v != null && v.updatable) "v${v.running} → v${v.disk} 로 " else ""
+                            Text("브릿지를 ${change}다시 시작합니다.\n지금 실행 중인 Claude Code·agy 작업은 끊깁니다. 작업이 없을 때 진행하세요.")
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                confirmBridgeUpdate = false
+                                bridgeUpdating = true
+                                bridgeUpdateMessage = null
+                                bridgeScope.launch {
+                                    val failure = TermuxRemote.restartBridge(context).exceptionOrNull()
+                                    bridgeUpdateMessage = failure?.message ?: "브릿지를 다시 시작했습니다"
+                                    android.widget.Toast.makeText(context, bridgeUpdateMessage, android.widget.Toast.LENGTH_LONG).show()
+                                    refreshBridgeInfo()
+                                    bridgeUpdating = false
+                                }
+                            }) { Text("다시 시작") }
+                        },
+                        dismissButton = { TextButton(onClick = { confirmBridgeUpdate = false }) { Text("취소") } }
+                    )
+                }
+
+                if (confirmBridgePull) {
+                    AlertDialog(
+                        onDismissRequest = { confirmBridgePull = false },
+                        title = { Text("브릿지 업데이트") },
+                        text = {
+                            val target = latestBridge?.let { " (원격 v$it)" } ?: ""
+                            Text("Termux 의 MbtA 저장소를 원격 main 으로 받고$target, 브릿지가 바뀌었으면 다시 시작합니다.\nmain 이 아닌 브랜치면 main 으로 바꿉니다 (원래 브랜치는 남음). 로컬 변경이 있으면 받지 않습니다.\n다시 시작하면 실행 중인 Claude Code·agy 작업은 끊깁니다.")
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                confirmBridgePull = false
+                                bridgeUpdating = true
+                                bridgeUpdateMessage = null
+                                bridgeScope.launch {
+                                    val result = TermuxRemote.updateBridge(context)
+                                    bridgeUpdateMessage = result.getOrElse { it.message ?: "브릿지 업데이트 실패" }
+                                    android.widget.Toast.makeText(context, bridgeUpdateMessage, android.widget.Toast.LENGTH_LONG).show()
+                                    refreshBridgeInfo()
+                                    bridgeUpdating = false
+                                }
+                            }) { Text("업데이트") }
+                        },
+                        dismissButton = { TextButton(onClick = { confirmBridgePull = false }) { Text("취소") } }
+                    )
+                }
+
+                var idleCompactOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isIdleCompactEnabled(context)) }
+                var idleCompactMinK by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getIdleCompactMinTokensK(context)) }
+                var idleCompactMinKText by remember { mutableStateOf(idleCompactMinK.toString()) }
+
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
@@ -200,34 +314,171 @@ fun SettingsScreen(
                 ) {
                     Column(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            listOf(
-                                com.mbta.app.model.SessionSortMode.RECENT to "시간순 (최근 작업)",
-                                com.mbta.app.model.SessionSortMode.NAME to "이름순",
-                                com.mbta.app.model.SessionSortMode.MANUAL to "유저 자유"
-                            ).forEach { (mode, label) ->
-                                FilterChip(
-                                    selected = sessionSortMode == mode,
-                                    onClick = { onSessionSortModeChanged(mode) },
-                                    label = { Text(label, fontSize = 11.5.sp) }
-                                )
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("위키", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    OutlinedButton(
+                                        onClick = { wikiDocPicker.launch(arrayOf("*/*")) },
+                                        enabled = !wikiIngestBusy,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.height(30.dp)
+                                    ) {
+                                        Text(if (wikiIngestBusy) "저장 중..." else "문서 저장", fontSize = 11.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = onOpenWiki,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.height(30.dp)
+                                    ) {
+                                        Text("열기", fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                            wikiIngestStatus?.let { st ->
+                                Text(st, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
-                        Text(
-                            text = "핀(📌) 고정한 세션은 정렬 방식과 무관하게 좌측에 고정한 순서대로 표시됩니다.",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("토큰 사용량", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                SettingsStatusBadge(com.mbta.app.model.formatTokens(totalTokens), ok = true)
+                            }
+                            OutlinedButton(
+                                onClick = onOpenTokenDashboard,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(30.dp)
+                            ) {
+                                Text("대시보드", fontSize = 11.sp)
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val v = bridgeVersion
+                            val latest = latestBridge
+                            val ok = bridgeChecked && v != null && v >= GitBridgeClient.MIN_BRIDGE_VERSION
+                            val badgeText = when {
+                                !bridgeChecked -> "확인 중"
+                                v == null -> "미실행"
+                                v < GitBridgeClient.MIN_BRIDGE_VERSION -> "v$v (구버전)"
+                                latest != null && latest > maxOf(v, bridgeVersions?.disk ?: 0) -> "v$v → v$latest 받기 가능"
+                                bridgeVersions?.updatable == true -> "v$v → v${bridgeVersions?.disk} 업데이트 가능"
+                                else -> "v$v"
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
+                                Text("Termux 브릿지", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                SettingsStatusBadge(badgeText, ok = ok)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { confirmBridgePull = true },
+                                    enabled = !bridgeUpdating,
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Default.Download, contentDescription = "브릿지 업데이트", modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(
+                                    onClick = { confirmBridgeUpdate = true },
+                                    enabled = !bridgeUpdating,
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Default.RestartAlt, contentDescription = "브릿지 재실행", modifier = Modifier.size(18.dp))
+                                }
+                                IconButton(
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(TERMUX_BRIDGE_CMD))
+                                        copiedBanner = true
+                                    },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = "명령 복사", modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("55분 자동 컴팩트", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                    Text(
+                                        "유휴 55분 후 백그라운드 자동 압축",
+                                        fontSize = 10.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = idleCompactOn,
+                                    onCheckedChange = { enabled ->
+                                        idleCompactOn = enabled
+                                        com.mbta.app.data.AppPrefs.setIdleCompactMinutes(context, 55)
+                                        com.mbta.app.data.AppPrefs.setIdleCompactEnabled(context, enabled)
+                                        if (!enabled) com.mbta.app.service.IdleCompactScheduler.cancel(context)
+                                    }
+                                )
+                            }
+                            if (idleCompactOn) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("최소", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    OutlinedTextField(
+                                        value = idleCompactMinKText,
+                                        onValueChange = { next ->
+                                            if (next.length <= 4 && next.all { it.isDigit() }) {
+                                                idleCompactMinKText = next
+                                                val parsed = next.toIntOrNull()?.coerceIn(0, 1000)
+                                                if (parsed != null) {
+                                                    idleCompactMinK = parsed
+                                                    com.mbta.app.data.AppPrefs.setIdleCompactMinTokensK(context, parsed)
+                                                }
+                                            }
+                                        },
+                                        singleLine = true,
+                                        suffix = { Text("K", fontSize = 12.sp) },
+                                        placeholder = { Text("0", fontSize = 12.sp) },
+                                        textStyle = androidx.compose.material3.LocalTextStyle.current.copy(fontSize = 12.sp),
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        modifier = Modifier.width(96.dp)
+                                    )
+                                    Text(
+                                        if (idleCompactMinK == 0) "전체" else "${idleCompactMinK}K 이상",
+                                        fontSize = 10.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
 
-            // 1. 최상단: AI 연결 관리 (한 번 연결하면 기본 접힘, 탭하면 목록 펼침)
+            // 2. AI 연결 관리 (한 번 연결하면 기본 접힘, 탭하면 목록 펼침)
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -490,9 +741,9 @@ fun SettingsScreen(
                 }
             }
 
-            // 2. AI 공통 규칙 · 스킬 (전역 지침 + 통합 스킬 한 카드로 묶음)
+            // 3. AI 규칙 · 스킬 (기본 접힘)
             item {
-                SettingsSectionHeader("AI 공통 규칙 · 스킬")
+                var showRulesAndSkills by remember { mutableStateOf(false) }
                 var globalRulesOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isGlobalRulesEnabled(context)) }
                 var showGlobalRulesDialog by remember { mutableStateOf(false) }
                 var globalRulesDraft by remember { mutableStateOf("") }
@@ -508,173 +759,161 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("전역 지침 (모든 AI 공통)", fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                                Text("CLAUDE.md · GEMINI.md 통합 동기화", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedButton(
-                                    onClick = {
-                                        showGlobalRulesDialog = true
-                                        globalRulesLoading = true
-                                        globalRulesStatus = ""
-                                        bridgeScope.launch {
-                                            val fresh = GitBridgeClient.fetchGlobalRules()
-                                            if (fresh != null) {
-                                                com.mbta.app.data.AppPrefs.setCachedGlobalRules(context, fresh)
-                                                globalRulesDraft = fresh
-                                                globalRulesStatus = "로컬 파일 최신본 불러옴 (${fresh.length}자)"
-                                            } else {
-                                                globalRulesDraft = com.mbta.app.data.AppPrefs.getCachedGlobalRules(context)
-                                                globalRulesStatus = "브릿지 미연결 — 앱 캐시 표시 중"
-                                            }
-                                            globalRulesLoading = false
-                                        }
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    modifier = Modifier.height(30.dp)
-                                ) {
-                                    Text("보기·편집", fontSize = 11.sp)
-                                }
-                                Switch(
-                                    checked = globalRulesOn,
-                                    onCheckedChange = { enabled ->
-                                        globalRulesOn = enabled
-                                        com.mbta.app.data.AppPrefs.setGlobalRulesEnabled(context, enabled)
-                                    }
-                                )
-                            }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
-
-                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { showSkillsList = !showSkillsList },
+                                .clickable { showRulesAndSkills = !showRulesAndSkills },
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
+                                Text("AI 규칙 · 스킬", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                 Text(
-                                    "통합 스킬 (${localSkills.size}개) ${if (showSkillsList) "▴" else "▾"}",
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 13.sp
-                                )
-                                Text(
-                                    if (localSkillsOffline) "브릿지 미연결 (재실행 후 조회 가능)"
-                                    else "Claude · agy · API · 웹 AI 공통 적용",
+                                    "전역 지침 ${if (globalRulesOn) "켜짐" else "꺼짐"} · 스킬 ${localSkills.size}개",
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(
-                                    onClick = { reloadLocalSkills() },
-                                    enabled = !localSkillsLoading,
-                                    modifier = Modifier.size(30.dp)
-                                ) {
-                                    Icon(Icons.Default.Refresh, contentDescription = "새로고침", modifier = Modifier.size(17.dp))
-                                }
-                                OutlinedButton(
-                                    onClick = { showAddSkill = true },
-                                    enabled = !localSkillsOffline,
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    modifier = Modifier.height(30.dp)
-                                ) {
-                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp))
-                                    Spacer(modifier = Modifier.size(3.dp))
-                                    Text("추가", fontSize = 11.sp)
-                                }
-                            }
+                            Text(
+                                if (showRulesAndSkills) "접기 ▴" else "열기 ▾",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
                         }
 
-                        androidx.compose.animation.AnimatedVisibility(visible = showSkillsList) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                if (localSkills.isEmpty()) {
-                                    Text(
-                                        text = if (localSkillsOffline) "브릿지 연결 후 스킬 목록을 볼 수 있습니다." else "등록된 스킬이 없습니다.",
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                } else {
-                                    localSkills.forEach { skill ->
-                                        Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
-                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text("/${skill.name}", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                                                    if (skill.description.isNotBlank()) {
-                                                        Text(
-                                                            skill.description,
-                                                            fontSize = 11.sp,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                            maxLines = 2,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
+                        androidx.compose.animation.AnimatedVisibility(visible = showRulesAndSkills) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("전역 지침 (모든 AI 공통)", fontWeight = FontWeight.Medium, fontSize = 12.5.sp)
+                                        Text("CLAUDE.md · GEMINI.md 통합 동기화", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                showGlobalRulesDialog = true
+                                                globalRulesLoading = true
+                                                globalRulesStatus = ""
+                                                bridgeScope.launch {
+                                                    val fresh = GitBridgeClient.fetchGlobalRules()
+                                                    if (fresh != null) {
+                                                        com.mbta.app.data.AppPrefs.setCachedGlobalRules(context, fresh)
+                                                        globalRulesDraft = fresh
+                                                        globalRulesStatus = "로컬 파일 최신본 불러옴 (${fresh.length}자)"
+                                                    } else {
+                                                        globalRulesDraft = com.mbta.app.data.AppPrefs.getCachedGlobalRules(context)
+                                                        globalRulesStatus = "브릿지 미연결 — 앱 캐시 표시 중"
                                                     }
+                                                    globalRulesLoading = false
                                                 }
-                                                IconButton(onClick = { editingLocalSkill = skill }, modifier = Modifier.size(32.dp)) {
-                                                    Icon(Icons.Default.Edit, contentDescription = "편집", modifier = Modifier.size(16.dp))
-                                                }
-                                                IconButton(onClick = { deletingLocalSkill = skill }, modifier = Modifier.size(32.dp)) {
-                                                    Icon(Icons.Default.Delete, contentDescription = "삭제", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier.height(28.dp)
+                                        ) {
+                                            Text("보기·편집", fontSize = 11.sp)
+                                        }
+                                        Switch(
+                                            checked = globalRulesOn,
+                                            onCheckedChange = { enabled ->
+                                                globalRulesOn = enabled
+                                                com.mbta.app.data.AppPrefs.setGlobalRulesEnabled(context, enabled)
+                                            }
+                                        )
+                                    }
+                                }
+
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { showSkillsList = !showSkillsList },
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            "통합 스킬 (${localSkills.size}개) ${if (showSkillsList) "▴" else "▾"}",
+                                            fontWeight = FontWeight.Medium,
+                                            fontSize = 12.5.sp
+                                        )
+                                        Text(
+                                            if (localSkillsOffline) "브릿지 미연결 (재실행 후 조회 가능)"
+                                            else "Claude · agy · API · 웹 AI 공통 적용",
+                                            fontSize = 10.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = { reloadLocalSkills() },
+                                            enabled = !localSkillsLoading,
+                                            modifier = Modifier.size(30.dp)
+                                        ) {
+                                            Icon(Icons.Default.Refresh, contentDescription = "새로고침", modifier = Modifier.size(17.dp))
+                                        }
+                                        OutlinedButton(
+                                            onClick = { showAddSkill = true },
+                                            enabled = !localSkillsOffline,
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier.height(28.dp)
+                                        ) {
+                                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp))
+                                            Spacer(modifier = Modifier.size(3.dp))
+                                            Text("추가", fontSize = 11.sp)
+                                        }
+                                    }
+                                }
+
+                                androidx.compose.animation.AnimatedVisibility(visible = showSkillsList) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (localSkills.isEmpty()) {
+                                            Text(
+                                                text = if (localSkillsOffline) "브릿지 연결 후 스킬 목록을 볼 수 있습니다." else "등록된 스킬이 없습니다.",
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        } else {
+                                            localSkills.forEach { skill ->
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+                                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text("/${skill.name}", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                                            if (skill.description.isNotBlank()) {
+                                                                Text(
+                                                                    skill.description,
+                                                                    fontSize = 11.sp,
+                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                    maxLines = 2,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                            }
+                                                        }
+                                                        IconButton(onClick = { editingLocalSkill = skill }, modifier = Modifier.size(32.dp)) {
+                                                            Icon(Icons.Default.Edit, contentDescription = "편집", modifier = Modifier.size(16.dp))
+                                                        }
+                                                        IconButton(onClick = { deletingLocalSkill = skill }, modifier = Modifier.size(32.dp)) {
+                                                            Icon(Icons.Default.Delete, contentDescription = "삭제", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
                                     }
                                 }
                             }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
-
-                        var a2uiRenderOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isA2UiRenderEnabled(context)) }
-                        var a2uiAutoPromptOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isA2UiAutoPromptEnabled(context)) }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("A2UI 네이티브 UI 렌더링", fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                                Text("채팅의 a2ui 블록을 카드·폼·차트로 표시", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Switch(
-                                checked = a2uiRenderOn,
-                                onCheckedChange = { enabled ->
-                                    a2uiRenderOn = enabled
-                                    com.mbta.app.data.AppPrefs.setA2UiRenderEnabled(context, enabled)
-                                }
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("AI에게 A2UI 자동 안내", fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                                Text("요청 시 폼·차트·카드에 A2UI 사용을 권장", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Switch(
-                                checked = a2uiAutoPromptOn,
-                                onCheckedChange = { enabled ->
-                                    a2uiAutoPromptOn = enabled
-                                    com.mbta.app.data.AppPrefs.setA2UiAutoPromptEnabled(context, enabled)
-                                }
-                            )
                         }
                     }
                 }
@@ -731,9 +970,22 @@ fun SettingsScreen(
                 }
             }
 
-            // 3. 데이터 · 사용량 (토큰·위키)
+            // 4. 화면 · 대화 표시 (기본 접힘: 테마 · 세션 정렬 · A2UI · RAW 보기)
             item {
-                SettingsSectionHeader("데이터 · 사용량")
+                var showDisplaySettings by remember { mutableStateOf(false) }
+                var a2uiRenderOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isA2UiRenderEnabled(context)) }
+                var a2uiAutoPromptOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isA2UiAutoPromptEnabled(context)) }
+                var rawViewOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isRawViewEnabled(context)) }
+                val themeLabel = when (themeMode) {
+                    AppThemeMode.DARK -> "다크"
+                    AppThemeMode.LIGHT -> "라이트"
+                    AppThemeMode.SYSTEM -> "시스템"
+                }
+                val sortLabel = when (sessionSortMode) {
+                    com.mbta.app.model.SessionSortMode.RECENT -> "시간순"
+                    com.mbta.app.model.SessionSortMode.NAME -> "이름순"
+                    com.mbta.app.model.SessionSortMode.MANUAL -> "유저 자유"
+                }
 
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -743,102 +995,140 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showDisplaySettings = !showDisplaySettings },
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("토큰 사용량", fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                                SettingsStatusBadge(com.mbta.app.model.formatTokens(totalTokens), ok = true)
-                            }
-                            OutlinedButton(
-                                onClick = onOpenTokenDashboard,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                modifier = Modifier.height(30.dp)
-                            ) {
-                                Text("대시보드", fontSize = 11.sp)
-                            }
-                        }
-                        val wikiIngestScope = rememberCoroutineScope()
-                        var wikiIngestBusy by remember { mutableStateOf(false) }
-                        var wikiIngestStatus by remember { mutableStateOf<String?>(null) }
-                        val wikiDocPicker = androidx.activity.compose.rememberLauncherForActivityResult(
-                            contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
-                        ) { uri ->
-                            if (uri == null || wikiIngestBusy) return@rememberLauncherForActivityResult
-                            wikiIngestBusy = true
-                            wikiIngestStatus = "문서 파싱 · 위키/RAG 저장 중..."
-                            wikiIngestScope.launch {
-                                val (ok, msg) = try {
-                                    val name = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                        context.contentResolver.query(
-                                            uri,
-                                            arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
-                                            null, null, null
-                                        )?.use { c ->
-                                            if (c.moveToFirst()) c.getString(0) else null
-                                        }
-                                    } ?: "document.txt"
-                                    val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                                    }
-                                    when {
-                                        bytes == null || bytes.isEmpty() -> false to "파일을 읽지 못했습니다"
-                                        bytes.size > 25 * 1024 * 1024 -> false to "25MB 이하 문서만 업로드할 수 있습니다"
-                                        else -> com.mbta.app.network.GitBridgeClient.wikiIngest(name, bytes)
-                                    }
-                                } catch (e: Exception) {
-                                    false to "문서 읽기 오류: ${e.message ?: "알 수 없음"}"
-                                }
-                                wikiIngestBusy = false
-                                wikiIngestStatus = msg
-                                android.widget.Toast.makeText(
-                                    context,
-                                    msg,
-                                    if (ok) android.widget.Toast.LENGTH_LONG else android.widget.Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("위키", fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    OutlinedButton(
-                                        onClick = { wikiDocPicker.launch(arrayOf("*/*")) },
-                                        enabled = !wikiIngestBusy,
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        modifier = Modifier.height(30.dp)
-                                    ) {
-                                        Text(if (wikiIngestBusy) "저장 중..." else "문서 저장", fontSize = 11.sp)
-                                    }
-                                    OutlinedButton(
-                                        onClick = onOpenWiki,
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        modifier = Modifier.height(30.dp)
-                                    ) {
-                                        Text("열기", fontSize = 11.sp)
-                                    }
-                                }
-                            }
-                            wikiIngestStatus?.let { st ->
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("화면 · 대화 표시", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                 Text(
-                                    st,
+                                    "$themeLabel · $sortLabel · A2UI ${if (a2uiRenderOn) "켜짐" else "꺼짐"}",
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                            }
+                            Text(
+                                if (showDisplaySettings) "접기 ▴" else "열기 ▾",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        androidx.compose.animation.AnimatedVisibility(visible = showDisplaySettings) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("앱 테마", fontWeight = FontWeight.Medium, fontSize = 12.5.sp)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        listOf(
+                                            AppThemeMode.DARK to "다크",
+                                            AppThemeMode.LIGHT to "라이트",
+                                            AppThemeMode.SYSTEM to "시스템"
+                                        ).forEach { (mode, label) ->
+                                            FilterChip(
+                                                selected = themeMode == mode,
+                                                onClick = { onThemeModeChanged(mode) },
+                                                label = { Text(label, fontSize = 11.sp) }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("세션 정렬", fontWeight = FontWeight.Medium, fontSize = 12.5.sp)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        listOf(
+                                            com.mbta.app.model.SessionSortMode.RECENT to "시간순 (최근 작업)",
+                                            com.mbta.app.model.SessionSortMode.NAME to "이름순",
+                                            com.mbta.app.model.SessionSortMode.MANUAL to "유저 자유"
+                                        ).forEach { (mode, label) ->
+                                            FilterChip(
+                                                selected = sessionSortMode == mode,
+                                                onClick = { onSessionSortModeChanged(mode) },
+                                                label = { Text(label, fontSize = 11.sp) }
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        "핀(📌) 고정 세션은 항상 좌측 고정",
+                                        fontSize = 10.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("A2UI 네이티브 UI 렌더링", fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                                        Text("a2ui 블록을 카드·폼·차트로 표시", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Switch(
+                                        checked = a2uiRenderOn,
+                                        onCheckedChange = { enabled ->
+                                            a2uiRenderOn = enabled
+                                            com.mbta.app.data.AppPrefs.setA2UiRenderEnabled(context, enabled)
+                                        }
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("AI에게 A2UI 자동 안내", fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                                        Text("폼·차트·카드 응답 시 A2UI 사용 권장", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Switch(
+                                        checked = a2uiAutoPromptOn,
+                                        onCheckedChange = { enabled ->
+                                            a2uiAutoPromptOn = enabled
+                                            com.mbta.app.data.AppPrefs.setA2UiAutoPromptEnabled(context, enabled)
+                                        }
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("대화 원문(RAW) 보기", fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                                        Text("말풍선에 가공 전 원문 확인 버튼 표시", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Switch(
+                                        checked = rawViewOn,
+                                        onCheckedChange = { enabled ->
+                                            rawViewOn = enabled
+                                            com.mbta.app.data.AppPrefs.setRawViewEnabled(context, enabled)
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // 4. 실행 환경 · 기기 권한 (Termux 브릿지 상시 노출 + 기기 권한 3종은 모두 정상 시 1줄 접힘)
+            // 5. 시스템 · 고급 (기본 접힘: 기기 권한 3종 · 개발자 진단 · 오케 v2 · 버전/업데이트)
             item {
-                SettingsSectionHeader("실행 환경 · 기기 권한")
                 val pm = remember(context) { context.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager }
                 var isIgnoringBatteryOpt by remember {
                     mutableStateOf(pm?.isIgnoringBatteryOptimizations(context.packageName) == true)
@@ -846,7 +1136,7 @@ fun SettingsScreen(
                 var a11yEnabled by remember { mutableStateOf(com.mbta.app.service.MbtAAccessibilityService.isRunning()) }
                 var adbWifiEnabled by remember { mutableStateOf(com.mbta.app.util.SystemSettings.isAdbWifiEnabled(context)) }
                 val okPermCount = listOf(isIgnoringBatteryOpt, a11yEnabled, adbWifiEnabled).count { it }
-                var showPermissions by remember { mutableStateOf(okPermCount < 3) }
+                var showSystemSettings by remember { mutableStateOf(false) }
                 val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
                 androidx.compose.runtime.DisposableEffect(lifecycleOwner, pm) {
                     val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
@@ -860,74 +1150,6 @@ fun SettingsScreen(
                     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
                 }
 
-                var bridgeVersion by remember { mutableStateOf<Int?>(null) }
-                var bridgeChecked by remember { mutableStateOf(false) }
-                var bridgeVersions by remember { mutableStateOf<TermuxRemote.BridgeVersions?>(null) }
-                var bridgeUpdating by remember { mutableStateOf(false) }
-                var confirmBridgeUpdate by remember { mutableStateOf(false) }
-                var confirmBridgePull by remember { mutableStateOf(false) }
-                var latestBridge by remember { mutableStateOf<Int?>(null) }
-                var bridgeUpdateMessage by remember { mutableStateOf<String?>(null) }
-                suspend fun refreshBridgeInfo() {
-                    bridgeVersion = GitBridgeClient.fetchBridgeVersion()
-                    bridgeChecked = true
-                    bridgeVersions = if (TermuxRemote.hasPermission(context)) TermuxRemote.bridgeVersions(context).getOrNull() else null
-                    latestBridge = AppUpdater.fetchLatestBridgeVersion()
-                }
-                LaunchedEffect(Unit) { refreshBridgeInfo() }
-                if (confirmBridgeUpdate) {
-                    AlertDialog(
-                        onDismissRequest = { confirmBridgeUpdate = false },
-                        title = { Text("브릿지 재실행") },
-                        text = {
-                            val v = bridgeVersions
-                            val change = if (v != null && v.updatable) "v${v.running} → v${v.disk} 로 " else ""
-                            Text("브릿지를 ${change}다시 시작합니다.\n지금 실행 중인 Claude Code·agy 작업은 끊깁니다. 작업이 없을 때 진행하세요.")
-                        },
-                        confirmButton = {
-                            TextButton(onClick = {
-                                confirmBridgeUpdate = false
-                                bridgeUpdating = true
-                                bridgeUpdateMessage = null
-                                bridgeScope.launch {
-                                    val failure = TermuxRemote.restartBridge(context).exceptionOrNull()
-                                    bridgeUpdateMessage = failure?.message ?: "브릿지를 다시 시작했습니다"
-                                    android.widget.Toast.makeText(context, bridgeUpdateMessage, android.widget.Toast.LENGTH_LONG).show()
-                                    refreshBridgeInfo()
-                                    bridgeUpdating = false
-                                }
-                            }) { Text("다시 시작") }
-                        },
-                        dismissButton = { TextButton(onClick = { confirmBridgeUpdate = false }) { Text("취소") } }
-                    )
-                }
-
-                if (confirmBridgePull) {
-                    AlertDialog(
-                        onDismissRequest = { confirmBridgePull = false },
-                        title = { Text("브릿지 업데이트") },
-                        text = {
-                            val target = latestBridge?.let { " (원격 v$it)" } ?: ""
-                            Text("Termux 의 MbtA 저장소를 원격 main 으로 받고$target, 브릿지가 바뀌었으면 다시 시작합니다.\nmain 이 아닌 브랜치면 main 으로 바꿉니다 (원래 브랜치는 남음). 로컬 변경이 있으면 받지 않습니다.\n다시 시작하면 실행 중인 Claude Code·agy 작업은 끊깁니다.")
-                        },
-                        confirmButton = {
-                            TextButton(onClick = {
-                                confirmBridgePull = false
-                                bridgeUpdating = true
-                                bridgeUpdateMessage = null
-                                bridgeScope.launch {
-                                    val result = TermuxRemote.updateBridge(context)
-                                    bridgeUpdateMessage = result.getOrElse { it.message ?: "브릿지 업데이트 실패" }
-                                    android.widget.Toast.makeText(context, bridgeUpdateMessage, android.widget.Toast.LENGTH_LONG).show()
-                                    refreshBridgeInfo()
-                                    bridgeUpdating = false
-                                }
-                            }) { Text("업데이트") }
-                        },
-                        dismissButton = { TextButton(onClick = { confirmBridgePull = false }) { Text("취소") } }
-                    )
-                }
-
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
@@ -936,77 +1158,39 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            val v = bridgeVersion
-                            val latest = latestBridge
-                            val ok = bridgeChecked && v != null && v >= GitBridgeClient.MIN_BRIDGE_VERSION
-                            val badgeText = when {
-                                !bridgeChecked -> "확인 중"
-                                v == null -> "미실행"
-                                v < GitBridgeClient.MIN_BRIDGE_VERSION -> "v$v (구버전)"
-                                latest != null && latest > maxOf(v, bridgeVersions?.disk ?: 0) -> "v$v → v$latest 받기 가능"
-                                bridgeVersions?.updatable == true -> "v$v → v${bridgeVersions?.disk} 업데이트 가능"
-                                else -> "v$v"
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
-                                Text("Termux 브릿지", fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                                SettingsStatusBadge(badgeText, ok = ok)
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(
-                                    onClick = { confirmBridgePull = true },
-                                    enabled = !bridgeUpdating,
-                                    modifier = Modifier.size(30.dp)
-                                ) {
-                                    Icon(Icons.Default.Download, contentDescription = "브릿지 업데이트", modifier = Modifier.size(18.dp))
-                                }
-                                IconButton(
-                                    onClick = { confirmBridgeUpdate = true },
-                                    enabled = !bridgeUpdating,
-                                    modifier = Modifier.size(30.dp)
-                                ) {
-                                    Icon(Icons.Default.RestartAlt, contentDescription = "브릿지 재실행", modifier = Modifier.size(18.dp))
-                                }
-                                IconButton(
-                                    onClick = {
-                                        clipboard.setText(AnnotatedString(TERMUX_BRIDGE_CMD))
-                                        copiedBanner = true
-                                    },
-                                    modifier = Modifier.size(30.dp)
-                                ) {
-                                    Icon(Icons.Default.ContentCopy, contentDescription = "명령 복사", modifier = Modifier.size(16.dp))
-                                }
-                            }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
-
-                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { showPermissions = !showPermissions },
+                                .clickable { showSystemSettings = !showSystemSettings },
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("기기 권한", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("시스템 · 고급", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                 SettingsStatusBadge(
-                                    text = if (okPermCount == 3) "3/3 정상" else "${okPermCount}/3 켜짐",
+                                    text = if (okPermCount == 3) "권한 3/3" else "권한 ${okPermCount}/3",
                                     ok = okPermCount == 3
+                                )
+                                Text(
+                                    "v${AppUpdater.getCurrentVersionName(context)}",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                             Text(
-                                if (showPermissions) "접기 ▴" else "열기 ▾",
+                                if (showSystemSettings) "접기 ▴" else "열기 ▾",
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.primary
                             )
                         }
 
-                        androidx.compose.animation.AnimatedVisibility(visible = showPermissions) {
+                        androidx.compose.animation.AnimatedVisibility(visible = showSystemSettings) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1071,92 +1255,7 @@ fun SettingsScreen(
                                 }
 
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
-                                var idleCompactOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isIdleCompactEnabled(context)) }
-                                var idleCompactMinK by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getIdleCompactMinTokensK(context)) }
-                                var idleCompactMinKText by remember { mutableStateOf(idleCompactMinK.toString()) }
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text("55분 자동 컴팩트", fontWeight = FontWeight.Medium, fontSize = 12.sp)
-                                            Text(
-                                                "유휴 55분 후 백그라운드 자동 압축",
-                                                fontSize = 10.5.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        Switch(
-                                            checked = idleCompactOn,
-                                            onCheckedChange = { enabled ->
-                                                idleCompactOn = enabled
-                                                com.mbta.app.data.AppPrefs.setIdleCompactMinutes(context, 55)
-                                                com.mbta.app.data.AppPrefs.setIdleCompactEnabled(context, enabled)
-                                                if (!enabled) com.mbta.app.service.IdleCompactScheduler.cancel(context)
-                                            }
-                                        )
-                                    }
-                                    if (idleCompactOn) {
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text("최소", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            OutlinedTextField(
-                                                value = idleCompactMinKText,
-                                                onValueChange = { next ->
-                                                    if (next.length <= 4 && next.all { it.isDigit() }) {
-                                                        idleCompactMinKText = next
-                                                        val parsed = next.toIntOrNull()?.coerceIn(0, 1000)
-                                                        if (parsed != null) {
-                                                            idleCompactMinK = parsed
-                                                            com.mbta.app.data.AppPrefs.setIdleCompactMinTokensK(context, parsed)
-                                                        }
-                                                    }
-                                                },
-                                                singleLine = true,
-                                                suffix = { Text("K", fontSize = 12.sp) },
-                                                placeholder = { Text("0", fontSize = 12.sp) },
-                                                textStyle = androidx.compose.material3.LocalTextStyle.current.copy(fontSize = 12.sp),
-                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                                modifier = Modifier.width(96.dp)
-                                            )
-                                            Text(
-                                                if (idleCompactMinK == 0) "전체" else "${idleCompactMinK}K 이상",
-                                                fontSize = 10.5.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                }
 
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
-                                var rawViewOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isRawViewEnabled(context)) }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("대화 원문(RAW) 보기", fontWeight = FontWeight.Medium, fontSize = 12.sp)
-                                        Text(
-                                            "주고받는 말풍선에 가공 전 원문 확인 버튼 표시",
-                                            fontSize = 10.5.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    Switch(
-                                        checked = rawViewOn,
-                                        onCheckedChange = { enabled ->
-                                            rawViewOn = enabled
-                                            com.mbta.app.data.AppPrefs.setRawViewEnabled(context, enabled)
-                                        }
-                                    )
-                                }
-
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
                                 var debugDiagOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isDebugDiagEnabled(context)) }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -1165,11 +1264,7 @@ fun SettingsScreen(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text("개발자 · adb 진단", fontWeight = FontWeight.Medium, fontSize = 12.sp)
-                                        Text(
-                                            "adb 로 상태 덤프·사건 로그·시험 명령을 받음 (바로 적용, 기본 꺼짐)",
-                                            fontSize = 10.5.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                        Text("adb 상태 덤프·로그·시험 명령 수신", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     Switch(
                                         checked = debugDiagOn,
@@ -1179,6 +1274,8 @@ fun SettingsScreen(
                                         }
                                     )
                                 }
+
+                                var orchV2On by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isOrchV2Allowed(context)) }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1186,13 +1283,8 @@ fun SettingsScreen(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text("오케 v2 전체 허용", fontWeight = FontWeight.Medium, fontSize = 12.sp)
-                                        Text(
-                                            "켜도 폴더마다 따로 켜야 쓰임 (adb 진단 명령 v2-on). 기본 꺼짐",
-                                            fontSize = 10.5.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                        Text("폴더별 개별 활성화(v2-on) 시 사용", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    var orchV2On by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isOrchV2Allowed(context)) }
                                     Switch(
                                         checked = orchV2On,
                                         onCheckedChange = { enabled ->
@@ -1201,65 +1293,36 @@ fun SettingsScreen(
                                         }
                                     )
                                 }
-                            }
-                        }
-                    }
-                }
-            }
 
-            // 5. 최하단: 앱 테마 · 버전 · 진단 (가끔 쓰는 항목)
-            item {
-                SettingsSectionHeader("앱 테마 · 정보")
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("앱 테마", fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(
-                                    AppThemeMode.DARK to "다크",
-                                    AppThemeMode.LIGHT to "라이트",
-                                    AppThemeMode.SYSTEM to "시스템"
-                                ).forEach { (mode, label) ->
-                                    FilterChip(
-                                        selected = themeMode == mode,
-                                        onClick = { onThemeModeChanged(mode) },
-                                        label = { Text(label, fontSize = 11.sp) }
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "v${AppUpdater.getCurrentVersionName(context)}",
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                }
-                            }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("v${AppUpdater.getCurrentVersionName(context)}", fontWeight = FontWeight.Medium, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedButton(
-                                    onClick = onCopyDiagnostics,
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    modifier = Modifier.height(30.dp)
-                                ) {
-                                    Text("진단 로그", fontSize = 11.sp)
-                                }
-                                OutlinedButton(
-                                    onClick = onCheckUpdate,
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    modifier = Modifier.height(30.dp)
-                                ) {
-                                    Text("업데이트 확인", fontSize = 11.sp)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        OutlinedButton(
+                                            onClick = onCopyDiagnostics,
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier.height(28.dp)
+                                        ) {
+                                            Text("진단 로그", fontSize = 11.sp)
+                                        }
+                                        OutlinedButton(
+                                            onClick = onCheckUpdate,
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                            modifier = Modifier.height(28.dp)
+                                        ) {
+                                            Text("업데이트 확인", fontSize = 11.sp)
+                                        }
+                                    }
                                 }
                             }
                         }
