@@ -2493,6 +2493,53 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(400, {"ok": False, "error": str(e)})
             return
 
+        if self.path == "/wiki/ingest":
+            try:
+                filename = os.path.basename(str(data.get("filename") or "document.txt"))
+                safe_name = re.sub(r"[^A-Za-z0-9._\-\uAC00-\uD7A3]", "_", filename) or "document.txt"
+                b64 = str(data.get("data_base64") or "").strip()
+                if not b64:
+                    self._send_json(400, {"ok": False, "error": "파일 데이터가 비어 있습니다"})
+                    return
+                raw_bytes = base64.b64decode(b64)
+                up_dir = os.path.expanduser("~/mbta-uploads/wiki-ingest")
+                os.makedirs(up_dir, exist_ok=True)
+                dest = os.path.join(up_dir, f"{int(time.time())}_{safe_name}")
+                with open(dest, "wb") as f:
+                    f.write(raw_bytes)
+                bin_path = shutil.which("mbta-wiki")
+                if not bin_path:
+                    cand = os.path.expanduser("~/MbtA/mbta-wiki-rs/target/release/mbta-wiki")
+                    if os.path.isfile(cand):
+                        bin_path = cand
+                if not bin_path:
+                    self._send_json(500, {"ok": False, "error": "mbta-wiki 바이너리가 설치되지 않았습니다"})
+                    return
+                cmd = [bin_path, "--wiki-dir", WIKI_DIR, "ingest", dest, "--apply"]
+                if data.get("use_claude") is False:
+                    cmd.append("--no-claude")
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+                if proc.returncode != 0:
+                    err = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
+                    self._send_json(500, {"ok": False, "error": err[:300]})
+                    return
+                out_json = {}
+                try:
+                    out_json = json.loads(proc.stdout)
+                except Exception:
+                    pass
+                commit = out_json.get("commit") or out_json
+                rec = len(commit.get("recorded_ids") or [])
+                wc = int(commit.get("indexed_wiki_chunks") or 0)
+                rc = int(commit.get("indexed_raw_chunks") or 0)
+                msg = f"{safe_name} 자동 저장 완료 (위키 {rec}건 · wiki {wc} / raw {rc} 청크)"
+                self._send_json(200, {"ok": True, "message": msg, "recorded": rec, "wiki_chunks": wc, "raw_chunks": rc})
+            except subprocess.TimeoutExpired:
+                self._send_json(504, {"ok": False, "error": "문서 추출 시간이 초과되었습니다 (180초)"})
+            except Exception as e:
+                self._send_json(500, {"ok": False, "error": str(e)[:300]})
+            return
+
         if self.path in ("/plan/write", "/plan/append"):
             work_raw = str(data.get("workDir") or "").strip()
             plan_id_raw = str(data.get("planId") or "").strip()

@@ -759,18 +759,77 @@ fun SettingsScreen(
                                 Text("대시보드", fontSize = 11.sp)
                             }
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("위키", fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                            OutlinedButton(
-                                onClick = onOpenWiki,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                modifier = Modifier.height(30.dp)
+                        val wikiIngestScope = rememberCoroutineScope()
+                        var wikiIngestBusy by remember { mutableStateOf(false) }
+                        var wikiIngestStatus by remember { mutableStateOf<String?>(null) }
+                        val wikiDocPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+                            contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+                        ) { uri ->
+                            if (uri == null || wikiIngestBusy) return@rememberLauncherForActivityResult
+                            wikiIngestBusy = true
+                            wikiIngestStatus = "문서 파싱 · 위키/RAG 저장 중..."
+                            wikiIngestScope.launch {
+                                val (ok, msg) = try {
+                                    val name = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        context.contentResolver.query(
+                                            uri,
+                                            arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                                            null, null, null
+                                        )?.use { c ->
+                                            if (c.moveToFirst()) c.getString(0) else null
+                                        }
+                                    } ?: "document.txt"
+                                    val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                                    }
+                                    when {
+                                        bytes == null || bytes.isEmpty() -> false to "파일을 읽지 못했습니다"
+                                        bytes.size > 25 * 1024 * 1024 -> false to "25MB 이하 문서만 업로드할 수 있습니다"
+                                        else -> com.mbta.app.network.GitBridgeClient.wikiIngest(name, bytes)
+                                    }
+                                } catch (e: Exception) {
+                                    false to "문서 읽기 오류: ${e.message ?: "알 수 없음"}"
+                                }
+                                wikiIngestBusy = false
+                                wikiIngestStatus = msg
+                                android.widget.Toast.makeText(
+                                    context,
+                                    msg,
+                                    if (ok) android.widget.Toast.LENGTH_LONG else android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("열기", fontSize = 11.sp)
+                                Text("위키", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    OutlinedButton(
+                                        onClick = { wikiDocPicker.launch(arrayOf("*/*")) },
+                                        enabled = !wikiIngestBusy,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.height(30.dp)
+                                    ) {
+                                        Text(if (wikiIngestBusy) "저장 중..." else "문서 저장", fontSize = 11.sp)
+                                    }
+                                    OutlinedButton(
+                                        onClick = onOpenWiki,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier.height(30.dp)
+                                    ) {
+                                        Text("열기", fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                            wikiIngestStatus?.let { st ->
+                                Text(
+                                    st,
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
