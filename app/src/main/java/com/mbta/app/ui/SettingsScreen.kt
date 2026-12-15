@@ -417,19 +417,53 @@ fun SettingsScreen(
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
 
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("55분 자동 컴팩트", fontWeight = FontWeight.Medium, fontSize = 13.sp, modifier = Modifier.weight(1f))
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("55분 자동 컴팩트", fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                                    Text(
-                                        "유휴 55분 후 백그라운드 자동 압축",
-                                        fontSize = 10.5.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                if (idleCompactOn) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                                        modifier = Modifier.height(30.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            androidx.compose.foundation.text.BasicTextField(
+                                                value = idleCompactMinKText,
+                                                onValueChange = { next ->
+                                                    if (next.length <= 4 && next.all { it.isDigit() }) {
+                                                        idleCompactMinKText = next
+                                                        val parsed = next.toIntOrNull()?.coerceIn(0, 1000)
+                                                        if (parsed != null) {
+                                                            idleCompactMinK = parsed
+                                                            com.mbta.app.data.AppPrefs.setIdleCompactMinTokensK(context, parsed)
+                                                        }
+                                                    }
+                                                },
+                                                singleLine = true,
+                                                textStyle = androidx.compose.ui.text.TextStyle(
+                                                    fontSize = 12.sp,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    textAlign = androidx.compose.ui.text.style.TextAlign.End
+                                                ),
+                                                cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                                modifier = Modifier.width(34.dp)
+                                            )
+                                            Text("K", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
                                 }
                                 Switch(
                                     checked = idleCompactOn,
@@ -440,38 +474,6 @@ fun SettingsScreen(
                                         if (!enabled) com.mbta.app.service.IdleCompactScheduler.cancel(context)
                                     }
                                 )
-                            }
-                            if (idleCompactOn) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("최소", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    OutlinedTextField(
-                                        value = idleCompactMinKText,
-                                        onValueChange = { next ->
-                                            if (next.length <= 4 && next.all { it.isDigit() }) {
-                                                idleCompactMinKText = next
-                                                val parsed = next.toIntOrNull()?.coerceIn(0, 1000)
-                                                if (parsed != null) {
-                                                    idleCompactMinK = parsed
-                                                    com.mbta.app.data.AppPrefs.setIdleCompactMinTokensK(context, parsed)
-                                                }
-                                            }
-                                        },
-                                        singleLine = true,
-                                        suffix = { Text("K", fontSize = 12.sp) },
-                                        placeholder = { Text("0", fontSize = 12.sp) },
-                                        textStyle = androidx.compose.material3.LocalTextStyle.current.copy(fontSize = 12.sp),
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                        modifier = Modifier.width(96.dp)
-                                    )
-                                    Text(
-                                        if (idleCompactMinK == 0) "전체" else "${idleCompactMinK}K 이상",
-                                        fontSize = 10.5.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
                             }
                         }
                     }
