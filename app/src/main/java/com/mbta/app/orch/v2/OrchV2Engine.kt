@@ -15,14 +15,14 @@ import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
-/** 워커 연결: 브리지 Claude Code (`/claude`). 보고 없이 실행하고, 배포 명령은 no_ship 으로 막는다 */
+/** 워커 연결: 브리지 Claude Code (`/claude`). Bash(테스트·adb 등) 포함 자율 실행하되, 배포·커밋 명령은 no_ship 으로 막는다 */
 val WORKER_CONNECTION = AiConnection(
     id = "orch-v2-worker",
     name = "오케 v2 워커",
     kind = ConnectionKind.REMOTE_CONTROL,
     model = "",
     endpointUrl = "http://127.0.0.1:8765/claude",
-    permissionMode = "acceptEdits",
+    permissionMode = "bypassPermissions",
 )
 
 /**
