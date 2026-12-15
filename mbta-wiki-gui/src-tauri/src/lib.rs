@@ -1,6 +1,7 @@
-use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
+use mbta_wiki_rs::config::{self, SharedConfig};
 use mbta_wiki_rs::doc_parser::{self, ParsedDocument};
 use mbta_wiki_rs::index::{RawHit, WikiEdge, WikiIndex};
 use mbta_wiki_rs::ingest::{
@@ -9,51 +10,17 @@ use mbta_wiki_rs::ingest::{
 use mbta_wiki_rs::ontology;
 use mbta_wiki_rs::router;
 use mbta_wiki_rs::store::{self, SearchHit, WikiStore};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
+use tauri::Manager;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GuiConfig {
-    pub wiki_dir: String,
-    pub raw_dir: String,
-    pub db_path: String,
-    pub claude_model: String,
-}
-
-impl Default for GuiConfig {
-    fn default() -> Self {
-        let home = ingest::default_user_home();
-        let base = home.join(".local/share/mbta");
-        Self {
-            wiki_dir: base.join("wiki").to_string_lossy().into_owned(),
-            raw_dir: base.join("raw").to_string_lossy().into_owned(),
-            db_path: base.join("wiki-index.db").to_string_lossy().into_owned(),
-            claude_model: String::new(),
-        }
-    }
-}
-
-fn config_file_path() -> PathBuf {
-    ingest::default_user_home()
-        .join(".config")
-        .join("mbta-wiki-gui")
-        .join("config.json")
-}
+pub type GuiConfig = SharedConfig;
 
 fn load_config() -> GuiConfig {
-    let path = config_file_path();
-    fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<GuiConfig>(&s).ok())
-        .unwrap_or_default()
+    config::load()
 }
 
 fn persist_config(cfg: &GuiConfig) -> Result<(), String> {
-    let path = config_file_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let body = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-    fs::write(&path, body).map_err(|e| e.to_string())
+    config::save(cfg)
 }
 
 fn make_store(cfg: &GuiConfig) -> WikiStore {
@@ -292,6 +259,187 @@ async fn wiki_rebuild() -> Result<RebuildStats, String> {
     .map_err(|e| e.to_string())?
 }
 
+#[derive(Debug, Serialize)]
+pub struct McpBridgeStatus {
+    pub binary_path: Option<String>,
+    pub config_path: String,
+    pub claude_available: bool,
+    pub registered: bool,
+    pub command: String,
+    pub message: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct McpRegisterResult {
+    pub ok: bool,
+    pub message: String,
+    pub status: McpBridgeStatus,
+}
+
+fn mcp_binary_name() -> &'static str {
+    if cfg!(windows) {
+        "mbta-wiki.exe"
+    } else {
+        "mbta-wiki"
+    }
+}
+
+fn find_mcp_binary(resource_dir: Option<&Path>) -> Option<PathBuf> {
+    let bin_name = mcp_binary_name();
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            candidates.push(parent.join(bin_name));
+            candidates.push(parent.join("bin").join(bin_name));
+            candidates.push(parent.join("resources").join(bin_name));
+        }
+    }
+    if let Some(res) = resource_dir {
+        candidates.push(res.join(bin_name));
+        candidates.push(res.join("bin").join(bin_name));
+    }
+    for cand in candidates {
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    // PATH 탐색
+    if let Ok(path_env) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_env) {
+            let p = dir.join(bin_name);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn run_claude_cmd(args: &[&str]) -> Result<std::process::Output, String> {
+    match Command::new("claude").args(args).output() {
+        Ok(out) => Ok(out),
+        Err(e) if cfg!(windows) => {
+            let mut full = vec!["/C", "claude"];
+            full.extend_from_slice(args);
+            Command::new("cmd")
+                .args(&full)
+                .output()
+                .map_err(|e2| format!("{e}; cmd fallback: {e2}"))
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn build_mcp_status(resource_dir: Option<&Path>) -> McpBridgeStatus {
+    let bin = find_mcp_binary(resource_dir);
+    let bin_str = bin.as_ref().map(|p| p.to_string_lossy().into_owned());
+    let cmd_bin = bin_str
+        .as_deref()
+        .unwrap_or_else(|| mcp_binary_name());
+    let command = format!("claude mcp add -s user mbta-wiki -- \"{}\" mcp", cmd_bin);
+    let cfg_path = config::config_path().to_string_lossy().into_owned();
+    let claude_ok = ingest::check_claude_cli().available;
+
+    let mut registered = false;
+    let mut message = if bin_str.is_some() {
+        "동봉된 mbta-wiki CLI/MCP 바이너리가 감지되었습니다.".to_string()
+    } else {
+        "mbta-wiki 바이너리를 찾지 못했습니다. GUI와 같은 폴더에 mbta-wiki를 두거나 PATH에 등록하세요."
+            .to_string()
+    };
+
+    if claude_ok {
+        if let Ok(out) = run_claude_cmd(&["mcp", "list"]) {
+            let text = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            if text.contains("mbta-wiki") {
+                registered = true;
+                message = "Claude Code에 mbta-wiki MCP가 등록되어 있으며 GUI 설정을 자동 공유합니다."
+                    .to_string();
+            }
+        }
+    } else {
+        message = "Claude Code CLI(`claude`)가 감지되지 않았습니다. 설치 후 자동 등록할 수 있습니다."
+            .to_string();
+    }
+
+    McpBridgeStatus {
+        binary_path: bin_str,
+        config_path: cfg_path,
+        claude_available: claude_ok,
+        registered,
+        command,
+        message,
+    }
+}
+
+#[tauri::command]
+async fn get_mcp_status(app: tauri::AppHandle) -> Result<McpBridgeStatus, String> {
+    let res_dir = app.path().resource_dir().ok();
+    tauri::async_runtime::spawn_blocking(move || build_mcp_status(res_dir.as_deref()))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn register_claude_mcp(app: tauri::AppHandle) -> Result<McpRegisterResult, String> {
+    let res_dir = app.path().resource_dir().ok();
+    tauri::async_runtime::spawn_blocking(move || {
+        // 공유 설정 파일을 먼저 디스크에 보장해 MCP가 즉시 읽을 수 있게 함
+        let cfg = load_config();
+        let _ = persist_config(&cfg);
+
+        let Some(bin) = find_mcp_binary(res_dir.as_deref()) else {
+            let status = build_mcp_status(res_dir.as_deref());
+            return McpRegisterResult {
+                ok: false,
+                message: "mbta-wiki 바이너리를 찾을 수 없습니다. 설치 폴더 또는 PATH를 확인하세요."
+                    .to_string(),
+                status,
+            };
+        };
+        let bin_str = bin.to_string_lossy().into_owned();
+        // 기존 등록이 있으면 갱신을 위해 제거 시도 (오류 무시)
+        let _ = run_claude_cmd(&["mcp", "remove", "-s", "user", "mbta-wiki"]);
+        match run_claude_cmd(&["mcp", "add", "-s", "user", "mbta-wiki", "--", &bin_str, "mcp"]) {
+            Ok(out) if out.status.success() => {
+                let status = build_mcp_status(res_dir.as_deref());
+                McpRegisterResult {
+                    ok: true,
+                    message: format!("Claude Code MCP 등록 완료 ({})", bin_str),
+                    status,
+                }
+            }
+            Ok(out) => {
+                let err = format!(
+                    "{} {}",
+                    String::from_utf8_lossy(&out.stderr).trim(),
+                    String::from_utf8_lossy(&out.stdout).trim()
+                );
+                let status = build_mcp_status(res_dir.as_deref());
+                McpRegisterResult {
+                    ok: false,
+                    message: format!("등록 실패: {}", err.trim()),
+                    status,
+                }
+            }
+            Err(e) => {
+                let status = build_mcp_status(res_dir.as_deref());
+                McpRegisterResult {
+                    ok: false,
+                    message: format!("claude 실행 실패: {}", e),
+                    status,
+                }
+            }
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -300,6 +448,8 @@ pub fn run() {
             get_config,
             save_config,
             check_claude_cli,
+            get_mcp_status,
+            register_claude_mcp,
             parse_document,
             extract_document_with_claude,
             commit_ingest_preview,

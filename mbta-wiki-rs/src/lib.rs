@@ -1,3 +1,4 @@
+pub mod config;
 pub mod doc_parser;
 pub mod error;
 pub mod index;

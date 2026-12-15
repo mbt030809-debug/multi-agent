@@ -9,6 +9,9 @@ on:
       - ".github/workflows/build-wiki-desktop.yml"
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-cli-mcp:
     name: CLI & MCP (${{ matrix.label }})
@@ -84,9 +87,12 @@ jobs:
             mbta-wiki-rs
             mbta-wiki-gui/src-tauri
 
-      - name: Build mbta-wiki CLI/MCP side binary
-        working-directory: mbta-wiki-rs
-        run: cargo build --release
+      - name: Build and embed mbta-wiki CLI/MCP binary
+        run: |
+          (cd mbta-wiki-rs && cargo build --release)
+          mkdir -p mbta-wiki-gui/src-tauri/resources
+          cp mbta-wiki-rs/target/release/mbta-wiki mbta-wiki-gui/src-tauri/resources/mbta-wiki
+          chmod +x mbta-wiki-gui/src-tauri/resources/mbta-wiki
 
       - name: Build Tauri GUI (.deb + binary)
         working-directory: mbta-wiki-gui/src-tauri
@@ -94,10 +100,15 @@ jobs:
 
       - name: Package Linux GUI artifact
         run: |
-          mkdir -p mbta-wiki-gui/dist-linux
+          mkdir -p mbta-wiki-gui/dist-linux mbta-wiki-gui/portable-linux
+          cp mbta-wiki-gui/src-tauri/target/release/mbta-wiki-gui mbta-wiki-gui/portable-linux/
+          cp mbta-wiki-rs/target/release/mbta-wiki mbta-wiki-gui/portable-linux/
+          cp mbta-wiki-gui/README.md mbta-wiki-gui/portable-linux/
+          tar -czf mbta-wiki-gui/dist-linux/MbtA-Wiki-Linux-x86_64-portable.tar.gz -C mbta-wiki-gui/portable-linux .
           cp mbta-wiki-gui/src-tauri/target/release/mbta-wiki-gui mbta-wiki-gui/dist-linux/
           cp mbta-wiki-rs/target/release/mbta-wiki mbta-wiki-gui/dist-linux/
-          cp mbta-wiki-gui/src-tauri/target/release/bundle/deb/*.deb mbta-wiki-gui/dist-linux/ || true
+          DEB=$(ls mbta-wiki-gui/src-tauri/target/release/bundle/deb/*.deb | head -n 1)
+          cp "$DEB" mbta-wiki-gui/dist-linux/MbtA-Wiki-Linux-amd64.deb
           cp mbta-wiki-gui/README.md mbta-wiki-gui/dist-linux/
           ls -lh mbta-wiki-gui/dist-linux/
 
@@ -121,9 +132,12 @@ jobs:
             mbta-wiki-rs
             mbta-wiki-gui/src-tauri
 
-      - name: Build mbta-wiki.exe CLI/MCP side binary
-        working-directory: mbta-wiki-rs
-        run: cargo build --release
+      - name: Build and embed mbta-wiki.exe CLI/MCP binary
+        shell: bash
+        run: |
+          (cd mbta-wiki-rs && cargo build --release)
+          mkdir -p mbta-wiki-gui/src-tauri/resources
+          cp mbta-wiki-rs/target/release/mbta-wiki.exe mbta-wiki-gui/src-tauri/resources/mbta-wiki.exe
 
       - name: Build Tauri GUI (NSIS installer + exe)
         working-directory: mbta-wiki-gui/src-tauri
@@ -132,10 +146,15 @@ jobs:
       - name: Package Windows GUI artifact
         shell: bash
         run: |
-          mkdir -p mbta-wiki-gui/dist-windows
+          mkdir -p mbta-wiki-gui/dist-windows mbta-wiki-gui/portable-windows
+          cp mbta-wiki-gui/src-tauri/target/release/mbta-wiki-gui.exe mbta-wiki-gui/portable-windows/
+          cp mbta-wiki-rs/target/release/mbta-wiki.exe mbta-wiki-gui/portable-windows/
+          cp mbta-wiki-gui/README.md mbta-wiki-gui/portable-windows/
+          powershell -NoProfile -Command "Compress-Archive -Path 'mbta-wiki-gui/portable-windows/*' -DestinationPath 'mbta-wiki-gui/dist-windows/MbtA-Wiki-Windows-x64-portable.zip' -Force"
           cp mbta-wiki-gui/src-tauri/target/release/mbta-wiki-gui.exe mbta-wiki-gui/dist-windows/
           cp mbta-wiki-rs/target/release/mbta-wiki.exe mbta-wiki-gui/dist-windows/
-          cp mbta-wiki-gui/src-tauri/target/release/bundle/nsis/*.exe mbta-wiki-gui/dist-windows/ || true
+          EXE=$(ls mbta-wiki-gui/src-tauri/target/release/bundle/nsis/*.exe | head -n 1)
+          cp "$EXE" mbta-wiki-gui/dist-windows/MbtA-Wiki-Windows-x64-setup.exe
           cp mbta-wiki-gui/README.md mbta-wiki-gui/dist-windows/
           ls -lh mbta-wiki-gui/dist-windows/
 
@@ -144,3 +163,42 @@ jobs:
           name: mbta-wiki-gui-windows-x86_64
           path: mbta-wiki-gui/dist-windows/
           retention-days: 30
+
+  publish-release:
+    name: Publish GitHub Release (wiki-desktop-latest)
+    needs: [build-cli-mcp, build-gui-linux, build-gui-windows]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: mbta-wiki-gui-linux-x86_64
+          path: release-assets/linux
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: mbta-wiki-gui-windows-x86_64
+          path: release-assets/windows
+
+      - name: Create or update wiki-desktop-latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="wiki-desktop-latest"
+          ASSETS=(
+            "release-assets/windows/MbtA-Wiki-Windows-x64-setup.exe"
+            "release-assets/windows/MbtA-Wiki-Windows-x64-portable.zip"
+            "release-assets/linux/MbtA-Wiki-Linux-amd64.deb"
+            "release-assets/linux/MbtA-Wiki-Linux-x86_64-portable.tar.gz"
+          )
+          NOTES="MbtA Wiki 데스크톱 GUI (Tauri v2) + CLI/MCP (mbta-wiki) 통합 번들 (Linux & Windows).
+          설치판·포터블 모두 GUI와 mbta-wiki CLI/MCP 바이너리가 함께 포함되어 있으며, GUI 설정 탭에서 Claude Code MCP 원클릭 등록 및 Vault/DB 경로 자동 공유를 지원합니다."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          else
+            gh release create "$TAG" "${ASSETS[@]}" \
+              --title "MbtA Wiki Desktop (Linux & Windows)" \
+              --notes "$NOTES"
+          fi

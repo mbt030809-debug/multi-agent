@@ -4,6 +4,7 @@ use std::process;
 
 use clap::{Parser, Subcommand};
 
+use mbta_wiki_rs::config;
 use mbta_wiki_rs::doc_parser;
 use mbta_wiki_rs::ingest::{self, CommitIngestRequest};
 use mbta_wiki_rs::mcp::{self, WikiContext};
@@ -128,9 +129,30 @@ enum Commands {
 
 fn run() -> Result<(), String> {
     let cli = Cli::parse();
-    let wiki_dir = cli.wiki_dir.unwrap_or_else(default_wiki_dir);
-    let db_path = cli.db.unwrap_or_else(default_db_path);
-    let ctx = WikiContext::new(wiki_dir, db_path, cli.raw_dir);
+    let shared = config::load();
+    let explicit_wiki_dir = cli.wiki_dir.is_some();
+    let wiki_dir = cli.wiki_dir.unwrap_or_else(|| {
+        if shared.wiki_dir.trim().is_empty() {
+            default_wiki_dir()
+        } else {
+            PathBuf::from(&shared.wiki_dir)
+        }
+    });
+    let db_path = cli.db.unwrap_or_else(|| {
+        if shared.db_path.trim().is_empty() {
+            default_db_path()
+        } else {
+            PathBuf::from(&shared.db_path)
+        }
+    });
+    let raw_dir = cli.raw_dir.or_else(|| {
+        if explicit_wiki_dir || shared.raw_dir.trim().is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(&shared.raw_dir))
+        }
+    });
+    let ctx = WikiContext::new(wiki_dir, db_path, raw_dir);
 
     match cli.command.unwrap_or(Commands::Mcp) {
         Commands::Mcp => {

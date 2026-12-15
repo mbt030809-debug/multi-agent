@@ -168,10 +168,19 @@
         </div>
 
         <div class="card">
-          <h2>Claude Code MCP 연결 명령어</h2>
-          <p class="muted">터미널에서 아래 명령어를 실행하면 Claude Code가 이 위키·온톨로지·RAG를 도구로 직접 사용합니다.</p>
+          <h2>Claude Code CLI · MCP 자동 연계</h2>
+          <p class="muted">
+            GUI에서 저장한 Vault·DB 경로는 공유 설정(<code id="mcp-cfg-path">~/.config/mbta-wiki/config.json</code>)에 기록되어
+            <code>mbta-wiki</code> CLI와 Claude Code MCP가 즉시 같은 위키·온톨로지·RAG를 공유합니다.
+          </p>
+          <div id="mcp-status-banner" class="status-banner hidden"></div>
+          <p class="muted">감지된 CLI/MCP 바이너리: <code id="mcp-bin-path">확인 중...</code></p>
           <pre id="mcp-cmd-box" class="code-box"></pre>
-          <button id="btn-copy-mcp" class="btn btn-ghost btn-sm">명령어 복사</button>
+          <div class="form-actions">
+            <button id="btn-register-mcp" class="btn btn-primary btn-sm">Claude Code에 원클릭 등록</button>
+            <button id="btn-check-mcp" class="btn btn-ghost btn-sm">연결 상태 새로고침</button>
+            <button id="btn-copy-mcp" class="btn btn-ghost btn-sm">명령어 복사</button>
+          </div>
         </div>
       </section>
     </main>

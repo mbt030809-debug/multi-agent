@@ -3,7 +3,21 @@
 여러 AI 서비스(API, 웹 계정, 로컬 CLI 브릿지, Termux 리모트)를 하나의 Android 앱에서 멀티 세션·화면 분할·오케스트레이션으로 함께 사용하는 멀티 에이전트 앱입니다.
 
 - **플랫폼**: Android (`minSdk 26`, `targetSdk 35`, Kotlin + Jetpack Compose)
-- **현재 버전**: `0.8.71-test46` (`versionCode 173`, 최신 정식판은 [GitHub Releases](https://github.com/mbt030809-debug/multi-agent/releases) 참고)
+- **현재 버전**: `0.8.72-test275` (`versionCode 402`, 최신 정식판은 [GitHub Releases](https://github.com/mbt030809-debug/multi-agent/releases) 참고)
+
+## MbtA Wiki 데스크톱 다운로드 (Windows · Linux — GUI + CLI/MCP 통합)
+
+문서(PDF·PPTX·DOCX·MD·TXT) 자동 파싱 · Claude Code 추출 미리보기 · LLM Wiki + 온톨로지 + Scoped RAG 데스크톱 앱(`mbta-wiki-gui`)과 Claude Code MCP 서버(`mbta-wiki`)가 한 세트로 동봉되어 있습니다.
+
+| 플랫폼 | 설치판 (추천) | 포터블 (압축 해제 후 바로 실행) |
+| --- | --- | --- |
+| **Windows (x64)** | [MbtA-Wiki-Windows-x64-setup.exe](https://github.com/mbt030809-debug/multi-agent/releases/download/wiki-desktop-latest/MbtA-Wiki-Windows-x64-setup.exe) | [MbtA-Wiki-Windows-x64-portable.zip](https://github.com/mbt030809-debug/multi-agent/releases/download/wiki-desktop-latest/MbtA-Wiki-Windows-x64-portable.zip) |
+| **Linux (Ubuntu/Debian x64)** | [MbtA-Wiki-Linux-amd64.deb](https://github.com/mbt030809-debug/multi-agent/releases/download/wiki-desktop-latest/MbtA-Wiki-Linux-amd64.deb) | [MbtA-Wiki-Linux-x86_64-portable.tar.gz](https://github.com/mbt030809-debug/multi-agent/releases/download/wiki-desktop-latest/MbtA-Wiki-Linux-x86_64-portable.tar.gz) |
+
+- **전체 릴리즈 페이지**: [wiki-desktop-latest](https://github.com/mbt030809-debug/multi-agent/releases/tag/wiki-desktop-latest)
+- **GUI ↔ CLI/MCP 자동 연계**:
+  1. 앱 실행 후 **설정 탭**에서 Vault(`wiki/`, `raw/`) · 인덱스 DB(`wiki-index.db`) 경로를 저장하면 공유 설정(`~/.config/mbta-wiki/config.json`)에 기록되어 `mbta-wiki` CLI와 MCP 서버가 자동으로 같은 경로를 사용합니다.
+  2. 설정 탭의 **Claude Code에 원클릭 등록** 버튼을 누르면 동봉된 `mbta-wiki` 바이너리가 Claude Code MCP(`mbta-wiki`)로 바로 등록됩니다.
 
 ## 주요 기능
 

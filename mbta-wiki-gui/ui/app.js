@@ -316,14 +316,31 @@
   $("btn-refresh-wiki").addEventListener("click", loadWikiList);
 
   // Settings & MCP
-  function refreshMcpSnippet() {
-    const w = $("cfg-wiki-dir").value.trim() || "/path/to/wiki";
-    const r = $("cfg-raw-dir").value.trim() || "/path/to/raw";
-    const d = $("cfg-db-path").value.trim() || "/path/to/wiki-index.db";
-    const isWin = navigator.userAgent.includes("Windows");
-    const bin = isWin ? "mbta-wiki.exe" : "mbta-wiki";
-    $("mcp-cmd-box").textContent =
-      `claude mcp add mbta-wiki -- ${bin} --wiki-dir "${w}" --raw-dir "${r}" --db "${d}" mcp`;
+  function renderMcpStatus(st) {
+    if (!st) return;
+    $("mcp-cfg-path").textContent = st.config_path || "~/.config/mbta-wiki/config.json";
+    $("mcp-bin-path").textContent = st.binary_path || "감지되지 않음 (GUI와 같은 폴더 또는 PATH에 mbta-wiki 배치)";
+    $("mcp-cmd-box").textContent = st.command || "";
+    const banner = $("mcp-status-banner");
+    banner.textContent = st.message || "";
+    banner.className = "status-banner " + (st.registered ? "ok" : st.binary_path ? "warn" : "err");
+    banner.classList.remove("hidden");
+  }
+
+  async function refreshMcpSnippet() {
+    if (!invoke) return;
+    try {
+      const st = await invoke("get_mcp_status");
+      renderMcpStatus(st);
+    } catch (e) {
+      const w = $("cfg-wiki-dir").value.trim() || "/path/to/wiki";
+      const r = $("cfg-raw-dir").value.trim() || "/path/to/raw";
+      const d = $("cfg-db-path").value.trim() || "/path/to/wiki-index.db";
+      const isWin = navigator.userAgent.includes("Windows");
+      const bin = isWin ? "mbta-wiki.exe" : "mbta-wiki";
+      $("mcp-cmd-box").textContent =
+        `claude mcp add -s user mbta-wiki -- ${bin} --wiki-dir "${w}" --raw-dir "${r}" --db "${d}" mcp`;
+    }
   }
 
   $("btn-save-cfg").addEventListener("click", async () => {
@@ -335,12 +352,36 @@
     };
     try {
       currentConfig = await invoke("save_config", { cfg });
-      $("cfg-saved-msg").textContent = "저장되었습니다.";
+      $("cfg-saved-msg").textContent = "저장되었습니다 (CLI/MCP와 자동 공유).";
       refreshMcpSnippet();
     } catch (e) {
       $("cfg-saved-msg").textContent = `저장 실패: ${e}`;
     }
   });
+
+  $("btn-register-mcp").addEventListener("click", async () => {
+    const btn = $("btn-register-mcp");
+    btn.disabled = true;
+    btn.textContent = "등록 중...";
+    try {
+      const res = await invoke("register_claude_mcp");
+      renderMcpStatus(res.status);
+      const banner = $("mcp-status-banner");
+      banner.textContent = res.message;
+      banner.className = "status-banner " + (res.ok ? "ok" : "err");
+      banner.classList.remove("hidden");
+    } catch (e) {
+      const banner = $("mcp-status-banner");
+      banner.textContent = `등록 오류: ${e}`;
+      banner.className = "status-banner err";
+      banner.classList.remove("hidden");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Claude Code에 원클릭 등록";
+    }
+  });
+
+  $("btn-check-mcp").addEventListener("click", refreshMcpSnippet);
 
   $("btn-copy-mcp").addEventListener("click", async () => {
     await navigator.clipboard.writeText($("mcp-cmd-box").textContent);
