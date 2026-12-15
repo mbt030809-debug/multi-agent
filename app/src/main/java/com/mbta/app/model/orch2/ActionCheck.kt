@@ -4,6 +4,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -11,7 +12,17 @@ import kotlinx.serialization.json.longOrNull
 
 /** 메인 액션 6개 (설계의 actions). 이 밖의 액션은 없다 */
 sealed interface MainAction {
-    data class StartTask(val title: String, val note: String = "", val model: String = "", val srcMsgIds: List<Long>) : MainAction
+    data class StartTask(
+        val title: String,
+        val note: String = "",
+        val model: String = "",
+        val srcMsgIds: List<Long>,
+        val scopeGlobs: List<String> = emptyList(),
+        val sharedResources: Set<ResourceTag> = emptySet(),
+        val contractId: String? = null,
+        val contractHash: String? = null,
+        val estimatedFiles: Int = 1,
+    ) : MainAction
     data class SendToTask(val taskId: String, val text: String) : MainAction
     data class Approve(val taskId: String, val stepId: String) : MainAction
     data class CancelTask(val taskId: String) : MainAction
@@ -119,7 +130,31 @@ private fun toAction(o: JsonObject): MainAction? {
     return when (str("action")) {
         "start_task" -> {
             val ids = (o["src_msg_ids"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.longOrNull } ?: return null
-            MainAction.StartTask(title = str("title") ?: return null, note = str("note").orEmpty(), model = str("model").orEmpty(), srcMsgIds = ids)
+            val scope = (o["scope"] as? JsonArray)
+                ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                .orEmpty()
+            val resources = (o["resources"] as? JsonArray)
+                ?.mapNotNull { el ->
+                    el.jsonPrimitive.contentOrNull?.trim()?.uppercase()?.let { name ->
+                        runCatching { ResourceTag.valueOf(name) }.getOrNull()
+                    }
+                }
+                ?.toSet()
+                .orEmpty()
+            val contractId = str("contract_id")?.trim()?.takeIf { it.isNotEmpty() }
+            val contractHash = str("contract_hash")?.trim()?.takeIf { it.isNotEmpty() }
+            val estFiles = o["estimated_files"]?.jsonPrimitive?.intOrNull ?: scope.size.coerceAtLeast(1)
+            MainAction.StartTask(
+                title = str("title") ?: return null,
+                note = str("note").orEmpty(),
+                model = str("model").orEmpty(),
+                srcMsgIds = ids,
+                scopeGlobs = scope,
+                sharedResources = resources,
+                contractId = contractId,
+                contractHash = contractHash,
+                estimatedFiles = estFiles,
+            )
         }
         "send_to_task" -> MainAction.SendToTask(taskId = str("task_id") ?: return null, text = str("text") ?: return null)
         "approve" -> MainAction.Approve(taskId = str("task_id") ?: return null, stepId = str("step_id") ?: return null)

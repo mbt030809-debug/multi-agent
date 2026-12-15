@@ -7,6 +7,12 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.Json
 
+/** 워커가 구현 중 공유 계약 변경이 필요할 때 올리는 공식 요청 (CHANGE_REQUEST) */
+data class WorkerChangeRequest(
+    val contractId: String,
+    val reason: String,
+)
+
 /** 워커가 마지막에 낸 보고 (중간 보고 없음) */
 data class WorkerReport(
     val kind: ReportKind,
@@ -15,6 +21,7 @@ data class WorkerReport(
     val step: String?,
     val outputs: List<String>,
     val memorySuggestions: List<String>,
+    val changeRequest: WorkerChangeRequest? = null,
 )
 
 /** 워커 시스템 지시 (상수). 도구·명령은 권한 플래그가 막고, 위험한 일은 보고로 넘긴다 */
@@ -66,5 +73,11 @@ fun parseWorkerReport(raw: String): WorkerReport? {
     fun list(k: String) = (obj[k] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { v -> v.isNotEmpty() } }.orEmpty()
     val step = str("step").takeIf { it.isNotEmpty() }
     if (kind == ReportKind.NEED_APPROVAL && step == null) return null
-    return WorkerReport(kind, str("summary"), str("question"), step, list("outputs"), list("memory_suggestions"))
+    val crObj = obj["change_request"] as? JsonObject
+    val changeRequest = crObj?.let { cr ->
+        val cid = (cr["contract_id"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
+        val reason = (cr["reason"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
+        if (cid.isNotEmpty()) WorkerChangeRequest(cid, reason) else null
+    }
+    return WorkerReport(kind, str("summary"), str("question"), step, list("outputs"), list("memory_suggestions"), changeRequest)
 }

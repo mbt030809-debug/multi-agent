@@ -14,8 +14,11 @@ import com.mbta.app.data.TaskMeta
 import com.mbta.app.model.orch2.Approve
 import com.mbta.app.model.orch2.Cancel
 import com.mbta.app.model.orch2.Close
+import com.mbta.app.model.orch2.ContractChangeRequested
+import com.mbta.app.model.orch2.ContractFrozen
 import com.mbta.app.model.orch2.InboxAppended
 import com.mbta.app.model.orch2.InboxRead
+import com.mbta.app.model.orch2.LaneScheduler
 import com.mbta.app.model.orch2.MAX_ATTEMPTS
 import com.mbta.app.model.orch2.MainAction
 import com.mbta.app.model.orch2.MainReply
@@ -31,8 +34,14 @@ import com.mbta.app.model.orch2.Spend
 import com.mbta.app.model.orch2.Start
 import com.mbta.app.model.orch2.TaskBoard
 import com.mbta.app.model.orch2.TaskState
+import com.mbta.app.model.orch2.TrackEscalated
+import com.mbta.app.model.orch2.TrackInput
+import com.mbta.app.model.orch2.TrackSelected
+import com.mbta.app.model.orch2.WorkSpec
+import com.mbta.app.model.orch2.decideTrack
 import com.mbta.app.model.orch2.parseMainReply
 import com.mbta.app.model.orch2.replay
+import com.mbta.app.model.orch2.shouldEscalateToFull
 import com.mbta.app.model.orch2.transition
 import com.mbta.app.model.orch2.validateBatch
 import kotlinx.coroutines.CoroutineScope
@@ -105,6 +114,7 @@ class OrchRuntime(
     private val workerRetryDelaysMs: LongArray = longArrayOf(30_000L, 120_000L),
     private val mainRetryDelaysMs: LongArray = longArrayOf(30_000L, 120_000L, 300_000L),
     private val maxWorkers: Int = MAX_WORKERS,
+    private val buildSlots: Int = 2,
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
     private val lock = Mutex()
@@ -118,7 +128,11 @@ class OrchRuntime(
     private val msgText = HashMap<Long, String>()
     private val recent = ArrayList<String>()
     private val running = HashSet<String>()
+    private val workSpecs = HashMap<String, WorkSpec>()
     private var mainBusy = false
+
+    /** 진단·테스트용 현재 보드 스냅샷 읽기 */
+    fun boardSnapshot(): TaskBoard = board
     private var mainErrors = 0
     private var mainCalls = 0
     private var mainLastInput = 0L
@@ -230,18 +244,25 @@ class OrchRuntime(
 
     // ------------------------------------------------------------ 워커 실행
 
-    /** 빈 슬롯만큼 큐의 작업을 실행 상태로 바꾸고 워커 코루틴을 띄운다 (동시 최대 [maxWorkers]) */
+    /** LaneScheduler로 파일·공유자원 충돌이 없는 큐 작업만 골라 워커 코루틴을 띄운다 */
     private suspend fun startWorkers() {
         val starts = lock.withLock {
+            val runningSpecs = running.map { id -> workSpecs[id] ?: WorkSpec(id) }
+            val queuedSpecs = board.tasks.values
+                .sortedBy { numOf(it.id) }
+                .filter { it.state == TaskState.QUEUED && it.id !in running }
+                .map { t -> workSpecs[t.id] ?: WorkSpec(t.id) }
+            val runnableIds = LaneScheduler.pickRunnable(
+                queued = queuedSpecs,
+                running = runningSpecs,
+                maxWorkers = maxWorkers,
+                buildSlots = buildSlots,
+            )
             val out = ArrayList<String>()
-            var slots = maxWorkers - running.size
-            for (t in board.tasks.values.sortedBy { numOf(it.id) }) {
-                if (slots <= 0) break
-                if (t.state != TaskState.QUEUED || t.id in running) continue
-                if (applyLocked(SlotGranted(nextSeq(), t.id)) is Move.Applied) {
-                    running += t.id
-                    out += t.id
-                    slots -= 1
+            for (id in runnableIds) {
+                if (applyLocked(SlotGranted(nextSeq(), id)) is Move.Applied) {
+                    running += id
+                    out += id
                 }
             }
             out
@@ -284,8 +305,19 @@ class OrchRuntime(
             }
             val applied = lock.withLock {
                 val t = board.tasks[taskId] ?: return@withLock false
+                val cr = rep.changeRequest
+                if (cr != null) {
+                    if (shouldEscalateToFull(t.track, touchedContract = true, changeRequested = true)) {
+                        applyLocked(TrackEscalated(nextSeq(), taskId, reason = "CHANGE_REQUEST:${cr.contractId}"))
+                    }
+                    val nextCount = (board.contracts.contracts[cr.contractId]?.changeRequestCount ?: 0) + 1
+                    applyLocked(ContractChangeRequested(nextSeq(), taskId, cr.contractId, nextCount, cr.reason))
+                    // 2회차 이상 계약 변경은 해당 레인만 WAITING_USER 로 전환됨 (Report 중복 적용 방지)
+                    if (nextCount >= 2) return@withLock true
+                }
+                val latest = board.tasks[taskId] ?: return@withLock false
                 // 실행 중에 도착한 후속 메시지가 있으면 unread > 0 → 전이 함수가 done 대신 queued 로 보냄
-                applyLocked(Report(nextSeq(), taskId, plan.gen, rep.kind, t.inboxLines - t.cursor, rep.step)) is Move.Applied
+                applyLocked(Report(nextSeq(), taskId, plan.gen, rep.kind, latest.inboxLines - latest.cursor, rep.step)) is Move.Applied
             }
             if (applied) reportToMain(taskId, rep)
         } finally {
@@ -374,6 +406,9 @@ class OrchRuntime(
             if (r.question.isNotEmpty()) append(" / 질문: ").append(r.question)
             if (r.outputs.isNotEmpty()) append(" / 결과 파일: ").append(r.outputs.joinToString(", "))
             if (r.memorySuggestions.isNotEmpty()) append(" / 메모 후보: ").append(r.memorySuggestions.joinToString(" | "))
+            r.changeRequest?.let { cr ->
+                append(" / [CHANGE_REQUEST ").append(cr.contractId).append("]: ").append(cr.reason)
+            }
         }
         queueMainLine(body)
         flushLater()
@@ -504,13 +539,33 @@ class OrchRuntime(
         taskSeq += k
         val approvedSteps = ArrayList<Pair<String, String>>()
         val cancelled = ArrayList<String>()
+        val batchStartCount = reply.actions.count { it is MainAction.StartTask }
         reply.actions.forEachIndexed { i, a ->
             when (a) {
                 is MainAction.StartTask -> {
                     val id = idMap[i] ?: return@forEachIndexed
                     val src = a.srcMsgIds.mapNotNull { msgText[it] }
                     val lines = src + listOfNotNull(a.note.trim().takeIf { it.isNotEmpty() })
-                    addTaskLocked(id, a.title.trim(), lines)
+                    if (addTaskLocked(id, a.title.trim(), lines)) {
+                        val spec = WorkSpec(id, a.scopeGlobs, a.sharedResources)
+                        val overlapsExisting = workSpecs.values.any { existing ->
+                            existing.taskId != id && board.tasks[existing.taskId]?.isOpen == true && LaneScheduler.conflicts(existing, spec)
+                        }
+                        workSpecs[id] = spec
+                        val track = decideTrack(
+                            TrackInput(
+                                estimatedFiles = a.estimatedFiles,
+                                touchesSharedContract = a.contractId != null,
+                                workerCount = batchStartCount,
+                                hasOverlappingScope = overlapsExisting,
+                                usesSharedResource = a.sharedResources.isNotEmpty(),
+                            ),
+                        )
+                        applyLocked(TrackSelected(nextSeq(), id, track))
+                        if (a.contractId != null && a.contractHash != null) {
+                            applyLocked(ContractFrozen(nextSeq(), id, a.contractId, a.contractHash, setOf(id)))
+                        }
+                    }
                 }
                 is MainAction.SendToTask -> appendInboxLocked(a.taskId, a.text.trim())
                 is MainAction.Approve -> {
@@ -555,7 +610,7 @@ class OrchRuntime(
         val m = transition(board.tasks[ev.taskId], ev)
         if (m is Move.Applied) {
             store.appendEvent(ev)
-            board = board.copy(lastSeq = ev.seq, tasks = board.tasks + (ev.taskId to m.task))
+            board = replay(listOf(ev), from = board).board
         }
         return m
     }
