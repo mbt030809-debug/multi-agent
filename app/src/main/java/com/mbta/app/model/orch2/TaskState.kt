@@ -31,6 +31,11 @@ data class Task(
     /** waiting_approval 일 때 승인 대상 step_id */
     val pendingStep: String? = null,
     val approvedSteps: Set<String> = emptySet(),
+    /** 실행 트랙 (FAST / FULL) */
+    val track: OrchTrack = OrchTrack.FAST,
+    /** 연결된 계약 ID 및 동결 해시 (Full-Track) */
+    val contractId: String? = null,
+    val contractHash: String? = null,
     /** 이 작업 상태를 마지막으로 바꾼 이벤트 번호 */
     val lastSeq: Long = 0L,
 ) {

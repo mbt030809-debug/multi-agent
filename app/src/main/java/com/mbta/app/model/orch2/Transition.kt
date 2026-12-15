@@ -93,6 +93,37 @@ fun transition(task: Task?, event: OrchEvent): Move {
             if (task.state == TaskState.CLOSED || task.state == TaskState.CANCELLED) no("이미 끝난 작업 (${task.state})")
             else next(task.copy(state = TaskState.CANCELLED, pendingStep = null))
 
+        is TrackSelected ->
+            if (!task.isOpen) no("이미 끝난 작업 (${task.state})")
+            else next(task.copy(track = event.track))
+
+        is TrackEscalated ->
+            if (!task.isOpen) no("이미 끝난 작업 (${task.state})")
+            else if (task.track == OrchTrack.FULL) no("이미 FULL 트랙임")
+            else next(task.copy(track = event.to))
+
+        is ContractFrozen ->
+            if (!task.isOpen) no("이미 끝난 작업 (${task.state})")
+            else next(task.copy(contractId = event.contractId, contractHash = event.hash))
+
+        is ContractChangeRequested ->
+            if (!task.isOpen) no("이미 끝난 작업 (${task.state})")
+            else if (event.count >= 2) next(task.copy(state = TaskState.WAITING_USER))
+            else next(task)
+
+        is GateEvaluated ->
+            if (!task.isOpen) no("이미 끝난 작업 (${task.state})")
+            else if (event.passed) next(task)
+            else next(task.copy(state = TaskState.RETRYING, attempts = task.attempts + 1))
+
+        is MergeCompleted ->
+            if (!task.isOpen) no("이미 끝난 작업 (${task.state})")
+            else when (event.conflictKind) {
+                MergeConflictKind.NONE -> next(task.copy(state = TaskState.DONE))
+                MergeConflictKind.MECHANICAL -> next(task)
+                MergeConflictKind.SEMANTIC -> next(task.copy(state = TaskState.RETRYING, attempts = task.attempts + 1))
+            }
+
         is Start -> no("unreachable")
     }
 }

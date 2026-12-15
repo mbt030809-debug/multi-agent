@@ -89,6 +89,75 @@ data class Close(override val seq: Long, override val taskId: String) : OrchEven
 @SerialName("cancel")
 data class Cancel(override val seq: Long, override val taskId: String) : OrchEvent()
 
+/** Planner가 작업 트랙(FAST / FULL)을 기계 판정으로 확정 */
+@Serializable
+@SerialName("track_selected")
+data class TrackSelected(
+    override val seq: Long,
+    override val taskId: String,
+    val track: OrchTrack,
+    val reason: String = "",
+) : OrchEvent()
+
+/** Fast-Track 실행 중 공유 계약 변경이 드러나 Full-Track으로 승격 */
+@Serializable
+@SerialName("track_escalated")
+data class TrackEscalated(
+    override val seq: Long,
+    override val taskId: String,
+    val from: OrchTrack = OrchTrack.FAST,
+    val to: OrchTrack = OrchTrack.FULL,
+    val reason: String = "",
+) : OrchEvent()
+
+/** 계약 파일의 SHA-256 해시를 동결(CONTRACT_FROZEN)하고 영향 워커를 기록 */
+@Serializable
+@SerialName("contract_frozen")
+data class ContractFrozen(
+    override val seq: Long,
+    override val taskId: String,
+    val contractId: String,
+    val hash: String,
+    val affectedTasks: Set<String> = emptySet(),
+) : OrchEvent()
+
+/** 워커가 계약 변경을 공식 요청(CHANGE_REQUEST). 계약 ID별 1회차 자동승인, 2회차 WAITING_USER */
+@Serializable
+@SerialName("contract_change_requested")
+data class ContractChangeRequested(
+    override val seq: Long,
+    override val taskId: String,
+    val contractId: String,
+    val count: Int,
+    val reason: String = "",
+) : OrchEvent()
+
+/** 기계 검사 게이트 결과: scope 이탈 없음 ∧ 계약 해시 일치 ∧ acceptance 테스트 통과 */
+@Serializable
+@SerialName("gate_evaluated")
+data class GateEvaluated(
+    override val seq: Long,
+    override val taskId: String,
+    val scopeOk: Boolean,
+    val contractOk: Boolean,
+    val testsOk: Boolean,
+    val branch: String = "",
+    val detail: String = "",
+) : OrchEvent() {
+    val passed: Boolean get() = scopeOk && contractOk && testsOk
+}
+
+/** 직렬 머지 큐 결과: NONE이면 DONE, SEMANTIC이면 원 워커 RETRYING 반려 */
+@Serializable
+@SerialName("merge_completed")
+data class MergeCompleted(
+    override val seq: Long,
+    override val taskId: String,
+    val commitSha: String = "",
+    val conflictKind: MergeConflictKind = MergeConflictKind.NONE,
+    val detail: String = "",
+) : OrchEvent()
+
 /** 이벤트 줄 직렬화. 종류는 "type" 필드 */
 object OrchEventCodec {
     private val json = Json {

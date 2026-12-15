@@ -7,7 +7,12 @@ import kotlinx.serialization.Serializable
  * 같은 이벤트열이면 같은 스냅샷이 나오고, 스냅샷 뒤부터 재생해도 같은 결과여야 한다.
  */
 @Serializable
-data class TaskBoard(val lastSeq: Long = 0L, val tasks: Map<String, Task> = emptyMap()) {
+data class TaskBoard(
+    val lastSeq: Long = 0L,
+    val tasks: Map<String, Task> = emptyMap(),
+    val contracts: ContractRegistry = ContractRegistry(),
+    val mergeQueue: MergeQueueState = MergeQueueState(),
+) {
     val open: List<Task> get() = tasks.values.filter { it.isOpen }
 }
 
@@ -29,7 +34,42 @@ fun replay(events: List<OrchEvent>, from: TaskBoard = TaskBoard()): ReplayResult
     events.sortedBy { it.seq }.forEach { e ->
         if (e.seq <= board.lastSeq) return@forEach
         when (val m = transition(board.tasks[e.taskId], e)) {
-            is Move.Applied -> board = TaskBoard(e.seq, board.tasks + (e.taskId to m.task))
+            is Move.Applied -> {
+                var nextContracts = board.contracts
+                var nextQueue = board.mergeQueue
+                when (e) {
+                    is ContractFrozen -> {
+                        nextContracts = nextContracts.freeze(
+                            e.contractId,
+                            e.hash,
+                            e.affectedTasks + e.taskId,
+                        )
+                    }
+                    is ContractChangeRequested -> {
+                        nextContracts = nextContracts.requestChange(e.contractId).first
+                    }
+                    is GateEvaluated -> {
+                        if (e.passed) {
+                            nextQueue = nextQueue.enqueue(MergeQueueEntry(e.taskId, e.branch, e.seq))
+                        }
+                    }
+                    is MergeCompleted -> {
+                        if (e.conflictKind != MergeConflictKind.MECHANICAL) {
+                            nextQueue = nextQueue.complete(e.taskId)
+                        }
+                    }
+                    is Cancel, is Close -> {
+                        nextQueue = nextQueue.complete(e.taskId)
+                    }
+                    else -> Unit
+                }
+                board = TaskBoard(
+                    lastSeq = e.seq,
+                    tasks = board.tasks + (e.taskId to m.task),
+                    contracts = nextContracts,
+                    mergeQueue = nextQueue,
+                )
+            }
             is Move.Rejected -> {
                 rejected += e.seq to m.reason
                 board = board.copy(lastSeq = e.seq)
