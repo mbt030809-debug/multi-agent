@@ -84,7 +84,7 @@ class MechanicalGate(
             outOfScope = emptyList()
             reasons += "diff 조회 실패: ${diffRes.exceptionOrNull()?.message ?: "알 수 없음"}"
         } else {
-            val changed = diffRes.getOrDefault(emptyList())
+            val changed = diffRes.getOrDefault(emptyList()).filterNot { isIgnoredSystemPath(it) }
             outOfScope = if (req.scopeGlobs.isEmpty()) {
                 emptyList()
             } else {
@@ -133,6 +133,41 @@ class MechanicalGate(
     }
 
     companion object {
+        private val IGNORED_SYSTEM_EXACT = setOf(
+            ".mbta",
+            "mbta-wiki-egui/Cargo.lock",
+            ".DS_Store",
+        )
+        private val IGNORED_SYSTEM_PREFIXES = listOf(
+            ".mbta/",
+            "mbta-wiki-egui/target/",
+            "mbta-wiki-rs/target/",
+            "target/",
+            ".gradle/",
+            ".kotlin/",
+            ".idea/",
+            ".cxx/",
+            ".pytest_cache/",
+            "__pycache__/",
+            "node_modules/",
+        )
+        private val IGNORED_SYSTEM_SEGMENTS = listOf(
+            "/.mbta/",
+            "/__pycache__/",
+            "/.pytest_cache/",
+        )
+
+        /** 로컬 시스템·빌드 산출물 미추적 경로 여부 (scope 이탈 오탐 방지) */
+        fun isIgnoredSystemPath(rawFile: String): Boolean {
+            val file = LaneScheduler.normalizePattern(rawFile)
+            if (file.isEmpty()) return true
+            if (file in IGNORED_SYSTEM_EXACT) return true
+            if (IGNORED_SYSTEM_PREFIXES.any { file.startsWith(it) }) return true
+            if (IGNORED_SYSTEM_SEGMENTS.any { file.contains(it) }) return true
+            if (file.endsWith(".pyc") || file.endsWith("/.DS_Store")) return true
+            return false
+        }
+
         /** 파일 경로가 허용된 scope 글롭(정확 일치, 디렉터리 접두사, `*`/`**` 와일드카드)에 속하는지 판정 */
         fun matchesScope(rawFile: String, rawGlob: String): Boolean {
             val file = LaneScheduler.normalizePattern(rawFile)

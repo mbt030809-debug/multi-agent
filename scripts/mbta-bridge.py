@@ -5,6 +5,7 @@ Listens on 127.0.0.1:8765 and bridges Termux CLI, Claude Code, and Antigravity C
 with per-session conversation continuity.
 Usage: python3 ~/MbtA/scripts/mbta-bridge.py
 """
+import atexit
 import datetime
 import fcntl
 import glob
@@ -791,20 +792,90 @@ def _jobs_prune_locked(now):
             JOBS_BY_REQ.pop(job.get("request_id"), None)
 
 
-def _jobs_save_locked():
-    """끝난 작업만 디스크에 보존 (브릿지를 다시 시작해도 앱이 답을 받아 갈 수 있게). 실패해도 작업에는 영향 없음"""
+_JOBS_WRITER_LOCK = threading.Lock()
+_JOBS_DIRTY = threading.Event()
+_JOBS_WRITER_IDLE = threading.Event()
+_JOBS_WRITER_IDLE.set()
+_JOBS_PENDING_SNAPSHOT = None
+_JOBS_WRITER_THREAD = None
+
+
+def _write_jobs_snapshot(path, done):
     try:
-        done = {jid: j for jid, j in JOBS_MAP.items() if j.get("status") != "running"}
-        tmp = JOBS_FILE + ".tmp"
+        tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(done, f, ensure_ascii=False)
-        os.replace(tmp, JOBS_FILE)
-        os.chmod(JOBS_FILE, 0o600)
+        os.replace(tmp, path)
+        os.chmod(path, 0o600)
+    except Exception:
+        pass
+
+
+def _jobs_writer_loop():
+    global _JOBS_PENDING_SNAPSHOT
+    while True:
+        _JOBS_DIRTY.wait()
+        while True:
+            with _JOBS_WRITER_LOCK:
+                snap = _JOBS_PENDING_SNAPSHOT
+                _JOBS_PENDING_SNAPSHOT = None
+                _JOBS_DIRTY.clear()
+                if snap is None:
+                    _JOBS_WRITER_IDLE.set()
+                    break
+            _write_jobs_snapshot(snap[0], snap[1])
+            with _JOBS_WRITER_LOCK:
+                if _JOBS_PENDING_SNAPSHOT is None and not _JOBS_DIRTY.is_set():
+                    _JOBS_WRITER_IDLE.set()
+                    break
+
+
+def _ensure_jobs_writer():
+    global _JOBS_WRITER_THREAD
+    with _JOBS_WRITER_LOCK:
+        if _JOBS_WRITER_THREAD is None or not _JOBS_WRITER_THREAD.is_alive():
+            t = threading.Thread(target=_jobs_writer_loop, name="mbta-jobs-writer", daemon=True)
+            t.start()
+            _JOBS_WRITER_THREAD = t
+
+
+def _flush_jobs_writer(timeout=2.0):
+    """대기 중인 잡 디스크 저장을 직렬 flush (프로세스 종료 및 재로딩 시 유실 방지)."""
+    global _JOBS_PENDING_SNAPSHOT
+    with _JOBS_WRITER_LOCK:
+        alive = _JOBS_WRITER_THREAD is not None and _JOBS_WRITER_THREAD.is_alive()
+    if alive and _JOBS_WRITER_IDLE.wait(timeout=timeout):
+        return
+    with _JOBS_WRITER_LOCK:
+        snap = _JOBS_PENDING_SNAPSHOT
+        _JOBS_PENDING_SNAPSHOT = None
+        _JOBS_DIRTY.clear()
+    if snap is not None:
+        _write_jobs_snapshot(snap[0], snap[1])
+    _JOBS_WRITER_IDLE.set()
+
+
+atexit.register(_flush_jobs_writer)
+
+
+def _jobs_save_locked():
+    """끝난 작업만 디스크에 보존 (브릿지를 다시 시작해도 앱이 답을 받아 갈 수 있게).
+    JOBS_LOCK 안에서 호출되며 스냅샷만 떠서 단일 전용 writer 스레드로 비동기 직렬 저장한다."""
+    global _JOBS_PENDING_SNAPSHOT
+    try:
+        done = {jid: dict(j) for jid, j in JOBS_MAP.items() if j.get("status") != "running"}
+        target = JOBS_FILE
+        with _JOBS_WRITER_LOCK:
+            _JOBS_PENDING_SNAPSHOT = (target, done)
+            _JOBS_WRITER_IDLE.clear()
+            _JOBS_DIRTY.set()
+        _ensure_jobs_writer()
     except Exception:
         pass
 
 
 def _jobs_load():
+    _flush_jobs_writer(timeout=2.0)
     try:
         with open(JOBS_FILE, "r", encoding="utf-8") as f:
             saved = json.load(f)
@@ -1730,6 +1801,57 @@ def _limit_text(sec):
     return f"{sec // 60}분" if sec >= 60 else f"{sec}초"
 
 
+_REAPER_LOCK = threading.Lock()
+_REAPER_EVENTS = {}
+SESSION_DRAIN_TIMEOUT_SEC = 0.2
+
+
+def _drain_session_reaper(drain_key, timeout=SESSION_DRAIN_TIMEOUT_SEC):
+    """동일 세션 재진입 시 직전 CLI 의 비동기 정리가 세션 jsonl 을 flush 할 시간을 최대 200ms 보장."""
+    if not drain_key:
+        return
+    with _REAPER_LOCK:
+        ev = _REAPER_EVENTS.get(drain_key)
+    if ev is not None and not ev.is_set():
+        ev.wait(timeout=timeout)
+
+
+def _reap_proc_async(proc, stderr_thread, drain_key=""):
+    """final_result 수신 뒤 프로세스 그룹 정리와 stderr 스레드 join 을 독립 reaper 스레드로 비동기화."""
+    done_ev = threading.Event()
+    if drain_key:
+        with _REAPER_LOCK:
+            _REAPER_EVENTS[drain_key] = done_ev
+
+    def _reaper():
+        try:
+            try:
+                if proc.poll() is None:
+                    proc.wait(timeout=0.5)
+            except Exception:
+                pass
+            _kill_proc_group(proc)
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
+            if stderr_thread is not None:
+                try:
+                    stderr_thread.join(timeout=1.0)
+                except Exception:
+                    pass
+        finally:
+            done_ev.set()
+            if drain_key:
+                with _REAPER_LOCK:
+                    if _REAPER_EVENTS.get(drain_key) is done_ev:
+                        _REAPER_EVENTS.pop(drain_key, None)
+
+    threading.Thread(target=_reaper, name="mbta-proc-reaper", daemon=True).start()
+
+
 def run_cli(cmd, cwd=None, timeout=CLI_TIMEOUT_SEC, progress_key="", stream_mode=False, session_key="", stdin_text=None, request_id=""):
     _ensure_shared_dbus()
     expanded = os.path.expanduser(cwd.strip()) if isinstance(cwd, str) and cwd.strip() else ""
@@ -1740,8 +1862,10 @@ def run_cli(cmd, cwd=None, timeout=CLI_TIMEOUT_SEC, progress_key="", stream_mode
         env["PWD"] = work_dir
     # 키 없는 호출도 같은 경로(취소·시간 초과·프로세스 그룹 정리)로 돌림
     progress_key = progress_key or f"run:{uuid.uuid4().hex}"
+    drain_key = session_key or progress_key
     if job_cancelled(request_id):  # CLI 를 띄우기 전에 /cancel 이 먼저 옴
         return subprocess.CompletedProcess(cmd, -15, "", CANCELLED_MSG)
+    _drain_session_reaper(drain_key)
     # 실행 상태는 Popen 이 성공한 뒤에만 남김 (실패하면 남은 상태 때문에 앱이 계속 실행 중으로 봄)
     proc = subprocess.Popen(
         cmd,
@@ -1798,6 +1922,7 @@ def run_cli(cmd, cwd=None, timeout=CLI_TIMEOUT_SEC, progress_key="", stream_mode
     watchdog = threading.Timer(timeout, _kill_on_timeout)
     watchdog.daemon = True
     watchdog.start()
+    async_reap = False
     try:
         if stream_mode and proc.stdout:
             for line in proc.stdout:
@@ -1910,20 +2035,9 @@ def run_cli(cmd, cwd=None, timeout=CLI_TIMEOUT_SEC, progress_key="", stream_mode
                     remember_session_id(session_key, obj.get("session_id") or "")
                     break
             if final_result is not None:
-                try:
-                    proc.wait(timeout=0.5)
-                except subprocess.TimeoutExpired:
-                    proc.terminate()
-                    try:
-                        proc.wait(timeout=1)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        try:
-                            proc.wait(timeout=1)
-                        except Exception:
-                            pass
                 # is_error 인 result 는 정상 답이 아니라 오류로 돌려줌 (예전엔 rc=0 으로 오류 글이 답처럼 보였음)
                 rc = 1 if result_error else 0
+                async_reap = True
             else:
                 proc.wait(timeout=timeout)
                 rc = proc.returncode
@@ -1941,10 +2055,13 @@ def run_cli(cmd, cwd=None, timeout=CLI_TIMEOUT_SEC, progress_key="", stream_mode
         rc = proc.returncode
     finally:
         watchdog.cancel()
-        _kill_proc_group(proc)
         release_run_state(progress_key, proc)
-    t.join(timeout=1)
-    err = "".join(stderr_lines)
+        if async_reap:
+            _reap_proc_async(proc, t, drain_key)
+        else:
+            _kill_proc_group(proc)
+            t.join(timeout=1)
+    err = "".join(list(stderr_lines))
     if timed_out.is_set():
         rc = 124
         err = f"⏱️ 시간 초과: CLI 실행이 {_limit_text(timeout)} 한도를 넘어 중단했습니다." + (f"\n{err.strip()[-500:]}" if err.strip() else "")
@@ -2122,8 +2239,271 @@ def list_agy_sessions(limit=25):
     return items[:limit]
 
 
+_DIFF_NAMES_IGNORED_EXACT = frozenset({
+    ".mbta",
+    "mbta-wiki-egui/Cargo.lock",
+    ".DS_Store",
+})
+_DIFF_NAMES_IGNORED_PREFIXES = (
+    ".mbta/",
+    "mbta-wiki-egui/target/",
+    "mbta-wiki-rs/target/",
+    "target/",
+    ".gradle/",
+    ".kotlin/",
+    ".idea/",
+    ".cxx/",
+    ".pytest_cache/",
+    "__pycache__/",
+    "node_modules/",
+)
+_DIFF_NAMES_IGNORED_SEGMENTS = (
+    "/.mbta/",
+    "/__pycache__/",
+    "/.pytest_cache/",
+)
+
+
+def _is_ignored_diff_path(raw_path):
+    """로컬 시스템·빌드 산출물 미추적 경로 여부 (오케 v2 scope 이탈 오탐 방지)."""
+    p = str(raw_path or "").strip().replace("\\", "/").lstrip("/")
+    while p.startswith("./"):
+        p = p[2:]
+    if not p:
+        return True
+    if p in _DIFF_NAMES_IGNORED_EXACT:
+        return True
+    if any(p.startswith(pref) for pref in _DIFF_NAMES_IGNORED_PREFIXES):
+        return True
+    if any(seg in p for seg in _DIFF_NAMES_IGNORED_SEGMENTS):
+        return True
+    if p.endswith(".pyc") or p.endswith("/.DS_Store"):
+        return True
+    return False
+
+
+def _dispatch_cli_endpoint(endpoint, data):
+    """/claude, /agy, /opencode 실행 공통 내부 함수. (status_code, response_dict) 반환."""
+    prompt = data.get("prompt", "")
+    if not prompt:
+        return 400, {"error": "Missing prompt"}
+
+    mbta_session_id = data.get("mbta_session_id", "")
+    # 진행·취소 키. 세션 ID 없이 온 요청(오케 v2 워커·라우터)은 request_id 로 취소할 수 있음
+    run_key = run_key_for(data)
+    request_id = (data.get("request_id") or "").strip()[:80]
+
+    if endpoint == "/claude":
+        key = f"claude:{mbta_session_id}" if mbta_session_id else ""
+        cwd = (data.get("cwd") or "").strip()
+        permission_mode = (data.get("permission_mode") or "").strip()
+        extra_sys = (data.get("system_prompt") or "").strip()
+        sys_prompt = ASK_SYSTEM_PROMPT + (("\n\n" + extra_sys) if extra_sys else "")
+        if data.get("no_ship"):
+            sys_prompt += "\n\n" + NO_SHIP_RULE
+        # 아주 큰 프롬프트는 인자로 넘기면 OS 한도를 넘어 실행조차 안 되므로 표준입력으로 보냄
+        via_stdin = prompt_too_big_for_argv(prompt)
+        cmd = ["claude", "-p"] + ([] if via_stdin else [prompt]) + ["--output-format", "stream-json", "--verbose",
+               "--append-system-prompt", sys_prompt]
+        if data.get("model"):
+            cmd.extend(["--model", data["model"]])
+        effort = (data.get("effort") or "").strip().lower()
+        if effort in ("low", "medium", "high", "max"):
+            cmd.extend(["--effort", effort])
+        cmd.extend(wiki_mcp_args())  # 위키 도구는 항상 붙임 (필요할 때만 AI 가 부름)
+        if data.get("no_ship"):
+            # 권한 건너뛰기 상태에서도 거부 규칙은 적용됨
+            cmd.extend(["--disallowedTools"] + NO_SHIP_TOOLS)
+        if data.get("skip_permissions"):
+            cmd.append("--dangerously-skip-permissions")
+        elif permission_mode in ("plan", "acceptEdits", "auto", "default", "bypassPermissions", "dontAsk"):
+            cmd.extend(["--permission-mode", permission_mode])
+        cli_sid = resolve_cli_session(key, data)
+        if cli_sid:
+            cmd.extend(["--resume", cli_sid])
+        with ASK_LOCK:
+            ASK_CAPTURE.pop(run_key, None)
+        try:
+            extra = {"stdin_text": prompt} if via_stdin else {}
+            if request_id:
+                extra["request_id"] = request_id
+            proc = run_cli(cmd, cwd=cwd, progress_key=run_key, stream_mode=True, session_key=key, **extra)
+        except OSError as e:
+            return 500, {"error": f"claude 를 실행하지 못했습니다: {e}"}
+        if proc.returncode != 0:
+            return 500, {"error": proc.stderr or proc.stdout or "claude failed"}
+        parsed = extract_json_payload(proc.stdout)
+        if parsed:
+            with ASK_LOCK:
+                ask = ASK_CAPTURE.pop(run_key, None)
+            if ask and "<<ASK>>" not in str(parsed.get("result", "")):
+                parsed["result"] = (str(parsed.get("result", "")).rstrip() + "\n\n<<ASK>>"
+                                    + json.dumps(ask, ensure_ascii=False) + "<</ASK>>")
+            usage = parsed.get("usage", {})
+            new_sid = parsed.get("session_id", "")
+            if key and new_sid:
+                with SESSION_LOCK:
+                    sessions = load_sessions()
+                    sessions[key] = new_sid
+                    save_sessions(sessions)
+            mu = parsed.get("modelUsage")
+            served = next(iter(mu.keys()), "") if isinstance(mu, dict) and mu else ""
+            resp_text = str(parsed.get("result", proc.stdout))
+            return 200, {
+                "response": resp_text,
+                "input_tokens": _usage_input_tokens(usage),
+                "output_tokens": usage.get("output_tokens", 0),
+                "session_id": new_sid,
+                "model": served
+            }
+        return 200, {"response": proc.stdout.strip()}
+
+    if endpoint == "/agy":
+        key = f"agy:{mbta_session_id}" if mbta_session_id else ""
+        cwd = (data.get("cwd") or "").strip()
+        model = normalize_agy_model(data.get("model") or "")
+        permission_mode = (data.get("permission_mode") or "").strip()
+        agy_sys = (data.get("system_prompt") or "").strip()
+        if data.get("no_ship"):
+            agy_sys = (agy_sys + "\n\n" + NO_SHIP_RULE).strip()
+        if agy_sys:
+            prompt = agy_sys + "\n\n" + prompt
+        if prompt_too_big_for_argv(prompt):
+            # agy 는 프롬프트를 인자로만 받으므로 OS 한도를 넘는 글은 txt 파일로 저장해 경로만 넘김
+            try:
+                prompt, _ = build_spilled_prompt(prompt, prefix="agy_prompt")
+            except Exception as e:
+                return 500, {"error": f"긴 프롬프트를 txt 파일로 저장하지 못했습니다: {e}"}
+        cmd = ["agy", "-p", prompt, "--output-format", "stream-json"]
+        if data.get("skip_permissions") or permission_mode == "auto":
+            cmd.extend(["--mode", "auto", "--dangerously-skip-permissions"])
+        elif permission_mode == "plan":
+            cmd.extend(["--mode", "plan"])
+        else:
+            cmd.extend(["--mode", "accept-edits"])
+        if model:
+            cmd.extend(["--model", model])
+        cli_sid = resolve_cli_session(key, data)
+        if cli_sid:
+            cmd.extend(["--resume", cli_sid])
+        extra = {"request_id": request_id} if request_id else {}
+        try:
+            proc = run_cli(cmd, cwd=cwd, progress_key=run_key, stream_mode=True, session_key=key, **extra)
+        except OSError as e:
+            return 500, {"error": f"agy 를 실행하지 못했습니다: {e}"}
+        model_warning = ""
+        if proc.returncode != 0 and "invalid model selection" in ((proc.stderr or "") + (proc.stdout or "")).lower():
+            fallback_cmd = []
+            skip_next = False
+            for arg in cmd:
+                if skip_next:
+                    skip_next = False
+                    continue
+                if arg == "--model":
+                    skip_next = True
+                    continue
+                fallback_cmd.append(arg)
+            try:
+                # 두 번째 실행 전에 온 /cancel 도 run_cli 가 request_id 로 확인함
+                proc = run_cli(fallback_cmd, cwd=cwd, progress_key=run_key, stream_mode=True, session_key=key, **extra)
+            except OSError as e:
+                return 500, {"error": f"agy 를 실행하지 못했습니다: {e}"}
+            # 조용히 바꾸면 모델 전환이 된 것처럼 보이므로 답에 알림
+            model_warning = f"⚠️ 모델 전환 실패: agy 가 '{model}' 모델을 받지 않아 기본 모델로 답했습니다.\n\n"
+        if proc.returncode != 0:
+            return 500, {"error": model_warning + (proc.stderr or proc.stdout or "agy failed")}
+        parsed = extract_json_payload(proc.stdout)
+        if parsed:
+            text = (
+                parsed.get("result")
+                or parsed.get("response")
+                or parsed.get("text")
+                or ("" if any(parsed.get(k) is not None for k in ("result", "response", "text")) else proc.stdout)
+            )
+            new_sid = parsed.get("conversation_id") or parsed.get("session_id") or ""
+            if key and new_sid:
+                with SESSION_LOCK:
+                    sessions = load_sessions()
+                    sessions[key] = new_sid
+                    save_sessions(sessions)
+            usage = parsed.get("usage", {})
+            resp_text = model_warning + str(text)
+            return 200, {
+                "response": resp_text,
+                "input_tokens": _usage_input_tokens(usage),
+                "output_tokens": usage.get("output_tokens", 0),
+                "session_id": new_sid,
+            }
+        lines = [l for l in proc.stdout.splitlines() if not l.startswith("ERROR: logging before google.Init")]
+        return 200, {"response": model_warning + ("\n".join(lines).strip() or proc.stdout.strip())}
+
+    if endpoint == "/opencode":
+        key = f"opencode:{mbta_session_id}" if mbta_session_id else ""
+        cwd = (data.get("cwd") or "").strip()
+        model = (data.get("model") or "").strip()
+        permission_mode = (data.get("permission_mode") or "").strip()
+        oc_sys = (data.get("system_prompt") or "").strip()
+        if data.get("no_ship"):
+            oc_sys = (oc_sys + "\n\n" + NO_SHIP_RULE).strip()
+        prompt_for_cli = (OPENCODE_ASK_RULE + (("\n\n" + oc_sys) if oc_sys else "") +
+                          OPENCODE_PROMPT_MARKER + prompt).strip()
+        via_stdin = prompt_too_big_for_argv(prompt_for_cli)
+        cmd = ["opencode", "run", "--format", "json"]
+        if not via_stdin:
+            cmd.append(prompt_for_cli)
+        if model:
+            cmd.extend(["--model", model])
+        if data.get("skip_permissions") or permission_mode == "auto":
+            cmd.append("--auto")
+        cli_sid = resolve_cli_session(key, data)
+        if cli_sid:
+            cmd.extend(["--session", cli_sid])
+            # 세션이 만들어진 폴더에서 이어야 프로젝트 문맥이 유지된다
+            stored_dir = opencode_session_directory(cli_sid)
+            if stored_dir and os.path.isdir(stored_dir):
+                cwd = stored_dir
+        else:
+            # 세션 목록에 시스템 규칙 대신 실제 요청이 제목으로 보이게 한다
+            title = clean_session_title(prompt, 60)
+            if title:
+                cmd.extend(["--title", title])
+        with ASK_LOCK:
+            ASK_CAPTURE.pop(run_key, None)
+        try:
+            proc = run_cli(
+                cmd, cwd=cwd, progress_key=run_key, stream_mode=True,
+                session_key=key, stdin_text=prompt_for_cli if via_stdin else None, request_id=request_id
+            )
+        except OSError as e:
+            return 500, {"error": f"opencode 를 실행하지 못했습니다: {e}"}
+        if proc.returncode != 0:
+            return 500, {"error": proc.stderr or proc.stdout or "opencode failed"}
+        parsed = parse_opencode_stream(proc.stdout)
+        resp_text = parsed.get("response", "")
+        if parsed.get("error") and not resp_text:
+            return 500, {"error": parsed["error"]}
+        if not resp_text:
+            return 500, {"error": "OpenCode 응답을 읽지 못했습니다."}
+        new_sid = parsed.get("session_id", "")
+        if key and new_sid:
+            remember_session_id(key, new_sid)
+        return 200, {
+            "response": resp_text,
+            "input_tokens": parsed.get("input_tokens", 0),
+            "output_tokens": parsed.get("output_tokens", 0),
+            "session_id": new_sid,
+        }
+
+    return 404, {"error": f"Unknown endpoint: {endpoint}"}
+
+
 class BridgeHandler(http.server.BaseHTTPRequestHandler):
-    timeout = 60
+    protocol_version = "HTTP/1.1"
+    timeout = 25
+
+    def send_error(self, code, message=None, explain=None):
+        self.close_connection = True
+        super().send_error(code, message, explain)
 
     def _local_request_ok(self):
         """웹페이지(브라우저)가 보낸 요청과 DNS 리바인딩을 막음: 브라우저는 Origin 을 붙이고, 리바인딩은 Host 가 127.0.0.1 이 아님"""
@@ -2147,11 +2527,17 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             sys.stderr.write("[MbtA-Bridge] 경고: X-MbtA-Token 없는 요청 허용 중 (MBTA_BRIDGE_REQUIRE_TOKEN=1 이면 차단, 이 경고는 1회만 표시)\n")
         return True
 
-    def _send_json(self, code, obj):
+    def _send_json(self, code, obj, close_connection=False):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        if close_connection or self.close_connection:
+            self.send_header("Connection", "close")
+            self.close_connection = True
+        else:
+            self.send_header("Connection", "keep-alive")
+            self.send_header("Keep-Alive", f"timeout={int(self.timeout)}")
         self.end_headers()
         self.wfile.write(body)
 
@@ -2261,6 +2647,8 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(size))
             self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + quote(os.path.basename(full)))
+            self.send_header("Connection", "close")
+            self.close_connection = True
             self.end_headers()
             with open(full, "rb") as f:
                 while True:
@@ -2450,20 +2838,20 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
 
     def _do_post(self):
         if not self._token_ok():
-            self._send_json(401, {"error": "Unauthorized"})
+            self._send_json(401, {"error": "Unauthorized"}, close_connection=True)
             return
         try:
             length = int(self.headers.get("Content-Length", 0))
         except Exception:
-            self._send_json(400, {"error": "Invalid Content-Length"})
+            self._send_json(400, {"error": "Invalid Content-Length"}, close_connection=True)
             return
         if length < 0 or length > 50 * 1024 * 1024:
-            self._send_json(400, {"error": "Invalid Content-Length"})
+            self._send_json(400, {"error": "Invalid Content-Length"}, close_connection=True)
             return
         try:
             raw = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
         except Exception:
-            self._send_json(400, {"error": "Failed to read request body"})
+            self._send_json(400, {"error": "Failed to read request body"}, close_connection=True)
             return
         try:
             data = json.loads(raw)
@@ -2713,7 +3101,7 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                 files = []
                 for line in (diff_p.stdout.splitlines() + (untracked_p.stdout.splitlines() if untracked_p.returncode == 0 else [])):
                     p = line.strip()
-                    if p and p not in seen:
+                    if p and p not in seen and not _is_ignored_diff_path(p):
                         seen.add(p)
                         files.append(p)
                 self._send_json(200, {"ok": True, "files": files, "base": base})
@@ -2818,7 +3206,6 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if self.path == "/start_job":
-            import urllib.request
             endpoint = data.get("endpoint") or "/agy"
             if endpoint not in ("/claude", "/agy", "/opencode"):
                 endpoint = "/agy"
@@ -2828,271 +3215,44 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(code, info)
                 return
             job_id = info["job_id"]
-            port = self.server.server_address[1]
 
             def _worker():
+                finished = False
                 try:
-                    req_body = json.dumps(data).encode("utf-8")
-                    req_headers = {"Content-Type": "application/json"}
-                    if BRIDGE_TOKEN:
-                        req_headers["X-MbtA-Token"] = BRIDGE_TOKEN
-                    req = urllib.request.Request(
-                        f"http://127.0.0.1:{port}{endpoint}",
-                        data=req_body,
-                        headers=req_headers,
-                        method="POST",
-                    )
-                    with urllib.request.urlopen(req, timeout=CLI_TIMEOUT_SEC + 120) as resp:
-                        res = json.loads(resp.read().decode("utf-8"))
-                    job_result = {
-                        "status": "done",
-                        "response": res.get("response", ""),
-                        "input_tokens": res.get("input_tokens", 0),
-                        "output_tokens": res.get("output_tokens", 0),
-                        "model": res.get("model", ""),
-                        # 실제 CLI 대화 ID. job 의 session_id 는 finish_job 이 취소·중복 판정용 mbta 세션 ID 로 덮으므로
-                        # 앱은 이 값만 cliSessionId 로 저장해야 함 (mbta ID 를 저장하면 새로고침·재개·복구가 깨짐)
-                        "cli_session_id": res.get("session_id", ""),
-                    }
-                    finish_job(job_id, job_result)
-                except Exception as e:
-                    err_msg = str(e)
-                    if hasattr(e, "read"):
-                        try:
-                            err_body = json.loads(e.read().decode("utf-8"))
-                            err_msg = err_body.get("error", err_msg)
-                        except Exception:
-                            pass
-                    finish_job(job_id, {"status": "error", "error": err_msg})
+                    status_code, res = _dispatch_cli_endpoint(endpoint, data)
+                    if status_code == 200:
+                        job_result = {
+                            "status": "done",
+                            "response": res.get("response", ""),
+                            "input_tokens": res.get("input_tokens", 0),
+                            "output_tokens": res.get("output_tokens", 0),
+                            "model": res.get("model", ""),
+                            # 실제 CLI 대화 ID. job 의 session_id 는 finish_job 이 취소·중복 판정용 mbta 세션 ID 로 덮으므로
+                            # 앱은 이 값만 cliSessionId 로 저장해야 함 (mbta ID 를 저장하면 새로고침·재개·복구가 깨짐)
+                            "cli_session_id": res.get("session_id", ""),
+                        }
+                        finish_job(job_id, job_result)
+                        finished = True
+                    else:
+                        err_msg = (res.get("error") if isinstance(res, dict) else None) or f"HTTP {status_code}"
+                        finish_job(job_id, {"status": "error", "error": err_msg})
+                        finished = True
+                except BaseException as e:
+                    finish_job(job_id, {"status": "error", "error": str(e) or type(e).__name__})
+                    finished = True
+                    if not isinstance(e, Exception):
+                        raise
+                finally:
+                    if not finished:
+                        finish_job(job_id, {"status": "error", "error": "작업이 비정상 종료되었습니다"})
 
             threading.Thread(target=_worker, daemon=True).start()
             self._send_json(200, info)
             return
 
-        prompt = data.get("prompt", "")
-        if not prompt:
-            self._send_json(400, {"error": "Missing prompt"})
-            return
-
-        mbta_session_id = data.get("mbta_session_id", "")
-        # 진행·취소 키. 세션 ID 없이 온 요청(오케 v2 워커·라우터)은 request_id 로 취소할 수 있음
-        run_key = run_key_for(data)
-        request_id = (data.get("request_id") or "").strip()[:80]
-
-        if self.path == "/claude":
-            key = f"claude:{mbta_session_id}" if mbta_session_id else ""
-            cwd = (data.get("cwd") or "").strip()
-            permission_mode = (data.get("permission_mode") or "").strip()
-            extra_sys = (data.get("system_prompt") or "").strip()
-            sys_prompt = ASK_SYSTEM_PROMPT + (("\n\n" + extra_sys) if extra_sys else "")
-            if data.get("no_ship"):
-                sys_prompt += "\n\n" + NO_SHIP_RULE
-            # 아주 큰 프롬프트는 인자로 넘기면 OS 한도를 넘어 실행조차 안 되므로 표준입력으로 보냄
-            via_stdin = prompt_too_big_for_argv(prompt)
-            cmd = ["claude", "-p"] + ([] if via_stdin else [prompt]) + ["--output-format", "stream-json", "--verbose",
-                   "--append-system-prompt", sys_prompt]
-            if data.get("model"):
-                cmd.extend(["--model", data["model"]])
-            effort = (data.get("effort") or "").strip().lower()
-            if effort in ("low", "medium", "high", "max"):
-                cmd.extend(["--effort", effort])
-            cmd.extend(wiki_mcp_args())  # 위키 도구는 항상 붙임 (필요할 때만 AI 가 부름)
-            if data.get("no_ship"):
-                # 권한 건너뛰기 상태에서도 거부 규칙은 적용됨
-                cmd.extend(["--disallowedTools"] + NO_SHIP_TOOLS)
-            if data.get("skip_permissions"):
-                cmd.append("--dangerously-skip-permissions")
-            elif permission_mode in ("plan", "acceptEdits", "auto", "default", "bypassPermissions", "dontAsk"):
-                cmd.extend(["--permission-mode", permission_mode])
-            cli_sid = resolve_cli_session(key, data)
-            if cli_sid:
-                cmd.extend(["--resume", cli_sid])
-            with ASK_LOCK:
-                ASK_CAPTURE.pop(run_key, None)
-            try:
-                extra = {"stdin_text": prompt} if via_stdin else {}
-                if request_id:
-                    extra["request_id"] = request_id
-                proc = run_cli(cmd, cwd=cwd, progress_key=run_key, stream_mode=True, session_key=key, **extra)
-            except OSError as e:
-                self._send_json(500, {"error": f"claude 를 실행하지 못했습니다: {e}"})
-                return
-            if proc.returncode != 0:
-                self._send_json(500, {"error": proc.stderr or proc.stdout or "claude failed"})
-                return
-            parsed = extract_json_payload(proc.stdout)
-            if parsed:
-                with ASK_LOCK:
-                    ask = ASK_CAPTURE.pop(run_key, None)
-                if ask and "<<ASK>>" not in str(parsed.get("result", "")):
-                    parsed["result"] = (str(parsed.get("result", "")).rstrip() + "\n\n<<ASK>>"
-                                        + json.dumps(ask, ensure_ascii=False) + "<</ASK>>")
-                usage = parsed.get("usage", {})
-                new_sid = parsed.get("session_id", "")
-                if key and new_sid:
-                    with SESSION_LOCK:
-                        sessions = load_sessions()
-                        sessions[key] = new_sid
-                        save_sessions(sessions)
-                mu = parsed.get("modelUsage")
-                served = next(iter(mu.keys()), "") if isinstance(mu, dict) and mu else ""
-                resp_text = str(parsed.get("result", proc.stdout))
-                self._send_json(200, {
-                    "response": resp_text,
-                    "input_tokens": _usage_input_tokens(usage),
-                    "output_tokens": usage.get("output_tokens", 0),
-                    "session_id": new_sid,
-                    "model": served
-                })
-            else:
-                self._send_json(200, {"response": proc.stdout.strip()})
-            return
-
-        if self.path == "/agy":
-            key = f"agy:{mbta_session_id}" if mbta_session_id else ""
-            cwd = (data.get("cwd") or "").strip()
-            model = normalize_agy_model(data.get("model") or "")
-            permission_mode = (data.get("permission_mode") or "").strip()
-            agy_sys = (data.get("system_prompt") or "").strip()
-            if data.get("no_ship"):
-                agy_sys = (agy_sys + "\n\n" + NO_SHIP_RULE).strip()
-            if agy_sys:
-                prompt = agy_sys + "\n\n" + prompt
-            if prompt_too_big_for_argv(prompt):
-                # agy 는 프롬프트를 인자로만 받으므로 OS 한도를 넘는 글은 txt 파일로 저장해 경로만 넘김
-                try:
-                    prompt, _ = build_spilled_prompt(prompt, prefix="agy_prompt")
-                except Exception as e:
-                    self._send_json(500, {"error": f"긴 프롬프트를 txt 파일로 저장하지 못했습니다: {e}"})
-                    return
-            cmd = ["agy", "-p", prompt, "--output-format", "stream-json"]
-            if data.get("skip_permissions") or permission_mode == "auto":
-                cmd.extend(["--mode", "auto", "--dangerously-skip-permissions"])
-            elif permission_mode == "plan":
-                cmd.extend(["--mode", "plan"])
-            else:
-                cmd.extend(["--mode", "accept-edits"])
-            if model:
-                cmd.extend(["--model", model])
-            cli_sid = resolve_cli_session(key, data)
-            if cli_sid:
-                cmd.extend(["--resume", cli_sid])
-            extra = {"request_id": request_id} if request_id else {}
-            try:
-                proc = run_cli(cmd, cwd=cwd, progress_key=run_key, stream_mode=True, session_key=key, **extra)
-            except OSError as e:
-                self._send_json(500, {"error": f"agy 를 실행하지 못했습니다: {e}"})
-                return
-            model_warning = ""
-            if proc.returncode != 0 and "invalid model selection" in ((proc.stderr or "") + (proc.stdout or "")).lower():
-                fallback_cmd = []
-                skip_next = False
-                for arg in cmd:
-                    if skip_next:
-                        skip_next = False
-                        continue
-                    if arg == "--model":
-                        skip_next = True
-                        continue
-                    fallback_cmd.append(arg)
-                try:
-                    # 두 번째 실행 전에 온 /cancel 도 run_cli 가 request_id 로 확인함
-                    proc = run_cli(fallback_cmd, cwd=cwd, progress_key=run_key, stream_mode=True, session_key=key, **extra)
-                except OSError as e:
-                    self._send_json(500, {"error": f"agy 를 실행하지 못했습니다: {e}"})
-                    return
-                # 조용히 바꾸면 모델 전환이 된 것처럼 보이므로 답에 알림
-                model_warning = f"⚠️ 모델 전환 실패: agy 가 '{model}' 모델을 받지 않아 기본 모델로 답했습니다.\n\n"
-            if proc.returncode != 0:
-                self._send_json(500, {"error": model_warning + (proc.stderr or proc.stdout or "agy failed")})
-                return
-            parsed = extract_json_payload(proc.stdout)
-            if parsed:
-                text = (
-                    parsed.get("result")
-                    or parsed.get("response")
-                    or parsed.get("text")
-                    or ("" if any(parsed.get(k) is not None for k in ("result", "response", "text")) else proc.stdout)
-                )
-                new_sid = parsed.get("conversation_id") or parsed.get("session_id") or ""
-                if key and new_sid:
-                    with SESSION_LOCK:
-                        sessions = load_sessions()
-                        sessions[key] = new_sid
-                        save_sessions(sessions)
-                usage = parsed.get("usage", {})
-                resp_text = model_warning + str(text)
-                self._send_json(200, {
-                    "response": resp_text,
-                    "input_tokens": _usage_input_tokens(usage),
-                    "output_tokens": usage.get("output_tokens", 0),
-                    "session_id": new_sid,
-                })
-            else:
-                lines = [l for l in proc.stdout.splitlines() if not l.startswith("ERROR: logging before google.Init")]
-                self._send_json(200, {"response": model_warning + ("\n".join(lines).strip() or proc.stdout.strip())})
-            return
-
-        if self.path == "/opencode":
-            key = f"opencode:{mbta_session_id}" if mbta_session_id else ""
-            cwd = (data.get("cwd") or "").strip()
-            model = (data.get("model") or "").strip()
-            permission_mode = (data.get("permission_mode") or "").strip()
-            oc_sys = (data.get("system_prompt") or "").strip()
-            if data.get("no_ship"):
-                oc_sys = (oc_sys + "\n\n" + NO_SHIP_RULE).strip()
-            prompt_for_cli = (OPENCODE_ASK_RULE + (("\n\n" + oc_sys) if oc_sys else "") +
-                              OPENCODE_PROMPT_MARKER + prompt).strip()
-            via_stdin = prompt_too_big_for_argv(prompt_for_cli)
-            cmd = ["opencode", "run", "--format", "json"]
-            if not via_stdin:
-                cmd.append(prompt_for_cli)
-            if model:
-                cmd.extend(["--model", model])
-            if data.get("skip_permissions") or permission_mode == "auto":
-                cmd.append("--auto")
-            cli_sid = resolve_cli_session(key, data)
-            if cli_sid:
-                cmd.extend(["--session", cli_sid])
-                # 세션이 만들어진 폴더에서 이어야 프로젝트 문맥이 유지된다
-                stored_dir = opencode_session_directory(cli_sid)
-                if stored_dir and os.path.isdir(stored_dir):
-                    cwd = stored_dir
-            else:
-                # 세션 목록에 시스템 규칙 대신 실제 요청이 제목으로 보이게 한다
-                title = clean_session_title(prompt, 60)
-                if title:
-                    cmd.extend(["--title", title])
-            with ASK_LOCK:
-                ASK_CAPTURE.pop(run_key, None)
-            try:
-                proc = run_cli(
-                    cmd, cwd=cwd, progress_key=run_key, stream_mode=True,
-                    session_key=key, stdin_text=prompt_for_cli if via_stdin else None, request_id=request_id
-                )
-            except OSError as e:
-                self._send_json(500, {"error": f"opencode 를 실행하지 못했습니다: {e}"})
-                return
-            if proc.returncode != 0:
-                self._send_json(500, {"error": proc.stderr or proc.stdout or "opencode failed"})
-                return
-            parsed = parse_opencode_stream(proc.stdout)
-            resp_text = parsed.get("response", "")
-            if parsed.get("error") and not resp_text:
-                self._send_json(500, {"error": parsed["error"]})
-                return
-            if not resp_text:
-                self._send_json(500, {"error": "OpenCode 응답을 읽지 못했습니다."})
-                return
-            new_sid = parsed.get("session_id", "")
-            if key and new_sid:
-                remember_session_id(key, new_sid)
-            self._send_json(200, {
-                "response": resp_text,
-                "input_tokens": parsed.get("input_tokens", 0),
-                "output_tokens": parsed.get("output_tokens", 0),
-                "session_id": new_sid,
-            })
+        if self.path in ("/claude", "/agy", "/opencode"):
+            code, res = _dispatch_cli_endpoint(self.path, data)
+            self._send_json(code, res)
             return
 
         self._send_json(404, {"error": f"Unknown endpoint: {self.path}"})

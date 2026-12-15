@@ -30,7 +30,6 @@ import kotlinx.serialization.json.longOrNull
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
@@ -51,7 +50,8 @@ data class AiReply(
 )
 
 object AiApiClient {
-    private val client = OkHttpClient.Builder()
+    /** GitBridgeClient와 공통 OkHttp ConnectionPool/Dispatcher를 공유해 로컬 브리지 HTTP/1.1 Keep-Alive 연결을 재사용 */
+    private val client = GitBridgeClient.client.newBuilder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(300, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
@@ -642,14 +642,18 @@ object AiApiClient {
             } else if (connection.permissionMode.isNotBlank()) {
                 put("permission_mode", JsonPrimitive(connection.permissionMode))
             }
-            put("history", buildJsonArray {
-                history.forEach { msg ->
-                    add(buildJsonObject {
-                        put("role", JsonPrimitive(msg.role.name.lowercase()))
-                        put("content", JsonPrimitive(stripAtt(msg.content)))
-                    })
-                }
-            })
+            // 로컬 브리지는 자체 CLI 세션(--resume)을 사용하며 payload의 history를 읽지 않으므로 전송 제외
+            // (단, pollBridgeJob의 job not found 복구용 메모리 내 history 인자는 유지)
+            if (!isLocalBridge) {
+                put("history", buildJsonArray {
+                    history.forEach { msg ->
+                        add(buildJsonObject {
+                            put("role", JsonPrimitive(msg.role.name.lowercase()))
+                            put("content", JsonPrimitive(stripAtt(msg.content)))
+                        })
+                    }
+                })
+            }
         }.toString()
 
         if (isLocalBridge) {

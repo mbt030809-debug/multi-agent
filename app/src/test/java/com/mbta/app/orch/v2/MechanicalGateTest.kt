@@ -88,4 +88,68 @@ class MechanicalGateTest {
         assertEquals("wt/t1", ev.branch)
         assertEquals(10L, ev.seq)
     }
+
+    @Test
+    fun ignoresLocalSystemAndBuildUntrackedPathsWithoutFalseScopeViolation() = runBlocking {
+        assertTrue(MechanicalGate.isIgnoredSystemPath(".mbta/plans/07afafcd_s17.md"))
+        assertTrue(MechanicalGate.isIgnoredSystemPath("./.mbta/state.json"))
+        assertTrue(MechanicalGate.isIgnoredSystemPath("mbta-wiki-egui/target/debug/.cargo-lock"))
+        assertTrue(MechanicalGate.isIgnoredSystemPath("mbta-wiki-egui/Cargo.lock"))
+        assertTrue(MechanicalGate.isIgnoredSystemPath("tests/bridge/__pycache__/mod.pyc"))
+        assertFalse(MechanicalGate.isIgnoredSystemPath("scripts/mbta-bridge.py"))
+        assertFalse(MechanicalGate.isIgnoredSystemPath("app/build.gradle.kts"))
+        assertFalse(MechanicalGate.isIgnoredSystemPath("mbta-wiki-rs/Cargo.lock"))
+
+        val gate = MechanicalGate(
+            diffPort = { _, _ ->
+                Result.success(
+                    listOf(
+                        "scripts/mbta-bridge.py",
+                        ".mbta/plans/07afafcd_s17.md",
+                        "mbta-wiki-egui/target/.rustc_info.json",
+                        "mbta-wiki-egui/Cargo.lock",
+                    )
+                )
+            },
+            testPort = { _, _ -> GateTestResult(true) },
+        )
+        val verdict = gate.evaluate(
+            GateRequest(
+                taskId = "t4",
+                cwd = "/repo",
+                scopeGlobs = listOf("scripts/mbta-bridge.py"),
+            ),
+            contracts = ContractRegistry(),
+        )
+        assertTrue(verdict.passed)
+        assertTrue(verdict.scopeOk)
+        assertEquals(emptyList<String>(), verdict.outOfScopeFiles)
+    }
+
+    @Test
+    fun stillRejectsRealOutOfScopeFilesWhenIgnoredPathsAreAlsoPresent() = runBlocking {
+        val gate = MechanicalGate(
+            diffPort = { _, _ ->
+                Result.success(
+                    listOf(
+                        "scripts/mbta-bridge.py",
+                        ".mbta/plans/07afafcd_s17.md",
+                        "mbta-wiki-egui/Cargo.lock",
+                        "app/build.gradle.kts",
+                    )
+                )
+            },
+        )
+        val verdict = gate.evaluate(
+            GateRequest(
+                taskId = "t4",
+                cwd = "/repo",
+                scopeGlobs = listOf("scripts/mbta-bridge.py"),
+            ),
+            contracts = ContractRegistry(),
+        )
+        assertFalse(verdict.passed)
+        assertFalse(verdict.scopeOk)
+        assertEquals(listOf("app/build.gradle.kts"), verdict.outOfScopeFiles)
+    }
 }
