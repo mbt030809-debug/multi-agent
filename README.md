@@ -13,7 +13,8 @@
 | --- | --- | --- |
 | **Windows (x64)** | [MbtA-Wiki-Windows-x64-setup.exe](https://github.com/mbt030809-debug/multi-agent/releases/download/wiki-desktop-latest/MbtA-Wiki-Windows-x64-setup.exe) | [MbtA-Wiki-Windows-x64-portable.zip](https://github.com/mbt030809-debug/multi-agent/releases/download/wiki-desktop-latest/MbtA-Wiki-Windows-x64-portable.zip) |
 | **Linux (Ubuntu 22.04+ x64)** | [MbtA-Wiki-Linux-amd64.deb](https://github.com/mbt030809-debug/multi-agent/releases/download/wiki-desktop-latest/MbtA-Wiki-Linux-amd64.deb) | [MbtA-Wiki-Linux-x86_64-portable.tar.gz](https://github.com/mbt030809-debug/multi-agent/releases/download/wiki-desktop-latest/MbtA-Wiki-Linux-x86_64-portable.tar.gz) |
-| **Linux 범용/구형·서버 (glibc 2.28 이하 · libwebkit2gtk 없음)** | — | [MbtA-Wiki-Linux-x86_64-static.tar.gz](https://github.com/mbt030809-debug/multi-agent/releases/download/wiki-desktop-latest/MbtA-Wiki-Linux-x86_64-static.tar.gz) *(musl 정적 바이너리 + 내장 웹 GUI)* |
+| **Linux 인트라넷·구형 X11 GUI (glibc 2.28 · 브라우저/WebKit 불필요)** | — | [MbtA-Wiki-Linux-x86_64-egui-glibc228.tar.gz](https://github.com/mbt030809-debug/multi-agent/releases/download/wiki-desktop-latest/MbtA-Wiki-Linux-x86_64-egui-glibc228.tar.gz) *(순수 Rust X11 네이티브 GUI + CLI/MCP)* |
+| **Linux 서버/헤드리스 (glibc·X11 불필요)** | — | [MbtA-Wiki-Linux-x86_64-static.tar.gz](https://github.com/mbt030809-debug/multi-agent/releases/download/wiki-desktop-latest/MbtA-Wiki-Linux-x86_64-static.tar.gz) *(musl 정적 바이너리 + 내장 웹 GUI)* |
 
 - **구형 리눅스·서버 실행법 (`glibc` / `libwebkit2gtk` 불필요)**:
   ```bash

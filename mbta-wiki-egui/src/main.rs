@@ -1,0 +1,1000 @@
+//! 순수 Rust X11 네이티브 GUI (`mbta-wiki-egui`, egui/eframe).
+//! WebKitGTK·Chrome 없이 X11 창을 직접 그리며, `mbta-wiki` CLI/MCP와
+//! `~/.config/mbta-wiki/config.json` 공유 설정을 100% 연동한다.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::mpsc::{self, Receiver, Sender};
+
+use eframe::egui;
+use mbta_wiki_rs::config::{self, SharedConfig};
+use mbta_wiki_rs::doc_parser;
+use mbta_wiki_rs::index::{RawHit, WikiEdge, WikiIndex};
+use mbta_wiki_rs::ingest::{
+    self, ClaudeStatus, CommitIngestRequest, CommitIngestResult, IngestPreview, ProposedFact,
+};
+use mbta_wiki_rs::ontology;
+use mbta_wiki_rs::router;
+use mbta_wiki_rs::store::{self, SearchHit, WikiStore};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Ingest,
+    Search,
+    Wiki,
+    Settings,
+}
+
+#[derive(Debug, Clone)]
+struct WikiPageSummary {
+    name: String,
+    class: String,
+    active_facts: usize,
+    ended_facts: usize,
+}
+
+#[derive(Debug, Clone)]
+struct FactView {
+    id: String,
+    text: String,
+    source: String,
+    start: String,
+    end: String,
+    relation: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct WikiPageDetail {
+    name: String,
+    class: String,
+    facts: Vec<FactView>,
+    backlinks: Vec<String>,
+    edges: Vec<WikiEdge>,
+}
+
+#[derive(Debug, Clone)]
+struct SearchView {
+    route: String,
+    hits: Vec<SearchHit>,
+    edges: Vec<WikiEdge>,
+    raw_hits: Vec<RawHit>,
+}
+
+#[derive(Debug, Clone)]
+struct McpStatus {
+    binary_path: Option<String>,
+    config_path: String,
+    claude_available: bool,
+    registered: bool,
+    command: String,
+    message: String,
+}
+
+enum BgEvent {
+    ClaudeChecked(ClaudeStatus),
+    McpChecked(McpStatus),
+    McpRegistered { ok: bool, message: String, status: McpStatus },
+    IngestExtracted(Result<IngestPreview, String>),
+    IngestCommitted(Result<CommitIngestResult, String>),
+    SearchDone(SearchView),
+    WikiListLoaded(Vec<WikiPageSummary>),
+    WikiPageLoaded(Result<WikiPageDetail, String>),
+    Rebuilt(Result<(usize, usize), String>),
+}
+
+fn make_store(cfg: &SharedConfig) -> WikiStore {
+    let wiki_dir = PathBuf::from(&cfg.wiki_dir);
+    let lock_file = wiki_dir.join(".wiki.lock");
+    WikiStore::new(wiki_dir, lock_file)
+}
+
+fn find_mcp_binary() -> Option<PathBuf> {
+    let bin_name = if cfg!(windows) {
+        "mbta-wiki.exe"
+    } else {
+        "mbta-wiki"
+    };
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            for cand in [parent.join(bin_name), parent.join("bin").join(bin_name)] {
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    if let Ok(path_env) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_env) {
+            let p = dir.join(bin_name);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn run_claude_cmd(args: &[&str]) -> Result<std::process::Output, String> {
+    Command::new("claude")
+        .args(args)
+        .output()
+        .map_err(|e| e.to_string())
+}
+
+fn compute_mcp_status() -> McpStatus {
+    let bin = find_mcp_binary();
+    let bin_str = bin.as_ref().map(|p| p.to_string_lossy().into_owned());
+    let cmd_bin = bin_str.as_deref().unwrap_or("mbta-wiki");
+    let command = format!("claude mcp add -s user mbta-wiki -- \"{}\" mcp", cmd_bin);
+    let config_path = config::config_path().to_string_lossy().into_owned();
+    let claude_available = ingest::check_claude_cli().available;
+
+    let mut registered = false;
+    let mut message = if bin_str.is_some() {
+        "동봉된 mbta-wiki CLI/MCP 바이너리가 감지되었습니다.".to_string()
+    } else {
+        "mbta-wiki 바이너리를 찾지 못했습니다. 같은 폴더나 PATH에 mbta-wiki를 두세요.".to_string()
+    };
+
+    if claude_available {
+        if let Ok(out) = run_claude_cmd(&["mcp", "list"]) {
+            let text = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            if text.contains("mbta-wiki") {
+                registered = true;
+                message = "Claude Code에 mbta-wiki MCP가 등록되어 있으며 GUI 설정을 공유합니다."
+                    .to_string();
+            }
+        }
+    } else {
+        message = "Claude Code CLI(`claude`) 미감지 — 설치 후 원클릭 등록 가능합니다.".to_string();
+    }
+
+    McpStatus {
+        binary_path: bin_str,
+        config_path,
+        claude_available,
+        registered,
+        command,
+        message,
+    }
+}
+
+/// 리눅스(fontconfig) + Android/Termux 시스템 한글 폰트 자동 로드
+fn load_korean_font(ctx: &egui::Context) {
+    let mut candidates: Vec<String> = Vec::new();
+    for pattern in [":lang=ko:style=Regular", ":lang=ko", "Noto Sans CJK KR", "NanumGothic"] {
+        if let Ok(out) = Command::new("fc-match")
+            .args(["-f", "%{file}", pattern])
+            .output()
+        {
+            if out.status.success() {
+                let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if !p.is_empty() && !candidates.contains(&p) {
+                    candidates.push(p);
+                }
+            }
+        }
+    }
+    candidates.extend([
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc".to_string(),
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc".to_string(),
+        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc".to_string(),
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc".to_string(),
+        "/usr/share/fonts/truetype/nanum/NanumGothic.ttf".to_string(),
+        "/system/fonts/NotoSansCJK-Regular.ttc".to_string(),
+        "/system/fonts/SamsungKorean-Regular.ttf".to_string(),
+        "/system/fonts/DroidSansFallback.ttf".to_string(),
+    ]);
+
+    for path in candidates {
+        if Path::new(&path).is_file() {
+            if let Ok(bytes) = std::fs::read(&path) {
+                let mut fonts = egui::FontDefinitions::default();
+                fonts
+                    .font_data
+                    .insert("korean".to_owned(), egui::FontData::from_owned(bytes));
+                if let Some(prop) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+                    prop.insert(0, "korean".to_owned());
+                }
+                if let Some(mono) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+                    mono.push("korean".to_owned());
+                }
+                ctx.set_fonts(fonts);
+                return;
+            }
+        }
+    }
+}
+
+fn pick_file_via_external_dialog() -> Option<String> {
+    if let Ok(out) = Command::new("zenity")
+        .args([
+            "--file-selection",
+            "--title=문서 선택 (PDF/PPTX/DOCX/MD/TXT)",
+            "--file-filter=문서 파일 | *.pdf *.pptx *.docx *.md *.markdown *.txt",
+        ])
+        .output()
+    {
+        if out.status.success() {
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !p.is_empty() {
+                return Some(p);
+            }
+        }
+    }
+    if let Ok(out) = Command::new("kdialog")
+        .args(["--getopenfilename", ".", "*.pdf *.pptx *.docx *.md *.txt"])
+        .output()
+    {
+        if out.status.success() {
+            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !p.is_empty() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+struct WikiEguiApp {
+    tab: Tab,
+    cfg: SharedConfig,
+    tx: Sender<BgEvent>,
+    rx: Receiver<BgEvent>,
+
+    claude_status: Option<ClaudeStatus>,
+    mcp_status: Option<McpStatus>,
+    status_line: String,
+    busy: bool,
+
+    // Tab 1: Ingest
+    file_path_input: String,
+    use_claude: bool,
+    ingest_model: String,
+    save_raw: bool,
+    rebuild_index: bool,
+    preview: Option<IngestPreview>,
+
+    // Tab 2: Search
+    search_query: String,
+    search_mode: String,
+    search_result: Option<SearchView>,
+
+    // Tab 3: Wiki Explorer
+    pages: Vec<WikiPageSummary>,
+    selected_page: Option<String>,
+    page_detail: Option<WikiPageDetail>,
+}
+
+impl WikiEguiApp {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        load_korean_font(&cc.egui_ctx);
+        let (tx, rx) = mpsc::channel();
+        let cfg = config::load();
+        let ingest_model = cfg.claude_model.clone();
+
+        let app = Self {
+            tab: Tab::Ingest,
+            cfg,
+            tx,
+            rx,
+            claude_status: None,
+            mcp_status: None,
+            status_line: "준비됨 — 문서를 창에 드래그 앤 드롭하거나 경로를 입력하세요.".to_string(),
+            busy: false,
+            file_path_input: String::new(),
+            use_claude: true,
+            ingest_model,
+            save_raw: true,
+            rebuild_index: true,
+            preview: None,
+            search_query: String::new(),
+            search_mode: "auto".to_string(),
+            search_result: None,
+            pages: Vec::new(),
+            selected_page: None,
+            page_detail: None,
+        };
+        app.spawn_check_claude();
+        app.spawn_check_mcp();
+        app.spawn_load_wiki_list();
+        app
+    }
+
+    fn spawn_check_claude(&self) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(BgEvent::ClaudeChecked(ingest::check_claude_cli()));
+        });
+    }
+
+    fn spawn_check_mcp(&self) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(BgEvent::McpChecked(compute_mcp_status()));
+        });
+    }
+
+    fn spawn_register_mcp(&mut self) {
+        let _ = config::save(&self.cfg);
+        self.busy = true;
+        self.status_line = "Claude Code MCP 등록 중...".to_string();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let Some(bin) = find_mcp_binary() else {
+                let _ = tx.send(BgEvent::McpRegistered {
+                    ok: false,
+                    message: "mbta-wiki 바이너리를 찾지 못했습니다.".to_string(),
+                    status: compute_mcp_status(),
+                });
+                return;
+            };
+            let bin_str = bin.to_string_lossy().into_owned();
+            let _ = run_claude_cmd(&["mcp", "remove", "-s", "user", "mbta-wiki"]);
+            let (ok, message) = match run_claude_cmd(&[
+                "mcp", "add", "-s", "user", "mbta-wiki", "--", &bin_str, "mcp",
+            ]) {
+                Ok(out) if out.status.success() => (true, format!("MCP 등록 완료 ({})", bin_str)),
+                Ok(out) => (
+                    false,
+                    format!(
+                        "등록 실패: {} {}",
+                        String::from_utf8_lossy(&out.stderr).trim(),
+                        String::from_utf8_lossy(&out.stdout).trim()
+                    ),
+                ),
+                Err(e) => (false, format!("claude 실행 실패: {}", e)),
+            };
+            let _ = tx.send(BgEvent::McpRegistered {
+                ok,
+                message,
+                status: compute_mcp_status(),
+            });
+        });
+    }
+
+    fn spawn_extract_document(&mut self, path: String) {
+        if path.trim().is_empty() {
+            return;
+        }
+        self.busy = true;
+        self.preview = None;
+        self.status_line = format!("문서 파싱 및 추출 중: {}", path);
+        let cfg = self.cfg.clone();
+        let use_claude = self.use_claude;
+        let model = if self.ingest_model.trim().is_empty() {
+            if cfg.claude_model.trim().is_empty() {
+                None
+            } else {
+                Some(cfg.claude_model.clone())
+            }
+        } else {
+            Some(self.ingest_model.trim().to_string())
+        };
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let res = doc_parser::parse_file(Path::new(&path))
+                .map_err(|e| e.to_string())
+                .map(|doc| {
+                    let store = make_store(&cfg);
+                    let existing: Vec<String> = store.entries().into_iter().map(|(n, _)| n).collect();
+                    if use_claude {
+                        ingest::extract_with_claude(&doc, &existing, model.as_deref())
+                    } else {
+                        ingest::fallback_preview(&doc, model.as_deref(), "로컬 파싱 초안 모드".to_string())
+                    }
+                });
+            let _ = tx.send(BgEvent::IngestExtracted(res));
+        });
+    }
+
+    fn spawn_commit_preview(&mut self) {
+        let Some(prev) = self.preview.clone() else {
+            return;
+        };
+        self.busy = true;
+        self.status_line = "위키 기록 · raw/ 저장 · SQLite FTS5 재색인 중...".to_string();
+        let req = CommitIngestRequest {
+            document: prev.document,
+            facts: prev.facts,
+            save_raw: self.save_raw,
+            rebuild_index: self.rebuild_index,
+        };
+        let cfg = self.cfg.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let res = ingest::commit_ingest(
+                &req,
+                Path::new(&cfg.wiki_dir),
+                Path::new(&cfg.raw_dir),
+                Path::new(&cfg.db_path),
+            )
+            .map_err(|e| e.to_string());
+            let _ = tx.send(BgEvent::IngestCommitted(res));
+        });
+    }
+
+    fn spawn_search(&mut self) {
+        let query = self.search_query.trim().to_string();
+        if query.is_empty() {
+            return;
+        }
+        self.busy = true;
+        let mode = self.search_mode.clone();
+        let cfg = self.cfg.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let store = make_store(&cfg);
+            let idx = WikiIndex::new(&cfg.db_path);
+            let raw_dir = PathBuf::from(&cfg.raw_dir);
+            let raw_opt = if raw_dir.is_dir() {
+                Some(raw_dir.as_path())
+            } else {
+                None
+            };
+            let r = router::routed_search(&store, &idx, raw_opt, &query, 20, &mode);
+            let _ = tx.send(BgEvent::SearchDone(SearchView {
+                route: r.route,
+                hits: r.hits,
+                edges: r.edges,
+                raw_hits: r.raw_hits,
+            }));
+        });
+    }
+
+    fn spawn_load_wiki_list(&self) {
+        let cfg = self.cfg.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let store = make_store(&cfg);
+            let mut out = Vec::new();
+            for (name, path) in store.entries() {
+                let facts = store::parse_file_facts(&path).unwrap_or_default();
+                let active_facts = facts.iter().filter(|f| f.end.is_empty()).count();
+                let ended_facts = facts.len() - active_facts;
+                out.push(WikiPageSummary {
+                    class: ontology::infer_class(&name).unwrap_or("Component").to_string(),
+                    name,
+                    active_facts,
+                    ended_facts,
+                });
+            }
+            let _ = tx.send(BgEvent::WikiListLoaded(out));
+        });
+    }
+
+    fn spawn_load_wiki_page(&mut self, name: String) {
+        self.selected_page = Some(name.clone());
+        let cfg = self.cfg.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let store = make_store(&cfg);
+            let idx = WikiIndex::new(&cfg.db_path);
+            let res = match store.resolve(&name) {
+                None => Err(format!("페이지를 찾을 수 없습니다: {}", name)),
+                Some((resolved_name, path)) => {
+                    let facts = store::parse_file_facts(&path)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|f| {
+                            let relation = if !f.rel_pred.is_empty() && !f.rel_target.is_empty() {
+                                Some(format!("{} -> {}", f.rel_pred, f.rel_target))
+                            } else {
+                                None
+                            };
+                            FactView {
+                                id: f.fact_id,
+                                text: f.text,
+                                source: f.src,
+                                start: f.start,
+                                end: f.end,
+                                relation,
+                            }
+                        })
+                        .collect();
+                    let backlinks = store.backlinks(&resolved_name);
+                    let edges = idx.edges(&store, &resolved_name).unwrap_or_default();
+                    Ok(WikiPageDetail {
+                        class: ontology::infer_class(&resolved_name)
+                            .unwrap_or("Component")
+                            .to_string(),
+                        name: resolved_name,
+                        facts,
+                        backlinks,
+                        edges,
+                    })
+                }
+            };
+            let _ = tx.send(BgEvent::WikiPageLoaded(res));
+        });
+    }
+
+    fn spawn_rebuild(&mut self) {
+        self.busy = true;
+        self.status_line = "SQLite FTS5 인덱스 재색인 중...".to_string();
+        let cfg = self.cfg.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let store = make_store(&cfg);
+            let idx = WikiIndex::new(&cfg.db_path);
+            let res = idx.rebuild(&store).map_err(|e| e.to_string()).and_then(|wc| {
+                let raw_dir = PathBuf::from(&cfg.raw_dir);
+                let rc = if raw_dir.is_dir() {
+                    idx.rebuild_raw(&raw_dir).map_err(|e| e.to_string())?
+                } else {
+                    0
+                };
+                Ok((wc, rc))
+            });
+            let _ = tx.send(BgEvent::Rebuilt(res));
+        });
+    }
+
+    fn poll_events(&mut self) {
+        while let Ok(ev) = self.rx.try_recv() {
+            match ev {
+                BgEvent::ClaudeChecked(st) => self.claude_status = Some(st),
+                BgEvent::McpChecked(st) => self.mcp_status = Some(st),
+                BgEvent::McpRegistered { ok: _, message, status } => {
+                    self.busy = false;
+                    self.status_line = message;
+                    self.mcp_status = Some(status);
+                }
+                BgEvent::IngestExtracted(Ok(prev)) => {
+                    self.busy = false;
+                    self.status_line = prev.warning.clone().unwrap_or_else(|| {
+                        format!(
+                            "추출 완료 ({}건) — 미리보기 확인·편집 후 반영하세요.",
+                            prev.facts.len()
+                        )
+                    });
+                    self.preview = Some(prev);
+                }
+                BgEvent::IngestExtracted(Err(e)) => {
+                    self.busy = false;
+                    self.status_line = format!("문서 처리 오류: {}", e);
+                }
+                BgEvent::IngestCommitted(Ok(res)) => {
+                    self.busy = false;
+                    self.status_line = format!(
+                        "반영 완료! 위키 {}건 기록 · wiki 청크 {} · raw 청크 {}",
+                        res.recorded_ids.len(),
+                        res.indexed_wiki_chunks,
+                        res.indexed_raw_chunks
+                    );
+                    self.spawn_load_wiki_list();
+                }
+                BgEvent::IngestCommitted(Err(e)) => {
+                    self.busy = false;
+                    self.status_line = format!("반영 실패: {}", e);
+                }
+                BgEvent::SearchDone(sv) => {
+                    self.busy = false;
+                    self.status_line = format!(
+                        "검색 완료 [경로: {}] — 위키 {} · 관계 {} · 원문 {}",
+                        sv.route,
+                        sv.hits.len(),
+                        sv.edges.len(),
+                        sv.raw_hits.len()
+                    );
+                    self.search_result = Some(sv);
+                }
+                BgEvent::WikiListLoaded(list) => self.pages = list,
+                BgEvent::WikiPageLoaded(Ok(detail)) => self.page_detail = Some(detail),
+                BgEvent::WikiPageLoaded(Err(e)) => self.status_line = e,
+                BgEvent::Rebuilt(Ok((w, r))) => {
+                    self.busy = false;
+                    self.status_line = format!("재색인 완료 (wiki 청크 {}, raw 청크 {})", w, r);
+                    self.spawn_load_wiki_list();
+                }
+                BgEvent::Rebuilt(Err(e)) => {
+                    self.busy = false;
+                    self.status_line = format!("재색인 실패: {}", e);
+                }
+            }
+        }
+    }
+
+    fn ui_ingest(&mut self, ui: &mut egui::Ui) {
+        ui.heading("문서 넣기 & Claude Code 정리");
+        ui.label("PDF · PPTX · DOCX · MD · TXT 파일을 창에 드래그 앤 드롭하거나 경로를 입력하세요.");
+        ui.add_space(6.0);
+
+        ui.horizontal(|ui| {
+            ui.label("문서 경로:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.file_path_input)
+                    .desired_width(420.0)
+                    .hint_text("/path/to/document.pdf"),
+            );
+            if ui.button("파일 찾기").clicked() {
+                if let Some(p) = pick_file_via_external_dialog() {
+                    self.file_path_input = p;
+                } else {
+                    self.status_line = "파일 선택기(zenity/kdialog)가 없어 경로 입력 또는 드래그 앤 드롭을 사용하세요.".to_string();
+                }
+            }
+            if ui.add_enabled(!self.busy, egui::Button::new("파싱 & 추출")).clicked() {
+                let p = self.file_path_input.trim().to_string();
+                self.spawn_extract_document(p);
+            }
+        });
+
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.use_claude, "Claude Code CLI 추출 사용");
+            ui.label("모델:");
+            ui.add(
+                egui::TextEdit::singleline(&mut self.ingest_model)
+                    .desired_width(120.0)
+                    .hint_text("기본값 (sonnet 등)"),
+            );
+        });
+
+        ui.separator();
+
+        let mut commit_clicked = false;
+        let mut add_fact_clicked = false;
+        if let Some(prev) = &mut self.preview {
+            ui.horizontal(|ui| {
+                ui.strong(&prev.document.title);
+                ui.label(format!(
+                    "({} · {}자 · {})",
+                    prev.document.format.to_uppercase(),
+                    prev.document.char_count,
+                    if prev.used_claude { "Claude 추출" } else { "로컬 초안" }
+                ));
+            });
+            if !prev.summary.is_empty() {
+                ui.label(format!("요약: {}", prev.summary));
+            }
+            ui.add_space(4.0);
+
+            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                let mut remove_idx = None;
+                for (idx, fact) in prev.facts.iter_mut().enumerate() {
+                    ui.group(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut fact.selected, "");
+                            ui.label("페이지:");
+                            ui.add(egui::TextEdit::singleline(&mut fact.page).desired_width(160.0));
+                            let mut rel_str = fact.relation.clone().unwrap_or_default();
+                            ui.label("관계:");
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut rel_str)
+                                        .desired_width(210.0)
+                                        .hint_text("depends_on -> [[page]]"),
+                                )
+                                .changed()
+                            {
+                                fact.relation = if rel_str.trim().is_empty() {
+                                    None
+                                } else {
+                                    Some(rel_str)
+                                };
+                            }
+                            if ui.button("삭제").clicked() {
+                                remove_idx = Some(idx);
+                            }
+                        });
+                        ui.add(
+                            egui::TextEdit::singleline(&mut fact.fact)
+                                .desired_width(f32::INFINITY),
+                        );
+                    });
+                }
+                if let Some(i) = remove_idx {
+                    prev.facts.remove(i);
+                }
+            });
+
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.button("+ 항목 추가").clicked() {
+                    add_fact_clicked = true;
+                }
+                ui.checkbox(&mut self.save_raw, "raw/imports/ 원문 보관");
+                ui.checkbox(&mut self.rebuild_index, "반영 후 FTS5 재색인");
+                if ui.add_enabled(!self.busy, egui::Button::new("선택 항목 위키에 반영")).clicked() {
+                    commit_clicked = true;
+                }
+            });
+        }
+        if add_fact_clicked {
+            if let Some(prev) = &mut self.preview {
+                prev.facts.push(ProposedFact {
+                    selected: true,
+                    page: "notes/inbox".to_string(),
+                    fact: String::new(),
+                    source: prev.document.title.clone(),
+                    relation: None,
+                });
+            }
+        }
+        if commit_clicked {
+            self.spawn_commit_preview();
+        }
+    }
+
+    fn ui_search(&mut self, ui: &mut egui::Ui) {
+        ui.heading("3분기 통합 검색 (Wiki · Ontology · Raw RAG)");
+        ui.horizontal(|ui| {
+            let enter = ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.search_query)
+                        .desired_width(360.0)
+                        .hint_text("검색어 입력 (예: MbtA 의존 관계)"),
+                )
+                .lost_focus()
+                && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            egui::ComboBox::from_id_salt("search_mode")
+                .selected_text(&self.search_mode)
+                .show_ui(ui, |ui| {
+                    for m in ["auto", "wiki", "ontology", "rag"] {
+                        ui.selectable_value(&mut self.search_mode, m.to_string(), m);
+                    }
+                });
+            if ui.add_enabled(!self.busy, egui::Button::new("검색")).clicked() || enter {
+                self.spawn_search();
+            }
+        });
+        ui.separator();
+
+        if let Some(res) = &self.search_result {
+            ui.colored_label(
+                egui::Color32::from_rgb(96, 165, 250),
+                format!(
+                    "라우팅 경로: {} | 위키 {}건 · 온톨로지 관계 {}건 · 원문 근거 {}건",
+                    res.route,
+                    res.hits.len(),
+                    res.edges.len(),
+                    res.raw_hits.len()
+                ),
+            );
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                if !res.edges.is_empty() {
+                    ui.strong("온톨로지 관계");
+                    for e in &res.edges {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(56, 189, 248),
+                            format!("  {} --[{}]--> {} ({})", e.src_page, e.predicate, e.dst_page, e.status),
+                        );
+                    }
+                    ui.add_space(6.0);
+                }
+                if !res.hits.is_empty() {
+                    ui.strong("위키 사실");
+                    for h in &res.hits {
+                        ui.group(|ui| {
+                            ui.strong(&h.page);
+                            ui.label(&h.text);
+                        });
+                    }
+                    ui.add_space(6.0);
+                }
+                if !res.raw_hits.is_empty() {
+                    ui.strong("원문 근거 (raw/ Scoped RAG)");
+                    for r in &res.raw_hits {
+                        ui.group(|ui| {
+                            ui.strong(&r.rel_path);
+                            ui.label(&r.snippet);
+                        });
+                    }
+                }
+            });
+        }
+    }
+
+    fn ui_wiki(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.heading("위키 & 관계 탐색");
+            if ui.button("목록 새로고침").clicked() {
+                self.spawn_load_wiki_list();
+            }
+        });
+        ui.separator();
+
+        let mut click_page: Option<String> = None;
+        ui.columns(2, |cols| {
+            egui::ScrollArea::vertical().id_salt("wiki_list").show(&mut cols[0], |ui| {
+                for p in &self.pages {
+                    let selected = self.selected_page.as_deref() == Some(p.name.as_str());
+                    let label = format!("[{}] {} (활성 {} / 종료 {})", p.class, p.name, p.active_facts, p.ended_facts);
+                    if ui.selectable_label(selected, label).clicked() {
+                        click_page = Some(p.name.clone());
+                    }
+                }
+            });
+            egui::ScrollArea::vertical().id_salt("wiki_detail").show(&mut cols[1], |ui| {
+                if let Some(d) = &self.page_detail {
+                    ui.heading(format!("{} [{}]", d.name, d.class));
+                    if !d.edges.is_empty() {
+                        ui.add_space(4.0);
+                        ui.strong("온톨로지 관계");
+                        for e in &d.edges {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(56, 189, 248),
+                                format!("  {} --[{}]--> {}", e.src_page, e.predicate, e.dst_page),
+                            );
+                        }
+                    }
+                    if !d.backlinks.is_empty() {
+                        ui.label(format!("역링크: {}", d.backlinks.join(", ")));
+                    }
+                    ui.separator();
+                    for f in &d.facts {
+                        ui.group(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.strong(&f.id);
+                                ui.label(format!("{}~{}", f.start, f.end));
+                                ui.label(format!("출처: {}", f.source));
+                            });
+                            ui.label(&f.text);
+                            if let Some(rel) = &f.relation {
+                                ui.colored_label(egui::Color32::from_rgb(56, 189, 248), format!("관계: {}", rel));
+                            }
+                        });
+                    }
+                } else {
+                    ui.label("왼쪽에서 페이지를 선택하세요.");
+                }
+            });
+        });
+        if let Some(p) = click_page {
+            self.spawn_load_wiki_page(p);
+        }
+    }
+
+    fn ui_settings(&mut self, ui: &mut egui::Ui) {
+        ui.heading("저장소 경로 & Claude Code MCP 자동 연계");
+        ui.label("저장한 경로는 ~/.config/mbta-wiki/config.json에 기록되어 CLI 및 Claude Code MCP와 자동 공유됩니다.");
+        ui.add_space(6.0);
+
+        egui::Grid::new("cfg_grid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+            ui.label("위키 폴더 (wiki/):");
+            ui.add(egui::TextEdit::singleline(&mut self.cfg.wiki_dir).desired_width(480.0));
+            ui.end_row();
+            ui.label("원문 폴더 (raw/):");
+            ui.add(egui::TextEdit::singleline(&mut self.cfg.raw_dir).desired_width(480.0));
+            ui.end_row();
+            ui.label("인덱스 DB (wiki-index.db):");
+            ui.add(egui::TextEdit::singleline(&mut self.cfg.db_path).desired_width(480.0));
+            ui.end_row();
+            ui.label("기본 Claude 모델:");
+            ui.add(egui::TextEdit::singleline(&mut self.cfg.claude_model).desired_width(200.0));
+            ui.end_row();
+        });
+
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if ui.button("설정 저장 (CLI/MCP 자동 공유)").clicked() {
+                match config::save(&self.cfg) {
+                    Ok(()) => {
+                        self.status_line = "설정 저장 완료 (CLI/MCP와 공유됨).".to_string();
+                        self.spawn_load_wiki_list();
+                        self.spawn_check_mcp();
+                    }
+                    Err(e) => self.status_line = format!("설정 저장 실패: {}", e),
+                }
+            }
+            if ui.add_enabled(!self.busy, egui::Button::new("SQLite FTS5 인덱스 재색인")).clicked() {
+                self.spawn_rebuild();
+            }
+        });
+
+        ui.separator();
+        ui.heading("Claude Code MCP 연동");
+        if let Some(st) = &self.mcp_status {
+            ui.label(format!("공유 설정: {}", st.config_path));
+            ui.label(format!(
+                "감지된 CLI/MCP 바이너리: {}",
+                st.binary_path.as_deref().unwrap_or("미감지")
+            ));
+            ui.colored_label(
+                if st.registered {
+                    egui::Color32::from_rgb(74, 222, 128)
+                } else {
+                    egui::Color32::from_rgb(250, 204, 21)
+                },
+                &st.message,
+            );
+            let mut cmd_copy = st.command.clone();
+            ui.add(
+                egui::TextEdit::singleline(&mut cmd_copy)
+                    .desired_width(f32::INFINITY)
+                    .interactive(false),
+            );
+        }
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!self.busy, egui::Button::new("Claude Code에 원클릭 등록")).clicked() {
+                self.spawn_register_mcp();
+            }
+            if ui.button("연결 상태 새로고침").clicked() {
+                self.spawn_check_mcp();
+                self.spawn_check_claude();
+            }
+        });
+    }
+}
+
+impl eframe::App for WikiEguiApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_events();
+
+        // X11 네이티브 드래그 앤 드롭 수신
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect()
+        });
+        if let Some(first) = dropped.first() {
+            let p = first.to_string_lossy().into_owned();
+            self.file_path_input = p.clone();
+            self.tab = Tab::Ingest;
+            self.spawn_extract_document(p);
+        }
+
+        egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.strong("MbtA Wiki (X11 Native)");
+                ui.separator();
+                ui.selectable_value(&mut self.tab, Tab::Ingest, "문서 넣기");
+                ui.selectable_value(&mut self.tab, Tab::Search, "통합 검색");
+                ui.selectable_value(&mut self.tab, Tab::Wiki, "위키 탐색");
+                ui.selectable_value(&mut self.tab, Tab::Settings, "설정 & MCP");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(st) = &self.claude_status {
+                        let (txt, col) = if st.available {
+                            ("Claude CLI 연결됨", egui::Color32::from_rgb(74, 222, 128))
+                        } else {
+                            ("Claude CLI 미설치", egui::Color32::from_rgb(250, 204, 21))
+                        };
+                        ui.colored_label(col, txt);
+                    }
+                });
+            });
+        });
+
+        egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if self.busy {
+                    ui.spinner();
+                }
+                ui.label(&self.status_line);
+            });
+        });
+
+        egui::CentralPanel::default().show(ctx, |ui| match self.tab {
+            Tab::Ingest => self.ui_ingest(ui),
+            Tab::Search => self.ui_search(ui),
+            Tab::Wiki => self.ui_wiki(ui),
+            Tab::Settings => self.ui_settings(ui),
+        });
+
+        if self.busy {
+            ctx.request_repaint();
+        }
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("MbtA Wiki — X11 Native GUI (RAG · Ontology · Claude MCP)")
+            .with_inner_size([1120.0, 740.0])
+            .with_min_inner_size([760.0, 520.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "MbtA Wiki Native",
+        options,
+        Box::new(|cc| Ok(Box::new(WikiEguiApp::new(cc)))),
+    )
+}

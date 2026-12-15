@@ -6,6 +6,7 @@ on:
     paths:
       - "mbta-wiki-rs/**"
       - "mbta-wiki-gui/**"
+      - "mbta-wiki-egui/**"
       - ".github/workflows/build-wiki-desktop.yml"
   workflow_dispatch:
 
@@ -207,9 +208,54 @@ jobs:
           path: mbta-wiki-rs/dist-static/
           retention-days: 30
 
+  build-egui-linux:
+    name: Native X11 GUI (egui, glibc 2.28 / no WebKit)
+    runs-on: ubuntu-latest
+    container:
+      image: almalinux:8
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install AlmaLinux 8 (glibc 2.28) build & X11/GL dev libraries
+        run: |
+          dnf install -y gcc gcc-c++ pkgconfig libX11-devel libxcb-devel libxkbcommon-devel mesa-libGL-devel tar gzip binutils curl
+
+      - name: Install Rust stable
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Build mbta-wiki-egui and mbta-wiki (glibc 2.28)
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          (cd mbta-wiki-rs && cargo build --release)
+          (cd mbta-wiki-egui && cargo build --release)
+
+      - name: Verify GLIBC <= 2.28 and package
+        run: |
+          BIN="mbta-wiki-egui/target/release/mbta-wiki-egui"
+          CLI="mbta-wiki-rs/target/release/mbta-wiki"
+          echo "=== Max GLIBC symbols (mbta-wiki-egui) ==="
+          objdump -T "$BIN" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | tail -n 5 || true
+          echo "=== Dynamic deps (mbta-wiki-egui) ==="
+          ldd "$BIN" || true
+          mkdir -p mbta-wiki-egui/dist mbta-wiki-egui/pkg
+          cp "$BIN" mbta-wiki-egui/pkg/mbta-wiki-egui
+          cp "$CLI" mbta-wiki-egui/pkg/mbta-wiki
+          chmod +x mbta-wiki-egui/pkg/mbta-wiki-egui mbta-wiki-egui/pkg/mbta-wiki
+          cp mbta-wiki-gui/README.md mbta-wiki-egui/pkg/README.md
+          tar -czf mbta-wiki-egui/dist/MbtA-Wiki-Linux-x86_64-egui-glibc228.tar.gz -C mbta-wiki-egui/pkg .
+          ls -lh mbta-wiki-egui/dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mbta-wiki-egui-linux-glibc228
+          path: mbta-wiki-egui/dist/
+          retention-days: 30
+
   publish-release:
     name: Publish GitHub Release (wiki-desktop-latest)
-    needs: [build-cli-mcp, build-linux-static, build-gui-linux, build-gui-windows]
+    needs: [build-cli-mcp, build-linux-static, build-egui-linux, build-gui-linux, build-gui-windows]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
@@ -219,6 +265,11 @@ jobs:
         with:
           name: mbta-wiki-linux-static-x86_64
           path: release-assets/linux-static
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: mbta-wiki-egui-linux-glibc228
+          path: release-assets/linux-egui
 
       - uses: actions/download-artifact@v4
         with:
@@ -240,11 +291,13 @@ jobs:
             "release-assets/windows/MbtA-Wiki-Windows-x64-portable.zip"
             "release-assets/linux/MbtA-Wiki-Linux-amd64.deb"
             "release-assets/linux/MbtA-Wiki-Linux-x86_64-portable.tar.gz"
+            "release-assets/linux-egui/MbtA-Wiki-Linux-x86_64-egui-glibc228.tar.gz"
             "release-assets/linux-static/MbtA-Wiki-Linux-x86_64-static.tar.gz"
           )
-          NOTES="MbtA Wiki 데스크톱 GUI (Tauri v2) + CLI/MCP (mbta-wiki) 통합 번들 (Linux & Windows).
+          NOTES="MbtA Wiki 데스크톱 GUI + CLI/MCP (mbta-wiki) 통합 번들 (Linux & Windows).
           - Windows / Ubuntu 22.04+ Linux: Tauri 데스크톱 GUI + mbta-wiki CLI/MCP 동봉
-          - 구형 리눅스·서버(glibc 2.28 이하 / libwebkit2gtk 미설치): MbtA-Wiki-Linux-x86_64-static.tar.gz (musl 정적 바이너리, './mbta-wiki serve' 로 내장 웹 GUI 실행)"
+          - 인트라넷·구형 리눅스 X11 네이티브 GUI(glibc 2.28 / WebKit·Chrome 불필요): MbtA-Wiki-Linux-x86_64-egui-glibc228.tar.gz
+          - 서버/헤드리스 리눅스(glibc·X11 불필요, 내장 웹 GUI): MbtA-Wiki-Linux-x86_64-static.tar.gz"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${ASSETS[@]}" --clobber
           else
