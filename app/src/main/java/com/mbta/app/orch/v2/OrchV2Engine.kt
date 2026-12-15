@@ -56,7 +56,7 @@ private class GatewayWorkerPort(
             AgentRequest(
                 connection = conn,
                 prompt = prompt,
-                webKey = if (conn.kind == ConnectionKind.WEB) webSessionKey(conn.id, workerSessionId(taskId)) else "",
+                webKey = webSessionKey(conn.id, workerSessionId(taskId)),
                 sessionId = workerSessionId(taskId),
                 cwd = meta.cwd,
                 cliSessionId = meta.cliSessionId,
