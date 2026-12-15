@@ -31,14 +31,32 @@ val WORKER_CONNECTION = AiConnection(
  */
 private class GatewayWorkerPort(
     private val gateway: AgentGateway,
+    private val folderId: String,
+    private val host: OrchV2Host,
     private val cancelBridge: suspend (String) -> Unit,
 ) : OrchWorkerPort {
-    override suspend fun turn(taskId: String, prompt: String, meta: TaskMeta, reattach: Boolean): TurnResult {
+    override suspend fun turn(taskId: String, prompt: String, meta: TaskMeta, reattach: Boolean): TurnResult =
+        turnWithContext(taskId, prompt, meta, reattach, trackName = "FAST", role = "")
+
+    override suspend fun turnWithContext(
+        taskId: String,
+        prompt: String,
+        meta: TaskMeta,
+        reattach: Boolean,
+        trackName: String,
+        role: String,
+    ): TurnResult {
+        val resolved = host.resolveWorkerConnection(folderId, trackName, role)
+        val conn = when {
+            resolved == null -> WORKER_CONNECTION
+            resolved.kind == ConnectionKind.REMOTE_CONTROL -> resolved.copy(permissionMode = "bypassPermissions")
+            else -> resolved
+        }
         val reply = gateway.ask(
             AgentRequest(
-                connection = WORKER_CONNECTION,
+                connection = conn,
                 prompt = prompt,
-                webKey = "",
+                webKey = if (conn.kind == ConnectionKind.WEB) webSessionKey(conn.id, workerSessionId(taskId)) else "",
                 sessionId = workerSessionId(taskId),
                 cwd = meta.cwd,
                 cliSessionId = meta.cliSessionId,
@@ -143,7 +161,7 @@ class OrchV2Engine(
         return OrchRuntime(
             folderId = folderId,
             store = FileOrchStore(dir),
-            worker = GatewayWorkerPort(gateway, cancelBridge),
+            worker = GatewayWorkerPort(gateway, folderId, host, cancelBridge),
             main = port,
             router = Router(BridgeRouterBackend { gateway.ask(it) }),
             host = host,

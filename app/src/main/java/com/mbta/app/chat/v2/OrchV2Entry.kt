@@ -69,4 +69,9 @@ interface OrchV2Host {
     fun saveMainWebUrl(folderSessionId: String, url: String)
     /** 런타임 상태(트랙·계약·머지 큐 등)가 바뀔 때 UI 갱신 신호 */
     fun onStateChanged(folderSessionId: String) {}
+    /**
+     * 워커 실행에 쓸 AI 연결·모델 해석 (우선순위: 역할별 > 트랙별 > 폴더 메인 연결·모델 기본 추종).
+     * null 이면 OrchV2Engine 기본 WORKER_CONNECTION 폴백.
+     */
+    fun resolveWorkerConnection(folderSessionId: String, trackName: String, role: String): AiConnection? = null
 }

@@ -68,6 +68,15 @@ data class TurnResult(
 interface OrchWorkerPort {
     /** [taskId] 는 브리지에서 이 작업을 가리키는 세션 이름(진행 표시·중지)에 쓴다 */
     suspend fun turn(taskId: String, prompt: String, meta: TaskMeta, reattach: Boolean): TurnResult
+    /** 트랙·역할 컨텍스트를 함께 넘기는 워커 호출 (기본 구현은 [turn] 위임해 기존 테스트 호환) */
+    suspend fun turnWithContext(
+        taskId: String,
+        prompt: String,
+        meta: TaskMeta,
+        reattach: Boolean,
+        trackName: String,
+        role: String,
+    ): TurnResult = turn(taskId, prompt, meta, reattach)
     /** 돌고 있는 이 작업의 브리지 실행을 멈춤 (메인이 작업을 취소했을 때) */
     suspend fun cancel(taskId: String) {}
 }
@@ -136,6 +145,7 @@ class OrchRuntime(
     private val recent = ArrayList<String>()
     private val running = HashSet<String>()
     private val workSpecs = HashMap<String, WorkSpec>()
+    private val taskRoles = HashMap<String, String>()
     private val pendingReports = HashMap<String, WorkerReport>()
     private var mainBusy = false
 
@@ -293,7 +303,10 @@ class OrchRuntime(
                 if (exhausted) notifyBudgetFailed(taskId)
                 return
             }
-            var turn = worker.turn(taskId, plan.prompt, plan.meta, reattach)
+            val (trackName, role) = lock.withLock {
+                (board.tasks[taskId]?.track?.name ?: "FAST") to (taskRoles[taskId].orEmpty())
+            }
+            var turn = worker.turnWithContext(taskId, plan.prompt, plan.meta, reattach, trackName, role)
             var meta = plan.meta.copy(cliSessionId = turn.cliSessionId.ifBlank { plan.meta.cliSessionId })
             store.writeMeta(taskId, meta)
             // 이번 사용으로 예산 상한에 닿아 실패로 끝났으면 보고·실패 처리는 받아들여지지 않으므로 여기서 끝냄 (메인에는 알림)
@@ -307,7 +320,7 @@ class OrchRuntime(
                 // 보고 형식이 깨졌으면 같은 세션에 한 번 더 요청. 새 턴이므로 새 요청 id (같은 id 면 브리지가 중복으로 보고 첫 답을 돌려줌)
                 meta = lock.withLock { meta.copy(requestId = newRequestIdLocked(taskId, plan.gen)) }
                 store.writeMeta(taskId, meta)
-                turn = worker.turn(taskId, buildWorkerFormatRetryPrompt(), meta, reattach = false)
+                turn = worker.turnWithContext(taskId, buildWorkerFormatRetryPrompt(), meta, reattach = false, trackName = trackName, role = role)
                 meta = meta.copy(cliSessionId = turn.cliSessionId.ifBlank { meta.cliSessionId })
                 store.writeMeta(taskId, meta)
                 if (spend(taskId, plan.gen, turn)) return
@@ -673,6 +686,7 @@ class OrchRuntime(
                             existing.taskId != id && board.tasks[existing.taskId]?.isOpen == true && LaneScheduler.conflicts(existing, spec)
                         }
                         workSpecs[id] = spec
+                        if (a.role.isNotBlank()) taskRoles[id] = a.role
                         val track = decideTrack(
                             TrackInput(
                                 estimatedFiles = a.estimatedFiles,

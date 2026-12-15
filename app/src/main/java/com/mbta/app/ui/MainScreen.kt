@@ -570,13 +570,19 @@ fun MainScreen(
             override fun v2Allowed(): Boolean = com.mbta.app.data.AppPrefs.isOrchV2Allowed(context)
             override fun session(folderSessionId: String): AgentSession? = sessionRepo.sessions.firstOrNull { it.id == folderSessionId }
             override fun appendUser(folderSessionId: String, text: String) {
+                scope.launch { webQuestionMap.remove(folderSessionId) }
                 sessionRepo.updateSession(folderSessionId) { s ->
                     s.copy(messages = s.messages + com.mbta.app.model.ChatMessage(id = "msg_${java.util.UUID.randomUUID()}", role = com.mbta.app.model.MessageRole.USER, content = text))
                 }
             }
             override fun appendAssistant(folderSessionId: String, text: String) {
+                val askJson = if (com.mbta.app.agent.hasActiveAskMarker(text)) com.mbta.app.agent.lastAskMarkerJson(text) else null
+                val cleanText = if (askJson != null) com.mbta.app.agent.stripAskMarker(text).ifBlank { text } else text
+                if (askJson != null) {
+                    scope.launch { webQuestionMap[folderSessionId] = askJson }
+                }
                 sessionRepo.updateSession(folderSessionId) { s ->
-                    s.copy(messages = s.messages + com.mbta.app.model.ChatMessage(id = "msg_${java.util.UUID.randomUUID()}", role = com.mbta.app.model.MessageRole.ASSISTANT, content = text))
+                    s.copy(messages = s.messages + com.mbta.app.model.ChatMessage(id = "msg_${java.util.UUID.randomUUID()}", role = com.mbta.app.model.MessageRole.ASSISTANT, content = cleanText))
                 }
             }
             override fun notice(folderSessionId: String, text: String) {
@@ -589,6 +595,41 @@ fun MainScreen(
             }
             override fun onStateChanged(folderSessionId: String) {
                 scope.launch { orchV2Tick += 1 }
+            }
+            override fun resolveWorkerConnection(folderSessionId: String, trackName: String, role: String): AiConnection? {
+                val roleSlot = when (role.lowercase()) {
+                    "impl" -> com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL
+                    "verify" -> com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_VERIFY
+                    "research" -> com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_RESEARCH
+                    else -> null
+                }
+                val trackSlot = if (trackName.equals("FULL", ignoreCase = true)) {
+                    com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_TRACK_FULL
+                } else {
+                    com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_TRACK_FAST
+                }
+                val mainConn = session(folderSessionId)?.let { s ->
+                    connections.firstOrNull { it.id == s.connectionId }
+                }
+                val slotsToTry = listOfNotNull(roleSlot, trackSlot)
+                var chosenConnId = ""
+                var chosenModel = ""
+                for (slot in slotsToTry) {
+                    if (chosenConnId.isBlank()) {
+                        val cid = com.mbta.app.data.AppPrefs.getOrchV2WorkerConnectionId(context, slot)
+                        if (cid.isNotBlank()) chosenConnId = cid
+                    }
+                    if (chosenModel.isBlank()) {
+                        val m = com.mbta.app.data.AppPrefs.getOrchV2WorkerModel(context, slot)
+                        if (m.isNotBlank()) chosenModel = m
+                    }
+                }
+                val baseConn = if (chosenConnId.isNotBlank()) {
+                    connections.firstOrNull { it.id == chosenConnId } ?: mainConn
+                } else {
+                    mainConn
+                } ?: return null
+                return if (chosenModel.isNotBlank()) baseConn.copy(model = chosenModel) else baseConn
             }
         }
     }

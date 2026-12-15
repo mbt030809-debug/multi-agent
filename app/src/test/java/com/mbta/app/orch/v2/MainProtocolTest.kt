@@ -63,7 +63,9 @@ class MainProtocolTest {
             "\"contract_id\"",
             "\"contract_hash\"",
             "\"estimated_files\"",
+            "\"role\"",
             "CHANGE_REQUEST",
+            "<<ASK>>",
         ).forEach { token ->
             assertTrue("MAIN_SYSTEM_PROMPT 에 $token 이 포함되어야 함", MAIN_SYSTEM_PROMPT.contains(token))
         }

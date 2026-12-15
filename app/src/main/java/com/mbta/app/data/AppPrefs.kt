@@ -110,6 +110,48 @@ object AppPrefs {
         context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ORCH_V2_ALLOWED, enabled).apply()
     }
 
+    /** 오케 v2 트랙·역할별 워커 연결/모델 슬롯 (빈 문자열이면 폴더 메인 연결·모델을 따름) */
+    const val ORCH_V2_SLOT_TRACK_FAST = "track_fast"
+    const val ORCH_V2_SLOT_TRACK_FULL = "track_full"
+    const val ORCH_V2_SLOT_ROLE_IMPL = "role_impl"
+    const val ORCH_V2_SLOT_ROLE_VERIFY = "role_verify"
+    const val ORCH_V2_SLOT_ROLE_RESEARCH = "role_research"
+
+    val ORCH_V2_ALL_SLOTS = listOf(
+        ORCH_V2_SLOT_TRACK_FAST,
+        ORCH_V2_SLOT_TRACK_FULL,
+        ORCH_V2_SLOT_ROLE_IMPL,
+        ORCH_V2_SLOT_ROLE_VERIFY,
+        ORCH_V2_SLOT_ROLE_RESEARCH,
+    )
+
+    fun getOrchV2WorkerConnectionId(context: Context, slot: String): String =
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
+            .getString("orch_v2_worker_conn_$slot", "").orEmpty()
+
+    fun setOrchV2WorkerConnectionId(context: Context, slot: String, connectionId: String) {
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit()
+            .putString("orch_v2_worker_conn_$slot", connectionId.trim()).apply()
+    }
+
+    fun getOrchV2WorkerModel(context: Context, slot: String): String =
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
+            .getString("orch_v2_worker_model_$slot", "").orEmpty()
+
+    fun setOrchV2WorkerModel(context: Context, slot: String, model: String) {
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit()
+            .putString("orch_v2_worker_model_$slot", model.trim()).apply()
+    }
+
+    fun clearOrchV2WorkerOverrides(context: Context) {
+        val ed = context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit()
+        ORCH_V2_ALL_SLOTS.forEach { slot ->
+            ed.remove("orch_v2_worker_conn_$slot")
+            ed.remove("orch_v2_worker_model_$slot")
+        }
+        ed.apply()
+    }
+
     /** 개발자 · adb 진단 (기본 꺼짐). 켜면 debug 패키지의 수신기·로그 버퍼가 만들어짐 */
     fun isDebugDiagEnabled(context: Context): Boolean =
         context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_DEBUG_DIAG, false)

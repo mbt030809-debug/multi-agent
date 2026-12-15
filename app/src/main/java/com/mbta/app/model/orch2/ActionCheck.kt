@@ -22,6 +22,7 @@ sealed interface MainAction {
         val contractId: String? = null,
         val contractHash: String? = null,
         val estimatedFiles: Int = 1,
+        val role: String = "",
     ) : MainAction
     data class SendToTask(val taskId: String, val text: String) : MainAction
     data class Approve(val taskId: String, val stepId: String) : MainAction
@@ -144,6 +145,7 @@ private fun toAction(o: JsonObject): MainAction? {
             val contractId = str("contract_id")?.trim()?.takeIf { it.isNotEmpty() }
             val contractHash = str("contract_hash")?.trim()?.takeIf { it.isNotEmpty() }
             val estFiles = o["estimated_files"]?.jsonPrimitive?.intOrNull ?: scope.size.coerceAtLeast(1)
+            val role = str("role")?.trim()?.lowercase().orEmpty()
             MainAction.StartTask(
                 title = str("title") ?: return null,
                 note = str("note").orEmpty(),
@@ -154,6 +156,7 @@ private fun toAction(o: JsonObject): MainAction? {
                 contractId = contractId,
                 contractHash = contractHash,
                 estimatedFiles = estFiles,
+                role = role,
             )
         }
         "send_to_task" -> MainAction.SendToTask(taskId = str("task_id") ?: return null, text = str("text") ?: return null)
