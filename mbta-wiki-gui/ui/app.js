@@ -34,7 +34,7 @@
     });
   }
 
-  async function uploadBrowserFile(file) {
+  async function uploadBrowserFile(file, autoSaveOverride = null) {
     if (!file) return;
     showStatus(`문서 업로드 중: ${file.name}`, "");
     try {
@@ -43,7 +43,7 @@
         filename: file.name,
         data_base64,
       });
-      await handleDocumentPath(up.path);
+      await handleDocumentPath(up.path, autoSaveOverride);
     } catch (e) {
       showStatus(`문서 업로드 오류: ${e}`, "err");
     }
@@ -78,6 +78,7 @@
       const tab = btn.dataset.tab;
       $("tab-" + tab).classList.add("active");
       if (tab === "wiki") loadWikiList();
+      if (tab === "graph") loadGraph();
       if (tab === "settings") refreshMcpSnippet();
     });
   });
@@ -142,7 +143,36 @@
     }
   }
 
-  async function handleDocumentPath(filePath) {
+  async function commitCurrentPreview(prefixMsg = "") {
+    if (!currentPreview) return;
+    const btn = $("btn-commit-ingest");
+    if (btn) btn.disabled = true;
+    showStatus(`${prefixMsg}위키 기록 · raw/ 저장 · SQLite FTS5 인덱스 재색인 중...`, "");
+    try {
+      const res = await invoke("commit_ingest_preview", {
+        req: {
+          document: currentPreview.document,
+          facts: currentPreview.facts,
+          save_raw: $("opt-save-raw") ? $("opt-save-raw").checked : true,
+          rebuild_index: $("opt-rebuild") ? $("opt-rebuild").checked : true,
+        },
+      });
+      const errNote = res.errors.length ? ` · 오류 ${res.errors.length}건` : "";
+      showStatus(
+        `${prefixMsg}자동 저장 완료! 위키 ${res.recorded_ids.length}건 기록 · wiki 청크 ${res.indexed_wiki_chunks} · raw 청크 ${res.indexed_raw_chunks}${errNote}`,
+        res.errors.length ? "warn" : "ok"
+      );
+      if (graphData) loadGraph();
+    } catch (e) {
+      showStatus(`반영 실패: ${e}`, "err");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function handleDocumentPath(filePath, autoSaveOverride = null) {
+    const shouldAutoSave =
+      autoSaveOverride !== null ? autoSaveOverride : Boolean($("ingest-auto-save")?.checked);
     showStatus(`문서 파싱 중: ${filePath}`, "");
     $("preview-panel").classList.add("hidden");
     try {
@@ -162,7 +192,9 @@
       });
       currentPreview = preview;
       renderPreview(preview);
-      if (preview.warning) {
+      if (shouldAutoSave) {
+        await commitCurrentPreview("원클릭 업로드 → ");
+      } else if (preview.warning) {
         showStatus(preview.warning, "warn");
       } else {
         showStatus("추출 완료! 아래 미리보기를 확인·편집한 뒤 반영 버튼을 눌러주세요.", "ok");
@@ -220,14 +252,14 @@
     });
   }
 
-  $("btn-pick-file").addEventListener("click", async () => {
+  async function pickDocumentFile(autoSaveOverride) {
     if (dialogOpen) {
       const selected = await dialogOpen({
         multiple: false,
         filters: [{ name: "문서 파일", extensions: ["pdf", "pptx", "docx", "md", "markdown", "txt"] }],
       });
       if (typeof selected === "string" && selected) {
-        handleDocumentPath(selected);
+        handleDocumentPath(selected, autoSaveOverride);
       }
       return;
     }
@@ -236,10 +268,13 @@
     input.accept = ".pdf,.pptx,.docx,.md,.markdown,.txt";
     input.onchange = () => {
       const file = input.files?.[0];
-      if (file) uploadBrowserFile(file);
+      if (file) uploadBrowserFile(file, autoSaveOverride);
     };
     input.click();
-  });
+  }
+
+  $("btn-pick-auto-save")?.addEventListener("click", () => pickDocumentFile(true));
+  $("btn-pick-file")?.addEventListener("click", () => pickDocumentFile(false));
 
   $("btn-add-fact").addEventListener("click", () => {
     if (!currentPreview) return;
@@ -253,31 +288,7 @@
     renderFactsEditor();
   });
 
-  $("btn-commit-ingest").addEventListener("click", async () => {
-    if (!currentPreview) return;
-    const btn = $("btn-commit-ingest");
-    btn.disabled = true;
-    showStatus("위키 기록 · raw/ 저장 · SQLite FTS5 인덱스 재색인 중...", "");
-    try {
-      const res = await invoke("commit_ingest_preview", {
-        req: {
-          document: currentPreview.document,
-          facts: currentPreview.facts,
-          save_raw: $("opt-save-raw").checked,
-          rebuild_index: $("opt-rebuild").checked,
-        },
-      });
-      const errNote = res.errors.length ? ` · 오류 ${res.errors.length}건` : "";
-      showStatus(
-        `반영 완료! 위키 ${res.recorded_ids.length}건 기록 · wiki 청크 ${res.indexed_wiki_chunks} · raw 청크 ${res.indexed_raw_chunks}${errNote}`,
-        res.errors.length ? "warn" : "ok"
-      );
-    } catch (e) {
-      showStatus(`반영 실패: ${e}`, "err");
-    } finally {
-      btn.disabled = false;
-    }
-  });
+  $("btn-commit-ingest").addEventListener("click", () => commitCurrentPreview(""));
 
   // Search tab
   async function runSearch() {
@@ -468,6 +479,261 @@
       btn.disabled = false;
     }
   });
+
+  // Full Relation Graph (Force-Directed SVG)
+  let graphData = null;
+  let graphPositions = new Map();
+  let selectedGraphNode = null;
+
+  const CLASS_COLORS = {
+    Project: "#38bdf8",
+    Rule: "#f59e0b",
+    Component: "#a78bfa",
+    Decision: "#34d399",
+    Incident: "#f87171",
+    Person: "#fb7185",
+  };
+
+  function computeGraphLayout(nodes, edges, W = 920, H = 540) {
+    const pos = new Map();
+    const n = nodes.length || 1;
+    const cx = W / 2;
+    const cy = H / 2;
+    const rad = Math.min(W, H) * 0.36;
+    nodes.forEach((node, i) => {
+      const angle = (2 * Math.PI * i) / n - Math.PI / 2;
+      pos.set(node.id, {
+        x: cx + rad * Math.cos(angle),
+        y: cy + rad * Math.sin(angle),
+        vx: 0,
+        vy: 0,
+      });
+    });
+
+    for (let iter = 0; iter < 110; iter++) {
+      // Repulsion
+      for (let i = 0; i < nodes.length; i++) {
+        for (let j = i + 1; j < nodes.length; j++) {
+          const a = pos.get(nodes[i].id);
+          const b = pos.get(nodes[j].id);
+          let dx = a.x - b.x;
+          let dy = a.y - b.y;
+          const dist2 = dx * dx + dy * dy + 25;
+          const dist = Math.sqrt(dist2);
+          const force = 5200 / dist2;
+          const fx = (dx / dist) * force;
+          const fy = (dy / dist) * force;
+          a.vx += fx;
+          a.vy += fy;
+          b.vx -= fx;
+          b.vy -= fy;
+        }
+      }
+      // Spring attraction along edges
+      edges.forEach((e) => {
+        const a = pos.get(e.src);
+        const b = pos.get(e.dst);
+        if (!a || !b) return;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+        const ideal = e.kind === "ontology" ? 135 : 165;
+        const f = (dist - ideal) * 0.035;
+        const fx = (dx / dist) * f;
+        const fy = (dy / dist) * f;
+        a.vx += fx;
+        a.vy += fy;
+        b.vx -= fx;
+        b.vy -= fy;
+      });
+      // Center gravity & damping
+      pos.forEach((p) => {
+        p.vx = (p.vx + (cx - p.x) * 0.008) * 0.82;
+        p.vy = (p.vy + (cy - p.y) * 0.008) * 0.82;
+        p.x = Math.max(58, Math.min(W - 58, p.x + p.vx));
+        p.y = Math.max(40, Math.min(H - 40, p.y + p.vy));
+      });
+    }
+    return pos;
+  }
+
+  async function selectGraphNode(nodeId) {
+    selectedGraphNode = nodeId;
+    renderGraph();
+    const box = $("graph-node-detail");
+    if (!box || !graphData) return;
+    const rels = graphData.edges.filter((e) => e.src === nodeId || e.dst === nodeId);
+    const relHtml = rels.length
+      ? rels
+          .map(
+            (e) =>
+              `<div class="${e.kind === "ontology" ? "edge-pill" : "muted"}" style="margin:4px 0;font-size:12px;">${escapeHtml(
+                e.src
+              )} --[${escapeHtml(e.predicate)}]--> ${escapeHtml(e.dst)}</div>`
+          )
+          .join("")
+      : `<div class="muted">연결된 관계가 없습니다.</div>`;
+
+    box.innerHTML = `<h3>${escapeHtml(nodeId)}</h3><div style="margin:8px 0;"><strong>연결 관계 (${rels.length})</strong>${relHtml}</div><div class="muted">상세 사실 불러오는 중...</div>`;
+    try {
+      const p = await invoke("wiki_page", { name: nodeId });
+      const factsHtml = (p.facts || [])
+        .filter((f) => !f.end)
+        .slice(0, 12)
+        .map(
+          (f) =>
+            `<div style="padding:6px 0;border-bottom:1px solid var(--border);font-size:12px;"><strong>${escapeHtml(
+              f.id
+            )}</strong> ${escapeHtml(f.text)}</div>`
+        )
+        .join("");
+      box.innerHTML = `
+        <h3>${escapeHtml(p.name)} <span class="badge">${escapeHtml(p.class)}</span></h3>
+        <div style="margin:8px 0;"><strong>연결 관계 (${rels.length})</strong>${relHtml}</div>
+        <div style="margin-top:10px;"><strong>활성 사실 (${(p.facts || []).filter((f) => !f.end).length})</strong>${
+          factsHtml || '<div class="muted">활성 사실 없음</div>'
+        }</div>
+      `;
+    } catch {
+      box.innerHTML = `<h3>${escapeHtml(nodeId)} <span class="badge">미작성</span></h3><div style="margin:8px 0;"><strong>연결 관계 (${rels.length})</strong>${relHtml}</div>`;
+    }
+  }
+
+  function renderGraph() {
+    const svg = $("graph-svg");
+    if (!svg || !graphData) return;
+    const showLinks = $("graph-show-wikilinks") ? $("graph-show-wikilinks").checked : true;
+    const visibleEdges = graphData.edges.filter((e) => showLinks || e.kind === "ontology");
+    const ontCount = graphData.edges.filter((e) => e.kind === "ontology").length;
+    const linkCount = graphData.edges.length - ontCount;
+    const stats = $("graph-stats");
+    if (stats) {
+      stats.textContent = `노드 ${graphData.nodes.length}개 · 온톨로지 관계 ${ontCount}건 · 일반 위키링크 ${linkCount}건`;
+    }
+
+    const ns = "http://www.w3.org/2000/svg";
+    svg.innerHTML = "";
+
+    const defs = document.createElementNS(ns, "defs");
+    defs.innerHTML = `
+      <marker id="arrow-ont" viewBox="0 0 10 10" refX="22" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 0 L 10 5 L 0 10 z" fill="#38bdf8"></path>
+      </marker>
+      <marker id="arrow-link" viewBox="0 0 10 10" refX="22" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+        <path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b"></path>
+      </marker>
+    `;
+    svg.appendChild(defs);
+
+    // Draw edges
+    visibleEdges.forEach((e) => {
+      const a = graphPositions.get(e.src);
+      const b = graphPositions.get(e.dst);
+      if (!a || !b) return;
+      const isOnt = e.kind === "ontology";
+      const isFocus = selectedGraphNode && (e.src === selectedGraphNode || e.dst === selectedGraphNode);
+      const line = document.createElementNS(ns, "line");
+      line.setAttribute("x1", a.x);
+      line.setAttribute("y1", a.y);
+      line.setAttribute("x2", b.x);
+      line.setAttribute("y2", b.y);
+      line.setAttribute("stroke", isOnt ? "#38bdf8" : "#64748b");
+      line.setAttribute("stroke-width", isFocus ? "2.6" : isOnt ? "1.8" : "1.1");
+      line.setAttribute("stroke-opacity", selectedGraphNode && !isFocus ? "0.22" : isOnt ? "0.9" : "0.55");
+      if (!isOnt) line.setAttribute("stroke-dasharray", "4 4");
+      line.setAttribute("marker-end", isOnt ? "url(#arrow-ont)" : "url(#arrow-link)");
+      svg.appendChild(line);
+
+      if (isOnt) {
+        const lbl = document.createElementNS(ns, "text");
+        lbl.setAttribute("x", (a.x + b.x) / 2);
+        lbl.setAttribute("y", (a.y + b.y) / 2 - 4);
+        lbl.setAttribute("fill", "#7dd3fc");
+        lbl.setAttribute("font-size", "10");
+        lbl.setAttribute("text-anchor", "middle");
+        lbl.setAttribute("opacity", selectedGraphNode && !isFocus ? "0.25" : "0.95");
+        lbl.textContent = e.predicate;
+        svg.appendChild(lbl);
+      }
+    });
+
+    // Draw nodes
+    graphData.nodes.forEach((node) => {
+      const p = graphPositions.get(node.id);
+      if (!p) return;
+      const g = document.createElementNS(ns, "g");
+      g.style.cursor = "grab";
+      const isSel = selectedGraphNode === node.id;
+      const fill = node.missing ? "#94a3b8" : CLASS_COLORS[node.class] || "#a78bfa";
+      const r = Math.min(22, 11 + Math.sqrt(node.active_facts || 0) * 2.5);
+
+      const circle = document.createElementNS(ns, "circle");
+      circle.setAttribute("cx", p.x);
+      circle.setAttribute("cy", p.y);
+      circle.setAttribute("r", isSel ? r + 3 : r);
+      circle.setAttribute("fill", fill);
+      circle.setAttribute("stroke", isSel ? "#ffffff" : "#0f172a");
+      circle.setAttribute("stroke-width", isSel ? "3" : "1.8");
+      g.appendChild(circle);
+
+      const text = document.createElementNS(ns, "text");
+      text.setAttribute("x", p.x);
+      text.setAttribute("y", p.y + r + 13);
+      text.setAttribute("fill", isSel ? "#ffffff" : "#e2e8f0");
+      text.setAttribute("font-size", isSel ? "12" : "11");
+      text.setAttribute("font-weight", isSel ? "700" : "500");
+      text.setAttribute("text-anchor", "middle");
+      text.textContent = node.id.split("/").pop();
+      g.appendChild(text);
+
+      // Drag + click support (pointer events work on mouse & Android touch)
+      let dragging = false;
+      let moved = false;
+      g.addEventListener("pointerdown", (ev) => {
+        dragging = true;
+        moved = false;
+        g.setPointerCapture(ev.pointerId);
+      });
+      g.addEventListener("pointermove", (ev) => {
+        if (!dragging) return;
+        moved = true;
+        const rect = svg.getBoundingClientRect();
+        const sx = ((ev.clientX - rect.left) / rect.width) * 920;
+        const sy = ((ev.clientY - rect.top) / rect.height) * 540;
+        p.x = Math.max(30, Math.min(890, sx));
+        p.y = Math.max(25, Math.min(515, sy));
+        renderGraph();
+      });
+      g.addEventListener("pointerup", () => {
+        dragging = false;
+        if (!moved) selectGraphNode(node.id);
+      });
+
+      svg.appendChild(g);
+    });
+  }
+
+  async function loadGraph(relayout = false) {
+    try {
+      graphData = await invoke("wiki_graph");
+      if (relayout || graphPositions.size === 0) {
+        graphPositions = computeGraphLayout(graphData.nodes, graphData.edges);
+      } else {
+        // Ensure new nodes have positions
+        const fresh = computeGraphLayout(graphData.nodes, graphData.edges);
+        graphData.nodes.forEach((n) => {
+          if (!graphPositions.has(n.id)) graphPositions.set(n.id, fresh.get(n.id));
+        });
+      }
+      renderGraph();
+    } catch (e) {
+      if ($("graph-stats")) $("graph-stats").textContent = `관계도 로드 실패: ${e}`;
+    }
+  }
+
+  $("btn-refresh-graph")?.addEventListener("click", () => loadGraph(false));
+  $("btn-relayout-graph")?.addEventListener("click", () => loadGraph(true));
+  $("graph-show-wikilinks")?.addEventListener("change", () => renderGraph());
 
   init();
 })();

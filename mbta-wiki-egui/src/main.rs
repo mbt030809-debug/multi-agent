@@ -16,12 +16,14 @@ use mbta_wiki_rs::ingest::{
 use mbta_wiki_rs::ontology;
 use mbta_wiki_rs::router;
 use mbta_wiki_rs::store::{self, SearchHit, WikiStore};
+use mbta_wiki_rs::web::{self, WikiGraph};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Ingest,
     Search,
     Wiki,
+    Graph,
     Settings,
 }
 
@@ -79,6 +81,7 @@ enum BgEvent {
     SearchDone(SearchView),
     WikiListLoaded(Vec<WikiPageSummary>),
     WikiPageLoaded(Result<WikiPageDetail, String>),
+    GraphLoaded(WikiGraph),
     Rebuilt(Result<(usize, usize), String>),
 }
 
@@ -254,6 +257,7 @@ struct WikiEguiApp {
     // Tab 1: Ingest
     file_path_input: String,
     use_claude: bool,
+    auto_save_on_ingest: bool,
     ingest_model: String,
     save_raw: bool,
     rebuild_index: bool,
@@ -268,6 +272,11 @@ struct WikiEguiApp {
     pages: Vec<WikiPageSummary>,
     selected_page: Option<String>,
     page_detail: Option<WikiPageDetail>,
+
+    // Tab 4: Full Relation Graph
+    graph: Option<WikiGraph>,
+    graph_show_wikilinks: bool,
+    graph_selected_node: Option<String>,
 }
 
 impl WikiEguiApp {
@@ -288,6 +297,7 @@ impl WikiEguiApp {
             busy: false,
             file_path_input: String::new(),
             use_claude: true,
+            auto_save_on_ingest: true,
             ingest_model,
             save_raw: true,
             rebuild_index: true,
@@ -298,10 +308,14 @@ impl WikiEguiApp {
             pages: Vec::new(),
             selected_page: None,
             page_detail: None,
+            graph: None,
+            graph_show_wikilinks: true,
+            graph_selected_node: None,
         };
         app.spawn_check_claude();
         app.spawn_check_mcp();
         app.spawn_load_wiki_list();
+        app.spawn_load_graph();
         app
     }
 
@@ -513,6 +527,16 @@ impl WikiEguiApp {
         });
     }
 
+    fn spawn_load_graph(&self) {
+        let cfg = self.cfg.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let store = make_store(&cfg);
+            let idx = WikiIndex::new(&cfg.db_path);
+            let _ = tx.send(BgEvent::GraphLoaded(web::build_wiki_graph(&store, &idx)));
+        });
+    }
+
     fn spawn_rebuild(&mut self) {
         self.busy = true;
         self.status_line = "SQLite FTS5 인덱스 재색인 중...".to_string();
@@ -546,13 +570,18 @@ impl WikiEguiApp {
                 }
                 BgEvent::IngestExtracted(Ok(prev)) => {
                     self.busy = false;
+                    let auto_save = self.auto_save_on_ingest;
                     self.status_line = prev.warning.clone().unwrap_or_else(|| {
                         format!(
-                            "추출 완료 ({}건) — 미리보기 확인·편집 후 반영하세요.",
-                            prev.facts.len()
+                            "추출 완료 ({}건) — {}",
+                            prev.facts.len(),
+                            if auto_save { "자동 저장 시작..." } else { "미리보기 확인·편집 후 반영하세요." }
                         )
                     });
                     self.preview = Some(prev);
+                    if auto_save {
+                        self.spawn_commit_preview();
+                    }
                 }
                 BgEvent::IngestExtracted(Err(e)) => {
                     self.busy = false;
@@ -567,6 +596,7 @@ impl WikiEguiApp {
                         res.indexed_raw_chunks
                     );
                     self.spawn_load_wiki_list();
+                    self.spawn_load_graph();
                 }
                 BgEvent::IngestCommitted(Err(e)) => {
                     self.busy = false;
@@ -586,6 +616,7 @@ impl WikiEguiApp {
                 BgEvent::WikiListLoaded(list) => self.pages = list,
                 BgEvent::WikiPageLoaded(Ok(detail)) => self.page_detail = Some(detail),
                 BgEvent::WikiPageLoaded(Err(e)) => self.status_line = e,
+                BgEvent::GraphLoaded(g) => self.graph = Some(g),
                 BgEvent::Rebuilt(Ok((w, r))) => {
                     self.busy = false;
                     self.status_line = format!("재색인 완료 (wiki 청크 {}, raw 청크 {})", w, r);
@@ -613,12 +644,25 @@ impl WikiEguiApp {
             );
             if ui.button("파일 찾기").clicked() {
                 if let Some(p) = pick_file_via_external_dialog() {
-                    self.file_path_input = p;
+                    self.file_path_input = p.clone();
+                    if self.auto_save_on_ingest {
+                        self.spawn_extract_document(p);
+                    }
                 } else {
                     self.status_line = "파일 선택기(zenity/kdialog)가 없어 경로 입력 또는 드래그 앤 드롭을 사용하세요.".to_string();
                 }
             }
-            if ui.add_enabled(!self.busy, egui::Button::new("파싱 & 추출")).clicked() {
+            if ui
+                .add_enabled(
+                    !self.busy,
+                    egui::Button::new(if self.auto_save_on_ingest {
+                        "자동 파싱 & 즉시 저장"
+                    } else {
+                        "파싱 & 미리보기"
+                    }),
+                )
+                .clicked()
+            {
                 let p = self.file_path_input.trim().to_string();
                 self.spawn_extract_document(p);
             }
@@ -626,6 +670,7 @@ impl WikiEguiApp {
 
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.use_claude, "Claude Code CLI 추출 사용");
+            ui.checkbox(&mut self.auto_save_on_ingest, "넣자마자 자동 파싱&저장");
             ui.label("모델:");
             ui.add(
                 egui::TextEdit::singleline(&mut self.ingest_model)
@@ -850,6 +895,125 @@ impl WikiEguiApp {
         }
     }
 
+    fn ui_graph(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.heading("전체 관계도 (온톨로지 · 위키링크)");
+            ui.checkbox(&mut self.graph_show_wikilinks, "일반 [[링크]] 포함");
+            if ui.button("새로고침").clicked() {
+                self.spawn_load_graph();
+            }
+        });
+        ui.separator();
+
+        let Some(g) = self.graph.clone() else {
+            ui.label("관계도를 불러오는 중...");
+            return;
+        };
+
+        let ont_cnt = g.edges.iter().filter(|e| e.kind == "ontology").count();
+        ui.label(format!(
+            "노드 {}개 · 온톨로지 관계 {}건 · 일반 위키링크 {}건 (노드를 클릭하면 연결 관계 표시)",
+            g.nodes.len(),
+            ont_cnt,
+            g.edges.len() - ont_cnt
+        ));
+
+        let avail = ui.available_size();
+        let canvas_h = (avail.y - 140.0).max(280.0);
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(avail.x, canvas_h), egui::Sense::click());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 6.0, egui::Color32::from_rgb(15, 23, 42));
+
+        let n = g.nodes.len().max(1);
+        let center = rect.center();
+        let rx = (rect.width() * 0.40).max(80.0);
+        let ry = (rect.height() * 0.38).max(80.0);
+        let mut pos_map = std::collections::HashMap::new();
+        for (i, node) in g.nodes.iter().enumerate() {
+            let angle = (std::f32::consts::TAU * (i as f32) / (n as f32)) - std::f32::consts::FRAC_PI_2;
+            let p = egui::pos2(center.x + rx * angle.cos(), center.y + ry * angle.sin());
+            pos_map.insert(node.id.as_str(), p);
+        }
+
+        // Draw edges
+        for e in &g.edges {
+            if !self.graph_show_wikilinks && e.kind != "ontology" {
+                continue;
+            }
+            let (Some(&a), Some(&b)) = (pos_map.get(e.src.as_str()), pos_map.get(e.dst.as_str())) else {
+                continue;
+            };
+            let is_ont = e.kind == "ontology";
+            let col = if is_ont {
+                egui::Color32::from_rgb(56, 189, 248)
+            } else {
+                egui::Color32::from_rgba_unmultiplied(148, 163, 184, 120)
+            };
+            painter.line_segment([a, b], egui::Stroke::new(if is_ont { 1.8 } else { 1.0 }, col));
+            if is_ont {
+                let mid = egui::pos2((a.x + b.x) * 0.5, (a.y + b.y) * 0.5 - 6.0);
+                painter.text(
+                    mid,
+                    egui::Align2::CENTER_CENTER,
+                    &e.predicate,
+                    egui::FontId::proportional(10.5),
+                    egui::Color32::from_rgb(125, 211, 252),
+                );
+            }
+        }
+
+        // Draw nodes & hit-test click
+        let click_pos = if resp.clicked() { resp.interact_pointer_pos() } else { None };
+        for node in &g.nodes {
+            let Some(&p) = pos_map.get(node.id.as_str()) else { continue };
+            let r = (10.0 + (node.active_facts as f32).sqrt() * 2.2).min(20.0);
+            if let Some(cp) = click_pos {
+                if cp.distance(p) <= r + 8.0 {
+                    self.graph_selected_node = Some(node.id.clone());
+                }
+            }
+            let is_sel = self.graph_selected_node.as_deref() == Some(node.id.as_str());
+            let fill = if node.missing {
+                egui::Color32::from_rgb(148, 163, 184)
+            } else {
+                match node.class.as_str() {
+                    "Project" => egui::Color32::from_rgb(56, 189, 248),
+                    "Rule" => egui::Color32::from_rgb(245, 158, 11),
+                    "Decision" => egui::Color32::from_rgb(52, 211, 153),
+                    "Incident" => egui::Color32::from_rgb(248, 113, 113),
+                    _ => egui::Color32::from_rgb(167, 139, 250),
+                }
+            };
+            painter.circle_filled(p, if is_sel { r + 3.0 } else { r }, fill);
+            if is_sel {
+                painter.circle_stroke(p, r + 3.0, egui::Stroke::new(2.5, egui::Color32::WHITE));
+            }
+            let short = node.id.rsplit('/').next().unwrap_or(&node.id);
+            painter.text(
+                egui::pos2(p.x, p.y + r + 11.0),
+                egui::Align2::CENTER_CENTER,
+                short,
+                egui::FontId::proportional(11.5),
+                egui::Color32::from_rgb(226, 232, 240),
+            );
+        }
+
+        ui.separator();
+        if let Some(sel) = &self.graph_selected_node {
+            ui.strong(format!("선택 노드: {}", sel));
+            egui::ScrollArea::vertical().max_height(100.0).show(ui, |ui| {
+                for e in g.edges.iter().filter(|e| &e.src == sel || &e.dst == sel) {
+                    let col = if e.kind == "ontology" {
+                        egui::Color32::from_rgb(56, 189, 248)
+                    } else {
+                        egui::Color32::from_rgb(148, 163, 184)
+                    };
+                    ui.colored_label(col, format!("{} --[{}]--> {}", e.src, e.predicate, e.dst));
+                }
+            });
+        }
+    }
+
     fn ui_settings(&mut self, ui: &mut egui::Ui) {
         ui.heading("저장소 경로 & Claude Code MCP 자동 연계");
         ui.label("저장한 경로는 ~/.config/mbta-wiki/config.json에 기록되어 CLI 및 Claude Code MCP와 자동 공유됩니다.");
@@ -948,6 +1112,7 @@ impl eframe::App for WikiEguiApp {
                 ui.selectable_value(&mut self.tab, Tab::Ingest, "문서 넣기");
                 ui.selectable_value(&mut self.tab, Tab::Search, "통합 검색");
                 ui.selectable_value(&mut self.tab, Tab::Wiki, "위키 탐색");
+                ui.selectable_value(&mut self.tab, Tab::Graph, "전체 관계도");
                 ui.selectable_value(&mut self.tab, Tab::Settings, "설정 & MCP");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some(st) = &self.claude_status {
@@ -975,6 +1140,7 @@ impl eframe::App for WikiEguiApp {
             Tab::Ingest => self.ui_ingest(ui),
             Tab::Search => self.ui_search(ui),
             Tab::Wiki => self.ui_wiki(ui),
+            Tab::Graph => self.ui_graph(ui),
             Tab::Settings => self.ui_settings(ui),
         });
 

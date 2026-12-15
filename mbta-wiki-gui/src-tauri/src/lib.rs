@@ -238,6 +238,18 @@ async fn wiki_page(name: String) -> Result<WikiPageDetail, String> {
 }
 
 #[tauri::command]
+async fn wiki_graph() -> Result<mbta_wiki_rs::web::WikiGraph, String> {
+    let cfg = load_config();
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = make_store(&cfg);
+        let idx = WikiIndex::new(&cfg.db_path);
+        mbta_wiki_rs::web::build_wiki_graph(&store, &idx)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn wiki_rebuild() -> Result<RebuildStats, String> {
     let cfg = load_config();
     tauri::async_runtime::spawn_blocking(move || {
@@ -456,6 +468,7 @@ pub fn run() {
             wiki_search,
             wiki_list,
             wiki_page,
+            wiki_graph,
             wiki_rebuild,
         ])
         .run(tauri::generate_context!())

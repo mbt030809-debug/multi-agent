@@ -59,6 +59,118 @@ struct WikiPageDetail {
     edges: Vec<WikiEdge>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct GraphNode {
+    pub id: String,
+    pub class: String,
+    pub active_facts: usize,
+    pub missing: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GraphEdge {
+    pub src: String,
+    pub dst: String,
+    pub predicate: String,
+    pub kind: String, // "ontology" | "wikilink"
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WikiGraph {
+    pub nodes: Vec<GraphNode>,
+    pub edges: Vec<GraphEdge>,
+}
+
+/// 전체 위키 페이지 노드 + 온톨로지 명시 관계 + 일반 `[[위키링크]]` 를 묶은 전체 관계도 데이터.
+pub fn build_wiki_graph(store: &WikiStore, idx: &WikiIndex) -> WikiGraph {
+    use std::collections::{BTreeMap, HashSet};
+
+    let mut nodes_map: BTreeMap<String, GraphNode> = BTreeMap::new();
+    let mut wikilink_pairs: HashSet<(String, String)> = HashSet::new();
+
+    for (name, path) in store.entries() {
+        let facts = store::parse_file_facts(&path).unwrap_or_default();
+        let active_facts = facts.iter().filter(|f| f.end.is_empty()).count();
+        nodes_map.insert(
+            name.clone(),
+            GraphNode {
+                class: ontology::infer_class(&name)
+                    .unwrap_or("Component")
+                    .to_string(),
+                id: name.clone(),
+                active_facts,
+                missing: false,
+            },
+        );
+        if let Ok(raw_text) = fs::read_to_string(&path) {
+            for link in store::wiki_links(&raw_text) {
+                let target = store
+                    .resolve(&link)
+                    .map(|(n, _)| n)
+                    .unwrap_or_else(|| link.clone());
+                if !target.is_empty() && target != name {
+                    wikilink_pairs.insert((name.clone(), target));
+                }
+            }
+        }
+    }
+
+    let mut edges: Vec<GraphEdge> = Vec::new();
+    let mut ontology_pairs: HashSet<(String, String)> = HashSet::new();
+    if let Ok(ont_edges) = idx.edges(store, "") {
+        for e in ont_edges {
+            if e.src_page.is_empty() || e.dst_page.is_empty() {
+                continue;
+            }
+            ontology_pairs.insert((e.src_page.clone(), e.dst_page.clone()));
+            for ep in [&e.src_page, &e.dst_page] {
+                nodes_map.entry(ep.clone()).or_insert_with(|| GraphNode {
+                    id: ep.clone(),
+                    class: ontology::infer_class(ep)
+                        .unwrap_or("Component")
+                        .to_string(),
+                    active_facts: 0,
+                    missing: true,
+                });
+            }
+            edges.push(GraphEdge {
+                src: e.src_page,
+                dst: e.dst_page,
+                predicate: e.predicate,
+                kind: "ontology".to_string(),
+                status: e.status,
+            });
+        }
+    }
+
+    for (src, dst) in wikilink_pairs {
+        if ontology_pairs.contains(&(src.clone(), dst.clone())) {
+            continue;
+        }
+        nodes_map.entry(dst.clone()).or_insert_with(|| GraphNode {
+            id: dst.clone(),
+            class: ontology::infer_class(&dst)
+                .unwrap_or("Component")
+                .to_string(),
+            active_facts: 0,
+            missing: true,
+        });
+        edges.push(GraphEdge {
+            src,
+            dst,
+            predicate: "link".to_string(),
+            kind: "wikilink".to_string(),
+            status: "active".to_string(),
+        });
+    }
+
+    WikiGraph {
+        nodes: nodes_map.into_values().collect(),
+        edges,
+    }
+}
+
 #[derive(Debug, Serialize)]
 struct RebuildStats {
     wiki_chunks: usize,
@@ -399,6 +511,13 @@ pub fn dispatch_api(cmd: &str, body: Value) -> Result<Value, String> {
                 edges,
             })
             .map_err(|e| e.to_string())
+        }
+
+        "wiki_graph" => {
+            let cfg = config::load();
+            let store = make_store(&cfg);
+            let idx = WikiIndex::new(&cfg.db_path);
+            serde_json::to_value(build_wiki_graph(&store, &idx)).map_err(|e| e.to_string())
         }
 
         "wiki_rebuild" => {
