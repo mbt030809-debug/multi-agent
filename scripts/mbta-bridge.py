@@ -2688,6 +2688,39 @@ class BridgeHandler(http.server.BaseHTTPRequestHandler):
             })
             return
 
+        if self.path == "/git/diff-names":
+            cwd = os.path.expanduser(str(data.get("cwd") or "~"))
+            base = str(data.get("base") or "HEAD").strip() or "HEAD"
+            if not os.path.isdir(cwd):
+                self._send_json(400, {"ok": False, "error": f"디렉토리를 찾을 수 없습니다: {cwd}"})
+                return
+            if not re.match(r"^[A-Za-z0-9._/^~-]+$", base) or base.startswith("-"):
+                self._send_json(400, {"ok": False, "error": f"잘못된 base ref: {base}"})
+                return
+            try:
+                diff_p = subprocess.run(
+                    ["git", "-C", cwd, "diff", "--name-only", base],
+                    capture_output=True, text=True, timeout=15
+                )
+                if diff_p.returncode != 0:
+                    self._send_json(400, {"ok": False, "error": (diff_p.stderr or "git diff 실패").strip()[:300]})
+                    return
+                untracked_p = subprocess.run(
+                    ["git", "-C", cwd, "ls-files", "--others", "--exclude-standard"],
+                    capture_output=True, text=True, timeout=15
+                )
+                seen = set()
+                files = []
+                for line in (diff_p.stdout.splitlines() + (untracked_p.stdout.splitlines() if untracked_p.returncode == 0 else [])):
+                    p = line.strip()
+                    if p and p not in seen:
+                        seen.add(p)
+                        files.append(p)
+                self._send_json(200, {"ok": True, "files": files, "base": base})
+            except Exception as e:
+                self._send_json(500, {"ok": False, "error": str(e)[:300]})
+            return
+
         if self.path == "/git/worktree/create":
             cwd = os.path.expanduser(data.get("cwd", "~"))
             raw_name = data.get("name", "session")

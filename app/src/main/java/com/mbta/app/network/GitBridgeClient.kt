@@ -679,6 +679,24 @@ object GitBridgeClient {
         }
     }
 
+    /** 오케 v2 MechanicalGate용: 지정 기준(baseRef) 대비 변경·신규 파일 경로 목록 조회 */
+    suspend fun fetchGitDiffNames(cwd: String, baseRef: String = "HEAD"): Result<List<String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = buildJsonObject {
+                put("cwd", JsonPrimitive(cwd))
+                put("base", JsonPrimitive(baseRef))
+            }.toString()
+            val req = Request.Builder().url("$BASE/git/diff-names").post(body.toRequestBody(jsonMedia)).build()
+            client.newCall(req).execute().use { resp ->
+                val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                if (obj["ok"]?.jsonPrimitive?.booleanOrNull != true) {
+                    error(obj["error"]?.jsonPrimitive?.contentOrNull ?: "git diff-names 실패 (HTTP ${resp.code})")
+                }
+                obj["files"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()
+            }
+        }
+    }
+
     /** 브리지를 통해 작업 폴더의 `.mbta/plans/<planId>.md` 플랜 파일을 생성/덮어씀 */
     suspend fun writePlanFile(workDir: String, planId: String, content: String): String? = withContext(Dispatchers.IO) {
         runCatching {
