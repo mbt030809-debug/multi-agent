@@ -1072,10 +1072,8 @@ fun SettingsScreen(
 
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
                                 var idleCompactOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isIdleCompactEnabled(context)) }
-                                var idleCompactMin by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getIdleCompactMinutes(context)) }
                                 var idleCompactMinK by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getIdleCompactMinTokensK(context)) }
                                 var idleCompactMinKText by remember { mutableStateOf(idleCompactMinK.toString()) }
-                                val minKSummary = if (idleCompactMinK == 0) "크기 제한 없음" else "${idleCompactMinK}K 이상"
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -1083,9 +1081,9 @@ fun SettingsScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text("유휴 시 자동 컴팩트 (캐시 만료 전)", fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                                            Text("55분 자동 컴팩트", fontWeight = FontWeight.Medium, fontSize = 12.sp)
                                             Text(
-                                                "마지막 명령 후 ${idleCompactMin}분 지나면 백그라운드에서도 자동 압축 ($minKSummary · Claude 1시간 캐시 재사용)",
+                                                "유휴 55분 후 백그라운드 자동 압축",
                                                 fontSize = 10.5.sp,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -1094,6 +1092,7 @@ fun SettingsScreen(
                                             checked = idleCompactOn,
                                             onCheckedChange = { enabled ->
                                                 idleCompactOn = enabled
+                                                com.mbta.app.data.AppPrefs.setIdleCompactMinutes(context, 55)
                                                 com.mbta.app.data.AppPrefs.setIdleCompactEnabled(context, enabled)
                                                 if (!enabled) com.mbta.app.service.IdleCompactScheduler.cancel(context)
                                             }
@@ -1101,27 +1100,10 @@ fun SettingsScreen(
                                     }
                                     if (idleCompactOn) {
                                         Row(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text("대기 시간:", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            listOf(55, 58, 59).forEach { minOpt ->
-                                                FilterChip(
-                                                    selected = idleCompactMin == minOpt,
-                                                    onClick = {
-                                                        idleCompactMin = minOpt
-                                                        com.mbta.app.data.AppPrefs.setIdleCompactMinutes(context, minOpt)
-                                                    },
-                                                    label = { Text("${minOpt}분", fontSize = 11.sp) },
-                                                    modifier = Modifier.height(28.dp)
-                                                )
-                                            }
-                                        }
-                                        Row(
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text("최소 컨텍스트:", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text("최소", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             OutlinedTextField(
                                                 value = idleCompactMinKText,
                                                 onValueChange = { next ->
@@ -1139,10 +1121,10 @@ fun SettingsScreen(
                                                 placeholder = { Text("0", fontSize = 12.sp) },
                                                 textStyle = androidx.compose.material3.LocalTextStyle.current.copy(fontSize = 12.sp),
                                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                                modifier = Modifier.width(108.dp)
+                                                modifier = Modifier.width(96.dp)
                                             )
                                             Text(
-                                                if (idleCompactMinK == 0) "0 = 제한 없음" else "${idleCompactMinK}K 미만 제외",
+                                                if (idleCompactMinK == 0) "전체" else "${idleCompactMinK}K 이상",
                                                 fontSize = 10.5.sp,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
