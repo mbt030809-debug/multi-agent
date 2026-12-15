@@ -144,14 +144,33 @@ class OrchV2Engine(
     }
 
     override fun statusSummary(folderSessionId: String): String? =
-        synchronized(this) { runtimes[folderSessionId] }?.statusSummary()
+        ensureRestored(folderSessionId)?.statusSummary()
 
     override fun uiBoardSnapshot(folderSessionId: String): OrchV2BoardSnapshot? =
-        synchronized(this) { runtimes[folderSessionId] }?.uiBoardSnapshot()
+        ensureRestored(folderSessionId)?.uiBoardSnapshot()
 
     override fun overallStatusSummary(): String? {
         val summaries = synchronized(this) { runtimes.values.toList() }.mapNotNull { it.statusSummary() }
         return if (summaries.isEmpty()) null else summaries.joinToString(" | ")
+    }
+
+    /** 앱 재시작 뒤에도 디스크에 남아 있는 폴더 오케 기록을 자동으로 되살린다 */
+    private fun ensureRestored(folderId: String): OrchRuntime? {
+        var created: OrchRuntime? = null
+        val rt = synchronized(this) {
+            runtimes[folderId] ?: run {
+                val safe = folderId.filter { it.isLetterOrDigit() || it == '-' || it == '_' }
+                val dir = File(baseDir, "orch/$safe")
+                if (!File(dir, "events.jsonl").exists()) return@run null
+                mainPorts.getOrPut(folderId) { GatewayMainPort(gateway, folderId, host) }
+                newRuntime(folderId).also {
+                    runtimes[folderId] = it
+                    created = it
+                }
+            }
+        }
+        created?.let { restored -> scope.launch { restored.start() } }
+        return rt
     }
 
     private fun newRuntime(folderId: String): OrchRuntime {

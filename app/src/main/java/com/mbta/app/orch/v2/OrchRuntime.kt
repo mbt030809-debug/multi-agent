@@ -192,6 +192,7 @@ class OrchRuntime(
             mainCli = store.meta(MAIN_META_KEY)?.cliSessionId.orEmpty()
             recent.addAll(store.recentChat(20))
         }
+        if (events.isNotEmpty()) host.onStateChanged(folderId)
         val tasks = lock.withLock { board.tasks.values.sortedBy { numOf(it.id) } }
         for (t in tasks) {
             when (t.state) {

@@ -2122,15 +2122,7 @@ fun MainScreen(
                         }
                     }
                     val expandedMain = findFolderMain(expandedGroup.folderKey)
-                    if (expandedMain != null && orchV2AllowedState && orchV2Engine.accepts(expandedMain)) {
-                        val expBoard = remember(orchV2Tick, expandedMain.id) {
-                            orchV2Engine.uiBoardSnapshot(expandedMain.id).toBoardUi()
-                        }
-                        OrchV2BoardPanel(
-                            board = expBoard,
-                            modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 4.dp),
-                        )
-                    } else {
+                    if (expandedMain == null || !orchV2AllowedState || !orchV2Engine.accepts(expandedMain)) {
                         FolderFlow(expandedGroup.folderKey, Modifier.padding(start = 4.dp, end = 4.dp, bottom = 2.dp))
                     }
                 }
