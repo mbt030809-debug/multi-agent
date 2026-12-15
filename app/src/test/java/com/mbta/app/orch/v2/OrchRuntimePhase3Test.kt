@@ -131,7 +131,9 @@ class OrchRuntimePhase3Test {
                 store = store,
                 worker = worker,
                 main = main,
-                router = Router(RouterBackend { """{"route":"main"}""" }),
+                router = Router(object : RouterBackend {
+                    override suspend fun complete(system: String, user: String) = """{"route":"main"}"""
+                }),
                 host = P3FakeHost(),
                 scope = sc,
                 workDirOf = { "/repo" },
@@ -196,7 +198,9 @@ class OrchRuntimePhase3Test {
                 store = store,
                 worker = worker,
                 main = main,
-                router = Router(RouterBackend { """{"route":"main"}""" }),
+                router = Router(object : RouterBackend {
+                    override suspend fun complete(system: String, user: String) = """{"route":"main"}"""
+                }),
                 host = P3FakeHost(),
                 scope = sc,
                 workDirOf = { "/repo" },
