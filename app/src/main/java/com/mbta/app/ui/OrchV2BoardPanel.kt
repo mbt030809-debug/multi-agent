@@ -159,7 +159,7 @@ private fun S2IdleStrip() {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        S2Chip(text = "오케 v2", fg = S2Blue, bg = S2BlueBg)
+        SessionBadgeIcon(SessionBadgeKind.IDLE)
         Text(
             text = "대기 중 · 트랙 자동(FAST/FULL) · 게이트·머지큐 준비",
             fontSize = 11.sp,
@@ -195,11 +195,17 @@ private fun S2AllDoneStrip(board: OrchV2BoardUi) {
                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                S2Chip(
-                    text = if (board.isFullTrack) "✓ 완료 · FULL" else "✓ 완료 · FAST",
-                    fg = S2Green,
-                    bg = Color(0xFF122E24),
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    SessionBadgeIcon(SessionBadgeKind.DONE_NEW)
+                    S2Chip(
+                        text = if (board.isFullTrack) "완료 · FULL" else "완료 · FAST",
+                        fg = S2Green,
+                        bg = Color(0xFF122E24),
+                    )
+                }
                 val contractInfo = if (board.contracts.isNotEmpty()) "계약 ${board.contracts.size}✓ · " else ""
                 Text(
                     text = "${contractInfo}레인 ${board.lanes.size}/${board.lanes.size}",
@@ -223,14 +229,20 @@ private fun S2AllDoneStrip(board: OrchV2BoardUi) {
                     color = MaterialTheme.colorScheme.surfaceContainer,
                     border = BorderStroke(1.dp, S2Green.copy(alpha = 0.55f)),
                 ) {
-                    Text(
-                        text = "✓ ${lane.id} ${lane.title}",
-                        fontSize = 10.sp,
-                        color = S2Green,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    Row(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        SessionBadgeIcon(SessionBadgeKind.DONE_NEW)
+                        Text(
+                            text = "${lane.id} ${lane.title}",
+                            fontSize = 10.sp,
+                            color = S2Green,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
@@ -350,7 +362,9 @@ private fun S2ActiveStrip(board: OrchV2BoardUi, mode: S2Mode) {
 
 @Composable
 private fun S2LaneRow(lane: OrchV2LaneUi) {
-    val (icon, statusText, col, ratio, highlight) = laneVisual(lane)
+    val vis = laneVisual(lane)
+    val col = vis.color
+    val highlight = vis.highlight
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(6.dp),
@@ -367,8 +381,9 @@ private fun S2LaneRow(lane: OrchV2LaneUi) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            SessionBadgeIcon(vis.badge)
             Text(
-                text = "$icon ${lane.id} ${lane.title}",
+                text = "${lane.id} ${lane.title}",
                 fontSize = 10.sp,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
@@ -382,10 +397,10 @@ private fun S2LaneRow(lane: OrchV2LaneUi) {
                     .clip(RoundedCornerShape(3.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerLowest),
             ) {
-                if (ratio > 0f) {
+                if (vis.ratio > 0f) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(ratio.coerceIn(0.08f, 1f))
+                            .fillMaxWidth(vis.ratio.coerceIn(0.08f, 1f))
                             .fillMaxHeight()
                             .clip(RoundedCornerShape(3.dp))
                             .background(col),
@@ -393,7 +408,7 @@ private fun S2LaneRow(lane: OrchV2LaneUi) {
                 }
             }
             Text(
-                text = statusText,
+                text = vis.statusText,
                 fontSize = 9.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = col,
@@ -404,7 +419,7 @@ private fun S2LaneRow(lane: OrchV2LaneUi) {
 }
 
 private data class LaneVisual(
-    val icon: String,
+    val badge: SessionBadgeKind,
     val statusText: String,
     val color: Color,
     val ratio: Float,
@@ -413,7 +428,7 @@ private data class LaneVisual(
 
 private fun laneVisual(lane: OrchV2LaneUi): LaneVisual {
     if (lane.isMerging) {
-        return LaneVisual("✓", "MERGING", S2Green, 1f, true)
+        return LaneVisual(SessionBadgeKind.DONE_NEW, "MERGING", S2Green, 1f, true)
     }
     return when (lane.stateName) {
         "RUNNING" -> {
@@ -423,15 +438,15 @@ private fun laneVisual(lane: OrchV2LaneUi): LaneVisual {
                 0.55f
             }
             val tok = if (lane.spentTokens >= 1000L) "·${lane.spentTokens / 1000}K" else ""
-            LaneVisual("●", "RUN$tok", S2Blue, r, true)
+            LaneVisual(SessionBadgeKind.WORKING, "RUN$tok", S2Blue, r, true)
         }
-        "DONE" -> LaneVisual("✓", "DONE", S2Green, 1f, false)
-        "WAITING_USER" -> LaneVisual("!", "WAIT USER", S2Amber, 0.5f, true)
-        "WAITING_APPROVAL" -> LaneVisual("!", "APPROVAL", S2Amber, 0.5f, true)
-        "RETRYING" -> LaneVisual("◎", "RETRY ${lane.attempts}/${lane.maxAttempts}", S2Amber, 0.5f, true)
-        "FAILED" -> LaneVisual("×", "FAILED", S2Red, 1f, true)
-        "QUEUED" -> LaneVisual("○", "QUEUED", S2Amber, 0.14f, false)
-        else -> LaneVisual("·", lane.stateName, Color.Gray, 0f, false)
+        "DONE" -> LaneVisual(SessionBadgeKind.DONE_NEW, "DONE", S2Green, 1f, false)
+        "WAITING_USER" -> LaneVisual(SessionBadgeKind.QUESTION, "WAIT USER", S2Amber, 0.5f, true)
+        "WAITING_APPROVAL" -> LaneVisual(SessionBadgeKind.QUESTION, "APPROVAL", S2Amber, 0.5f, true)
+        "RETRYING" -> LaneVisual(SessionBadgeKind.ERROR, "RETRY ${lane.attempts}/${lane.maxAttempts}", S2Amber, 0.5f, true)
+        "FAILED" -> LaneVisual(SessionBadgeKind.ERROR, "FAILED", S2Red, 1f, true)
+        "QUEUED" -> LaneVisual(SessionBadgeKind.IDLE, "QUEUED", S2Amber, 0.14f, false)
+        else -> LaneVisual(SessionBadgeKind.IDLE, lane.stateName, Color.Gray, 0f, false)
     }
 }
 
@@ -466,7 +481,7 @@ private fun OrchV2DetailDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("오케 v2 파이프라인 현황", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text("파이프라인 현황", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 S2Chip(
                     text = if (board.isFullTrack) "FULL" else "FAST",
                     fg = if (board.isFullTrack) S2Purple else S2Cyan,
@@ -525,14 +540,20 @@ private fun OrchV2DetailDialog(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text(
-                                        text = "${vis.icon} ${lane.id} ${lane.title}",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         modifier = Modifier.weight(1f),
-                                    )
+                                    ) {
+                                        SessionBadgeIcon(vis.badge)
+                                        Text(
+                                            text = "${lane.id} ${lane.title}",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(vis.statusText, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = vis.color)
                                 }

@@ -77,8 +77,8 @@ object GitBridgeClient {
     private const val BASE = BASE_URL
     private val json = Json { ignoreUnknownKeys = true }
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
-    /** 로컬 브리지 HTTP/1.1 Keep-Alive 연결을 AiApiClient와 공유하는 공통 연결 풀 */
-    internal val sharedConnectionPool = ConnectionPool(8, 5, TimeUnit.MINUTES)
+    /** 로컬 브리지 HTTP/1.1 Keep-Alive 연결 풀 (브리지 소켓 timeout 25s보다 짧은 12s로 stale 연결 재사용 방지) */
+    internal val sharedConnectionPool = ConnectionPool(8, 12, TimeUnit.SECONDS)
     internal val client = OkHttpClient.Builder()
         .connectionPool(sharedConnectionPool)
         .connectTimeout(5, TimeUnit.SECONDS)

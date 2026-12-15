@@ -118,7 +118,13 @@ internal fun SessionStatusBadge(
     val hasQuestion = remember(last?.id, last?.content, isWorking, ignored, webQuestion) {
         hasPendingQuestion(sess, isWorking, webQuestion)
     }
-    when (sessionBadgeKind(isWorking, last?.isError == true, hasQuestion, unreadDone)) {
+    SessionBadgeIcon(sessionBadgeKind(isWorking, last?.isError == true, hasQuestion, unreadDone))
+}
+
+/** 세션·오케 공통 상태 마크: 진행중(회전 화살표) / 오류(!) / 질문(?) / 완료(v) / 대기(달) */
+@Composable
+internal fun SessionBadgeIcon(kind: SessionBadgeKind) {
+    when (kind) {
         SessionBadgeKind.WORKING -> {
             val rot by rememberInfiniteTransition(label = "spin").animateFloat(
                 initialValue = 0f,
