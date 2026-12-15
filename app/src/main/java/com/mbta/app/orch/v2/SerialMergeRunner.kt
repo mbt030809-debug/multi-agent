@@ -4,6 +4,7 @@ import com.mbta.app.model.orch2.MergeCompleted
 import com.mbta.app.model.orch2.MergeConflictKind
 import com.mbta.app.model.orch2.MergeQueueEntry
 import com.mbta.app.model.orch2.MergeQueueState
+import com.mbta.app.network.GitBridgeClient
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -19,6 +20,21 @@ interface MergePort {
     suspend fun rebaseAndMerge(cwd: String, branch: String): MergePortResult
     /** lockfile·생성 인덱스 등 기계적 충돌 시 재생성 시도. 성공하면 재머지 1회 허용 */
     suspend fun regenerateMechanical(cwd: String, branch: String): Boolean = false
+}
+
+/** 기본 브리지 구현: 별도 브랜치가 있으면 `/git/worktree/merge` 호출, 로컬 워킹트리 직렬 반영은 즉시 통과 */
+object BridgeMergePort : MergePort {
+    override suspend fun rebaseAndMerge(cwd: String, branch: String): MergePortResult {
+        if (branch.isBlank()) {
+            return MergePortResult(commitSha = "local", conflictKind = MergeConflictKind.NONE, detail = "로컬 워킹트리 직렬 반영")
+        }
+        val (ok, msg) = GitBridgeClient.mergeWorktree(baseCwd = cwd, worktreePath = "", branch = branch, removeAfter = false)
+        return if (ok) {
+            MergePortResult(commitSha = branch, conflictKind = MergeConflictKind.NONE, detail = msg)
+        } else {
+            MergePortResult(conflictKind = MergeConflictKind.SEMANTIC, detail = msg)
+        }
+    }
 }
 
 /**

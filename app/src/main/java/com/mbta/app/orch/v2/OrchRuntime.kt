@@ -22,6 +22,7 @@ import com.mbta.app.model.orch2.LaneScheduler
 import com.mbta.app.model.orch2.MAX_ATTEMPTS
 import com.mbta.app.model.orch2.MainAction
 import com.mbta.app.model.orch2.MainReply
+import com.mbta.app.model.orch2.MergeConflictKind
 import com.mbta.app.model.orch2.Move
 import com.mbta.app.model.orch2.OrchEvent
 import com.mbta.app.model.orch2.ProcessFailed
@@ -115,10 +116,13 @@ class OrchRuntime(
     private val mainRetryDelaysMs: LongArray = longArrayOf(30_000L, 120_000L, 300_000L),
     private val maxWorkers: Int = MAX_WORKERS,
     private val buildSlots: Int = 2,
+    private val mechanicalGate: MechanicalGate? = null,
+    private val mergeRunner: SerialMergeRunner? = null,
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
     private val lock = Mutex()
     private val intake = Mutex()
+    private val mergeDrainLock = Mutex()
 
     @Volatile private var board = TaskBoard()
     private var seq = 0L
@@ -129,6 +133,7 @@ class OrchRuntime(
     private val recent = ArrayList<String>()
     private val running = HashSet<String>()
     private val workSpecs = HashMap<String, WorkSpec>()
+    private val pendingReports = HashMap<String, WorkerReport>()
     private var mainBusy = false
 
     /** 진단·테스트용 현재 보드 스냅샷 읽기 */
@@ -143,6 +148,13 @@ class OrchRuntime(
     private var reqSeq = 0L
 
     private class Plan(val gen: Int, val meta: TaskMeta, val prompt: String)
+
+    private sealed interface GateOutcome {
+        object Skip : GateOutcome
+        object ReportNow : GateOutcome
+        object DrainMerge : GateOutcome
+        data class GateFailed(val detail: String) : GateOutcome
+    }
 
     private sealed interface MainOutcome {
         data class Rejected(val rejections: List<Rejection>) : MainOutcome
@@ -303,8 +315,8 @@ class OrchRuntime(
                 failTask(taskId, plan.gen, "보고 형식이 맞지 않음(재요청 뒤에도)")
                 return
             }
-            val applied = lock.withLock {
-                val t = board.tasks[taskId] ?: return@withLock false
+            val preGate = lock.withLock {
+                val t = board.tasks[taskId] ?: return@withLock null
                 val cr = rep.changeRequest
                 if (cr != null) {
                     if (shouldEscalateToFull(t.track, touchedContract = true, changeRequested = true)) {
@@ -313,13 +325,68 @@ class OrchRuntime(
                     val nextCount = (board.contracts.contracts[cr.contractId]?.changeRequestCount ?: 0) + 1
                     applyLocked(ContractChangeRequested(nextSeq(), taskId, cr.contractId, nextCount, cr.reason))
                     // 2회차 이상 계약 변경은 해당 레인만 WAITING_USER 로 전환됨 (Report 중복 적용 방지)
-                    if (nextCount >= 2) return@withLock true
+                    if (nextCount >= 2) return@withLock Pair<GateOutcome, GateRequest?>(GateOutcome.ReportNow, null)
                 }
-                val latest = board.tasks[taskId] ?: return@withLock false
-                // 실행 중에 도착한 후속 메시지가 있으면 unread > 0 → 전이 함수가 done 대신 queued 로 보냄
-                applyLocked(Report(nextSeq(), taskId, plan.gen, rep.kind, latest.inboxLines - latest.cursor, rep.step)) is Move.Applied
+                val latest = board.tasks[taskId] ?: return@withLock null
+                val unread = latest.inboxLines - latest.cursor
+                val shouldRunGate = mechanicalGate != null &&
+                    rep.kind == ReportKind.DONE &&
+                    unread == 0 &&
+                    plan.meta.cwd.isNotBlank() &&
+                    latest.state == TaskState.RUNNING
+                if (shouldRunGate) {
+                    val spec = workSpecs[taskId]
+                    val req = GateRequest(
+                        taskId = taskId,
+                        cwd = plan.meta.cwd,
+                        scopeGlobs = spec?.scopeGlobs.orEmpty(),
+                        contractId = latest.contractId,
+                        expectedContractHash = latest.contractHash,
+                    )
+                    Pair<GateOutcome, GateRequest?>(GateOutcome.Skip, req)
+                } else {
+                    // 실행 중에 도착한 후속 메시지가 있으면 unread > 0 → 전이 함수가 done 대신 queued 로 보냄
+                    val ok = applyLocked(Report(nextSeq(), taskId, plan.gen, rep.kind, unread, rep.step)) is Move.Applied
+                    Pair<GateOutcome, GateRequest?>(if (ok) GateOutcome.ReportNow else GateOutcome.Skip, null)
+                }
+            } ?: return
+
+            val gateReq = preGate.second
+            val finalOutcome = if (gateReq != null && mechanicalGate != null) {
+                val contractsSnap = lock.withLock { board.contracts }
+                val verdict = mechanicalGate.evaluate(gateReq, contractsSnap)
+                lock.withLock {
+                    val cur = board.tasks[taskId] ?: return@withLock GateOutcome.Skip
+                    if (!cur.isOpen) return@withLock GateOutcome.Skip
+                    val gateMove = applyLocked(verdict.toEvent(nextSeq()))
+                    if (!verdict.passed) {
+                        if (gateMove is Move.Applied) {
+                            appendInboxLocked(taskId, "[게이트 반려] ${verdict.detail}")
+                        }
+                        GateOutcome.GateFailed(verdict.detail)
+                    } else if (mergeRunner != null) {
+                        pendingReports[taskId] = rep
+                        GateOutcome.DrainMerge
+                    } else {
+                        val unreadNow = cur.inboxLines - cur.cursor
+                        val ok = applyLocked(Report(nextSeq(), taskId, plan.gen, rep.kind, unreadNow, rep.step)) is Move.Applied
+                        if (ok) GateOutcome.ReportNow else GateOutcome.Skip
+                    }
+                }
+            } else {
+                preGate.first
             }
-            if (applied) reportToMain(taskId, rep)
+
+            when (finalOutcome) {
+                GateOutcome.ReportNow -> reportToMain(taskId, rep)
+                GateOutcome.DrainMerge -> drainMergeQueue(plan.meta.cwd)
+                is GateOutcome.GateFailed -> {
+                    queueMainLine("[게이트 실패] $taskId: ${finalOutcome.detail}")
+                    scheduleRetry(taskId)
+                    flushLater()
+                }
+                GateOutcome.Skip -> Unit
+            }
         } finally {
             lock.withLock { running -= taskId }
             startWorkers()
@@ -344,8 +411,20 @@ class OrchRuntime(
             cwd = workDirOf(taskId),
         )
         store.writeMeta(taskId, meta)
-        val prompt = if (meta.cliSessionId.isBlank()) buildWorkerPrompt(t.title, lines, store.memory())
-        else buildWorkerResumePrompt(unread)
+        val spec = workSpecs[taskId]
+        val prompt = if (meta.cliSessionId.isBlank()) {
+            buildWorkerPrompt(
+                title = t.title,
+                lines = lines,
+                memory = store.memory(),
+                scopeGlobs = spec?.scopeGlobs.orEmpty(),
+                contractId = t.contractId,
+                contractHash = t.contractHash,
+                track = t.track.name,
+            )
+        } else {
+            buildWorkerResumePrompt(unread)
+        }
         return Plan(t.generation, meta, prompt)
     }
 
@@ -391,6 +470,45 @@ class OrchRuntime(
                 if (failed) queueMainLine("[작업 실패] $taskId: 재시도 한도 초과")
                 startWorkers()
                 flushLater()
+            }
+        }
+    }
+
+    /** Gate 를 통과한 머지 큐 항목들을 1건씩 직렬로 rebase·머지한다 */
+    private suspend fun drainMergeQueue(cwd: String) {
+        val runner = mergeRunner ?: return
+        mergeDrainLock.withLock {
+            while (true) {
+                val queueSnap = lock.withLock { board.mergeQueue }
+                if (queueSnap.entries.isEmpty()) break
+                val (_, rawEv) = runner.processNext(cwd, queueSnap, nextSeq = { 0L })
+                if (rawEv == null) break
+                val outcome = lock.withLock {
+                    val ev = rawEv.copy(seq = nextSeq())
+                    val applied = applyLocked(ev) is Move.Applied
+                    val rep = pendingReports.remove(ev.taskId)
+                    if (applied && ev.conflictKind == MergeConflictKind.SEMANTIC) {
+                        appendInboxLocked(ev.taskId, "[머지 반려] ${ev.detail}")
+                    }
+                    Triple(applied, ev, rep)
+                }
+                val (applied, ev, rep) = outcome
+                if (!applied) break
+                when (ev.conflictKind) {
+                    MergeConflictKind.NONE -> {
+                        if (rep != null) reportToMain(ev.taskId, rep)
+                        else {
+                            queueMainLine("[머지 완료] ${ev.taskId}: ${ev.detail}")
+                            flushLater()
+                        }
+                    }
+                    MergeConflictKind.SEMANTIC -> {
+                        queueMainLine("[머지 충돌] ${ev.taskId}: ${ev.detail}")
+                        scheduleRetry(ev.taskId)
+                        flushLater()
+                    }
+                    MergeConflictKind.MECHANICAL -> Unit
+                }
             }
         }
     }
@@ -611,6 +729,7 @@ class OrchRuntime(
         if (m is Move.Applied) {
             store.appendEvent(ev)
             board = replay(listOf(ev), from = board).board
+            host.onStateChanged(folderId)
         }
         return m
     }

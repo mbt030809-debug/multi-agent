@@ -214,4 +214,196 @@ class OrchRuntimePhase3Test {
             sc.cancel()
         }
     }
+
+    @Test
+    fun orchV2EngineAcceptsFolderMainWithoutHiddenFlagAndRespectsToggle() {
+        var allowed = true
+        val host = object : OrchV2Host {
+            override fun v2Allowed(): Boolean = allowed
+            override fun session(folderSessionId: String): AgentSession? = null
+            override fun appendUser(folderSessionId: String, text: String) {}
+            override fun appendAssistant(folderSessionId: String, text: String) {}
+            override fun notice(folderSessionId: String, text: String) {}
+            override fun saveMainWebUrl(folderSessionId: String, url: String) {}
+        }
+        val fakeWeb = object : com.mbta.app.agent.WebPort {
+            override suspend fun ensureLoaded(key: String, url: String) {}
+            override suspend fun readQuestion(key: String): String? = null
+            override suspend fun switchSetting(isModel: Boolean, key: String, value: String): String = "{}"
+            override suspend fun showsModel(key: String, model: String): Boolean? = null
+            override suspend fun send(
+                request: com.mbta.app.agent.AgentRequest,
+                onChunk: (String) -> Unit,
+            ): com.mbta.app.agent.AgentReply = com.mbta.app.agent.AgentReply(text = "", error = "unused")
+            override fun currentUrl(key: String): String = ""
+            override fun checkIntervalMs(key: String): Long = 1000L
+        }
+        val fakeDirect = object : com.mbta.app.agent.DirectPort {
+            override suspend fun send(request: com.mbta.app.agent.AgentRequest): com.mbta.app.agent.AgentReply =
+                com.mbta.app.agent.AgentReply(text = "", error = "unused")
+            override suspend fun progress(sessionId: String): List<String> = emptyList()
+        }
+        val fakeGateway = com.mbta.app.agent.AgentGateway(fakeWeb, fakeDirect)
+        val sc = CoroutineScope(Dispatchers.Default)
+        try {
+            val engine = OrchV2Engine(
+                baseDir = java.io.File(System.getProperty("java.io.tmpdir"), "orch-v2-accept-test"),
+                host = host,
+                gateway = fakeGateway,
+                scope = sc,
+            )
+            val folderMain = AgentSession(id = "fm1", title = "메인", isFolderMain = true, orchV2 = false)
+            val regular = AgentSession(id = "s1", title = "일반", isFolderMain = false, orchV2 = true)
+
+            assertTrue("숨겨진 v2-on 플래그 없이도 폴더 메인 수락", engine.accepts(folderMain))
+            assertTrue("일반 세션은 v2 대상 아님", !engine.accepts(regular))
+            assertEquals(null, engine.statusSummary("fm1"))
+            assertEquals(null, engine.overallStatusSummary())
+
+            allowed = false
+            assertTrue("설정에서 끄면 v1 폴백을 위해 false", !engine.accepts(folderMain))
+        } finally {
+            sc.cancel()
+        }
+    }
+
+    @Test
+    fun runtimeRunsMechanicalGateAndSerialMergeRunnerAndRetriesOnFailure() = runBlocking {
+        val store = P3MemStore()
+        var workerTurns = 0
+        val receivedPrompts = Collections.synchronizedList(ArrayList<String>())
+        val worker = object : OrchWorkerPort {
+            override suspend fun turn(taskId: String, prompt: String, meta: TaskMeta, reattach: Boolean): TurnResult {
+                workerTurns++
+                receivedPrompts.add(prompt)
+                return TurnResult("""{"status":"done","summary":"수정 완료 #$workerTurns"}""", null, 1L, 1L, "c1")
+            }
+        }
+        val main = object : OrchMainPort {
+            var calls = 0
+            override suspend fun turn(prompt: String, cliSessionId: String): TurnResult {
+                calls++
+                return if (calls == 1) {
+                    TurnResult(
+                        """{"say":"시작","actions":[{"action":"start_task","title":"UI 정리","src_msg_ids":[1],"scope":["app/ui/*"]}]}""",
+                        null, 1L, 1L, "m1",
+                    )
+                } else {
+                    TurnResult("""{"say":"확인","actions":[]}""", null, 1L, 1L, "m1")
+                }
+            }
+        }
+        var diffCalls = 0
+        val gate = MechanicalGate(
+            diffPort = DiffNamesPort { _, _ ->
+                diffCalls++
+                // 1회차: scope 이탈 파일 포함 → 게이트 반려, 2회차: scope 안 파일만 → 통과
+                if (diffCalls == 1) Result.success(listOf("app/data/Forbidden.kt"))
+                else Result.success(listOf("app/ui/MainScreen.kt"))
+            },
+        )
+        var mergeCalls = 0
+        val mergeRunner = SerialMergeRunner(
+            mergePort = object : MergePort {
+                override suspend fun rebaseAndMerge(cwd: String, branch: String): MergePortResult {
+                    mergeCalls++
+                    return MergePortResult(commitSha = "sha-ok-$mergeCalls", conflictKind = com.mbta.app.model.orch2.MergeConflictKind.NONE, detail = "병합 성공")
+                }
+            },
+        )
+        val sc = CoroutineScope(Dispatchers.Default)
+        try {
+            val rt = OrchRuntime(
+                folderId = "f1",
+                store = store,
+                worker = worker,
+                main = main,
+                router = Router(object : RouterBackend {
+                    override suspend fun complete(system: String, user: String) = """{"route":"main"}"""
+                }),
+                host = P3FakeHost(),
+                scope = sc,
+                workDirOf = { "/repo" },
+                workerRetryDelaysMs = longArrayOf(10L, 10L),
+                mechanicalGate = gate,
+                mergeRunner = mergeRunner,
+            )
+            rt.start()
+            rt.onUserMessage("UI 정리해줘")
+
+            waitUntil { rt.boardSnapshot().tasks["t1"]?.state == TaskState.DONE }
+            assertEquals(2, diffCalls)
+            assertEquals(1, mergeCalls)
+            assertTrue("재시도 프롬프트에 게이트 반려 사유가 전달되어야 함", receivedPrompts.any { it.contains("[게이트 반려]") })
+            assertEquals(0, rt.boardSnapshot().mergeQueue.size)
+        } finally {
+            sc.cancel()
+        }
+    }
+
+    @Test
+    fun runtimeRetriesWorkerWhenSerialMergeHitsSemanticConflict() = runBlocking {
+        val store = P3MemStore()
+        val receivedPrompts = Collections.synchronizedList(ArrayList<String>())
+        val worker = object : OrchWorkerPort {
+            override suspend fun turn(taskId: String, prompt: String, meta: TaskMeta, reattach: Boolean): TurnResult {
+                receivedPrompts.add(prompt)
+                return TurnResult("""{"status":"done","summary":"작업 끝"}""", null, 1L, 1L, "c1")
+            }
+        }
+        val main = object : OrchMainPort {
+            var calls = 0
+            override suspend fun turn(prompt: String, cliSessionId: String): TurnResult {
+                calls++
+                return if (calls == 1) {
+                    TurnResult(
+                        """{"say":"시작","actions":[{"action":"start_task","title":"병합 시험","src_msg_ids":[1],"scope":["app/ui/*"]}]}""",
+                        null, 1L, 1L, "m1",
+                    )
+                } else {
+                    TurnResult("""{"say":"완료","actions":[]}""", null, 1L, 1L, "m1")
+                }
+            }
+        }
+        val gate = MechanicalGate(diffPort = DiffNamesPort { _, _ -> Result.success(listOf("app/ui/A.kt")) })
+        var mergeCalls = 0
+        val mergeRunner = SerialMergeRunner(
+            mergePort = object : MergePort {
+                override suspend fun rebaseAndMerge(cwd: String, branch: String): MergePortResult {
+                    mergeCalls++
+                    return if (mergeCalls == 1) {
+                        MergePortResult(conflictKind = com.mbta.app.model.orch2.MergeConflictKind.SEMANTIC, detail = "의미 충돌 발생")
+                    } else {
+                        MergePortResult(commitSha = "sha-clean", conflictKind = com.mbta.app.model.orch2.MergeConflictKind.NONE, detail = "병합 완료")
+                    }
+                }
+            },
+        )
+        val sc = CoroutineScope(Dispatchers.Default)
+        try {
+            val rt = OrchRuntime(
+                folderId = "f1",
+                store = store,
+                worker = worker,
+                main = main,
+                router = Router(object : RouterBackend {
+                    override suspend fun complete(system: String, user: String) = """{"route":"main"}"""
+                }),
+                host = P3FakeHost(),
+                scope = sc,
+                workDirOf = { "/repo" },
+                workerRetryDelaysMs = longArrayOf(10L, 10L),
+                mechanicalGate = gate,
+                mergeRunner = mergeRunner,
+            )
+            rt.start()
+            rt.onUserMessage("병합 시험해줘")
+
+            waitUntil { rt.boardSnapshot().tasks["t1"]?.state == TaskState.DONE }
+            assertEquals(2, mergeCalls)
+            assertTrue("재시도 프롬프트에 머지 반려 사유가 전달되어야 함", receivedPrompts.any { it.contains("[머지 반려]") })
+        } finally {
+            sc.cancel()
+        }
+    }
 }

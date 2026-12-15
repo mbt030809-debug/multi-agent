@@ -563,7 +563,8 @@ fun MainScreen(
 
 
     // 일반 대화 러너가 화면 값·안드로이드 기능을 읽는 통로 (값은 호출 시점의 최신 값)
-    // 오케 v2 (기능 플래그 꺼짐이 기본): 화면이 채우는 창구와 진입점 한 개. 세션 변경은 화면 스레드에서만 일어난다
+    // 오케 v2 (기본 켜짐, 설정에서 끄면 v1 폴백): 화면이 채우는 창구와 진입점 한 개. 세션 변경은 화면 스레드에서만 일어난다
+    var orchV2Tick by remember { mutableStateOf(0) }
     val orchV2Host = remember {
         object : com.mbta.app.chat.v2.OrchV2Host {
             override fun v2Allowed(): Boolean = com.mbta.app.data.AppPrefs.isOrchV2Allowed(context)
@@ -585,6 +586,9 @@ fun MainScreen(
             }
             override fun saveMainWebUrl(folderSessionId: String, url: String) {
                 sessionRepo.updateSession(folderSessionId) { s -> s.copy(webConversationUrl = url) }
+            }
+            override fun onStateChanged(folderSessionId: String) {
+                scope.launch { orchV2Tick += 1 }
             }
         }
     }
@@ -635,12 +639,14 @@ fun MainScreen(
     var idleCompactEnabled by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isIdleCompactEnabled(context)) }
     var idleCompactMinutes by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getIdleCompactMinutes(context)) }
     var idleCompactMinTokensK by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getIdleCompactMinTokensK(context)) }
+    var orchV2AllowedState by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isOrchV2Allowed(context)) }
     DisposableEffect(context) {
         val prefs = com.mbta.app.data.AppPrefs.uiPrefs(context)
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
             idleCompactEnabled = com.mbta.app.data.AppPrefs.isIdleCompactEnabled(context)
             idleCompactMinutes = com.mbta.app.data.AppPrefs.getIdleCompactMinutes(context)
             idleCompactMinTokensK = com.mbta.app.data.AppPrefs.getIdleCompactMinTokensK(context)
+            orchV2AllowedState = com.mbta.app.data.AppPrefs.isOrchV2Allowed(context)
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
@@ -1617,6 +1623,7 @@ fun MainScreen(
                     totalTokens = totalTokensAll,
                     onOpenTokenDashboard = { showTokenDashboard = true },
                     onOpenWiki = { showWiki = true },
+                    orchV2StatusSummary = remember(orchV2Tick, showSettings) { orchV2Engine.overallStatusSummary() },
                     onCopyDiagnostics = {
                         val baseLogs = webDiagnostics.getLogsText()
                         val activeWebKey = primarySession?.takeIf { ps ->
@@ -2198,9 +2205,43 @@ fun MainScreen(
                 val workerQ = if (targetSess.isFolderMain) com.mbta.app.chat.questionForPanel(webQuestionMap[targetSess.id], workerQuestionFor(targetSess)) else null
                 val targetConn = enabledConnections.find { it.id == targetSess.connectionId }
                 Column(modifier = Modifier.fillMaxSize()) {
-                    // 오케 메인창: 흐름도를 맨 위에 (세로 화면도 폴더 탭을 펼치지 않으므로 여기서 보임)
+                    // 오케 메인창: 흐름도와 v2 엔진 상태 줄을 맨 위에 (세로 화면도 폴더 탭을 펼치지 않으므로 여기서 보임)
                     if (folderMainSess != null) {
                         FolderFlow(folderMainSess.groupFolderKey(), Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
+                        val v2Summary = remember(orchV2Tick, folderMainSess.id) { orchV2Engine.statusSummary(folderMainSess.id) }
+                        val v2Active = orchV2AllowedState && orchV2Engine.accepts(folderMainSess)
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (v2Active) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                            },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = if (v2Active) "오케 v2" else "오케 v1 폴백",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (v2Active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = if (v2Active) (v2Summary ?: "대기 중 · 트랙 자동(FAST/FULL)") else "설정에서 v2 엔진을 켤 수 있음",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
                     }
                     // 오케 서브 화면: 탭이 없으므로 메인창으로 돌아가는 줄
                     val subOfOrch = targetSess.takeIf { !it.isFolderMain }?.let { findFolderMain(it.groupFolderKey()) }?.takeIf { isFolderOrch(it) }

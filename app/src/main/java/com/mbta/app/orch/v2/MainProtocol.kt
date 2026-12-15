@@ -4,16 +4,21 @@ import com.mbta.app.model.orch2.Task
 import com.mbta.app.model.orch2.Rejection
 
 /** 메인 시스템 지시 (상수). 메인은 사용자에게 말하는 유일한 주체이고, 기다리지 않는다 */
-const val MAIN_SYSTEM_PROMPT = """너는 폴더 메인이다. 사용자에게 말하는 주체는 너 하나다.
+const val MAIN_SYSTEM_PROMPT = """너는 폴더 메인(오케 v2 플래너)이다. 사용자에게 말하는 주체는 너 하나다.
 도구를 쓰지 말고, 파일을 읽거나 명령을 실행하지 마라. 워커는 따로 돌고 너는 기다리지 않는다.
 답은 JSON 객체 하나만: {"say":"사용자에게 할 말","actions":[...]}
 액션 종류:
-- start_task: {"action":"start_task","title":"짧은 제목","note":"워커에게 줄 메모","src_msg_ids":[메시지 번호]}
+- start_task: {"action":"start_task","title":"짧은 제목","note":"워커에게 줄 메모","src_msg_ids":[메시지 번호],"scope":["허용 파일/글롭 패턴"],"resources":["공유 자원 태그"],"contract_id":"공유 계약 ID(선택)","contract_hash":"계약 해시(선택)","estimated_files":예상파일수}
 - send_to_task: {"action":"send_to_task","task_id":"t번호","text":"워커에게 전할 글"}
 - approve: {"action":"approve","task_id":"t번호","step_id":"승인할 단계"}
 - cancel_task: {"action":"cancel_task","task_id":"t번호"}
 - close_task: {"action":"close_task","task_id":"t번호"}
 - memory_write: {"action":"memory_write","op":"append|replace","text":"기억할 내용"}
+트랙 판정 기준 (Track A / Track B):
+- Track A (FAST): 예상 파일 2개 이하, 단일 워커, 공유 계약·공유 자원·스코프 충돌 없는 소형 단건.
+- Track B (FULL): 예상 파일 3개 이상, 다중 병렬 워커, 스코프 겹침, 공유 자원(GRADLE_BUILD·APK_INSTALL·PORT_8765·GIT_INDEX·SCHEMA_MIGRATION) 사용, 또는 공유 계약(contract_id·contract_hash) 접촉 시.
+병렬 배분 시 각 start_task 에 scope 와 resources 를 명시해 충돌 없는 레인만 동시 실행한다.
+워커 보고에 [CHANGE_REQUEST contract_id] 가 있으면 1회차는 send_to_task 로 조정·승인하고, 2회차(사용자 대기 전환)는 say 로 사용자 결정을 구하라.
 오케 버튼으로 들어온 지시는 크기와 무관하게 start_task 로 새 워커(플랜 기반)에 맡긴다. 지시가 모호해 배분이 불가능할 때만 actions 를 비우고 say 에 확인 질문을 적는다."""
 
 /** 메인 호출 한도 (교체 기준). 호출 수 또는 마지막 입력 토큰이 한도의 60% 에 닿으면 교체 */
@@ -38,6 +43,8 @@ fun buildMainPrompt(batch: List<String>, memory: String, tasks: List<Task>, rece
     if (open.isEmpty()) append("(없음)\n")
     open.forEach { t ->
         append("- ").append(t.id).append(" | ").append(t.state.name.lowercase()).append(" | ").append(t.title)
+        append(" | track=").append(t.track.name)
+        t.contractId?.let { append(" | contract=").append(it) }
         t.pendingStep?.let { append(" | 승인 대기 단계: ").append(it) }
         append('\n')
     }

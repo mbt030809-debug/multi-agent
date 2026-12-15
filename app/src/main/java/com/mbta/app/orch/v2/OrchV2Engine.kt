@@ -89,7 +89,7 @@ private class GatewayMainPort(
 
 /**
  * 오케 v2 진입점 (폴더 메인 세션마다 런타임 하나). 채팅 쪽은 [OrchV2Entry] 만 안다.
- * 켜는 조건: 세션의 `orchV2` 가 참 + 전체 허용 스위치 참 (둘 다 기본 꺼짐).
+ * 켜는 조건: 폴더 메인 세션 + 전체 허용 스위치 참 (기본 켜짐, 설정 화면에서 끄면 v1 폴백).
  */
 class OrchV2Engine(
     private val baseDir: File,
@@ -98,6 +98,8 @@ class OrchV2Engine(
     private val scope: CoroutineScope,
     /** 브리지 세션 중지 (워커 작업 취소). 화면이 넘김, 기본은 아무것도 안 함 */
     private val cancelBridge: suspend (String) -> Unit = {},
+    private val mechanicalGate: MechanicalGate = MechanicalGate(diffPort = BridgeDiffNamesPort),
+    private val mergeRunner: SerialMergeRunner = SerialMergeRunner(mergePort = BridgeMergePort),
 ) : OrchV2Entry {
     private val runtimes = HashMap<String, OrchRuntime>()
     private val mainPorts = HashMap<String, GatewayMainPort>()
@@ -107,7 +109,7 @@ class OrchV2Engine(
     }
 
     override fun accepts(session: AgentSession): Boolean =
-        session.isFolderMain && session.orchV2 && host.v2Allowed()
+        session.isFolderMain && host.v2Allowed()
 
     override fun submit(session: AgentSession, conn: AiConnection, textRaw: String) {
         val rt = synchronized(this) {
@@ -120,6 +122,14 @@ class OrchV2Engine(
             rt.start()
             rt.onUserMessage(textRaw)
         }
+    }
+
+    override fun statusSummary(folderSessionId: String): String? =
+        synchronized(this) { runtimes[folderSessionId] }?.statusSummary()
+
+    override fun overallStatusSummary(): String? {
+        val summaries = synchronized(this) { runtimes.values.toList() }.mapNotNull { it.statusSummary() }
+        return if (summaries.isEmpty()) null else summaries.joinToString(" | ")
     }
 
     private fun newRuntime(folderId: String): OrchRuntime {
@@ -137,6 +147,8 @@ class OrchV2Engine(
             // 워커는 브리지(Termux)에서 돌므로 앱 내부 폴더는 보이지 않음: 폴더 메인이 쓰는 프로젝트 폴더에서 일함 (v1 서브와 같은 폴더).
             // 폴더를 모르면 빈 값(브리지 기본 폴더). 앱 내부 폴더(`dir`)는 앱이 쓰는 기록 파일에만 씀
             workDirOf = { _ -> host.session(folderId)?.effectiveWorkDir().orEmpty() },
+            mechanicalGate = mechanicalGate,
+            mergeRunner = mergeRunner,
         )
     }
 

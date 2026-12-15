@@ -52,4 +52,36 @@ class MainProtocolTest {
         assertTrue(MAIN_SYSTEM_PROMPT.contains("도구를 쓰지 말고"))
         assertTrue(MAIN_SYSTEM_PROMPT.contains("오케 버튼으로 들어온 지시는 크기와 무관하게"))
     }
+
+    @Test
+    fun mainSystemPromptIncludesV2SchemaFieldsAndTracks() {
+        listOf(
+            "Track A",
+            "Track B",
+            "\"scope\"",
+            "\"resources\"",
+            "\"contract_id\"",
+            "\"contract_hash\"",
+            "\"estimated_files\"",
+            "CHANGE_REQUEST",
+        ).forEach { token ->
+            assertTrue("MAIN_SYSTEM_PROMPT 에 $token 이 포함되어야 함", MAIN_SYSTEM_PROMPT.contains(token))
+        }
+    }
+
+    @Test
+    fun promptIncludesTrackAndContractInfoOnOpenTasks() {
+        val tasks = listOf(
+            Task(
+                id = "t1",
+                title = "API 작업",
+                state = TaskState.RUNNING,
+                track = com.mbta.app.model.orch2.OrchTrack.FULL,
+                contractId = "wiki-api",
+            ),
+        )
+        val p = buildMainPrompt(emptyList(), "", tasks, emptyList(), fresh = false)
+        assertTrue(p.contains("track=FULL"))
+        assertTrue(p.contains("contract=wiki-api"))
+    }
 }

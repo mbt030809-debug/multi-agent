@@ -8,15 +8,19 @@ import com.mbta.app.model.AgentSession
  * 구현은 orch/v2 의 [com.mbta.app.orch.v2.OrchV2Engine]. 기능 플래그가 꺼져 있으면 [accepts] 가 false 라서 기존 경로를 탄다.
  */
 interface OrchV2Entry {
-    /** 이 메시지를 v2 가 맡을지 (폴더 메인 세션 + 세션의 v2 켜짐 + 전체 허용) */
+    /** 이 메시지를 v2 가 맡을지 (폴더 메인 세션 + 전체 허용 스위치 켜짐) */
     fun accepts(session: AgentSession): Boolean
     /** 사용자 메시지를 넘긴다. 응답 중이어도 받는다(메인이 기다리지 않음) */
     fun submit(session: AgentSession, conn: AiConnection, textRaw: String)
+    /** 폴더 메인 상단 표시용 상태 요약 (트랙·레인·계약·머지 큐. 열린 작업이 없으면 null) */
+    fun statusSummary(folderSessionId: String): String? = null
+    /** 전체 활성 폴더들의 상태 요약 (설정 화면 표시용. 열린 작업이 없으면 null) */
+    fun overallStatusSummary(): String? = null
 }
 
 /** 화면이 채우는 창구: 설정 읽기, 세션 읽기·말풍선 추가·고정 알림. 오케 v2 는 화면 객체를 직접 모른다 */
 interface OrchV2Host {
-    /** 전체 허용 스위치 (개발자 · adb 진단 구역, 기본 꺼짐) */
+    /** 전체 허용 스위치 (설정 화면에서 켜고 끔, 기본 켜짐) */
     fun v2Allowed(): Boolean
     fun session(folderSessionId: String): AgentSession?
     fun appendUser(folderSessionId: String, text: String)
@@ -25,4 +29,6 @@ interface OrchV2Host {
     fun notice(folderSessionId: String, text: String)
     /** 웹 메인의 대화 주소 저장 (다음 호출을 같은 대화로 잇기 위해) */
     fun saveMainWebUrl(folderSessionId: String, url: String)
+    /** 런타임 상태(트랙·계약·머지 큐 등)가 바뀔 때 UI 갱신 신호 */
+    fun onStateChanged(folderSessionId: String) {}
 }

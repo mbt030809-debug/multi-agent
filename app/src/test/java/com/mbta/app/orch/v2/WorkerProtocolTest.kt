@@ -59,4 +59,29 @@ class WorkerProtocolTest {
         assertTrue(WORKER_SYSTEM_PROMPT.contains("need_approval"))
         assertTrue(WORKER_SYSTEM_PROMPT.contains("실행하지 말고"))
     }
+
+    @Test
+    fun workerPromptsIncludeV2ScopeContractAndChangeRequest() {
+        assertTrue(WORKER_SYSTEM_PROMPT.contains("scope"))
+        assertTrue(WORKER_SYSTEM_PROMPT.contains("contract_id"))
+        assertTrue(WORKER_SYSTEM_PROMPT.contains("change_request"))
+        assertTrue(WORKER_REPORT_FORMAT.contains("change_request"))
+
+        val p = buildWorkerPrompt(
+            title = "브리지 수정",
+            lines = listOf("API 추가"),
+            memory = "메모",
+            scopeGlobs = listOf("scripts/mbta-bridge.py"),
+            contractId = "wiki-api",
+            contractHash = "sha-abc",
+            track = "FULL",
+        )
+        assertTrue(p.contains("트랙: FULL"))
+        assertTrue(p.contains("scripts/mbta-bridge.py"))
+        assertTrue(p.contains("contract_id=wiki-api"))
+        assertTrue(p.contains("contract_hash=sha-abc"))
+
+        val nullCr = parseWorkerReport("""{"status":"done","summary":"ok","change_request":{"contract_id":"null","reason":""}}""")
+        assertNull(nullCr?.changeRequest)
+    }
 }
