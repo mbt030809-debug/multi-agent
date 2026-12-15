@@ -628,13 +628,33 @@ class OrchRuntime(
         store.appendChat("알림: $line")
     }
 
-    /** 진단용 요약 줄 (adb 덤프). 잠금 없이 읽는다: 화면 스레드에서 교착하지 않게 (값은 조금 늦을 수 있음) */
+    /** UI 상단 상태 줄용 요약 (열린 작업이 없으면 null) */
+    fun statusSummary(): String? {
+        val open = board.open
+        if (open.isEmpty()) return null
+        val isFull = open.any { it.track == com.mbta.app.model.orch2.OrchTrack.FULL } || open.size > 1
+        val icon = if (isFull) "🚀 FULL" else "⚡ FAST"
+        val activeLanes = open.count { it.state == TaskState.RUNNING }.coerceAtLeast(1)
+        val contractsCnt = board.contracts.contracts.size
+        val mq = board.mergeQueue.size
+        return buildString {
+            append(icon).append(" · ").append(activeLanes).append("레인")
+            if (contractsCnt > 0) append(" · 계약 ").append(contractsCnt)
+            if (mq > 0) append(" · 머지큐 ").append(mq)
+        }
+    }
+
+    /** 진단용 요약 줄 (adb v2-status 덤프). 잠금 없이 읽는다: 화면 스레드에서 교착하지 않게 */
     fun dumpNow(): List<String> {
         val tasks = board.tasks.values.sortedBy { numOf(it.id) }.map { t ->
-            "${t.id} ${t.state.name.lowercase()} gen=${t.generation} attempts=${t.attempts} " +
-                "spent=${t.spentTokens}/${t.budgetTokens} inbox=${t.inboxLines} cursor=${t.cursor} title=${t.title}"
+            "${t.id} ${t.state.name.lowercase()} track=${t.track.name.lowercase()} gen=${t.generation} attempts=${t.attempts} " +
+                "spent=${t.spentTokens}/${t.budgetTokens} inbox=${t.inboxLines} cursor=${t.cursor} " +
+                (t.contractId?.let { "contract=$it " } ?: "") +
+                "title=${t.title}"
         }
-        return tasks + "main calls=$mainCalls queued=${queueMain.size} errors=$mainErrors"
+        val contractSummary = "contracts=${board.contracts.contracts.size}"
+        val mqSummary = "mergeQueue=${board.mergeQueue.size}(active=${board.mergeQueue.activeTaskId ?: "-"})"
+        return tasks + "main calls=$mainCalls queued=${queueMain.size} errors=$mainErrors $contractSummary $mqSummary"
     }
 
     private fun numOf(id: String): Int = id.drop(1).toIntOrNull() ?: 0
