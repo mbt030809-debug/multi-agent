@@ -881,7 +881,7 @@ fun SessionPane(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant
                             ) {
-                                var loadingDots by remember { mutableIntStateOf(1) }
+                                var loadingDots by remember { mutableStateOf(1) }
                                 LaunchedEffect(Unit) {
                                     while (true) {
                                         kotlinx.coroutines.delay(400L)
