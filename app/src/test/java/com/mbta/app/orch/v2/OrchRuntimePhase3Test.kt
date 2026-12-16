@@ -592,7 +592,7 @@ class OrchRuntimePhase3Test {
                 worker = worker,
                 main = main,
                 router = Router(object : RouterBackend {
-                    override suspend fun complete(system: String, user: String) = """{"route":"follow","task_id":"t1"}"""
+                    override suspend fun complete(system: String, user: String) = """{"route":"follow","task_id":"t1","conf":0.95}"""
                 }),
                 host = P3FakeHost(),
                 scope = sc,
