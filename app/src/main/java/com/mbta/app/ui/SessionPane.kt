@@ -639,7 +639,7 @@ fun SessionPane(
                     shape = RoundedCornerShape(6.dp),
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
                     modifier = Modifier
-                        .padding(end = 4.dp)
+                        .padding(end = if (badgeText != null) 4.dp else 2.dp)
                         .clickable { showCompactConfirmDialog = true }
                 ) {
                     Text(
@@ -659,7 +659,7 @@ fun SessionPane(
                         shape = RoundedCornerShape(6.dp),
                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
                         modifier = Modifier
-                            .padding(end = 4.dp)
+                            .padding(end = 2.dp)
                             // 실제 한도 정보가 있으면 상세(5시간·주간 남은 양과 초기화 시각)를, 없으면 토큰 대시보드를 염
                             .clickable { if (remPct != null) showQuotaDetail = true else onOpenTokenDashboard() }
                     ) {
@@ -686,7 +686,7 @@ fun SessionPane(
                         color = androidx.compose.ui.graphics.Color.Transparent,
                         modifier = Modifier.size(26.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Icon(
                                 Icons.Default.Visibility,
                                 contentDescription = "숨김 화면 보기",
@@ -703,7 +703,7 @@ fun SessionPane(
                         color = androidx.compose.ui.graphics.Color.Transparent,
                         modifier = Modifier.size(26.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Icon(
                                 painter = painterResource(id = R.drawable.ic_handoff),
                                 contentDescription = "세션 전달",
@@ -721,7 +721,7 @@ fun SessionPane(
                         color = androidx.compose.ui.graphics.Color.Transparent,
                         modifier = Modifier.size(26.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Icon(
                                 Icons.Default.AccountTree,
                                 contentDescription = "이 폴더를 오케로",
@@ -750,7 +750,7 @@ fun SessionPane(
                     },
                     modifier = Modifier.size(26.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = if (session.skipPermissions) Icons.Default.GppMaybe else Icons.Default.Shield,
                             contentDescription = "권한 자동 승인 토글",
