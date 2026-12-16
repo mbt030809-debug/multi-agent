@@ -2470,7 +2470,7 @@ fun MainScreen(
             confirmLabel = "저장",
             onConfirm = { mainConn, mainModel ->
                 mainPickerFolder = null
-                setFolderMain(fk, mainConn, mainModel, null, null)
+                setFolderMain(fk, mainConn, mainModel)
                 activeFolderKey = fk
             },
             onDismiss = { mainPickerFolder = null }
