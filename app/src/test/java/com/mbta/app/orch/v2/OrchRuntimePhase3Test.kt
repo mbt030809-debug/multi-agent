@@ -847,4 +847,73 @@ class OrchRuntimePhase3Test {
             sc.cancel()
         }
     }
+
+    @Test
+    fun transientDelayIsNotCountedAsErrorAndRetriesOnAppResume() = runBlocking<Unit> {
+        val store = P3MemStore()
+        val host = P3FakeHost()
+        val mainAttempts = java.util.concurrent.atomic.AtomicInteger(0)
+        val workerAttempts = java.util.concurrent.atomic.AtomicInteger(0)
+        val workerReattached = java.util.concurrent.atomic.AtomicBoolean(false)
+        val main = object : OrchMainPort {
+            override suspend fun turn(prompt: String, cliSessionId: String): TurnResult {
+                val n = mainAttempts.incrementAndGet()
+                return if (n == 1) {
+                    TurnResult("", "SocketTimeoutException: timeout", 0L, 0L, "")
+                } else {
+                    TurnResult(
+                        """{"say":"배정 완료","actions":[{"action":"start_task","title":"조사","src_msg_ids":[1],"scope":["app/**"]}]}""",
+                        null, 10L, 5L, "m1",
+                    )
+                }
+            }
+        }
+        val worker = object : OrchWorkerPort {
+            override suspend fun turn(taskId: String, prompt: String, meta: TaskMeta, reattach: Boolean): TurnResult {
+                val n = workerAttempts.incrementAndGet()
+                return if (n == 1) {
+                    TurnResult("", "Failed to connect to 127.0.0.1:8765", 0L, 0L, "")
+                } else {
+                    if (reattach) workerReattached.set(true)
+                    TurnResult("""{"status":"done","summary":"정상 완료"}""", null, 10L, 5L, "w1")
+                }
+            }
+        }
+        val sc = CoroutineScope(Dispatchers.Default)
+        try {
+            val rt = OrchRuntime(
+                folderId = "f1",
+                store = store,
+                worker = worker,
+                main = main,
+                router = Router(object : RouterBackend {
+                    override suspend fun complete(system: String, user: String) = """{"route":"main"}"""
+                }),
+                host = host,
+                scope = sc,
+                workDirOf = { "/repo" },
+            )
+            rt.start()
+            rt.onUserMessage("점검해줘")
+            waitUntil { mainAttempts.get() == 1 && !rt.uiBoardSnapshot().mainBusy }
+            // 응답 지연은 오류로 카운트되거나 "응답 지연" 알림을 띄우지 않음
+            assertEquals(0, rt.uiBoardSnapshot().mainErrors)
+            assertTrue(host.notices.none { it.contains("응답 지연") })
+
+            // 앱 복귀 시 메인 즉시 재시도 -> t1 시작 -> 워커 1차 연결 끊김 발생
+            rt.onAppResume()
+            waitUntil { workerAttempts.get() == 1 && rt.boardSnapshot().tasks["t1"] != null }
+            delay(100L)
+            val t1AfterDelay = rt.boardSnapshot().tasks["t1"]!!
+            assertEquals("응답 지연 시 워커는 오류/재시도 상태가 아니라 RUNNING 유지", TaskState.RUNNING, t1AfterDelay.state)
+            assertEquals("응답 지연 시 워커 attempts 가 증가하면 안 됨", 0, t1AfterDelay.attempts)
+
+            // 앱 다시 열면 워커 reattach=true 로 자동 재시도되어 DONE 완료
+            rt.onAppResume()
+            waitUntil { rt.boardSnapshot().tasks["t1"]?.state == TaskState.DONE }
+            assertTrue("앱 복귀 시 워커가 reattach=true 로 재시도되어야 함", workerReattached.get())
+        } finally {
+            sc.cancel()
+        }
+    }
 }

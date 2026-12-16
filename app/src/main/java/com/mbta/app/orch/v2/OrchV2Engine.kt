@@ -167,6 +167,11 @@ class OrchV2Engine(
         ensureRestored(folderSessionId)?.userCancelTask(taskId)
     }
 
+    override fun onAppResume() {
+        val list = synchronized(this) { runtimes.values.toList() }
+        list.forEach { it.onAppResume() }
+    }
+
     /** 앱 재시작 뒤에도 디스크에 남아 있는 폴더 오케 기록을 자동으로 되살린다 */
     private fun ensureRestored(folderId: String): OrchRuntime? {
         var created: OrchRuntime? = null

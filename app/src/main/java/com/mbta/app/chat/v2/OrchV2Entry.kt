@@ -22,6 +22,8 @@ interface OrchV2Entry {
     fun closeTask(folderSessionId: String, taskId: String) {}
     /** 사용자가 보드 상세 시트에서 실행·대기 중인 작업을 직접 취소함 */
     fun cancelTask(folderSessionId: String, taskId: String) {}
+    /** 앱을 다시 열거나 포그라운드로 복귀했을 때 응답 지연으로 보류된 메인·워커 작업을 즉시 재시도 */
+    fun onAppResume() {}
 }
 
 /** S2 상단 보드 및 상세 시트 표시용 불변 스냅샷 (UI 계층과 orch/v2 사이의 경계 DTO) */

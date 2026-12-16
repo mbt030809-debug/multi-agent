@@ -145,6 +145,7 @@ class OrchRuntime(
     private val msgText = HashMap<Long, String>()
     private val recent = ArrayList<String>()
     private val running = HashSet<String>()
+    private val pausedOnDelayTasks = HashSet<String>()
     private val workSpecs = HashMap<String, WorkSpec>()
     private val taskRoles = HashMap<String, String>()
     private val pendingReports = HashMap<String, WorkerReport>()
@@ -162,6 +163,8 @@ class OrchRuntime(
     private var started = false
     /** 메인 호출이 실패해 늦춰 둔 재시도가 있음: 그때까지 메인을 다시 부르지 않음 (실패를 곧바로 되풀이해 사용량을 태우지 않게) */
     private var mainRetryScheduled = false
+    /** 일시 응답 지연으로 앱 복귀(onAppResume)를 기다리며 보류 중인 메인 묶음이 있는지 */
+    private var mainPausedOnDelay = false
     private var reqSeq = 0L
 
     private class Plan(val gen: Int, val meta: TaskMeta, val prompt: String)
@@ -338,6 +341,16 @@ class OrchRuntime(
             // 이번 사용으로 예산 상한에 닿아 실패로 끝났으면 보고·실패 처리는 받아들여지지 않으므로 여기서 끝냄 (메인에는 알림)
             if (spend(taskId, plan.gen, turn)) return
             if (turn.error != null) {
+                if (isTransientDelayError(turn.error)) {
+                    // 응답 지연·일시 연결 끊김은 오류 사유로 처리하지 않고 앱을 다시 열면(onAppResume) 재시도
+                    lock.withLock {
+                        if (board.tasks[taskId]?.state == TaskState.RUNNING) {
+                            pausedOnDelayTasks += taskId
+                        }
+                    }
+                    host.onStateChanged(folderId)
+                    return
+                }
                 failTask(taskId, plan.gen, "워커 실행 오류")
                 return
             }
@@ -627,8 +640,8 @@ class OrchRuntime(
             val again = lock.withLock {
                 mainBusy = false
                 mainPhase = ""
-                // 실패 뒤 늦춘 재시도가 있으면 그때 묶어서 보냄 (여기서 곧바로 다시 부르면 실패가 되풀이됨)
-                queueMain.isNotEmpty() && !mainRetryScheduled
+                // 실패 뒤 늦춘 재시도나 앱 복귀 대기 중이면 여기서 곧바로 다시 부르지 않음
+                queueMain.isNotEmpty() && !mainRetryScheduled && !mainPausedOnDelay
             }
             host.onStateChanged(folderId)
             if (again) flushLater()
@@ -648,13 +661,21 @@ class OrchRuntime(
         }
         val first = main.turn(prompt, cli)
         if (first.error != null) {
+            if (isTransientDelayError(first.error)) {
+                // 응답 지연은 오류 사유·알림으로 기록하지 않고 묶음을 보존한 채 앱을 열면(onAppResume) 다시 시도
+                lock.withLock {
+                    queueMain.addAll(0, batch)
+                    mainPausedOnDelay = true
+                }
+                host.onStateChanged(folderId)
+                return false
+            }
             val errors = lock.withLock {
                 mainErrors += 1
                 queueMain.addAll(0, batch)
                 mainRetryScheduled = true
                 mainErrors
             }
-            if (errors == 1) host.notice(folderId, "응답 지연")
             val d = mainRetryDelaysMs[(errors - 1).coerceIn(0, mainRetryDelaysMs.size - 1)]
             scope.launch {
                 delay(d)
@@ -912,6 +933,7 @@ class OrchRuntime(
                     false
                 }
                 if (applied) {
+                    pausedOnDelayTasks.remove(taskId)
                     workSpecs.remove(taskId)
                     taskRoles.remove(taskId)
                     pendingReports.remove(taskId)
@@ -929,6 +951,7 @@ class OrchRuntime(
             val cancelled = lock.withLock {
                 val applied = applyLocked(Cancel(nextSeq(), taskId)) is Move.Applied
                 if (applied) {
+                    pausedOnDelayTasks.remove(taskId)
                     workSpecs.remove(taskId)
                     taskRoles.remove(taskId)
                     pendingReports.remove(taskId)
@@ -939,6 +962,29 @@ class OrchRuntime(
                 runCatching { worker.cancel(taskId) }
                 startWorkers()
             }
+        }
+    }
+
+    /** 사용자가 앱을 다시 열었을 때 응답 지연으로 보류된 메인 묶음·워커 작업을 즉시 재시도 */
+    fun onAppResume() {
+        scope.launch {
+            val (retryMain, retryWorkers) = lock.withLock {
+                val shouldMain = (mainPausedOnDelay || mainRetryScheduled) && queueMain.isNotEmpty()
+                if (shouldMain) {
+                    mainPausedOnDelay = false
+                    mainRetryScheduled = false
+                }
+                val workers = pausedOnDelayTasks
+                    .filter { id -> board.tasks[id]?.state == TaskState.RUNNING && id !in running }
+                    .toList()
+                for (id in workers) {
+                    pausedOnDelayTasks.remove(id)
+                    running += id
+                }
+                shouldMain to workers
+            }
+            for (id in retryWorkers) scope.launch { runWorker(id, reattach = true) }
+            if (retryMain) flushLater()
         }
     }
 
@@ -973,4 +1019,16 @@ class OrchRuntime(
     }
 
     private fun numOf(id: String): Int = id.drop(1).toIntOrNull() ?: 0
+}
+
+/** 네트워크 끊김·타임아웃 등 일시 응답 지연 오류인지 판별 (오류 사유 대신 앱 복귀 시 재시도) */
+internal fun isTransientDelayError(error: String): Boolean {
+    val msg = error.lowercase()
+    if (msg.contains("job not found")) return false
+    return listOf(
+        "timeout", "timed out", "failed to connect", "unable to resolve",
+        "connection reset", "connection refused", "connection closed", "connection abort",
+        "broken pipe", "eof", "socket", "network", "unreachable", "stream was reset",
+        "연결", "시간 초과", "응답 지연", "지연", "네트워크", "통신",
+    ).any { msg.contains(it) }
 }
