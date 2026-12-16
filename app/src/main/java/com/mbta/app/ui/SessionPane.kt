@@ -673,25 +673,29 @@ fun SessionPane(
                 }
             }
 
-            if (connection != null && connection.kind.isHiddenWebBridge()) {
-                // 로그인 상태 배지는 표시하지 않음 (로그인이 필요하면 팝업으로 경고)
-                IconButton(
-                    onClick = { onViewWeb(connection) },
-                    modifier = Modifier.size(24.dp)
-                ) {
-                    Icon(
-                        Icons.Default.Visibility,
-                        contentDescription = "숨김 화면 보기",
-                        modifier = Modifier.size(15.dp)
-                    )
-                }
-            }
-
             val skyBlue = androidx.compose.ui.graphics.Color(0xFF38BDF8)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
+                if (connection != null && connection.kind.isHiddenWebBridge()) {
+                    // 로그인 상태 배지는 표시하지 않음 (로그인이 필요하면 팝업으로 경고)
+                    Surface(
+                        onClick = { onViewWeb(connection) },
+                        shape = RoundedCornerShape(6.dp),
+                        color = androidx.compose.ui.graphics.Color.Transparent,
+                        modifier = Modifier.size(26.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Default.Visibility,
+                                contentDescription = "숨김 화면 보기",
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+                }
+
                 if (session.messages.isNotEmpty() && enabledConnections.isNotEmpty()) {
                     Surface(
                         onClick = onHandoff,

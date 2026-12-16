@@ -1712,23 +1712,41 @@ fun MainScreen(
                                 }
                             }
                         }
-                        IconButton(
-                            onClick = { showGlobalSearch = true },
-                            modifier = Modifier.padding(bottom = if (expandedGroup != null) 3.dp else 0.dp).size(28.dp)
+                        Row(
+                            modifier = Modifier.padding(bottom = if (expandedGroup != null) 3.dp else 0.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Icon(Icons.Default.Search, contentDescription = "통합 검색", modifier = Modifier.size(17.dp))
-                        }
-                        IconButton(
-                            onClick = { showFolderOrchDialog = true },
-                            modifier = Modifier.padding(bottom = if (expandedGroup != null) 3.dp else 0.dp).size(28.dp)
-                        ) {
-                            Icon(Icons.Default.AccountTree, contentDescription = "폴더 오케스트레이션", modifier = Modifier.size(17.dp))
-                        }
-                        IconButton(
-                            onClick = { showSettings = true },
-                            modifier = Modifier.padding(bottom = if (expandedGroup != null) 3.dp else 0.dp).size(28.dp)
-                        ) {
-                            Icon(Icons.Default.Settings, contentDescription = "설정", modifier = Modifier.size(17.dp))
+                            Surface(
+                                onClick = { showGlobalSearch = true },
+                                shape = RoundedCornerShape(6.dp),
+                                color = androidx.compose.ui.graphics.Color.Transparent,
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.Search, contentDescription = "통합 검색", modifier = Modifier.size(17.dp))
+                                }
+                            }
+                            Surface(
+                                onClick = { showFolderOrchDialog = true },
+                                shape = RoundedCornerShape(6.dp),
+                                color = androidx.compose.ui.graphics.Color.Transparent,
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.AccountTree, contentDescription = "폴더 오케스트레이션", modifier = Modifier.size(17.dp))
+                                }
+                            }
+                            Surface(
+                                onClick = { showSettings = true },
+                                shape = RoundedCornerShape(6.dp),
+                                color = androidx.compose.ui.graphics.Color.Transparent,
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.Settings, contentDescription = "설정", modifier = Modifier.size(17.dp))
+                                }
+                            }
                         }
                     }
                 }
