@@ -179,11 +179,20 @@ internal fun LandscapeSidebar(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
-                                    // 폴더 묶음에는 메인이 없으므로, 메인이 계획·취합 중이면 메인도 작업 중으로 올림 (세로 화면과 같게)
-                                    FolderStatusBadge(
-                                        entry.sessions + listOfNotNull(folderMain(entry.folderKey)?.takeIf { sendingMap[it.id] == true }),
-                                        sendingMap, unreadDoneSessions, webQuestionMap
-                                    )
+                                    val fm = folderMain(entry.folderKey)
+                                    if (isFolderOrch(entry.folderKey)) {
+                                        OrchFolderStatusBadge(
+                                            folderMain = fm,
+                                            sending = fm != null && sendingMap[fm.id] == true,
+                                            unreadDone = fm != null && unreadDoneSessions[fm.id] == true,
+                                            webQuestion = fm != null && fm.id in webQuestionMap,
+                                        )
+                                    } else {
+                                        FolderStatusBadge(
+                                            entry.sessions + listOfNotNull(fm?.takeIf { sendingMap[it.id] == true }),
+                                            sendingMap, unreadDoneSessions, webQuestionMap
+                                        )
+                                    }
                                     Row(
                                         modifier = Modifier.weight(1f).alpha(if (hasActive) 1f else 0.52f),
                                         verticalAlignment = Alignment.CenterVertically,

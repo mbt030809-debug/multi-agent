@@ -145,6 +145,27 @@ internal fun SessionBadgeIcon(kind: SessionBadgeKind) {
     }
 }
 
+/** 오케 폴더 탭 전용 상태 마크: 일반 세션 탭과 동일하게 스피너 / ! / ? / v / 달 표시 */
+@Composable
+internal fun OrchFolderStatusBadge(
+    folderMain: AgentSession?,
+    sending: Boolean,
+    unreadDone: Boolean,
+    webQuestion: Boolean,
+    v2Working: Boolean = false,
+    v2Error: Boolean = false,
+    v2Question: Boolean = false,
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    QuestionDismissals.load(context)
+    val last = folderMain?.messages?.lastOrNull()
+    val isWorking = v2Working || (folderMain != null && isSessionWorking(folderMain, sending))
+    val isError = v2Error || last?.isError == true
+    val ignored = last != null && QuestionDismissals.contains(last.id)
+    val hasQuestion = v2Question || (folderMain != null && !ignored && hasPendingQuestion(folderMain, isWorking, webQuestion))
+    SessionBadgeIcon(sessionBadgeKind(isWorking, isError, hasQuestion, unreadDone))
+}
+
 /**
  * 폴더 그룹 왼쪽 상태 배지: 하위 세션 중 대기(달)를 제외한 활성 상태 색상을 원으로 분할 표시.
  * - 활성 없음: 미표시 / 1개: 단색 원 / 2개(?·!): 반반 원 / 3개(작업중·?·!): 3등분 원

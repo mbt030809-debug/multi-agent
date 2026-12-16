@@ -1633,18 +1633,35 @@ fun MainScreen(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                                             ) {
-                                                // 폴더 묶음에는 메인이 없으므로, 메인이 계획·취합 중이거나 v2 메인/레인이 작업 중이면 메인도 작업 중으로 올림
                                                 val folderMain = findFolderMain(entry.folderKey)
-                                                val folderMainBusy = folderMain != null && (sendingMap[folderMain.id] == true || isV2Busy(folderMain))
-                                                val folderSendingMap = if (folderMain != null && folderMainBusy && sendingMap[folderMain.id] != true) {
-                                                    sendingMap + (folderMain.id to true)
+                                                if (isOrchFolder) {
+                                                    val v2Snap = remember(orchV2Tick, folderMain?.id) {
+                                                        folderMain?.let { orchV2Engine.uiBoardSnapshot(it.id) }
+                                                    }
+                                                    val v2Working = v2Snap != null && (v2Snap.mainBusy || v2Snap.lanes.any { it.stateName == "RUNNING" })
+                                                    val v2Error = v2Snap != null && v2Snap.lanes.any { it.stateName == "FAILED" || it.stateName == "RETRYING" }
+                                                    val v2Question = v2Snap != null && v2Snap.lanes.any { it.stateName == "WAITING_USER" || it.stateName == "WAITING_APPROVAL" }
+                                                    OrchFolderStatusBadge(
+                                                        folderMain = folderMain,
+                                                        sending = folderMain != null && sendingMap[folderMain.id] == true,
+                                                        unreadDone = folderMain != null && unreadDoneSessions[folderMain.id] == true,
+                                                        webQuestion = folderMain != null && folderMain.id in webQuestionMap,
+                                                        v2Working = v2Working,
+                                                        v2Error = v2Error,
+                                                        v2Question = v2Question,
+                                                    )
                                                 } else {
-                                                    sendingMap
+                                                    val folderMainBusy = folderMain != null && (sendingMap[folderMain.id] == true || isV2Busy(folderMain))
+                                                    val folderSendingMap = if (folderMain != null && folderMainBusy && sendingMap[folderMain.id] != true) {
+                                                        sendingMap + (folderMain.id to true)
+                                                    } else {
+                                                        sendingMap
+                                                    }
+                                                    FolderStatusBadge(
+                                                        entry.sessions + listOfNotNull(folderMain?.takeIf { folderMainBusy }),
+                                                        folderSendingMap, unreadDoneSessions, webQuestionMap
+                                                    )
                                                 }
-                                                FolderStatusBadge(
-                                                    entry.sessions + listOfNotNull(folderMain?.takeIf { folderMainBusy }),
-                                                    folderSendingMap, unreadDoneSessions, webQuestionMap
-                                                )
                                                 Row(
                                                     modifier = Modifier.alpha(folderContentAlpha),
                                                     verticalAlignment = Alignment.CenterVertically,
