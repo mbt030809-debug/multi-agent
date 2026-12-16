@@ -75,18 +75,12 @@ internal data class OrchV2ContractUi(
     val changeRequestCount: Int,
 )
 
-private val S2Blue = Color(0xFF76A0FF)
-private val S2BlueBg = Color(0xFF203056)
-private val S2Green = Color(0xFF4AD692)
-private val S2GreenBg = Color(0xFF183E2E)
-private val S2Amber = Color(0xFFF6BA4E)
-private val S2AmberBg = Color(0xFF443418)
-private val S2Purple = Color(0xFFB290FF)
-private val S2PurpleBg = Color(0xFF342854)
-private val S2Red = Color(0xFFF47272)
-private val S2RedBg = Color(0xFF481E22)
-private val S2Cyan = Color(0xFF52D4E8)
-private val S2CyanBg = Color(0xFF183A44)
+// SessionStatusBadge.kt 와 동일한 앱 공통 상태 색상
+private val StatusBlue = Color(0xFF3B82F6)
+private val StatusGreen = Color(0xFF22C55E)
+private val StatusAmber = Color(0xFFF59E0B)
+private val StatusRed = Color(0xFFEF4444)
+private val StatusIdle = Color(0xFF8B90A5)
 
 private enum class S2Mode { IDLE, FAST, FULL, WAITING, ALERT, ALL_DONE }
 
@@ -104,11 +98,8 @@ private fun resolveS2Mode(board: OrchV2BoardUi): S2Mode {
 }
 
 /**
- * 오케스트레이터 v2 전용 상단 보드 (S2 · 좌우 분할 컴팩트 스트립).
- * - 대기 중: ~40dp 1줄 초슬림 바
- * - 단건 FAST / 전체 완료: ~64dp
- * - FULL 병렬 / 확인 / 재작업: 최대 ~92dp (4건 이상은 우측 레인 리스트 내부 스크롤)
- * - 보드 또는 레인 행 탭 시 계약·레인·머지 큐 상세 시트 표시
+ * 오케스트레이터 상단 보드 (좌우 분할 컴팩트 스트립).
+ * 앱 공통 MaterialTheme 색상과 SessionStatusBadge 상태 마크를 따른다.
  */
 @Composable
 internal fun OrchV2BoardPanel(
@@ -120,11 +111,11 @@ internal fun OrchV2BoardPanel(
     var showDetail by remember { mutableStateOf(false) }
     val mode = resolveS2Mode(board)
     val borderColor = when (mode) {
-        S2Mode.IDLE -> if (board.mainBusy) S2Blue.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outlineVariant
-        S2Mode.FAST, S2Mode.FULL -> S2Blue.copy(alpha = 0.7f)
-        S2Mode.WAITING -> S2Amber.copy(alpha = 0.85f)
-        S2Mode.ALERT -> S2Red.copy(alpha = 0.85f)
-        S2Mode.ALL_DONE -> S2Green.copy(alpha = 0.8f)
+        S2Mode.IDLE -> if (board.mainBusy) StatusBlue.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant
+        S2Mode.FAST, S2Mode.FULL -> StatusBlue.copy(alpha = 0.45f)
+        S2Mode.WAITING -> StatusAmber.copy(alpha = 0.65f)
+        S2Mode.ALERT -> StatusRed.copy(alpha = 0.65f)
+        S2Mode.ALL_DONE -> StatusGreen.copy(alpha = 0.55f)
     }
 
     Surface(
@@ -155,26 +146,26 @@ internal fun OrchV2BoardPanel(
 @Composable
 private fun S2IdleStrip(board: OrchV2BoardUi) {
     val busy = board.mainBusy
-    val phaseText = board.mainPhase.ifBlank { "브리지 전송·응답 대기 중…" }
+    val phaseText = board.mainPhase.ifBlank { "요청 처리 중…" }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 7.dp),
+            .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         SessionBadgeIcon(if (busy) SessionBadgeKind.WORKING else SessionBadgeKind.IDLE)
         Text(
-            text = if (busy) phaseText else "대기 중 · 트랙 자동(FAST/FULL) · 게이트·머지큐 준비",
-            fontSize = 11.sp,
-            color = if (busy) S2Blue else MaterialTheme.colorScheme.onSurfaceVariant,
+            text = if (busy) phaseText else "대기 중",
+            fontSize = 11.5.sp,
+            color = if (busy) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
         Text(
-            text = "상세 ▼",
-            fontSize = 10.sp,
+            text = "현황",
+            fontSize = 10.5.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
@@ -190,13 +181,13 @@ private fun S2AllDoneStrip(board: OrchV2BoardUi) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Surface(
-            modifier = Modifier.width(126.dp),
+            modifier = Modifier.width(114.dp),
             shape = RoundedCornerShape(8.dp),
-            color = S2GreenBg.copy(alpha = 0.7f),
-            border = BorderStroke(1.dp, S2Green.copy(alpha = 0.5f)),
+            color = StatusGreen.copy(alpha = 0.10f),
+            border = BorderStroke(1.dp, StatusGreen.copy(alpha = 0.35f)),
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Row(
@@ -204,17 +195,16 @@ private fun S2AllDoneStrip(board: OrchV2BoardUi) {
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     SessionBadgeIcon(SessionBadgeKind.DONE_NEW)
-                    S2Chip(
-                        text = if (board.isFullTrack) "완료 · FULL" else "완료 · FAST",
-                        fg = S2Green,
-                        bg = Color(0xFF122E24),
+                    StatusChip(
+                        text = "완료",
+                        fg = StatusGreen,
+                        bg = StatusGreen.copy(alpha = 0.14f),
                     )
                 }
-                val contractInfo = if (board.contracts.isNotEmpty()) "계약 ${board.contracts.size}✓ · " else ""
                 Text(
-                    text = "${contractInfo}레인 ${board.lanes.size}/${board.lanes.size}",
+                    text = "작업 ${board.lanes.size}건 완료",
                     fontSize = 10.sp,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -231,7 +221,7 @@ private fun S2AllDoneStrip(board: OrchV2BoardUi) {
                 Surface(
                     shape = RoundedCornerShape(99.dp),
                     color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, S2Green.copy(alpha = 0.55f)),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -240,9 +230,9 @@ private fun S2AllDoneStrip(board: OrchV2BoardUi) {
                     ) {
                         SessionBadgeIcon(SessionBadgeKind.DONE_NEW)
                         Text(
-                            text = "${lane.id} ${lane.title}",
-                            fontSize = 10.sp,
-                            color = S2Green,
+                            text = lane.title.ifBlank { lane.id },
+                            fontSize = 10.5.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -256,28 +246,28 @@ private fun S2AllDoneStrip(board: OrchV2BoardUi) {
 @Composable
 private fun S2ActiveStrip(board: OrchV2BoardUi, mode: S2Mode) {
     val leftBg = when (mode) {
-        S2Mode.WAITING -> S2AmberBg.copy(alpha = 0.65f)
-        S2Mode.ALERT -> S2RedBg.copy(alpha = 0.65f)
+        S2Mode.WAITING -> StatusAmber.copy(alpha = 0.10f)
+        S2Mode.ALERT -> StatusRed.copy(alpha = 0.10f)
         else -> MaterialTheme.colorScheme.surfaceContainer
     }
     val leftBorder = when (mode) {
-        S2Mode.WAITING -> S2Amber.copy(alpha = 0.6f)
-        S2Mode.ALERT -> S2Red.copy(alpha = 0.6f)
+        S2Mode.WAITING -> StatusAmber.copy(alpha = 0.45f)
+        S2Mode.ALERT -> StatusRed.copy(alpha = 0.45f)
         else -> MaterialTheme.colorScheme.outlineVariant
     }
-    val trackPrefix = if (board.isFullTrack) "FULL" else "FAST"
-    val (trackLabel, trackFg, trackBg) = when (mode) {
-        S2Mode.FAST -> Triple("FAST · Track A", S2Cyan, S2CyanBg)
-        S2Mode.WAITING -> Triple("$trackPrefix · 확인 필요", S2Amber, Color(0xFF2E2412))
-        S2Mode.ALERT -> Triple("$trackPrefix · 재작업", S2Red, Color(0xFF30161A))
-        else -> Triple("FULL · Track B", S2Purple, S2PurpleBg)
+    val (modeLabel, modeFg, modeBg) = when (mode) {
+        S2Mode.FAST -> Triple("단일 작업", StatusBlue, StatusBlue.copy(alpha = 0.14f))
+        S2Mode.WAITING -> Triple("확인 필요", StatusAmber, StatusAmber.copy(alpha = 0.16f))
+        S2Mode.ALERT -> Triple("문제 발생", StatusRed, StatusRed.copy(alpha = 0.16f))
+        else -> Triple("병렬 작업", MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primaryContainer)
     }
 
+    val running = board.lanes.count { it.stateName == "RUNNING" }
     val line1 = when (mode) {
-        S2Mode.FAST -> "계약 생략 · 직통 게이트"
+        S2Mode.FAST -> "진행 중"
         S2Mode.WAITING -> {
             val escalated = board.contracts.count { it.changeRequestCount >= 2 }
-            if (escalated > 0) "계약 변경 2회($escalated)" else "승인·답변 대기"
+            if (escalated > 0) "규칙 변경 확인 ($escalated)" else "답변·승인 대기"
         }
         S2Mode.ALERT -> {
             val retries = board.lanes.count { it.stateName == "RETRYING" }
@@ -288,24 +278,25 @@ private fun S2ActiveStrip(board: OrchV2BoardUi, mode: S2Mode) {
                 if (fails > 0) append("실패 $fails")
             }
         }
-        else -> if (board.contracts.isNotEmpty()) "계약 ${board.contracts.size}건 동결 ✓" else "계약 대기 · 자동"
+        else -> if (board.contracts.isNotEmpty()) {
+            "공유 규칙 ${board.contracts.size}건"
+        } else {
+            "진행 $running/${board.lanes.size}"
+        }
     }
 
     val line2 = when {
         board.activeMergeTaskId != null -> {
             val q = board.mergeQueueTaskIds.size
-            if (q > 0) "머지: ${board.activeMergeTaskId} (+$q)" else "머지: ${board.activeMergeTaskId} 진행"
+            if (q > 0) "결과 반영 중 (+$q)" else "결과 반영 중"
         }
-        board.mergeQueueTaskIds.isNotEmpty() -> "머지큐 대기 ${board.mergeQueueTaskIds.size}건"
-        mode == S2Mode.FAST -> null
+        board.mergeQueueTaskIds.isNotEmpty() -> "반영 대기 ${board.mergeQueueTaskIds.size}건"
         mode == S2Mode.WAITING -> {
             val cnt = board.lanes.count { it.stateName == "WAITING_USER" || it.stateName == "WAITING_APPROVAL" }
-            "대기 레인 ${cnt}건 · 탭 확인"
+            "대기 ${cnt}건 · 눌러서 확인"
         }
-        else -> {
-            val running = board.lanes.count { it.stateName == "RUNNING" }
-            "활성 레인 $running/${board.lanes.size}"
-        }
+        mode == S2Mode.FULL && board.contracts.isNotEmpty() -> "진행 $running/${board.lanes.size}"
+        else -> null
     }
 
     Row(
@@ -316,24 +307,23 @@ private fun S2ActiveStrip(board: OrchV2BoardUi, mode: S2Mode) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Surface(
-            modifier = Modifier.width(126.dp),
+            modifier = Modifier.width(114.dp),
             shape = RoundedCornerShape(8.dp),
             color = leftBg,
             border = BorderStroke(1.dp, leftBorder),
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                S2Chip(text = trackLabel, fg = trackFg, bg = trackBg)
+                StatusChip(text = modeLabel, fg = modeFg, bg = modeBg)
                 Text(
                     text = line1,
                     fontSize = 10.sp,
                     color = when (mode) {
-                        S2Mode.WAITING -> S2Amber
-                        S2Mode.ALERT -> S2Red
-                        S2Mode.FAST -> MaterialTheme.colorScheme.onSurfaceVariant
-                        else -> if (board.contracts.isNotEmpty()) S2Green else MaterialTheme.colorScheme.onSurfaceVariant
+                        S2Mode.WAITING -> StatusAmber
+                        S2Mode.ALERT -> StatusRed
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
                     },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -342,7 +332,7 @@ private fun S2ActiveStrip(board: OrchV2BoardUi, mode: S2Mode) {
                     Text(
                         text = line2,
                         fontSize = 10.sp,
-                        color = if (board.activeMergeTaskId != null) S2Blue else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (board.activeMergeTaskId != null) StatusBlue else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -372,23 +362,23 @@ private fun S2LaneRow(lane: OrchV2LaneUi) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(6.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = MaterialTheme.colorScheme.surfaceContainer,
         border = BorderStroke(
             width = if (highlight) 1.dp else 0.5.dp,
-            color = if (highlight) col.copy(alpha = 0.75f) else MaterialTheme.colorScheme.outlineVariant,
+            color = if (highlight) col.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant,
         ),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 7.dp, vertical = 4.dp),
+                .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             SessionBadgeIcon(vis.badge)
             Text(
-                text = "${lane.id} ${lane.title}",
-                fontSize = 10.sp,
+                text = lane.title.ifBlank { lane.id },
+                fontSize = 10.5.sp,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -396,25 +386,25 @@ private fun S2LaneRow(lane: OrchV2LaneUi) {
             )
             Box(
                 modifier = Modifier
-                    .width(38.dp)
-                    .height(5.dp)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerLowest),
+                    .width(32.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
             ) {
                 if (vis.ratio > 0f) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(vis.ratio.coerceIn(0.08f, 1f))
                             .fillMaxHeight()
-                            .clip(RoundedCornerShape(3.dp))
+                            .clip(RoundedCornerShape(2.dp))
                             .background(col),
                     )
                 }
             }
             Text(
                 text = vis.statusText,
-                fontSize = 9.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Medium,
                 color = col,
                 maxLines = 1,
             )
@@ -432,7 +422,7 @@ private data class LaneVisual(
 
 private fun laneVisual(lane: OrchV2LaneUi): LaneVisual {
     if (lane.isMerging) {
-        return LaneVisual(SessionBadgeKind.DONE_NEW, "MERGING", S2Green, 1f, true)
+        return LaneVisual(SessionBadgeKind.DONE_NEW, "반영 중", StatusGreen, 1f, true)
     }
     return when (lane.stateName) {
         "RUNNING" -> {
@@ -441,21 +431,20 @@ private fun laneVisual(lane: OrchV2LaneUi): LaneVisual {
             } else {
                 0.55f
             }
-            val tok = if (lane.spentTokens >= 1000L) "·${lane.spentTokens / 1000}K" else ""
-            LaneVisual(SessionBadgeKind.WORKING, "RUN$tok", S2Blue, r, true)
+            LaneVisual(SessionBadgeKind.WORKING, "진행 중", StatusBlue, r, true)
         }
-        "DONE" -> LaneVisual(SessionBadgeKind.DONE_NEW, "DONE", S2Green, 1f, false)
-        "WAITING_USER" -> LaneVisual(SessionBadgeKind.QUESTION, "WAIT USER", S2Amber, 0.5f, true)
-        "WAITING_APPROVAL" -> LaneVisual(SessionBadgeKind.QUESTION, "APPROVAL", S2Amber, 0.5f, true)
-        "RETRYING" -> LaneVisual(SessionBadgeKind.ERROR, "RETRY ${lane.attempts}/${lane.maxAttempts}", S2Amber, 0.5f, true)
-        "FAILED" -> LaneVisual(SessionBadgeKind.ERROR, "FAILED", S2Red, 1f, true)
-        "QUEUED" -> LaneVisual(SessionBadgeKind.IDLE, "QUEUED", S2Amber, 0.14f, false)
-        else -> LaneVisual(SessionBadgeKind.IDLE, lane.stateName, Color.Gray, 0f, false)
+        "DONE" -> LaneVisual(SessionBadgeKind.DONE_NEW, "완료", StatusGreen, 1f, false)
+        "WAITING_USER" -> LaneVisual(SessionBadgeKind.QUESTION, "답변 대기", StatusAmber, 0.5f, true)
+        "WAITING_APPROVAL" -> LaneVisual(SessionBadgeKind.QUESTION, "승인 대기", StatusAmber, 0.5f, true)
+        "RETRYING" -> LaneVisual(SessionBadgeKind.ERROR, "재시도 ${lane.attempts}/${lane.maxAttempts}", StatusAmber, 0.5f, true)
+        "FAILED" -> LaneVisual(SessionBadgeKind.ERROR, "실패", StatusRed, 1f, true)
+        "QUEUED" -> LaneVisual(SessionBadgeKind.IDLE, "대기", StatusIdle, 0.14f, false)
+        else -> LaneVisual(SessionBadgeKind.IDLE, lane.stateName, StatusIdle, 0f, false)
     }
 }
 
 @Composable
-private fun S2Chip(text: String, fg: Color, bg: Color) {
+private fun StatusChip(text: String, fg: Color, bg: Color) {
     Surface(
         shape = RoundedCornerShape(99.dp),
         color = bg,
@@ -478,6 +467,8 @@ private fun OrchV2DetailDialog(
     onCancelTask: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val hasMergeActivity = board.activeMergeTaskId != null || board.mergeQueueTaskIds.isNotEmpty()
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -485,12 +476,14 @@ private fun OrchV2DetailDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("파이프라인 현황", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                S2Chip(
-                    text = if (board.isFullTrack) "FULL" else "FAST",
-                    fg = if (board.isFullTrack) S2Purple else S2Cyan,
-                    bg = if (board.isFullTrack) S2PurpleBg else S2CyanBg,
-                )
+                Text("작업 현황", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                if (board.lanes.isNotEmpty()) {
+                    StatusChip(
+                        text = if (board.isFullTrack) "병렬" else "단일",
+                        fg = MaterialTheme.colorScheme.onSecondaryContainer,
+                        bg = MaterialTheme.colorScheme.secondaryContainer,
+                    )
+                }
             }
         },
         text = {
@@ -501,44 +494,48 @@ private fun OrchV2DetailDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                // 1. 동결 계약
-                Text("동결 계약 (ContractRegistry)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = S2Purple)
-                if (board.contracts.isEmpty()) {
-                    Text("등록된 동결 계약 없음 (FAST 트랙 또는 대기 중)", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                } else {
-                    board.contracts.forEach { c ->
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            border = BorderStroke(1.dp, S2Purple.copy(alpha = 0.45f)),
-                        ) {
-                            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text("${c.id} · v${c.version} (#${c.hash.take(8)})", fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                                Text(
-                                    text = "영향 레인: ${c.affectedTaskIds.ifEmpty { setOf("-") }.joinToString(", ")} · 변경 요청 ${c.changeRequestCount}회",
-                                    fontSize = 10.sp,
-                                    color = if (c.changeRequestCount >= 2) S2Amber else MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // 2. 레인 작업 상세
-                Text("레인 작업 (TaskBoard · ${board.lanes.size}건)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = S2Blue)
+                // 1. 작업 목록
+                Text(
+                    text = if (board.lanes.isEmpty()) "진행 작업" else "진행 작업 (${board.lanes.size}건)",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 if (board.lanes.isEmpty()) {
-                    Text("열린 작업이 없습니다. 폴더 메인에 메시지를 보내면 자동으로 트랙을 판정합니다.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Text(
+                            text = "열린 작업이 없습니다.\n메시지를 보내면 자동으로 작업이 시작됩니다.",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
                 } else {
                     board.lanes.forEach { lane ->
                         val vis = laneVisual(lane)
+                        val metaParts = buildList {
+                            if (lane.spentTokens > 0L) add("토큰 ${formatTokens(lane.spentTokens)}")
+                            if (lane.attempts > 0) add("재시도 ${lane.attempts}/${lane.maxAttempts}")
+                            if (lane.unreadInbox > 0) add("새 전달 ${lane.unreadInbox}건")
+                        }
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            border = BorderStroke(1.dp, if (vis.highlight) vis.color.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outlineVariant),
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (vis.highlight) vis.color.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant,
+                            ),
                         ) {
-                            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -551,33 +548,41 @@ private fun OrchV2DetailDialog(
                                     ) {
                                         SessionBadgeIcon(vis.badge)
                                         Text(
-                                            text = "${lane.id} ${lane.title}",
-                                            fontSize = 11.sp,
+                                            text = "${lane.id} · ${lane.title.ifBlank { "작업" }}",
+                                            fontSize = 12.sp,
                                             fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(vis.statusText, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = vis.color)
+                                    Text(
+                                        text = vis.statusText,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = vis.color,
+                                    )
                                 }
-                                Text(
-                                    text = "${lane.trackName} · gen ${lane.generation} · 시도 ${lane.attempts}/${lane.maxAttempts} · 토큰 ${formatTokens(lane.spentTokens)}/${formatTokens(lane.budgetTokens)} · 미독 ${lane.unreadInbox}",
-                                    fontSize = 10.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                                if (metaParts.isNotEmpty()) {
+                                    Text(
+                                        text = metaParts.joinToString(" · "),
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                                 if (lane.contractId != null) {
                                     Text(
-                                        text = "계약: ${lane.contractId} (${lane.contractHash?.take(8) ?: "-"})",
-                                        fontSize = 10.sp,
-                                        color = S2Purple,
+                                        text = "공유 규칙: ${lane.contractId}",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.primary,
                                     )
                                 }
                                 if (lane.pendingStep != null) {
                                     Text(
-                                        text = "승인 대기 단계: ${lane.pendingStep}",
-                                        fontSize = 10.sp,
-                                        color = S2Amber,
+                                        text = "승인 대기: ${lane.pendingStep}",
+                                        fontSize = 11.sp,
+                                        color = StatusAmber,
                                     )
                                 }
                                 Row(
@@ -588,11 +593,11 @@ private fun OrchV2DetailDialog(
                                     val canClose = lane.stateName == "WAITING_USER" || lane.stateName == "DONE" || lane.stateName == "FAILED"
                                     if (canClose) {
                                         TextButton(onClick = { onCloseTask(lane.id) }) {
-                                            Text("닫기", fontSize = 11.sp)
+                                            Text("닫기", fontSize = 11.5.sp)
                                         }
                                     } else {
                                         TextButton(onClick = { onCancelTask(lane.id) }) {
-                                            Text("취소", fontSize = 11.sp, color = S2Red)
+                                            Text("취소", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.error)
                                         }
                                     }
                                 }
@@ -601,31 +606,94 @@ private fun OrchV2DetailDialog(
                     }
                 }
 
-                // 3. 게이트 & 직렬 머지 큐
-                Text("게이트 & 직렬 머지 큐 (FIFO)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = S2Green)
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                ) {
-                    Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "실행 중 머지: ${board.activeMergeTaskId ?: "없음"}",
-                            fontSize = 11.sp,
-                            color = if (board.activeMergeTaskId != null) S2Blue else MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = "FIFO 대기열: ${board.mergeQueueTaskIds.ifEmpty { listOf("비어 있음") }.joinToString(" → ")}",
-                            fontSize = 10.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = "메인 호출 ${board.mainCalls}회 · 오류 ${board.mainErrors}회",
-                            fontSize = 10.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                // 2. 공유 규칙 (있을 때만 표시)
+                if (board.contracts.isNotEmpty()) {
+                    Text(
+                        text = "공유 규칙 (${board.contracts.size}건)",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    board.contracts.forEach { c ->
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = "${c.id} (v${c.version})",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                val linked = c.affectedTaskIds.ifEmpty { setOf("-") }.joinToString(", ")
+                                val changeNote = if (c.changeRequestCount > 0) " · 수정 요청 ${c.changeRequestCount}회" else ""
+                                Text(
+                                    text = "연결 작업: $linked$changeNote",
+                                    fontSize = 11.sp,
+                                    color = if (c.changeRequestCount >= 2) StatusAmber else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                     }
+                }
+
+                // 3. 결과 반영 순서 (진행/대기가 있을 때만 표시)
+                if (hasMergeActivity) {
+                    Text(
+                        text = "결과 반영 순서",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            if (board.activeMergeTaskId != null) {
+                                Text(
+                                    text = "반영 중: ${board.activeMergeTaskId}",
+                                    fontSize = 11.5.sp,
+                                    color = StatusBlue,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                            if (board.mergeQueueTaskIds.isNotEmpty()) {
+                                Text(
+                                    text = "대기: ${board.mergeQueueTaskIds.joinToString(" → ")}",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 4. 오류가 있거나 처리 이력이 있을 때만 간단히 표시
+                if (board.mainErrors > 0 || board.mainCalls > 0) {
+                    val summary = buildString {
+                        if (board.mainCalls > 0) append("처리 ${board.mainCalls}회")
+                        if (board.mainErrors > 0) {
+                            if (isNotEmpty()) append(" · ")
+                            append("오류 ${board.mainErrors}건")
+                        }
+                    }
+                    Text(
+                        text = summary,
+                        fontSize = 11.sp,
+                        color = if (board.mainErrors > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         },
