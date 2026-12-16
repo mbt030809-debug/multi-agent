@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use serde_json::{json, Value};
 
 use crate::index::WikiIndex;
+use crate::lint;
 use crate::ontology::{self, Relation};
 use crate::raw;
 use crate::router;
@@ -133,6 +134,46 @@ pub fn tools_list() -> Value {
             "annotations": {"readOnlyHint": true}
         },
         {
+            "name": "wiki_read",
+            "description": "위키 페이지 한 장의 전문을 읽는다(명시적 관계·역링크 포함). name 또는 page 가 비어 있으면 페이지 목록 반환.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "페이지 이름 (예: projects/MbtA)"},
+                    "page": {"type": "string", "description": "페이지 이름 (name 의 별칭)"}
+                }
+            },
+            "annotations": {"readOnlyHint": true}
+        },
+        {
+            "name": "wiki_write",
+            "description": "위키 페이지에 마크다운 본문을 작성하거나 덧붙인다. mode='overwrite'(기본) 또는 'append'. index.md/log.md 와 FTS5 인덱스를 자동 동기화한다.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "page": {"type": "string", "description": "페이지 이름 (예: projects/MbtA, concepts/rules)"},
+                    "content": {"type": "string", "description": "작성할 마크다운 내용"},
+                    "mode": {
+                        "type": "string",
+                        "enum": ["overwrite", "append"],
+                        "default": "overwrite",
+                        "description": "저장 방식 (overwrite: 전체 덮어쓰기, append: 끝에 추가)"
+                    },
+                    "summary": {"type": "string", "description": "index.md/log.md 기록용 한 줄 요약 (선택)"}
+                },
+                "required": ["page", "content"]
+            }
+        },
+        {
+            "name": "wiki_lint",
+            "description": "위키 전체 정합성을 점검한다(중복 사실 ID, 깨진 대체 참조, 깨진 위키링크, 미해결 온톨로지 엣지, index.md 누락, 고아 페이지, 빈 페이지).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {}
+            },
+            "annotations": {"readOnlyHint": true}
+        },
+        {
             "name": "wiki_rebuild",
             "description": "마크다운(wiki/) 및 원문(raw/)으로부터 파생 SQLite FTS5 인덱스를 처음부터 다시 생성한다.",
             "inputSchema": {
@@ -207,6 +248,11 @@ pub fn format_raw_search(
     Ok(lines.join("\n"))
 }
 
+pub fn format_lint(ctx: &WikiContext) -> crate::error::Result<String> {
+    let report = lint::lint_wiki(&ctx.store, &ctx.index)?;
+    Ok(report.format_text())
+}
+
 pub fn rebuild_all(ctx: &WikiContext) -> crate::error::Result<String> {
     let pages = ctx.index.rebuild(&ctx.store)?;
     let chunks = ctx.index.count()?;
@@ -262,7 +308,7 @@ fn call_tool(ctx: &WikiContext, name: &str, args: &Value) -> std::result::Result
             let _ = ctx.index.sync_all(&ctx.store);
             Ok(msg)
         }
-        "wiki_page" => {
+        "wiki_page" | "wiki_read" => {
             let name = args
                 .get("name")
                 .or_else(|| args.get("page"))
@@ -270,6 +316,36 @@ fn call_tool(ctx: &WikiContext, name: &str, args: &Value) -> std::result::Result
                 .unwrap_or("");
             Ok(ctx.store.read(name))
         }
+        "wiki_write" => {
+            let page = args
+                .get("page")
+                .or_else(|| args.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
+            let mode = args
+                .get("mode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("overwrite");
+            let append = match mode.trim().to_lowercase().as_str() {
+                "" | "overwrite" => false,
+                "append" => true,
+                other => {
+                    return Err(format!(
+                        "허용되지 않은 mode: '{}' (overwrite 또는 append 만 허용)",
+                        other
+                    ))
+                }
+            };
+            let summary = args.get("summary").and_then(|v| v.as_str()).unwrap_or("");
+            let msg = ctx
+                .store
+                .write_page(page, content, append, summary)
+                .map_err(|e| e.to_string())?;
+            let _ = ctx.index.sync_all(&ctx.store);
+            Ok(msg)
+        }
+        "wiki_lint" => format_lint(ctx).map_err(|e| e.to_string()),
         "wiki_list" => Ok(format_list(ctx)),
         "wiki_edges" => {
             let page = args.get("page").and_then(|v| v.as_str()).unwrap_or("");

@@ -452,9 +452,11 @@ pub fn commit_ingest(
 
     let (indexed_wiki_chunks, indexed_raw_chunks) = if req.rebuild_index {
         let idx = WikiIndex::new(db_path);
-        let wc = idx.rebuild(&store)?;
+        idx.rebuild(&store)?;
+        let wc = idx.count()?;
         let rc = if raw_dir.is_dir() {
-            idx.rebuild_raw(raw_dir)?
+            idx.rebuild_raw(raw_dir)?;
+            idx.raw_count()?
         } else {
             0
         };

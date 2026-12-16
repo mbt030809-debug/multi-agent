@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use tempfile::TempDir;
 
 use mbta_wiki_rs::index::WikiIndex;
+use mbta_wiki_rs::lint::{self, LintSeverity};
 use mbta_wiki_rs::ontology::{self, Relation};
 use mbta_wiki_rs::raw;
 use mbta_wiki_rs::router;
@@ -354,9 +355,12 @@ fn test_mcp_stdio_jsonrpc_roundtrip() {
         "wiki_search",
         "wiki_record",
         "wiki_page",
+        "wiki_read",
+        "wiki_write",
         "wiki_list",
         "wiki_edges",
         "wiki_raw",
+        "wiki_lint",
         "wiki_rebuild",
     ] {
         assert!(tool_names.contains(&expected), "missing tool {}", expected);
@@ -441,26 +445,266 @@ fn test_mcp_stdio_jsonrpc_roundtrip() {
         .unwrap()
         .contains("deploy.md"));
 
-    // 10. tools/call: wiki_rebuild
+    // 10. tools/call: wiki_write (overwrite + append) & wiki_read
+    let write_resp = send_and_recv(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {
+                "name": "wiki_write",
+                "arguments": {
+                    "page": "concepts/LinuxGuide",
+                    "content": "# concepts/LinuxGuide\n\nXDG 표준 경로를 사용한다. [[projects/LinuxPort]]",
+                    "mode": "overwrite",
+                    "summary": "리눅스 XDG 가이드"
+                }
+            }
+        }),
+    );
+    assert!(write_resp["result"]["isError"].is_null());
+    assert!(write_resp["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("concepts/LinuxGuide 페이지 저장 완료"));
+
+    let append_resp = send_and_recv(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {
+                "name": "wiki_write",
+                "arguments": {
+                    "page": "concepts/LinuxGuide",
+                    "content": "\n- 추가 메모: MBTA_VAULT_DIR 지원",
+                    "mode": "append"
+                }
+            }
+        }),
+    );
+    assert!(append_resp["result"]["isError"].is_null());
+
+    let read_resp = send_and_recv(
+        &mut stdin,
+        &mut stdout,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "wiki_read",
+                "arguments": {"page": "concepts/LinuxGuide"}
+            }
+        }),
+    );
+    let read_text = read_resp["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(read_text.contains("XDG 표준 경로"));
+    assert!(read_text.contains("MBTA_VAULT_DIR 지원"));
+
+    // 11. tools/call: wiki_lint
+    let lint_resp = send_and_recv(
+        &mut stdin,
+        &mut stdout,
+        json!({"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "wiki_lint", "arguments": {}}}),
+    );
+    assert!(lint_resp["result"]["isError"].is_null());
+    let lint_text = lint_resp["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(lint_text.contains("위키 점검 완료"));
+    assert!(lint_text.contains("missing_edge")); // projects/MbtA does not exist
+
+    // 12. tools/call: wiki_rebuild
     let rebuild_resp = send_and_recv(
         &mut stdin,
         &mut stdout,
-        json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "wiki_rebuild", "arguments": {}}}),
+        json!({"jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {"name": "wiki_rebuild", "arguments": {}}}),
     );
     assert!(rebuild_resp["result"]["content"][0]["text"]
         .as_str()
         .unwrap()
         .contains("인덱스 재구축 완료"));
 
-    // 11. Unknown method -> -32601
+    // 13. Unknown method -> -32601
     let err_resp = send_and_recv(
         &mut stdin,
         &mut stdout,
-        json!({"jsonrpc": "2.0", "id": 10, "method": "no/such"}),
+        json!({"jsonrpc": "2.0", "id": 14, "method": "no/such"}),
     );
     assert_eq!(err_resp["error"]["code"], -32601);
 
     drop(stdin);
     let status = child.wait().unwrap();
     assert!(status.success());
+}
+
+#[test]
+fn test_write_page_and_ended_edge_status() {
+    let (_tmp, st, idx, _raw_dir) = setup_env();
+    fs::write(st.wiki_dir.join("index.md"), "# Index\n").unwrap();
+    fs::write(st.wiki_dir.join("log.md"), "# Log\n").unwrap();
+
+    // Write page and append
+    let w1 = st
+        .write_page("concepts/Xdg", "# concepts/Xdg\n\n초기 본문", false, "XDG 설명")
+        .unwrap();
+    assert!(w1.contains("concepts/Xdg 페이지 저장 완료"));
+    let w2 = st
+        .write_page("concepts/Xdg", "\n추가 단락", true, "")
+        .unwrap();
+    assert!(w2.contains("concepts/Xdg 페이지 추가 완료"));
+
+    let full = st.read("concepts/Xdg");
+    assert!(full.contains("초기 본문"));
+    assert!(full.contains("추가 단락"));
+    assert!(fs::read_to_string(st.wiki_dir.join("index.md"))
+        .unwrap()
+        .contains("[[concepts/Xdg]]"));
+    assert!(fs::read_to_string(st.wiki_dir.join("log.md"))
+        .unwrap()
+        .contains("write | `concepts/Xdg.md`"));
+
+    // Record fact with ontology edge, then supersede using uppercase "F1"
+    let rel = Relation {
+        predicate: "depends_on".into(),
+        target: "concepts/Xdg".into(),
+    };
+    st.record("projects/App", "구 버전 의존", "src/a.rs", "", Some(&rel))
+        .unwrap();
+    st.record("projects/App", "신 버전 독립", "src/b.rs", "F1", None)
+        .unwrap();
+
+    idx.rebuild(&st).unwrap();
+    let edges = idx.edges(&st, "projects/App").unwrap();
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0].status, "ended");
+}
+
+#[test]
+fn test_lint_detects_all_issue_kinds() {
+    let (_tmp, st, idx, _raw_dir) = setup_env();
+
+    // index.md only links projects/Alpha
+    fs::write(st.wiki_dir.join("index.md"), "# Index\n- [[projects/Alpha]]\n").unwrap();
+
+    // projects/Alpha: duplicate f1, broken replace -> f99, broken link, missing ontology edge
+    fs::create_dir_all(st.wiki_dir.join("projects")).unwrap();
+    fs::write(
+        st.wiki_dir.join("projects/Alpha.md"),
+        concat!(
+            "# projects/Alpha\n\n",
+            "- [f1] 첫 사실 [[NoSuchPage]] | 출처: src | 2026-12-01~ | 관계: depends_on -> [[MissingTarget]]\n",
+            "- [f1] 중복 아이디 | 출처: src | 2026-12-02~2026-12-03 | 대체: f99\n"
+        ),
+    )
+    .unwrap();
+
+    // concepts/Orphan: unindexed + orphan + empty
+    fs::create_dir_all(st.wiki_dir.join("concepts")).unwrap();
+    fs::write(st.wiki_dir.join("concepts/Orphan.md"), "# concepts/Orphan\n").unwrap();
+
+    let report = lint::lint_wiki(&st, &idx).unwrap();
+    assert_eq!(report.pages_checked, 3);
+    assert_eq!(report.facts_checked, 2);
+    assert_eq!(report.active_facts, 1);
+    assert_eq!(report.ended_facts, 1);
+
+    let kinds: Vec<&str> = report.issues.iter().map(|i| i.kind.as_str()).collect();
+    assert!(kinds.contains(&"duplicate_fact_id"));
+    assert!(kinds.contains(&"broken_replace"));
+    assert!(kinds.contains(&"broken_link"));
+    assert!(kinds.contains(&"missing_edge"));
+    assert!(kinds.contains(&"unindexed_page"));
+    assert!(kinds.contains(&"orphan_page"));
+    assert!(kinds.contains(&"empty_page"));
+    assert_eq!(report.error_count(), 1);
+    assert!(report.issues[0].severity == LintSeverity::Error);
+
+    let text = report.format_text();
+    assert!(text.contains("위키 점검 완료"));
+    assert!(text.contains("[ERROR] (duplicate_fact_id)"));
+}
+
+#[test]
+fn test_cli_linux_xdg_and_vault_env() {
+    let tmp = TempDir::new().unwrap();
+    let xdg_data = tmp.path().join("xdg-data");
+    let xdg_config = tmp.path().join("xdg-config");
+    let bin = env!("CARGO_BIN_EXE_mbta-wiki");
+
+    // 1. Pure XDG fallback (no --wiki-dir, no MBTA_WIKI_DIR, no MBTA_VAULT_DIR)
+    let out_w = Command::new(bin)
+        .env_remove("MBTA_WIKI_DIR")
+        .env_remove("MBTA_VAULT_DIR")
+        .env_remove("MBTA_WIKI_DB")
+        .env_remove("MBTA_RAW_DIR")
+        .env("XDG_DATA_HOME", &xdg_data)
+        .env("XDG_CONFIG_HOME", &xdg_config)
+        .args([
+            "write",
+            "--page",
+            "projects/XdgTest",
+            "--content",
+            "# projects/XdgTest\n\n리눅스 XDG 기본 경로 테스트",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out_w.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out_w.stderr)
+    );
+    assert!(xdg_data.join("mbta-wiki/wiki/projects/XdgTest.md").is_file());
+
+    // 2. MBTA_VAULT_DIR env + read alias + lint --json
+    let vault = tmp.path().join("vault");
+    fs::create_dir_all(vault.join("wiki")).unwrap();
+    let out_rec = Command::new(bin)
+        .env_remove("MBTA_WIKI_DIR")
+        .env_remove("MBTA_WIKI_DB")
+        .env_remove("MBTA_RAW_DIR")
+        .env("MBTA_VAULT_DIR", &vault)
+        .env("XDG_CONFIG_HOME", &xdg_config)
+        .args([
+            "record",
+            "--page",
+            "projects/VaultApp",
+            "--fact",
+            "볼트 환경변수 연동 확인",
+            "--source",
+            "cli-test",
+        ])
+        .output()
+        .unwrap();
+    assert!(out_rec.status.success());
+    assert!(vault.join("wiki/projects/VaultApp.md").is_file());
+
+    let out_read = Command::new(bin)
+        .env_remove("MBTA_WIKI_DIR")
+        .env_remove("MBTA_WIKI_DB")
+        .env_remove("MBTA_RAW_DIR")
+        .env("MBTA_VAULT_DIR", &vault)
+        .env("XDG_CONFIG_HOME", &xdg_config)
+        .args(["read", "projects/VaultApp"])
+        .output()
+        .unwrap();
+    assert!(out_read.status.success());
+    assert!(String::from_utf8_lossy(&out_read.stdout).contains("볼트 환경변수 연동 확인"));
+
+    let out_lint = Command::new(bin)
+        .env_remove("MBTA_WIKI_DIR")
+        .env_remove("MBTA_WIKI_DB")
+        .env_remove("MBTA_RAW_DIR")
+        .env("MBTA_VAULT_DIR", &vault)
+        .env("XDG_CONFIG_HOME", &xdg_config)
+        .args(["lint", "--json"])
+        .output()
+        .unwrap();
+    assert!(out_lint.status.success());
+    let lint_json: Value = serde_json::from_slice(&out_lint.stdout).unwrap();
+    assert_eq!(lint_json["pages_checked"], 1);
+    assert_eq!(lint_json["facts_checked"], 1);
 }

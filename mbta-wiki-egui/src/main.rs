@@ -91,34 +91,77 @@ fn make_store(cfg: &SharedConfig) -> WikiStore {
     WikiStore::new(wiki_dir, lock_file)
 }
 
-fn find_mcp_binary() -> Option<PathBuf> {
+fn find_mcp_binary_in_dirs(extra_dirs: &[PathBuf]) -> Option<PathBuf> {
     let bin_name = if cfg!(windows) {
         "mbta-wiki.exe"
     } else {
         "mbta-wiki"
     };
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            for cand in [parent.join(bin_name), parent.join("bin").join(bin_name)] {
-                if cand.is_file() {
-                    return Some(cand);
-                }
-            }
-        }
-    }
-    if let Ok(path_env) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_env) {
-            let p = dir.join(bin_name);
-            if p.is_file() {
-                return Some(p);
-            }
+    for dir in extra_dirs {
+        let p = dir.join(bin_name);
+        if p.is_file() {
+            return Some(p);
         }
     }
     None
 }
 
+fn find_mcp_binary() -> Option<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            dirs.push(parent.to_path_buf());
+            dirs.push(parent.join("bin"));
+        }
+    }
+    if let Ok(path_env) = std::env::var("PATH") {
+        dirs.extend(std::env::split_paths(&path_env));
+    }
+    let home = ingest::default_user_home();
+    dirs.push(home.join(".local/bin"));
+    dirs.push(home.join(".cargo/bin"));
+    #[cfg(unix)]
+    {
+        dirs.push(PathBuf::from("/usr/local/bin"));
+        dirs.push(PathBuf::from("/usr/bin"));
+    }
+    find_mcp_binary_in_dirs(&dirs)
+}
+
+fn find_claude_binary() -> PathBuf {
+    let names: &[&str] = if cfg!(windows) {
+        &["claude.cmd", "claude.exe", "claude"]
+    } else {
+        &["claude"]
+    };
+    if let Ok(path_env) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_env) {
+            for name in names {
+                let p = dir.join(name);
+                if p.is_file() {
+                    return p;
+                }
+            }
+        }
+    }
+    let home = ingest::default_user_home();
+    for dir in [
+        home.join(".local/bin"),
+        home.join(".npm-global/bin"),
+        PathBuf::from("/usr/local/bin"),
+    ] {
+        for name in names {
+            let p = dir.join(name);
+            if p.is_file() {
+                return p;
+            }
+        }
+    }
+    PathBuf::from("claude")
+}
+
 fn run_claude_cmd(args: &[&str]) -> Result<std::process::Output, String> {
-    Command::new("claude")
+    Command::new(find_claude_binary())
         .args(args)
         .output()
         .map_err(|e| e.to_string())
@@ -130,7 +173,10 @@ fn compute_mcp_status() -> McpStatus {
     let cmd_bin = bin_str.as_deref().unwrap_or("mbta-wiki");
     let command = format!("claude mcp add -s user mbta-wiki -- \"{}\" mcp", cmd_bin);
     let config_path = config::config_path().to_string_lossy().into_owned();
-    let claude_available = ingest::check_claude_cli().available;
+    let claude_available = ingest::check_claude_cli().available
+        || run_claude_cmd(&["--version"])
+            .map(|o| o.status.success())
+            .unwrap_or(false);
 
     let mut registered = false;
     let mut message = if bin_str.is_some() {
@@ -185,9 +231,12 @@ fn load_korean_font(ctx: &egui::Context) {
     candidates.extend([
         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc".to_string(),
         "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc".to_string(),
+        "/usr/share/fonts/noto/NotoSansCJK-Regular.ttc".to_string(),
         "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc".to_string(),
         "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc".to_string(),
+        "/usr/share/fonts/adobe-source-han-sans/SourceHanSansKR-Regular.otf".to_string(),
         "/usr/share/fonts/truetype/nanum/NanumGothic.ttf".to_string(),
+        "/usr/share/fonts/nanum/NanumGothic.ttf".to_string(),
         "/system/fonts/NotoSansCJK-Regular.ttc".to_string(),
         "/system/fonts/SamsungKorean-Regular.ttf".to_string(),
         "/system/fonts/DroidSansFallback.ttf".to_string(),
@@ -980,7 +1029,7 @@ impl WikiEguiApp {
                     "Project" => egui::Color32::from_rgb(56, 189, 248),
                     "Rule" => egui::Color32::from_rgb(245, 158, 11),
                     "Decision" => egui::Color32::from_rgb(52, 211, 153),
-                    "Incident" => egui::Color32::from_rgb(248, 113, 113),
+                    "Bug" | "Incident" => egui::Color32::from_rgb(248, 113, 113),
                     _ => egui::Color32::from_rgb(167, 139, 250),
                 }
             };
@@ -1163,4 +1212,34 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| Ok(Box::new(WikiEguiApp::new(cc)))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_mcp_binary_in_dirs_prefers_first_existing_dir() {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("mbta_wiki_egui_test_{}", ts));
+        let d1 = base.join("empty");
+        let d2 = base.join("bin");
+        std::fs::create_dir_all(&d1).unwrap();
+        std::fs::create_dir_all(&d2).unwrap();
+        let bin_name = if cfg!(windows) {
+            "mbta-wiki.exe"
+        } else {
+            "mbta-wiki"
+        };
+        let target = d2.join(bin_name);
+        std::fs::write(&target, b"").unwrap();
+
+        let found = find_mcp_binary_in_dirs(&[d1.clone(), d2.clone()]);
+        assert_eq!(found.as_deref(), Some(target.as_path()));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

@@ -8,9 +8,21 @@ on:
       - ".github/workflows/build-linux.yml"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  build-linux-x86_64:
-    runs-on: ubuntu-latest
+  build-linux:
+    name: MbtA Linux (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            arch: x86_64
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.os }}
     defaults:
       run:
         working-directory: mbta-linux
@@ -42,20 +54,23 @@ jobs:
       - name: Run Rust unit tests
         run: cargo test
 
-      - name: Build release binary (x86_64)
+      - name: Build release binary (${{ matrix.arch }})
         run: cargo build --release
 
       - name: Package binary
         run: |
-          mkdir -p dist
+          mkdir -p dist pkg
           cp target/release/mbta-linux dist/mbta-linux
           cp README.md dist/README.md
           chmod +x dist/mbta-linux
-          ls -lh dist/mbta-linux
+          cp dist/mbta-linux pkg/mbta-linux
+          cp README.md pkg/README.md
+          tar -czf "dist/MbtA-Linux-${{ matrix.arch }}.tar.gz" -C pkg .
+          ls -lh dist/
 
       - name: Upload Linux binary artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mbta-linux-x86_64
+          name: mbta-linux-${{ matrix.arch }}
           path: mbta-linux/dist/
           retention-days: 30

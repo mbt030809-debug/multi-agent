@@ -342,7 +342,7 @@ impl WikiStore {
 
         let replaces_trimmed = replaces.trim();
         if !replaces_trimmed.is_empty() {
-            let want = replaces_trimmed.trim_start_matches('f');
+            let want = replaces_trimmed.trim_start_matches(['f', 'F']);
             let mut found = false;
             for line in &mut lines {
                 if let Some(parsed) = parse_fact_line(line) {
@@ -390,7 +390,23 @@ impl WikiStore {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
+        let mut out = lines.join("\n");
+        out.push('\n');
+        Self::atomic_write(&path, out.as_bytes())?;
 
+        // Auto-sync Karpathy wiki index.md / log.md if they already exist
+        self.sync_karpathy_meta(&name, &today, "record", &fact);
+
+        drop(lock_fh);
+
+        let mut msg = format!("{} 에 {} 기록", name, new_id);
+        if !replaces_trimmed.is_empty() {
+            msg.push_str(&format!(", {} 종료", replaces_trimmed));
+        }
+        Ok(msg)
+    }
+
+    fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let tmp_path = PathBuf::from(format!(
             "{}.{}.{}.tmp",
@@ -400,62 +416,141 @@ impl WikiStore {
         ));
         let write_res = (|| -> std::io::Result<()> {
             let mut f = fs::File::create(&tmp_path)?;
-            let mut out = lines.join("\n");
-            out.push('\n');
-            f.write_all(out.as_bytes())?;
+            f.write_all(bytes)?;
             f.sync_all()?;
-            fs::rename(&tmp_path, &path)?;
+            fs::rename(&tmp_path, path)?;
             Ok(())
         })();
         if write_res.is_err() && tmp_path.exists() {
             let _ = fs::remove_file(&tmp_path);
         }
-        write_res?;
+        write_res
+    }
 
-        // Auto-sync Karpathy wiki index.md / log.md if they already exist
+    fn sync_karpathy_meta(&self, name: &str, today: &str, action: &str, detail: &str) {
         let name_low = name.to_lowercase();
-        if name_low != "index" && name_low != "log" {
-            let index_path = self.wiki_dir.join("index.md");
-            if index_path.is_file() {
-                if let Ok(idx_text) = fs::read_to_string(&index_path) {
-                    let base_name = basename_slash(&name).to_lowercase();
-                    let idx_links: HashSet<String> = wiki_links(&idx_text)
-                        .into_iter()
-                        .map(|l| l.to_lowercase())
-                        .collect();
-                    if !idx_links.contains(&name_low) && !idx_links.contains(&base_name) {
-                        if let Ok(mut fh) = OpenOptions::new().append(true).open(&index_path) {
-                            if !idx_text.is_empty() && !idx_text.ends_with('\n') {
-                                let _ = fh.write_all(b"\n");
-                            }
-                            let summary = truncate_chars(&fact, 80);
-                            let _ = writeln!(fh, "- [[{}]] — {}", name, summary);
-                        }
-                    }
-                }
-            }
-
-            let log_path = self.wiki_dir.join("log.md");
-            if log_path.is_file() {
-                if let Ok(log_text) = fs::read_to_string(&log_path) {
-                    if let Ok(mut fh) = OpenOptions::new().append(true).open(&log_path) {
-                        if !log_text.is_empty() && !log_text.ends_with('\n') {
+        if name_low == "index" || name_low == "log" {
+            return;
+        }
+        let index_path = self.wiki_dir.join("index.md");
+        if index_path.is_file() {
+            if let Ok(idx_text) = fs::read_to_string(&index_path) {
+                let base_name = basename_slash(name).to_lowercase();
+                let idx_links: HashSet<String> = wiki_links(&idx_text)
+                    .into_iter()
+                    .map(|l| l.to_lowercase())
+                    .collect();
+                if !idx_links.contains(&name_low) && !idx_links.contains(&base_name) {
+                    if let Ok(mut fh) = OpenOptions::new().append(true).open(&index_path) {
+                        if !idx_text.is_empty() && !idx_text.ends_with('\n') {
                             let _ = fh.write_all(b"\n");
                         }
-                        let summary = truncate_chars(&fact, 100);
-                        let _ = writeln!(fh, "- [{}] record | `{}.md`: {}", today, name, summary);
+                        let summary = truncate_chars(detail, 80);
+                        let _ = writeln!(fh, "- [[{}]] — {}", name, summary);
                     }
                 }
             }
         }
+
+        let log_path = self.wiki_dir.join("log.md");
+        if log_path.is_file() {
+            if let Ok(log_text) = fs::read_to_string(&log_path) {
+                if let Ok(mut fh) = OpenOptions::new().append(true).open(&log_path) {
+                    if !log_text.is_empty() && !log_text.ends_with('\n') {
+                        let _ = fh.write_all(b"\n");
+                    }
+                    let summary = truncate_chars(detail, 100);
+                    let _ = writeln!(fh, "- [{}] {} | `{}.md`: {}", today, action, name, summary);
+                }
+            }
+        }
+    }
+
+    /// Write (overwrite or append) full markdown content to a wiki page safely with file lock + atomic rename.
+    pub fn write_page(
+        &self,
+        page: &str,
+        content: &str,
+        append: bool,
+        summary: &str,
+    ) -> Result<String> {
+        let trimmed_content = content.trim();
+        if trimmed_content.is_empty() {
+            return Err(WikiError::InvalidInput("작성할 내용이 비었습니다".to_string()));
+        }
+
+        let (name, path) = match self.resolve(page) {
+            Some(found) => found,
+            None => self.wiki_path(page)?,
+        };
+
+        let today = Local::now().format("%Y-%m-%d").to_string();
+
+        if let Some(lock_parent) = self.lock_file.parent() {
+            fs::create_dir_all(lock_parent)?;
+        }
+        let lock_fh = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.lock_file)?;
+        #[cfg(unix)]
+        {
+            let rc = unsafe { libc::flock(lock_fh.as_raw_fd(), libc::LOCK_EX) };
+            if rc != 0 {
+                return Err(WikiError::Io(std::io::Error::last_os_error()));
+            }
+        }
+
+        let final_body = if append {
+            match fs::read_to_string(&path) {
+                Ok(existing) => {
+                    let mut out = existing.trim_end_matches('\n').to_string();
+                    if !out.is_empty() {
+                        out.push('\n');
+                    }
+                    out.push_str(content.trim_end_matches('\n'));
+                    out.push('\n');
+                    out
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let mut out = format!("# {}\n\n", name);
+                    out.push_str(content.trim_end_matches('\n'));
+                    out.push('\n');
+                    out
+                }
+                Err(e) => return Err(WikiError::Io(e)),
+            }
+        } else {
+            let mut out = content.trim_end_matches('\n').to_string();
+            out.push('\n');
+            out
+        };
+
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        Self::atomic_write(&path, final_body.as_bytes())?;
+
+        let meta_detail = if !summary.trim().is_empty() {
+            wiki_clean(summary)
+        } else {
+            let first = trimmed_content
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or(&name);
+            wiki_clean(first.trim_start_matches('#').trim())
+        };
+        let action = if append { "append" } else { "write" };
+        self.sync_karpathy_meta(&name, &today, action, &meta_detail);
 
         drop(lock_fh);
 
-        let mut msg = format!("{} 에 {} 기록", name, new_id);
-        if !replaces_trimmed.is_empty() {
-            msg.push_str(&format!(", {} 종료", replaces_trimmed));
-        }
-        Ok(msg)
+        Ok(format!(
+            "{} 페이지 {} 완료 ({}자)",
+            name,
+            if append { "추가" } else { "저장" },
+            final_body.chars().count()
+        ))
     }
 
     pub fn backlinks(&self, name: &str) -> Vec<String> {
@@ -562,6 +657,7 @@ impl WikiStore {
             let mut matched = false;
             let mut first_line = String::new();
             let title_line = format!("# {}", basename_slash(&name));
+            let full_title_line = format!("# {}", name);
             let name_low = name.to_lowercase();
 
             for raw in content.lines() {
@@ -577,7 +673,12 @@ impl WikiStore {
                         let disp = s.strip_prefix("- ").unwrap_or(s).to_string();
                         hits.push((!m.end.is_empty(), -score, 0, name.clone(), disp));
                     }
-                } else if !s.is_empty() && s != title_line && s != "---" && s != "***" {
+                } else if !s.is_empty()
+                    && s != title_line
+                    && s != full_title_line
+                    && s != "---"
+                    && s != "***"
+                {
                     let sl = s.to_lowercase();
                     if words.iter().any(|w| sl.contains(*w)) {
                         matched = true;

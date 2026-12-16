@@ -7,18 +7,11 @@ use clap::{Parser, Subcommand};
 use mbta_wiki_rs::config;
 use mbta_wiki_rs::doc_parser;
 use mbta_wiki_rs::ingest::{self, CommitIngestRequest};
+use mbta_wiki_rs::lint;
 use mbta_wiki_rs::mcp::{self, WikiContext};
 use mbta_wiki_rs::ontology::Relation;
 use mbta_wiki_rs::router;
 use mbta_wiki_rs::web;
-
-fn default_wiki_dir() -> PathBuf {
-    ingest::default_user_home().join(".local/share/mbta/wiki")
-}
-
-fn default_db_path() -> PathBuf {
-    ingest::default_user_home().join(".local/share/mbta/wiki-index.db")
-}
 
 #[derive(Parser, Debug)]
 #[command(
@@ -27,6 +20,10 @@ fn default_db_path() -> PathBuf {
     about = "MbtA Wiki + Ontology + Scoped RAG (stdio MCP server & CLI)"
 )]
 struct Cli {
+    /// Path to Vault root directory (containing wiki/, raw/, wiki-index.db)
+    #[arg(long, env = "MBTA_VAULT_DIR", global = true)]
+    vault_dir: Option<PathBuf>,
+
     /// Path to markdown wiki/ directory
     #[arg(long, env = "MBTA_WIKI_DIR", global = true)]
     wiki_dir: Option<PathBuf>,
@@ -83,9 +80,33 @@ enum Commands {
     },
 
     /// Read a wiki page (with explicit relations and backlinks)
+    #[command(visible_alias = "read")]
     Page {
         /// Page name
         name: String,
+    },
+
+    /// Write or append markdown content to a wiki page
+    Write {
+        /// Page name (e.g. projects/MbtA, concepts/rules)
+        #[arg(long)]
+        page: String,
+        /// Markdown content to write
+        #[arg(long)]
+        content: String,
+        /// Append to existing page instead of overwriting
+        #[arg(long, default_value_t = false)]
+        append: bool,
+        /// Optional one-line summary for index.md/log.md
+        #[arg(long, default_value = "")]
+        summary: String,
+    },
+
+    /// Lint wiki pages for broken links, missing ontology edges, orphans, and format issues
+    Lint {
+        /// Output machine-readable JSON report
+        #[arg(long, default_value_t = false)]
+        json: bool,
     },
 
     /// List all wiki pages with inferred ontology Class
@@ -141,29 +162,15 @@ enum Commands {
 fn run() -> Result<(), String> {
     let cli = Cli::parse();
     let shared = config::load();
-    let explicit_wiki_dir = cli.wiki_dir.is_some();
-    let wiki_dir = cli.wiki_dir.unwrap_or_else(|| {
-        if shared.wiki_dir.trim().is_empty() {
-            default_wiki_dir()
-        } else {
-            PathBuf::from(&shared.wiki_dir)
-        }
-    });
-    let db_path = cli.db.unwrap_or_else(|| {
-        if shared.db_path.trim().is_empty() {
-            default_db_path()
-        } else {
-            PathBuf::from(&shared.db_path)
-        }
-    });
-    let raw_dir = cli.raw_dir.or_else(|| {
-        if explicit_wiki_dir || shared.raw_dir.trim().is_empty() {
-            None
-        } else {
-            Some(PathBuf::from(&shared.raw_dir))
-        }
-    });
-    let ctx = WikiContext::new(wiki_dir, db_path, raw_dir);
+    let resolved = config::resolve_paths(
+        cli.wiki_dir,
+        cli.db,
+        cli.raw_dir,
+        cli.vault_dir,
+        &shared,
+        &config::xdg_data_home(),
+    );
+    let ctx = WikiContext::new(resolved.wiki_dir, resolved.db_path, resolved.raw_dir);
 
     match cli.command.unwrap_or(Commands::Mcp) {
         Commands::Mcp => {
@@ -211,6 +218,30 @@ fn run() -> Result<(), String> {
         }
         Commands::Page { name } => {
             println!("{}", ctx.store.read(&name));
+        }
+        Commands::Write {
+            page,
+            content,
+            append,
+            summary,
+        } => {
+            let msg = ctx
+                .store
+                .write_page(&page, &content, append, &summary)
+                .map_err(|e| e.to_string())?;
+            let _ = ctx.index.sync_all(&ctx.store);
+            println!("{}", msg);
+        }
+        Commands::Lint { json } => {
+            let report = lint::lint_wiki(&ctx.store, &ctx.index).map_err(|e| e.to_string())?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!("{}", report.format_text());
+            }
         }
         Commands::List => {
             println!("{}", mcp::format_list(&ctx));

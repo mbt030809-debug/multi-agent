@@ -15,6 +15,7 @@ use crate::config::{self, SharedConfig};
 use crate::doc_parser::{self, ParsedDocument};
 use crate::index::{RawHit, WikiEdge, WikiIndex};
 use crate::ingest::{self, CommitIngestRequest};
+use crate::lint;
 use crate::ontology;
 use crate::router;
 use crate::store::{self, SearchHit, WikiStore};
@@ -524,10 +525,12 @@ pub fn dispatch_api(cmd: &str, body: Value) -> Result<Value, String> {
             let cfg = config::load();
             let store = make_store(&cfg);
             let idx = WikiIndex::new(&cfg.db_path);
-            let wiki_chunks = idx.rebuild(&store).map_err(|e| e.to_string())?;
+            idx.rebuild(&store).map_err(|e| e.to_string())?;
+            let wiki_chunks = idx.count().map_err(|e| e.to_string())?;
             let raw_dir = PathBuf::from(&cfg.raw_dir);
             let raw_chunks = if raw_dir.is_dir() {
-                idx.rebuild_raw(&raw_dir).map_err(|e| e.to_string())?
+                idx.rebuild_raw(&raw_dir).map_err(|e| e.to_string())?;
+                idx.raw_count().map_err(|e| e.to_string())?
             } else {
                 0
             };
@@ -536,6 +539,14 @@ pub fn dispatch_api(cmd: &str, body: Value) -> Result<Value, String> {
                 raw_chunks,
             })
             .map_err(|e| e.to_string())
+        }
+
+        "wiki_lint" => {
+            let cfg = config::load();
+            let store = make_store(&cfg);
+            let idx = WikiIndex::new(&cfg.db_path);
+            let report = lint::lint_wiki(&store, &idx).map_err(|e| e.to_string())?;
+            serde_json::to_value(report).map_err(|e| e.to_string())
         }
 
         _ => Err(format!("알 수 없는 API 명령: {}", cmd)),

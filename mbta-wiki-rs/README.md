@@ -29,11 +29,16 @@ install -Dm755 target/release/mbta-wiki ~/.local/bin/mbta-wiki
 
 ## 경로 설정 (환경 변수 / CLI 옵션)
 
+우선순위: **CLI 인자 / 개별 환경변수 > `MBTA_VAULT_DIR` > `$XDG_CONFIG_HOME/mbta-wiki/config.json` > Linux XDG 기본 경로(`$XDG_DATA_HOME/mbta-wiki`)**
+
 | 옵션 | 환경 변수 | 기본값 | 설명 |
 |---|---|---|---|
-| `--wiki-dir` | `MBTA_WIKI_DIR` | `~/.local/share/mbta/wiki` | 마크다운 위키 루트 디렉터리 |
-| `--db` | `MBTA_WIKI_DB` | `~/.local/share/mbta/wiki-index.db` | 파생 SQLite 인덱스 파일 경로 |
+| `--vault-dir` | `MBTA_VAULT_DIR` | — | Vault 루트 디렉터리 (`wiki/`, `raw/`, `wiki-index.db` 자동 해석) |
+| `--wiki-dir` | `MBTA_WIKI_DIR` | `$XDG_DATA_HOME/mbta-wiki/wiki` (`~/.local/share/mbta-wiki/wiki`) | 마크다운 위키 루트 디렉터리 |
+| `--db` | `MBTA_WIKI_DB` | `$XDG_DATA_HOME/mbta-wiki/wiki-index.db` | 파생 SQLite 인덱스 파일 경로 |
 | `--raw-dir` | `MBTA_RAW_DIR` | `<wiki-dir 부모>/raw` | 읽기 전용 원문 디렉터리 (선택) |
+
+> 기존 `~/.local/share/mbta/wiki`가 이미 존재하고 `~/.local/share/mbta-wiki`가 없으면 기존 경로로 자동 호환 폴백합니다.
 
 ## Claude Code 연동
 
@@ -70,14 +75,16 @@ claude mcp add mbta-wiki -- \
 }
 ```
 
-### 제공 MCP 도구 (7종)
+### 제공 MCP 도구 (10종)
 
 - `wiki_search(query, mode=auto|wiki|ontology|rag, limit)` — 3분기 라우터 검색
-- `wiki_record(page, fact, source, replaces?, relation?)` — 사실 기록 및 기존 사실 종료
-- `wiki_page(name)` — 페이지 전문 읽기 (관계·역링크 포함)
+- `wiki_read(name|page)` / `wiki_page(name)` — 페이지 전문 읽기 (관계·역링크 포함)
+- `wiki_write(page, content, mode=overwrite|append, summary?)` — 마크다운 페이지 작성/덧붙이기 (`index.md`/`log.md`·FTS5 자동 동기화)
+- `wiki_record(page, fact, source, replaces?, relation?)` — 사실 한 줄 기록 및 기존 사실 종료
 - `wiki_list()` — 전체 페이지 목록 및 추론 Class
 - `wiki_edges(page?)` — 온톨로지 관계(edge) 조회
 - `wiki_raw(query, limit?, pages?)` — `raw/` 읽기 전용 Scoped RAG 검색
+- `wiki_lint()` — 위키 정합성 검사 (중복 사실 ID, 깨진 대체 참조, 깨진 링크, 미해결 온톨로지 엣지, `index.md` 누락, 고아/빈 페이지)
 - `wiki_rebuild()` — SQLite FTS5 파생 인덱스 전체 재구축
 
 ## CLI 사용 예시
@@ -97,11 +104,13 @@ mbta-wiki --wiki-dir ./wiki --db ./index.db record \
 # 검색 (auto / wiki / ontology / rag)
 mbta-wiki --wiki-dir ./wiki --db ./index.db search "FTS5" --mode auto --limit 10
 
-# 페이지 읽기 / 목록 / 관계 / raw 검색 / 재구축
-mbta-wiki --wiki-dir ./wiki --db ./index.db page projects/MbtA
+# 페이지 읽기 / 작성 / 목록 / 관계 / raw 검색 / 정합성 점검 / 재구축
+mbta-wiki --wiki-dir ./wiki --db ./index.db read projects/MbtA
+mbta-wiki --wiki-dir ./wiki --db ./index.db write --page concepts/guide --content "# Guide\n내용"
 mbta-wiki --wiki-dir ./wiki --db ./index.db list
 mbta-wiki --wiki-dir ./wiki --db ./index.db edges projects/MbtA
 mbta-wiki --wiki-dir ./wiki --db ./index.db raw "배치 설정" --limit 5
+mbta-wiki --wiki-dir ./wiki --db ./index.db lint
 mbta-wiki --wiki-dir ./wiki --db ./index.db rebuild
 ```
 

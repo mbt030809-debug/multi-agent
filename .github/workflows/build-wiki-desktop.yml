@@ -1,4 +1,4 @@
-name: Build MbtA Wiki (Linux & Windows CLI/MCP + Tauri GUI)
+name: Build MbtA Wiki (Linux x86_64/aarch64 & Windows CLI/MCP + GUI)
 
 on:
   push:
@@ -7,6 +7,7 @@ on:
       - "mbta-wiki-rs/**"
       - "mbta-wiki-gui/**"
       - "mbta-wiki-egui/**"
+      - "scripts/install-wiki-mcp.sh"
       - ".github/workflows/build-wiki-desktop.yml"
   workflow_dispatch:
 
@@ -22,10 +23,22 @@ jobs:
         include:
           - os: ubuntu-latest
             label: linux-x86_64
+            arch: x86_64
             bin: mbta-wiki
+            archive: MbtA-Wiki-CLI-Linux-x86_64.tar.gz
+            is_linux: true
+          - os: ubuntu-24.04-arm
+            label: linux-aarch64
+            arch: aarch64
+            bin: mbta-wiki
+            archive: MbtA-Wiki-CLI-Linux-aarch64.tar.gz
+            is_linux: true
           - os: windows-latest
             label: windows-x86_64
+            arch: x86_64
             bin: mbta-wiki.exe
+            archive: ""
+            is_linux: false
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -48,9 +61,17 @@ jobs:
       - name: Package artifact
         shell: bash
         run: |
-          mkdir -p dist
+          mkdir -p dist pkg
           cp "target/release/${{ matrix.bin }}" "dist/${{ matrix.bin }}"
           cp README.md dist/README.md
+          if [[ "${{ matrix.is_linux }}" == "true" ]]; then
+            chmod +x "dist/${{ matrix.bin }}"
+            cp "dist/${{ matrix.bin }}" "pkg/${{ matrix.bin }}"
+            cp README.md pkg/README.md
+            cp ../scripts/install-wiki-mcp.sh pkg/install-wiki-mcp.sh
+            chmod +x pkg/install-wiki-mcp.sh
+            tar -czf "dist/${{ matrix.archive }}" -C pkg .
+          fi
           ls -lh dist/
 
       - uses: actions/upload-artifact@v4
@@ -104,6 +125,8 @@ jobs:
           mkdir -p mbta-wiki-gui/dist-linux mbta-wiki-gui/portable-linux
           cp mbta-wiki-gui/src-tauri/target/release/mbta-wiki-gui mbta-wiki-gui/portable-linux/
           cp mbta-wiki-rs/target/release/mbta-wiki mbta-wiki-gui/portable-linux/
+          cp scripts/install-wiki-mcp.sh mbta-wiki-gui/portable-linux/install-wiki-mcp.sh
+          chmod +x mbta-wiki-gui/portable-linux/install-wiki-mcp.sh
           cp mbta-wiki-gui/README.md mbta-wiki-gui/portable-linux/
           tar -czf mbta-wiki-gui/dist-linux/MbtA-Wiki-Linux-x86_64-portable.tar.gz -C mbta-wiki-gui/portable-linux .
           cp mbta-wiki-gui/src-tauri/target/release/mbta-wiki-gui mbta-wiki-gui/dist-linux/
@@ -166,8 +189,20 @@ jobs:
           retention-days: 30
 
   build-linux-static:
-    name: Static Linux Binary + Web GUI (x86_64-musl, glibc-free)
-    runs-on: ubuntu-latest
+    name: Static Linux Binary + Web GUI (${{ matrix.arch }}-musl, glibc-free)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            arch: x86_64
+            target: x86_64-unknown-linux-musl
+            cc_env: CC_x86_64_unknown_linux_musl
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+            target: aarch64-unknown-linux-musl
+            cc_env: CC_aarch64_unknown_linux_musl
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
@@ -178,7 +213,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-musl
+          targets: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -186,50 +221,64 @@ jobs:
 
       - name: Build fully static musl binary (CLI + MCP + embedded Web GUI)
         working-directory: mbta-wiki-rs
-        env:
-          CC_x86_64_unknown_linux_musl: musl-gcc
-        run: cargo build --release --target x86_64-unknown-linux-musl
+        run: |
+          export ${{ matrix.cc_env }}=musl-gcc
+          cargo build --release --target ${{ matrix.target }}
 
       - name: Verify static linking and package
         run: |
-          BIN="mbta-wiki-rs/target/x86_64-unknown-linux-musl/release/mbta-wiki"
+          BIN="mbta-wiki-rs/target/${{ matrix.target }}/release/mbta-wiki"
           file "$BIN"
           ldd "$BIN" || true
           mkdir -p mbta-wiki-rs/dist-static mbta-wiki-rs/static-pkg
           cp "$BIN" mbta-wiki-rs/static-pkg/mbta-wiki
           chmod +x mbta-wiki-rs/static-pkg/mbta-wiki
+          cp scripts/install-wiki-mcp.sh mbta-wiki-rs/static-pkg/install-wiki-mcp.sh
+          chmod +x mbta-wiki-rs/static-pkg/install-wiki-mcp.sh
           cp mbta-wiki-gui/README.md mbta-wiki-rs/static-pkg/README.md
-          tar -czf mbta-wiki-rs/dist-static/MbtA-Wiki-Linux-x86_64-static.tar.gz -C mbta-wiki-rs/static-pkg .
+          tar -czf "mbta-wiki-rs/dist-static/MbtA-Wiki-Linux-${{ matrix.arch }}-static.tar.gz" -C mbta-wiki-rs/static-pkg .
           ls -lh mbta-wiki-rs/dist-static/
 
       - uses: actions/upload-artifact@v4
         with:
-          name: mbta-wiki-linux-static-x86_64
+          name: mbta-wiki-linux-static-${{ matrix.arch }}
           path: mbta-wiki-rs/dist-static/
           retention-days: 30
 
   build-egui-linux:
-    name: Native X11 GUI (egui, glibc 2.28 / no WebKit)
-    runs-on: ubuntu-latest
+    name: Native X11 GUI (egui ${{ matrix.arch }}, glibc 2.28 / no WebKit)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            arch: x86_64
+            artifact: mbta-wiki-egui-linux-glibc228
+            tar: MbtA-Wiki-Linux-x86_64-egui-glibc228.tar.gz
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+            artifact: mbta-wiki-egui-linux-aarch64-glibc228
+            tar: MbtA-Wiki-Linux-aarch64-egui-glibc228.tar.gz
+    runs-on: ${{ matrix.os }}
     container:
       image: almalinux:8
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install AlmaLinux 8 (glibc 2.28) build & X11/GL dev libraries
+      - name: Install AlmaLinux 8 (glibc 2.28) build & X11/Wayland/GL dev libraries
         run: |
-          dnf install -y gcc gcc-c++ pkgconfig libX11-devel libxcb-devel libxkbcommon-devel mesa-libGL-devel tar gzip binutils curl
+          dnf install -y gcc gcc-c++ pkgconfig libX11-devel libxcb-devel libxkbcommon-devel wayland-devel mesa-libGL-devel tar gzip binutils curl
 
       - name: Install Rust stable
         run: |
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
-      - name: Build mbta-wiki-egui and mbta-wiki (glibc 2.28)
+      - name: Test and build mbta-wiki-egui and mbta-wiki (glibc 2.28)
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
           (cd mbta-wiki-rs && cargo build --release)
-          (cd mbta-wiki-egui && cargo build --release)
+          (cd mbta-wiki-egui && cargo test && cargo build --release)
 
       - name: Verify GLIBC <= 2.28 and package
         run: |
@@ -242,14 +291,15 @@ jobs:
           mkdir -p mbta-wiki-egui/dist mbta-wiki-egui/pkg
           cp "$BIN" mbta-wiki-egui/pkg/mbta-wiki-egui
           cp "$CLI" mbta-wiki-egui/pkg/mbta-wiki
-          chmod +x mbta-wiki-egui/pkg/mbta-wiki-egui mbta-wiki-egui/pkg/mbta-wiki
+          cp scripts/install-wiki-mcp.sh mbta-wiki-egui/pkg/install-wiki-mcp.sh
+          chmod +x mbta-wiki-egui/pkg/mbta-wiki-egui mbta-wiki-egui/pkg/mbta-wiki mbta-wiki-egui/pkg/install-wiki-mcp.sh
           cp mbta-wiki-gui/README.md mbta-wiki-egui/pkg/README.md
-          tar -czf mbta-wiki-egui/dist/MbtA-Wiki-Linux-x86_64-egui-glibc228.tar.gz -C mbta-wiki-egui/pkg .
+          tar -czf "mbta-wiki-egui/dist/${{ matrix.tar }}" -C mbta-wiki-egui/pkg .
           ls -lh mbta-wiki-egui/dist/
 
       - uses: actions/upload-artifact@v4
         with:
-          name: mbta-wiki-egui-linux-glibc228
+          name: ${{ matrix.artifact }}
           path: mbta-wiki-egui/dist/
           retention-days: 30
 
@@ -263,13 +313,33 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
+          name: mbta-wiki-cli-linux-x86_64
+          path: release-assets/cli-linux-x86_64
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: mbta-wiki-cli-linux-aarch64
+          path: release-assets/cli-linux-aarch64
+
+      - uses: actions/download-artifact@v4
+        with:
           name: mbta-wiki-linux-static-x86_64
-          path: release-assets/linux-static
+          path: release-assets/linux-static-x86_64
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: mbta-wiki-linux-static-aarch64
+          path: release-assets/linux-static-aarch64
 
       - uses: actions/download-artifact@v4
         with:
           name: mbta-wiki-egui-linux-glibc228
-          path: release-assets/linux-egui
+          path: release-assets/linux-egui-x86_64
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: mbta-wiki-egui-linux-aarch64-glibc228
+          path: release-assets/linux-egui-aarch64
 
       - uses: actions/download-artifact@v4
         with:
@@ -291,17 +361,23 @@ jobs:
             "release-assets/windows/MbtA-Wiki-Windows-x64-portable.zip"
             "release-assets/linux/MbtA-Wiki-Linux-amd64.deb"
             "release-assets/linux/MbtA-Wiki-Linux-x86_64-portable.tar.gz"
-            "release-assets/linux-egui/MbtA-Wiki-Linux-x86_64-egui-glibc228.tar.gz"
-            "release-assets/linux-static/MbtA-Wiki-Linux-x86_64-static.tar.gz"
+            "release-assets/linux-egui-x86_64/MbtA-Wiki-Linux-x86_64-egui-glibc228.tar.gz"
+            "release-assets/linux-egui-aarch64/MbtA-Wiki-Linux-aarch64-egui-glibc228.tar.gz"
+            "release-assets/linux-static-x86_64/MbtA-Wiki-Linux-x86_64-static.tar.gz"
+            "release-assets/linux-static-aarch64/MbtA-Wiki-Linux-aarch64-static.tar.gz"
+            "release-assets/cli-linux-x86_64/MbtA-Wiki-CLI-Linux-x86_64.tar.gz"
+            "release-assets/cli-linux-aarch64/MbtA-Wiki-CLI-Linux-aarch64.tar.gz"
           )
-          NOTES="MbtA Wiki 데스크톱 GUI + CLI/MCP (mbta-wiki) 통합 번들 (Linux & Windows).
+          NOTES="MbtA Wiki 데스크톱 GUI + CLI/MCP (mbta-wiki) 통합 번들 (Linux x86_64/aarch64 & Windows).
           - Windows / Ubuntu 22.04+ Linux: Tauri 데스크톱 GUI + mbta-wiki CLI/MCP 동봉
-          - 인트라넷·구형 리눅스 X11 네이티브 GUI(glibc 2.28 / WebKit·Chrome 불필요): MbtA-Wiki-Linux-x86_64-egui-glibc228.tar.gz
-          - 서버/헤드리스 리눅스(glibc·X11 불필요, 내장 웹 GUI): MbtA-Wiki-Linux-x86_64-static.tar.gz"
+          - 인트라넷·구형 리눅스 X11 네이티브 GUI(glibc 2.28 / WebKit·Chrome 불필요): MbtA-Wiki-Linux-{x86_64,aarch64}-egui-glibc228.tar.gz
+          - 서버/헤드리스 리눅스(glibc·X11 불필요, 내장 웹 GUI): MbtA-Wiki-Linux-{x86_64,aarch64}-static.tar.gz
+          - CLI/MCP 경량 번들: MbtA-Wiki-CLI-Linux-{x86_64,aarch64}.tar.gz
+          - 모든 Linux 번들에 Claude Code MCP 자동 등록 스크립트(install-wiki-mcp.sh) 포함"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${ASSETS[@]}" --clobber
           else
             gh release create "$TAG" "${ASSETS[@]}" \
-              --title "MbtA Wiki Desktop (Linux & Windows)" \
+              --title "MbtA Wiki Desktop (Linux x86_64/aarch64 & Windows)" \
               --notes "$NOTES"
           fi

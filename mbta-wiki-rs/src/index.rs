@@ -159,8 +159,8 @@ impl WikiIndex {
             if !f.rel_pred.is_empty() && !f.rel_target.is_empty() {
                 let resolved = store.resolve(&f.rel_target);
                 let (dst_name, status) = match resolved {
-                    Some((canon, _)) => (canon, "active"),
-                    None => (f.rel_target.clone(), "missing"),
+                    Some((canon, _)) => (canon, if ended != 0 { "ended" } else { "active" }),
+                    None => (f.rel_target.clone(), if ended != 0 { "ended" } else { "missing" }),
                 };
                 con.execute(
                     "INSERT OR REPLACE INTO wiki_edges(src_page, src_fact, predicate, dst_page, status) VALUES(?1,?2,?3,?4,?5)",
@@ -187,9 +187,10 @@ impl WikiIndex {
             .collect::<std::result::Result<Vec<_>, _>>()?;
         for (src_page, src_fact, pred, dst_page, old_status) in rows {
             let resolved = store.resolve(&dst_page);
+            let is_ended = old_status == "ended";
             let (new_dst, new_status) = match resolved {
-                Some((canon, _)) => (canon, "active"),
-                None => (dst_page.clone(), "missing"),
+                Some((canon, _)) => (canon, if is_ended { "ended" } else { "active" }),
+                None => (dst_page.clone(), if is_ended { "ended" } else { "missing" }),
             };
             if new_dst != dst_page || new_status != old_status {
                 con.execute(
