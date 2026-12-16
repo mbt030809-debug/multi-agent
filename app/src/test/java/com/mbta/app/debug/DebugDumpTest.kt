@@ -3,20 +3,12 @@ package com.mbta.app.debug
 import com.mbta.app.chat.DeferredRound
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.ChatMessage
-import com.mbta.app.model.FLOW_DONE
-import com.mbta.app.model.FLOW_FAILED
-import com.mbta.app.model.FLOW_RUNNING
-import com.mbta.app.model.FlowChart
-import com.mbta.app.model.FlowStep
-import com.mbta.app.model.FlowTask
 import com.mbta.app.model.MessageRole
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.long
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -25,9 +17,8 @@ import org.junit.Test
 class DebugDumpTest {
     private val secretChat = "SECRET-대화-내용-아주-길게-" + "x".repeat(300)
 
-    private fun main(chart: FlowChart? = null, limitAt: Long = 0L) = AgentSession(
+    private fun main() = AgentSession(
         id = "main0001-aaaa", title = "메인", workDir = "/p/app", isFolderMain = true, mainAiChosen = true,
-        flowChart = chart, limitResumeAt = limitAt, limitResumeTries = 1,
         messages = listOf(ChatMessage("m1", MessageRole.ASSISTANT, secretChat))
     )
 
@@ -56,30 +47,16 @@ class DebugDumpTest {
     }
 
     @Test
-    fun 서브가_응답_중이면_폴더_탭_마크가_WORKING_이고_그_단계는_RUNNING() {
-        val chart = FlowChart(steps = listOf(FlowStep("s1", "단계", tasks = listOf(FlowTask("sub00001", "t", FLOW_DONE, "r1")))))
-        val d = buildDump(input(listOf(main(chart), sub("sub00001")), sending = setOf("sub00001")))
+    fun 서브가_응답_중이면_폴더_탭_마크가_WORKING() {
+        val d = buildDump(input(listOf(main(), sub("sub00001")), sending = setOf("sub00001")))
         val f = d.folder0()
         assertEquals("WORKING", f["tabMark"]!!.jsonArray[0].jsonPrimitive.content)
-        assertEquals("RUNNING", f["flow"]!!.jsonObject["steps"]!!.jsonArray[0].jsonObject["status"]!!.jsonPrimitive.content)
     }
 
     @Test
     fun 메인이_계획_중이면_서브가_쉬어도_탭_마크에_메인이_들어간다() {
         val d = buildDump(input(listOf(main(), sub("sub00001")), sending = setOf("main0001-aaaa")))
         assertEquals("WORKING", d.folder0()["tabMark"]!!.jsonArray[0].jsonPrimitive.content)
-    }
-
-    @Test
-    fun 한도_재개_예약과_흐름도_기록이_덤프에_나온다() {
-        val chart = FlowChart(steps = listOf(FlowStep("s1", "한도", tasks = listOf(FlowTask("sub00001", "t", FLOW_FAILED, "run-1234567890", resumeAt = 777L)))), updatedAt = 9L)
-        val f = buildDump(input(listOf(main(chart, limitAt = 555L), sub("sub00001")))).folder0()
-        assertEquals(555L, f["limitResumeAt"]!!.jsonPrimitive.long)
-        assertEquals(1, f["limitResumeTries"]!!.jsonPrimitive.int)
-        val task = f["flow"]!!.jsonObject["steps"]!!.jsonArray[0].jsonObject["tasks"]!!.jsonArray[0].jsonObject
-        assertEquals(777L, task["resumeAt"]!!.jsonPrimitive.long)
-        assertEquals("failed", task["status"]!!.jsonPrimitive.content)
-        assertEquals("ATTENTION", f["flow"]!!.jsonObject["steps"]!!.jsonArray[0].jsonObject["status"]!!.jsonPrimitive.content)
     }
 
     @Test

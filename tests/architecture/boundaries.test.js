@@ -114,7 +114,7 @@ test('오케 v2 패키지는 정해진 연결 지점에서만 import 됨 (ChatEn
     'ui/MainScreen.kt',           // 엔진 생성과 화면 창구 (생성 지점은 이 파일 한 곳)
     'data/OrchStore.kt',          // 저장 인터페이스가 이벤트 타입을 씀
     'debug/RouteProbeCommand.kt', // adb 라우터 측정
-    'debug/DebugCommands.kt',     // adb v2-on·v2-off·v2-status
+    'debug/DebugCommands.kt',     // adb v2-status
   ];
   const hits = [];
   const walk = fs.readdirSync(ROOT, { recursive: true }).filter(n => n.endsWith('.kt'));

@@ -3,7 +3,6 @@ package com.mbta.app.model
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.ChatMessage
 import com.mbta.app.model.MessageRole
-import com.mbta.app.model.SubagentRun
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -29,10 +28,9 @@ class InterruptedMessagesTest {
         assertSame(waiting, InterruptedMessages.interrupt(waiting, InterruptedMessages.RESTARTED, "note"))
     }
 
-    private fun session(vararg contents: Pair<MessageRole, String>, runs: List<SubagentRun> = emptyList()) = AgentSession(
+    private fun session(vararg contents: Pair<MessageRole, String>) = AgentSession(
         id = "s", projectId = "p", title = "t",
-        messages = contents.mapIndexed { i, (role, text) -> ChatMessage(id = "m$i", role = role, content = text) },
-        subagentRuns = runs
+        messages = contents.mapIndexed { i, (role, text) -> ChatMessage(id = "m$i", role = role, content = text) }
     )
 
     @Test
@@ -55,16 +53,14 @@ class InterruptedMessagesTest {
     }
 
     @Test
-    fun interruptsOnlyCurrentTurnAndRunningSubs() {
+    fun interruptsOnlyCurrentTurn() {
         val s = session(
             MessageRole.USER to "q1", MessageRole.ASSISTANT to "⏳ 작업 중...",
-            MessageRole.USER to "q2", MessageRole.ASSISTANT to "⏳ 메인이 작업을 판단하는 중...",
-            runs = listOf(SubagentRun("a", "s1", "p", status = "running"), SubagentRun("b", "s2", "p", status = "done"))
+            MessageRole.USER to "q2", MessageRole.ASSISTANT to "⏳ 메인이 작업을 판단하는 중..."
         )
         val out = InterruptedMessages.interrupt(s, "중단", "note")
         assertEquals("⏳ 작업 중...", out.messages[1].content)
         assertEquals("중단", out.messages[3].content)
-        assertEquals(listOf("cancelled", "done"), out.subagentRuns.map { it.status })
     }
 
     @Test

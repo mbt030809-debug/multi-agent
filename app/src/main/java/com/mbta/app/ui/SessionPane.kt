@@ -364,11 +364,6 @@ fun SessionPane(
     /** 웹이 작업 중일 때의 상태(JSON). 아니면 null */
     webActivity: String? = null,
     onWebQuestionClosed: () -> Unit = {},
-    /** 폴더 메인창에서 답할 서브 세션의 질문(웹 카드 JSON 또는 `<<ASK>>` JSON). 없으면 null */
-    workerQuestion: String? = null,
-    workerQuestionTitle: String = "",
-    /** 서브 질문의 답: 마지막 질문 제목, 고른 번호, 직접 입력, 보낼 글(모은 답 포함), 결과 콜백. 메인 AI 를 거치지 않음 */
-    onWorkerAnswer: ((String, List<Int>, String, String, (Boolean) -> Unit) -> Unit)? = null,
     /** 다시 켠 리모트 세션의 원격 주소가 바뀌었을 때 (Antigravity) */
     onWebUrlChanged: (String) -> Unit = {},
     onCancelSending: () -> Unit = {},
@@ -391,8 +386,6 @@ fun SessionPane(
     compactingSince: Long = 0L,
     /** 오케 버튼·/orchestrate: 이 세션의 폴더를 오케로(이미 오케면 메인창 열기). 없으면 예전 서브 연결 창 */
     onMakeFolderOrch: (() -> Unit)? = null,
-    /** 오케 서브 화면: 채팅 입력창을 숨기고 질문이 있을 때만 질문창을 보임 (채팅은 메인만) */
-    chatLocked: Boolean = false,
     onToggleSkipPermissions: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -843,14 +836,6 @@ fun SessionPane(
                 }
             }
         } else {
-            val activeFolderPlanMsgId = remember(session.messages) {
-                val lastPlanMsg = session.messages.lastOrNull { m ->
-                    m.role == MessageRole.ASSISTANT &&
-                        com.mbta.app.orch.FolderPlanCodec.extract(m.content).first != null
-                }
-                val plan = lastPlanMsg?.let { com.mbta.app.orch.FolderPlanCodec.extract(it.content).first }
-                if (plan != null && com.mbta.app.orch.activePlanForDisplay(plan) != null) lastPlanMsg.id else null
-            }
             LazyColumn(
                 state = listState,
                 reverseLayout = true,
@@ -919,7 +904,6 @@ fun SessionPane(
                         fontScale = zoomScale,
                         isStreaming = isSending && msg.id == lastMsgId && msg.role == MessageRole.ASSISTANT,
                         isLastMessage = msg.id == lastMsgId,
-                        showFolderPlan = msg.id == activeFolderPlanMsgId,
                         onRetryLast = onRetryLast,
                         onQuoteToInput = { quoted ->
                             restoreMessageToInput(quoted)
@@ -1269,14 +1253,10 @@ fun SessionPane(
 
             val lastMsg = session.messages.lastOrNull()
             QuestionDismissals.load(context)
-            var workerLater by remember(session.id) { mutableStateOf("") }
-            val workerMode = webQuestion == null && workerQuestion != null && onWorkerAnswer != null && workerQuestion != workerLater
             val a2uiRenderOn = com.mbta.app.data.AppPrefs.isA2UiRenderEnabled(context)
-            val detectedQuestion = remember(webQuestion, workerQuestion, workerLater, lastMsg?.id, lastMsg?.content, isSending, dismissedQuestionMsgId, askStep, a2uiRenderOn) {
+            val detectedQuestion = remember(webQuestion, lastMsg?.id, lastMsg?.content, isSending, dismissedQuestionMsgId, askStep, a2uiRenderOn) {
                 if (webQuestion != null) {
                     parseAskMarker(withAskMarker("", webQuestion))
-                } else if (workerMode && workerQuestion != null) {
-                    parseAskMarker(withAskMarker("", workerQuestion), askStep)
                 } else if (lastMsg == null || lastMsg.role != MessageRole.ASSISTANT || lastMsg.isError) {
                     null
                 } else if (a2uiRenderOn && com.mbta.app.chat.A2UiParser.hasA2UiBlock(lastMsg.content)) {
@@ -1588,7 +1568,7 @@ fun SessionPane(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = if (detectedQuestion.isPermission) "⚠️ 권한 · 실행 확인" else if (workerMode) "📋 서브 질문 · $workerQuestionTitle" else "📋 AI 질문 답변",
+                                    text = if (detectedQuestion.isPermission) "⚠️ 권한 · 실행 확인" else "📋 AI 질문 답변",
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = if (detectedQuestion.isPermission) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
@@ -1606,10 +1586,7 @@ fun SessionPane(
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                                         onClick = {
                                             expandedQuestionMsgId = null
-                                            if (workerMode) {
-                                                // 나중에 답함: 이 질문은 접어 두고 서브 세션 화면에서 답할 수 있음
-                                                workerLater = workerQuestion.orEmpty()
-                                            } else if (!detectedQuestion.webCard) {
+                                            if (!detectedQuestion.webCard) {
                                                 dismissedQuestionMsgId = questionKey
                                                 QuestionDismissals.add(context, lastMsg?.id.orEmpty())
                                             }
@@ -1625,7 +1602,7 @@ fun SessionPane(
                                         ) { Text("열기") }
                                     } else {
                                         val canSubmitAnswer = selectedOpts.isNotEmpty() || customAnswer.isNotBlank()
-                                        val showDualAskSend = session.isFolderMain && !workerMode && !detectedQuestion.webCard &&
+                                        val showDualAskSend = session.isFolderMain && !detectedQuestion.webCard &&
                                             detectedQuestion.step >= detectedQuestion.total - 1
                                         fun submitAskAnswer(deliver: (String) -> Unit) {
                                             val chosenText = selectedOpts.sorted().mapNotNull { detectedQuestion.options.getOrNull(it) }
@@ -1643,14 +1620,9 @@ fun SessionPane(
                                                     append(customAnswer.trim())
                                                 }
                                             }.trim()
-                                            if (!detectedQuestion.webCard && !workerMode) dismissedQuestionMsgId = questionKey
+                                            if (!detectedQuestion.webCard) dismissedQuestionMsgId = questionKey
                                             expandedQuestionMsgId = null
-                                            if (workerMode && detectedQuestion.webCard) {
-                                                // 서브의 웹 질문 카드: 그 서브의 카드로 바로 보냄 (메인 AI 를 거치지 않음)
-                                                onWorkerAnswer?.invoke(detectedQuestion.title, selectedOpts.sorted(), customAnswer.trim(), "") { ok ->
-                                                    if (!ok) expandedQuestionMsgId = questionKey
-                                                }
-                                            } else if (detectedQuestion.webCard && connection != null) {
+                                            if (detectedQuestion.webCard && connection != null) {
                                                 // 웹 화면의 질문 카드에서 직접 선택/입력 (원본이 답을 기다리며 멈춰 있음)
                                                 val webKey = com.mbta.app.model.webSessionKey(connection.id, session.id)
                                                 val idxs = selectedOpts.sorted()
@@ -1674,12 +1646,7 @@ fun SessionPane(
                                                     (askAnswers + "▪ ${detectedQuestion.title}\n→ $replyBody").joinToString("\n\n")
                                                 } else replyBody
                                                 askAnswers.clear()
-                                                if (workerMode) {
-                                                    askStep = 0
-                                                    onWorkerAnswer?.invoke(detectedQuestion.title, selectedOpts.sorted(), customAnswer.trim(), all) { ok ->
-                                                        if (!ok) expandedQuestionMsgId = questionKey
-                                                    }
-                                                } else deliver(all)
+                                                deliver(all)
                                             }
                                         }
                                         if (showDualAskSend) {
@@ -1803,7 +1770,7 @@ fun SessionPane(
                     }
                 }
             }
-            if (!questionPanelOpen && !chatLocked) {
+            if (!questionPanelOpen) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2343,7 +2310,6 @@ private fun ChatBubble(
     fontScale: Float = 1f,
     isStreaming: Boolean = false,
     isLastMessage: Boolean = false,
-    showFolderPlan: Boolean = false,
     onRetryLast: () -> Unit,
     onQuoteToInput: (String) -> Unit = {},
     onA2UiAction: (String) -> Unit = {},
@@ -2672,19 +2638,7 @@ private fun ChatBubble(
                                     bodyLines.joinToString("\n").trim() to foundStatus
                                 }
                             }
-                            val (folderPlan, cleanBody) = remember(displayBody) {
-                                com.mbta.app.orch.FolderPlanCodec.extract(displayBody)
-                            }
-                            val activePlan = remember(folderPlan, showFolderPlan) {
-                                if (showFolderPlan) folderPlan?.let { com.mbta.app.orch.activePlanForDisplay(it) } else null
-                            }
-                            if (activePlan != null) {
-                                FolderPlanCard(
-                                    plan = activePlan,
-                                    onStop = onStopSending
-                                )
-                                if (cleanBody.isNotEmpty()) Spacer(modifier = Modifier.height(6.dp))
-                            }
+                            val cleanBody = displayBody
                             val progressSection = remember(cleanBody) { CollapsibleMessageParser.parseProgressLog(cleanBody) }
                             if (progressSection != null) {
                                 if (progressSection.prefixText.isNotEmpty()) {
@@ -2905,95 +2859,4 @@ private fun Modifier.softTapEffect(color: androidx.compose.ui.graphics.Color, on
                 }
             }
         }
-}
-
-@Composable
-private fun FolderPlanCard(
-    plan: com.mbta.app.orch.FolderPlanView,
-    onStop: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = when (plan.state) {
-                        "running" -> "🔄 세션별 동시 실행 중"
-                        "cancelled" -> "⛔ 중단됨"
-                        else -> "✅ 배분 작업 완료"
-                    },
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                if (plan.state == "running") {
-                    Text(
-                        text = "전체 정지",
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.clickable { onStop() }
-                    )
-                }
-            }
-            if (plan.summary.isNotBlank()) {
-                Text(
-                    text = plan.summary,
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            plan.items.forEach { item ->
-                val icon = when (item.status) {
-                    "running" -> "🔄"
-                    "done" -> "✅"
-                    "error" -> "❌"
-                    "cancelled" -> "⛔"
-                    else -> "⏳"
-                }
-                Surface(
-                    shape = RoundedCornerShape(7.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "$icon [${item.role}] ${item.title}",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = item.aiLabel,
-                                fontSize = 9.5.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Text(
-                            text = item.task,
-                            fontSize = 10.5.sp,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-        }
-    }
 }

@@ -41,13 +41,7 @@ interface ChatEnv {
     suspend fun insertWhileAnswering(key: String, kind: ConnectionKind, text: String): Boolean = false
     /** 브리지(CLI·원격) 쪽 세션 취소 */
     suspend fun cancelBridgeSession(sessionId: String)
-    /** 일시 오류 자동 재시도 설정 */
-    /** 폴더 기반 오케스트레이션(폴더 메인 세션 → 같은 폴더 하위 세션 배분) 실행 */
-    fun startFolderOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String) {}
-    /** 폴더 메인 세션 정지 시 같은 폴더의 실행 중인 하위 세션도 함께 정지 */
-    fun cancelFolderOrchestration(session: AgentSession) {}
 
-    /** 자동 재시도 전 대기 시간(ms) */
     /** 웹 중지 뒤 대기열 전송 전 대기 시간(ms) */
     val webCancelDelayMs: Long get() = 1200L
     /** 작업 폴더의 프로젝트 규칙 파일(CLAUDE.md/GEMINI.md 등) 읽기 */

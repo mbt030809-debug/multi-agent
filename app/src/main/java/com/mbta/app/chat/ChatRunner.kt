@@ -1,6 +1,5 @@
 package com.mbta.app.chat
 
-import com.mbta.app.model.isOrchSub
 import com.mbta.app.model.InterruptedMessages
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Mutex
@@ -29,7 +28,7 @@ import java.util.UUID
 
 /**
  * 일반 대화 실행: 전송·대기열·중지·자동 재시도·알림.
- * 화면 값과 안드로이드 기능은 [ChatEnv] 로만 받는다. 폴더 오케 분기는 [ChatEnv.startFolderOrchestration] 로 넘긴다.
+ * 화면 값과 안드로이드 기능은 [ChatEnv] 로만 받는다. 폴더 오케 v2 분기는 [ChatEnv.orchV2] 로 넘긴다.
  */
 class ChatRunner(
     private val repo: SessionRepository,
@@ -56,7 +55,7 @@ class ChatRunner(
     private suspend fun interrupt(sessionId: String, conn: AiConnection, textRaw: String, text: String) {
         val session = repo.sessions.find { it.id == sessionId } ?: return
         val run = state.liveWebRuns[sessionId]
-        if (state.sendingMap[sessionId] == true && run != null && !session.isOrchestration && !text.startsWith("@")) {
+        if (state.sendingMap[sessionId] == true && run != null && !text.startsWith("@")) {
             // 질문 중에는 끼워넣지 않고 보관. 답은 질문창에서만
             if (state.webQuestionMap[sessionId] != null) {
                 hold(sessionId, textRaw)
@@ -145,14 +144,10 @@ class ChatRunner(
             sendNextInQueue(session.id, conn)
             return
         }
-        if (!directMain && session.isFolderMain && !text.startsWith("@")) {
-            env.startFolderOrchestration(session, conn, textRaw, text)
-            return
-        }
         sendGeneral(session, conn, textRaw, text)
     }
 
-    /** 대기열에서 이미 꺼낸 글을 보냄 (남은 대기열 뒤로 다시 줄 세우지 않음). 오케의 대기열 처리(OrchEnv.sendNextQueued)가 씀 */
+    /** 대기열에서 이미 꺼낸 글을 보냄 (남은 대기열 뒤로 다시 줄 세우지 않음) */
     fun sendQueued(session: AgentSession, conn: AiConnection, textRaw: String) = sendInternal(session, conn, textRaw, afterQueue = false)
 
     fun queueOf(sessionId: String): List<String> =
@@ -317,7 +312,6 @@ class ChatRunner(
             effort = session.selectedEffort,
             skipPermissions = session.skipPermissions,
             requestId = requestId,
-            noShip = isOrchSub(session, repo.sessions),
             newConversation = fresh
         )
 
@@ -662,8 +656,6 @@ class ChatRunner(
                 return@launch
             }
             val shown = when {
-                // 폴더 메인의 답은 배분 JSON: 원문을 그대로 보이지 않고 직접 답·요약만. 서브에게 보내려던 배분이면 못 보냈음을 알림
-                error == null && session.isFolderMain -> folderMainReattachText(reply.text)
                 error == null -> reply.text.ifBlank { "(응답 없음)" }
                 // 브릿지가 작업을 잃은 경우(브릿지 재시작·만료 등)에는 다시 보내도록 안내
                 error.contains("job not found", ignoreCase = true) -> "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요."
@@ -727,18 +719,12 @@ class ChatRunner(
         var bridgeCancel: Job? = null
         val cancelledJob = state.activeJobs.remove(session.id)
         cancelledJob?.cancel()
-        session.subagentRuns.filter { it.status == "running" }.forEach { run ->
-            state.subagentJobsMap.remove(run.id)?.cancel()
-        }
         state.sendingMap[session.id] = false
         if (conn.usesHiddenWebBridge()) {
             val cancelKey = webSessionKey(conn.id, session.id)
             env.cancelWebRequest(cancelKey)
         } else if (conn.kind == ConnectionKind.REMOTE_CONTROL || conn.kind == ConnectionKind.TERMUX_CLI) {
             bridgeCancel = scope.launch { env.cancelBridgeSession(session.id) }
-        }
-        if (session.isFolderMain) {
-            env.cancelFolderOrchestration(session)
         }
         repo.update { list ->
             list.map { s ->
@@ -866,14 +852,3 @@ internal fun isTransientReattachError(error: String): Boolean =
     error.contains("상태 조회가 연속", ignoreCase = true) ||
         error.contains("연결할 수 없습니다", ignoreCase = true) ||
         error.contains("(connection)", ignoreCase = true)
-
-/**
- * 앱이 다시 켜진 뒤 되받은 폴더 메인의 답을 화면에 둘 글로.
- * 배분 JSON 이 아니면 그대로, 직접 답이면 그 글, 서브에게 나누려던 배분이면 못 보냈다는 안내와 요약(원문 JSON 은 안 보임)
- */
-internal fun folderMainReattachText(raw: String): String {
-    val plan = readablePlanReply(raw) ?: return raw.ifBlank { "(응답 없음)" }
-    if (!plan.hasAssignments) return plan.text.ifBlank { "(응답 없음)" }
-    return "⚠️ 앱이 다시 시작되는 사이 도착한 메인의 배분이라 서브에게 보내지 못했습니다. 같은 지시를 다시 보내 주세요." +
-        plan.text.takeIf { it.isNotBlank() }?.let { "\n\n$it" }.orEmpty()
-}

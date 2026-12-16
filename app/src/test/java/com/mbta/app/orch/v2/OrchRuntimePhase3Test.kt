@@ -42,7 +42,6 @@ private class P3MemStore : OrchStore {
 
 private class P3FakeHost : OrchV2Host {
     val notices = Collections.synchronizedList(ArrayList<String>())
-    override fun v2Allowed(): Boolean = true
     override fun session(folderSessionId: String): AgentSession? = null
     override fun appendUser(folderSessionId: String, text: String) {}
     override fun appendAssistant(folderSessionId: String, text: String) {}
@@ -218,10 +217,8 @@ class OrchRuntimePhase3Test {
     }
 
     @Test
-    fun orchV2EngineAcceptsFolderMainWithoutHiddenFlagAndRespectsToggle() {
-        var allowed = true
+    fun orchV2EngineAcceptsFolderMainOnly() {
         val host = object : OrchV2Host {
-            override fun v2Allowed(): Boolean = allowed
             override fun session(folderSessionId: String): AgentSession? = null
             override fun appendUser(folderSessionId: String, text: String) {}
             override fun appendAssistant(folderSessionId: String, text: String) {}
@@ -254,16 +251,13 @@ class OrchRuntimePhase3Test {
                 gateway = fakeGateway,
                 scope = sc,
             )
-            val folderMain = AgentSession(id = "fm1", title = "메인", isFolderMain = true, orchV2 = false)
-            val regular = AgentSession(id = "s1", title = "일반", isFolderMain = false, orchV2 = true)
+            val folderMain = AgentSession(id = "fm1", title = "메인", isFolderMain = true)
+            val regular = AgentSession(id = "s1", title = "일반", isFolderMain = false)
 
-            assertTrue("숨겨진 v2-on 플래그 없이도 폴더 메인 수락", engine.accepts(folderMain))
+            assertTrue("폴더 메인 수락", engine.accepts(folderMain))
             assertTrue("일반 세션은 v2 대상 아님", !engine.accepts(regular))
             assertEquals(null, engine.statusSummary("fm1"))
             assertEquals(null, engine.overallStatusSummary())
-
-            allowed = false
-            assertTrue("설정에서 끄면 v1 폴백을 위해 false", !engine.accepts(folderMain))
         } finally {
             sc.cancel()
         }
@@ -419,7 +413,6 @@ class OrchRuntimePhase3Test {
         val store = P3MemStore()
         val said = Collections.synchronizedList(ArrayList<String>())
         val host = object : OrchV2Host {
-            override fun v2Allowed(): Boolean = true
             override fun session(folderSessionId: String): AgentSession? = null
             override fun appendUser(folderSessionId: String, text: String) {}
             override fun appendAssistant(folderSessionId: String, text: String) { said.add(text) }
@@ -701,7 +694,6 @@ class OrchRuntimePhase3Test {
         val mainRelease = CompletableDeferred<Unit>()
         val stateChanges = java.util.concurrent.atomic.AtomicInteger(0)
         val host = object : OrchV2Host {
-            override fun v2Allowed(): Boolean = true
             override fun session(folderSessionId: String): AgentSession? = null
             override fun appendUser(folderSessionId: String, text: String) {}
             override fun appendAssistant(folderSessionId: String, text: String) {}
@@ -769,7 +761,6 @@ class OrchRuntimePhase3Test {
         val routerRelease = CompletableDeferred<Unit>()
         val stateChanges = java.util.concurrent.atomic.AtomicInteger(0)
         val host = object : OrchV2Host {
-            override fun v2Allowed(): Boolean = true
             override fun session(folderSessionId: String): AgentSession? = null
             override fun appendUser(folderSessionId: String, text: String) {}
             override fun appendAssistant(folderSessionId: String, text: String) {}

@@ -16,19 +16,10 @@ object AppPrefs {
     private const val KEY_IDLE_COMPACT_ENABLED = "idle_compact_enabled"
     private const val KEY_IDLE_COMPACT_MINUTES = "idle_compact_minutes"
     private const val KEY_IDLE_COMPACT_MIN_TOKENS_K = "idle_compact_min_tokens_k"
-    private const val KEY_FLOW_COLLAPSED = "flow_chart_collapsed_folders"
     /** 개발자 · adb 진단 켜짐 키 (진단 장치가 값 변화를 바로 알아챔) */
     const val KEY_DEBUG_DIAG = "debug_adb_diag"
-    /** 오케 v2 전체 허용 (기본 켜짐, 설정 화면에서 꺼서 기존 v1 폴백 가능) */
-    const val KEY_ORCH_V2_ALLOWED = "orch_v2_allowed"
 
     /** 새 Gemini 세션을 만들 때 '태스크' 로 시작하기로 고른 세션 ID 들 */
-    /** 프로젝트 흐름 차트를 접어 둔 폴더들 */
-    fun flowCollapsedFolders(context: Context): Set<String> =
-        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getStringSet(KEY_FLOW_COLLAPSED, emptySet()).orEmpty().toSet()
-    fun setFlowCollapsedFolders(context: Context, folders: Set<String>) {
-        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putStringSet(KEY_FLOW_COLLAPSED, folders).apply()
-    }
 
     fun isGeminiTaskSession(context: Context, sessionId: String): Boolean =
         sessionId.isNotBlank() && context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
@@ -103,12 +94,6 @@ object AppPrefs {
     /** 유휴 자동 컴팩트 최소 컨텍스트 크기(토큰 단위, 0이면 크기 제한 없음) */
     fun getIdleCompactMinTokens(context: Context): Long =
         getIdleCompactMinTokensK(context).toLong() * 1_000L
-
-    fun isOrchV2Allowed(context: Context): Boolean =
-        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ORCH_V2_ALLOWED, true)
-    fun setOrchV2Allowed(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ORCH_V2_ALLOWED, enabled).apply()
-    }
 
     /** 오케 v2 트랙·역할별 워커 연결/모델 슬롯 (빈 문자열이면 폴더 메인 연결·모델을 따름) */
     const val ORCH_V2_SLOT_TRACK_FAST = "track_fast"

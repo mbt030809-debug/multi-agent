@@ -164,11 +164,11 @@ class ChatRunnerTest {
 
     @Test
     fun acceptingFolderMainGoesToEntryEvenWhileBusy() = runBlocking {
-        val folder = AgentSession(id = "s", projectId = "p", title = "t", connectionId = api.id, isFolderMain = true, orchV2 = true)
+        val folder = AgentSession(id = "s", projectId = "p", title = "t", connectionId = api.id, isFolderMain = true)
         val f = Fixture(this, api, initial = folder)
         val got = mutableListOf<String>()
         f.env.v2 = object : com.mbta.app.chat.v2.OrchV2Entry {
-            override fun accepts(session: AgentSession): Boolean = session.isFolderMain && session.orchV2
+            override fun accepts(session: AgentSession): Boolean = session.isFolderMain
             override fun submit(session: AgentSession, conn: AiConnection, textRaw: String) { got += textRaw }
         }
         f.state.sendingMap["s"] = true // 응답 중이어도 v2 는 기다리지 않음
@@ -833,8 +833,6 @@ class ChatRunnerTest {
         state.unreadDoneSessions["s"] = true
         val waiting = kotlinx.coroutines.Job()
         state.pendingSendNow["s"] = waiting
-        state.folderActiveWorkerIds["s"] = setOf("w")
-        state.folderActiveWorkerIds["m"] = setOf("s", "w")
         state.sendingMap["다른"] = true
         state.forgetSession("s")
         assertTrue(job.isCancelled)
@@ -846,8 +844,6 @@ class ChatRunnerTest {
         assertFalse(state.unreadDoneSessions.containsKey("s"))
         assertTrue(waiting.isCancelled)
         assertFalse(state.pendingSendNow.containsKey("s"))
-        assertFalse(state.folderActiveWorkerIds.containsKey("s"))
-        assertEquals(setOf("w"), state.folderActiveWorkerIds["m"])
         assertEquals(true, state.sendingMap["다른"])
     }
 
@@ -1133,11 +1129,11 @@ class ChatRunnerTest {
 
     @Test
     fun sendDirectOnFolderMainSkipsOrchestrationAndSendsDirectly() = runBlocking {
-        val folder = AgentSession(id = "s", projectId = "p", title = "메인", connectionId = api.id, isFolderMain = true, orchV2 = true)
+        val folder = AgentSession(id = "s", projectId = "p", title = "메인", connectionId = api.id, isFolderMain = true)
         val f = Fixture(this, api, initial = folder)
         val v2Calls = mutableListOf<String>()
         f.env.v2 = object : com.mbta.app.chat.v2.OrchV2Entry {
-            override fun accepts(session: AgentSession): Boolean = session.isFolderMain && session.orchV2
+            override fun accepts(session: AgentSession): Boolean = session.isFolderMain
             override fun submit(session: AgentSession, conn: AiConnection, textRaw: String) { v2Calls += textRaw }
         }
         f.runner.sendDirect(f.session, api, "직접 질문")

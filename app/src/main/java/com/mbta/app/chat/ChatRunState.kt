@@ -66,8 +66,6 @@ class ChatRunState {
     val activeJobs = mutableStateMapOf<String, Job>()
     /** 서브 실행 작업 (실행 id 별) */
     val subagentJobsMap = mutableStateMapOf<String, Job>()
-    /** 폴더 오케스트레이션 실행 중인 하위 세션 ID 집합 (메인 세션 ID -> 하위 세션 ID 집합) */
-    val folderActiveWorkerIds = mutableStateMapOf<String, Set<String>>()
     /** 웹 AI 의 질문 카드 (세션별 카드 JSON) */
     val webQuestionMap = mutableStateMapOf<String, String>()
     /** 웹이 작업 중인 세션과 그 상태(JSON). 화면에 보이는 세션만 갱신 */
@@ -90,20 +88,17 @@ class ChatRunState {
         sendNowLocks.remove(id)
         globalRulesSent.remove(id)
         wikiHinted.remove(id)
-        folderActiveWorkerIds.remove(id)
         removeDeferredOf(id)
         // 지워진 세션이 대기 서브였던 보관 라운드는 그 서브를 실패로 두고 이어 감
         deferredRounds.values.filter { id in it.pending }.map { it.mainId }.distinct()
             .forEach { main -> settleDeferred(main, id, "(서브 세션이 삭제되었습니다.)", failed = true) }
-        // 다른 폴더 오케의 참여 서브 목록에서도 뺌
-        folderActiveWorkerIds.entries.filter { id in it.value }.forEach { (main, ids) -> folderActiveWorkerIds[main] = ids - id }
     }
 }
 
 /**
  * 질문 대기 서브가 있어 취합을 미룬 한 라운드.
  * [results]: 이미 끝난 서브 id → 결과(질문 대기가 풀리면 여기에 더해 감), [failed]: 그 중 실패한 서브, [pending]: 질문 답을 기다리는 서브,
- * [text]: 원래 지시, [planBlock]: 메인창 카드(`FolderPlanCodec.encode`)
+ * [text]: 원래 지시, [planBlock]: 메인창 카드 문자열
  */
 data class DeferredRound(
     /** 보관 id (그 라운드 메인 진행 글의 id) */

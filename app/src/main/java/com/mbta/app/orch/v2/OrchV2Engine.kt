@@ -123,7 +123,6 @@ private class GatewayMainPort(
 
 /**
  * 오케 v2 진입점 (폴더 메인 세션마다 런타임 하나). 채팅 쪽은 [OrchV2Entry] 만 안다.
- * 켜는 조건: 폴더 메인 세션 + 전체 허용 스위치 참 (기본 켜짐, 설정 화면에서 끄면 v1 폴백).
  */
 class OrchV2Engine(
     private val baseDir: File,
@@ -142,8 +141,7 @@ class OrchV2Engine(
         latest = this
     }
 
-    override fun accepts(session: AgentSession): Boolean =
-        session.isFolderMain && host.v2Allowed()
+    override fun accepts(session: AgentSession): Boolean = session.isFolderMain
 
     override fun submit(session: AgentSession, conn: AiConnection, textRaw: String) {
         val rt = synchronized(this) {

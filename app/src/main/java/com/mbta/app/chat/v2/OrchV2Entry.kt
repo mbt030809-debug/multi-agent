@@ -5,10 +5,10 @@ import com.mbta.app.model.AgentSession
 
 /**
  * 오케 v2 진입점 (채팅 쪽 인터페이스). [com.mbta.app.chat.ChatRunner.send] 의 분기 한 곳만 이 인터페이스를 부른다.
- * 구현은 orch/v2 의 [com.mbta.app.orch.v2.OrchV2Engine]. 기능 플래그가 꺼져 있으면 [accepts] 가 false 라서 기존 경로를 탄다.
+ * 구현은 orch/v2 의 [com.mbta.app.orch.v2.OrchV2Engine].
  */
 interface OrchV2Entry {
-    /** 이 메시지를 v2 가 맡을지 (폴더 메인 세션 + 전체 허용 스위치 켜짐) */
+    /** 이 메시지를 v2 가 맡을지 (폴더 메인 세션 여부) */
     fun accepts(session: AgentSession): Boolean
     /** 사용자 메시지를 넘긴다. 응답 중이어도 받는다(메인이 기다리지 않음) */
     fun submit(session: AgentSession, conn: AiConnection, textRaw: String)
@@ -68,8 +68,6 @@ data class OrchV2ContractSnapshot(
 
 /** 화면이 채우는 창구: 설정 읽기, 세션 읽기·말풍선 추가·고정 알림. 오케 v2 는 화면 객체를 직접 모른다 */
 interface OrchV2Host {
-    /** 전체 허용 스위치 (설정 화면에서 켜고 끔, 기본 켜짐) */
-    fun v2Allowed(): Boolean
     fun session(folderSessionId: String): AgentSession?
     fun appendUser(folderSessionId: String, text: String)
     fun appendAssistant(folderSessionId: String, text: String)

@@ -41,7 +41,6 @@ private class MemStore : OrchStore {
 private class FakeHost : OrchV2Host {
     val assistant = Collections.synchronizedList(ArrayList<String>())
     val notices = Collections.synchronizedList(ArrayList<String>())
-    override fun v2Allowed(): Boolean = true
     override fun session(folderSessionId: String): AgentSession? = null
     override fun appendUser(folderSessionId: String, text: String) {}
     override fun appendAssistant(folderSessionId: String, text: String) { assistant.add(text) }

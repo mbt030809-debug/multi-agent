@@ -1,4 +1,4 @@
-"""브리지 프롬프트 오주입 분리 플래그(no_ship_text_rule, disable_ask_and_wiki) 테스트."""
+"""브리지 프롬프트 주입 분리 플래그(disable_ask_and_wiki) 및 no_ship 도구 차단 테스트."""
 import importlib.util
 import json
 import os
@@ -31,7 +31,7 @@ def _opencode_ok_proc(result_text='{"status":"done"}'):
 
 
 class PromptInjectionFlagsTest(unittest.TestCase):
-    def test_claude_default_keeps_v1_behavior(self):
+    def test_claude_default_keeps_ask_wiki_and_disallowed_tools_without_v1_rule(self):
         captured = {}
 
         def fake_run_cli(cmd, **kwargs):
@@ -55,12 +55,14 @@ class PromptInjectionFlagsTest(unittest.TestCase):
         sys_prompt = cmd[cmd.index("--append-system-prompt") + 1]
         self.assertIn(bridge.ASK_SYSTEM_PROMPT, sys_prompt)
         self.assertIn("extra", sys_prompt)
-        self.assertIn(bridge.NO_SHIP_RULE, sys_prompt)
+        self.assertNotIn("[오케 서브 규칙]", sys_prompt)
         self.assertIn("--mcp-config", cmd)
         self.assertIn("--disallowedTools", cmd)
+        for tool in bridge.NO_SHIP_TOOLS:
+            self.assertIn(tool, cmd)
         self.assertIn("<<ASK>>", body["response"])
 
-    def test_claude_no_ship_text_rule_false_omits_text_but_keeps_disallowed_tools(self):
+    def test_claude_no_ship_keeps_disallowed_tools_with_v2_worker_prompt(self):
         captured = {}
 
         def fake_run_cli(cmd, **kwargs):
@@ -73,14 +75,13 @@ class PromptInjectionFlagsTest(unittest.TestCase):
                 "prompt": "hello",
                 "system_prompt": "v2-worker",
                 "no_ship": True,
-                "no_ship_text_rule": False,
                 "request_id": "req-claude-no-text",
             })
 
         self.assertEqual(code, 200)
         cmd = captured["cmd"]
         sys_prompt = cmd[cmd.index("--append-system-prompt") + 1]
-        self.assertNotIn(bridge.NO_SHIP_RULE, sys_prompt)
+        self.assertNotIn("[오케 서브 규칙]", sys_prompt)
         self.assertIn("v2-worker", sys_prompt)
         self.assertIn("--disallowedTools", cmd)
         for tool in bridge.NO_SHIP_TOOLS:
@@ -101,7 +102,6 @@ class PromptInjectionFlagsTest(unittest.TestCase):
                 "prompt": "hello",
                 "system_prompt": "v2-main",
                 "no_ship": True,
-                "no_ship_text_rule": False,
                 "disable_ask_and_wiki": True,
                 "request_id": "req-claude-clean",
             })
@@ -112,7 +112,7 @@ class PromptInjectionFlagsTest(unittest.TestCase):
         sys_prompt = cmd[cmd.index("--append-system-prompt") + 1]
         self.assertEqual(sys_prompt, "v2-main")
         self.assertNotIn(bridge.ASK_SYSTEM_PROMPT, sys_prompt)
-        self.assertNotIn(bridge.NO_SHIP_RULE, sys_prompt)
+        self.assertNotIn("[오케 서브 규칙]", sys_prompt)
         self.assertNotIn("--mcp-config", cmd)
         m_wiki.assert_not_called()
         self.assertIn("--disallowedTools", cmd)
@@ -136,7 +136,7 @@ class PromptInjectionFlagsTest(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertNotIn("--append-system-prompt", captured["cmd"])
 
-    def test_agy_no_ship_text_rule_controls_injection(self):
+    def test_agy_does_not_inject_v1_no_ship_rule(self):
         captured = {}
 
         def fake_run_cli(cmd, **kwargs):
@@ -155,18 +155,16 @@ class PromptInjectionFlagsTest(unittest.TestCase):
                 "prompt": "hello",
                 "system_prompt": "v2-sys",
                 "no_ship": True,
-                "no_ship_text_rule": False,
                 "request_id": "req-agy-2",
             })
             prompt2 = captured["cmd"][captured["cmd"].index("-p") + 1]
 
         self.assertEqual(code1, 200)
-        self.assertIn(bridge.NO_SHIP_RULE, prompt1)
+        self.assertEqual(prompt1, "hello")
         self.assertEqual(code2, 200)
         self.assertEqual(prompt2, "v2-sys\n\nhello")
-        self.assertNotIn(bridge.NO_SHIP_RULE, prompt2)
 
-    def test_opencode_flags_control_ask_and_no_ship_injection(self):
+    def test_opencode_flags_control_ask_without_v1_no_ship_rule(self):
         captured = {}
 
         def fake_run_cli(cmd, **kwargs):
@@ -184,7 +182,6 @@ class PromptInjectionFlagsTest(unittest.TestCase):
             code2, _ = bridge._dispatch_cli_endpoint("/opencode", {
                 "prompt": "hello",
                 "no_ship": True,
-                "no_ship_text_rule": False,
                 "disable_ask_and_wiki": True,
                 "request_id": "req-oc-2",
             })
@@ -194,7 +191,6 @@ class PromptInjectionFlagsTest(unittest.TestCase):
                 "prompt": "hello",
                 "system_prompt": "v2-sys",
                 "no_ship": True,
-                "no_ship_text_rule": False,
                 "disable_ask_and_wiki": True,
                 "request_id": "req-oc-3",
             })
@@ -202,18 +198,16 @@ class PromptInjectionFlagsTest(unittest.TestCase):
 
         self.assertEqual(code1, 200)
         self.assertIn(bridge.OPENCODE_ASK_RULE, p1)
-        self.assertIn(bridge.NO_SHIP_RULE, p1)
+        self.assertNotIn("[오케 서브 규칙]", p1)
         self.assertIn(bridge.OPENCODE_PROMPT_MARKER, p1)
 
         self.assertEqual(code2, 200)
         self.assertEqual(p2, "hello")
         self.assertNotIn(bridge.OPENCODE_ASK_RULE, p2)
-        self.assertNotIn(bridge.NO_SHIP_RULE, p2)
 
         self.assertEqual(code3, 200)
         self.assertEqual(p3, "v2-sys" + bridge.OPENCODE_PROMPT_MARKER + "hello")
         self.assertNotIn(bridge.OPENCODE_ASK_RULE, p3)
-        self.assertNotIn(bridge.NO_SHIP_RULE, p3)
 
 
 if __name__ == "__main__":

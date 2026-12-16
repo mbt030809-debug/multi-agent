@@ -50,24 +50,6 @@ data class ChatMessage(
     val rawPrompt: String = ""
 )
 
-@Serializable
-data class SubagentRun(
-    val id: String,
-    val label: String,
-    val prompt: String,
-    val model: String = "",
-    val status: String = "running", // running, done, error, cancelled
-    val output: String = "",
-    val startedAt: Long = System.currentTimeMillis(),
-    val finishedAt: Long = 0L,
-    /** 어느 서브의 작업인지 (SubAgentConfig.id) */
-    val subId: String = "",
-    /** 오케스트레이션 서브에이전트 격리 워크트리 정보 */
-    val worktreePath: String = "",
-    val worktreeBranch: String = "",
-    val worktreeBaseDir: String = ""
-)
-
 /** 사용자가 설정한 서브 하나와 그 서브의 이어지는 대화 */
 @Serializable
 data class SubAgentConfig(
@@ -109,16 +91,12 @@ data class AgentSession(
     val cliSessionId: String = "",
     val messages: List<ChatMessage> = emptyList(),
     val createdAt: Long = System.currentTimeMillis(),
-    val isOrchestration: Boolean = false,
-    /** 오케 v2 (기능 플래그, 기본 꺼짐). 폴더 메인 세션 단위. 예전 저장분은 기본값 false */
-    val orchV2: Boolean = false,
     val subConnectionId: String? = null,
     val subModel: String = "",
     val subEffort: String = "",
     val maxDelegationRounds: Int = 3,
     val subagentSensitivity: String = "medium", // low, medium, high
     val skipPermissions: Boolean = false,
-    val subagentRuns: List<SubagentRun> = emptyList(),
     val subAgents: List<SubAgentConfig> = emptyList(),
     /** 로컬 브릿지에서 돌고 있는 작업의 요청 ID. 앱을 다시 켜면 이 값으로 브릿지에 물어 이어받음 (끝나면 비움) */
     val pendingRequestId: String = "",
@@ -143,13 +121,6 @@ data class AgentSession(
      * (AgentRequest.newConversation), 첫 답을 받으면 끔. 예전 저장분은 기본값 false
      */
     val freshConversation: Boolean = false,
-    /** 폴더 메인창에만 있는 프로젝트 흐름 차트와 직전 모습 */
-    val flowChart: FlowChart? = null,
-    val prevFlowChart: FlowChart? = null,
-    /** 메인 계획·취합 요청이 한도 초과로 멈춘 경우 다시 보낼 시각(epoch ms, 0 이면 없음)과 원래 지시, 한도 재개 횟수 */
-    val limitResumeAt: Long = 0L,
-    val limitResumeText: String = "",
-    val limitResumeTries: Int = 0,
     /** 취합·평가가 끝나 탭 목록에서 숨긴 아카이브 서브 세션 여부 (이력은 보존, 예전 저장분은 기본값 false) */
     val archived: Boolean = false
 ) {

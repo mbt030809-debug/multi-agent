@@ -620,14 +620,7 @@ def wiki_mcp_args():
     return ["--mcp-config", cfg, "--allowedTools"] + [f"mcp__{WIKI_MCP_SERVER}__{t['name']}" for t in WIKI_MCP_TOOLS]
 
 
-# 오케 서브(no_ship)는 커밋·푸시·빌드를 못 함: 여럿이 동시에 하면 로그가 꼬이므로 메인만 함
-# [결과] 줄의 뜻: 앱의 FolderOrchestrator.VERDICT_MEANING 과 같은 말 (tests/bridge/test_no_ship_rule.py 가 같은지 확인).
-# 이 환경에서 확인할 수 없는 것을 막힘으로 쓰면 일이 끝났는데도 흐름도가 '확인 필요'로 남음
-VERDICT_MEANING = ("맡은 일을 다 했으면 완료다. 이 환경에서 확인할 수 없는 것(Kotlin 컴파일·CI·폰 확인)은 막힘으로 쓰지 말고 완료로 쓰되 확인하지 못한 것을 본문에 적는다. "
-                   "막힘은 사용자의 결정이나 외부 조치 없이는 다음 일을 진행할 수 없을 때만, 실패는 시도했지만 되지 않았을 때만 쓴다.")
-NO_SHIP_RULE = ("[오케 서브 규칙] 너는 오케스트레이션의 서브다. git commit·push, gh workflow·release, gradle 빌드, APK 만들기는 하지 마라. "
-                "파일 수정까지만 하고, 커밋·빌드가 필요하면 결과 보고에 적어 메인에게 넘겨라. "
-                "마지막 줄에 `[결과] 완료|막힘|실패 — 한 줄 요약` 을 쓴다. " + VERDICT_MEANING)
+# 오케 v2 워커(no_ship)는 커밋·푸시·빌드 도구를 차단해 안전장치로 유지한다.
 NO_SHIP_TOOLS = ["Bash(git commit:*)", "Bash(git push:*)", "Bash(git tag:*)", "Bash(gh workflow:*)", "Bash(gh release:*)",
                  "Bash(gradle:*)", "Bash(./gradlew:*)", "Bash(gradlew:*)"]
 
@@ -2223,7 +2216,6 @@ def _dispatch_cli_endpoint(endpoint, data):
     run_key = run_key_for(data)
     request_id = (data.get("request_id") or "").strip()[:80]
     no_ship = bool(data.get("no_ship"))
-    no_ship_text_rule = True if data.get("no_ship_text_rule") is None else bool(data.get("no_ship_text_rule"))
     disable_ask_and_wiki = bool(data.get("disable_ask_and_wiki"))
 
     if endpoint == "/claude":
@@ -2236,8 +2228,6 @@ def _dispatch_cli_endpoint(endpoint, data):
             sys_parts.append(ASK_SYSTEM_PROMPT)
         if extra_sys:
             sys_parts.append(extra_sys)
-        if no_ship and no_ship_text_rule:
-            sys_parts.append(NO_SHIP_RULE)
         sys_prompt = "\n\n".join(sys_parts)
         # 아주 큰 프롬프트는 인자로 넘기면 OS 한도를 넘어 실행조차 안 되므로 표준입력으로 보냄
         via_stdin = prompt_too_big_for_argv(prompt)
@@ -2252,7 +2242,7 @@ def _dispatch_cli_endpoint(endpoint, data):
         if not disable_ask_and_wiki:
             cmd.extend(wiki_mcp_args())  # 위키 도구는 일반 대화에서 항상 붙임 (필요할 때만 AI 가 부름)
         if no_ship:
-            # 권한 건너뛰기 상태에서도 거부 규칙은 적용됨 (no_ship_text_rule=False 여도 도구 차단은 유지)
+            # 권한 건너뛰기 상태에서도 거부 규칙은 적용됨
             cmd.extend(["--disallowedTools"] + NO_SHIP_TOOLS)
         if data.get("skip_permissions"):
             cmd.append("--dangerously-skip-permissions")
@@ -2304,8 +2294,6 @@ def _dispatch_cli_endpoint(endpoint, data):
         model = normalize_agy_model(data.get("model") or "")
         permission_mode = (data.get("permission_mode") or "").strip()
         agy_sys = (data.get("system_prompt") or "").strip()
-        if no_ship and no_ship_text_rule:
-            agy_sys = (agy_sys + "\n\n" + NO_SHIP_RULE).strip()
         if agy_sys:
             prompt = agy_sys + "\n\n" + prompt
         if prompt_too_big_for_argv(prompt):
@@ -2388,8 +2376,6 @@ def _dispatch_cli_endpoint(endpoint, data):
             oc_parts.append(OPENCODE_ASK_RULE)
         if oc_sys:
             oc_parts.append(oc_sys)
-        if no_ship and no_ship_text_rule:
-            oc_parts.append(NO_SHIP_RULE)
         oc_prefix = "\n\n".join(oc_parts)
         prompt_for_cli = ((oc_prefix + OPENCODE_PROMPT_MARKER + prompt) if oc_prefix else prompt).strip()
         via_stdin = prompt_too_big_for_argv(prompt_for_cli)

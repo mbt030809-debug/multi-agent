@@ -2,17 +2,14 @@ package com.mbta.app.debug
 
 import com.mbta.app.chat.DeferredRound
 import com.mbta.app.model.AgentSession
-import com.mbta.app.model.FlowStatus
 import com.mbta.app.model.MessageRole
 import com.mbta.app.model.folderDisplayName
 import com.mbta.app.model.isOrchMain
-import com.mbta.app.model.withWorkingOwners
 import com.mbta.app.ui.SessionBadgeKind
 import com.mbta.app.ui.folderGroupKinds
 import com.mbta.app.ui.hasPendingQuestion
 import com.mbta.app.ui.isSessionWorking
 import com.mbta.app.ui.sessionBadgeKind
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -107,10 +104,7 @@ fun buildDump(i: DumpInput): JsonObject = buildJsonObject {
                 put("mainId", main.id.take(8))
                 put("orch", isOrchMain(main))
                 put("tabMark", buildJsonArray { tabMark.forEach { add(JsonPrimitive(it)) } })
-                put("limitResumeAt", main.limitResumeAt)
-                put("limitResumeTries", main.limitResumeTries)
                 put("queuedPrompts", i.queued[main.id] ?: 0)
-                put("flow", flowJson(main, i.sending))
                 put("deferredRounds", buildJsonArray {
                     i.deferred.filter { it.mainId == main.id }.forEach { d ->
                         add(buildJsonObject {
@@ -138,38 +132,6 @@ private fun subNumbers(sessions: List<AgentSession>): Map<String, Int> {
         .groupBy { it.groupFolderKey() }
         .values.forEach { group -> group.sortedBy { it.createdAt }.forEachIndexed { n, s -> out[s.id] = n + 1 } }
     return out
-}
-
-private fun flowJson(main: AgentSession, working: Set<String>): JsonElement {
-    val raw = main.flowChart ?: return JsonNull
-    // 화면이 그리는 단계 상태: 응답 중인 서브의 단계는 진행으로 보임
-    val chart = raw.withWorkingOwners(working)
-    return buildJsonObject {
-        put("updatedAt", chart.updatedAt)
-        put("steps", JsonArray(chart.steps.map { st ->
-            buildJsonObject {
-                put("id", st.id)
-                put("title", DebugRedact.title(st.title))
-                put("status", when (st.status()) {
-                    FlowStatus.WAITING -> "WAITING"; FlowStatus.RUNNING -> "RUNNING"
-                    FlowStatus.DONE -> "DONE"; FlowStatus.ATTENTION -> "ATTENTION"
-                })
-                put("autoRetried", st.autoRetried)
-                put("after", buildJsonArray { st.after.forEach { add(JsonPrimitive(it)) } })
-                put("tasks", buildJsonArray {
-                    st.tasks.forEach { t ->
-                        add(buildJsonObject {
-                            put("session", t.sessionId.take(8))
-                            put("status", t.status)
-                            put("runId", t.runId.takeLast(8))
-                            put("resumeAt", t.resumeAt)
-                            put("summaryLen", t.summary.length)
-                        })
-                    }
-                })
-            }
-        }))
-    }
 }
 
 private fun strOrNull(s: String?): JsonElement = if (s == null) JsonNull else JsonPrimitive(s)

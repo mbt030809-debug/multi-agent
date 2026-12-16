@@ -1278,33 +1278,19 @@ fun SettingsScreen(
                                     )
                                 }
 
-                                var orchV2On by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isOrchV2Allowed(context)) }
                                 Column(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text("오케스트레이터 v2 엔진", fontWeight = FontWeight.Medium, fontSize = 12.sp)
-                                            Text(
-                                                if (orchV2On) "활성 · 폴더 메인 기본 v2 실행 (끄면 v1 폴백)" else "비활성 · 기존 v1 FolderOrchestrator 폴백 사용",
-                                                fontSize = 10.5.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        Switch(
-                                            checked = orchV2On,
-                                            onCheckedChange = { enabled ->
-                                                orchV2On = enabled
-                                                com.mbta.app.data.AppPrefs.setOrchV2Allowed(context, enabled)
-                                            }
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        Text("오케스트레이터 v2 엔진", fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                                        Text(
+                                            "활성 · 폴더 메인 v2 단일 엔진",
+                                            fontSize = 10.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                    if (orchV2On) {
+                                    run {
                                         Surface(
                                             modifier = Modifier.fillMaxWidth(),
                                             shape = RoundedCornerShape(6.dp),

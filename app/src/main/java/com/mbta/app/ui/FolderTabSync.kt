@@ -98,7 +98,7 @@ internal fun notificationFolderKey(targetId: String, sessions: List<AgentSession
     val folder = target.groupFolderKey().ifBlank { return null }
     return when {
         target.isFolderMain -> folder
-        com.mbta.app.model.isOrchSub(target, sessions) -> folder
+        sessions.any { it.id != target.id && it.groupFolderKey() == folder && isFolderOrch(it) } -> folder
         else -> null
     }
 }
