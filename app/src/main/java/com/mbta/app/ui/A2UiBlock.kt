@@ -156,7 +156,9 @@ internal fun A2UiBlock(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 4.dp),
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color.Black.copy(alpha = 0.14f))
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
                 // dataVersion 을 읽어 중첩 데이터 모델 변경 시 재렌더
@@ -257,8 +259,8 @@ private fun A2UiNode(
         "Card" -> {
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
+                color = Color.Black.copy(alpha = 0.16f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
