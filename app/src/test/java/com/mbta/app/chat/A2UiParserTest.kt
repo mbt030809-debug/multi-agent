@@ -139,4 +139,35 @@ class A2UiParserTest {
         assertTrue(!A2UiParser.isA2UiBlock("kotlin", json))
         assertTrue(!A2UiParser.isA2UiBlock("json", """{"version":"1.0","name":"x"}"""))
     }
+
+    @Test
+    fun hasA2UiBlockAndAskMarkerConversionWork() {
+        val withA2Ui = """
+            요약입니다.
+            ```a2ui
+            {"messages":[{"version":"1.0","createSurface":{"surfaceId":"s1"}},{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"root","component":"Text","text":"안녕"}]}}]}
+            ```
+        """.trimIndent()
+        assertTrue(A2UiParser.hasA2UiBlock(withA2Ui))
+        assertTrue(!A2UiParser.hasA2UiBlock("일반 텍스트만 있습니다."))
+
+        val singleAsk = """진행할까요? <<ASK>>{"question":"빌드 방식을 고르세요","multiSelect":false,"options":["CI 빌드","취소"]}<</ASK>>"""
+        val a2uiSingle = A2UiParser.askMarkerToA2UiJson(singleAsk)
+        assertNotNull(a2uiSingle)
+        val parsedSingle = A2UiParser.parse(a2uiSingle!!)
+        assertNotNull(parsedSingle)
+        val firstBtn = parsedSingle!!.components["opt_0_0_btn"]!!
+        assertEquals("CI 빌드", A2UiParser.formatActionMessage(firstBtn.action!!, parsedSingle.initialData))
+
+        val multiAsk = """<<ASK>>{"question":"적용 항목","multiSelect":true,"options":["UI","테스트"]}<</ASK>>"""
+        val a2uiMulti = A2UiParser.askMarkerToA2UiJson(multiAsk)
+        assertNotNull(a2uiMulti)
+        val parsedMulti = A2UiParser.parse(a2uiMulti!!)!!
+        val submitBtn = parsedMulti.components["submit_btn"]!!
+        val model = mutableMapOf<String, Any?>("q0" to listOf("UI", "테스트"), "custom" to "추가 메모")
+        assertEquals("UI, 테스트\n추가 메모", A2UiParser.formatActionMessage(submitBtn.action!!, model))
+
+        val webAsk = """<<ASK>>{"web":true,"question":"웹 카드","options":["A","B"]}<</ASK>>"""
+        assertNull(A2UiParser.askMarkerToA2UiJson(webAsk))
+    }
 }

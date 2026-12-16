@@ -74,6 +74,8 @@ data class A2UiSurface(
  */
 object A2UiParser {
 
+    private val codeFencePattern = Regex("```([a-zA-Z0-9_+-]*)\\n([\\s\\S]*?)```")
+
     /**
      * 코드 블록을 A2UI 로 그릴지. 언어가 a2ui 이거나, 웹 AI 처럼 언어 표시가 빠지거나 json 으로 바뀌어도
      * 내용이 A2UI 메시지(version + createSurface/updateComponents)면 그림
@@ -84,6 +86,172 @@ object A2UiParser {
         val t = body.trim()
         return t.startsWith("{") && t.contains("\"version\"") &&
             (t.contains("\"createSurface\"") || t.contains("\"updateComponents\"")) && parse(t) != null
+    }
+
+    /** 본문 안에 유효한 A2UI 코드 블록이 하나 이상 있는지 검사 */
+    fun hasA2UiBlock(text: String): Boolean {
+        if (text.isBlank() || !text.contains("```")) return false
+        return codeFencePattern.findAll(text).any { m ->
+            val lang = m.groupValues[1].ifBlank { "code" }
+            val body = m.groupValues[2].trimEnd()
+            isA2UiBlock(lang, body)
+        }
+    }
+
+    /**
+     * 구형 <<ASK>>{json}<</ASK>> 마커를 네이티브 A2UI v1.0 JSON 카드로 변환한다.
+     * 웹뷰 전용 질문 카드(web=true)나 유효하지 않은 마커면 null 을 반환한다.
+     */
+    fun askMarkerToA2UiJson(rawContent: String): String? {
+        val body = com.mbta.app.agent.lastAskMarkerJson(rawContent) ?: return null
+        return runCatching {
+            val obj = JSONObject(body)
+            if (obj.optBoolean("web", false)) return@runCatching null
+            val qsArr = obj.optJSONArray("questions")
+            val qObjs = if (qsArr != null && qsArr.length() > 0) {
+                (0 until qsArr.length()).mapNotNull { qsArr.optJSONObject(it) }
+            } else {
+                listOf(obj)
+            }
+            if (qObjs.isEmpty()) return@runCatching null
+
+            val components = JSONArray()
+            val rootChildren = JSONArray()
+            val singleSimple = qObjs.size == 1 && !qObjs[0].optBoolean("multiSelect", false)
+
+            qObjs.forEachIndexed { qIdx, qObj ->
+                val question = qObj.optString("question").ifBlank { qObj.optString("header") }.trim()
+                val arr = qObj.optJSONArray("options") ?: return@runCatching null
+                val opts = (0 until arr.length()).mapNotNull { i ->
+                    val o = arr.opt(i)
+                    val label = if (o is JSONObject) {
+                        val l = o.optString("label")
+                        val d = o.optString("description")
+                        if (d.isNotBlank()) "$l — $d" else l
+                    } else o?.toString().orEmpty()
+                    label.trim().takeIf { it.isNotEmpty() }
+                }
+                if (question.isBlank() || opts.size < 2) return@runCatching null
+
+                val qTextId = "q_${qIdx}_title"
+                rootChildren.put(qTextId)
+                components.put(JSONObject().apply {
+                    put("id", qTextId)
+                    put("component", "Text")
+                    put("text", question)
+                    put("variant", "h4")
+                })
+
+                if (singleSimple) {
+                    opts.forEachIndexed { oIdx, opt ->
+                        val lblId = "opt_${qIdx}_${oIdx}_lbl"
+                        val btnId = "opt_${qIdx}_${oIdx}_btn"
+                        rootChildren.put(btnId)
+                        components.put(JSONObject().apply {
+                            put("id", lblId)
+                            put("component", "Text")
+                            put("text", opt)
+                        })
+                        components.put(JSONObject().apply {
+                            put("id", btnId)
+                            put("component", "Button")
+                            put("child", lblId)
+                            put("variant", if (oIdx == 0) "primary" else "secondary")
+                            put("action", JSONObject().apply {
+                                put("event", JSONObject().apply {
+                                    put("name", "ask_select")
+                                    put("context", JSONObject().apply {
+                                        put("value", opt)
+                                    })
+                                })
+                            })
+                        })
+                    }
+                } else {
+                    val multi = qObj.optBoolean("multiSelect", true)
+                    val pickerId = "picker_$qIdx"
+                    rootChildren.put(pickerId)
+                    val optArr = JSONArray()
+                    opts.forEach { opt ->
+                        optArr.put(JSONObject().apply {
+                            put("label", opt)
+                            put("value", opt)
+                        })
+                    }
+                    components.put(JSONObject().apply {
+                        put("id", pickerId)
+                        put("component", "ChoicePicker")
+                        put("variant", if (multi) "multipleSelection" else "mutuallyExclusive")
+                        put("value", JSONObject().apply { put("path", "/q$qIdx") })
+                        put("options", optArr)
+                    })
+                }
+            }
+
+            // 기타 직접 입력 + 전송 버튼
+            rootChildren.put("custom_input")
+            components.put(JSONObject().apply {
+                put("id", "custom_input")
+                put("component", "TextField")
+                put("label", "직접 입력 (선택)")
+                put("value", JSONObject().apply { put("path", "/custom") })
+            })
+            val submitLblId = "submit_lbl"
+            val submitBtnId = "submit_btn"
+            rootChildren.put(submitBtnId)
+            components.put(JSONObject().apply {
+                put("id", submitLblId)
+                put("component", "Text")
+                put("text", if (singleSimple) "직접 입력 보내기" else "답변 보내기")
+            })
+            val submitContext = JSONObject().apply {
+                if (!singleSimple) {
+                    qObjs.indices.forEach { qIdx ->
+                        put("q$qIdx", JSONObject().apply { put("path", "/q$qIdx") })
+                    }
+                }
+                put("custom", JSONObject().apply { put("path", "/custom") })
+            }
+            components.put(JSONObject().apply {
+                put("id", submitBtnId)
+                put("component", "Button")
+                put("child", submitLblId)
+                put("variant", if (singleSimple) "secondary" else "primary")
+                put("action", JSONObject().apply {
+                    put("event", JSONObject().apply {
+                        put("name", "ask_submit")
+                        put("context", submitContext)
+                    })
+                })
+            })
+
+            components.put(JSONObject().apply {
+                put("id", "card_col")
+                put("component", "Column")
+                put("children", rootChildren)
+            })
+            components.put(JSONObject().apply {
+                put("id", "root")
+                put("component", "Card")
+                put("child", "card_col")
+            })
+
+            JSONObject().apply {
+                put("messages", JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("version", "1.0")
+                        put("createSurface", JSONObject().apply { put("surfaceId", "ask") })
+                    })
+                    put(JSONObject().apply {
+                        put("version", "1.0")
+                        put("updateComponents", JSONObject().apply {
+                            put("surfaceId", "ask")
+                            put("components", components)
+                        })
+                    })
+                })
+            }.toString()
+        }.getOrNull()
     }
 
     fun parse(raw: String): A2UiSurface? {
@@ -472,6 +640,26 @@ object A2UiParser {
 
     /** 사용자가 버튼을 눌렀을 때 AI에게 보낼 표준 액션 메시지 생성 */
     fun formatActionMessage(action: A2UiAction, model: Map<String, Any?>): String {
+        if (action.name == "ask_select") {
+            val selected = resolveString(action.context["value"], model).trim()
+            if (selected.isNotEmpty()) return selected
+        }
+        if (action.name == "ask_submit") {
+            val parts = mutableListOf<String>()
+            action.context.entries.sortedBy { it.key }.forEach { (k, v) ->
+                if (k == "custom") return@forEach
+                when (val resolved = resolveValue(v, model)) {
+                    is List<*> -> {
+                        val joined = resolved.mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotEmpty) }.joinToString(", ")
+                        if (joined.isNotEmpty()) parts.add(joined)
+                    }
+                    is String -> if (resolved.isNotBlank()) parts.add(resolved.trim())
+                }
+            }
+            val custom = resolveString(action.context["custom"], model).trim()
+            if (custom.isNotEmpty()) parts.add(custom)
+            if (parts.isNotEmpty()) return parts.joinToString("\n")
+        }
         if (action.context.isEmpty()) return "[A2UI 액션: ${action.name}]"
         val jsonObj = JSONObject()
         action.context.forEach { (k, v) ->

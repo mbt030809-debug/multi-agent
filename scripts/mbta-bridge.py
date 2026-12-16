@@ -1029,8 +1029,8 @@ def load_or_create_bridge_token():
         sys.stderr.write(f"[MbtA-Bridge] 토큰 파일 준비 실패: {e}\n")
 
 ASK_SYSTEM_PROMPT = (
-    "사용자의 결정이 필요하거나 질문할 때는 반드시 AskUserQuestion 도구로 선택지(2~4개)와 함께 질문하세요. "
-    "도구를 쓸 수 없으면 답변 끝에 <<ASK>>{\"question\":\"질문\",\"options\":[\"선택지1\",\"선택지2\"]}<</ASK>> 형식으로만 질문하세요. "
+    "사용자의 결정이 필요하거나 질문할 때는 ```a2ui 코드 블록(Button/ChoicePicker) 또는 AskUserQuestion 도구로 선택지(2~4개)와 함께 질문하세요. "
+    "이미 ```a2ui 블록으로 선택지·질문을 제공했다면 <<ASK>>를 중복해서 붙이지 마세요. "
     "질문이 아닌 일반 답변에는 질문창용 선택지를 만들지 마세요."
 )
 

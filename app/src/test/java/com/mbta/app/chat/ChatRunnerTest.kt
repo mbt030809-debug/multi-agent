@@ -578,6 +578,19 @@ class ChatRunnerTest {
     }
 
     @Test
+    fun reattachTerminalBridgeErrorClearsPendingAndDoesNotStickInChecking() = runBlocking {
+        val f = Fixture(this, bridge, initial = interruptedBridgeSession("req_err"))
+        f.runner.reattach(f.session, bridge)
+        until { f.direct.replies.size == 1 }
+        f.direct.replies[0].complete(AgentReply(text = "", error = "로컬 브릿지 실행 오류"))
+        until { f.state.sendingMap["s"] == false }
+        assertEquals("⚠️ 로컬 브릿지 실행 오류", f.texts.last())
+        assertTrue(f.session.messages.last().isError)
+        assertFalse(InterruptedMessages.isChecking(f.session.messages.last()))
+        assertEquals("", f.session.pendingRequestId)
+    }
+
+    @Test
     fun reattachAddsAnswerBubbleWhenNoneWasSaved() = runBlocking {
         val noAnswer = interruptedBridgeSession("req_z").let { it.copy(messages = it.messages.take(1)) }
         val f = Fixture(this, bridge, initial = noAnswer)

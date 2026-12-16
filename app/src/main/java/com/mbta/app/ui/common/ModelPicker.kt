@@ -173,12 +173,19 @@ internal fun ModelDropdownMenu(
             ModelColumnContent()
         } else {
             Row(modifier = Modifier.height(IntrinsicSize.Min)) {
-                Column(modifier = Modifier.widthIn(min = 136.dp, max = 210.dp)) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(min = 136.dp, max = 210.dp)
+                        .width(IntrinsicSize.Max)
+                ) {
                     Text(
                         text = "모델",
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                     )
                     ModelColumnContent()
@@ -189,12 +196,19 @@ internal fun ModelDropdownMenu(
                         .fillMaxHeight()
                         .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
                 )
-                Column(modifier = Modifier.widthIn(min = 86.dp, max = 132.dp)) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(min = 96.dp, max = 132.dp)
+                        .width(IntrinsicSize.Max)
+                ) {
                     Text(
                         text = "Effort",
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                     )
                     if (readsWebEffort) {
@@ -204,7 +218,10 @@ internal fun ModelDropdownMenu(
                                     "웹 기본",
                                     fontSize = 13.sp,
                                     fontWeight = if (activeEffort.isBlank()) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (activeEffort.isBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    color = if (activeEffort.isBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             },
                             onClick = { onDismiss(); onSelectEffort?.invoke("") }
@@ -233,7 +250,10 @@ internal fun ModelDropdownMenu(
                                         ef,
                                         fontSize = 13.sp,
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 },
                                 onClick = { onDismiss(); onSelectEffort?.invoke(ef) }
@@ -248,7 +268,10 @@ internal fun ModelDropdownMenu(
                                         ef,
                                         fontSize = 13.sp,
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 },
                                 onClick = { onDismiss(); onSelectEffort?.invoke(ef) }

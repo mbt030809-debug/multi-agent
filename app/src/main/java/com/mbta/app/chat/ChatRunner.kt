@@ -232,7 +232,7 @@ class ChatRunner(
             cleanPrompt
         }
         val effectivePrompt = if (!isSlashCommand && env.a2uiAutoPromptOn() && targetConn.kind != ConnectionKind.TERMUX_CLI) {
-            "[A2UI 안내] 폼·카드·비교·차트·설정이 유용할 때는 ```a2ui 코드 블록(v1.0 JSON: Column/Row/Card/Text/Button/TextField/CheckBox/Slider/ChoicePicker/Tabs/Image/Modal/VegaChart/AudioPlayer/Video 지원)으로 네이티브 UI를 제공하라. 다이어그램·흐름도도 Mermaid 대신 A2UI(Card/List/VegaChart 등)로 보여라.\n\n$basePrompt"
+            "[A2UI 안내] 폼·카드·비교·차트·설정이 유용할 때는 ```a2ui 코드 블록(v1.0 JSON: Column/Row/Card/Text/Button/TextField/CheckBox/Slider/ChoicePicker/Tabs/Image/Modal/VegaChart/AudioPlayer/Video 지원)으로 네이티브 UI를 제공하라. 다이어그램·흐름도도 Mermaid 대신 A2UI(Card/List/VegaChart 등)로 보여라. 선택지·질문도 <<ASK>> 대신 ```a2ui(Button/ChoicePicker)로 통일하고 <<ASK>>와 중복 쓰지 마라.\n\n$basePrompt"
         } else {
             basePrompt
         }
@@ -643,8 +643,9 @@ class ChatRunner(
             listener.replyArrived = true
             state.activeJobs.remove(session.id)
             val error = reply.error
-            // 브릿지에 닿지 못한 일시 실패는 답이 아직 브릿지에 있을 수 있으므로 요청 ID 를 남겨 다시 붙을 수 있게 함
-            val retryable = error != null && !error.contains("job not found", ignoreCase = true)
+            // 브릿지에 닿지 못한 일시 실패만 답이 브릿지에 남아 있을 수 있으므로 요청 ID 를 남겨 다시 붙을 수 있게 함
+            // (job not found·시간 초과·브릿지/CLI 실행 오류는 종료 처리해 CHECKING 영구 고착 방지)
+            val retryable = error != null && isTransientReattachError(error)
             if (retryable) {
                 repo.update { list ->
                     list.map { s ->
@@ -664,8 +665,10 @@ class ChatRunner(
                 // 폴더 메인의 답은 배분 JSON: 원문을 그대로 보이지 않고 직접 답·요약만. 서브에게 보내려던 배분이면 못 보냈음을 알림
                 error == null && session.isFolderMain -> folderMainReattachText(reply.text)
                 error == null -> reply.text.ifBlank { "(응답 없음)" }
-                // 브릿지가 작업을 잃은 경우(브릿지 재시작 등)에는 다시 보내도록 안내
-                else -> "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요."
+                // 브릿지가 작업을 잃은 경우(브릿지 재시작·만료 등)에는 다시 보내도록 안내
+                error.contains("job not found", ignoreCase = true) -> "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요."
+                // 브릿지·CLI 실행 오류나 시간 초과는 실제 오류를 표시하고 이어받기 종료
+                else -> if (error.startsWith("⚠️") || error.startsWith("❌")) error else "⚠️ $error"
             }
             repo.update { list ->
                 list.map { s ->
@@ -857,6 +860,12 @@ internal fun modelMismatch(requested: String, served: String): Boolean {
     val family = listOf("opus", "sonnet", "haiku", "fable").firstOrNull { r.contains(it) } ?: return false
     return !s.contains(family)
 }
+
+/** reattach 중 브릿지 미도달/조회 단절 같은 일시적 네트워크 오류만 재시도 대상으로 본다 */
+internal fun isTransientReattachError(error: String): Boolean =
+    error.contains("상태 조회가 연속", ignoreCase = true) ||
+        error.contains("연결할 수 없습니다", ignoreCase = true) ||
+        error.contains("(connection)", ignoreCase = true)
 
 /**
  * 앱이 다시 켜진 뒤 되받은 폴더 메인의 답을 화면에 둘 글로.

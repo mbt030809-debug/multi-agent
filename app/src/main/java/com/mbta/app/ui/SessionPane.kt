@@ -1270,17 +1270,24 @@ fun SessionPane(
             QuestionDismissals.load(context)
             var workerLater by remember(session.id) { mutableStateOf("") }
             val workerMode = webQuestion == null && workerQuestion != null && onWorkerAnswer != null && workerQuestion != workerLater
-            val detectedQuestion = remember(webQuestion, workerQuestion, workerLater, lastMsg?.id, lastMsg?.content, isSending, dismissedQuestionMsgId, askStep) {
+            val a2uiRenderOn = com.mbta.app.data.AppPrefs.isA2UiRenderEnabled(context)
+            val detectedQuestion = remember(webQuestion, workerQuestion, workerLater, lastMsg?.id, lastMsg?.content, isSending, dismissedQuestionMsgId, askStep, a2uiRenderOn) {
                 if (webQuestion != null) {
                     parseAskMarker(withAskMarker("", webQuestion))
                 } else if (workerMode && workerQuestion != null) {
                     parseAskMarker(withAskMarker("", workerQuestion), askStep)
                 } else if (lastMsg == null || lastMsg.role != MessageRole.ASSISTANT || lastMsg.isError) {
                     null
+                } else if (a2uiRenderOn && com.mbta.app.chat.A2UiParser.hasA2UiBlock(lastMsg.content)) {
+                    // 이미 A2UI 블록이 포함된 메시지는 하단 구형 질문창을 중복으로 띄우지 않음
+                    null
                 } else {
                     val q = detectQuestionPrompt(lastMsg.content, structuredOnly = true, askStep = askStep)
+                    // A2UI 렌더링이 켜져 있으면 일반 <<ASK>> 질문도 말풍선 내 A2UI 카드로 통일 (권한 승인·웹 카드만 예외)
+                    val unifiedToA2Ui = a2uiRenderOn && q != null && !q.webCard && !q.isPermission &&
+                        com.mbta.app.chat.A2UiParser.askMarkerToA2UiJson(lastMsg.content) != null
                     // 웹 카드는 webQuestion 으로만 보여줌 (예전에 대화에 저장된 카드는 무시)
-                    if (q != null && !q.webCard && (!isSending || q.isPermission) && q.dismissKey(lastMsg.id) != dismissedQuestionMsgId && !QuestionDismissals.contains(lastMsg.id)) q else null
+                    if (!unifiedToA2Ui && q != null && !q.webCard && (!isSending || q.isPermission) && q.dismissKey(lastMsg.id) != dismissedQuestionMsgId && !QuestionDismissals.contains(lastMsg.id)) q else null
                 }
             }
             val questionKey = detectedQuestion?.dismissKey(if (detectedQuestion.webCard) "web" else lastMsg?.id.orEmpty()).orEmpty()
@@ -2638,9 +2645,16 @@ private fun ChatBubble(
                                 )
                             }
                         } else {
-                            val (displayBody, processStatus) = remember(message.content, isStreaming) {
+                            val isChecking = InterruptedMessages.isChecking(message)
+                            val (displayBody, processStatus) = remember(message.content, isStreaming, isChecking) {
                                 if (!isStreaming) {
-                                    stripAskMarker(message.content) to null
+                                    val stripped = stripAskMarker(message.content)
+                                    val body = if (isChecking) {
+                                        stripped.removeSuffix(InterruptedMessages.CHECKING).trimEnd()
+                                    } else {
+                                        stripped
+                                    }
+                                    body to null
                                 } else {
                                     val statusRegex = Regex("^(?:🟢\\s*)?(프로세스 활성\\s*·\\s*.+경과)$")
                                     var foundStatus: String? = null
@@ -2687,13 +2701,23 @@ private fun ChatBubble(
                                     FormattedMessageContent(text = cleanBody, isCli = isCli, fontScale = fontScale, onA2UiAction = onA2UiAction)
                                 }
                             }
+                            if (!isStreaming && !message.isError && com.mbta.app.data.AppPrefs.isA2UiRenderEnabled(rawContext)) {
+                                val askA2UiJson = remember(message.content, cleanBody) {
+                                    if (com.mbta.app.chat.A2UiParser.hasA2UiBlock(cleanBody)) null
+                                    else com.mbta.app.chat.A2UiParser.askMarkerToA2UiJson(message.content)
+                                }
+                                if (askA2UiJson != null) {
+                                    if (cleanBody.isNotEmpty()) Spacer(modifier = Modifier.height(6.dp))
+                                    A2UiBlock(askA2UiJson, fontScale = fontScale, onAction = onA2UiAction)
+                                }
+                            }
                             if (!isStreaming && !message.isError) {
                                 val fileRefs = remember(displayBody) { extractFileRefs(displayBody) }
                                 FileRefCards(fileRefs, fromWeb = message.agentName.isNotBlank())
                             }
                             if (isStreaming) {
                                 WavingDotsIndicator(statusText = processStatus)
-                            } else if (InterruptedMessages.isChecking(message)) {
+                            } else if (isChecking) {
                                 WavingDotsIndicator(statusText = "답 이어받는 중")
                             }
                         }

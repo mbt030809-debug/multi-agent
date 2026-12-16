@@ -853,7 +853,8 @@ fun MainScreen(
     // 연결 목록이 늦게 준비되는 경우가 있어 처음 한 번만이 아니라 연결이 준비될 때와 앱이 앞으로 돌아올 때마다 다시 시도함
     // (이미 붙었거나 전송 중인 세션은 reattach 가 알아서 건너뜀). 예전에는 세션을 눌러야 붙었음
     LaunchedEffect(returnCount, connections.size) {
-        val pending = sessions.filter { it.pendingRequestId.isNotBlank() && !isV2ActiveMain(it) }
+        // v2 오케스트레이터는 pendingRequestId 를 쓰지 않으므로, pendingRequestId 가 있으면 v2 활성 폴더 메인이라도 일반 전송 되받기를 수행
+        val pending = sessions.filter { it.pendingRequestId.isNotBlank() }
         var attached = 0
         for (sess in pending) {
             val conn = connections.find { it.id == sess.connectionId && it.enabled }
@@ -871,7 +872,6 @@ fun MainScreen(
     // 재접속이 일시 실패해 요청 ID 가 남은 세션은 열 때마다 다시 붙음 (이미 붙는 중이면 무시)
     LaunchedEffect(activeSessionId) {
         val sess = sessions.find { it.id == activeSessionId && it.pendingRequestId.isNotBlank() } ?: return@LaunchedEffect
-        if (isV2ActiveMain(sess)) return@LaunchedEffect
         val conn = connections.find { it.id == sess.connectionId && it.enabled } ?: return@LaunchedEffect
         chatRunner.reattach(sess, conn)
     }
@@ -1014,7 +1014,14 @@ fun MainScreen(
         val latest = sessions.find { it.id == sessionId } ?: return
         if (!RemoteMerge.appliesTo(latest)) return
         val merged = RemoteMerge.merge(latest.messages, fetched) ?: return
-        sessionRepo.update { list -> list.map { if (it.id == sessionId) it.copy(messages = merged) else it } }
+        val resolvedChecking = latest.messages.lastOrNull()?.let { com.mbta.app.model.InterruptedMessages.isChecking(it) } == true &&
+            merged.lastOrNull()?.let { com.mbta.app.model.InterruptedMessages.isChecking(it) } != true
+        sessionRepo.update { list ->
+            list.map {
+                if (it.id != sessionId) it
+                else it.copy(messages = merged, pendingRequestId = if (resolvedChecking) "" else it.pendingRequestId)
+            }
+        }
     }
 
     val lastRefreshAtMap = remember { mutableStateMapOf<String, Long>() }
@@ -1526,21 +1533,32 @@ fun MainScreen(
                     }
                 }
             }
-        } else if (sess.cliSessionId.isNotBlank()) {
-            val bridgeKind = conn.bridgeKind()
-            applyFetched(sess.id, GitBridgeClient.fetchSessionMessages(bridgeKind, sess.cliSessionId, conn.name))
+        } else if (sess.cliSessionId.isNotBlank() ||
+            (conn.kind == ConnectionKind.REMOTE_CONTROL &&
+                (sess.pendingRequestId.isNotBlank() || sess.messages.lastOrNull()?.let { com.mbta.app.model.InterruptedMessages.isChecking(it) } == true))
+        ) {
+            if (sess.cliSessionId.isNotBlank()) {
+                val bridgeKind = conn.bridgeKind()
+                applyFetched(sess.id, GitBridgeClient.fetchSessionMessages(bridgeKind, sess.cliSessionId, conn.name))
+            }
             val afterCli = sessions.find { it.id == sess.id }
             val lastCli = afterCli?.messages?.lastOrNull()
-            if (lastCli != null && com.mbta.app.model.InterruptedMessages.isChecking(lastCli)) {
-                val stillRunning = gateway.isBridgeRunning(sess.id)
-                if (!stillRunning) {
-                    sessionRepo.update { list ->
-                        list.map { s ->
-                            if (s.id != sess.id) s else s.copy(
-                                messages = s.messages.map { m ->
-                                    if (m.id == lastCli.id) m.copy(content = "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요.", isError = true) else m
-                                }
-                            )
+            if (afterCli != null && lastCli != null && com.mbta.app.model.InterruptedMessages.isChecking(lastCli)) {
+                if (afterCli.pendingRequestId.isNotBlank() && conn.kind == ConnectionKind.REMOTE_CONTROL) {
+                    // pendingRequestId 가 남아 있으면 브릿지 재시작·만료·완료 여부를 /job_status 로 재확인 (일시 단절 후 자동 복구)
+                    chatRunner.reattach(afterCli, conn)
+                } else {
+                    val stillRunning = gateway.isBridgeRunning(sess.id)
+                    if (!stillRunning) {
+                        sessionRepo.update { list ->
+                            list.map { s ->
+                                if (s.id != sess.id) s else s.copy(
+                                    pendingRequestId = "",
+                                    messages = s.messages.map { m ->
+                                        if (m.id == lastCli.id) m.copy(content = "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요.", isError = true) else m
+                                    }
+                                )
+                            }
                         }
                     }
                 }

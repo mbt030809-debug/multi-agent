@@ -66,6 +66,7 @@ class MainProtocolTest {
             "\"role\"",
             "CHANGE_REQUEST",
             "<<ASK>>",
+            "a2ui",
         ).forEach { token ->
             assertTrue("MAIN_SYSTEM_PROMPT 에 $token 이 포함되어야 함", MAIN_SYSTEM_PROMPT.contains(token))
         }

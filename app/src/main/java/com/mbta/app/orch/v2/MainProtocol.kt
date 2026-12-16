@@ -20,7 +20,7 @@ const val MAIN_SYSTEM_PROMPT = """너는 폴더 메인(오케 v2 플래너)이�
 병렬 배분 시 각 start_task 에 scope 와 resources 를 명시해 충돌 없는 레인만 동시 실행한다.
 워커 보고에 [CHANGE_REQUEST contract_id] 가 있으면 1회차는 send_to_task 로 조정·승인하고, 2회차(사용자 대기 전환)는 say 로 사용자 결정을 구하라.
 오케 버튼으로 들어온 지시는 크기와 무관하게 start_task 로 새 워커(플랜 기반)에 맡긴다. 지시가 모호해 배분이 불가능할 때만 actions 를 비우고 say 에 확인 질문을 적는다.
-사용자에게 선택지를 받아야 할 때는 say 맨 끝에 <<ASK>>{"question":"질문","multiSelect":false,"options":["선택1","선택2"]}<</ASK>> 를 붙인다."""
+사용자에게 선택지·확인·요약·비교·설정을 보여줄 때는 say 안에 ```a2ui 코드 블록(v1.0 JSON: Column/Row/Card/Text/Button/ChoicePicker/TextField/Tabs/VegaChart 지원)을 우선 사용해 네이티브 UI로 제공하라. 선택지 질문도 <<ASK>> 대신 ```a2ui(Button/ChoicePicker)로 통일하고 <<ASK>>와 중복 사용하지 마라."""
 
 /** 메인 호출 한도 (교체 기준). 호출 수 또는 마지막 입력 토큰이 한도의 60% 에 닿으면 교체 */
 const val MAIN_CALL_LIMIT = 50
