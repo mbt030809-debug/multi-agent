@@ -603,8 +603,8 @@ class OrchRuntimePhase3Test {
             rt.start()
             rt.onUserMessage("UI 고쳐줘")
             gateEntered.await()
-            // 게이트 실행 도중 후속 메시지 도착 → unread > 0
-            rt.onUserMessage("t1 색상도 바꿔줘")
+            // 게이트 실행 도중 후속 메시지 도착 → unread > 0 (/t1 명시 명령으로 즉시 t1 inbox 추가)
+            rt.onUserMessage("/t1 색상도 바꿔줘")
             gateRelease.complete(Unit)
 
             waitUntil { rt.boardSnapshot().tasks["t1"]?.state == TaskState.DONE }
