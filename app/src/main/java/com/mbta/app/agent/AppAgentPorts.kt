@@ -27,11 +27,16 @@ class HiddenWebPort(private val bridge: HeadlessWebBridge) : WebPort {
     override suspend fun showsModel(key: String, model: String): Boolean? = bridge.webModelShown(key, model)
 
     override suspend fun send(request: AgentRequest, onChunk: (String) -> Unit): AgentReply {
+        val effectivePrompt = if (request.systemPrompt.isNotBlank()) {
+            request.systemPrompt.trim() + "\n\n" + request.prompt
+        } else {
+            request.prompt
+        }
         val (reply, error) = bridge.sendPromptSuspend(
             key = request.webKey,
             kind = request.connection.kind,
             url = request.connection.endpointUrl,
-            prompt = request.prompt,
+            prompt = effectivePrompt,
             conversationUrl = request.conversationUrl,
             onChunk = onChunk
         )
@@ -115,7 +120,9 @@ class AppDirectPort : DirectPort {
             requestId = request.requestId,
             reattach = request.reattach,
             noShip = request.noShip,
-            newConversation = request.newConversation
+            newConversation = request.newConversation,
+            noShipTextRule = request.noShipTextRule,
+            disableAskAndWiki = request.disableAskAndWiki
         )
         return AgentReply(
             text = reply.text,

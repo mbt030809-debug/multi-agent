@@ -63,6 +63,8 @@ private class GatewayWorkerPort(
                 requestId = meta.requestId,
                 reattach = reattach,
                 noShip = true,
+                noShipTextRule = false,
+                disableAskAndWiki = true,
                 systemPrompt = WORKER_SYSTEM_PROMPT,
             ),
         )
@@ -81,7 +83,8 @@ private class GatewayMainPort(
     @Volatile var conn: AiConnection? = null
 
     override suspend fun turn(prompt: String, cliSessionId: String): TurnResult {
-        val c = conn ?: return TurnResult("", "메인 연결이 없음", 0L, 0L, cliSessionId)
+        val c = conn ?: host.mainConnection(folderId)?.also { conn = it }
+            ?: return TurnResult("", "메인 연결이 없음", 0L, 0L, cliSessionId)
         val session = host.session(folderId) ?: return TurnResult("", "폴더 메인 세션이 없음", 0L, 0L, cliSessionId)
         val reply = gateway.ask(
             AgentRequest(
@@ -92,7 +95,9 @@ private class GatewayMainPort(
                 sessionId = folderId,
                 cliSessionId = cliSessionId,
                 systemPrompt = MAIN_SYSTEM_PROMPT,
-                noShip = true,
+                noShip = false,
+                noShipTextRule = false,
+                disableAskAndWiki = true,
             ),
         )
         return TurnResult(
@@ -170,7 +175,10 @@ class OrchV2Engine(
                 val safe = folderId.filter { it.isLetterOrDigit() || it == '-' || it == '_' }
                 val dir = File(baseDir, "orch/$safe")
                 if (!File(dir, "events.jsonl").exists()) return@run null
-                mainPorts.getOrPut(folderId) { GatewayMainPort(gateway, folderId, host) }
+                val port = mainPorts.getOrPut(folderId) { GatewayMainPort(gateway, folderId, host) }
+                if (port.conn == null) {
+                    port.conn = host.mainConnection(folderId)
+                }
                 newRuntime(folderId).also {
                     runtimes[folderId] = it
                     created = it

@@ -411,4 +411,284 @@ class OrchRuntimePhase3Test {
             sc.cancel()
         }
     }
+
+    @Test
+    fun parseErrorsRejectsBatchAndRetriesMainWithoutRunningValidActions() = runBlocking {
+        val store = P3MemStore()
+        val said = Collections.synchronizedList(ArrayList<String>())
+        val host = object : OrchV2Host {
+            override fun v2Allowed(): Boolean = true
+            override fun session(folderSessionId: String): AgentSession? = null
+            override fun appendUser(folderSessionId: String, text: String) {}
+            override fun appendAssistant(folderSessionId: String, text: String) { said.add(text) }
+            override fun notice(folderSessionId: String, text: String) {}
+            override fun saveMainWebUrl(folderSessionId: String, url: String) {}
+        }
+        val worker = object : OrchWorkerPort {
+            override suspend fun turn(taskId: String, prompt: String, meta: TaskMeta, reattach: Boolean): TurnResult =
+                TurnResult("""{"status":"done","summary":"ok"}""", null, 1L, 1L, "c1")
+        }
+        val main = object : OrchMainPort {
+            var calls = 0
+            override suspend fun turn(prompt: String, cliSessionId: String): TurnResult {
+                calls++
+                return when (calls) {
+                    1 -> TurnResult(
+                        """{"say":"잘못된 말","actions":[{"action":"unknown_op"},{"action":"start_task","title":"정상 작업","src_msg_ids":[1]}]}""",
+                        null, 1L, 1L, "m1",
+                    )
+                    2 -> {
+                        assertTrue("거부 알림으로 재호출되어야 함", prompt.contains("[액션 거부]"))
+                        TurnResult(
+                            """{"say":"수정된 말","actions":[{"action":"start_task","title":"정상 작업","src_msg_ids":[1]}]}""",
+                            null, 1L, 1L, "m1",
+                        )
+                    }
+                    else -> TurnResult("""{"say":"완료","actions":[]}""", null, 1L, 1L, "m1")
+                }
+            }
+        }
+        val sc = CoroutineScope(Dispatchers.Default)
+        try {
+            val rt = OrchRuntime(
+                folderId = "f1",
+                store = store,
+                worker = worker,
+                main = main,
+                router = Router(object : RouterBackend {
+                    override suspend fun complete(system: String, user: String) = """{"route":"main"}"""
+                }),
+                host = host,
+                scope = sc,
+                workDirOf = { "/repo" },
+            )
+            rt.start()
+            rt.onUserMessage("작업 하나 해줘")
+            waitUntil { rt.boardSnapshot().tasks["t1"]?.state == TaskState.DONE }
+            assertTrue("parseErrors 가 있던 1차 응답의 say 는 출력되면 안 됨", "잘못된 말" !in said)
+            assertTrue("재시도 성공한 2차 응답의 say 가 출력되어야 함", "수정된 말" in said)
+        } finally {
+            sc.cancel()
+        }
+    }
+
+    @Test
+    fun restoresWorkSpecsAndTaskRolesFromTaskMetaAfterRestart() = runBlocking {
+        val store = P3MemStore()
+        // t1(RUNNING)과 t2(QUEUED)가 같은 scope 를 가지도록 이벤트와 메타를 미리 기록해 재시작 시뮬레이션
+        store.appendEvent(com.mbta.app.model.orch2.Start(1L, "t1", "작업1"))
+        store.appendEvent(com.mbta.app.model.orch2.InboxAppended(2L, "t1"))
+        store.appendInbox("t1", "요청1")
+        store.appendEvent(com.mbta.app.model.orch2.SlotGranted(3L, "t1"))
+        store.writeMeta("t1", TaskMeta(cwd = "/repo", scopeGlobs = listOf("app/ui/*"), role = "impl"))
+
+        store.appendEvent(com.mbta.app.model.orch2.Start(4L, "t2", "작업2"))
+        store.appendEvent(com.mbta.app.model.orch2.InboxAppended(5L, "t2"))
+        store.appendInbox("t2", "요청2")
+        store.writeMeta("t2", TaskMeta(cwd = "/repo", scopeGlobs = listOf("app/ui/Settings.kt"), role = "verify"))
+
+        val gateT1 = CompletableDeferred<Unit>()
+        val startedIds = Collections.synchronizedList(ArrayList<String>())
+        val seenRoles = Collections.synchronizedMap(HashMap<String, String>())
+        val worker = object : OrchWorkerPort {
+            override suspend fun turn(taskId: String, prompt: String, meta: TaskMeta, reattach: Boolean): TurnResult =
+                TurnResult("""{"status":"done","summary":"ok"}""", null, 1L, 1L, "c-$taskId")
+
+            override suspend fun turnWithContext(
+                taskId: String,
+                prompt: String,
+                meta: TaskMeta,
+                reattach: Boolean,
+                trackName: String,
+                role: String,
+            ): TurnResult {
+                startedIds.add(taskId)
+                seenRoles[taskId] = role
+                if (taskId == "t1") gateT1.await()
+                return TurnResult("""{"status":"done","summary":"ok $taskId"}""", null, 1L, 1L, "c-$taskId")
+            }
+        }
+        val sc = CoroutineScope(Dispatchers.Default)
+        try {
+            val rt = OrchRuntime(
+                folderId = "f1",
+                store = store,
+                worker = worker,
+                main = object : OrchMainPort {
+                    override suspend fun turn(prompt: String, cliSessionId: String) =
+                        TurnResult("""{"say":"","actions":[]}""", null, 1L, 1L, "m1")
+                },
+                router = Router(object : RouterBackend {
+                    override suspend fun complete(system: String, user: String) = """{"route":"main"}"""
+                }),
+                host = P3FakeHost(),
+                scope = sc,
+                workDirOf = { "/repo" },
+                maxWorkers = 3,
+            )
+            rt.start()
+            waitUntil { "t1" in startedIds }
+            Thread.sleep(80)
+            assertTrue("재시작 후에도 복원된 scope 충돌로 t2는 t1 완료 전 시작되면 안 됨: $startedIds", "t2" !in startedIds)
+            assertEquals("impl", seenRoles["t1"])
+
+            gateT1.complete(Unit)
+            waitUntil { rt.boardSnapshot().tasks["t2"]?.state == TaskState.DONE }
+            assertEquals("verify", seenRoles["t2"])
+        } finally {
+            sc.cancel()
+        }
+    }
+
+    @Test
+    fun gatePassRechecksUnreadInboxBeforeEnteringMerge() = runBlocking {
+        val store = P3MemStore()
+        val gateEntered = CompletableDeferred<Unit>()
+        val gateRelease = CompletableDeferred<Unit>()
+        var workerTurns = 0
+        var mergeCalls = 0
+        val worker = object : OrchWorkerPort {
+            override suspend fun turn(taskId: String, prompt: String, meta: TaskMeta, reattach: Boolean): TurnResult {
+                workerTurns++
+                return TurnResult("""{"status":"done","summary":"turn #$workerTurns"}""", null, 1L, 1L, "c1")
+            }
+        }
+        val main = object : OrchMainPort {
+            var calls = 0
+            override suspend fun turn(prompt: String, cliSessionId: String): TurnResult {
+                calls++
+                return if (calls == 1) {
+                    TurnResult(
+                        """{"say":"시작","actions":[{"action":"start_task","title":"게이트중 메시지","src_msg_ids":[1],"scope":["app/ui/*"]}]}""",
+                        null, 1L, 1L, "m1",
+                    )
+                } else {
+                    TurnResult("""{"say":"확인","actions":[]}""", null, 1L, 1L, "m1")
+                }
+            }
+        }
+        val gate = MechanicalGate(
+            diffPort = DiffNamesPort { _, _ ->
+                if (workerTurns == 1) {
+                    gateEntered.complete(Unit)
+                    gateRelease.await()
+                }
+                Result.success(listOf("app/ui/A.kt"))
+            },
+        )
+        val mergeRunner = SerialMergeRunner(
+            mergePort = object : MergePort {
+                override suspend fun rebaseAndMerge(cwd: String, branch: String): MergePortResult {
+                    mergeCalls++
+                    return MergePortResult(commitSha = "sha-$mergeCalls", conflictKind = com.mbta.app.model.orch2.MergeConflictKind.NONE)
+                }
+            },
+        )
+        val sc = CoroutineScope(Dispatchers.Default)
+        try {
+            val rt = OrchRuntime(
+                folderId = "f1",
+                store = store,
+                worker = worker,
+                main = main,
+                router = Router(object : RouterBackend {
+                    override suspend fun complete(system: String, user: String) = """{"route":"follow","task_id":"t1"}"""
+                }),
+                host = P3FakeHost(),
+                scope = sc,
+                workDirOf = { "/repo" },
+                mechanicalGate = gate,
+                mergeRunner = mergeRunner,
+            )
+            rt.start()
+            rt.onUserMessage("UI 고쳐줘")
+            gateEntered.await()
+            // 게이트 실행 도중 후속 메시지 도착 → unread > 0
+            rt.onUserMessage("t1 색상도 바꿔줘")
+            gateRelease.complete(Unit)
+
+            waitUntil { rt.boardSnapshot().tasks["t1"]?.state == TaskState.DONE }
+            assertEquals("1차 게이트 통과 후 unread>0 이므로 재실행돼 총 2턴 돌아야 함", 2, workerTurns)
+            assertEquals("2차 완료 때만 머지에 진입해야 함", 1, mergeCalls)
+        } finally {
+            sc.cancel()
+        }
+    }
+
+    @Test
+    fun drainMergeQueueExposesActiveMergeTaskIdAndUserCancelUnblocksQueuedTask() = runBlocking {
+        val store = P3MemStore()
+        val mergeEntered = CompletableDeferred<Unit>()
+        val mergeRelease = CompletableDeferred<Unit>()
+        val gateT1 = CompletableDeferred<Unit>()
+        val startedIds = Collections.synchronizedList(ArrayList<String>())
+        val worker = object : OrchWorkerPort {
+            override suspend fun turn(taskId: String, prompt: String, meta: TaskMeta, reattach: Boolean): TurnResult {
+                startedIds.add(taskId)
+                if (taskId == "t1") gateT1.await()
+                return TurnResult("""{"status":"done","summary":"ok $taskId"}""", null, 1L, 1L, "c-$taskId")
+            }
+        }
+        val main = object : OrchMainPort {
+            var calls = 0
+            override suspend fun turn(prompt: String, cliSessionId: String): TurnResult {
+                calls++
+                return if (calls == 1) {
+                    TurnResult(
+                        """{"say":"시작","actions":[
+                            {"action":"start_task","title":"충돌1","src_msg_ids":[1],"scope":["app/ui/*"]},
+                            {"action":"start_task","title":"충돌2","src_msg_ids":[1],"scope":["app/ui/*"]}
+                        ]}""",
+                        null, 1L, 1L, "m1",
+                    )
+                } else {
+                    TurnResult("""{"say":"끝","actions":[]}""", null, 1L, 1L, "m1")
+                }
+            }
+        }
+        val gate = MechanicalGate(diffPort = DiffNamesPort { _, _ -> Result.success(listOf("app/ui/A.kt")) })
+        val mergeRunner = SerialMergeRunner(
+            mergePort = object : MergePort {
+                override suspend fun rebaseAndMerge(cwd: String, branch: String): MergePortResult {
+                    mergeEntered.complete(Unit)
+                    mergeRelease.await()
+                    return MergePortResult(commitSha = "sha-ok", conflictKind = com.mbta.app.model.orch2.MergeConflictKind.NONE)
+                }
+            },
+        )
+        val sc = CoroutineScope(Dispatchers.Default)
+        try {
+            val rt = OrchRuntime(
+                folderId = "f1",
+                store = store,
+                worker = worker,
+                main = main,
+                router = Router(object : RouterBackend {
+                    override suspend fun complete(system: String, user: String) = """{"route":"main"}"""
+                }),
+                host = P3FakeHost(),
+                scope = sc,
+                workDirOf = { "/repo" },
+                mechanicalGate = gate,
+                mergeRunner = mergeRunner,
+            )
+            rt.start()
+            rt.onUserMessage("UI 두 개 해줘")
+            waitUntil { "t1" in startedIds }
+            // t1 을 사용자가 취소 → workSpecs 정리 + startWorkers() 호출로 t2 가 실행되어야 함
+            rt.userCancelTask("t1")
+            gateT1.complete(Unit)
+
+            mergeEntered.await()
+            val duringMerge = rt.uiBoardSnapshot()
+            assertEquals("머지 진행 중 activeMergeTaskId 가 노출되어야 함", "t2", duringMerge.activeMergeTaskId)
+            assertTrue(duringMerge.lanes.first { it.id == "t2" }.isMerging)
+
+            mergeRelease.complete(Unit)
+            waitUntil { rt.boardSnapshot().tasks["t2"]?.state == TaskState.DONE }
+            assertEquals(null, rt.uiBoardSnapshot().activeMergeTaskId)
+        } finally {
+            sc.cancel()
+        }
+    }
 }

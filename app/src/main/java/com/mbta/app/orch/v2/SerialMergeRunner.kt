@@ -62,25 +62,6 @@ class SerialMergeRunner(
         finalQueue to ev
     }
 
-    /** 큐가 빌 때까지 모든 대기 항목을 1건씩 직렬 처리 */
-    suspend fun drainAll(
-        cwd: String,
-        queue: MergeQueueState,
-        nextSeq: () -> Long,
-        integrationTestCommand: String = "",
-    ): Pair<MergeQueueState, List<MergeCompleted>> = serialLock.withLock {
-        var cur = queue
-        val events = mutableListOf<MergeCompleted>()
-        while (true) {
-            val (started, entry) = cur.startNext()
-            if (entry == null) break
-            val ev = runSingle(cwd, entry, nextSeq, integrationTestCommand)
-            events += ev
-            cur = started.complete(entry.taskId)
-        }
-        cur to events
-    }
-
     private suspend fun runSingle(
         cwd: String,
         entry: MergeQueueEntry,

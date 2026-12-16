@@ -33,7 +33,11 @@ data class AgentRequest(
     /** true 면 브리지가 커밋·푸시·빌드 명령을 막음 (오케 서브: 빌드·커밋은 메인만) */
     val noShip: Boolean = false,
     /** true 면 브리지가 기억한 CLI 대화를 지우고 새 대화로 시작 (압축·지우기 뒤 예전 큰 대화를 이어 붙이지 않게) */
-    val newConversation: Boolean = false
+    val newConversation: Boolean = false,
+    /** false 면 noShip=true 여도 v1 NO_SHIP_RULE([오케 서브 규칙]+[결과] 줄) 텍스트 주입을 생략 (단 /claude --disallowedTools 는 유지) */
+    val noShipTextRule: Boolean = true,
+    /** true 면 ASK_SYSTEM_PROMPT·OPENCODE_ASK_RULE·JSON 바깥 <<ASK>> 자동 부착·wiki_mcp_args() 부착을 생략 */
+    val disableAskAndWiki: Boolean = false
 )
 
 /** 답을 기다리는 동안의 알림. 필요한 것만 구현 */

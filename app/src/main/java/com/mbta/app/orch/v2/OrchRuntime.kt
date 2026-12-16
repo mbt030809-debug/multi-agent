@@ -137,6 +137,7 @@ class OrchRuntime(
     private val mergeDrainLock = Mutex()
 
     @Volatile private var board = TaskBoard()
+    @Volatile private var activeMergeTaskId: String? = null
     private var seq = 0L
     private var msgSeq = 0L
     private var taskSeq = 0
@@ -191,6 +192,16 @@ class OrchRuntime(
             taskSeq = board.tasks.keys.maxOfOrNull { numOf(it) } ?: 0
             mainCli = store.meta(MAIN_META_KEY)?.cliSessionId.orEmpty()
             recent.addAll(store.recentChat(20))
+            for (t in board.tasks.values) {
+                if (!t.isOpen) continue
+                val m = store.meta(t.id) ?: continue
+                if (m.scopeGlobs.isNotEmpty() || m.sharedResources.isNotEmpty()) {
+                    workSpecs[t.id] = WorkSpec(t.id, m.scopeGlobs, m.sharedResources)
+                }
+                if (m.role.isNotBlank()) {
+                    taskRoles[t.id] = m.role
+                }
+            }
         }
         if (events.isNotEmpty()) host.onStateChanged(folderId)
         val tasks = lock.withLock { board.tasks.values.sortedBy { numOf(it.id) } }
@@ -354,7 +365,7 @@ class OrchRuntime(
                 if (shouldRunGate) {
                     val spec = workSpecs[taskId]
                     val siblingGlobs = workSpecs.values
-                        .filter { it.taskId != taskId }
+                        .filter { it.taskId != taskId && board.tasks[it.taskId]?.isOpen == true }
                         .flatMap { it.scopeGlobs }
                     val req = GateRequest(
                         taskId = taskId,
@@ -379,17 +390,23 @@ class OrchRuntime(
                 lock.withLock {
                     val cur = board.tasks[taskId] ?: return@withLock GateOutcome.Skip
                     if (!cur.isOpen) return@withLock GateOutcome.Skip
-                    val gateMove = applyLocked(verdict.toEvent(nextSeq()))
+                    val unreadNow = cur.inboxLines - cur.cursor
                     if (!verdict.passed) {
+                        val gateMove = applyLocked(verdict.toEvent(nextSeq()))
                         if (gateMove is Move.Applied) {
                             appendInboxLocked(taskId, "[게이트 반려] ${verdict.detail}")
                         }
                         GateOutcome.GateFailed(verdict.detail)
+                    } else if (unreadNow > 0) {
+                        // 게이트 통과 직후 새 후속 메시지가 있으면 머지로 넘기지 않고 QUEUED 재실행
+                        val ok = applyLocked(Report(nextSeq(), taskId, plan.gen, rep.kind, unreadNow, rep.step)) is Move.Applied
+                        if (ok) GateOutcome.ReportNow else GateOutcome.Skip
                     } else if (mergeRunner != null) {
+                        applyLocked(verdict.toEvent(nextSeq()))
                         pendingReports[taskId] = rep
                         GateOutcome.DrainMerge
                     } else {
-                        val unreadNow = cur.inboxLines - cur.cursor
+                        applyLocked(verdict.toEvent(nextSeq()))
                         val ok = applyLocked(Report(nextSeq(), taskId, plan.gen, rep.kind, unreadNow, rep.step)) is Move.Applied
                         if (ok) GateOutcome.ReportNow else GateOutcome.Skip
                     }
@@ -426,13 +443,17 @@ class OrchRuntime(
         val unread = lines.drop(t.cursor)
         if (lines.size > t.cursor) applyLocked(InboxRead(nextSeq(), taskId, lines.size))
         val old = store.meta(taskId)
+        val spec = workSpecs[taskId]
+        val role = taskRoles[taskId].orEmpty()
         val meta = if (reattach && old != null) old else TaskMeta(
             cliSessionId = old?.cliSessionId.orEmpty(),
             requestId = newRequestIdLocked(taskId, t.generation),
             cwd = workDirOf(taskId),
+            scopeGlobs = spec?.scopeGlobs ?: old?.scopeGlobs.orEmpty(),
+            sharedResources = spec?.sharedResources ?: old?.sharedResources.orEmpty(),
+            role = role.ifBlank { old?.role.orEmpty() },
         )
         store.writeMeta(taskId, meta)
-        val spec = workSpecs[taskId]
         val prompt = if (meta.cliSessionId.isBlank()) {
             buildWorkerPrompt(
                 title = t.title,
@@ -501,8 +522,16 @@ class OrchRuntime(
         mergeDrainLock.withLock {
             while (true) {
                 val queueSnap = lock.withLock { board.mergeQueue }
-                if (queueSnap.entries.isEmpty()) break
-                val (_, rawEv) = runner.processNext(cwd, queueSnap, nextSeq = { 0L })
+                val head = queueSnap.entries.firstOrNull() ?: break
+                activeMergeTaskId = head.taskId
+                host.onStateChanged(folderId)
+                var rawEv: com.mbta.app.model.orch2.MergeCompleted? = null
+                try {
+                    rawEv = runner.processNext(cwd, queueSnap, nextSeq = { 0L }).second
+                } finally {
+                    activeMergeTaskId = null
+                    if (rawEv == null) host.onStateChanged(folderId)
+                }
                 if (rawEv == null) break
                 val outcome = lock.withLock {
                     val ev = rawEv.copy(seq = nextSeq())
@@ -514,7 +543,10 @@ class OrchRuntime(
                     Triple(applied, ev, rep)
                 }
                 val (applied, ev, rep) = outcome
-                if (!applied) break
+                if (!applied) {
+                    host.onStateChanged(folderId)
+                    break
+                }
                 when (ev.conflictKind) {
                     MergeConflictKind.NONE -> {
                         if (rep != null) reportToMain(ev.taskId, rep)
@@ -665,6 +697,7 @@ class OrchRuntime(
 
     /** 액션 검증과 실행을 한 번에 (잠금 안에서 접근 중간에 다른 배분이 끼지 않게) */
     private fun executeMainReplyLocked(reply: MainReply): MainOutcome {
+        if (reply.parseErrors.isNotEmpty()) return MainOutcome.Rejected(reply.parseErrors)
         val idMap = HashMap<Int, String>()
         var k = 0
         reply.actions.forEachIndexed { i, a ->
@@ -692,6 +725,15 @@ class OrchRuntime(
                         }
                         workSpecs[id] = spec
                         if (a.role.isNotBlank()) taskRoles[id] = a.role
+                        val existingMeta = store.meta(id) ?: TaskMeta()
+                        store.writeMeta(
+                            id,
+                            existingMeta.copy(
+                                scopeGlobs = a.scopeGlobs,
+                                sharedResources = a.sharedResources,
+                                role = a.role,
+                            ),
+                        )
                         val track = decideTrack(
                             TrackInput(
                                 estimatedFiles = a.estimatedFiles,
@@ -713,9 +755,20 @@ class OrchRuntime(
                 }
                 is MainAction.CancelTask -> {
                     val wasRunning = board.tasks[a.taskId]?.state == TaskState.RUNNING
-                    if (applyLocked(Cancel(nextSeq(), a.taskId)) is Move.Applied && wasRunning) cancelled += a.taskId
+                    if (applyLocked(Cancel(nextSeq(), a.taskId)) is Move.Applied) {
+                        workSpecs.remove(a.taskId)
+                        taskRoles.remove(a.taskId)
+                        pendingReports.remove(a.taskId)
+                        if (wasRunning) cancelled += a.taskId
+                    }
                 }
-                is MainAction.CloseTask -> applyLocked(Close(nextSeq(), a.taskId))
+                is MainAction.CloseTask -> {
+                    if (applyLocked(Close(nextSeq(), a.taskId)) is Move.Applied) {
+                        workSpecs.remove(a.taskId)
+                        taskRoles.remove(a.taskId)
+                        pendingReports.remove(a.taskId)
+                    }
+                }
                 is MainAction.MemoryWrite -> {
                     val t = a.text.trim()
                     store.writeMemory(if (a.op == "replace") t else (store.memory().trimEnd() + "\n" + t).trimStart())
@@ -773,7 +826,7 @@ class OrchRuntime(
     fun uiBoardSnapshot(): OrchV2BoardSnapshot {
         val snap = board
         val open = snap.open.sortedBy { numOf(it.id) }
-        val activeMerge = snap.mergeQueue.activeTaskId
+        val activeMerge = activeMergeTaskId ?: snap.mergeQueue.activeTaskId
         val isFull = open.any { it.track == com.mbta.app.model.orch2.OrchTrack.FULL } ||
             open.size > 1 ||
             snap.contracts.contracts.isNotEmpty()
@@ -818,14 +871,25 @@ class OrchRuntime(
     /** 사용자가 보드 상세 시트에서 완료·대기·실패 작업을 직접 닫음 */
     fun userCloseTask(taskId: String) {
         scope.launch {
-            lock.withLock {
-                val t = board.tasks[taskId] ?: return@withLock
-                if (t.state == TaskState.WAITING_USER || t.state == TaskState.DONE || t.state == TaskState.FAILED) {
-                    applyLocked(Close(nextSeq(), taskId))
+            val (moved, shouldCancelBridge) = lock.withLock {
+                val t = board.tasks[taskId] ?: return@withLock (false to false)
+                val wasRunning = t.state == TaskState.RUNNING
+                val applied = if (t.state == TaskState.WAITING_USER || t.state == TaskState.DONE || t.state == TaskState.FAILED) {
+                    applyLocked(Close(nextSeq(), taskId)) is Move.Applied
                 } else if (t.isOpen) {
-                    applyLocked(Cancel(nextSeq(), taskId))
+                    applyLocked(Cancel(nextSeq(), taskId)) is Move.Applied
+                } else {
+                    false
                 }
+                if (applied) {
+                    workSpecs.remove(taskId)
+                    taskRoles.remove(taskId)
+                    pendingReports.remove(taskId)
+                }
+                applied to (applied && wasRunning)
             }
+            if (shouldCancelBridge) runCatching { worker.cancel(taskId) }
+            if (moved) startWorkers()
         }
     }
 
@@ -833,9 +897,18 @@ class OrchRuntime(
     fun userCancelTask(taskId: String) {
         scope.launch {
             val cancelled = lock.withLock {
-                applyLocked(Cancel(nextSeq(), taskId)) is Move.Applied
+                val applied = applyLocked(Cancel(nextSeq(), taskId)) is Move.Applied
+                if (applied) {
+                    workSpecs.remove(taskId)
+                    taskRoles.remove(taskId)
+                    pendingReports.remove(taskId)
+                }
+                applied
             }
-            if (cancelled) runCatching { worker.cancel(taskId) }
+            if (cancelled) {
+                runCatching { worker.cancel(taskId) }
+                startWorkers()
+            }
         }
     }
 
@@ -864,7 +937,8 @@ class OrchRuntime(
                 "title=${t.title}"
         }
         val contractSummary = "contracts=${board.contracts.contracts.size}"
-        val mqSummary = "mergeQueue=${board.mergeQueue.size}(active=${board.mergeQueue.activeTaskId ?: "-"})"
+        val activeMerge = activeMergeTaskId ?: board.mergeQueue.activeTaskId
+        val mqSummary = "mergeQueue=${board.mergeQueue.size}(active=${activeMerge ?: "-"})"
         return tasks + "main calls=$mainCalls queued=${queueMain.size} errors=$mainErrors $contractSummary $mqSummary"
     }
 

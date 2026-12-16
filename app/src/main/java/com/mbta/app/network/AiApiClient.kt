@@ -255,7 +255,9 @@ object AiApiClient {
         requestId: String = "",
         reattach: Boolean = false,
         noShip: Boolean = false,
-        newConversation: Boolean = false
+        newConversation: Boolean = false,
+        noShipTextRule: Boolean = true,
+        disableAskAndWiki: Boolean = false
     ): AiReply = withContext(Dispatchers.IO) {
         if (connection.kind != ConnectionKind.TERMUX_CLI &&
             connection.kind != ConnectionKind.REMOTE_CONTROL &&
@@ -273,7 +275,7 @@ object AiApiClient {
                 ConnectionKind.OPENAI_API -> sendOpenAi(connection, history, userMessage, effort, systemPrompt)
                 ConnectionKind.GEMINI_API -> sendGemini(connection, history, userMessage, effort, systemPrompt)
                 ConnectionKind.TERMUX_CLI -> sendTermuxCli(connection, userMessage)
-                ConnectionKind.REMOTE_CONTROL -> sendRemoteControl(connection, history, userMessage, sessionId, cwd, cliSessionId, effort, skipPermissions, systemPrompt, requestId, reattach, noShip, newConversation)
+                ConnectionKind.REMOTE_CONTROL -> sendRemoteControl(connection, history, userMessage, sessionId, cwd, cliSessionId, effort, skipPermissions, systemPrompt, requestId, reattach, noShip, newConversation, noShipTextRule, disableAskAndWiki)
                 else -> AiReply(text = "", error = "지원하지 않는 연결 형식입니다.")
             }
         } catch (e: CancellationException) {
@@ -592,7 +594,9 @@ object AiApiClient {
         requestId: String = "",
         reattach: Boolean = false,
         noShip: Boolean = false,
-        newConversation: Boolean = false
+        newConversation: Boolean = false,
+        noShipTextRule: Boolean = true,
+        disableAskAndWiki: Boolean = false
     ): AiReply {
         // 새 대화면 예전 CLI 대화로 이어 가거나(cli_session_id) 그 기록으로 복구하지 않음.
         // 예전 버그로 mbta 세션 ID 가 cliSessionId 에 저장된 세션은 그 값을 보내지 않음 (브릿지가 앱 값을 우선하므로 --resume 이 실패함)
@@ -614,6 +618,8 @@ object AiApiClient {
                 put("endpoint", JsonPrimitive(bridgeEndpoint))
                 // 브릿지가 같은 글을 두 번 실행하지 않게 하는 식별자 (응답을 잃고 다시 보내도 같은 작업으로 처리됨)
                 if (requestId.isNotBlank()) put("request_id", JsonPrimitive(requestId))
+                put("no_ship_text_rule", JsonPrimitive(noShipTextRule))
+                put("disable_ask_and_wiki", JsonPrimitive(disableAskAndWiki))
             }
             if (connection.model.isNotBlank()) {
                 put("model", JsonPrimitive(connection.model))

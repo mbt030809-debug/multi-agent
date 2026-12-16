@@ -591,6 +591,8 @@ fun MainScreen(
             override fun onStateChanged(folderSessionId: String) {
                 scope.launch { orchV2Tick += 1 }
             }
+            override fun mainConnection(folderSessionId: String): AiConnection? =
+                session(folderSessionId)?.let { s -> connections.firstOrNull { it.id == s.connectionId } }
             override fun resolveWorkerConnection(folderSessionId: String, trackName: String, role: String): AiConnection? {
                 val roleSlot = when (role.lowercase()) {
                     "impl" -> com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL
@@ -603,9 +605,7 @@ fun MainScreen(
                 } else {
                     com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_TRACK_FAST
                 }
-                val mainConn = session(folderSessionId)?.let { s ->
-                    connections.firstOrNull { it.id == s.connectionId }
-                }
+                val mainConn = mainConnection(folderSessionId)
                 val slotsToTry = listOfNotNull(roleSlot, trackSlot)
                 var chosenConnId = ""
                 var chosenModel = ""
@@ -629,6 +629,11 @@ fun MainScreen(
         }
     }
     val orchV2Engine = remember { com.mbta.app.orch.v2.OrchV2Engine(context.filesDir, orchV2Host, gateway, scope, cancelBridge = { GitBridgeClient.cancelSession(it) }) }
+    fun cancelV2OpenTasks(folderSessionId: String) {
+        orchV2Engine.uiBoardSnapshot(folderSessionId)?.lanes.orEmpty().forEach { lane ->
+            orchV2Engine.cancelTask(folderSessionId, lane.id)
+        }
+    }
     val chatEnv = object : ChatEnv {
         override fun connectionList(): List<AiConnection> = connections
         override fun enabledConnections(): List<AiConnection> = connections.filter { it.enabled }
@@ -650,10 +655,17 @@ fun MainScreen(
         override suspend fun cancelBridgeSession(sessionId: String) {
             GitBridgeClient.cancelSession(sessionId)
         }
-        override fun startFolderOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String) =
+        override fun startFolderOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String) {
+            if (orchV2Engine.accepts(session)) return
             folderOrchestrator.run(session, conn, textRaw, text)
-        override fun cancelFolderOrchestration(session: AgentSession) =
+        }
+        override fun cancelFolderOrchestration(session: AgentSession) {
+            if (orchV2Engine.accepts(session)) {
+                cancelV2OpenTasks(session.id)
+                return
+            }
             folderOrchestrator.cancelFolder(session)
+        }
         override suspend fun fetchProjectRules(cwd: String): String =
             GitBridgeClient.fetchProjectRules(cwd)
         override suspend fun fetchGlobalRules(): String = loadGlobalRulesForSend()
@@ -676,6 +688,19 @@ fun MainScreen(
     var idleCompactMinutes by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getIdleCompactMinutes(context)) }
     var idleCompactMinTokensK by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getIdleCompactMinTokensK(context)) }
     var orchV2AllowedState by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isOrchV2Allowed(context)) }
+    fun isV2ActiveMain(main: AgentSession?): Boolean =
+        main != null && orchV2AllowedState && orchV2Engine.accepts(main)
+    fun isV2ActiveSession(sess: AgentSession?): Boolean {
+        if (sess == null || !orchV2AllowedState) return false
+        val main = if (sess.isFolderMain) {
+            sess
+        } else {
+            val fk = sess.groupFolderKey()
+            if (fk.isBlank()) null
+            else sessionRepo.sessions.firstOrNull { it.isFolderMain && it.groupFolderKey() == fk }
+        }
+        return main != null && orchV2Engine.accepts(main)
+    }
     DisposableEffect(context) {
         val prefs = com.mbta.app.data.AppPrefs.uiPrefs(context)
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
@@ -822,13 +847,17 @@ fun MainScreen(
     // 연결 목록이 늦게 준비되는 경우가 있어 처음 한 번만이 아니라 연결이 준비될 때와 앱이 앞으로 돌아올 때마다 다시 시도함
     // (이미 붙었거나 전송 중인 세션은 reattach 가 알아서 건너뜀). 예전에는 세션을 눌러야 붙었음
     LaunchedEffect(returnCount, connections.size) {
-        val pending = sessions.filter { it.pendingRequestId.isNotBlank() }
+        val pending = sessions.filter { it.pendingRequestId.isNotBlank() && !isV2ActiveMain(it) }
         var attached = 0
         for (sess in pending) {
             val conn = connections.find { it.id == sess.connectionId && it.enabled }
             if (conn != null) { chatRunner.reattach(sess, conn); attached++ }
         }
         android.util.Log.i("MbtARefresh", "되받기: 대기 ${pending.size}개 중 ${attached}개 시도 (연결 ${connections.size}개, 복귀 $returnCount)")
+        // v2 활성 폴더 메인은 v1 대기열 비우기 경로를 타지 않도록 정리
+        sessions.filter { isV2ActiveMain(it) && chatRunner.queueOf(it.id).isNotEmpty() }.forEach { v2Main ->
+            chatRunner.setQueue(v2Main.id, emptyList())
+        }
         // 되살린 대기열을 이어 보냄 (되받을 세션·전송 중인 세션은 건너뜀)
         chatRunner.drainRestoredQueues()
     }
@@ -836,6 +865,7 @@ fun MainScreen(
     // 재접속이 일시 실패해 요청 ID 가 남은 세션은 열 때마다 다시 붙음 (이미 붙는 중이면 무시)
     LaunchedEffect(activeSessionId) {
         val sess = sessions.find { it.id == activeSessionId && it.pendingRequestId.isNotBlank() } ?: return@LaunchedEffect
+        if (isV2ActiveMain(sess)) return@LaunchedEffect
         val conn = connections.find { it.id == sess.connectionId && it.enabled } ?: return@LaunchedEffect
         chatRunner.reattach(sess, conn)
     }
@@ -1160,13 +1190,19 @@ fun MainScreen(
     LaunchedEffect(Unit) {
         while (true) {
             kotlinx.coroutines.delay(4000L)
-            runCatching { latestFolderOrchestrator.reconcileRunning() }
+            val hasV1OrchMain = sessionRepo.sessions.any { main -> main.isFolderMain && !isV2ActiveMain(main) }
+            if (hasV1OrchMain) {
+                runCatching { latestFolderOrchestrator.reconcileRunning() }
+            }
         }
     }
     // 오케 폴더의 메인·서브를 열면 사용자 조치 없이 되는 실패 단계를 한 번 자동으로 다시 보냄 (판단·실행은 오케가 함)
     LaunchedEffect(activeSessionId, activeFolderKey) {
         val opened = activeFolderKey?.let { findFolderMain(it)?.id } ?: activeSessionId
-        if (opened.isNotBlank()) folderOrchestrator.onSessionOpened(opened)
+        val openedSess = sessionRepo.sessions.find { it.id == opened }
+        if (opened.isNotBlank() && !isV2ActiveSession(openedSess)) {
+            folderOrchestrator.onSessionOpened(opened)
+        }
     }
     LaunchedEffect(primarySession?.id, activeFolderKey) {
         val cur = primarySession
@@ -1181,6 +1217,7 @@ fun MainScreen(
         w.messages.lastOrNull()?.takeIf { it.role == MessageRole.ASSISTANT }?.let { com.mbta.app.chat.askJsonOf(it.content) }
     /** [folderMain] 메인창에 바로가기로 보일 서브 질문 (없으면 null). 답은 그 서브에 들어가서 함 */
     fun workerQuestionFor(folderMain: com.mbta.app.model.AgentSession): com.mbta.app.chat.WorkerQ? {
+        if (isV2ActiveMain(folderMain)) return null
         val folderKey = folderMain.groupFolderKey()
         val candidates = sessions.map { w ->
             val wConn = connections.find { it.id == w.connectionId }
@@ -1205,6 +1242,7 @@ fun MainScreen(
     fun trackSubAnswer(sub: com.mbta.app.model.AgentSession) {
         if (sub.isFolderMain) return
         val main = findFolderMain(sub.groupFolderKey())?.takeIf { isFolderOrch(it) } ?: return
+        if (isV2ActiveMain(main)) return
         if (main.flowChart?.askingSince()?.containsKey(sub.id) != true) return
         val wid = sub.id
         sessionRepo.updateSession(main.id) { m -> m.flowChart?.let { m.copy(flowChart = it.resumeAsking(wid)) } ?: m }
@@ -1344,7 +1382,7 @@ fun MainScreen(
                         val targets = com.mbta.app.orch.collectFolderErrorRetryTargets(sessionRepo.sessions, folderKey) {
                             isSessionWorking(it, sendingMap[it.id] == true)
                         }
-                        if (targets.stepIds.isNotEmpty() && targets.mainSession != null) {
+                        if (targets.stepIds.isNotEmpty() && targets.mainSession != null && !isV2ActiveMain(targets.mainSession)) {
                             folderOrchestrator.retrySteps(targets.mainSession, targets.stepIds, auto = false)
                         }
                         targets.fallbackSubs.forEach { sub ->
@@ -2349,7 +2387,17 @@ fun MainScreen(
                     webActivity = webActivityMap[targetSess.id],
                     onWebQuestionClosed = { chatRunner.onWebQuestion(targetSess.id, null) },
                     onWebUrlChanged = { url -> sessionRepo.update { list -> list.map { if (it.id == targetSess.id) it.copy(webConversationUrl = url) else it } } },
-                    onCancelSending = { if (targetConn != null) chatRunner.cancelSessionTask(targetSess, targetConn) },
+                    onCancelSending = {
+                        if (isV2ActiveMain(targetSess)) {
+                            if (targetConn != null) {
+                                chatRunner.cancelSessionTask(targetSess, targetConn, drainQueue = false)
+                            } else {
+                                cancelV2OpenTasks(targetSess.id)
+                            }
+                        } else if (targetConn != null) {
+                            chatRunner.cancelSessionTask(targetSess, targetConn)
+                        }
+                    },
                     onRetryStalled = { if (targetConn != null) retryStalledSession(targetSess, targetConn) },
                     onRemoveQueued = { idx -> chatRunner.removeQueued(targetSess.id, idx) },
                     onSendQueuedNow = { idx ->

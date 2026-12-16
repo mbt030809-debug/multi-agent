@@ -2,14 +2,22 @@ package com.mbta.app.data
 
 import com.mbta.app.model.orch2.OrchEvent
 import com.mbta.app.model.orch2.OrchEventCodec
+import com.mbta.app.model.orch2.ResourceTag
 import java.io.File
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 
-/** 작업별 실행 정보 (재개·이어받기용). 런타임만 쓴다. "_main" 키는 메인 세션 */
+/** 작업별 실행 정보 (재개·이어받기·스코프/자원/역할 복원용). 런타임만 쓴다. "_main" 키는 메인 세션 */
 @Serializable
-data class TaskMeta(val cliSessionId: String = "", val requestId: String = "", val cwd: String = "")
+data class TaskMeta(
+    val cliSessionId: String = "",
+    val requestId: String = "",
+    val cwd: String = "",
+    val scopeGlobs: List<String> = emptyList(),
+    val sharedResources: Set<ResourceTag> = emptySet(),
+    val role: String = "",
+)
 
 /**
  * 오케 v2 저장소. 파일마다 쓰는 주인은 런타임 하나다(워커는 자기 작업 폴더만 씀).

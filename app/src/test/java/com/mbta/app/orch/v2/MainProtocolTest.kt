@@ -86,4 +86,14 @@ class MainProtocolTest {
         assertTrue(p.contains("track=FULL"))
         assertTrue(p.contains("contract=wiki-api"))
     }
+
+    @Test
+    fun mainSystemPromptMatchesLaneSchedulerResourceTags() {
+        for (tag in com.mbta.app.model.orch2.ResourceTag.entries) {
+            assertTrue("MAIN_SYSTEM_PROMPT 에 ${tag.name} 이 포함되어야 함", MAIN_SYSTEM_PROMPT.contains(tag.name))
+        }
+        listOf("APK_INSTALL", "GIT_INDEX", "SCHEMA_MIGRATION").forEach { stale ->
+            assertFalse("MAIN_SYSTEM_PROMPT 에 구형 태그 $stale 이 남아있으면 안 됨", MAIN_SYSTEM_PROMPT.contains(stale))
+        }
+    }
 }

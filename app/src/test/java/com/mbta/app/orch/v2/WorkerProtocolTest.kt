@@ -39,6 +39,12 @@ class WorkerProtocolTest {
     }
 
     @Test
+    fun needUserWithoutQuestionIsNull() {
+        assertNull(parseWorkerReport("""{"status":"need_user","summary":"확인 필요"}"""))
+        assertNull(parseWorkerReport("""{"status":"need_user","summary":"확인 필요","question":"  "}"""))
+    }
+
+    @Test
     fun firstBriefHasOriginalMessagesMemoryAndFormat() {
         val p = buildWorkerPrompt("정리", listOf("원문 하나", "원문 둘"), "메모 내용")
         assertTrue(p.contains("(1) 원문 하나"))
@@ -80,6 +86,8 @@ class WorkerProtocolTest {
         assertTrue(p.contains("scripts/mbta-bridge.py"))
         assertTrue(p.contains("contract_id=wiki-api"))
         assertTrue(p.contains("contract_hash=sha-abc"))
+        assertTrue(!p.contains("[작업 규칙]"))
+        assertTrue(!WORKER_SYSTEM_PROMPT.contains("{\"contract_id\""))
 
         val nullCr = parseWorkerReport("""{"status":"done","summary":"ok","change_request":{"contract_id":"null","reason":""}}""")
         assertNull(nullCr?.changeRequest)

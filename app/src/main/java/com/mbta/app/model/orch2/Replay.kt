@@ -82,6 +82,3 @@ fun replay(events: List<OrchEvent>, from: TaskBoard = TaskBoard()): ReplayResult
     }
     return ReplayResult(board, rejected, stale)
 }
-
-/** 경쟁 방지: 워커가 끝내려는 순간 도착한 메시지가 있는지 (안 읽은 줄 수 > 0) */
-fun hasUnreadAtExit(task: Task): Boolean = task.unread > 0

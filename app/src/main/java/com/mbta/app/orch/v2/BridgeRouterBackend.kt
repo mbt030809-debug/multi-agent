@@ -20,6 +20,8 @@ class BridgeRouterBackend(private val send: suspend (AgentRequest) -> AgentReply
                 sessionId = "orch2-router-${java.util.UUID.randomUUID()}",
                 systemPrompt = system,
                 effort = "low",
+                noShipTextRule = false,
+                disableAskAndWiki = true,
             )
         )
         reply.error?.let { throw IllegalStateException(it) }

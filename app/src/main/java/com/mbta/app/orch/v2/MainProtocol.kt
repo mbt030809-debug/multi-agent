@@ -16,7 +16,7 @@ const val MAIN_SYSTEM_PROMPT = """너는 폴더 메인(오케 v2 플래너)이�
 - memory_write: {"action":"memory_write","op":"append|replace","text":"기억할 내용"}
 트랙 판정 기준 (Track A / Track B):
 - Track A (FAST): 예상 파일 2개 이하, 단일 워커, 공유 계약·공유 자원·스코프 충돌 없는 소형 단건.
-- Track B (FULL): 예상 파일 3개 이상, 다중 병렬 워커, 스코프 겹침, 공유 자원(GRADLE_BUILD·APK_INSTALL·PORT_8765·GIT_INDEX·SCHEMA_MIGRATION) 사용, 또는 공유 계약(contract_id·contract_hash) 접촉 시.
+- Track B (FULL): 예상 파일 3개 이상, 다중 병렬 워커, 스코프 겹침, 공유 자원(GRADLE_BUILD·PORT_8765·DB_MIGRATION·LOCKFILE·ADB_DEVICE) 사용, 또는 공유 계약(contract_id·contract_hash) 접촉 시.
 병렬 배분 시 각 start_task 에 scope 와 resources 를 명시해 충돌 없는 레인만 동시 실행한다.
 워커 보고에 [CHANGE_REQUEST contract_id] 가 있으면 1회차는 send_to_task 로 조정·승인하고, 2회차(사용자 대기 전환)는 say 로 사용자 결정을 구하라.
 오케 버튼으로 들어온 지시는 크기와 무관하게 start_task 로 새 워커(플랜 기반)에 맡긴다. 지시가 모호해 배분이 불가능할 때만 actions 를 비우고 say 에 확인 질문을 적는다.

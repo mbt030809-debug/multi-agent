@@ -2292,27 +2292,37 @@ def _dispatch_cli_endpoint(endpoint, data):
     # 진행·취소 키. 세션 ID 없이 온 요청(오케 v2 워커·라우터)은 request_id 로 취소할 수 있음
     run_key = run_key_for(data)
     request_id = (data.get("request_id") or "").strip()[:80]
+    no_ship = bool(data.get("no_ship"))
+    no_ship_text_rule = True if data.get("no_ship_text_rule") is None else bool(data.get("no_ship_text_rule"))
+    disable_ask_and_wiki = bool(data.get("disable_ask_and_wiki"))
 
     if endpoint == "/claude":
         key = f"claude:{mbta_session_id}" if mbta_session_id else ""
         cwd = (data.get("cwd") or "").strip()
         permission_mode = (data.get("permission_mode") or "").strip()
         extra_sys = (data.get("system_prompt") or "").strip()
-        sys_prompt = ASK_SYSTEM_PROMPT + (("\n\n" + extra_sys) if extra_sys else "")
-        if data.get("no_ship"):
-            sys_prompt += "\n\n" + NO_SHIP_RULE
+        sys_parts = []
+        if not disable_ask_and_wiki:
+            sys_parts.append(ASK_SYSTEM_PROMPT)
+        if extra_sys:
+            sys_parts.append(extra_sys)
+        if no_ship and no_ship_text_rule:
+            sys_parts.append(NO_SHIP_RULE)
+        sys_prompt = "\n\n".join(sys_parts)
         # 아주 큰 프롬프트는 인자로 넘기면 OS 한도를 넘어 실행조차 안 되므로 표준입력으로 보냄
         via_stdin = prompt_too_big_for_argv(prompt)
-        cmd = ["claude", "-p"] + ([] if via_stdin else [prompt]) + ["--output-format", "stream-json", "--verbose",
-               "--append-system-prompt", sys_prompt]
+        cmd = ["claude", "-p"] + ([] if via_stdin else [prompt]) + ["--output-format", "stream-json", "--verbose"]
+        if sys_prompt:
+            cmd.extend(["--append-system-prompt", sys_prompt])
         if data.get("model"):
             cmd.extend(["--model", data["model"]])
         effort = (data.get("effort") or "").strip().lower()
         if effort in ("low", "medium", "high", "max"):
             cmd.extend(["--effort", effort])
-        cmd.extend(wiki_mcp_args())  # 위키 도구는 항상 붙임 (필요할 때만 AI 가 부름)
-        if data.get("no_ship"):
-            # 권한 건너뛰기 상태에서도 거부 규칙은 적용됨
+        if not disable_ask_and_wiki:
+            cmd.extend(wiki_mcp_args())  # 위키 도구는 일반 대화에서 항상 붙임 (필요할 때만 AI 가 부름)
+        if no_ship:
+            # 권한 건너뛰기 상태에서도 거부 규칙은 적용됨 (no_ship_text_rule=False 여도 도구 차단은 유지)
             cmd.extend(["--disallowedTools"] + NO_SHIP_TOOLS)
         if data.get("skip_permissions"):
             cmd.append("--dangerously-skip-permissions")
@@ -2336,7 +2346,7 @@ def _dispatch_cli_endpoint(endpoint, data):
         if parsed:
             with ASK_LOCK:
                 ask = ASK_CAPTURE.pop(run_key, None)
-            if ask and "<<ASK>>" not in str(parsed.get("result", "")):
+            if not disable_ask_and_wiki and ask and "<<ASK>>" not in str(parsed.get("result", "")):
                 parsed["result"] = (str(parsed.get("result", "")).rstrip() + "\n\n<<ASK>>"
                                     + json.dumps(ask, ensure_ascii=False) + "<</ASK>>")
             usage = parsed.get("usage", {})
@@ -2364,7 +2374,7 @@ def _dispatch_cli_endpoint(endpoint, data):
         model = normalize_agy_model(data.get("model") or "")
         permission_mode = (data.get("permission_mode") or "").strip()
         agy_sys = (data.get("system_prompt") or "").strip()
-        if data.get("no_ship"):
+        if no_ship and no_ship_text_rule:
             agy_sys = (agy_sys + "\n\n" + NO_SHIP_RULE).strip()
         if agy_sys:
             prompt = agy_sys + "\n\n" + prompt
@@ -2443,10 +2453,15 @@ def _dispatch_cli_endpoint(endpoint, data):
         model = (data.get("model") or "").strip()
         permission_mode = (data.get("permission_mode") or "").strip()
         oc_sys = (data.get("system_prompt") or "").strip()
-        if data.get("no_ship"):
-            oc_sys = (oc_sys + "\n\n" + NO_SHIP_RULE).strip()
-        prompt_for_cli = (OPENCODE_ASK_RULE + (("\n\n" + oc_sys) if oc_sys else "") +
-                          OPENCODE_PROMPT_MARKER + prompt).strip()
+        oc_parts = []
+        if not disable_ask_and_wiki:
+            oc_parts.append(OPENCODE_ASK_RULE)
+        if oc_sys:
+            oc_parts.append(oc_sys)
+        if no_ship and no_ship_text_rule:
+            oc_parts.append(NO_SHIP_RULE)
+        oc_prefix = "\n\n".join(oc_parts)
+        prompt_for_cli = ((oc_prefix + OPENCODE_PROMPT_MARKER + prompt) if oc_prefix else prompt).strip()
         via_stdin = prompt_too_big_for_argv(prompt_for_cli)
         cmd = ["opencode", "run", "--format", "json"]
         if not via_stdin:

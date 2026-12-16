@@ -15,7 +15,6 @@ sealed interface MainAction {
     data class StartTask(
         val title: String,
         val note: String = "",
-        val model: String = "",
         val srcMsgIds: List<Long>,
         val scopeGlobs: List<String> = emptyList(),
         val sharedResources: Set<ResourceTag> = emptySet(),
@@ -149,7 +148,6 @@ private fun toAction(o: JsonObject): MainAction? {
             MainAction.StartTask(
                 title = str("title") ?: return null,
                 note = str("note").orEmpty(),
-                model = str("model").orEmpty(),
                 srcMsgIds = ids,
                 scopeGlobs = scope,
                 sharedResources = resources,
