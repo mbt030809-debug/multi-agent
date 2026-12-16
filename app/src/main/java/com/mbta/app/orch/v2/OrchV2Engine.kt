@@ -10,6 +10,7 @@ import com.mbta.app.data.TaskMeta
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AiConnection
 import com.mbta.app.model.ConnectionKind
+import com.mbta.app.model.usesHiddenWebBridge
 import com.mbta.app.model.webSessionKey
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -79,6 +80,7 @@ private class GatewayMainPort(
     private val gateway: AgentGateway,
     private val folderId: String,
     private val host: OrchV2Host,
+    private val cancelBridge: suspend (String) -> Unit,
 ) : OrchMainPort {
     @Volatile var conn: AiConnection? = null
 
@@ -109,6 +111,14 @@ private class GatewayMainPort(
             reply.conversationUrl,
         )
     }
+
+    override suspend fun cancel() {
+        val c = conn ?: host.mainConnection(folderId)
+        if (c != null && c.usesHiddenWebBridge()) {
+            gateway.cancelWebRequest(webSessionKey(c.id, folderId))
+        }
+        cancelBridge(folderId)
+    }
 }
 
 /**
@@ -137,7 +147,7 @@ class OrchV2Engine(
 
     override fun submit(session: AgentSession, conn: AiConnection, textRaw: String) {
         val rt = synchronized(this) {
-            val port = mainPorts.getOrPut(session.id) { GatewayMainPort(gateway, session.id, host) }
+            val port = mainPorts.getOrPut(session.id) { GatewayMainPort(gateway, session.id, host, cancelBridge) }
             port.conn = conn
             runtimes.getOrPut(session.id) { newRuntime(session.id) }
         }
@@ -167,6 +177,10 @@ class OrchV2Engine(
         ensureRestored(folderSessionId)?.userCancelTask(taskId)
     }
 
+    override fun cancelAll(folderSessionId: String) {
+        ensureRestored(folderSessionId)?.userCancelAll()
+    }
+
     override fun onAppResume() {
         val list = synchronized(this) { runtimes.values.toList() }
         list.forEach { it.onAppResume() }
@@ -180,7 +194,7 @@ class OrchV2Engine(
                 val safe = folderId.filter { it.isLetterOrDigit() || it == '-' || it == '_' }
                 val dir = File(baseDir, "orch/$safe")
                 if (!File(dir, "events.jsonl").exists()) return@run null
-                val port = mainPorts.getOrPut(folderId) { GatewayMainPort(gateway, folderId, host) }
+                val port = mainPorts.getOrPut(folderId) { GatewayMainPort(gateway, folderId, host, cancelBridge) }
                 if (port.conn == null) {
                     port.conn = host.mainConnection(folderId)
                 }

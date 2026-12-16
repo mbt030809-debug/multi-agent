@@ -49,10 +49,14 @@ import com.mbta.app.model.orch2.shouldEscalateToFull
 import com.mbta.app.model.orch2.transition
 import com.mbta.app.model.orch2.validateBatch
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 
 /** 모델 한 번의 결과 (워커·메인 공통). 실패는 [error] 가 채워짐 */
 data class TurnResult(
@@ -87,6 +91,8 @@ fun workerSessionId(taskId: String): String = "orch2-$taskId"
 /** 메인 호출 창구. 구현은 폴더 메인이 쓰는 연결 그대로 */
 interface OrchMainPort {
     suspend fun turn(prompt: String, cliSessionId: String): TurnResult
+    /** 진행 중인 메인 브리지·웹 호출을 중지 (사용자 취소 시) */
+    suspend fun cancel() {}
 }
 
 /** 승인된 위험 단계를 앱이 실행하는 창구. 기본은 실행하지 않음 (아래 [DisabledApprovedCommandRunner]) */
@@ -153,6 +159,9 @@ class OrchRuntime(
     @Volatile private var mainPhase = ""
     @Volatile private var intakeBusy = false
     @Volatile private var intakePhase = ""
+    @Volatile private var mainJob: Job? = null
+    @Volatile private var intakeJob: Job? = null
+    @Volatile private var mainRetryJob: Job? = null
 
     /** 진단·테스트용 현재 보드 스냅샷 읽기 */
     fun boardSnapshot(): TaskBoard = board
@@ -231,6 +240,8 @@ class OrchRuntime(
         startLocked()
         val text = textRaw.trim()
         if (text.isEmpty()) return@withLock
+        val myJob = coroutineContext[Job]
+        intakeJob = myJob
         intakeBusy = true
         intakePhase = "분류 중…"
         host.onStateChanged(folderId)
@@ -247,6 +258,7 @@ class OrchRuntime(
             val checked = checkBeforeDispatch(route, taskId, lock.withLock { openTasksLocked() })
             dispatch(checked, taskId, msgId, text)
         } finally {
+            if (intakeJob === myJob) intakeJob = null
             intakeBusy = false
             intakePhase = ""
             host.onStateChanged(folderId)
@@ -620,10 +632,12 @@ class OrchRuntime(
 
     /** 메인 호출은 동시에 하나. 호출 중에 들어온 이벤트는 다음 호출에 한꺼번에 간다 */
     private suspend fun flushMain() {
+        val myJob = coroutineContext[Job]
         val go = lock.withLock {
             if (mainBusy || mainRetryScheduled || queueMain.isEmpty()) false else {
                 mainBusy = true
                 mainPhase = "브리지 전송·응답 대기 중…"
+                mainJob = myJob
                 true
             }
         }
@@ -637,11 +651,14 @@ class OrchRuntime(
                 if (!mainOnce(batch, depth = 0)) break
             }
         } finally {
-            val again = lock.withLock {
-                mainBusy = false
-                mainPhase = ""
-                // 실패 뒤 늦춘 재시도나 앱 복귀 대기 중이면 여기서 곧바로 다시 부르지 않음
-                queueMain.isNotEmpty() && !mainRetryScheduled && !mainPausedOnDelay
+            val again = withContext(NonCancellable) {
+                lock.withLock {
+                    if (mainJob === myJob) mainJob = null
+                    mainBusy = false
+                    mainPhase = ""
+                    // 실패 뒤 늦춘 재시도나 앱 복귀 대기 중이면 여기서 곧바로 다시 부르지 않음
+                    queueMain.isNotEmpty() && !mainRetryScheduled && !mainPausedOnDelay
+                }
             }
             host.onStateChanged(folderId)
             if (again) flushLater()
@@ -677,9 +694,12 @@ class OrchRuntime(
                 mainErrors
             }
             val d = mainRetryDelaysMs[(errors - 1).coerceIn(0, mainRetryDelaysMs.size - 1)]
-            scope.launch {
+            mainRetryJob = scope.launch {
                 delay(d)
-                lock.withLock { mainRetryScheduled = false }
+                lock.withLock {
+                    mainRetryScheduled = false
+                    mainRetryJob = null
+                }
                 flushMain()
             }
             return false
@@ -962,6 +982,42 @@ class OrchRuntime(
                 runCatching { worker.cancel(taskId) }
                 startWorkers()
             }
+        }
+    }
+
+    /** 진행 중인 메인·라우터 대기와 모든 열린 워커 작업을 한꺼번에 취소 */
+    fun userCancelAll() {
+        scope.launch {
+            val (cancelledTasks, shouldCancelMain) = lock.withLock {
+                val cancelled = ArrayList<String>()
+                for (id in board.open.map { it.id }) {
+                    if (applyLocked(Cancel(nextSeq(), id)) is Move.Applied) {
+                        pausedOnDelayTasks.remove(id)
+                        workSpecs.remove(id)
+                        taskRoles.remove(id)
+                        pendingReports.remove(id)
+                        cancelled += id
+                    }
+                }
+                val wasBusy = mainBusy || intakeBusy || mainRetryScheduled || mainPausedOnDelay || queueMain.isNotEmpty()
+                queueMain.clear()
+                mainPausedOnDelay = false
+                mainRetryScheduled = false
+                mainRetryJob?.cancel()
+                mainRetryJob = null
+                mainJob?.cancel()
+                mainJob = null
+                intakeJob?.cancel()
+                intakeJob = null
+                mainBusy = false
+                mainPhase = ""
+                intakeBusy = false
+                intakePhase = ""
+                cancelled to wasBusy
+            }
+            host.onStateChanged(folderId)
+            for (id in cancelledTasks) runCatching { worker.cancel(id) }
+            if (shouldCancelMain) runCatching { main.cancel() }
         }
     }
 

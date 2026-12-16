@@ -711,58 +711,6 @@ def normalize_agy_model(raw_model):
     return mapping.get(m.lower(), m)
 
 
-def fmt_mtime(path):
-    try:
-        from datetime import datetime
-        return datetime.fromtimestamp(os.path.getmtime(path)).strftime("%m/%d %H:%M")
-    except Exception:
-        return ""
-
-
-def extract_agy_title(brain_dir):
-    sid = os.path.basename(brain_dir)
-    tpath = os.path.join(brain_dir, ".system_generated", "logs", "transcript.jsonl")
-    try:
-        with open(tpath, "r", encoding="utf-8", errors="ignore") as f:
-            for i, line in enumerate(f):
-                if i > 15:
-                    break
-                obj = json.loads(line)
-                if obj.get("type") == "USER_INPUT":
-                    c = str(obj.get("content") or "")
-                    m = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", c, re.S)
-                    txt = (m.group(1) if m else c).strip()
-                    txt = re.sub(r"\s+", " ", txt)
-                    if txt:
-                        return txt[:45]
-    except Exception:
-        pass
-    return f"Antigravity ({sid[:8]})"
-
-
-def extract_claude_title(jsonl_path):
-    proj = os.path.basename(os.path.dirname(jsonl_path)).lstrip("-").replace("-", "/")
-    try:
-        with open(jsonl_path, "r", encoding="utf-8", errors="ignore") as f:
-            for i, line in enumerate(f):
-                if i > 20:
-                    break
-                obj = json.loads(line)
-                if obj.get("type") == "user":
-                    msg = obj.get("message", {})
-                    content = msg.get("content") if isinstance(msg, dict) else ""
-                    if isinstance(content, list):
-                        content = " ".join(
-                            b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text"
-                        )
-                    txt = re.sub(r"\s+", " ", str(content or "")).strip()
-                    if txt:
-                        return txt[:45]
-    except Exception:
-        pass
-    return f"Claude · {proj}"
-
-
 PROGRESS_LOCK = threading.Lock()
 PROGRESS_MAP = {}
 ACTIVE_PROCS = {}
@@ -1064,25 +1012,7 @@ def fetch_agy_models_live():
     return None
 
 
-def fetch_agy_models():
-    return fetch_agy_models_live() or list(AGY_FALLBACK_MODELS)
-
-
 COMMANDS_CACHE = {}
-
-
-def _tab_lines(args):
-    """agy 의 슬래시 명령 출력(탭으로 나뉜 줄)을 [(이름, 설명)] 로"""
-    try:
-        proc = subprocess.run(["agy", "-p", *args, "--output-format", "text"], capture_output=True, text=True, timeout=25)
-    except Exception:
-        return []
-    rows = []
-    for line in (proc.stdout or "").splitlines():
-        parts = line.split("\t", 1)
-        if len(parts) == 2 and parts[0].strip() and not parts[0].startswith(("ERROR", "Fetching")):
-            rows.append((parts[0].strip(), parts[1].strip()))
-    return rows
 
 
 def _front_matter(path):

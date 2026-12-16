@@ -428,10 +428,13 @@ fun MainScreen(
         refreshQuotaForConnection(conn, force = false)
     }
 
+    val latestOnRecordTokens by rememberUpdatedState(onRecordTokens)
+    val latestOnNotifyEvent by rememberUpdatedState(onNotifyEvent)
+
     /** 답 하나의 토큰 사용량과 한도 표시를 반영 */
     fun recordUsage(conn: AiConnection, reply: AgentReply) {
         if (reply.inputTokens > 0L || reply.outputTokens > 0L) {
-            onRecordTokens(conn.id, conn.kind, reply.inputTokens, reply.outputTokens)
+            latestOnRecordTokens(conn.id, conn.kind, reply.inputTokens, reply.outputTokens)
         }
         if (reply.quotaPercent != null) {
             val cur = tokenUsageMap[conn.id] ?: AgentTokenUsage(panelId = conn.id)
@@ -459,8 +462,8 @@ fun MainScreen(
         )
     }
 
-    // 오케스트레이션과 일반 대화 러너는 서로를 부르므로, 러너는 아래 chatEnv 뒤에 대입
-    lateinit var chatRunner: ChatRunner
+    // 오케스트레이션과 일반 대화 러너는 서로를 부르므로, remember 인스턴스 간 참조를 홀더로 연결
+    val chatRunnerRef = remember { arrayOfNulls<ChatRunner>(1) }
 
     suspend fun loadGlobalRulesForSend(): String {
         if (!com.mbta.app.data.AppPrefs.isGlobalRulesEnabled(context)) return ""
@@ -473,92 +476,98 @@ fun MainScreen(
         }
     }
 
-    val orchEnv = object : OrchEnv {
-        override fun connectionList(): List<AiConnection> = connections
-        override fun enabledConnections(): List<AiConnection> = connections.filter { it.enabled }
-        override fun projectFor(session: AgentSession): Project = projectOf(session)
-        override fun projectContextOn(): Boolean = true
-        override fun currentActiveSessionId(): String = activeSessionId
-        override fun isSessionInView(sessionId: String): Boolean = activeSessionId == sessionId && activeFolderKey == null && isAppForegroundState
-        override fun toast(message: String, long: Boolean) = showToast(message, long)
-        override fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) =
-            onNotifyEvent(sessionId, title, body, isUrgent, actions)
-        override fun recordReplyUsage(conn: AiConnection, reply: AgentReply) = recordUsage(conn, reply)
-        // 큐에서 꺼낸 글은 남은 큐 뒤로 다시 서지 않게 바로 보냄
-        override fun sendNextQueued(session: AgentSession, conn: AiConnection, prompt: String) =
-            chatRunner.sendQueued(session, conn, prompt)
-        override fun isOnline(): Boolean = runCatching {
-            val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-            cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
-        }.getOrDefault(true)
-        override suspend fun fetchGlobalRules(): String = loadGlobalRulesForSend()
-        override suspend fun pickNewWorkerModels(
-            mainSessionId: String, specs: List<com.mbta.app.orch.NewWorkerSpec>, defaults: List<Pair<AiConnection, String>>
-        ): List<Pair<AiConnection, String>> {
-            val req = WorkerPickRequest(specs, defaults, kotlinx.coroutines.CompletableDeferred())
-            workerPicks.add(req)
-            return try { req.result.await() } finally { workerPicks.remove(req) }
-        }
-        override suspend fun writePlanFile(workDir: String, plan: com.mbta.app.orch.TaskPlan): String? {
-            if (com.mbta.app.orch.PlanFileStore.writePlan(workDir, plan) != null) {
-                return com.mbta.app.orch.PlanFileStore.relativePath(plan.id)
+    val orchEnv = remember {
+        object : OrchEnv {
+            override fun connectionList(): List<AiConnection> = connections
+            override fun enabledConnections(): List<AiConnection> = connections.filter { it.enabled }
+            override fun projectFor(session: AgentSession): Project = projectOf(session)
+            override fun projectContextOn(): Boolean = true
+            override fun currentActiveSessionId(): String = activeSessionId
+            override fun isSessionInView(sessionId: String): Boolean = activeSessionId == sessionId && activeFolderKey == null && isAppForegroundState
+            override fun toast(message: String, long: Boolean) = showToast(message, long)
+            override fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) =
+                latestOnNotifyEvent(sessionId, title, body, isUrgent, actions)
+            override fun recordReplyUsage(conn: AiConnection, reply: AgentReply) = recordUsage(conn, reply)
+            // 큐에서 꺼낸 글은 남은 큐 뒤로 다시 서지 않게 바로 보냄
+            override fun sendNextQueued(session: AgentSession, conn: AiConnection, prompt: String) {
+                chatRunnerRef[0]?.sendQueued(session, conn, prompt)
             }
-            return GitBridgeClient.writePlanFile(
-                workDir = workDir,
-                planId = plan.id,
-                content = com.mbta.app.orch.PlanFileStore.formatMarkdown(plan)
-            )
-        }
-        override suspend fun appendPlanSection(workDir: String, planId: String, heading: String, body: String): Boolean {
-            if (com.mbta.app.orch.PlanFileStore.appendSection(workDir, planId, heading, body)) return true
-            return GitBridgeClient.appendPlanFile(workDir, planId, heading, body)
-        }
-        override suspend fun fetchDiffStat(workDir: String): String {
-            if (workDir.isBlank()) return ""
-            val st = GitBridgeClient.fetchStatus(workDir)
-            if (!st.isGit || st.files.isEmpty()) return ""
-            val head = st.files.take(30).joinToString("\n")
-            val more = if (st.files.size > 30) "\n... 외 ${st.files.size - 30}개 파일" else ""
-            return head + more
+            override fun isOnline(): Boolean = runCatching {
+                val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+                cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+            }.getOrDefault(true)
+            override suspend fun fetchGlobalRules(): String = loadGlobalRulesForSend()
+            override suspend fun pickNewWorkerModels(
+                mainSessionId: String, specs: List<com.mbta.app.orch.NewWorkerSpec>, defaults: List<Pair<AiConnection, String>>
+            ): List<Pair<AiConnection, String>> {
+                val req = WorkerPickRequest(specs, defaults, kotlinx.coroutines.CompletableDeferred())
+                workerPicks.add(req)
+                return try { req.result.await() } finally { workerPicks.remove(req) }
+            }
+            override suspend fun writePlanFile(workDir: String, plan: com.mbta.app.orch.TaskPlan): String? {
+                if (com.mbta.app.orch.PlanFileStore.writePlan(workDir, plan) != null) {
+                    return com.mbta.app.orch.PlanFileStore.relativePath(plan.id)
+                }
+                return GitBridgeClient.writePlanFile(
+                    workDir = workDir,
+                    planId = plan.id,
+                    content = com.mbta.app.orch.PlanFileStore.formatMarkdown(plan)
+                )
+            }
+            override suspend fun appendPlanSection(workDir: String, planId: String, heading: String, body: String): Boolean {
+                if (com.mbta.app.orch.PlanFileStore.appendSection(workDir, planId, heading, body)) return true
+                return GitBridgeClient.appendPlanFile(workDir, planId, heading, body)
+            }
+            override suspend fun fetchDiffStat(workDir: String): String {
+                if (workDir.isBlank()) return ""
+                val st = GitBridgeClient.fetchStatus(workDir)
+                if (!st.isGit || st.files.isEmpty()) return ""
+                val head = st.files.take(30).joinToString("\n")
+                val more = if (st.files.size > 30) "\n... 외 ${st.files.size - 30}개 파일" else ""
+                return head + more
+            }
         }
     }
-    val sessionCompactor = com.mbta.app.chat.SessionCompactor(
-        repo = sessionRepo,
-        state = chatState,
-        gateway = gateway,
-        scope = scope,
-        // Termux 연결은 보낸 글을 셸 명령으로 실행하므로 요약을 맡기지 않음 (없으면 로컬 압축)
-        // 압축은 오래 걸릴 수 있으므로 만든 때의 목록이 아니라 부를 때의 최신 연결 목록을 읽음
-        connectionFor = { sess ->
-            val live = connections.filter { it.enabled }
-            live.find { it.id == sess.connectionId && it.kind != ConnectionKind.TERMUX_CLI }
-                ?: live.firstOrNull { it.kind != ConnectionKind.TERMUX_CLI }
-        },
-        workDirFor = { sess -> sess.worktreePath.ifBlank { projectOf(sess).workDir } },
-        toast = { msg, long -> showToast(msg, long) },
-        onFinished = { sid ->
-            // 압축 중에 보관된 글을 이어 보냄
-            val sess = sessions.find { it.id == sid }
-            val c = sess?.let { s -> connections.find { it.enabled && it.id == s.connectionId } }
-            if (c != null) chatRunner.sendNextInQueue(sid, c)
-        },
-        releaseWeb = { key ->
-            webHost.releaseWebView(key)
-            forgetWebApplied(key)
-        }
-    )
+    val sessionCompactor = remember {
+        com.mbta.app.chat.SessionCompactor(
+            repo = sessionRepo,
+            state = chatState,
+            gateway = gateway,
+            scope = scope,
+            // Termux 연결은 보낸 글을 셸 명령으로 실행하므로 요약을 맡기지 않음 (없으면 로컬 압축)
+            // 압축은 오래 걸릴 수 있으므로 만든 때의 목록이 아니라 부를 때의 최신 연결 목록을 읽음
+            connectionFor = { sess ->
+                val live = connections.filter { it.enabled }
+                live.find { it.id == sess.connectionId && it.kind != ConnectionKind.TERMUX_CLI }
+                    ?: live.firstOrNull { it.kind != ConnectionKind.TERMUX_CLI }
+            },
+            workDirFor = { sess -> sess.worktreePath.ifBlank { projectOf(sess).workDir } },
+            toast = { msg, long -> showToast(msg, long) },
+            onFinished = { sid ->
+                // 압축 중에 보관된 글을 이어 보냄
+                val sess = sessionRepo.sessions.find { it.id == sid }
+                val c = sess?.let { s -> connections.find { it.enabled && it.id == s.connectionId } }
+                if (c != null) chatRunnerRef[0]?.sendNextInQueue(sid, c)
+            },
+            releaseWeb = { key ->
+                webHost.releaseWebView(key)
+                forgetWebApplied(key)
+            }
+        )
+    }
 
-    val folderOrchestrator = com.mbta.app.orch.FolderOrchestrator(
-        repo = sessionRepo,
-        state = chatState,
-        gateway = gateway,
-        scope = scope,
-        env = orchEnv,
-        cancelWeb = { key -> gateway.cancelWebRequest(key) },
-        cancelBridge = { sid -> GitBridgeClient.cancelSession(sid) },
-        compactor = sessionCompactor
-    )
-    // 오케·압축기는 화면을 그릴 때마다 새로 만들어지므로, 오래 도는 효과·코루틴은 처음 것을 붙잡지 말고 이것으로 마지막 것을 읽음
+    val folderOrchestrator = remember {
+        com.mbta.app.orch.FolderOrchestrator(
+            repo = sessionRepo,
+            state = chatState,
+            gateway = gateway,
+            scope = scope,
+            env = orchEnv,
+            cancelWeb = { key -> gateway.cancelWebRequest(key) },
+            cancelBridge = { sid -> GitBridgeClient.cancelSession(sid) },
+            compactor = sessionCompactor
+        )
+    }
     val latestFolderOrchestrator by rememberUpdatedState(folderOrchestrator)
 
 
@@ -630,55 +639,57 @@ fun MainScreen(
     }
     val orchV2Engine = remember { com.mbta.app.orch.v2.OrchV2Engine(context.filesDir, orchV2Host, gateway, scope, cancelBridge = { GitBridgeClient.cancelSession(it) }) }
     fun cancelV2OpenTasks(folderSessionId: String) {
-        orchV2Engine.uiBoardSnapshot(folderSessionId)?.lanes.orEmpty().forEach { lane ->
-            orchV2Engine.cancelTask(folderSessionId, lane.id)
-        }
+        orchV2Engine.cancelAll(folderSessionId)
     }
-    val chatEnv = object : ChatEnv {
-        override fun connectionList(): List<AiConnection> = connections
-        override fun enabledConnections(): List<AiConnection> = connections.filter { it.enabled }
-        override fun projectFor(session: AgentSession): Project = projectOf(session)
-        override fun projectContextOn(): Boolean = true
-        override fun a2uiAutoPromptOn(): Boolean = com.mbta.app.data.AppPrefs.isA2UiAutoPromptEnabled(context)
-        override fun autoInferRoleOnReply(): Boolean = true
-        override fun orchV2(): com.mbta.app.chat.v2.OrchV2Entry? = orchV2Engine
-        override fun currentActiveSessionId(): String = activeSessionId
-        override fun isSessionInView(sessionId: String): Boolean = activeSessionId == sessionId && activeFolderKey == null && isAppForegroundState
-        override fun isAppForeground(): Boolean = isAppForegroundState
-        override fun toast(message: String, long: Boolean) = showToast(message, long)
-        override fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) =
-            onNotifyEvent(sessionId, title, body, isUrgent, actions)
-        override fun recordReplyUsage(conn: AiConnection, reply: AgentReply) = recordUsage(conn, reply)
-        override fun cancelWebRequest(key: String) = gateway.cancelWebRequest(key)
-        override suspend fun insertWhileAnswering(key: String, kind: ConnectionKind, text: String): Boolean =
-            gateway.insertWhileAnswering(key, kind, text)
-        override suspend fun cancelBridgeSession(sessionId: String) {
-            GitBridgeClient.cancelSession(sessionId)
-        }
-        override fun startFolderOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String) {
-            if (orchV2Engine.accepts(session)) return
-            folderOrchestrator.run(session, conn, textRaw, text)
-        }
-        override fun cancelFolderOrchestration(session: AgentSession) {
-            if (orchV2Engine.accepts(session)) {
-                cancelV2OpenTasks(session.id)
-                return
+    val chatEnv = remember {
+        object : ChatEnv {
+            override fun connectionList(): List<AiConnection> = connections
+            override fun enabledConnections(): List<AiConnection> = connections.filter { it.enabled }
+            override fun projectFor(session: AgentSession): Project = projectOf(session)
+            override fun projectContextOn(): Boolean = true
+            override fun a2uiAutoPromptOn(): Boolean = com.mbta.app.data.AppPrefs.isA2UiAutoPromptEnabled(context)
+            override fun autoInferRoleOnReply(): Boolean = true
+            override fun orchV2(): com.mbta.app.chat.v2.OrchV2Entry? = orchV2Engine
+            override fun currentActiveSessionId(): String = activeSessionId
+            override fun isSessionInView(sessionId: String): Boolean = activeSessionId == sessionId && activeFolderKey == null && isAppForegroundState
+            override fun isAppForeground(): Boolean = isAppForegroundState
+            override fun toast(message: String, long: Boolean) = showToast(message, long)
+            override fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) =
+                latestOnNotifyEvent(sessionId, title, body, isUrgent, actions)
+            override fun recordReplyUsage(conn: AiConnection, reply: AgentReply) = recordUsage(conn, reply)
+            override fun cancelWebRequest(key: String) = gateway.cancelWebRequest(key)
+            override suspend fun insertWhileAnswering(key: String, kind: ConnectionKind, text: String): Boolean =
+                gateway.insertWhileAnswering(key, kind, text)
+            override suspend fun cancelBridgeSession(sessionId: String) {
+                GitBridgeClient.cancelSession(sessionId)
             }
-            folderOrchestrator.cancelFolder(session)
+            override fun startFolderOrchestration(session: AgentSession, conn: AiConnection, textRaw: String, text: String) {
+                if (orchV2Engine.accepts(session)) return
+                folderOrchestrator.run(session, conn, textRaw, text)
+            }
+            override fun cancelFolderOrchestration(session: AgentSession) {
+                if (orchV2Engine.accepts(session)) {
+                    cancelV2OpenTasks(session.id)
+                    return
+                }
+                folderOrchestrator.cancelFolder(session)
+            }
+            override suspend fun fetchProjectRules(cwd: String): String =
+                GitBridgeClient.fetchProjectRules(cwd)
+            override suspend fun fetchGlobalRules(): String = loadGlobalRulesForSend()
+            override suspend fun fetchSkillContent(name: String): String =
+                GitBridgeClient.fetchGlobalSkill(name)?.content.orEmpty()
+            override fun wikiOn(): Boolean = true
+            override suspend fun wikiSearch(query: String): String =
+                GitBridgeClient.wikiSearch(query)?.joinToString("\n") { "${it.page} | ${it.line}" }
+                    ?: "위키를 읽지 못했습니다 (브리지 v${GitBridgeClient.WIKI_BRIDGE_VERSION} 이상이 켜져 있어야 함)"
+            override suspend fun wikiRecord(record: com.mbta.app.chat.WikiLookup.Record): String =
+                GitBridgeClient.wikiRecord(record.page, record.fact, record.source, record.replaces).second
         }
-        override suspend fun fetchProjectRules(cwd: String): String =
-            GitBridgeClient.fetchProjectRules(cwd)
-        override suspend fun fetchGlobalRules(): String = loadGlobalRulesForSend()
-        override suspend fun fetchSkillContent(name: String): String =
-            GitBridgeClient.fetchGlobalSkill(name)?.content.orEmpty()
-        override fun wikiOn(): Boolean = true
-        override suspend fun wikiSearch(query: String): String =
-            GitBridgeClient.wikiSearch(query)?.joinToString("\n") { "${it.page} | ${it.line}" }
-                ?: "위키를 읽지 못했습니다 (브리지 v${GitBridgeClient.WIKI_BRIDGE_VERSION} 이상이 켜져 있어야 함)"
-        override suspend fun wikiRecord(record: com.mbta.app.chat.WikiLookup.Record): String =
-            GitBridgeClient.wikiRecord(record.page, record.fact, record.source, record.replaces).second
     }
-    chatRunner = ChatRunner(sessionRepo, chatState, gateway, scope, chatEnv)
+    val chatRunner = remember {
+        ChatRunner(sessionRepo, chatState, gateway, scope, chatEnv).also { chatRunnerRef[0] = it }
+    }
 
     fun compactSession(sessionId: String) {
         sessionCompactor.compact(sessionId)
@@ -900,10 +911,13 @@ fun MainScreen(
     }
 
     fun deleteSession(session: AgentSession) {
-        // 실행 중이면 먼저 멈춤 (웹 창 중지·브릿지 취소·폴더 메인이면 이번 오케 서브 정지 포함). 대기열은 보내지 않음
+        // 실행 중이면 먼저 멈춤 (웹 창 중지·브릿지 취소·폴더 메인이면 이번 오케 서브·v2 작업 정지 포함). 대기열은 보내지 않음
         val conn = connections.find { it.id == session.connectionId }
+        val v2Active = isV2ActiveMain(session)
         if (conn != null && (chatState.sendingMap[session.id] == true || chatState.activeJobs.containsKey(session.id))) {
             chatRunner.cancelSessionTask(session, conn, drainQueue = false)
+        } else if (v2Active && (isV2Busy(session) || orchV2Engine.uiBoardSnapshot(session.id)?.lanes.orEmpty().isNotEmpty())) {
+            cancelV2OpenTasks(session.id)
         }
         chatState.forgetSession(session.id)
         val releasedKey = com.mbta.app.model.webSessionKey(session.connectionId.orEmpty(), session.id)
@@ -2477,7 +2491,7 @@ fun MainScreen(
                         com.mbta.app.orch.archivedFolderSubs(sessions, targetSess.groupFolderKey()).size
                     } else 0,
                     onOpenArchivedSubs = { archivedSubDialogFolder = targetSess.groupFolderKey() },
-                    chatLocked = com.mbta.app.model.isOrchSub(targetSess, sessions),
+                    chatLocked = com.mbta.app.model.isOrchSub(targetSess, sessions) && !isV2ActiveSession(targetSess),
                     onMakeFolderOrch = {
                         val fk = targetSess.groupFolderKey()
                         when {
@@ -2487,11 +2501,11 @@ fun MainScreen(
                         }
                     },
                     onChangeMainAi = {
-                        if (sendingMap[targetSess.id] == true) showToast("답변이 끝난 뒤 바꿔 주세요", false)
+                        if (sendingMap[targetSess.id] == true || isV2Busy(targetSess)) showToast("답변이 끝난 뒤 바꿔 주세요", false)
                         else mainPickerFolder = targetSess.groupFolderKey()
                     },
                     onChangeAi = {
-                        if (sendingMap[targetSess.id] == true) showToast("답변이 끝난 뒤 바꿔 주세요", false)
+                        if (sendingMap[targetSess.id] == true || isV2Busy(targetSess)) showToast("답변이 끝난 뒤 바꿔 주세요", false)
                         else aiPickerSessionId = targetSess.id
                     },
                     onCompactSession = { compactSession(targetSess.id) },

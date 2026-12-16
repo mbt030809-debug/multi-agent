@@ -170,4 +170,47 @@ class A2UiParserTest {
         val webAsk = """<<ASK>>{"web":true,"question":"웹 카드","options":["A","B"]}<</ASK>>"""
         assertNull(A2UiParser.askMarkerToA2UiJson(webAsk))
     }
+
+    @Test
+    fun askSubmitReturnsEmptyStringWhenSelectionAndCustomAreEmpty() {
+        val singleAsk = """<<ASK>>{"question":"진행할까요?","multiSelect":false,"options":["예","아니오"]}<</ASK>>"""
+        val parsedSingle = A2UiParser.parse(A2UiParser.askMarkerToA2UiJson(singleAsk)!!)!!
+        val singleSubmit = parsedSingle.components["submit_btn"]!!.action!!
+        assertEquals("", A2UiParser.formatActionMessage(singleSubmit, mapOf("custom" to "")))
+        assertEquals("", A2UiParser.formatActionMessage(singleSubmit, mapOf("custom" to "   ")))
+        assertEquals("", A2UiParser.formatActionMessage(singleSubmit, emptyMap()))
+
+        val multiAsk = """<<ASK>>{"question":"항목 선택","multiSelect":true,"options":["A","B"]}<</ASK>>"""
+        val parsedMulti = A2UiParser.parse(A2UiParser.askMarkerToA2UiJson(multiAsk)!!)!!
+        val multiSubmit = parsedMulti.components["submit_btn"]!!.action!!
+        assertEquals(
+            "",
+            A2UiParser.formatActionMessage(multiSubmit, mapOf("q0" to emptyList<String>(), "custom" to ""))
+        )
+    }
+
+    @Test
+    fun hasQuestionBlockDetectsButtonOrChoicePickerOnly() {
+        val summaryOnly = """
+            ```a2ui
+            {"messages":[{"version":"1.0","createSurface":{"surfaceId":"s1"}},{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"root","component":"Card","child":"t1"},{"id":"t1","component":"Text","text":"요약"}]}}]}
+            ```
+        """.trimIndent()
+        assertTrue(!A2UiParser.hasQuestionBlock(summaryOnly))
+
+        val withButton = """
+            ```a2ui
+            {"messages":[{"version":"1.0","createSurface":{"surfaceId":"s1"}},{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"root","component":"Column","children":["b1"]},{"id":"b1","component":"Button","child":"bl"},{"id":"bl","component":"Text","text":"확인"}]}}]}
+            ```
+        """.trimIndent()
+        assertTrue(A2UiParser.hasQuestionBlock(withButton))
+
+        val withChoicePicker = """
+            ```a2ui
+            {"messages":[{"version":"1.0","createSurface":{"surfaceId":"s1"}},{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"root","component":"ChoicePicker","options":[{"label":"A","value":"A"}]}]}}]}
+            ```
+        """.trimIndent()
+        assertTrue(A2UiParser.hasQuestionBlock(withChoicePicker))
+        assertTrue(!A2UiParser.hasQuestionBlock("일반 텍스트"))
+    }
 }

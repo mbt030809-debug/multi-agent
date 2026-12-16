@@ -1,7 +1,6 @@
 package com.mbta.app.ui.common
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -11,12 +10,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -27,8 +24,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mbta.app.model.AiConnection
@@ -279,49 +274,6 @@ internal fun ModelDropdownMenu(
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-/** SessionPane · LandscapeSidebar 공통 effort 선택 배지 + 드롭다운 */
-@Composable
-internal fun EffortDropdownChip(
-    efforts: List<String>,
-    activeEffort: String,
-    fontSize: TextUnit,
-    cornerRadius: Dp,
-    horizontalPadding: Dp,
-    verticalPadding: Dp,
-    onSelectEffort: (String) -> Unit
-) {
-    var expanded by remember { mutableStateOf(false) }
-    Box {
-        Surface(
-            shape = RoundedCornerShape(cornerRadius),
-            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
-            modifier = Modifier.clickable { expanded = true }
-        ) {
-            Text(
-                text = "$activeEffort ▾",
-                fontSize = fontSize,
-                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                maxLines = 1,
-                modifier = Modifier.padding(horizontal = horizontalPadding, vertical = verticalPadding)
-            )
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            efforts.forEach { ef ->
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            ef,
-                            fontWeight = if (ef.equals(activeEffort, ignoreCase = true)) FontWeight.Bold else FontWeight.Normal,
-                            fontSize = 13.sp
-                        )
-                    },
-                    onClick = { expanded = false; onSelectEffort(ef) }
-                )
             }
         }
     }

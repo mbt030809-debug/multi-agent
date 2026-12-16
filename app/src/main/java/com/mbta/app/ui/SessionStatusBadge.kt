@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.mbta.app.chat.A2UiParser
 import com.mbta.app.chat.detectQuestionPrompt
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AiConnection
@@ -97,8 +98,9 @@ internal fun hasPendingQuestion(sess: AgentSession, isWorking: Boolean, webQuest
     if (isWorking) return false
     val last = sess.messages.lastOrNull() ?: return false
     if (QuestionDismissals.contains(last.id)) return false
-    return last.role == MessageRole.ASSISTANT && !last.isError &&
-        detectQuestionPrompt(last.content, structuredOnly = true)?.webCard == false
+    if (last.role != MessageRole.ASSISTANT || last.isError) return false
+    return detectQuestionPrompt(last.content, structuredOnly = true)?.webCard == false ||
+        A2UiParser.hasQuestionBlock(last.content)
 }
 
 /** 세션 상태 마크(배경 없이 색을 마크에 넣음): 진행중(파랑 회전 화살표) / 오류(빨강 !) / 질문(주황 ?) / 완료 미확인(초록 체크) / 확인함(회색 초승달) */

@@ -22,6 +22,8 @@ interface OrchV2Entry {
     fun closeTask(folderSessionId: String, taskId: String) {}
     /** 사용자가 보드 상세 시트에서 실행·대기 중인 작업을 직접 취소함 */
     fun cancelTask(folderSessionId: String, taskId: String) {}
+    /** 진행 중인 메인·라우터 대기와 모든 열린 작업을 한꺼번에 취소함 */
+    fun cancelAll(folderSessionId: String) {}
     /** 앱을 다시 열거나 포그라운드로 복귀했을 때 응답 지연으로 보류된 메인·워커 작업을 즉시 재시도 */
     fun onAppResume() {}
 }

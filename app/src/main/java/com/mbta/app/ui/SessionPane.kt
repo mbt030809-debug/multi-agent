@@ -918,12 +918,13 @@ fun SessionPane(
                         isCli = connection.kind == ConnectionKind.TERMUX_CLI,
                         fontScale = zoomScale,
                         isStreaming = isSending && msg.id == lastMsgId && msg.role == MessageRole.ASSISTANT,
+                        isLastMessage = msg.id == lastMsgId,
                         showFolderPlan = msg.id == activeFolderPlanMsgId,
                         onRetryLast = onRetryLast,
                         onQuoteToInput = { quoted ->
                             restoreMessageToInput(quoted)
                         },
-                        onA2UiAction = onSendMessage,
+                        onA2UiAction = { text -> if (text.isNotBlank()) onSendMessage(text) },
                         onStopSending = onCancelSending
                     )
                 }
@@ -2341,6 +2342,7 @@ private fun ChatBubble(
     isCli: Boolean,
     fontScale: Float = 1f,
     isStreaming: Boolean = false,
+    isLastMessage: Boolean = false,
     showFolderPlan: Boolean = false,
     onRetryLast: () -> Unit,
     onQuoteToInput: (String) -> Unit = {},
@@ -2701,14 +2703,21 @@ private fun ChatBubble(
                                     FormattedMessageContent(text = cleanBody, isCli = isCli, fontScale = fontScale, onA2UiAction = onA2UiAction)
                                 }
                             }
-                            if (!isStreaming && !message.isError && com.mbta.app.data.AppPrefs.isA2UiRenderEnabled(rawContext)) {
-                                val askA2UiJson = remember(message.content, cleanBody) {
-                                    if (com.mbta.app.chat.A2UiParser.hasA2UiBlock(cleanBody)) null
-                                    else com.mbta.app.chat.A2UiParser.askMarkerToA2UiJson(message.content)
-                                }
-                                if (askA2UiJson != null) {
-                                    if (cleanBody.isNotEmpty()) Spacer(modifier = Modifier.height(6.dp))
-                                    A2UiBlock(askA2UiJson, fontScale = fontScale, onAction = onA2UiAction)
+                            if (isLastMessage && !isStreaming && !message.isError &&
+                                com.mbta.app.data.AppPrefs.isA2UiRenderEnabled(rawContext)
+                            ) {
+                                QuestionDismissals.load(rawContext)
+                                if (!QuestionDismissals.contains(message.id)) {
+                                    val askA2UiJson = remember(message.content, cleanBody) {
+                                        if (com.mbta.app.chat.A2UiParser.hasA2UiBlock(cleanBody)) null
+                                        else com.mbta.app.chat.A2UiParser.askMarkerToA2UiJson(message.content)
+                                    }
+                                    if (askA2UiJson != null) {
+                                        if (cleanBody.isNotEmpty()) Spacer(modifier = Modifier.height(6.dp))
+                                        A2UiBlock(askA2UiJson, fontScale = fontScale, onAction = { text ->
+                                            if (text.isNotBlank()) onA2UiAction(text)
+                                        })
+                                    }
                                 }
                             }
                             if (!isStreaming && !message.isError) {
