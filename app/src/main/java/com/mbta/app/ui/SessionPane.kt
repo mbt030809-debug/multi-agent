@@ -2113,6 +2113,10 @@ internal fun ActionSquareBadge(
             Text(
                 text = letter,
                 fontSize = 11.sp,
+                style = androidx.compose.ui.text.TextStyle(
+                    lineHeight = 11.sp,
+                    platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false)
+                ),
                 fontWeight = FontWeight.Medium,
                 color = badgeColor
             )

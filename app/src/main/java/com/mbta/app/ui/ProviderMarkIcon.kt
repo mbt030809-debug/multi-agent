@@ -15,6 +15,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -169,9 +171,9 @@ fun ProviderMarkIcon(
                     val r = this.size.minDimension * 0.28f
                     val stroke = (this.size.minDimension * 0.13f).coerceAtLeast(1.3f)
                     val path = Path().apply {
-                        moveTo(cx - r, cy + r * 0.65f)
-                        lineTo(cx, cy - r * 0.85f)
-                        lineTo(cx + r, cy + r * 0.65f)
+                        moveTo(cx - r, cy + r * 0.75f)
+                        lineTo(cx, cy - r * 0.75f)
+                        lineTo(cx + r, cy + r * 0.75f)
                     }
                     drawPath(path, color = MarkInk, style = Stroke(width = stroke, cap = StrokeCap.Round))
                 }
@@ -184,12 +186,14 @@ fun ProviderMarkIcon(
                     .background(if (monochrome) monoBg else OpenCodeTone, RoundedCornerShape(4.dp)),
                 contentAlignment = Alignment.Center
             ) {
+                val fs = (size.value * 0.42f).sp
                 Text(
                     text = "OC",
                     color = if (monochrome) MarkInk else OpenCodeText,
-                    fontSize = (size.value * 0.42f).sp,
+                    fontSize = fs,
                     fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace
+                    fontFamily = FontFamily.Monospace,
+                    style = TextStyle(lineHeight = fs, platformStyle = PlatformTextStyle(includeFontPadding = false))
                 )
             }
         }
@@ -200,12 +204,14 @@ fun ProviderMarkIcon(
                     .background(if (monochrome) monoBg else TermuxTone, RoundedCornerShape(4.dp)),
                 contentAlignment = Alignment.Center
             ) {
+                val fs = (size.value * 0.48f).sp
                 Text(
                     text = ">_",
                     color = if (monochrome) MarkInk else TermuxText,
-                    fontSize = (size.value * 0.48f).sp,
+                    fontSize = fs,
                     fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace
+                    fontFamily = FontFamily.Monospace,
+                    style = TextStyle(lineHeight = fs, platformStyle = PlatformTextStyle(includeFontPadding = false))
                 )
             }
         }
@@ -217,11 +223,13 @@ fun ProviderMarkIcon(
                     .background(if (monochrome) monoBg else OtherTone, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
+                val fs = (size.value * 0.58f).sp
                 Text(
                     text = initial,
                     color = MarkInk,
-                    fontSize = (size.value * 0.58f).sp,
-                    fontWeight = FontWeight.Bold
+                    fontSize = fs,
+                    fontWeight = FontWeight.Bold,
+                    style = TextStyle(lineHeight = fs, platformStyle = PlatformTextStyle(includeFontPadding = false))
                 )
             }
         }

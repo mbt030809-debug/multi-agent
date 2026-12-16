@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -37,26 +38,32 @@ private val BadgeSize = 12.dp
 private const val GRID = 24f
 private const val STROKE = 4f
 
-/** 선으로 긋는 부분(strokes), 채우는 부분(fills), 점(dots: x, y, 반지름) */
+/** 선으로 긋는 부분(strokes), 채우는 부분(fills), 점(dots: x, y, 반지름), 바운딩 박스 중심 보정(offsetX/Y) */
 private class Mark(
     val strokes: List<String> = emptyList(),
     val fills: List<String> = emptyList(),
     val dots: List<Triple<Float, Float, Float>> = emptyList(),
-    val strokeWidth: Float = STROKE
+    val strokeWidth: Float = STROKE,
+    val offsetX: Float = 0f,
+    val offsetY: Float = 0f,
 )
 
 private val ExclaimMark = Mark(
     strokes = listOf("M12 4.2 L12 12.8"),
     dots = listOf(Triple(12f, 20.2f, 3.2f)),
     // 폭이 좁은 모양이라 다른 마크와 비슷한 무게로 보이도록 더 굵게
-    strokeWidth = 5.8f
+    strokeWidth = 5.8f,
+    offsetY = 0.35f,
 )
 private val QuestionMark = Mark(
     strokes = listOf("M6 7.8 C6 4.4 8.6 2.6 12 2.6 C15.5 2.6 18.1 4.6 18.1 7.8 C18.1 11.8 12 11.7 12 15.4"),
-    dots = listOf(Triple(12f, 21f, 2.6f))
+    dots = listOf(Triple(12f, 21f, 2.6f)),
+    offsetX = 0.05f,
+    offsetY = 0.10f,
 )
 private val CheckMark = Mark(
-    strokes = listOf("M3.4 12.8 L9.2 18.6 L20.6 6")
+    strokes = listOf("M3.4 12.8 L9.2 18.6 L20.6 6"),
+    offsetY = 0.30f,
 )
 private val SpinnerMark = Mark(
     strokes = listOf(
@@ -70,7 +77,9 @@ private val SpinnerMark = Mark(
 )
 /** 확인을 마치고 쉬는 세션: 초승달 */
 private val MoonMark = Mark(
-    fills = listOf("M13.6 2.4 C7.6 3 3 7.8 3 13.4 C3 18.4 7.2 22 12.4 22 C16.6 22 20.2 19.6 21.6 15.8 C15.2 17.8 9.8 13.6 10.2 8.2 C10.4 5.8 11.6 3.8 13.6 2.4 Z")
+    fills = listOf("M13.6 2.4 C7.6 3 3 7.8 3 13.4 C3 18.4 7.2 22 12.4 22 C16.6 22 20.2 19.6 21.6 15.8 C15.2 17.8 9.8 13.6 10.2 8.2 C10.4 5.8 11.6 3.8 13.6 2.4 Z"),
+    offsetX = 0.30f,
+    offsetY = 0.20f,
 )
 
 @Composable
@@ -81,9 +90,11 @@ private fun StatusIcon(description: String, color: Color, mark: Mark, rotation: 
         val unit = size.minDimension / GRID
         scale(unit, unit, pivot = Offset.Zero) {
             rotate(rotation, pivot = Offset(GRID / 2, GRID / 2)) {
-                strokes.forEach { drawPath(it, color, style = Stroke(mark.strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)) }
-                fills.forEach { drawPath(it, color) }
-                mark.dots.forEach { (x, y, r) -> drawCircle(color, radius = r, center = Offset(x, y)) }
+                translate(left = -mark.offsetX, top = -mark.offsetY) {
+                    strokes.forEach { drawPath(it, color, style = Stroke(mark.strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)) }
+                    fills.forEach { drawPath(it, color) }
+                    mark.dots.forEach { (x, y, r) -> drawCircle(color, radius = r, center = Offset(x, y)) }
+                }
             }
         }
     }
