@@ -651,7 +651,7 @@ fun SettingsScreen(
                                         val dotColor = when {
                                             !conn.enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
                                             needsLogin -> MaterialTheme.colorScheme.error
-                                            else -> Color(0xFF22C55E)
+                                            else -> com.mbta.app.ui.common.AppStatusColors.Success
                                         }
                                         Surface(
                                             shape = RoundedCornerShape(8.dp),
@@ -1933,16 +1933,8 @@ private fun SettingsSectionHeader(title: String) {
 
 @Composable
 private fun SettingsStatusBadge(text: String, ok: Boolean) {
-    Surface(
-        shape = RoundedCornerShape(4.dp),
-        color = if (ok) Color(0xFF22C55E).copy(alpha = 0.16f) else MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
-    ) {
-        Text(
-            text = text,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = if (ok) Color(0xFF22C55E) else MaterialTheme.colorScheme.error,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-        )
-    }
+    com.mbta.app.ui.common.StatusChip(
+        text = text,
+        fg = if (ok) com.mbta.app.ui.common.AppStatusColors.Success else MaterialTheme.colorScheme.error,
+    )
 }

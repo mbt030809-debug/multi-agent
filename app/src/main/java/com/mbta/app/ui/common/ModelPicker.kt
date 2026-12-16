@@ -1,6 +1,7 @@
 package com.mbta.app.ui.common
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -10,10 +11,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -24,11 +27,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AiConnection
 import com.mbta.app.model.ConnectionKind
+import com.mbta.app.model.availableEffortsFor
+import com.mbta.app.model.availableModelsFor
+import com.mbta.app.model.defaultModelFor
+import com.mbta.app.model.extractParenEffort
 import com.mbta.app.model.readsWebEffort
+import com.mbta.app.model.stripParenEffort
 import com.mbta.app.model.usesHiddenWebBridge
 import com.mbta.app.model.webSessionKey
 import com.mbta.app.network.AiApiClient
@@ -276,5 +287,90 @@ internal fun ModelDropdownMenu(
                 }
             }
         }
+    }
+}
+
+/**
+ * 세로 헤더(SessionPane)와 가로 사이드바(LandscapeSidebar)가 공유하는 단일 모델·Effort 선택 칩.
+ * 모델·Effort 해석 규칙과 드롭다운 UI를 한 곳으로 통일한다.
+ */
+@Composable
+internal fun SessionModelChip(
+    session: AgentSession,
+    connection: AiConnection,
+    onSelectModel: (String) -> Unit,
+    onSelectEffort: ((String) -> Unit)? = null,
+    onCustomInput: (() -> Unit)? = null,
+    resolveBadgeLabel: ((String) -> String)? = null,
+    fontSize: TextUnit = 9.5.sp,
+    cornerRadius: Dp = 6.dp,
+    horizontalPadding: Dp = 6.dp,
+    verticalPadding: Dp = 2.dp,
+    maxWidth: Dp = Dp.Unspecified,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val isWeb = connection.usesHiddenWebBridge()
+    val dyn = rememberDynamicModels(connection, session.id, expanded)
+    val models = dyn.models.ifEmpty { availableModelsFor(connection) }
+    if (models.isEmpty() && session.selectedModel.isBlank() && !isWeb) return
+
+    val activeModel = session.selectedModel.ifBlank {
+        connection.model.ifBlank { defaultModelFor(connection) }
+    }
+    val efforts = availableEffortsFor(connection, activeModel, models)
+    val parenEffort = extractParenEffort(activeModel)
+    val modelBadgeLabel = when {
+        session.selectedModel.isBlank() && isWeb -> "웹 기본"
+        parenEffort.isNotBlank() && efforts.isNotEmpty() -> stripParenEffort(activeModel)
+        resolveBadgeLabel != null -> resolveBadgeLabel(activeModel)
+        else -> activeModel
+    }
+    val activeEffort = when {
+        connection.readsWebEffort() -> session.selectedEffort
+        parenEffort.isNotBlank() -> parenEffort
+        session.selectedEffort.isNotBlank() && efforts.any { it.equals(session.selectedEffort, ignoreCase = true) } -> session.selectedEffort
+        session.selectedEffort.isBlank() -> ""
+        efforts.any { it.equals("medium", ignoreCase = true) } -> efforts.first { it.equals("medium", ignoreCase = true) }
+        else -> efforts.firstOrNull().orEmpty()
+    }
+    val chipText = if (activeEffort.isNotBlank()) "$modelBadgeLabel · $activeEffort ▾" else "$modelBadgeLabel ▾"
+    val textModifier = if (maxWidth != Dp.Unspecified) {
+        Modifier.widthIn(max = maxWidth).padding(horizontal = horizontalPadding, vertical = verticalPadding)
+    } else {
+        Modifier.padding(horizontal = horizontalPadding, vertical = verticalPadding)
+    }
+
+    Box(modifier = modifier) {
+        Surface(
+            shape = RoundedCornerShape(cornerRadius),
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f),
+            modifier = Modifier.clickable { expanded = true }
+        ) {
+            Text(
+                text = chipText,
+                fontSize = fontSize,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = textModifier
+            )
+        }
+        ModelDropdownMenu(
+            expanded = expanded,
+            onDismiss = { expanded = false },
+            connection = connection,
+            sessionId = session.id,
+            models = models,
+            activeModel = activeModel,
+            activeBadgeLabel = modelBadgeLabel,
+            loading = dyn.loading,
+            stale = dyn.stale,
+            onSelectModel = onSelectModel,
+            onCustomInput = onCustomInput,
+            efforts = efforts,
+            activeEffort = activeEffort,
+            onSelectEffort = onSelectEffort
+        )
     }
 }

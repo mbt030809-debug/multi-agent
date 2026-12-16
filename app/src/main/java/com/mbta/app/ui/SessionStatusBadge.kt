@@ -28,6 +28,7 @@ import com.mbta.app.chat.detectQuestionPrompt
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AiConnection
 import com.mbta.app.model.MessageRole
+import com.mbta.app.ui.common.AppStatusColors
 
 /** 모든 상태 마크가 차지하는 칸 */
 private val BadgeSize = 12.dp
@@ -135,12 +136,12 @@ internal fun SessionBadgeIcon(kind: SessionBadgeKind) {
                 label = "rot"
             )
             // 화살촉이 반시계 방향이므로 반대로 회전
-            StatusIcon("진행 중", Color(0xFF3B82F6), SpinnerMark, rotation = -rot)
+            StatusIcon("진행 중", AppStatusColors.Running, SpinnerMark, rotation = -rot)
         }
-        SessionBadgeKind.ERROR -> StatusIcon("오류", Color(0xFFEF4444), ExclaimMark)
-        SessionBadgeKind.QUESTION -> StatusIcon("질문", Color(0xFFF59E0B), QuestionMark)
-        SessionBadgeKind.DONE_NEW -> StatusIcon("완료(새 결과)", Color(0xFF22C55E), CheckMark)
-        SessionBadgeKind.IDLE -> StatusIcon("확인함·대기", Color(0xFF8B90A5), MoonMark)
+        SessionBadgeKind.ERROR -> StatusIcon("오류", AppStatusColors.Error, ExclaimMark)
+        SessionBadgeKind.QUESTION -> StatusIcon("질문", AppStatusColors.Warning, QuestionMark)
+        SessionBadgeKind.DONE_NEW -> StatusIcon("완료(새 결과)", AppStatusColors.Success, CheckMark)
+        SessionBadgeKind.IDLE -> StatusIcon("확인함·대기", AppStatusColors.Idle, MoonMark)
     }
 }
 
@@ -167,10 +168,10 @@ internal fun FolderStatusBadge(
         // 작업 중: 파랑 · 질문: 노랑 · 오류: 빨강 · 완료 미읽음: 초록 (작업 중이 있으면 초록은 올리지 않음)
         folderGroupKinds(kinds).mapNotNull { k ->
             when (k) {
-                SessionBadgeKind.WORKING -> Color(0xFF3B82F6)
-                SessionBadgeKind.QUESTION -> Color(0xFFF59E0B)
-                SessionBadgeKind.ERROR -> Color(0xFFEF4444)
-                SessionBadgeKind.DONE_NEW -> Color(0xFF22C55E)
+                SessionBadgeKind.WORKING -> AppStatusColors.Running
+                SessionBadgeKind.QUESTION -> AppStatusColors.Warning
+                SessionBadgeKind.ERROR -> AppStatusColors.Error
+                SessionBadgeKind.DONE_NEW -> AppStatusColors.Success
                 SessionBadgeKind.IDLE -> null
             }
         }

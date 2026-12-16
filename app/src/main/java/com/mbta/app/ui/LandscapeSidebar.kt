@@ -327,63 +327,22 @@ private fun SidebarModelPicker(
     onSelectModel: (AgentSession, AiConnection, String) -> Unit,
     onSelectEffort: (AgentSession, AiConnection, String) -> Unit
 ) {
-    var showModel by remember { mutableStateOf(false) }
-    val isWeb = connection.usesHiddenWebBridge()
-    val dyn = rememberDynamicModels(connection, session.id, showModel)
-    val models = dyn.models.ifEmpty { availableModelsFor(connection) }
-    if (models.isEmpty() && !isWeb) return
-    val activeModel = session.selectedModel.ifBlank { connection.model.ifBlank { defaultModelFor(connection) } }
-    val efforts = availableEffortsFor(connection, activeModel, models)
-    val displayModel = if (isWeb && session.selectedModel.isBlank()) {
-        "웹 기본"
-    } else if (efforts.isNotEmpty() && com.mbta.app.model.extractParenEffort(activeModel).isNotBlank()) {
-        com.mbta.app.model.stripParenEffort(activeModel)
-    } else {
-        activeModel
-    }
-    val activeEffort = when {
-        connection.readsWebEffort() -> session.selectedEffort
-        session.selectedEffort.isNotBlank() && efforts.any { it.equals(session.selectedEffort, ignoreCase = true) } -> session.selectedEffort
-        com.mbta.app.model.extractParenEffort(activeModel).isNotBlank() -> com.mbta.app.model.extractParenEffort(activeModel)
-        session.selectedEffort.isBlank() -> ""
-        efforts.any { it.equals("medium", ignoreCase = true) } -> "medium"
-        else -> efforts.firstOrNull().orEmpty()
-    }
-    val chipLabel = if (activeEffort.isNotBlank()) "$displayModel · $activeEffort ▾" else "$displayModel ▾"
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Box(modifier = Modifier.weight(1f, fill = false)) {
-            Surface(
-                shape = RoundedCornerShape(6.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f),
-                modifier = Modifier.clickable { showModel = true }
-            ) {
-                Text(
-                    text = chipLabel,
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 180.dp).padding(horizontal = 7.dp, vertical = 3.dp)
-                )
-            }
-            ModelDropdownMenu(
-                expanded = showModel,
-                onDismiss = { showModel = false },
-                connection = connection,
-                sessionId = session.id,
-                models = models,
-                activeModel = activeModel,
-                loading = dyn.loading,
-                stale = dyn.stale,
-                onSelectModel = { onSelectModel(session, connection, it) },
-                efforts = efforts,
-                activeEffort = activeEffort,
-                onSelectEffort = { onSelectEffort(session, connection, it) }
-            )
-        }
+        com.mbta.app.ui.common.SessionModelChip(
+            session = session,
+            connection = connection,
+            onSelectModel = { onSelectModel(session, connection, it) },
+            onSelectEffort = { onSelectEffort(session, connection, it) },
+            fontSize = 11.sp,
+            cornerRadius = 6.dp,
+            horizontalPadding = 7.dp,
+            verticalPadding = 3.dp,
+            maxWidth = 180.dp,
+            modifier = Modifier.weight(1f, fill = false)
+        )
     }
 }

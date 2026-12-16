@@ -116,12 +116,12 @@ fun TokenDashboardDialog(
                             }
                             val remColor = when {
                                 remPctFloat != null && remPctFloat <= 15f -> MaterialTheme.colorScheme.error
-                                remPctFloat != null && remPctFloat <= 35f -> androidx.compose.ui.graphics.Color(0xFFFF9800)
+                                remPctFloat != null && remPctFloat <= 35f -> com.mbta.app.ui.common.AppStatusColors.Warning
                                 else -> MaterialTheme.colorScheme.primary
                             }
                             val weeklyColor = when {
                                 weeklyPct != null && weeklyPct <= 15 -> MaterialTheme.colorScheme.error
-                                weeklyPct != null && weeklyPct <= 35 -> androidx.compose.ui.graphics.Color(0xFFFF9800)
+                                weeklyPct != null && weeklyPct <= 35 -> com.mbta.app.ui.common.AppStatusColors.Warning
                                 else -> MaterialTheme.colorScheme.secondary
                             }
 

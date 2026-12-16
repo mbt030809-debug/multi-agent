@@ -439,7 +439,6 @@ fun SessionPane(
     }
     // 인수인계 요약 중인 세션
     val isSummarizing = session.messages.any { it.role == MessageRole.SYSTEM && it.content.startsWith(HandoffText.PROGRESS_PREFIX) }
-    var showModelMenu by remember { mutableStateOf(false) }
     var showCustomModelDialog by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var showRoleDialog by remember { mutableStateOf(false) }
@@ -593,67 +592,24 @@ fun SessionPane(
                     )
                 }
             }
-            if (connection != null) {
-                val dyn = rememberDynamicModels(connection, session.id, showModelMenu)
-                val models = dyn.models.ifEmpty { availableModelsFor(connection) }
-                // 웹 연결은 목록을 메뉴를 열 때 읽으므로 항상 보여줌
-                if ((models.isNotEmpty() || session.selectedModel.isNotBlank() || connection.usesHiddenWebBridge()) && showModelControls) {
-                    val activeModel = session.selectedModel.ifBlank {
-                        connection.model.ifBlank { defaultModelFor(connection) }
-                    }
-                    val efforts = availableEffortsFor(connection, activeModel, models)
-                    val parenEffort = extractParenEffort(activeModel)
-                    val modelBadgeLabel = when {
-                        // 세션에 지정한 모델이 없으면 웹 화면 현재 설정을 그대로 쓰므로, 실제와 다른 기본 모델명을 보이지 않음
-                        session.selectedModel.isBlank() && connection.usesHiddenWebBridge() -> "웹 기본"
-                        parenEffort.isNotBlank() && efforts.isNotEmpty() -> stripParenEffort(activeModel)
-                        else -> webQueries.modelDisplayName(
+            if (connection != null && showModelControls) {
+                Spacer(modifier = Modifier.size(6.dp))
+                com.mbta.app.ui.common.SessionModelChip(
+                    session = session,
+                    connection = connection,
+                    onSelectModel = onSelectModel,
+                    onSelectEffort = onSelectEffort,
+                    onCustomInput = { showCustomModelDialog = true },
+                    resolveBadgeLabel = { activeModel ->
+                        webQueries.modelDisplayName(
                             com.mbta.app.model.webSessionKey(connection.id, session.id), activeModel
                         )
-                    }
-                    val activeEffort = when {
-                        connection.readsWebEffort() -> session.selectedEffort
-                        parenEffort.isNotBlank() -> parenEffort
-                        session.selectedEffort.isNotBlank() && efforts.any { it.equals(session.selectedEffort, ignoreCase = true) } -> session.selectedEffort
-                        session.selectedEffort.isBlank() -> ""
-                        efforts.any { it.equals("medium", ignoreCase = true) } -> efforts.first { it.equals("medium", ignoreCase = true) }
-                        else -> efforts.firstOrNull().orEmpty()
-                    }
-                    val chipText = if (activeEffort.isNotBlank()) "$modelBadgeLabel · $activeEffort ▾" else "$modelBadgeLabel ▾"
-                    Spacer(modifier = Modifier.size(6.dp))
-                    Box {
-                        Surface(
-                            shape = RoundedCornerShape(4.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f),
-                            modifier = Modifier.clickable { showModelMenu = true }
-                        ) {
-                            Text(
-                                text = chipText,
-                                fontSize = 9.5.sp,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                            )
-                        }
-                        ModelDropdownMenu(
-                            expanded = showModelMenu,
-                            onDismiss = { showModelMenu = false },
-                            connection = connection,
-                            sessionId = session.id,
-                            models = models,
-                            activeModel = activeModel,
-                            activeBadgeLabel = modelBadgeLabel,
-                            loading = dyn.loading,
-                            stale = dyn.stale,
-                            onSelectModel = onSelectModel,
-                            onCustomInput = { showCustomModelDialog = true },
-                            efforts = efforts,
-                            activeEffort = activeEffort,
-                            onSelectEffort = onSelectEffort
-                        )
-                    }
-                }
+                    },
+                    fontSize = 9.5.sp,
+                    cornerRadius = 6.dp,
+                    horizontalPadding = 6.dp,
+                    verticalPadding = 2.dp
+                )
             }
             Spacer(modifier = Modifier.weight(1f))
 
@@ -696,7 +652,7 @@ fun SessionPane(
                 if (badgeText != null) {
                     val badgeColor = when {
                         effectiveRemPct != null && effectiveRemPct <= 15.0 -> MaterialTheme.colorScheme.error
-                        effectiveRemPct != null && effectiveRemPct <= 35.0 -> androidx.compose.ui.graphics.Color(0xFFFF9800)
+                        effectiveRemPct != null && effectiveRemPct <= 35.0 -> com.mbta.app.ui.common.AppStatusColors.Warning
                         else -> MaterialTheme.colorScheme.primary
                     }
                     Surface(

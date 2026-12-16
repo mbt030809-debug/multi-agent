@@ -36,6 +36,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mbta.app.ui.common.AppStatusColors
+import com.mbta.app.ui.common.StatusChip
 
 /** S2 상단 보드 표시용 순수 UI 모델 (orch/v2 계층을 직접 참조하지 않음) */
 internal data class OrchV2BoardUi(
@@ -75,12 +77,12 @@ internal data class OrchV2ContractUi(
     val changeRequestCount: Int,
 )
 
-// SessionStatusBadge.kt 와 동일한 앱 공통 상태 색상
-private val StatusBlue = Color(0xFF3B82F6)
-private val StatusGreen = Color(0xFF22C55E)
-private val StatusAmber = Color(0xFFF59E0B)
-private val StatusRed = Color(0xFFEF4444)
-private val StatusIdle = Color(0xFF8B90A5)
+// 앱 공통 상태 색상 토큰(AppStatusColors) 참조
+private val StatusBlue = AppStatusColors.Running
+private val StatusGreen = AppStatusColors.Success
+private val StatusAmber = AppStatusColors.Warning
+private val StatusRed = AppStatusColors.Error
+private val StatusIdle = AppStatusColors.Idle
 
 private enum class S2Mode { IDLE, FAST, FULL, WAITING, ALERT, ALL_DONE }
 
@@ -440,23 +442,6 @@ private fun laneVisual(lane: OrchV2LaneUi): LaneVisual {
         "FAILED" -> LaneVisual(SessionBadgeKind.ERROR, "실패", StatusRed, 1f, true)
         "QUEUED" -> LaneVisual(SessionBadgeKind.IDLE, "대기", StatusIdle, 0.14f, false)
         else -> LaneVisual(SessionBadgeKind.IDLE, lane.stateName, StatusIdle, 0f, false)
-    }
-}
-
-@Composable
-private fun StatusChip(text: String, fg: Color, bg: Color) {
-    Surface(
-        shape = RoundedCornerShape(99.dp),
-        color = bg,
-    ) {
-        Text(
-            text = text,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = fg,
-            maxLines = 1,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-        )
     }
 }
 

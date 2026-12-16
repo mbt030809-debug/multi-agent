@@ -260,10 +260,6 @@ fun WikiDialog(onDismiss: () -> Unit) {
     )
 }
 
-private val GraphBgColor = Color(0xFF141720)
-private val GraphBorderColor = Color(0xFF2A3042)
-private val GraphEdgeColor = Color(0xFF4B556B)
-private val GraphEdgeHighlightColor = Color(0xFF93C5FD)
 private val GraphMissingColor = Color(0xFF64748B)
 private val GraphGroupPalette = listOf(
     Color(0xFFF472B6),
@@ -464,14 +460,22 @@ private fun WikiGraphView(
         }
     }
 
+    val graphBg = MaterialTheme.colorScheme.surfaceContainerLowest
+    val graphBorder = MaterialTheme.colorScheme.outlineVariant
+    val graphEdge = MaterialTheme.colorScheme.outline
+    val graphEdgeHighlight = MaterialTheme.colorScheme.primary
+    val graphOverlayBg = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.88f)
+    val graphOnSurface = MaterialTheme.colorScheme.onSurface
+    val graphOnSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
+
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(340.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(GraphBgColor)
-                .border(1.dp, GraphBorderColor, RoundedCornerShape(12.dp))
+                .background(graphBg)
+                .border(1.dp, graphBorder, RoundedCornerShape(12.dp))
                 .pointerInput(graph) {
                     detectTransformGestures { centroid, panChange, zoomChange, _ ->
                         val w = size.width.toFloat()
@@ -510,7 +514,7 @@ private fun WikiGraphView(
         ) {
             if (positions.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(modifier = Modifier.size(24.dp), color = Color(0xFF818CF8))
+                    CircularProgressIndicator(modifier = Modifier.size(24.dp), color = MaterialTheme.colorScheme.primary)
                 }
             } else {
                 Canvas(modifier = Modifier.fillMaxSize()) {
@@ -524,9 +528,9 @@ private fun WikiGraphView(
                         val p2 = positions[edge.target]?.let { graphToScreen(it, w, h, scale, pan) } ?: continue
                         val isHighlighted = hasSelection && (edge.source == selectedId || edge.target == selectedId)
                         val strokeColor = when {
-                            isHighlighted -> GraphEdgeHighlightColor.copy(alpha = 0.9f)
-                            hasSelection -> GraphEdgeColor.copy(alpha = 0.14f)
-                            else -> GraphEdgeColor.copy(alpha = 0.45f)
+                            isHighlighted -> graphEdgeHighlight.copy(alpha = 0.9f)
+                            hasSelection -> graphEdge.copy(alpha = 0.14f)
+                            else -> graphEdge.copy(alpha = 0.45f)
                         }
                         val strokeWidth = if (isHighlighted) 2.dp.toPx() else 1.dp.toPx()
                         drawLine(
@@ -555,12 +559,12 @@ private fun WikiGraphView(
 
                         if (isSelected) {
                             drawCircle(
-                                color = Color.White.copy(alpha = 0.28f),
+                                color = graphOnSurface.copy(alpha = 0.25f),
                                 radius = radiusPx + 4.5.dp.toPx(),
                                 center = pos
                             )
                             drawCircle(
-                                color = Color.White.copy(alpha = 0.95f),
+                                color = graphOnSurface.copy(alpha = 0.9f),
                                 radius = radiusPx + 2.dp.toPx(),
                                 center = pos,
                                 style = Stroke(width = 1.6.dp.toPx())
@@ -569,7 +573,7 @@ private fun WikiGraphView(
 
                         if (node.missing) {
                             drawCircle(
-                                color = GraphBgColor,
+                                color = graphBg,
                                 radius = radiusPx,
                                 center = pos
                             )
@@ -592,10 +596,10 @@ private fun WikiGraphView(
                             val shortTitle = node.name.substringAfterLast('/')
                             val label = if (shortTitle.length > 16) shortTitle.take(15) + "…" else shortTitle
                             labelPaint.color = when {
-                                isSelected -> Color.White.toArgb()
-                                isNeighbor -> Color(0xFFE2E8F0).toArgb()
-                                node.missing -> Color(0xFF94A3B8).copy(alpha = alpha * 0.9f).toArgb()
-                                else -> Color(0xFFCBD5E1).copy(alpha = alpha * 0.88f).toArgb()
+                                isSelected -> graphOnSurface.toArgb()
+                                isNeighbor -> graphOnSurface.copy(alpha = 0.92f).toArgb()
+                                node.missing -> graphOnSurfaceVariant.copy(alpha = alpha * 0.8f).toArgb()
+                                else -> graphOnSurfaceVariant.copy(alpha = alpha * 0.9f).toArgb()
                             }
                             drawContext.canvas.nativeCanvas.drawText(
                                 label,
@@ -610,21 +614,21 @@ private fun WikiGraphView(
 
             // 좌상단 통계 배지
             Surface(
-                color = Color(0xCC1E2230),
+                color = graphOverlayBg,
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
             ) {
                 Text(
                     "문서 ${graph.nodes.count { !it.missing }} · 연결 ${graph.edges.size}",
                     fontSize = 10.sp,
-                    color = Color(0xFFCBD5E1),
+                    color = graphOnSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                 )
             }
 
             // 우상단 초기화 버튼
             Surface(
-                color = Color(0xCC1E2230),
+                color = graphOverlayBg,
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -642,11 +646,11 @@ private fun WikiGraphView(
                     Icon(
                         imageVector = Icons.Default.Refresh,
                         contentDescription = "초기화",
-                        tint = Color(0xFFE2E8F0),
+                        tint = graphOnSurface,
                         modifier = Modifier.size(13.dp)
                     )
                     Spacer(Modifier.width(4.dp))
-                    Text("초기화", fontSize = 10.sp, color = Color(0xFFE2E8F0))
+                    Text("초기화", fontSize = 10.sp, color = graphOnSurface)
                 }
             }
         }

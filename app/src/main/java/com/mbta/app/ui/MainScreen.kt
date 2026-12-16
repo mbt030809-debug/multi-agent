@@ -2459,27 +2459,18 @@ fun MainScreen(
 
     mainPickerFolder?.let { fk ->
         val existingMain = findFolderMain(fk)
-        val normFk = normalizedFolderKey(fk)
-        val folderSubs = sessions.filter { !it.isFolderMain && it.groupFolderKey() == normFk }
-        val busySubCount = folderSubs.count { sendingMap[it.id] == true }
-        val idleSubCount = folderSubs.size - busySubCount
         val initialMainConn = existingMain?.connectionId?.let { cid -> enabledConnections.find { it.id == cid } }
         val initialMainModel = existingMain?.selectedModel
-        val initialSubConn = existingMain?.subConnectionId?.let { cid -> enabledConnections.find { it.id == cid } }
-        val initialSubModel = existingMain?.subModel?.takeIf { it.isNotBlank() }
-        FolderMainAndSubPickerDialog(
+        FolderMainPickerDialog(
             folderLabel = com.mbta.app.model.folderDisplayName(fk).ifBlank { "폴더" },
             sessionId = existingMain?.id ?: "folder_main_$fk",
             connections = enabledConnections,
-            initialMainConn = initialMainConn,
-            initialMainModel = initialMainModel,
-            initialSubConn = initialSubConn,
-            initialSubModel = initialSubModel,
-            idleSubCount = idleSubCount,
-            busySubCount = busySubCount,
-            onConfirm = { mainConn, mainModel, subConn, subModel ->
+            initialConn = initialMainConn,
+            initialModel = initialMainModel,
+            confirmLabel = "저장",
+            onConfirm = { mainConn, mainModel ->
                 mainPickerFolder = null
-                setFolderMain(fk, mainConn, mainModel, subConn, subModel)
+                setFolderMain(fk, mainConn, mainModel, null, null)
                 activeFolderKey = fk
             },
             onDismiss = { mainPickerFolder = null }
