@@ -881,13 +881,31 @@ fun SessionPane(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant
                             ) {
+                                var loadingDots by remember { mutableIntStateOf(1) }
+                                LaunchedEffect(Unit) {
+                                    while (true) {
+                                        kotlinx.coroutines.delay(400L)
+                                        loadingDots = (loadingDots % 3) + 1
+                                    }
+                                }
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                    Text("응답 기다리는 중...", fontSize = (13f * zoomScale).sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(
+                                        text = "Loading",
+                                        fontSize = (11.5f * zoomScale).sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    for (i in 1..3) {
+                                        Text(
+                                            text = ".",
+                                            fontSize = (11.5f * zoomScale).sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                                                alpha = if (i <= loadingDots) 1f else 0f,
+                                            ),
+                                        )
+                                    }
                                 }
                             }
                         }
