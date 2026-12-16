@@ -15,6 +15,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -687,6 +688,161 @@ class OrchRuntimePhase3Test {
             mergeRelease.complete(Unit)
             waitUntil { rt.boardSnapshot().tasks["t2"]?.state == TaskState.DONE }
             assertEquals(null, rt.uiBoardSnapshot().activeMergeTaskId)
+        } finally {
+            sc.cancel()
+        }
+    }
+
+    @Test
+    fun uiBoardSnapshotReflectsMainBusyAndPhaseDuringMainBridgeCall() = runBlocking {
+        val store = P3MemStore()
+        val mainEntered = CompletableDeferred<Unit>()
+        val mainRelease = CompletableDeferred<Unit>()
+        val stateChanges = java.util.concurrent.atomic.AtomicInteger(0)
+        val host = object : OrchV2Host {
+            override fun v2Allowed(): Boolean = true
+            override fun session(folderSessionId: String): AgentSession? = null
+            override fun appendUser(folderSessionId: String, text: String) {}
+            override fun appendAssistant(folderSessionId: String, text: String) {}
+            override fun notice(folderSessionId: String, text: String) {}
+            override fun saveMainWebUrl(folderSessionId: String, url: String) {}
+            override fun onStateChanged(folderSessionId: String) {
+                stateChanges.incrementAndGet()
+            }
+        }
+        val worker = object : OrchWorkerPort {
+            override suspend fun turn(taskId: String, prompt: String, meta: TaskMeta, reattach: Boolean): TurnResult =
+                TurnResult("""{"status":"done","summary":"ok"}""", null, 1L, 1L, "c-$taskId")
+        }
+        val main = object : OrchMainPort {
+            override suspend fun turn(prompt: String, cliSessionId: String): TurnResult {
+                mainEntered.complete(Unit)
+                mainRelease.await()
+                return TurnResult("""{"say":"응답 완료","actions":[]}""", null, 1L, 1L, "m1")
+            }
+        }
+        val sc = CoroutineScope(Dispatchers.Default)
+        try {
+            val rt = OrchRuntime(
+                folderId = "f1",
+                store = store,
+                worker = worker,
+                main = main,
+                router = Router(object : RouterBackend {
+                    override suspend fun complete(system: String, user: String) = """{"route":"main"}"""
+                }),
+                host = host,
+                scope = sc,
+                workDirOf = { "/repo" },
+            )
+            rt.start()
+            assertEquals(false, rt.uiBoardSnapshot().mainBusy)
+            assertEquals("", rt.uiBoardSnapshot().mainPhase)
+
+            // 질문·대화 메시지는 규칙상 CHAT/UNSURE로 mainOnce 호출
+            rt.onUserMessage("지금 상태가 어때?")
+            mainEntered.await()
+
+            val during = rt.uiBoardSnapshot()
+            assertTrue("메인 브리지 호출 중 mainBusy=true 이어야 함", during.mainBusy)
+            assertEquals("브리지 전송·응답 대기 중…", during.mainPhase)
+            assertTrue("상태 변화 알림이 호출되어야 함", stateChanges.get() > 0)
+
+            mainRelease.complete(Unit)
+            waitUntil { !rt.uiBoardSnapshot().mainBusy }
+            val after = rt.uiBoardSnapshot()
+            assertEquals(false, after.mainBusy)
+            assertEquals("", after.mainPhase)
+        } finally {
+            sc.cancel()
+        }
+    }
+
+    @Test
+    fun uiBoardSnapshotReflectsRouterClassificationPhase() = runBlocking {
+        val store = P3MemStore()
+        val workerHold = CompletableDeferred<Unit>()
+        val mainEntered = CompletableDeferred<Unit>()
+        val mainRelease = CompletableDeferred<Unit>()
+        val routerEntered = CompletableDeferred<Unit>()
+        val routerRelease = CompletableDeferred<Unit>()
+        val stateChanges = java.util.concurrent.atomic.AtomicInteger(0)
+        val host = object : OrchV2Host {
+            override fun v2Allowed(): Boolean = true
+            override fun session(folderSessionId: String): AgentSession? = null
+            override fun appendUser(folderSessionId: String, text: String) {}
+            override fun appendAssistant(folderSessionId: String, text: String) {}
+            override fun notice(folderSessionId: String, text: String) {}
+            override fun saveMainWebUrl(folderSessionId: String, url: String) {}
+            override fun onStateChanged(folderSessionId: String) {
+                stateChanges.incrementAndGet()
+            }
+        }
+        val worker = object : OrchWorkerPort {
+            override suspend fun turn(taskId: String, prompt: String, meta: TaskMeta, reattach: Boolean): TurnResult {
+                workerHold.await()
+                return TurnResult("""{"status":"done","summary":"ok"}""", null, 1L, 1L, "c-$taskId")
+            }
+        }
+        val main = object : OrchMainPort {
+            override suspend fun turn(prompt: String, cliSessionId: String): TurnResult {
+                mainEntered.complete(Unit)
+                mainRelease.await()
+                return TurnResult("""{"say":"ok","actions":[]}""", null, 1L, 1L, "m1")
+            }
+        }
+        val router = Router(object : RouterBackend {
+            override suspend fun complete(system: String, user: String): String {
+                routerEntered.complete(Unit)
+                routerRelease.await()
+                return """{"route":"ack"}"""
+            }
+        })
+        val sc = CoroutineScope(Dispatchers.Default)
+        try {
+            val rt = OrchRuntime(
+                folderId = "f1",
+                store = store,
+                worker = worker,
+                main = main,
+                router = router,
+                host = host,
+                scope = sc,
+                workDirOf = { "/repo" },
+            )
+            rt.start()
+            // 1) 열린 작업 t1 생성 (/new 규칙으로 즉시 생성, workerHold로 RUNNING 유지)
+            rt.onUserMessage("/new 첫 작업")
+            waitUntil { rt.boardSnapshot().tasks["t1"]?.state == TaskState.RUNNING }
+
+            // 2) 메인을 바쁜 상태로 진입시킴 (whenNeedModel(mainBusy=true) → CallRouter 유도)
+            rt.onUserMessage("지금 진행 상황 알려줘")
+            mainEntered.await()
+            assertEquals("브리지 전송·응답 대기 중…", rt.uiBoardSnapshot().mainPhase)
+
+            // 3) 메인이 바쁘고 열린 작업이 있는 상태에서 추가 메시지 → 라우터 분류 중('분류 중…')
+            val beforeCount = stateChanges.get()
+            val secondMsgJob = sc.launch {
+                rt.onUserMessage("이거 색상도 같이 맞춰줘")
+            }
+            routerEntered.await()
+
+            val duringRouter = rt.uiBoardSnapshot()
+            assertTrue("라우터 분류 중 mainBusy=true 이어야 함", duringRouter.mainBusy)
+            assertEquals("분류 중…", duringRouter.mainPhase)
+            assertTrue("라우터 시작 시 onStateChanged 가 호출되어야 함", stateChanges.get() > beforeCount)
+
+            // 4) 라우터 종료 후 메인 대기 중 단계로 복귀, 메인 종료 후 false/"" 로 초기화
+            routerRelease.complete(Unit)
+            secondMsgJob.join()
+            assertTrue(rt.uiBoardSnapshot().mainBusy)
+            assertEquals("브리지 전송·응답 대기 중…", rt.uiBoardSnapshot().mainPhase)
+
+            mainRelease.complete(Unit)
+            waitUntil { !rt.uiBoardSnapshot().mainBusy }
+            assertEquals(false, rt.uiBoardSnapshot().mainBusy)
+            assertEquals("", rt.uiBoardSnapshot().mainPhase)
+            workerHold.complete(Unit)
         } finally {
             sc.cancel()
         }

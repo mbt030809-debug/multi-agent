@@ -33,6 +33,8 @@ data class OrchV2BoardSnapshot(
     val mergeQueueTaskIds: List<String> = emptyList(),
     val mainCalls: Int = 0,
     val mainErrors: Int = 0,
+    val mainBusy: Boolean = false,
+    val mainPhase: String = "",
 )
 
 data class OrchV2LaneSnapshot(

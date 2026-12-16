@@ -148,7 +148,10 @@ class OrchRuntime(
     private val workSpecs = HashMap<String, WorkSpec>()
     private val taskRoles = HashMap<String, String>()
     private val pendingReports = HashMap<String, WorkerReport>()
-    private var mainBusy = false
+    @Volatile private var mainBusy = false
+    @Volatile private var mainPhase = ""
+    @Volatile private var intakeBusy = false
+    @Volatile private var intakePhase = ""
 
     /** 진단·테스트용 현재 보드 스냅샷 읽기 */
     fun boardSnapshot(): TaskBoard = board
@@ -225,17 +228,26 @@ class OrchRuntime(
         startLocked()
         val text = textRaw.trim()
         if (text.isEmpty()) return@withLock
-        val msgId = lock.withLock {
-            msgSeq += 1
-            msgText[msgSeq] = text
-            recent.add("사용자: $text")
-            msgSeq
+        intakeBusy = true
+        intakePhase = "분류 중…"
+        host.onStateChanged(folderId)
+        try {
+            val msgId = lock.withLock {
+                msgSeq += 1
+                msgText[msgSeq] = text
+                recent.add("사용자: $text")
+                msgSeq
+            }
+            store.appendChat("사용자: $text")
+            val open = lock.withLock { openTasksLocked() }
+            val (route, taskId) = decide(text, msgId, open)
+            val checked = checkBeforeDispatch(route, taskId, lock.withLock { openTasksLocked() })
+            dispatch(checked, taskId, msgId, text)
+        } finally {
+            intakeBusy = false
+            intakePhase = ""
+            host.onStateChanged(folderId)
         }
-        store.appendChat("사용자: $text")
-        val open = lock.withLock { openTasksLocked() }
-        val (route, taskId) = decide(text, msgId, open)
-        val checked = checkBeforeDispatch(route, taskId, lock.withLock { openTasksLocked() })
-        dispatch(checked, taskId, msgId, text)
     }
 
     private suspend fun decide(text: String, msgId: Long, open: List<OpenTask>): Pair<Route, String?> {
@@ -246,6 +258,8 @@ class OrchRuntime(
             NeedModelAction.CallRouter -> {
                 // 버튼 분리 규칙(B안): 열린 작업이 없으면 라우터 호출 없이 바로 새 작업으로 시작
                 if (open.isEmpty()) return Route.NEW to null
+                intakePhase = "분류 중…"
+                host.onStateChanged(folderId)
                 val recentLines = lock.withLock { recent.takeLast(3) }
                 val d = router.route(RouterInput(text, open, recentLines))
                 d.route to d.taskId
@@ -594,12 +608,14 @@ class OrchRuntime(
     /** 메인 호출은 동시에 하나. 호출 중에 들어온 이벤트는 다음 호출에 한꺼번에 간다 */
     private suspend fun flushMain() {
         val go = lock.withLock {
-            if (mainBusy || mainRetryScheduled) false else {
+            if (mainBusy || mainRetryScheduled || queueMain.isEmpty()) false else {
                 mainBusy = true
+                mainPhase = "브리지 전송·응답 대기 중…"
                 true
             }
         }
         if (!go) return
+        host.onStateChanged(folderId)
         try {
             while (true) {
                 val batch = lock.withLock {
@@ -610,9 +626,11 @@ class OrchRuntime(
         } finally {
             val again = lock.withLock {
                 mainBusy = false
+                mainPhase = ""
                 // 실패 뒤 늦춘 재시도가 있으면 그때 묶어서 보냄 (여기서 곧바로 다시 부르면 실패가 되풀이됨)
                 queueMain.isNotEmpty() && !mainRetryScheduled
             }
+            host.onStateChanged(folderId)
             if (again) flushLater()
         }
         // 메인 액션(start_task·approve 등)으로 생긴 queued 작업을 실행 슬롯에 올린다
@@ -621,6 +639,8 @@ class OrchRuntime(
 
     /** 메인 호출 한 번. true 면 다음 묶음을 계속, false 면 오류로 묶음을 되돌리고 나중에 다시 */
     private suspend fun mainOnce(batch: List<String>, depth: Int): Boolean {
+        mainPhase = "브리지 전송·응답 대기 중…"
+        host.onStateChanged(folderId)
         val rotate = lock.withLock { shouldRotate(mainCalls, mainLastInput) }
         val lines = if (rotate) listOf("[교체 예고] 메모리에 남길 것이 있으면 memory_write 로 적으세요.") + batch else batch
         val (prompt, cli) = lock.withLock {
@@ -857,6 +877,14 @@ class OrchRuntime(
                 changeRequestCount = c.changeRequestCount,
             )
         }
+        val busy = mainBusy || intakeBusy
+        val phase = when {
+            intakeBusy && intakePhase.isNotBlank() -> intakePhase
+            mainBusy && mainPhase.isNotBlank() -> mainPhase
+            intakeBusy -> "분류 중…"
+            mainBusy -> "브리지 전송·응답 대기 중…"
+            else -> ""
+        }
         return OrchV2BoardSnapshot(
             isFullTrack = isFull,
             lanes = lanes,
@@ -865,6 +893,8 @@ class OrchRuntime(
             mergeQueueTaskIds = snap.mergeQueue.entries.map { it.taskId },
             mainCalls = mainCalls,
             mainErrors = mainErrors,
+            mainBusy = busy,
+            mainPhase = phase,
         )
     }
 

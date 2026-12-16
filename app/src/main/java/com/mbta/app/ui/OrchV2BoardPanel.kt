@@ -46,6 +46,8 @@ internal data class OrchV2BoardUi(
     val mergeQueueTaskIds: List<String> = emptyList(),
     val mainCalls: Int = 0,
     val mainErrors: Int = 0,
+    val mainBusy: Boolean = false,
+    val mainPhase: String = "",
 )
 
 internal data class OrchV2LaneUi(
@@ -118,7 +120,7 @@ internal fun OrchV2BoardPanel(
     var showDetail by remember { mutableStateOf(false) }
     val mode = resolveS2Mode(board)
     val borderColor = when (mode) {
-        S2Mode.IDLE -> MaterialTheme.colorScheme.outlineVariant
+        S2Mode.IDLE -> if (board.mainBusy) S2Blue.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outlineVariant
         S2Mode.FAST, S2Mode.FULL -> S2Blue.copy(alpha = 0.7f)
         S2Mode.WAITING -> S2Amber.copy(alpha = 0.85f)
         S2Mode.ALERT -> S2Red.copy(alpha = 0.85f)
@@ -134,7 +136,7 @@ internal fun OrchV2BoardPanel(
         border = BorderStroke(1.dp, borderColor),
     ) {
         when (mode) {
-            S2Mode.IDLE -> S2IdleStrip()
+            S2Mode.IDLE -> S2IdleStrip(board)
             S2Mode.ALL_DONE -> S2AllDoneStrip(board)
             S2Mode.FAST, S2Mode.FULL, S2Mode.WAITING, S2Mode.ALERT -> S2ActiveStrip(board, mode)
         }
@@ -151,7 +153,9 @@ internal fun OrchV2BoardPanel(
 }
 
 @Composable
-private fun S2IdleStrip() {
+private fun S2IdleStrip(board: OrchV2BoardUi) {
+    val busy = board.mainBusy
+    val phaseText = board.mainPhase.ifBlank { "브리지 전송·응답 대기 중…" }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -159,11 +163,11 @@ private fun S2IdleStrip() {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        SessionBadgeIcon(SessionBadgeKind.IDLE)
+        SessionBadgeIcon(if (busy) SessionBadgeKind.WORKING else SessionBadgeKind.IDLE)
         Text(
-            text = "대기 중 · 트랙 자동(FAST/FULL) · 게이트·머지큐 준비",
+            text = if (busy) phaseText else "대기 중 · 트랙 자동(FAST/FULL) · 게이트·머지큐 준비",
             fontSize = 11.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (busy) S2Blue else MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),

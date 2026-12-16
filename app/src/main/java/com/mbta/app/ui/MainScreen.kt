@@ -690,6 +690,12 @@ fun MainScreen(
     var orchV2AllowedState by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isOrchV2Allowed(context)) }
     fun isV2ActiveMain(main: AgentSession?): Boolean =
         main != null && orchV2AllowedState && orchV2Engine.accepts(main)
+    fun isV2Busy(sess: AgentSession?): Boolean {
+        orchV2Tick
+        if (!isV2ActiveMain(sess)) return false
+        val snap = orchV2Engine.uiBoardSnapshot(sess!!.id) ?: return false
+        return snap.mainBusy || snap.lanes.any { it.stateName == "RUNNING" }
+    }
     fun isV2ActiveSession(sess: AgentSession?): Boolean {
         if (sess == null || !orchV2AllowedState) return false
         val main = if (sess.isFolderMain) {
@@ -1932,10 +1938,17 @@ fun MainScreen(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                                             ) {
-                                                // 폴더 묶음에는 메인이 없으므로, 메인이 계획·취합 중이면 메인도 작업 중으로 올림
+                                                // 폴더 묶음에는 메인이 없으므로, 메인이 계획·취합 중이거나 v2 메인/레인이 작업 중이면 메인도 작업 중으로 올림
+                                                val folderMain = findFolderMain(entry.folderKey)
+                                                val folderMainBusy = folderMain != null && (sendingMap[folderMain.id] == true || isV2Busy(folderMain))
+                                                val folderSendingMap = if (folderMain != null && folderMainBusy && sendingMap[folderMain.id] != true) {
+                                                    sendingMap + (folderMain.id to true)
+                                                } else {
+                                                    sendingMap
+                                                }
                                                 FolderStatusBadge(
-                                                    entry.sessions + listOfNotNull(findFolderMain(entry.folderKey)?.takeIf { sendingMap[it.id] == true }),
-                                                    sendingMap, unreadDoneSessions, webQuestionMap
+                                                    entry.sessions + listOfNotNull(folderMain?.takeIf { folderMainBusy }),
+                                                    folderSendingMap, unreadDoneSessions, webQuestionMap
                                                 )
                                                 Row(
                                                     modifier = Modifier.alpha(folderContentAlpha),
@@ -2186,7 +2199,11 @@ fun MainScreen(
                 onMoveSessionEnd = { sessionRepo.save() },
                 enabledConnections = enabledConnections,
                 primarySession = primarySession,
-                sendingMap = sendingMap,
+                sendingMap = remember(sendingMap.toMap(), orchV2Tick, orchV2AllowedState, sessions) {
+                    val v2BusyIds = sessions.filter { isV2Busy(it) }.map { it.id }
+                    if (v2BusyIds.isEmpty()) sendingMap
+                    else sendingMap + v2BusyIds.associateWith { true }
+                },
                 unreadDoneSessions = unreadDoneSessions,
                 webQuestionMap = webQuestionMap,
                 onSearch = { showGlobalSearch = true },
@@ -2354,7 +2371,7 @@ fun MainScreen(
                     customSkills = customSkills,
                     tokenUsage = targetConn?.let { tokenUsageMap[it.id] },
                     isLoggedIn = targetConn?.let { loginStatusMap[it.id] == true } ?: false,
-                    isSending = sendingMap[targetSess.id] == true,
+                    isSending = sendingMap[targetSess.id] == true || isV2Busy(targetSess),
                     onSendMessage = { text ->
                         if (targetConn != null) { chatRunner.send(targetSess, targetConn, text); trackSubAnswer(targetSess) }
                     },
@@ -3098,5 +3115,7 @@ private fun com.mbta.app.chat.v2.OrchV2BoardSnapshot?.toBoardUi(): OrchV2BoardUi
         mergeQueueTaskIds = snap.mergeQueueTaskIds,
         mainCalls = snap.mainCalls,
         mainErrors = snap.mainErrors,
+        mainBusy = snap.mainBusy,
+        mainPhase = snap.mainPhase,
     )
 }
