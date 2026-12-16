@@ -759,7 +759,7 @@ class OrchRuntimePhase3Test {
     }
 
     @Test
-    fun uiBoardSnapshotReflectsRouterClassificationPhase() = runBlocking {
+    fun uiBoardSnapshotReflectsRouterClassificationPhase() = runBlocking<Unit> {
         val store = P3MemStore()
         val workerHold = CompletableDeferred<Unit>()
         val mainEntered = CompletableDeferred<Unit>()
