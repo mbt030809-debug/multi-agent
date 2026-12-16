@@ -41,11 +41,12 @@ private class P3MemStore : OrchStore {
 }
 
 private class P3FakeHost : OrchV2Host {
+    val notices = Collections.synchronizedList(ArrayList<String>())
     override fun v2Allowed(): Boolean = true
     override fun session(folderSessionId: String): AgentSession? = null
     override fun appendUser(folderSessionId: String, text: String) {}
     override fun appendAssistant(folderSessionId: String, text: String) {}
-    override fun notice(folderSessionId: String, text: String) {}
+    override fun notice(folderSessionId: String, text: String) { notices.add(text) }
     override fun saveMainWebUrl(folderSessionId: String, url: String) {}
 }
 
@@ -903,7 +904,7 @@ class OrchRuntimePhase3Test {
             // 앱 복귀 시 메인 즉시 재시도 -> t1 시작 -> 워커 1차 연결 끊김 발생
             rt.onAppResume()
             waitUntil { workerAttempts.get() == 1 && rt.boardSnapshot().tasks["t1"] != null }
-            delay(100L)
+            kotlinx.coroutines.delay(100L)
             val t1AfterDelay = rt.boardSnapshot().tasks["t1"]!!
             assertEquals("응답 지연 시 워커는 오류/재시도 상태가 아니라 RUNNING 유지", TaskState.RUNNING, t1AfterDelay.state)
             assertEquals("응답 지연 시 워커 attempts 가 증가하면 안 됨", 0, t1AfterDelay.attempts)
