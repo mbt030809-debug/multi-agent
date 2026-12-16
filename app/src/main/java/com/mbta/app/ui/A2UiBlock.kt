@@ -153,16 +153,12 @@ internal fun A2UiBlock(
             }
         }
 
-        Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-            modifier = Modifier.fillMaxWidth()
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Column(
-                modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 5.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
                 // dataVersion 을 읽어 중첩 데이터 모델 변경 시 재렌더
                 @Suppress("UNUSED_EXPRESSION")
                 dataVersion
@@ -199,7 +195,6 @@ internal fun A2UiBlock(
             }
         }
     }
-}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
