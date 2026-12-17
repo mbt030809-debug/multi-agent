@@ -345,8 +345,9 @@ fun MainScreen(
         tokenUsageMap[connId] = cur.copy(
             quotaPercent = pct,
             quotaLabel = lbl,
-            quotaResetFiveHourMs = if (reset5 > 0L) reset5 else cur.quotaResetFiveHourMs,
-            quotaResetWeekMs = if (reset7 > 0L) reset7 else cur.quotaResetWeekMs,
+            // 새 값에 리셋 시각이 없을 때 이미 지난 옛 시각을 붙들지 않음(새 창이 열려 시각이 비면 '곧 초기화' 로 굳음)
+            quotaResetFiveHourMs = if (reset5 > 0L) reset5 else cur.quotaResetFiveHourMs.takeIf { it > System.currentTimeMillis() } ?: 0L,
+            quotaResetWeekMs = if (reset7 > 0L) reset7 else cur.quotaResetWeekMs.takeIf { it > System.currentTimeMillis() } ?: 0L,
             updatedAt = System.currentTimeMillis()
         )
         store.saveTokenUsage(tokenUsageMap)

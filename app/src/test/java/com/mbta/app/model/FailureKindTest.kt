@@ -72,7 +72,11 @@ class FailureKindTest {
     @Test
     fun limitOnlyReplyBecomesLimitNotice() {
         val n = limitNoticeOf("5-hour limit reached ∙ resets 8:10am")
-        assertTrue(n != null && n.startsWith("⏳ 사용 한도 초과") && n.contains("8:10am"))
+        assertTrue(n != null && n.startsWith("⏳ 사용 한도 초과") && n.contains("내 기기 시간"))
+        // 시간대 없는 UTC 문구는 기기 시간대로 바꿔 보여 줌
+        assertTrue(limitNoticeOf("5-hour limit reached ∙ resets 8:10am (UTC)")!!.contains("내 기기 시간"))
+        // 해석 못 하면 원문 유지
+        assertTrue(limitNoticeOf("usage limit reached · resets soon")!!.contains("soon"))
         assertEquals(null, limitNoticeOf("정상 답변입니다"))
         assertEquals(null, limitNoticeOf("한도 설정 방법: " + "x".repeat(400)))
     }

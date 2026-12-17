@@ -614,10 +614,49 @@ def wiki_mcp_main():
             sys.stdout.flush()
 
 
-def wiki_mcp_args():
-    """claude -p 에 붙일 인자: 이 파일을 --wiki-mcp 로 띄우는 MCP 서버 + 권한 질문 없이 쓰게 허용"""
-    cfg = json.dumps({"mcpServers": {WIKI_MCP_SERVER: {"command": sys.executable, "args": [os.path.abspath(__file__), "--wiki-mcp"]}}})
-    return ["--mcp-config", cfg, "--allowedTools"] + [f"mcp__{WIKI_MCP_SERVER}__{t['name']}" for t in WIKI_MCP_TOOLS]
+WIKI_HARNESSES_FILE = os.environ.get("MBTA_WIKI_HARNESSES") or os.path.expanduser("~/.config/mbta/wiki-harnesses.json")
+# 하네스(CLI)별로 위키 MCP 를 붙이는 인자 틀. 자리표시자: {server_config_json} {server} {tools_csv} {tools_mcp_csv} {command} {script}
+WIKI_HARNESS_BUILTIN = {
+    "claude": {"args": ["--mcp-config", "{server_config_json}", "--allowedTools", "{tools_mcp_csv}"], "split_tools": True},
+}
+
+
+def wiki_harnesses():
+    """내장 하네스 + 설정 파일(WIKI_HARNESSES_FILE)에 등록한 하네스. 설정 파일 예:
+    {"codex": {"args": ["-c", "mcp_servers.{server}.command=\\"{command}\\""]}}  (enabled:false 로 끌 수 있음)"""
+    out = {k: dict(v) for k, v in WIKI_HARNESS_BUILTIN.items()}
+    try:
+        with open(WIKI_HARNESSES_FILE, encoding="utf-8") as f:
+            extra = json.load(f)
+        for name, spec in (extra.items() if isinstance(extra, dict) else []):
+            if isinstance(spec, dict) and isinstance(spec.get("args", []), list):
+                out[str(name)] = {**out.get(name, {}), **spec}
+    except (OSError, ValueError):
+        pass
+    return {k: v for k, v in out.items() if v.get("enabled", True)}
+
+
+def wiki_mcp_args(harness="claude"):
+    """하네스 CLI 에 붙일 인자: 이 파일을 --wiki-mcp 로 띄우는 MCP 서버 + 권한 질문 없이 쓰게 허용. 등록 안 된 하네스는 빈 목록"""
+    spec = wiki_harnesses().get(harness)
+    if not spec:
+        return []
+    script = os.path.abspath(__file__)
+    tools = [t["name"] for t in WIKI_MCP_TOOLS]
+    sub = {
+        "server_config_json": json.dumps({"mcpServers": {WIKI_MCP_SERVER: {"command": sys.executable, "args": [script, "--wiki-mcp"]}}}),
+        "server": WIKI_MCP_SERVER, "command": sys.executable, "script": script,
+        "tools_csv": ",".join(tools),
+    }
+    out = []
+    for a in spec.get("args", []):
+        if a == "{tools_mcp_csv}":  # claude --allowedTools 는 도구마다 한 인자
+            out.extend(f"mcp__{WIKI_MCP_SERVER}__{t}" for t in tools)
+            continue
+        for k, v in sub.items():
+            a = a.replace("{" + k + "}", v)
+        out.append(a)
+    return out
 
 
 # 오케 v2 워커(no_ship)는 커밋·푸시·빌드 도구를 차단해 안전장치로 유지한다.
@@ -2258,6 +2297,17 @@ def _dispatch_cli_endpoint(endpoint, data):
             if request_id:
                 extra["request_id"] = request_id
             proc = run_cli(cmd, cwd=cwd, progress_key=run_key, stream_mode=True, session_key=key, **extra)
+            if (proc.returncode != 0 and cli_sid
+                    and "No conversation found" in ((proc.stderr or "") + (proc.stdout or ""))):
+                # 사라진 CLI 대화 ID 로 --resume 하면 매번 실패 → 기록을 지우고 새 대화로 한 번 다시 시도
+                if key:
+                    with SESSION_LOCK:
+                        sessions = load_sessions()
+                        if sessions.pop(key, None) is not None:
+                            save_sessions(sessions)
+                i = cmd.index("--resume")
+                del cmd[i:i + 2]
+                proc = run_cli(cmd, cwd=cwd, progress_key=run_key, stream_mode=True, session_key=key, **extra)
         except OSError as e:
             return 500, {"error": f"claude 를 실행하지 못했습니다: {e}"}
         if proc.returncode != 0:
@@ -2303,6 +2353,8 @@ def _dispatch_cli_endpoint(endpoint, data):
             except Exception as e:
                 return 500, {"error": f"긴 프롬프트를 txt 파일로 저장하지 못했습니다: {e}"}
         cmd = ["agy", "-p", prompt, "--output-format", "stream-json"]
+        if not disable_ask_and_wiki:
+            cmd.extend(wiki_mcp_args("agy"))  # 설정 파일에 agy 를 등록했을 때만 붙음
         if data.get("skip_permissions") or permission_mode == "auto":
             cmd.extend(["--mode", "auto", "--dangerously-skip-permissions"])
         elif permission_mode == "plan":
@@ -2380,6 +2432,8 @@ def _dispatch_cli_endpoint(endpoint, data):
         prompt_for_cli = ((oc_prefix + OPENCODE_PROMPT_MARKER + prompt) if oc_prefix else prompt).strip()
         via_stdin = prompt_too_big_for_argv(prompt_for_cli)
         cmd = ["opencode", "run", "--format", "json"]
+        if not disable_ask_and_wiki:
+            cmd.extend(wiki_mcp_args("opencode"))  # 설정 파일에 opencode 를 등록했을 때만 붙음
         if not via_stdin:
             cmd.append(prompt_for_cli)
         if model:

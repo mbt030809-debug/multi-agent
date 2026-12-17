@@ -60,9 +60,19 @@ fun classifyFailure(text: String): FailureKind {
     return FailureKind.USER_ACTION
 }
 
+/** 남은 한도가 0% 인데 답이 비어 온 경우의 안내 */
+const val LIMIT_ZERO_NOTICE = "⏳ 사용 한도 초과: 남은 한도가 0% 입니다. 리셋 뒤에 다시 보내 주세요."
+
+/** 한도 문구의 리셋 시각을 기기 시간대의 "M/d (E) a h:mm" 로. 원문이 다른 시간대(UTC 등)여도 같은 순간을 보여 줌. 해석 못 하면 null */
+private fun localResetOf(text: String, now: Long): String? {
+    val at = limitResumeAt(text, now)?.minus(LIMIT_RESUME_MARGIN_MS) ?: return null
+    return java.text.SimpleDateFormat("M/d (E) a h:mm", java.util.Locale.KOREA).format(java.util.Date(at))
+}
+
 /** 오류 표시 없이 "limit reached ∙ resets 8am" 같은 한도 안내만 답으로 온 경우(짧은 글)면 한도 오류 글, 아니면 null */
-fun limitNoticeOf(text: String): String? {
+fun limitNoticeOf(text: String, now: Long = System.currentTimeMillis()): String? {
     val t = text.trim()
     if (t.isEmpty() || t.length > 300 || classifyFailure(t) != FailureKind.LIMIT_WAIT) return null
-    return "⏳ 사용 한도 초과: " + t + (limitResetOf(t)?.let { "\n리셋: $it 이후 다시 보내 주세요." } ?: "\n리셋 뒤에 다시 보내 주세요.")
+    val reset = localResetOf(t, now)?.let { "$it(내 기기 시간)" } ?: limitResetOf(t)
+    return "⏳ 사용 한도 초과: " + t + (reset?.let { "\n리셋: $it 이후 다시 보내 주세요." } ?: "\n리셋 뒤에 다시 보내 주세요.")
 }

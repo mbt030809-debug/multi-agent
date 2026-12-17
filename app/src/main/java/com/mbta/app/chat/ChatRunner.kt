@@ -3,6 +3,7 @@ package com.mbta.app.chat
 import com.mbta.app.model.FailureKind
 import com.mbta.app.model.InterruptedMessages
 import com.mbta.app.model.classifyFailure
+import com.mbta.app.model.LIMIT_ZERO_NOTICE
 import com.mbta.app.model.limitNoticeOf
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Mutex
@@ -382,8 +383,9 @@ class ChatRunner(
         }
 
         fun finishWeb(reply: AgentReply) {
-            val error = reply.error
             val answer = afterSplit(reply.text)
+            // 남은 한도 0% 에서 빈 답이 오면 한도 초과 안내(오류)로 표시
+            val error = reply.error ?: if (answer.isBlank() && reply.quotaPercent == 0) LIMIT_ZERO_NOTICE else null
             // 답을 못 받은 것(빈 답)은 완료가 아님: 오류 없이 비어 오면 '답 이어받는 중'으로 두고 다시 읽음
             val emptyAnswer = error == null && answer.isBlank()
             val deferError = emptyAnswer || (error != null && classifyFailure(error) != FailureKind.LIMIT_WAIT &&
@@ -438,8 +440,13 @@ class ChatRunner(
             val rereadable = targetConn.kind == ConnectionKind.REMOTE_CONTROL
             // 답을 못 받은 것(빈 답)은 완료가 아님: 다시 읽을 수 있으면 '답 이어받는 중', 아니면 오류로 표시
             val emptyReply = reply.error == null && reply.text.isBlank()
-            val error = reply.error ?: if (emptyReply && !rereadable) "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요." else null
-            val deferError = (emptyReply && rereadable) || (error != null && rereadable && classifyFailure(error) != FailureKind.LIMIT_WAIT &&
+            val limitZero = emptyReply && reply.quotaPercent == 0
+            val error = reply.error ?: when {
+                limitZero -> LIMIT_ZERO_NOTICE
+                emptyReply && !rereadable -> "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요."
+                else -> null
+            }
+            val deferError = (emptyReply && rereadable && !limitZero) || (error != null && rereadable && classifyFailure(error) != FailureKind.LIMIT_WAIT &&
                 (!env.isAppForeground() || env.currentActiveSessionId() != session.id))
             val mismatch = if (modelMismatch(effectiveConn.model, reply.servedModel)) {
                 "\n\n⚠️ 모델 불일치: 선택 ${effectiveConn.model} → 실제 ${reply.servedModel}"
@@ -668,7 +675,7 @@ class ChatRunner(
             }
             val emptyReply = error == null && reply.text.isBlank()
             val shown = when {
-                emptyReply -> "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요."
+                emptyReply -> if (reply.quotaPercent == 0) LIMIT_ZERO_NOTICE else "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요."
                 error == null -> limitNoticeOf(reply.text) ?: reply.text
                 // 브릿지가 작업을 잃은 경우(브릿지 재시작·만료 등)에는 다시 보내도록 안내
                 error.contains("job not found", ignoreCase = true) -> "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요."
