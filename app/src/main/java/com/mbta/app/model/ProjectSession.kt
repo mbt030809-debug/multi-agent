@@ -50,32 +50,6 @@ data class ChatMessage(
     val rawPrompt: String = ""
 )
 
-/** 사용자가 설정한 서브 하나와 그 서브의 이어지는 대화 */
-@Serializable
-data class SubAgentConfig(
-    val id: String, // 메인에게 알려주는 이름 (s1, s2 …)
-    val uid: String, // 대화 저장용 고유값. 초기화·AI 변경 시 새로 만듦
-    val connectionId: String,
-    val model: String = "",
-    val effort: String = "",
-    val role: String = "",
-    val started: Boolean = false,
-    val conversationUrl: String = "",
-    val history: List<ChatMessage> = emptyList(),
-    val worktreePath: String = "",
-    val worktreeBranch: String = "",
-    val worktreeBaseDir: String = ""
-) {
-    // 대화만 새로 시작. 워크트리는 그대로 이어 씀 (비우면 다음 실행에서 새로 만들어 옛 것이 쌓임)
-    fun resetConversation(newUid: String): SubAgentConfig =
-        copy(
-            uid = newUid,
-            started = false,
-            conversationUrl = "",
-            history = emptyList()
-        )
-}
-
 @Serializable
 data class AgentSession(
     val id: String,
@@ -91,13 +65,9 @@ data class AgentSession(
     val cliSessionId: String = "",
     val messages: List<ChatMessage> = emptyList(),
     val createdAt: Long = System.currentTimeMillis(),
-    val subConnectionId: String? = null,
-    val subModel: String = "",
-    val subEffort: String = "",
     val maxDelegationRounds: Int = 3,
     val subagentSensitivity: String = "medium", // low, medium, high
     val skipPermissions: Boolean = false,
-    val subAgents: List<SubAgentConfig> = emptyList(),
     /** 로컬 브릿지에서 돌고 있는 작업의 요청 ID. 앱을 다시 켜면 이 값으로 브릿지에 물어 이어받음 (끝나면 비움) */
     val pendingRequestId: String = "",
     /** 응답 중 쌓인 대기열 명령. 앱을 꺼도 유지되도록 세션과 함께 디스크에 저장 */
@@ -135,13 +105,6 @@ data class AgentSession(
     /** 같은 폴더 묶음 기준 경로 (워크트리가 아닌 기본 작업 폴더 우선) */
     fun groupFolderKey(): String =
         normalizedFolderKey(workDir.ifBlank { worktreePath })
-
-    /** 서브 목록. 예전(서브 연결 하나) 세션은 서브 1개로 옮겨서 사용 */
-    fun effectiveSubAgents(): List<SubAgentConfig> {
-        if (subAgents.isNotEmpty()) return subAgents
-        val conn = subConnectionId ?: connectionId ?: return emptyList()
-        return listOf(SubAgentConfig(id = "s1", uid = "legacy-$id", connectionId = conn, model = subModel, effort = subEffort))
-    }
 }
 
 /** 같은 폴더로 묶기 위한 정규화 키 (끝 슬래시 제거, 빈 값이면 "") */

@@ -227,7 +227,6 @@ fun MainScreen(
     var showTokenDashboard by remember { mutableStateOf(false) }
     var showWiki by remember { mutableStateOf(false) }
     var showGlobalSearch by remember { mutableStateOf(false) }
-    var showFolderOrchDialog by remember { mutableStateOf(false) }
     // 세션 전달의 요약이 실패하면 (요청, 실패한 AI, 이유) → 다른 AI 선택 창
     var handoffFailure by remember { mutableStateOf<Triple<HandoffRequest, AiConnection?, String>?>(null) }
     // 일반 대화 실행 상태 (ChatRunner 와 화면이 같은 인스턴스를 씀)
@@ -981,16 +980,14 @@ fun MainScreen(
     fun setFolderMain(
         folderKey: String,
         conn: AiConnection,
-        model: String,
-        subConn: AiConnection = conn,
-        subModel: String = model
+        model: String
     ) {
         val norm = normalizedFolderKey(folderKey)
         if (norm.isBlank()) return
         val existing = findFolderMain(norm)
         if (existing != null) {
             changeSessionAi(existing.id, conn, model) {
-                it.copy(mainAiChosen = true, subConnectionId = subConn.id, subModel = subModel)
+                it.copy(mainAiChosen = true)
             }
             return
         }
@@ -1002,8 +999,6 @@ fun MainScreen(
                 title = "${com.mbta.app.model.folderDisplayName(norm).ifBlank { "폴더" }} 메인창",
                 connectionId = conn.id,
                 selectedModel = model,
-                subConnectionId = subConn.id,
-                subModel = subModel,
                 workDir = norm,
                 isFolderMain = true,
                 mainAiChosen = true
@@ -1015,6 +1010,15 @@ fun MainScreen(
     fun openFolderMain(folderKey: String) {
         activeFolderKey = folderKey
         findFolderMain(folderKey)?.let { unreadDoneSessions.remove(it.id) }
+    }
+
+    /** 오케 버튼(상단·가로 사이드바·채팅 머리줄)의 공통 동작: 지금 폴더가 오케면 그 메인창을 열고, 아니면 메인 AI 선택창을 염 */
+    fun openOrchForFolder(folderKey: String) {
+        when {
+            folderKey.isBlank() -> showToast("폴더 안 세션만 오케로 만들 수 있습니다", true)
+            isFolderOrch(findFolderMain(folderKey)) -> openFolderMain(folderKey)
+            else -> mainPickerFolder = folderKey
+        }
     }
 
     /** 펼친 폴더 탭과 본문이 어긋나지 않게, 본문이 다른 폴더를 보이면 이 폴더의 세션으로 바꿈 (작업은 취소하지 않음) */
@@ -1744,7 +1748,7 @@ fun MainScreen(
                                 }
                             }
                             Surface(
-                                onClick = { showFolderOrchDialog = true },
+                                onClick = { openOrchForFolder(activeFolderKey ?: primarySession?.groupFolderKey().orEmpty()) },
                                 shape = RoundedCornerShape(6.dp),
                                 color = androidx.compose.ui.graphics.Color.Transparent,
                                 modifier = Modifier.size(28.dp)
@@ -1949,7 +1953,7 @@ fun MainScreen(
                 unreadDoneSessions = unreadDoneSessions,
                 webQuestionMap = webQuestionMap,
                 onSearch = { showGlobalSearch = true },
-                onOrchestration = { showFolderOrchDialog = true },
+                onOrchestration = { openOrchForFolder(activeFolderKey ?: primarySession?.groupFolderKey().orEmpty()) },
                 onSettings = { showSettings = true },
                 onSelectSession = { sess ->
                     unreadDoneSessions.remove(sess.id)
@@ -2150,14 +2154,7 @@ fun MainScreen(
                             it.copy(role = newRole, rolePinnedByUser = pinnedByUser, autoRoleVersion = AUTO_ROLE_VERSION)
                         }
                     },
-                    onMakeFolderOrch = {
-                        val fk = targetSess.groupFolderKey()
-                        when {
-                            fk.isBlank() -> showToast("폴더 안 세션만 오케로 만들 수 있습니다", true)
-                            isFolderOrch(findFolderMain(fk)) -> openFolderMain(fk)
-                            else -> mainPickerFolder = fk
-                        }
-                    },
+                    onMakeFolderOrch = { openOrchForFolder(targetSess.groupFolderKey()) },
                     onChangeMainAi = {
                         if (sendingMap[targetSess.id] == true || isV2Busy(targetSess)) showToast("답변이 끝난 뒤 바꿔 주세요", false)
                         else mainPickerFolder = targetSess.groupFolderKey()
@@ -2298,62 +2295,6 @@ fun MainScreen(
                 unreadDoneSessions.remove(sessId)
             },
             onDismiss = { showGlobalSearch = false }
-        )
-    }
-
-    if (showFolderOrchDialog) {
-        val existingFolders = validProjectSessions.map { it.groupFolderKey() }.filter { it.isNotBlank() }.distinct()
-        val targetProjId = primarySession?.projectId ?: "default"
-        FolderOrchestrationDialog(
-            enabledConnections = enabledConnections,
-            existingFolders = existingFolders,
-            defaultWorkDir = activeFolderKey ?: primarySession?.groupFolderKey().orEmpty().ifBlank { activeWorkDir },
-            onDismiss = { showFolderOrchDialog = false },
-            onCreateBatch = { workDir, mainConn, workers ->
-                val norm = normalizedFolderKey(workDir)
-                val workerSessions = workers.mapIndexed { idx, w ->
-                    val wConn = enabledConnections.find { it.id == w.connectionId } ?: mainConn
-                    val cleanRole = w.role.trim()
-                    AgentSession(
-                        id = java.util.UUID.randomUUID().toString(),
-                        projectId = targetProjId,
-                        title = cleanRole.ifBlank { "팀원 ${idx + 1}" },
-                        connectionId = wConn.id,
-                        selectedModel = com.mbta.app.model.initialModelFor(wConn),
-                        workDir = norm,
-                        role = cleanRole,
-                        rolePinnedByUser = cleanRole.isNotBlank()
-                    )
-                }
-                sessionRepo.update { it + workerSessions }
-                setFolderMain(norm, mainConn, com.mbta.app.model.initialModelFor(mainConn))
-                activeFolderKey = norm
-                expandedFolderKey = norm
-            },
-            onAddToFolder = { workDir, role, conn ->
-                val norm = normalizedFolderKey(workDir)
-                val newId = java.util.UUID.randomUUID().toString()
-                val workerSess = AgentSession(
-                    id = newId,
-                    projectId = targetProjId,
-                    title = role.ifBlank { "세션 ${validProjectSessions.size + 1}" },
-                    connectionId = conn.id,
-                    selectedModel = com.mbta.app.model.initialModelFor(conn),
-                    workDir = norm,
-                    role = role,
-                    rolePinnedByUser = role.isNotBlank()
-                )
-                sessionRepo.update { it + workerSess }
-                val totalInFolder = sessionRepo.sessions.count { !it.isFolderMain && it.groupFolderKey() == norm }
-                if (totalInFolder >= 2) {
-                    openFolderMain(norm)
-                    expandedFolderKey = norm
-                } else {
-                    activeFolderKey = null
-                    activeSessionId = newId
-                    store.saveActiveSessionId(newId)
-                }
-            }
         )
     }
 
@@ -2639,21 +2580,6 @@ fun MainScreen(
                     sessionRepo.update { list -> list + newSess }
                     openCreated(newSess, transfer)
                 }
-            },
-            onCreateOrchestration = { _, mainConnId, mainModel, _, subs, _ ->
-                // 오케는 폴더 오케 하나로 통일: 이 폴더의 메인창 AI 를 정하고, 고른 서브는 폴더의 서브 세션으로 만듦
-                val mainConn = enabledConnections.find { it.id == mainConnId } ?: return@NewSessionDialog
-                val baseDir = normalizedFolderKey(defaultDirForNew)
-                if (baseDir.isBlank()) {
-                    showToast("오케는 폴더 안에서 만듭니다. 폴더를 골라 주세요", true)
-                    return@NewSessionDialog
-                }
-                showNewSessionDialog = false
-                pendingTransfer = null
-                setFolderMain(baseDir, mainConn, mainModel)
-                val projectId = sessionRepo.sessions.firstOrNull { it.groupFolderKey() == baseDir }?.projectId ?: "default"
-                if (subs.isNotEmpty()) sessionRepo.update { list -> list + subs.map { com.mbta.app.model.subSessionFrom(it, projectId, baseDir, "") } }
-                openFolderMain(baseDir)
             }
         )
     }

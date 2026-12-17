@@ -59,8 +59,7 @@
 | 개발자 · adb 진단 (상태 덤프·사건 로그·시험 명령, 설정에서 켬, 기본 꺼짐) | `debug/` 패키지(진입 `DebugHook.install` 한 곳). 본 코드와 잇는 얇은 창구는 `util/AppEvents.kt`(사건 알림), `util/AppClock.kt`(시계 주입), `ui/AppProbe.kt`(화면이 내놓는 읽기·동작 창구). Termux 실행기 `scripts/adb_selftest.py`. 설명 `docs/ADB_TEST.md` | 유지 | - |
 | 오케 v2 작업 상태·이벤트 기록·재생·행동 검사 (순수) | `model/orch2/TaskState.kt`, `OrchEvent.kt`, `Transition.kt`, `Replay.kt`, `ActionCheck.kt` | 유지 | S2 (화면 연결 없음) |
 | 오케 v2 메시지 분류 규칙·배분 순서·보류 (순수) | `chat/v2/RouteRules.kt` | 유지 | S3 (화면 연결 없음) |
-| 오케 v2 라우터 (호출·답 읽기·제한 시간) | `orch/v2/Router.kt`, `orch/v2/RouterProbe.kt`, `orch/v2/BridgeRouterBackend.kt` (브리지 `/claude`, haiku) | 유지 (백엔드만 바꿔 끼움) | S3 (화면 연결 없음) |
-| adb 측정 `route_probe` (라우터 지연·준수율) | `debug/RouteProbeCommand.kt` (debug 패키지 안에서만 씀), 기기 쪽 `scripts/adb_selftest.py` 8번(`--only 8` 로만) | 측정 뒤 유지 또는 제거 | S1 |
+| 오케 v2 라우터 (호출·답 읽기·제한 시간) | `orch/v2/Router.kt`, `orch/v2/BridgeRouterBackend.kt` (브리지 `/claude`, haiku) | 유지 (백엔드만 바꿔 끼움) | S3 (화면 연결 없음) |
 | 오케 v2 런타임 (한 폴더: 배분·워커 실행·메인 호출·재시도·재생 복구) | `orch/v2/OrchRuntime.kt` (저장은 `data/OrchStore.kt` 인터페이스) | 유지 | S4–S6 |
 | 오케 v2 워커·메인 프로토콜 (워커 브리프·보고 읽기, 메인 입력·교체 조건) | `orch/v2/WorkerProtocol.kt`, `orch/v2/MainProtocol.kt` | 유지 | S4–S5 |
 | 오케 v2 엔진 (폴더 메인마다 런타임, AgentGateway 연결 창구) | `orch/v2/OrchV2Engine.kt` | 유지 | S4 |

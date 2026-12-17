@@ -53,7 +53,7 @@ object DebugHook {
     private fun enable(ctx: Context) {
         if (receiver != null) return
         val l = DebugLog(clock = { AppClock.now() })
-        val commands = DebugCommands(l, routeProbe = { RouteProbeCommand.start(ctx, l) }) { DebugResult(true, "ok", dump(ctx)) }
+        val commands = DebugCommands(l) { DebugResult(true, "ok", dump(ctx)) }
         val r = object : BroadcastReceiver() {
             override fun onReceive(c: Context, intent: Intent) {
                 val id = intent.getStringExtra("id").orEmpty().take(40)

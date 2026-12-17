@@ -109,7 +109,6 @@ import com.mbta.app.agent.AgentListener
 import com.mbta.app.agent.WebDiagnostics
 import com.mbta.app.model.AiConnection
 import com.mbta.app.model.ConnectionKind
-import com.mbta.app.model.SubAgentConfig
 import com.mbta.app.model.WebQueries
 import com.mbta.app.model.availableEffortsFor
 import com.mbta.app.model.availableModelsFor
@@ -139,34 +138,11 @@ internal fun NewSessionDialog(
     onCreate: (title: String, connectionId: String, useWorktree: Boolean, phone: PhoneRemote?, customWorkDir: String, geminiTask: Boolean) -> Unit,
     /** 폰에서 서버를 켜는 중이면 true, status 는 진행·실패 안내 */
     phoneBusy: Boolean = false,
-    phoneStatus: String? = null,
-    onCreateOrchestration: (
-        title: String,
-        mainConnId: String,
-        mainModel: String,
-        mainEffort: String,
-        subs: List<SubAgentConfig>,
-        useWorktree: Boolean
-    ) -> Unit = { _, _, _, _, _, _ -> }
+    phoneStatus: String? = null
 ) {
-    var isOrchMode by remember { mutableStateOf(false) }
     var title by remember { mutableStateOf("세션 $defaultIndex") }
     var selectedConnId by remember { mutableStateOf(enabledConnections.firstOrNull()?.id) }
-    var subs by remember {
-        mutableStateOf(enabledConnections.firstOrNull()?.let { listOf(newSubAgent(emptyList(), it)) }.orEmpty())
-    }
-
     val mainConn = enabledConnections.find { it.id == selectedConnId }
-    val mainModels = mainConn?.let { rememberModels(it) }.orEmpty()
-
-    var mainModel by remember(mainConn?.id) {
-        mutableStateOf(mainConn?.let { com.mbta.app.model.initialModelFor(it) } ?: "")
-    }
-    val mainEfforts = remember(mainConn?.id, mainModel) {
-        if (mainConn != null) availableEffortsFor(mainConn, mainModel) else emptyList()
-    }
-    var mainEffort by remember(mainConn?.id, mainModel) { mutableStateOf("") }
-
     var useWorktree by remember { mutableStateOf(false) }
     var pickerConn by remember { mutableStateOf<AiConnection?>(null) }
     var selectedExisting by remember { mutableStateOf<Pair<AiConnection, com.mbta.app.model.ExternalSessionItem>?>(null) }
@@ -174,9 +150,9 @@ internal fun NewSessionDialog(
     var pickedOpenId by remember { mutableStateOf<String?>(null) }
     val dialogContext = LocalContext.current
     var phone by remember { mutableStateOf(PhoneRemote.load(dialogContext)) }
-    val offersPhone = !isOrchMode && mainConn?.kind == ConnectionKind.REMOTE_WEB
-    val offersBridgeDir = !isOrchMode && (mainConn?.kind == ConnectionKind.REMOTE_CONTROL || mainConn?.kind == ConnectionKind.TERMUX_CLI)
-    val offersGeminiTask = !isOrchMode && mainConn?.kind == ConnectionKind.GEMINI_WEB
+    val offersPhone = mainConn?.kind == ConnectionKind.REMOTE_WEB
+    val offersBridgeDir = (mainConn?.kind == ConnectionKind.REMOTE_CONTROL || mainConn?.kind == ConnectionKind.TERMUX_CLI)
+    val offersGeminiTask = mainConn?.kind == ConnectionKind.GEMINI_WEB
     var geminiTask by remember { mutableStateOf(false) }
     var bridgeWorkDir by remember(defaultWorkDir) { mutableStateOf(defaultWorkDir) }
 
@@ -203,7 +179,7 @@ internal fun NewSessionDialog(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    if (!isOrchMode) {
+                    run {
                         Text("AI 또는 Termux 터미널 선택 (등록된 연결만 표시)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         val brandGroups = remember(enabledConnections) { enabledConnections.groupedByBrand() }
                         brandGroups.forEach { (brand, conns) ->
@@ -320,78 +296,6 @@ internal fun NewSessionDialog(
                                 }
                             }
                         }
-                    } else {
-                        Text(
-                            "메인이 지휘 · 큰 작업은 서브에게",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        // Main AI selection
-                        Text("메인 AI (지휘자 · 고성능 권장)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            enabledConnections.forEach { conn ->
-                                FilterChip(
-                                    selected = conn.id == selectedConnId,
-                                    onClick = { selectedConnId = conn.id },
-                                    label = { Text(conn.labelIn(enabledConnections), fontSize = 11.sp) }
-                                )
-                            }
-                        }
-                        if (mainModels.isNotEmpty()) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                if (mainConn != null) {
-                                    FilterChip(
-                                        selected = mainModel.isBlank(),
-                                        onClick = { mainModel = "" },
-                                        label = { Text(com.mbta.app.model.unsetModelLabel(mainConn), fontSize = 10.sp) }
-                                    )
-                                }
-                                mainModels.forEach { m ->
-                                    FilterChip(
-                                        selected = m == mainModel,
-                                        onClick = { mainModel = m },
-                                        label = { Text(m, fontSize = 10.sp) }
-                                    )
-                                }
-                            }
-                        }
-                        if (mainEfforts.isNotEmpty()) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("Effort:", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                mainEfforts.forEach { ef ->
-                                    FilterChip(
-                                        selected = ef == mainEffort,
-                                        onClick = { mainEffort = if (mainEffort == ef) "" else ef },
-                                        label = { Text(ef, fontSize = 10.sp) }
-                                    )
-                                }
-                            }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-
-                        Text("서브 에이전트 (각자 별도 대화)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        SubAgentEditor(subs, enabledConnections) { subs = it }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-                        Text("웹 서브는 하나씩 실행", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
 
                     if (offersGeminiTask) {
@@ -439,23 +343,12 @@ internal fun NewSessionDialog(
     fun doCreate() {
         if (offersPhone) phone.save(dialogContext)
         selectedConnId?.let { id ->
-            if (isOrchMode) {
-                onCreateOrchestration(
-                    title.trim().ifEmpty { "오케스트레이션 $defaultIndex" },
-                    id,
-                    mainModel,
-                    mainEffort,
-                    subs,
-                    useWorktree
-                )
-            } else {
                 onCreate(
                     title.trim().ifEmpty { "세션 $defaultIndex" }, id, useWorktree,
                     phone.takeIf { offersPhone && it.enabled },
                     if (offersBridgeDir) bridgeWorkDir else "",
                     offersGeminiTask && geminiTask
                 )
-            }
         }
     }
 
@@ -474,16 +367,16 @@ internal fun NewSessionDialog(
                     enabled = selectedExisting != null || (selectedConnId != null && !phoneBusy && !(offersPhone && phone.enabled && phone.dir.isBlank())),
                     onClick = {
                         val picked = selectedExisting
-                        if (!isOrchMode && picked != null) {
+                        if (picked != null) {
                             onPickExisting(picked.first, picked.second)
-                        } else if (!isOrchMode && offersBridgeDir && bridgeWorkDir.isBlank()) {
+                        } else if (offersBridgeDir && bridgeWorkDir.isBlank()) {
                             showEmptyDirWarning = true
                         } else {
                             doCreate()
                         }
                     }
                 ) {
-                    Text(if (phoneBusy) "서버 켜는 중…" else if (transfer != null) "만들고 전달" else if (isOrchMode) "오케스트레이션 시작" else "생성")
+                    Text(if (phoneBusy) "서버 켜는 중…" else if (transfer != null) "만들고 전달" else "생성")
                 }
             }
     }

@@ -28,8 +28,6 @@ class DebugResult(val ok: Boolean, val message: String, val payload: JsonElement
  */
 class DebugCommands(
     private val log: DebugLog,
-    /** `route_probe` 을 연결하는 자리 (없으면 미연결 안내) */
-    private val routeProbe: (() -> DebugResult)? = null,
     private val dumper: () -> DebugResult,
 ) {
     fun run(cmd: String, a1: String, text: String): DebugResult {
@@ -39,7 +37,6 @@ class DebugCommands(
             "log" -> DebugResult(true, "ok", buildJsonArray { log.snapshot().forEach { add(JsonPrimitive(it)) } })
             "log-clear" -> { log.clear(); DebugResult(true, "cleared") }
             "ping" -> DebugResult(true, "pong")
-            "route_probe" -> routeProbe?.invoke() ?: DebugResult(false, "route_probe 미연결")
             "clock-advance" -> {
                 val ms = a1.toLongOrNull() ?: return DebugResult(false, "clock-advance <ms> 필요")
                 AppClock.offsetMs += ms

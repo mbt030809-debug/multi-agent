@@ -237,49 +237,6 @@ def scenario_screen(dev):
     return [ok("7 화면 읽기: 앱이 앞에 있음") if front else skip("7 화면 읽기", "앱이 앞에 없음(다른 앱이 보이는 중)")]
 
 
-PROBE_RESULT = f"/sdcard/Android/data/{PKG}/files/adbdiag/route_probe.json"
-PROBE_TIMEOUT_MS = 10_000  # ROUTER_TIMEOUT_MS 와 같아야 함 (orch/v2/Router.kt)
-
-
-def judge_route_probe(data, started_ms):
-    """라우터 측정 결과 판정 (순수 함수). 기준: 30건 모두, p95 ≤ 제한 시간, JSON 준수 90% 이상.
-    정확도는 참고값(기준 아님) 이라 건너뜀으로 표시한다."""
-    name = "8 라우터 측정"
-    if not data or data.get("startedMs", 0) < started_ms - 5000:
-        return [fail(f"{name}: 새 결과 없음", "route_probe.json 이 이번 실행 것이 아님")]
-    out = []
-    count = data.get("count", 0)
-    out.append(check(count == 30, f"{name}: 예문 30건", str(count), f"{count}건"))
-    p95 = data.get("p95Ms", 0)
-    out.append(check(p95 <= PROBE_TIMEOUT_MS, f"{name}: p95 ≤ 제한 시간",
-                     f"p50 {data.get('p50Ms')} ms · p95 {p95} ms", f"p95 {p95} ms"))
-    pr = data.get("parseRate", 0.0)
-    out.append(check(pr >= 0.9, f"{name}: JSON 준수 90% 이상", f"{pr:.0%}", f"{pr:.0%}"))
-    out.append(skip(f"{name}: 정확도(참고값)", f"{data.get('accuracy', 0.0):.0%} — 기준 아님"))
-    return out
-
-
-def scenario_route_probe(dev, wait_s=600):
-    """라우터 측정: 예문 30건을 브리지 라우터(haiku)로 보내고 결과 파일을 읽음.
-    실제 AI 호출이 나가므로 기본 실행에 넣지 않음. --only 8 로만 실행하고, 사용자 허락 뒤에만 쓴다."""
-    name = "8 라우터 측정"
-    started = int(time.time() * 1000)
-    r = dev.cmd("route_probe")
-    if not r.get("ok"):
-        return [fail(name, f"route_probe 시작 실패: {r.get('message', r)}")]
-    end = time.time() + wait_s
-    while time.time() < end:
-        try:
-            data = json.loads(dev.adb("exec-out", "cat", PROBE_RESULT))
-        except ValueError:
-            data = None
-        if data and data.get("startedMs", 0) >= started - 5000:
-            return judge_route_probe(data, started)
-        time.sleep(5)
-    return [fail(name, f"{wait_s} 초 안에 결과 없음")]
-
-
-OPT_SCENARIOS = {"8": scenario_route_probe}  # 기본 실행에 안 들어감 (--only 8)
 SCENARIOS = {
     "1": scenario_startup_window, "2": scenario_working_marks, "3": scenario_limit,
     "4": scenario_tidy, "5": scenario_crash, "6": scenario_bridge,
@@ -385,7 +342,7 @@ def main(argv=None):
         keys = a.only.split(",") if a.only else list(SCENARIOS)
         results = []
         for k in keys:
-            fn = SCENARIOS.get(k.strip()) or OPT_SCENARIOS.get(k.strip())
+            fn = SCENARIOS.get(k.strip())
             if fn is None:
                 sys.exit(f"알 수 없는 시나리오 {k}")
             results += fn(dev)

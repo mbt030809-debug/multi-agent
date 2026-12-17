@@ -16,9 +16,9 @@
 
 진행 순서(원칙: 새 기능을 붙이지 않고 기존 것을 고치거나 교체한다, 같은 기능은 합치고 낡은 것은 지운다):
 
-1. [ ] 문서 정리 (이 항목): ARCHITECTURE·WORKLOG·CLAUDE.md 를 v2 기준으로
-2. [ ] 입구 교체: 폴더 메인의 [오케]·[보내기]를 버튼 하나로 합침 (`sendDirect` 삭제)
-3. [ ] 통합·삭제: `FolderOrchestrationDialog`, `SubAgentEditor`, `subConnectionId·subModel·subEffort`, `RetryQueue` 미사용 함수, `OrchMigration`, `RouterProbe`·`RouteProbeCommand`, `docs/ORCH_RULES.md`, 한도 판정·"응답을 받지 못했습니다" 문구 중복 (삭제는 이름을 확인받고 진행)
+1. [x] 문서 정리: ARCHITECTURE·WORKLOG·CLAUDE.md 를 v2 기준으로 (2026-12-17)
+2. [ ] 입구 교체: 폴더 메인의 [오케]·[보내기]를 버튼 하나로 합침 (`sendDirect` 삭제). **먼저** 승인 실행 길을 고쳐야 함: [보내기]가 커밋·푸시·APK 빌드를 하는 유일한 길인데 v2 의 `ApprovedCommandRunner` 는 꺼져 있음(`DisabledApprovedCommandRunner`). 승인한 단계 하나만 `noShip` 을 끈 워커가 실행하게 바꾼 뒤 버튼을 합침
+3. [~] 통합·삭제 (일부 완료 2026-12-17 — 삭제 완료: `FolderOrchestrationDialog`(오케 버튼은 메인 AI 선택창으로 교체), `SubAgentEditor`·새 세션 창의 죽은 오케 모드, `SubAgentConfig`·`subConnectionId·subModel·subEffort`·`subAgents`, 안 쓰던 `FolderMainAndSubPickerDialog`, `RetryQueue`(큐 맨 뒤에 붙이기로 단순화), `subSessionFrom`, `RouterProbe`·`RouteProbeCommand`·`adb_selftest` 8번. `isOrchMain` 은 `isFolderMain` 과 달라(메인 AI 를 골랐는지 포함) 남김. 남음: `docs/ORCH_RULES.md`(2단계 뒤 정리), WORKLOG v1 기록 축소, 한도 판정·"응답을 받지 못했습니다" 문구 중복). 원래 목록: `FolderOrchestrationDialog`, `SubAgentEditor`, `subConnectionId·subModel·subEffort`, `RetryQueue` 미사용 함수, `OrchMigration`, `RouterProbe`·`RouteProbeCommand`, `docs/ORCH_RULES.md`, 한도 판정·"응답을 받지 못했습니다" 문구 중복 (삭제는 이름을 확인받고 진행)
 4. [ ] 출구 교체: v2 답·질문·오류·완료를 일반 전송의 알림·새 결과 표시 경로로 합침 (`!`·`?`·`v`)
 5. [ ] 복구 확인·수정: 앱을 켜면 그동안 받은 답을 보여주는지 (`ensureRestored`·메인 호출 `reattach`)
 6. [ ] 명령어 규칙 수정: 취소·승인 단어가 문장 어디에든 있으면 메인으로 가는 규칙 (`chat/v2/RouteRules.kt`)

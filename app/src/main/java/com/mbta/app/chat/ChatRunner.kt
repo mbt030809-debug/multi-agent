@@ -173,8 +173,7 @@ class ChatRunner(
         (reply.quotaPercent ?: env.quotaPercentOf(conn)) == 0
 
     private fun hold(sessionId: String, textRaw: String) {
-        // 사용자의 글은 줄 선 '실패 단계 다시 보내기'보다 먼저
-        setQueue(sessionId, queueWithUserPrompt(queueOf(sessionId), textRaw.trim()))
+        setQueue(sessionId, queueOf(sessionId) + textRaw.trim())
     }
 
     /** 보내는 중이 아닐 때 읽은 질문 카드를 반영. 질문이 끝나면 보관한 글을 보냄 */
