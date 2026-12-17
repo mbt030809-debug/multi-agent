@@ -383,9 +383,11 @@ class ChatRunner(
 
         fun finishWeb(reply: AgentReply) {
             val error = reply.error
-            val deferError = error != null && classifyFailure(error) != FailureKind.LIMIT_WAIT &&
-                (!env.isAppForeground() || env.currentActiveSessionId() != session.id)
             val answer = afterSplit(reply.text)
+            // 답을 못 받은 것(빈 답)은 완료가 아님: 오류 없이 비어 오면 '답 이어받는 중'으로 두고 다시 읽음
+            val emptyAnswer = error == null && answer.isBlank()
+            val deferError = emptyAnswer || (error != null && classifyFailure(error) != FailureKind.LIMIT_WAIT &&
+                (!env.isAppForeground() || env.currentActiveSessionId() != session.id))
             val content = reply.withWarnings(error ?: answer.ifBlank { "(응답 없음)" })
             repo.update { list ->
                 list.map { s ->
@@ -411,6 +413,7 @@ class ChatRunner(
                 }
             }
             state.sendingMap[session.id] = false
+            if (emptyAnswer) return
             if (error != null) {
                 // 오류여도 대기열은 이어 보냄(API·CLI 와 같게). 다만 미룬 오류(답 이어받는 중)는 그 답을 다시 읽을 때까지 기다림:
                 // 다음 글을 보내면 이어받는 자리가 마지막 글이 아니게 되어 다시 읽히지 않음
@@ -432,10 +435,12 @@ class ChatRunner(
         }
 
         fun finishDirect(reply: AgentReply) {
-            val error = reply.error
             val rereadable = targetConn.kind == ConnectionKind.REMOTE_CONTROL
-            val deferError = error != null && rereadable && classifyFailure(error) != FailureKind.LIMIT_WAIT &&
-                (!env.isAppForeground() || env.currentActiveSessionId() != session.id)
+            // 답을 못 받은 것(빈 답)은 완료가 아님: 다시 읽을 수 있으면 '답 이어받는 중', 아니면 오류로 표시
+            val emptyReply = reply.error == null && reply.text.isBlank()
+            val error = reply.error ?: if (emptyReply && !rereadable) "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요." else null
+            val deferError = (emptyReply && rereadable) || (error != null && rereadable && classifyFailure(error) != FailureKind.LIMIT_WAIT &&
+                (!env.isAppForeground() || env.currentActiveSessionId() != session.id))
             val mismatch = if (modelMismatch(effectiveConn.model, reply.servedModel)) {
                 "\n\n⚠️ 모델 불일치: 선택 ${effectiveConn.model} → 실제 ${reply.servedModel}"
             } else ""
@@ -467,8 +472,10 @@ class ChatRunner(
             env.recordReplyUsage(targetConn, reply)
             state.sendingMap[session.id] = false
             if (!env.isSessionInView(session.id) && !deferError) state.unreadDoneSessions[session.id] = true
-            if (error == null) {
-                if (!deferError && handleWiki(reply.text)) return
+            if (deferError) {
+                // 다시 읽을 답을 기다림: 완료 표시·알림 없음
+            } else if (error == null) {
+                if (handleWiki(reply.text)) return
                 maybeAutoAssignRole(session.id, targetConn, text)
                 notifyAnswered(assistantMsg.content, quickRepliesOf(assistantMsg.content))
             } else if (!deferError) {
@@ -659,8 +666,10 @@ class ChatRunner(
                 sendNextInQueue(session.id, conn)
                 return@launch
             }
+            val emptyReply = error == null && reply.text.isBlank()
             val shown = when {
-                error == null -> limitNoticeOf(reply.text) ?: reply.text.ifBlank { "(응답 없음)" }
+                emptyReply -> "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요."
+                error == null -> limitNoticeOf(reply.text) ?: reply.text
                 // 브릿지가 작업을 잃은 경우(브릿지 재시작·만료 등)에는 다시 보내도록 안내
                 error.contains("job not found", ignoreCase = true) -> "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요."
                 // 브릿지·CLI 실행 오류나 시간 초과는 실제 오류를 표시하고 이어받기 종료
@@ -673,13 +682,13 @@ class ChatRunner(
                         cliSessionId = reply.cliSessionId.ifBlank { s.cliSessionId },
                         messages = s.messages.map { m ->
                             if (m.id != placeholderId) m
-                            else m.copy(content = shown, isError = error != null, inputTokens = reply.inputTokens, outputTokens = reply.outputTokens, timestamp = System.currentTimeMillis())
+                            else m.copy(content = shown, isError = error != null || emptyReply, inputTokens = reply.inputTokens, outputTokens = reply.outputTokens, timestamp = System.currentTimeMillis())
                         }
                     )
                 }
             }
             state.sendingMap[session.id] = false
-            if (error == null) {
+            if (error == null && !emptyReply) {
                 env.recordReplyUsage(conn, reply)
                 if (!env.isSessionInView(session.id)) state.unreadDoneSessions[session.id] = true
                 env.notifyEvent(session.id, "✅ $displayName 응답 완료", shown.take(140), false, emptyList())
