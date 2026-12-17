@@ -437,6 +437,31 @@ class ChatRunnerTest {
     }
 
     @Test
+    fun emptyAnswerFromApiIsAnErrorNotACompletion(): Unit = runBlocking {
+        val f = Fixture(this, api)
+        f.runner.send(f.session, api, "질문")
+        until { f.direct.replies.size == 1 }
+        f.direct.replies[0].complete(AgentReply("", error = null))
+        until { f.state.sendingMap["s"] == false }
+        val last = f.session.messages.last()
+        assertTrue(last.isError)
+        assertTrue(last.content.contains("응답을 받지 못했습니다"))
+    }
+
+    @Test
+    fun emptyAnswerFromBridgeStaysCheckingAndIsNotMarkedDone(): Unit = runBlocking {
+        val f = Fixture(this, bridge)
+        f.runner.send(f.session, bridge, "질문")
+        until { f.direct.replies.size == 1 }
+        f.direct.replies[0].complete(AgentReply("", error = null))
+        until { f.state.sendingMap["s"] == false }
+        val last = f.session.messages.last()
+        assertEquals(InterruptedMessages.CHECKING, last.content)
+        assertTrue(!last.isError)
+        assertTrue(f.state.unreadDoneSessions["s"] != true)
+    }
+
+    @Test
     fun permanentErrorDoesNotRetry() = runBlocking {
         val f = Fixture(this, api)
         f.runner.send(f.session, api, "질문")
