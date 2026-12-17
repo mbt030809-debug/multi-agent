@@ -1,6 +1,9 @@
 package com.mbta.app.chat
 
+import com.mbta.app.model.FailureKind
 import com.mbta.app.model.InterruptedMessages
+import com.mbta.app.model.classifyFailure
+import com.mbta.app.model.limitNoticeOf
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.CancellationException
@@ -380,7 +383,7 @@ class ChatRunner(
 
         fun finishWeb(reply: AgentReply) {
             val error = reply.error
-            val deferError = error != null &&
+            val deferError = error != null && classifyFailure(error) != FailureKind.LIMIT_WAIT &&
                 (!env.isAppForeground() || env.currentActiveSessionId() != session.id)
             val answer = afterSplit(reply.text)
             val content = reply.withWarnings(error ?: answer.ifBlank { "(응답 없음)" })
@@ -431,7 +434,7 @@ class ChatRunner(
         fun finishDirect(reply: AgentReply) {
             val error = reply.error
             val rereadable = targetConn.kind == ConnectionKind.REMOTE_CONTROL
-            val deferError = error != null && rereadable &&
+            val deferError = error != null && rereadable && classifyFailure(error) != FailureKind.LIMIT_WAIT &&
                 (!env.isAppForeground() || env.currentActiveSessionId() != session.id)
             val mismatch = if (modelMismatch(effectiveConn.model, reply.servedModel)) {
                 "\n\n⚠️ 모델 불일치: 선택 ${effectiveConn.model} → 실제 ${reply.servedModel}"
@@ -569,7 +572,8 @@ class ChatRunner(
             }
             state.activeJobs.remove(session.id)
             try {
-                if (isWeb) finishWeb(reply) else finishDirect(reply)
+                val fixed = if (reply.error == null) limitNoticeOf(reply.text)?.let { reply.copy(error = it) } ?: reply else reply
+                if (isWeb) finishWeb(fixed) else finishDirect(fixed)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -656,7 +660,7 @@ class ChatRunner(
                 return@launch
             }
             val shown = when {
-                error == null -> reply.text.ifBlank { "(응답 없음)" }
+                error == null -> limitNoticeOf(reply.text) ?: reply.text.ifBlank { "(응답 없음)" }
                 // 브릿지가 작업을 잃은 경우(브릿지 재시작·만료 등)에는 다시 보내도록 안내
                 error.contains("job not found", ignoreCase = true) -> "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요."
                 // 브릿지·CLI 실행 오류나 시간 초과는 실제 오류를 표시하고 이어받기 종료

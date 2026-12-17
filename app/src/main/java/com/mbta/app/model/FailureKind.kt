@@ -59,3 +59,10 @@ fun classifyFailure(text: String): FailureKind {
     if (autoPatterns.any { t.contains(it) } || autoRegex.any { it.containsMatchIn(t) }) return FailureKind.AUTO_RETRY
     return FailureKind.USER_ACTION
 }
+
+/** 오류 표시 없이 "limit reached ∙ resets 8am" 같은 한도 안내만 답으로 온 경우(짧은 글)면 한도 오류 글, 아니면 null */
+fun limitNoticeOf(text: String): String? {
+    val t = text.trim()
+    if (t.isEmpty() || t.length > 300 || classifyFailure(t) != FailureKind.LIMIT_WAIT) return null
+    return "⏳ 사용 한도 초과: " + t + (limitResetOf(t)?.let { "\n리셋: $it 이후 다시 보내 주세요." } ?: "\n리셋 뒤에 다시 보내 주세요.")
+}

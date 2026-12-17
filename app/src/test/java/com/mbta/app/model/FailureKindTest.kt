@@ -1,6 +1,7 @@
 package com.mbta.app.model
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FailureKindTest {
@@ -66,6 +67,14 @@ class FailureKindTest {
         assertEquals(FailureKind.USER_ACTION, kind("앱 내부 오류로 작업을 마치지 못했습니다 (IllegalStateException)"))
         assertEquals(FailureKind.USER_ACTION, kind("연결할 수 없습니다. 로그인 필요"))
         assertEquals(FailureKind.USER_ACTION, kind("서버 오류 (401)"))
+    }
+
+    @Test
+    fun limitOnlyReplyBecomesLimitNotice() {
+        val n = limitNoticeOf("5-hour limit reached ∙ resets 8:10am")
+        assertTrue(n != null && n.startsWith("⏳ 사용 한도 초과") && n.contains("8:10am"))
+        assertEquals(null, limitNoticeOf("정상 답변입니다"))
+        assertEquals(null, limitNoticeOf("한도 설정 방법: " + "x".repeat(400)))
     }
 
     private companion object {
