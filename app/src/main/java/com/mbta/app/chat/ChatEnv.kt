@@ -34,6 +34,8 @@ interface ChatEnv {
     fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>)
     /** 답 하나의 토큰 사용량과 한도 표시 반영 */
     fun recordReplyUsage(conn: AiConnection, reply: AgentReply)
+    /** 앱이 주기적으로 조회해 둔 연결별 남은 5시간 한도(%). 모르거나 리셋 시각이 지났으면 null */
+    fun quotaPercentOf(conn: AiConnection): Int? = null
     /** 웹 질문 카드를 건너뜀 (결과를 onResult 로 알림) */
     /** 웹 쪽 진행 중 요청 취소 */
     fun cancelWebRequest(key: String)

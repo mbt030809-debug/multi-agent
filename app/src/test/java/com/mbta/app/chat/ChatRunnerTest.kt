@@ -1109,6 +1109,23 @@ class ChatRunnerTest {
     }
 
     @Test
+    fun webUserActionErrorInBackgroundIsNotDeferredAndNotifiesFailure() = runBlocking {
+        val webConn = AiConnection(id = "w", name = "웹", kind = ConnectionKind.CLAUDE_WEB)
+        val web = ManualWeb()
+        val f = Fixture(this, webConn, web = web)
+        f.env.activeId = "s"
+        f.env.foreground = false
+        f.runner.send(f.session, webConn, "첫")
+        until { web.prompts.size == 1 }
+        web.reply.complete(AgentReply("", error = "입력창을 찾을 수 없습니다 (로그인 필요)"))
+        until { f.state.sendingMap["s"] == false }
+        assertTrue(f.env.notices.any { it.contains("❌") })
+        val last = f.repo.sessions.first { it.id == "s" }.messages.last()
+        assertTrue(last.isError)
+        assertFalse(last.content == InterruptedMessages.CHECKING)
+    }
+
+    @Test
     fun clearedWebConversationGetsGlobalRulesAgain() = runBlocking {
         val webConn = AiConnection(id = "w", name = "웹", kind = ConnectionKind.CLAUDE_WEB)
         val web = ManualWeb()

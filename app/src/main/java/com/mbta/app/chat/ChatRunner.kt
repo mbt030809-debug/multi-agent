@@ -168,6 +168,10 @@ class ChatRunner(
         setQueue(sessionId, cur.filterIndexed { i, _ -> i != idx })
     }
 
+    /** 답에 한도가 실려 있으면 그 값, 없으면(웹·브리지·이어받기) 앱이 조회해 둔 연결별 남은 한도가 0% 인지 */
+    private fun isQuotaZero(conn: AiConnection, reply: AgentReply): Boolean =
+        (reply.quotaPercent ?: env.quotaPercentOf(conn)) == 0
+
     private fun hold(sessionId: String, textRaw: String) {
         // 사용자의 글은 줄 선 '실패 단계 다시 보내기'보다 먼저
         setQueue(sessionId, queueWithUserPrompt(queueOf(sessionId), textRaw.trim()))
@@ -348,6 +352,7 @@ class ChatRunner(
             when {
                 replies.firstOrNull() == "허용" -> env.notifyEvent(session.id, "⚠️ $name 권한 승인 필요", content.take(140), true, listOf("허용", "거부"))
                 replies.isNotEmpty() -> env.notifyEvent(session.id, "❓ $name 확인 대기 중", content.take(140), true, replies.take(2))
+                A2UiParser.hasQuestionBlock(content) -> env.notifyEvent(session.id, "❓ $name 확인 대기 중", a2uiQuestionBody(content), true, emptyList())
                 else -> env.notifyEvent(session.id, "✅ $name 응답 완료", content.take(140), false, emptyList())
             }
         }
@@ -385,10 +390,10 @@ class ChatRunner(
         fun finishWeb(reply: AgentReply) {
             val answer = afterSplit(reply.text)
             // 남은 한도 0% 에서 빈 답이 오면 한도 초과 안내(오류)로 표시
-            val error = reply.error ?: if (answer.isBlank() && reply.quotaPercent == 0) LIMIT_ZERO_NOTICE else null
+            val error = reply.error ?: if (answer.isBlank() && isQuotaZero(targetConn, reply)) LIMIT_ZERO_NOTICE else null
             // 답을 못 받은 것(빈 답)은 완료가 아님: 오류 없이 비어 오면 '답 이어받는 중'으로 두고 다시 읽음
             val emptyAnswer = error == null && answer.isBlank()
-            val deferError = emptyAnswer || (error != null && classifyFailure(error) != FailureKind.LIMIT_WAIT &&
+            val deferError = emptyAnswer || (error != null && classifyFailure(error) == FailureKind.AUTO_RETRY &&
                 (!env.isAppForeground() || env.currentActiveSessionId() != session.id))
             val content = reply.withWarnings(error ?: answer.ifBlank { "(응답 없음)" })
             repo.update { list ->
@@ -440,13 +445,16 @@ class ChatRunner(
             val rereadable = targetConn.kind == ConnectionKind.REMOTE_CONTROL
             // 답을 못 받은 것(빈 답)은 완료가 아님: 다시 읽을 수 있으면 '답 이어받는 중', 아니면 오류로 표시
             val emptyReply = reply.error == null && reply.text.isBlank()
-            val limitZero = emptyReply && reply.quotaPercent == 0
+            val limitZero = emptyReply && isQuotaZero(targetConn, reply)
+            // /compact 같은 슬래시 명령은 글 없이 끝나도 완료로 봄
+            val slashDone = emptyReply && !limitZero && isSlashCommand
             val error = reply.error ?: when {
                 limitZero -> LIMIT_ZERO_NOTICE
+                slashDone -> null
                 emptyReply && !rereadable -> "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요."
                 else -> null
             }
-            val deferError = (emptyReply && rereadable && !limitZero) || (error != null && rereadable && classifyFailure(error) != FailureKind.LIMIT_WAIT &&
+            val deferError = (emptyReply && rereadable && !limitZero && !slashDone) || (error != null && rereadable && classifyFailure(error) == FailureKind.AUTO_RETRY &&
                 (!env.isAppForeground() || env.currentActiveSessionId() != session.id))
             val mismatch = if (modelMismatch(effectiveConn.model, reply.servedModel)) {
                 "\n\n⚠️ 모델 불일치: 선택 ${effectiveConn.model} → 실제 ${reply.servedModel}"
@@ -454,7 +462,7 @@ class ChatRunner(
             val assistantMsg = ChatMessage(
                 id = placeholderId.ifBlank { "msg_${UUID.randomUUID()}" },
                 role = MessageRole.ASSISTANT,
-                content = if (deferError) InterruptedMessages.CHECKING else (error ?: (reply.text.ifBlank { "(응답 없음)" } + mismatch)),
+                content = if (deferError) InterruptedMessages.CHECKING else (error ?: (reply.text.ifBlank { if (slashDone) "✅ 완료" else "(응답 없음)" } + mismatch)),
                 inputTokens = reply.inputTokens,
                 outputTokens = reply.outputTokens,
                 agentName = displayAgentName,
@@ -673,10 +681,17 @@ class ChatRunner(
                 sendNextInQueue(session.id, conn)
                 return@launch
             }
-            val emptyReply = error == null && reply.text.isBlank()
+            val blank = error == null && reply.text.isBlank()
+            val zero = blank && isQuotaZero(conn, reply)
+            // /compact 같은 슬래시 명령은 글 없이 끝나도 완료로 봄
+            val slashDone = blank && !zero && session.messages[lastUser].content.trimStart().startsWith("/")
+            val limitNotice = if (error == null && !blank) limitNoticeOf(reply.text) else null
+            val emptyReply = blank && !slashDone
             val shown = when {
-                emptyReply -> if (reply.quotaPercent == 0) LIMIT_ZERO_NOTICE else "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요."
-                error == null -> limitNoticeOf(reply.text) ?: reply.text
+                slashDone -> "✅ 완료"
+                emptyReply -> if (zero) LIMIT_ZERO_NOTICE else "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요."
+                limitNotice != null -> limitNotice
+                error == null -> reply.text
                 // 브릿지가 작업을 잃은 경우(브릿지 재시작·만료 등)에는 다시 보내도록 안내
                 error.contains("job not found", ignoreCase = true) -> "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요."
                 // 브릿지·CLI 실행 오류나 시간 초과는 실제 오류를 표시하고 이어받기 종료
@@ -689,16 +704,17 @@ class ChatRunner(
                         cliSessionId = reply.cliSessionId.ifBlank { s.cliSessionId },
                         messages = s.messages.map { m ->
                             if (m.id != placeholderId) m
-                            else m.copy(content = shown, isError = error != null || emptyReply, inputTokens = reply.inputTokens, outputTokens = reply.outputTokens, timestamp = System.currentTimeMillis())
+                            else m.copy(content = shown, isError = error != null || emptyReply || limitNotice != null, inputTokens = reply.inputTokens, outputTokens = reply.outputTokens, timestamp = System.currentTimeMillis())
                         }
                     )
                 }
             }
             state.sendingMap[session.id] = false
-            if (error == null && !emptyReply) {
+            if (error == null && !emptyReply && limitNotice == null) {
                 env.recordReplyUsage(conn, reply)
                 if (!env.isSessionInView(session.id)) state.unreadDoneSessions[session.id] = true
-                env.notifyEvent(session.id, "✅ $displayName 응답 완료", shown.take(140), false, emptyList())
+                if (A2UiParser.hasQuestionBlock(shown)) env.notifyEvent(session.id, "❓ $displayName 확인 대기 중", a2uiQuestionBody(shown), true, emptyList())
+                else env.notifyEvent(session.id, "✅ $displayName 응답 완료", shown.take(140), false, emptyList())
             } else {
                 env.notifyEvent(session.id, "❌ $displayName 작업 오류", shown.take(140), true, emptyList())
             }
@@ -872,3 +888,7 @@ internal fun isTransientReattachError(error: String): Boolean =
     error.contains("상태 조회가 연속", ignoreCase = true) ||
         error.contains("연결할 수 없습니다", ignoreCase = true) ||
         error.contains("(connection)", ignoreCase = true)
+
+/** a2ui 질문 알림 본문: 코드블록 앞의 안내 글만 쓰고, 없으면 기본 문구 */
+internal fun a2uiQuestionBody(content: String): String =
+    content.substringBefore("```").trim().take(140).ifBlank { "선택지가 도착했습니다. 앱에서 골라 주세요." }

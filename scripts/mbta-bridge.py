@@ -951,7 +951,8 @@ def finish_job(job_id, result):
                       f"{' BLANK' if result.get('status') == 'done' and not text.strip() else ''}"
                       f"{' err=' + repr(str(result.get('error'))[:80]) if result.get('error') else ''}")
         if result.get("status") == "done" and not text.strip():
-            result = {**result, "response": "✅ 완료"}  # /compact 같은 로컬 명령은 글 없이 끝남 — 앱의 '(응답 없음)' 대신 완료 표시
+            # 빈 응답은 글을 바꾸지 않고 empty 로 표시 — 앱이 /compact 같은 슬래시 명령만 완료로 보고 나머지는 빈 답 처리함
+            result = {**result, "response": "", "empty": True}
         JOBS_MAP[job_id] = {**result, "request_id": cur.get("request_id", ""), "session_id": cur.get("session_id", ""),
                             "started_at": cur.get("started_at", 0), "finished_at": time.time()}
         _jobs_save_locked()

@@ -187,11 +187,19 @@ class BridgeJobs(unittest.TestCase):
 
 
 class BlankDoneTest(unittest.TestCase):
-    def test_글_없이_끝난_작업은_완료_표시로_바뀐다(self):
+    def test_글_없이_끝난_작업은_빈_응답과_empty_표시로_내려간다(self):
         bridge.JOBS_MAP["job_blank"] = {"started_at": time.time(), "request_id": "r", "session_id": "s"}
         bridge.finish_job("job_blank", {"status": "done", "response": ""})
-        self.assertEqual(bridge.JOBS_MAP["job_blank"]["response"], "✅ 완료")
+        self.assertEqual(bridge.JOBS_MAP["job_blank"]["response"], "")
+        self.assertIs(bridge.JOBS_MAP["job_blank"].get("empty"), True)
         bridge.JOBS_MAP.pop("job_blank", None)
+
+    def test_내용이_있는_응답에는_empty가_없거나_false다(self):
+        bridge.JOBS_MAP["job_text"] = {"started_at": time.time(), "request_id": "r", "session_id": "s"}
+        bridge.finish_job("job_text", {"status": "done", "response": "안녕"})
+        self.assertEqual(bridge.JOBS_MAP["job_text"]["response"], "안녕")
+        self.assertFalse(bridge.JOBS_MAP["job_text"].get("empty", False))
+        bridge.JOBS_MAP.pop("job_text", None)
 
 
 if __name__ == "__main__":

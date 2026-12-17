@@ -578,6 +578,9 @@ fun MainScreen(
             override fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) =
                 latestOnNotifyEvent(sessionId, title, body, isUrgent, actions)
             override fun recordReplyUsage(conn: AiConnection, reply: AgentReply) = recordUsage(conn, reply)
+            override fun quotaPercentOf(conn: AiConnection): Int? = tokenUsageMap[conn.id]?.let { u ->
+                if (u.quotaResetFiveHourMs > 0L && System.currentTimeMillis() >= u.quotaResetFiveHourMs) null else u.quotaPercent
+            }
             override fun cancelWebRequest(key: String) = gateway.cancelWebRequest(key)
             override suspend fun insertWhileAnswering(key: String, kind: ConnectionKind, text: String): Boolean =
                 gateway.insertWhileAnswering(key, kind, text)
