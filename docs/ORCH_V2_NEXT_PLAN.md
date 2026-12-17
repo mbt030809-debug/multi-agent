@@ -1,5 +1,7 @@
 # MbtA 오케스트레이터 v2 차세대 확장 설계 & 구현 플랜 (`orch/v2`)
 
+> **상태 (2026-12-17): Phase 1~5 구현·배포 완료** (test277~283). 이 문서는 설계 기록입니다. 현재 구조는 [ARCHITECTURE.md](ARCHITECTURE.md), 남은 일은 [WORKLOG.md](WORKLOG.md)를 봅니다.
+
 > 작성일: 2026-12-16
 > 기반: 기존 `docs/ORCH_V2.md` (이벤트 소싱 9상태 머신) + Antigravity × Claude 2라운드 아키텍처 토론 합의안
 

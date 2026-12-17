@@ -1,5 +1,7 @@
 # 오케스트레이션 v2 적용 계획 (앱 방식)
 
+> **상태 (2026-12-17): 구현 완료, v1(`FolderOrchestrator`)은 test297 에서 삭제됨.** 아래 "기존 폴더 오케스트레이션을 나란히 둔다" 같은 문장은 과거 계획입니다. 현재 구조는 [ARCHITECTURE.md](ARCHITECTURE.md).
+
 원본: `~/storage/downloads/orchestration design 20261213.md` (봉태, 2026-12-13)
 작성: 2026-12-13, 계획서만 작성. **앱 코드는 바꾸지 않았음.** 결정이 필요한 항목은 마지막 장에 모음.
 
