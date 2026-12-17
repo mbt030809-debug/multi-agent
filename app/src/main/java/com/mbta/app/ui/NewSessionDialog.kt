@@ -204,7 +204,7 @@ internal fun NewSessionDialog(
                     )
 
                     if (!isOrchMode) {
-                        Text("사용할 AI 선택 (등록된 연결만 표시)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text("AI 또는 Termux 터미널 선택 (등록된 연결만 표시)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         val brandGroups = remember(enabledConnections) { enabledConnections.groupedByBrand() }
                         brandGroups.forEach { (brand, conns) ->
                             val selectedInBrand = conns.find { it.id == selectedConnId }

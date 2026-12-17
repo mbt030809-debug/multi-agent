@@ -321,6 +321,18 @@ fun MainScreen(
     }
 
     val enabledConnections = connections.filter { it.enabled }
+    // 새 세션 창을 열 때 Termux 터미널 연결이 하나도 없으면 기본 연결(127.0.0.1:8765/exec)을 자동으로 등록해 바로 고를 수 있게 함
+    LaunchedEffect(showNewSessionDialog) {
+        if (showNewSessionDialog && connections.none { it.kind == ConnectionKind.TERMUX_CLI }) {
+            connections = connections + AiConnection(
+                id = "termux_cli_${UUID.randomUUID()}",
+                name = "Termux 터미널",
+                kind = ConnectionKind.TERMUX_CLI,
+                endpointUrl = com.mbta.app.model.defaultEndpointFor(ConnectionKind.TERMUX_CLI)
+            )
+            store.saveConnections(connections)
+        }
+    }
     val validProjectSessions = sessions.filter { sess ->
         !sess.isFolderMain &&
         !sess.archived &&

@@ -515,6 +515,9 @@ fun SessionPane(
         }
     }
 
+    // Termux 터미널 세션: AI 가 아니므로 모델·역할·한도·전달·오케·자동 승인·첨부·Keep going 을 숨기고 보내기만 둠
+    val isTerminal = connection?.kind == ConnectionKind.TERMUX_CLI
+
     Column(
         modifier = modifier
             .background(MaterialTheme.colorScheme.background)
@@ -568,7 +571,7 @@ fun SessionPane(
                     modifier = Modifier.size(13.dp)
                 )
             }
-            if (!session.isFolderMain) {
+            if (!session.isFolderMain && !isTerminal) {
                 Spacer(modifier = Modifier.size(4.dp))
                 Surface(
                     shape = RoundedCornerShape(4.dp),
@@ -592,7 +595,7 @@ fun SessionPane(
                     )
                 }
             }
-            if (connection != null && showModelControls) {
+            if (connection != null && showModelControls && !isTerminal) {
                 Spacer(modifier = Modifier.size(6.dp))
                 com.mbta.app.ui.common.SessionModelChip(
                     session = session,
@@ -613,7 +616,7 @@ fun SessionPane(
             }
             Spacer(modifier = Modifier.weight(1f))
 
-            if (connection != null) {
+            if (connection != null && !isTerminal) {
                 val customLim = tokenUsage?.customLimit
                 // 이 세션의 사용자·AI 대화 기록 본문 기준 컨텍스트 토큰 추정치
                 val historyCtxTokens = session.messages.sumOf { (it.content.length / 3L).coerceAtLeast(0L) }
@@ -696,7 +699,7 @@ fun SessionPane(
                     }
                 }
 
-                if (session.messages.isNotEmpty() && enabledConnections.isNotEmpty()) {
+                if (!isTerminal && session.messages.isNotEmpty() && enabledConnections.isNotEmpty()) {
                     Surface(
                         onClick = onHandoff,
                         shape = RoundedCornerShape(6.dp),
@@ -714,7 +717,7 @@ fun SessionPane(
                     }
                 }
 
-                if (enabledConnections.isNotEmpty()) {
+                if (!isTerminal && enabledConnections.isNotEmpty()) {
                     Surface(
                         onClick = { onMakeFolderOrch?.invoke() },
                         shape = RoundedCornerShape(6.dp),
@@ -732,7 +735,7 @@ fun SessionPane(
                     }
                 }
 
-                Surface(
+                if (!isTerminal) Surface(
                     onClick = {
                         val nextOn = !session.skipPermissions
                         onToggleSkipPermissions()
@@ -1739,7 +1742,7 @@ fun SessionPane(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                IconButton(
+                if (!isTerminal) IconButton(
                     onClick = { filePicker.launch(arrayOf("*/*")) },
                     modifier = Modifier.size(32.dp)
                 ) {
@@ -1812,7 +1815,7 @@ fun SessionPane(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    IconButton(
+                    if (!isTerminal) IconButton(
                         onClick = {
                             // 대기열 없이 바로 보냄. 적어둔 글이나 첨부가 있으면 그것을, 없으면 Keep going
                             if (inputText.isBlank() && attachments.isEmpty()) onSendNow("Keep going") else submitInput(onSendNow)
