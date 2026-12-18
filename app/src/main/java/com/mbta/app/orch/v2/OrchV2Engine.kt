@@ -75,11 +75,6 @@ private class GatewayWorkerPort(
     override suspend fun cancel(taskId: String) = cancelBridge(workerSessionId(taskId))
 }
 
-/** 승인된 위험 단계 실행자의 지시문: 승인받은 한 단계만 한다 */
-const val APPROVED_STEP_SYSTEM_PROMPT = """너는 사용자가 방금 승인한 위험 단계 하나만 실행하는 실행자다.
-지정된 단계 말고 다른 명령을 실행하거나 파일을 고치지 마라. 단계가 모호하면 실행하지 말고 이유만 적어라.
-끝나면 결과를 한두 문장(성공 또는 실패와 핵심 근거)으로만 답하라."""
-
 /**
  * 승인된 단계를 실제로 실행: 브리지 Claude Code 를 `noShip` 없이 한 번 부른다(일반 워커는 커밋·푸시·빌드가 막혀 있음).
  * 사용자가 승인한 단계 하나에만 쓰며, 새 대화로 시작해 워커의 이전 맥락을 끌고 가지 않는다.

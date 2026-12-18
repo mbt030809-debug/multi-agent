@@ -92,4 +92,22 @@ class WorkerProtocolTest {
         val nullCr = parseWorkerReport("""{"status":"done","summary":"ok","change_request":{"contract_id":"null","reason":""}}""")
         assertNull(nullCr?.changeRequest)
     }
+
+    @Test
+    fun formatRetryPromptNamesWhyTheReportWasRejected() {
+        assertEquals("JSON 객체가 없다", diagnoseWorkerReport("끝났어요"))
+        assertEquals("JSON 문법이 틀렸다", diagnoseWorkerReport("{status: done}"))
+        assertTrue(diagnoseWorkerReport("""{"status":"finished"}""").contains("done·need_user·need_approval"))
+        assertTrue(diagnoseWorkerReport("""{"status":"need_user","question":""}""").contains("question"))
+        assertTrue(diagnoseWorkerReport("""{"status":"need_approval"}""").contains("step"))
+        val retry = buildWorkerFormatRetryPrompt("JSON 객체가 없다")
+        assertTrue(retry.contains("(JSON 객체가 없다)"))
+        assertTrue(retry.contains("[보고 형식]"))
+    }
+
+    @Test
+    fun workerPromptForbidsSubAgentsAndAsksLongResultsInFiles() {
+        assertTrue(WORKER_SYSTEM_PROMPT.contains("하위 워커를 만들지 마라"))
+        assertTrue(WORKER_SYSTEM_PROMPT.contains("outputs 에 경로만"))
+    }
 }

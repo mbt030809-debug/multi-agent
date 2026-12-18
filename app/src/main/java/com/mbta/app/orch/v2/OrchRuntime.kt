@@ -316,7 +316,7 @@ class OrchRuntime(
                 // 보고 형식이 깨졌으면 같은 세션에 한 번 더 요청. 새 턴이므로 새 요청 id (같은 id 면 브리지가 중복으로 보고 첫 답을 돌려줌)
                 meta = lock.withLock { meta.copy(requestId = newRequestIdLocked(taskId, plan.gen)) }
                 store.writeMeta(taskId, meta)
-                turn = worker.turnWithContext(taskId, buildWorkerFormatRetryPrompt(), meta, reattach = false, trackName = trackName, role = role)
+                turn = worker.turnWithContext(taskId, buildWorkerFormatRetryPrompt(diagnoseWorkerReport(turn.text)), meta, reattach = false, trackName = trackName, role = role)
                 meta = meta.copy(cliSessionId = turn.cliSessionId.ifBlank { meta.cliSessionId })
                 store.writeMeta(taskId, meta)
                 if (spend(taskId, plan.gen, turn)) return
@@ -664,7 +664,7 @@ class OrchRuntime(
         if (reply == null) {
             // 형식이 깨졌으면 한 번 더 요청
             val (again, c2) = lock.withLock {
-                buildMainPrompt(listOf("[형식 오류] JSON 객체 하나로만 다시 답하라.") + batch, store.memory(), board.tasks.values.toList(), recent.toList(), fresh = false) to mainCli
+                buildMainPrompt(listOf("[형식 오류] ${diagnoseMainReply(first.text)}. JSON 객체 하나로만 다시 답하라.") + batch, store.memory(), board.tasks.values.toList(), recent.toList(), fresh = false) to mainCli
             }
             res = main.turn(again, c2)
             reply = parseMainReply(res.text)

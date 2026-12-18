@@ -58,3 +58,10 @@ fun buildMainPrompt(batch: List<String>, memory: String, tasks: List<Task>, rece
 /** 액션 거부 알림 (거부된 번호와 사유). 메인은 이 알림으로 한 번 다시 답한다 */
 fun rejectionNotice(rejections: List<Rejection>): String =
     "[액션 거부] " + rejections.joinToString("; ") { "#${it.index}: ${it.reason}" } + ". 거부된 것을 빼고 다시 JSON 을 내라."
+
+/** 메인 답이 읽히지 않은 이유 (형식 오류 알림에 넣어 같은 실수를 되풀이하지 않게 함) */
+fun diagnoseMainReply(raw: String): String {
+    val s = raw.indexOf('{')
+    val e = raw.lastIndexOf('}')
+    return if (s < 0 || e <= s) "JSON 객체가 없다" else "JSON 문법이 틀렸다"
+}
