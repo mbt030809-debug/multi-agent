@@ -114,9 +114,6 @@ internal fun LandscapeSidebar(
             IconButton(onClick = onSearch, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Default.Search, contentDescription = "통합 검색", modifier = Modifier.size(18.dp))
             }
-            IconButton(onClick = onOrchestration, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Default.AccountTree, contentDescription = "폴더 오케스트레이션", modifier = Modifier.size(18.dp))
-            }
             IconButton(onClick = onSettings, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Default.Settings, contentDescription = "설정", modifier = Modifier.size(18.dp))
             }

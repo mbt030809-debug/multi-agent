@@ -12,8 +12,8 @@ import org.junit.Test
 class TabScrollTest {
     private fun s(id: String, dir: String = "") = AgentSession(id = id, title = id, workDir = dir)
 
-    // 목록: 단독 a, 폴더 묶음(f1: b·c), 단독 d  (정렬·묶기를 거친 순서)
-    private val entries: List<SessionNavEntry> = groupSessionsByFolder(listOf(s("a"), s("b", "/f1"), s("d"), s("c", "/f1")))
+    // 목록: 단독 a, 오케 폴더(f1: b·c), 단독 d  (정렬·묶기를 거친 순서)
+    private val entries: List<SessionNavEntry> = groupSessionsByFolder(listOf(s("a"), s("b", "/f1"), s("d"), s("c", "/f1")), orchFolders = setOf("/f1"))
 
     @Test
     fun `선택된 카드의 key 는 정렬과 폴더 묶기를 거친 목록 기준이다`() {

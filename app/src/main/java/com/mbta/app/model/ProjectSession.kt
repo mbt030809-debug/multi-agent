@@ -188,7 +188,7 @@ fun groupSessionsByFolder(
     visibleSessions.forEach { s ->
         val fk = s.groupFolderKey()
         val group = if (fk.isNotBlank()) byFolder[fk] else null
-        if (group != null && (group.size >= 2 || fk in orchFolders)) {
+        if (group != null && fk in orchFolders) {
             if (emittedFolders.add(fk)) {
                 rawEntries.add(SessionNavEntry.FolderGroup(fk, folderDisplayName(fk), sortSessions(group, sortMode)))
             }

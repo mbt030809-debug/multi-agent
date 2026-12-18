@@ -1846,16 +1846,6 @@ fun MainScreen(
                                 }
                             }
                             Surface(
-                                onClick = { openOrchForFolder(activeFolderKey ?: primarySession?.groupFolderKey().orEmpty()) },
-                                shape = RoundedCornerShape(6.dp),
-                                color = androidx.compose.ui.graphics.Color.Transparent,
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Default.AccountTree, contentDescription = "폴더 오케스트레이션", modifier = Modifier.size(17.dp))
-                                }
-                            }
-                            Surface(
                                 onClick = { showSettings = true },
                                 shape = RoundedCornerShape(6.dp),
                                 color = androidx.compose.ui.graphics.Color.Transparent,
@@ -2629,8 +2619,21 @@ fun MainScreen(
             },
             phoneBusy = phoneServerJob?.isActive == true,
             phoneStatus = phoneServerStatus,
-            onCreate = { title, connId, useWorktree, phone, customWorkDir, geminiTask ->
+            onCreate = { title, connId, useWorktree, phone, customWorkDir, geminiTask, isOrch ->
                 val conn = enabledConnections.find { it.id == connId } ?: return@NewSessionDialog
+                if (isOrch) {
+                    val normDir = normalizedFolderKey(customWorkDir)
+                    if (normDir.isBlank()) return@NewSessionDialog
+                    showNewSessionDialog = false
+                    setFolderMain(normDir, conn, com.mbta.app.model.initialModelFor(conn))
+                    if (title.isNotBlank() && !title.startsWith("세션 ")) {
+                        findFolderMain(normDir)?.let { fm ->
+                            sessionRepo.updateSession(fm.id) { it.copy(title = title.trim()) }
+                        }
+                    }
+                    activeFolderKey = normDir
+                    return@NewSessionDialog
+                }
                 val transfer = pendingTransfer
                 if (phone != null) {
                     // 서버가 켜진 것을 확인한 뒤에만 세션을 만듦. 폰의 서버에 연결된 새 대화 화면에서 시작

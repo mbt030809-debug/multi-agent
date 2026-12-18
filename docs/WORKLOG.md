@@ -34,6 +34,13 @@
 
 ## 작업 기록
 
+### 2026-12-18 (`0.8.72-test329`, `versionCode` 456)
+- **상단 오케 버튼 제거 · 새 세션 단일/오케 선택 · 폴더 묶음 폐지(오케로 통일)**:
+  - `MainScreen`·`LandscapeSidebar`: 최상단 탭바/사이드바의 오케(`AccountTree`) 버튼 제거.
+  - `NewSessionDialog`·`MainScreen`: 세션 생성 시 `단일 세션` / `오케 세션` 선택 칩 추가(오케 선택 시 폴더 지정 후 `setFolderMain`으로 오케 메인 생성).
+  - `ProjectSession`: 일반 세션 2개 이상 자동 폴더 묶음 제거, `orchFolders`(오케 세션)만 `FolderGroup`으로 표시.
+  - `FolderGroupTest`·`TabScrollTest`를 통일된 규칙에 맞게 갱신.
+
 ### 2026-12-18 (`0.8.72-test328`, `versionCode` 455)
 - `SessionPane`: 모델 아이콘 버튼 테두리·안쪽 배경색을 `surfaceVariant`로 통일하고 가로세로 동일 크기(`22.dp` 정사각형)로 조정.
 
