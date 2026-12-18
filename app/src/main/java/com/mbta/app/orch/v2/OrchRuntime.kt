@@ -4,9 +4,7 @@ import com.mbta.app.chat.v2.Incoming
 import com.mbta.app.chat.v2.NeedModelAction
 import com.mbta.app.chat.v2.OpenTask
 import com.mbta.app.chat.v2.OrchV2BoardSnapshot
-import com.mbta.app.chat.v2.OrchV2ContractSnapshot
 import com.mbta.app.chat.v2.OrchV2Host
-import com.mbta.app.chat.v2.OrchV2LaneSnapshot
 import com.mbta.app.chat.v2.Route
 import com.mbta.app.chat.v2.RuleResult
 import com.mbta.app.chat.v2.checkBeforeDispatch
@@ -57,63 +55,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
-
-/** 모델 한 번의 결과 (워커·메인 공통). 실패는 [error] 가 채워짐 */
-data class TurnResult(
-    val text: String,
-    val error: String?,
-    val inputTokens: Long,
-    val outputTokens: Long,
-    val cliSessionId: String,
-    val conversationUrl: String? = null,
-)
-
-/** 워커 호출 창구. 구현은 AgentGateway (브리지 Claude Code). 시험은 가짜로 바꾼다 */
-interface OrchWorkerPort {
-    /** [taskId] 는 브리지에서 이 작업을 가리키는 세션 이름(진행 표시·중지)에 쓴다 */
-    suspend fun turn(taskId: String, prompt: String, meta: TaskMeta, reattach: Boolean): TurnResult
-    /** 트랙·역할 컨텍스트를 함께 넘기는 워커 호출 (기본 구현은 [turn] 위임해 기존 테스트 호환) */
-    suspend fun turnWithContext(
-        taskId: String,
-        prompt: String,
-        meta: TaskMeta,
-        reattach: Boolean,
-        trackName: String,
-        role: String,
-    ): TurnResult = turn(taskId, prompt, meta, reattach)
-    /** 돌고 있는 이 작업의 브리지 실행을 멈춤 (메인이 작업을 취소했을 때) */
-    suspend fun cancel(taskId: String) {}
-}
-
-/** 워커 작업 하나의 브리지 세션 이름 (작업마다 늘 같음: 진행 표시·중지를 이 이름으로 함) */
-fun workerSessionId(taskId: String): String = "orch2-$taskId"
-
-/** 메인 호출 창구. 구현은 폴더 메인이 쓰는 연결 그대로 */
-interface OrchMainPort {
-    suspend fun turn(prompt: String, cliSessionId: String): TurnResult
-    /** 진행 중인 메인 브리지·웹 호출을 중지 (사용자 취소 시) */
-    suspend fun cancel() {}
-}
-
-/** 승인된 위험 단계를 앱이 실행하는 창구. 실제 구현은 OrchV2Engine 의 `GatewayApprovedRunner`, 기본값은 실행하지 않음 (아래 [DisabledApprovedCommandRunner]) */
-interface ApprovedCommandRunner {
-    /** 사용자에게 보일 결과 글(고정 문구) */
-    suspend fun run(taskId: String, step: String): String
-}
-
-/**
- * 시험용 기본 구현: 실행하지 않고 사용자가 직접 실행하라는 안내만 한다.
- */
-object DisabledApprovedCommandRunner : ApprovedCommandRunner {
-    override suspend fun run(taskId: String, step: String): String =
-        "승인됨($taskId $step): 자동 실행이 꺼져 있어 사용자가 직접 실행해야 합니다"
-}
-
-/** 동시에 도는 워커 최대 수 (설정 상수) */
-const val MAX_WORKERS = 3
-
-/** 메인 세션의 메타 파일 키 (작업 id 와 겹치지 않는 이름) */
-const val MAIN_META_KEY = "_main"
 
 /**
  * 오케 v2 런타임 (한 폴더). 상태 변경은 [lock] 안에서 S2 전이 함수로만 하고, 모든 적용 이벤트를 저장소에 먼저 기록한다.
@@ -925,60 +866,9 @@ class OrchRuntime(
     }
 
     /** S2 상단 보드 및 상세 시트용 구조화 스냅샷 (잠금 없이 현재 불변 board를 읽음) */
-    fun uiBoardSnapshot(): OrchV2BoardSnapshot {
-        val snap = board
-        val open = snap.open.sortedBy { numOf(it.id) }
-        val activeMerge = activeMergeTaskId ?: snap.mergeQueue.activeTaskId
-        val isFull = open.any { it.track == com.mbta.app.model.orch2.OrchTrack.FULL } ||
-            open.size > 1 ||
-            snap.contracts.contracts.isNotEmpty()
-        val lanes = open.map { t ->
-            OrchV2LaneSnapshot(
-                id = t.id,
-                title = t.title,
-                stateName = t.state.name,
-                trackName = t.track.name,
-                generation = t.generation,
-                attempts = t.attempts,
-                maxAttempts = MAX_ATTEMPTS,
-                spentTokens = t.spentTokens,
-                budgetTokens = t.budgetTokens,
-                unreadInbox = t.unread,
-                contractId = t.contractId,
-                contractHash = t.contractHash,
-                pendingStep = t.pendingStep,
-                isMerging = activeMerge == t.id || snap.mergeQueue.entries.any { it.taskId == t.id },
-            )
-        }
-        val contracts = snap.contracts.contracts.values.sortedBy { it.id }.map { c ->
-            OrchV2ContractSnapshot(
-                id = c.id,
-                hash = c.hash,
-                version = c.version,
-                affectedTaskIds = c.affectedTaskIds,
-                changeRequestCount = c.changeRequestCount,
-            )
-        }
-        val busy = mainBusy || intakeBusy
-        val phase = when {
-            intakeBusy && intakePhase.isNotBlank() -> intakePhase
-            mainBusy && mainPhase.isNotBlank() -> mainPhase
-            intakeBusy -> "분류 중…"
-            mainBusy -> "브리지 전송·응답 대기 중…"
-            else -> ""
-        }
-        return OrchV2BoardSnapshot(
-            isFullTrack = isFull,
-            lanes = lanes,
-            contracts = contracts,
-            activeMergeTaskId = activeMerge,
-            mergeQueueTaskIds = snap.mergeQueue.entries.map { it.taskId },
-            mainCalls = mainCalls,
-            mainErrors = mainErrors,
-            mainBusy = busy,
-            mainPhase = phase,
-        )
-    }
+    fun uiBoardSnapshot(): OrchV2BoardSnapshot = buildUiBoardSnapshot(
+        board, activeMergeTaskId, mainCalls, mainErrors, mainBusy, intakeBusy, mainPhase, intakePhase,
+    )
 
     /** 사용자가 보드 상세 시트에서 완료·대기·실패 작업을 직접 닫음 */
     fun userCloseTask(taskId: String) {
@@ -1088,46 +978,10 @@ class OrchRuntime(
     }
 
     /** UI 상단 상태 줄용 요약 (열린 작업이 없으면 null) */
-    fun statusSummary(): String? {
-        val open = board.open
-        if (open.isEmpty()) return null
-        val isFull = open.any { it.track == com.mbta.app.model.orch2.OrchTrack.FULL } || open.size > 1
-        val icon = if (isFull) "🚀 FULL" else "⚡ FAST"
-        val activeLanes = open.count { it.state == TaskState.RUNNING }.coerceAtLeast(1)
-        val contractsCnt = board.contracts.contracts.size
-        val mq = board.mergeQueue.size
-        return buildString {
-            append(icon).append(" · ").append(activeLanes).append("레인")
-            if (contractsCnt > 0) append(" · 계약 ").append(contractsCnt)
-            if (mq > 0) append(" · 머지큐 ").append(mq)
-        }
-    }
+    fun statusSummary(): String? = buildStatusSummary(board)
 
     /** 진단용 요약 줄 (adb v2-status 덤프). 잠금 없이 읽는다: 화면 스레드에서 교착하지 않게 */
-    fun dumpNow(): List<String> {
-        val tasks = board.tasks.values.sortedBy { numOf(it.id) }.map { t ->
-            "${t.id} ${t.state.name.lowercase()} track=${t.track.name.lowercase()} gen=${t.generation} attempts=${t.attempts} " +
-                "spent=${t.spentTokens}/${t.budgetTokens} inbox=${t.inboxLines} cursor=${t.cursor} " +
-                (t.contractId?.let { "contract=$it " } ?: "") +
-                "title=${t.title}"
-        }
-        val contractSummary = "contracts=${board.contracts.contracts.size}"
-        val activeMerge = activeMergeTaskId ?: board.mergeQueue.activeTaskId
-        val mqSummary = "mergeQueue=${board.mergeQueue.size}(active=${activeMerge ?: "-"})"
-        return tasks + "main calls=$mainCalls queued=${queueMain.size} errors=$mainErrors $contractSummary $mqSummary"
-    }
+    fun dumpNow(): List<String> = buildDumpLines(board, activeMergeTaskId, mainCalls, queueMain.size, mainErrors)
 
-    private fun numOf(id: String): Int = id.drop(1).toIntOrNull() ?: 0
-}
-
-/** 네트워크 끊김·타임아웃 등 일시 응답 지연 오류인지 판별 (오류 사유 대신 앱 복귀 시 재시도) */
-internal fun isTransientDelayError(error: String): Boolean {
-    val msg = error.lowercase()
-    if (msg.contains("job not found")) return false
-    return listOf(
-        "timeout", "timed out", "failed to connect", "unable to resolve",
-        "connection reset", "connection refused", "connection closed", "connection abort",
-        "broken pipe", "eof", "socket", "network", "unreachable", "stream was reset",
-        "연결", "시간 초과", "응답 지연", "지연", "네트워크", "통신",
-    ).any { msg.contains(it) }
+    private fun numOf(id: String): Int = taskNumber(id)
 }
