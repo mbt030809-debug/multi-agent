@@ -2,6 +2,7 @@ package com.mbta.app.chat.v2
 
 import com.mbta.app.model.orch2.TaskState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -66,6 +67,14 @@ class RouteRulesTest {
     @Test
     fun cancelWordWinsOverReplyAndAck() {
         assertEquals(Route.UNSURE, decided("취소해줘", reply = "t1").route)
+    }
+
+    @Test
+    fun longTextWithCancelOrApproveWordIsNotCommand() {
+        val t = "로그인 승인 화면의 버튼 위치가 이상해서 고치고 싶어요 확인해 주세요"
+        assertTrue(t.length > CANCEL_OR_APPROVE_MAX_LEN)
+        assertFalse(hasCancelOrApproveWord(t))
+        assertTrue(hasCancelOrApproveWord("이거 취소해줘"))
     }
 
     @Test

@@ -21,7 +21,7 @@
 3. [~] 통합·삭제 (일부 완료 2026-12-17 — 삭제 완료: `FolderOrchestrationDialog`(오케 버튼은 메인 AI 선택창으로 교체), `SubAgentEditor`·새 세션 창의 죽은 오케 모드, `SubAgentConfig`·`subConnectionId·subModel·subEffort`·`subAgents`, 안 쓰던 `FolderMainAndSubPickerDialog`, `RetryQueue`(큐 맨 뒤에 붙이기로 단순화), `subSessionFrom`, `RouterProbe`·`RouteProbeCommand`·`adb_selftest` 8번. `isOrchMain` 은 `isFolderMain` 과 달라(메인 AI 를 골랐는지 포함) 남김. 남음: `docs/ORCH_RULES.md`(2단계 뒤 정리), WORKLOG v1 기록 축소, 한도 판정·"응답을 받지 못했습니다" 문구 중복). 원래 목록: `FolderOrchestrationDialog`, `SubAgentEditor`, `subConnectionId·subModel·subEffort`, `RetryQueue` 미사용 함수, `OrchMigration`, `RouterProbe`·`RouteProbeCommand`, `docs/ORCH_RULES.md`, 한도 판정·"응답을 받지 못했습니다" 문구 중복 (삭제는 이름을 확인받고 진행)
 4. [x] 출구 교체 (2026-12-18, CI 확인 전): 알림 문구 판정을 `chat/AnswerNotice.kt` `answerNotice` 한 곳으로 빼 일반 대화와 v2 메인 답이 같이 씀. v2 메인 답이 오면 보고 있지 않을 때 새 결과 표시(v), 백그라운드면 알림(✅·❓·⚠️), v2 오류 안내(`noticeError`)는 ! 마크와 ❌ 알림. 폰 확인 없음
 5. [x] 복구 확인·수정 (test316): 앱이 꺼질 때 메인에게 못 간 글·작업 소식(대기열+호출 중 묶음)이 사라지던 것을 `pending_main.jsonl` 로 남겨 켤 때 다시 보냄, 앱을 켤 때 모든 폴더 메인의 오케를 되살림(`restoreAll`). 메인 호출은 이어받기(reattach) 대신 같은 줄을 다시 보내는 방식. 폰에서 확인하지 않음
-6. [ ] 명령어 규칙 수정: 취소·승인 단어가 문장 어디에든 있으면 메인으로 가는 규칙 (`chat/v2/RouteRules.kt`)
+6. [x] 명령어 규칙 수정 (test317): 취소·승인 단어는 20자 이하 짧은 글에서만 메인으로 보냄(긴 작업 설명 속 단어는 무시). 새 명령은 추가하지 않음
 7. [ ] `orch/v2/OrchRuntime.kt`(1090줄) 분리 (동작 변경 없음)
 8. [ ] 실기기 확인: 한도 0% 문구, 빈 응답, `?` 알림, 정지, 큐, 백그라운드 복귀, Termux 터미널 세션
 

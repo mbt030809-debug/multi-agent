@@ -22,7 +22,10 @@ sealed interface RuleResult {
     data object NeedModel : RuleResult
 }
 
-/** 취소·승인 단어. 이런 말이 있으면 규칙으로 정하지 않고 메인에게 넘긴다 (설계: 취소·승인은 unsure) */
+/**
+ * 취소·승인 단어. 짧은 말(명령투)에 이런 단어가 있으면 규칙으로 정하지 않고 메인에게 넘긴다 (설계: 취소·승인은 unsure).
+ * 긴 글은 작업 설명 안에 단어가 섞인 것일 뿐이라(예: "승인 화면을 고쳐 줘") 해당하지 않는다.
+ */
 private val CANCEL_OR_APPROVE = listOf("취소", "중단", "중지", "멈춰", "그만", "승인", "허용", "허락", "허가")
 
 /** 맺음말 목록 (공백·문장부호·대소문자를 지운 뒤 전체가 같을 때만) */
@@ -38,7 +41,12 @@ internal fun normalizeForAck(text: String): String =
 
 fun isAckText(text: String): Boolean = normalizeForAck(text) in ACK_WORDS
 
-fun hasCancelOrApproveWord(text: String): Boolean = CANCEL_OR_APPROVE.any { text.contains(it) }
+const val CANCEL_OR_APPROVE_MAX_LEN = 20
+
+fun hasCancelOrApproveWord(text: String): Boolean {
+    val t = text.trim()
+    return t.length <= CANCEL_OR_APPROVE_MAX_LEN && CANCEL_OR_APPROVE.any { t.contains(it) }
+}
 
 /** 명시 명령: "/new" 는 새 작업, "/t<id>" 는 그 작업으로 가는 후속 메시지 */
 private val TASK_COMMAND = Regex("""^/t(\S+)""")
