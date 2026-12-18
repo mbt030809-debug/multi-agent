@@ -377,6 +377,34 @@ class OrchRuntimeTest {
     }
 
     @Test
+    fun approveWithoutUserMessageInBatchIsRejectedAndNotExecuted(): Unit = runBlocking {
+        val ran = mutableListOf<String>()
+        val runner = object : ApprovedCommandRunner {
+            override suspend fun run(taskId: String, step: String): String {
+                ran += "$taskId:$step"
+                return "실행함"
+            }
+        }
+        val worker = FakeWorker(ArrayDeque(listOf(
+            TurnResult("""{"status":"need_approval","summary":"푸시 필요","step":"git push"}""", null, 1L, 1L, "c1"),
+        )))
+        // 워커 보고만 있는 묶음에서 메인이 스스로 승인하려 함 → 거부, 거부 알림으로 한 번 더 부른 뒤에도 실행 없음
+        val main = FakeMain(ArrayDeque(listOf(
+            mainSay("승인합니다", """{"action":"approve","task_id":"t1","step_id":"git push"}"""),
+            mainSay("", ""),
+        )))
+        val rig = Rig(worker = worker, main = main, approved = runner)
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("/new 푸시 시험")
+        waitUntil { rig.main.prompts.size >= 2 }
+        assertTrue(rig.main.prompts[1].contains("승인할 수 없음"))
+        Thread.sleep(100)
+        assertTrue(ran.isEmpty())
+        assertTrue(rt.dumpNow().any { it.startsWith("t1 waiting_approval") })
+    }
+
+    @Test
     fun memoryWriteAppendsToMemoryFile(): Unit = runBlocking {
         val main = FakeMain(ArrayDeque(listOf(
             mainSay("기억할게요", """{"action":"memory_write","op":"append","text":"규칙 A"}"""),

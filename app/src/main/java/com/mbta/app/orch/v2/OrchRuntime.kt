@@ -687,7 +687,9 @@ class OrchRuntime(
             host.noticeError(folderId, "메인 답 형식 오류 — 이 묶음은 건너뜀")
             return true
         }
-        val outcome = lock.withLock { executeMainReplyLocked(parsed) }
+        // 승인은 사용자 글이 든 묶음에서만 인정 (워커 보고 같은 앱 안 글만으로는 위험한 단계를 실행하지 않음)
+        val userInBatch = batch.any { it.startsWith("[사용자]") }
+        val outcome = lock.withLock { executeMainReplyLocked(parsed, userInBatch) }
         return when (outcome) {
             is MainOutcome.Rejected -> {
                 // 거부된 액션이 있으면 말은 보이지 않고, 거부 알림으로 한 번만 다시 부른다
@@ -713,7 +715,7 @@ class OrchRuntime(
     }
 
     /** 액션 검증과 실행을 한 번에 (잠금 안에서 접근 중간에 다른 배분이 끼지 않게) */
-    private fun executeMainReplyLocked(reply: MainReply): MainOutcome {
+    private fun executeMainReplyLocked(reply: MainReply, userInBatch: Boolean): MainOutcome {
         if (reply.parseErrors.isNotEmpty()) return MainOutcome.Rejected(reply.parseErrors)
         val idMap = HashMap<Int, String>()
         var k = 0
@@ -723,7 +725,10 @@ class OrchRuntime(
                 idMap[i] = "t${taskSeq + k}"
             }
         }
-        val rejections = validateBatch(board.tasks, reply.actions) { idMap[it] ?: "t?" }
+        val rejections = validateBatch(board.tasks, reply.actions) { idMap[it] ?: "t?" } +
+            if (userInBatch) emptyList() else reply.actions.mapIndexedNotNull { i, act ->
+                if (act is MainAction.Approve) Rejection(i, "이번 묶음에 사용자 글이 없어 승인할 수 없음 (승인은 사용자가 말한 뒤에만)") else null
+            }
         if (rejections.isNotEmpty()) return MainOutcome.Rejected(rejections)
         taskSeq += k
         val approvedSteps = ArrayList<Pair<String, String>>()
