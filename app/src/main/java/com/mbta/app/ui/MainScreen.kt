@@ -1549,7 +1549,7 @@ fun MainScreen(
                                 id = "conn_${UUID.randomUUID()}",
                                 name = "내장 터미널",
                                 kind = ConnectionKind.TERMUX_CLI,
-                                endpointUrl = defaultEndpointFor(ConnectionKind.TERMUX_CLI),
+                                endpointUrl = com.mbta.app.model.defaultEndpointFor(ConnectionKind.TERMUX_CLI),
                                 enabled = true
                             )
                             connections = connections + created
@@ -1583,7 +1583,7 @@ fun MainScreen(
                                 id = "conn_${UUID.randomUUID()}",
                                 name = "내장 터미널",
                                 kind = ConnectionKind.TERMUX_CLI,
-                                endpointUrl = defaultEndpointFor(ConnectionKind.TERMUX_CLI),
+                                endpointUrl = com.mbta.app.model.defaultEndpointFor(ConnectionKind.TERMUX_CLI),
                                 enabled = true
                             )
                             connections = connections + created

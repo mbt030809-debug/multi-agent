@@ -85,6 +85,7 @@ import com.mbta.app.model.CustomSkill
 import com.mbta.app.model.RemoteMode
 import com.mbta.app.model.autoDetectConnection
 import com.mbta.app.model.availableModelsFor
+import com.mbta.app.model.bridgeKind
 import com.mbta.app.model.defaultEndpointFor
 import com.mbta.app.model.defaultModelFor
 import com.mbta.app.model.groupedByBrand
