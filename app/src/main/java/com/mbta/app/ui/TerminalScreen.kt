@@ -552,8 +552,8 @@ fun TerminalScreen(
                                 override fun logStackTraceWithMessage(tag: String?, message: String?, e: Exception?) {}
                                 override fun logStackTrace(tag: String?, e: Exception?) {}
                             })
-                            setTypeface(Typeface.MONOSPACE)
                             applyTextSize(this, fontSizeSp)
+                            setTypeface(Typeface.MONOSPACE)
                             terminalViewRef = this
                             TerminalManager.attachView(this)
                             requestFocus()

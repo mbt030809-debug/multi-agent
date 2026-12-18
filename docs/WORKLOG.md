@@ -6,6 +6,10 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-19 (0.8.72-test337, versionCode 464)
+
+- `ui/TerminalScreen.kt`: `TerminalView.setTypeface()` 호출 전 `setTextSize()`(`applyTextSize`)를 먼저 호출해 `TerminalRenderer`가 null인 상태에서 `mTextSize`를 읽다 발생하던 `NullPointerException` 수정.
+
 ## 2026-12-19 (0.8.72-test336, versionCode 463)
 
 - `ui/SettingsScreen.kt`: 연결 추가의 `로컬 CLI` 그룹에 `Claude Code`, `Antigravity`, `OpenCode`, `내장 터미널` 원탭 추가 버튼 직접 표시; 메인 상단바·사이드바의 터미널 버튼을 제거하고 설정 상단 `자주 쓰는 도구` 카드로 이동(메인 화면 UI 기존과 100% 동일 유지).
