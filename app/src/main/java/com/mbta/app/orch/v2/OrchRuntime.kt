@@ -1,5 +1,6 @@
 package com.mbta.app.orch.v2
 
+import com.mbta.app.chat.questionSignalOf
 import com.mbta.app.chat.v2.Incoming
 import com.mbta.app.chat.v2.NeedModelAction
 import com.mbta.app.chat.v2.OpenTask
@@ -117,6 +118,10 @@ class OrchRuntime(
     private var mainCalls = 0
     private var mainLastInput = 0L
     private var mainCli = ""
+    /** 아직 알리지 않은 메인의 마지막 답 (앱이 꺼져도 잃지 않게 메인 기록에 함께 저장) */
+    private var pendingAnswer = ""
+    /** 이미 알림에 반영한 대기·실패 작업 */
+    private val announcedBlocked = HashSet<String>()
     private var started = false
     /** 메인 호출이 실패해 늦춰 둔 재시도가 있음: 그때까지 메인을 다시 부르지 않음 (실패를 곧바로 되풀이해 사용량을 태우지 않게) */
     private var mainRetryScheduled = false
@@ -153,7 +158,9 @@ class OrchRuntime(
             board = r.board
             seq = maxOf(r.board.lastSeq, events.maxOfOrNull { it.seq } ?: 0L)
             taskSeq = board.tasks.keys.maxOfOrNull { numOf(it) } ?: 0
-            mainCli = store.meta(MAIN_META_KEY)?.cliSessionId.orEmpty()
+            val mainMeta = store.meta(MAIN_META_KEY)
+            mainCli = mainMeta?.cliSessionId.orEmpty()
+            pendingAnswer = mainMeta?.pendingAnswer.orEmpty()
             recent.addAll(store.recentChat(20))
             // 앱이 꺼지기 전에 메인에게 가지 못했거나 답을 받지 못한 줄을 대기열로 되살린다
             queueMain.addAll(store.pendingMain())
@@ -182,6 +189,7 @@ class OrchRuntime(
         }
         startWorkers()
         if (lock.withLock { queueMain.isNotEmpty() }) flushLater()
+        announceAnswer()
     }
 
     // ------------------------------------------------------------ 사용자 메시지 배분
@@ -418,6 +426,7 @@ class OrchRuntime(
         } finally {
             lock.withLock { running -= taskId }
             startWorkers()
+            announceAnswer()
         }
     }
 
@@ -575,6 +584,33 @@ class OrchRuntime(
         flushLater()
     }
 
+    // ------------------------------------------------------------ 답 알림
+
+    private fun writeMainMetaLocked() = store.writeMeta(MAIN_META_KEY, TaskMeta(cliSessionId = mainCli, pendingAnswer = pendingAnswer))
+
+    /**
+     * 알리지 않은 답이 있으면 알림. 메인이 처리 중이거나 돌고 있거나 곧 돌 작업(게이트·머지 포함)이 있으면 모두 끝날 때까지 미룸.
+     * 답이 질문이거나 새로 대기·실패한 작업이 있으면 미루지 않음
+     */
+    private suspend fun announceAnswer() {
+        val text = lock.withLock {
+            if (pendingAnswer.isEmpty()) return@withLock null
+            val blocked = board.tasks.values
+                .filter { it.state == TaskState.WAITING_USER || it.state == TaskState.WAITING_APPROVAL || it.state == TaskState.FAILED }
+                .map { "${it.id}:${it.state}:${it.generation}" }
+            val working = mainBusy || mainRetryScheduled || mainPausedOnDelay || queueMain.isNotEmpty() || inflightMain.isNotEmpty() ||
+                approvedRunning.isNotEmpty() || running.isNotEmpty() || board.mergeQueue.entries.isNotEmpty() ||
+                board.tasks.values.any { it.state == TaskState.RUNNING || it.state == TaskState.RETRYING || it.state == TaskState.QUEUED }
+            if (working && announcedBlocked.containsAll(blocked) && questionSignalOf(pendingAnswer) == null) return@withLock null
+            announcedBlocked.addAll(blocked)
+            pendingAnswer.also {
+                pendingAnswer = ""
+                writeMainMetaLocked()
+            }
+        } ?: return
+        host.answerReady(folderId, text)
+    }
+
     // ------------------------------------------------------------ 메인 호출
 
     private fun flushLater() {
@@ -624,6 +660,7 @@ class OrchRuntime(
         }
         // 메인 액션(start_task·approve 등)으로 생긴 queued 작업을 실행 슬롯에 올린다
         startWorkers()
+        announceAnswer()
     }
 
     /** 메인 호출 한 번. true 면 다음 묶음을 계속, false 면 오류로 묶음을 되돌리고 나중에 다시 */
@@ -687,7 +724,7 @@ class OrchRuntime(
                 mainLastInput = 0L
                 mainCli = ""
             }
-            store.writeMeta(MAIN_META_KEY, TaskMeta(cliSessionId = mainCli))
+            writeMainMetaLocked()
         }
         res.conversationUrl?.let { host.saveMainWebUrl(folderId, it) }
         val parsed = reply
@@ -714,7 +751,11 @@ class OrchRuntime(
                 for ((taskId, step) in outcome.approved) scope.launch { runApprovedStep(taskId, step) }
                 if (parsed.say.isNotBlank()) {
                     host.appendAssistant(folderId, parsed.say)
-                    lock.withLock { recent.add("메인: ${parsed.say}") }
+                    lock.withLock {
+                        recent.add("메인: ${parsed.say}")
+                        pendingAnswer = parsed.say
+                        writeMainMetaLocked()
+                    }
                     store.appendChat("메인: ${parsed.say}")
                 }
                 true
@@ -905,7 +946,10 @@ class OrchRuntime(
                 applied to (applied && wasRunning)
             }
             if (shouldCancelBridge) runCatching { worker.cancel(taskId) }
-            if (moved) startWorkers()
+            if (moved) {
+                startWorkers()
+                announceAnswer()
+            }
         }
     }
 
@@ -925,6 +969,7 @@ class OrchRuntime(
             if (cancelled) {
                 runCatching { worker.cancel(taskId) }
                 startWorkers()
+                announceAnswer()
             }
         }
     }
@@ -947,6 +992,8 @@ class OrchRuntime(
                 queueMain.clear()
                 inflightMain = emptyList()
                 persistPendingLocked()
+                pendingAnswer = ""
+                writeMainMetaLocked()
                 mainPausedOnDelay = false
                 mainRetryScheduled = false
                 mainRetryJob?.cancel()

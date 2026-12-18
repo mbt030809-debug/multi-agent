@@ -87,13 +87,6 @@ internal fun parseAskMarker(raw: String, index: Int = 0): DetectedQuestion? {
     }.getOrNull()
 }
 
-/**
- * 알림·상태 마크(?)에 쓰는 질문 신호: AI 가 구조화해서 보낸 <<ASK>> 마커의 선택지뿐 (브리지가 AskUserQuestion 도구 호출을 이 마커로 넘김).
- * 글 모양(물음표·번호 목록·권한 문구)으로 추측하지 않는다. 웹 질문 카드는 사이트 화면 신호(webQuestion)로 따로 받음
- */
-internal fun questionSignalOptions(content: String): List<String> =
-    parseAskMarker(content)?.takeIf { !it.webCard }?.options.orEmpty()
-
 internal fun detectQuickReplies(rawContent: String, structuredOnly: Boolean = false): List<String> =
     detectQuestionPrompt(rawContent, structuredOnly)?.options ?: emptyList()
 

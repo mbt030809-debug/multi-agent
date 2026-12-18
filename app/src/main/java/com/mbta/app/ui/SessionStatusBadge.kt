@@ -109,8 +109,8 @@ internal fun hasPendingQuestion(sess: AgentSession, isWorking: Boolean, webQuest
     val last = sess.messages.lastOrNull() ?: return false
     if (QuestionDismissals.contains(last.id)) return false
     if (last.role != MessageRole.ASSISTANT || last.isError) return false
-    // 글 모양으로 추측하지 않음: 구조화된 <<ASK>> 마커만 (웹 질문 카드는 webQuestion 신호)
-    return com.mbta.app.chat.questionSignalOptions(last.content).isNotEmpty()
+    // 알림과 같은 판정: <<ASK>>·A2UI 질문 (웹 질문 카드는 webQuestion 신호)
+    return com.mbta.app.chat.questionSignalOf(last.content) != null
 }
 
 /** 세션 상태 마크(배경 없이 색을 마크에 넣음): 진행중(파랑 회전 화살표) / 오류(빨강 !) / 질문(주황 ?) / 완료 미확인(초록 체크) / 확인함(회색 초승달) */

@@ -17,6 +17,8 @@ data class TaskMeta(
     val scopeGlobs: List<String> = emptyList(),
     val sharedResources: Set<ResourceTag> = emptySet(),
     val role: String = "",
+    /** 메인 기록 전용: 말풍선은 붙었지만 작업이 남아 아직 알리지 않은 메인의 답 */
+    val pendingAnswer: String = "",
 )
 
 /**

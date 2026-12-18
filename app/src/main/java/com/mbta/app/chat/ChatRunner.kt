@@ -172,12 +172,23 @@ class ChatRunner(
         setQueue(sessionId, queueOf(sessionId) + textRaw.trim())
     }
 
+    private fun notify(sessionId: String, n: AnswerNotice) =
+        env.notifyEvent(sessionId, n.title, n.body, n.urgent, n.actions)
+
+    /** 새 질문 카드를 반영하고 알림 (같은 카드를 다시 읽으면 알리지 않음) */
+    private fun showWebQuestion(sessionId: String, conn: AiConnection, card: String) {
+        if (state.webQuestionMap[sessionId] == card) return
+        state.webQuestionMap[sessionId] = card
+        notify(sessionId, webQuestionNotice(conn.labelIn(env.connectionList()), card))
+    }
+
     /** 보내는 중이 아닐 때 읽은 질문 카드를 반영. 질문이 끝나면 보관한 글을 보냄 */
     fun onWebQuestion(sessionId: String, card: String?) {
         val before = state.webQuestionMap[sessionId]
         if (card == before) return
         if (card != null) {
-            state.webQuestionMap[sessionId] = card
+            val conn = repo.sessions.find { it.id == sessionId }?.let { s -> env.enabledConnections().find { it.id == s.connectionId } }
+            if (conn != null) showWebQuestion(sessionId, conn, card) else state.webQuestionMap[sessionId] = card
             return
         }
         state.webQuestionMap.remove(sessionId)
@@ -328,7 +339,7 @@ class ChatRunner(
             }
 
             override fun onQuestion(json: String?) {
-                if (json == null) state.webQuestionMap.remove(session.id) else state.webQuestionMap[session.id] = json
+                if (json == null) state.webQuestionMap.remove(session.id) else showWebQuestion(session.id, targetConn, json)
             }
 
             override fun onNotice(message: String, long: Boolean) = env.toast(message, long)
@@ -339,11 +350,10 @@ class ChatRunner(
             }
         }
 
-        fun quickRepliesOf(content: String) = questionSignalOptions(content)
-
-        fun notifyAnswered(content: String, replies: List<String>) {
-            val n = answerNotice(targetConn.labelIn(env.connectionList()), content, replies)
-            env.notifyEvent(session.id, n.title, n.body, n.urgent, n.actions)
+        fun notifyAnswered(content: String) {
+            // 웹 질문 카드가 떠 있으면 카드가 뜰 때 질문 알림을 이미 보냄
+            if (state.webQuestionMap[session.id] != null) return
+            notify(session.id, answerNotice(targetConn.labelIn(env.connectionList()), content))
         }
 
         /** 답의 위키 기록 줄을 처리하고, 답 전체가 `[[WIKI: 검색어]]` 면 찾아서 결과를 다음 글로 보냄. 조회를 시작했으면 true */
@@ -414,7 +424,7 @@ class ChatRunner(
                 // 오류여도 대기열은 이어 보냄(API·CLI 와 같게). 다만 미룬 오류(답 이어받는 중)는 그 답을 다시 읽을 때까지 기다림:
                 // 다음 글을 보내면 이어받는 자리가 마지막 글이 아니게 되어 다시 읽히지 않음
                 if (!deferError) {
-                    env.notifyEvent(session.id, "❌ ${targetConn.labelIn(env.connectionList())} 작업 오류", error.take(140), true, emptyList())
+                    notify(session.id, errorNotice(targetConn.labelIn(env.connectionList()), error))
                     sendNextQueued()
                 }
                 return
@@ -423,8 +433,7 @@ class ChatRunner(
             if (!env.isSessionInView(session.id)) state.unreadDoneSessions[session.id] = true
             if (handleWiki(answer)) return
             maybeAutoAssignRole(session.id, targetConn, text)
-            val replies = quickRepliesOf(answer)
-            notifyAnswered(answer, replies)
+            notifyAnswered(answer)
             // 응답이 끝나면 대기 큐의 다음 메시지를 바로 보냄. 글 모양으로 질문을 추측해 보류하지 않음
             // (웹에 질문 카드가 실제로 떠 있으면 send 가 대기열에 다시 보관함)
             sendNextQueued()
@@ -481,9 +490,9 @@ class ChatRunner(
             } else if (error == null) {
                 if (handleWiki(reply.text)) return
                 maybeAutoAssignRole(session.id, targetConn, text)
-                notifyAnswered(assistantMsg.content, quickRepliesOf(assistantMsg.content))
+                notifyAnswered(assistantMsg.content)
             } else if (!deferError) {
-                env.notifyEvent(session.id, "❌ ${targetConn.labelIn(env.connectionList())} 작업 오류", error.take(140), true, listOf("Keep going"))
+                notify(session.id, errorNotice(targetConn.labelIn(env.connectionList()), error))
             }
             // 미룬 오류는 요청 ID 로 다시 붙어 답을 받을 수 있으므로 대기열을 보내지 않음 (보내면 새 요청 ID 가 덮어 되받지 못함).
             // 다시 붙어 답을 받으면(reattach) 그때 대기열을 이어 보냄
@@ -702,10 +711,9 @@ class ChatRunner(
             if (error == null && !emptyReply && limitNotice == null) {
                 env.recordReplyUsage(conn, reply)
                 if (!env.isSessionInView(session.id)) state.unreadDoneSessions[session.id] = true
-                val n = answerNotice(displayName, shown, questionSignalOptions(shown))
-                env.notifyEvent(session.id, n.title, n.body, n.urgent, n.actions)
+                notify(session.id, answerNotice(displayName, shown))
             } else {
-                env.notifyEvent(session.id, "❌ $displayName 작업 오류", shown.take(140), true, emptyList())
+                notify(session.id, errorNotice(displayName, shown))
             }
             sendNextInQueue(session.id, conn)
         }

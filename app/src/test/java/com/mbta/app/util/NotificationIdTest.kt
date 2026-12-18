@@ -18,10 +18,10 @@ class NotificationIdTest {
     fun requestCodesOfDifferentNotificationsNeverOverlap() {
         // 이웃한 번호들의 본문·버튼 요청 코드가 모두 다름 (예전: 번호 n 의 버튼 n*10+1 == 번호 n*10+1 의 본문)
         val codes = (FIRST_NOTIF_ID until FIRST_NOTIF_ID + 2000).flatMap { id ->
-            listOf(notifBodyRequestCode(id), notifActionRequestCode(id, 0), notifActionRequestCode(id, 1))
+            listOf(notifBodyRequestCode(id), notifActionRequestCode(id, 0), notifActionRequestCode(id, 1), notifActionRequestCode(id, 2))
         }
         assertEquals(codes.size, codes.toSet().size)
-        assertTrue(notifActionRequestCode(LAST_NOTIF_ID, 1) > 0)
+        assertTrue(notifActionRequestCode(LAST_NOTIF_ID, 2) > 0)
         assertTrue(codes.none { it == 0 }) // 백그라운드 실행 알림의 요청 코드 0 과도 안 겹침
     }
 }

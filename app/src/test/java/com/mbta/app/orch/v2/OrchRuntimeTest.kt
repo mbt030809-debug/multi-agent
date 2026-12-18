@@ -47,6 +47,8 @@ private class FakeHost : OrchV2Host {
     override fun session(folderSessionId: String): AgentSession? = null
     override fun appendUser(folderSessionId: String, text: String) {}
     override fun appendAssistant(folderSessionId: String, text: String) { assistant.add(text) }
+    val ready = Collections.synchronizedList(ArrayList<String>())
+    override fun answerReady(folderSessionId: String, text: String) { ready.add(text) }
     override fun notice(folderSessionId: String, text: String) { notices.add(text) }
     override fun saveMainWebUrl(folderSessionId: String, url: String) {}
 }
@@ -128,6 +130,35 @@ private class Rig(
 }
 
 class OrchRuntimeTest {
+    @Test
+    fun answerIsAnnouncedOnceAfterAllWorkEnds(): Unit = runBlocking {
+        val rig = Rig(main = FakeMain(ArrayDeque(listOf(mainSay("워커에게 맡겼습니다"), mainSay("모두 끝났습니다")))))
+        val hold = CompletableDeferred<Unit>()
+        rig.worker.gateAll = hold
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("/new 파일 정리")
+        waitUntil { rig.worker.prompts.size == 1 }
+        rt.onUserMessage("어떻게 나눠서 할지 알려 줘")
+        waitUntil { "워커에게 맡겼습니다" in rig.host.assistant && !rt.uiBoardSnapshot().mainBusy }
+        assertTrue(rig.host.ready.isEmpty())
+        hold.complete(Unit)
+        waitUntil { rig.host.ready.isNotEmpty() && !rt.isActive() }
+        assertEquals(listOf("모두 끝났습니다"), rig.host.ready.toList())
+    }
+
+    @Test
+    fun unannouncedAnswerSurvivesRestartAndIsSentOnce(): Unit = runBlocking {
+        val store = MemStore()
+        store.writeMeta(MAIN_META_KEY, TaskMeta(pendingAnswer = "끝났습니다"))
+        val first = Rig(store = store)
+        first.runtime().start()
+        assertEquals(listOf("끝났습니다"), first.host.ready.toList())
+        val second = Rig(store = store)
+        second.runtime().start()
+        assertTrue(second.host.ready.isEmpty())
+    }
+
     @Test
     fun newMessageStartsWorkerWithoutCallingMain(): Unit = runBlocking {
         val rig = Rig(worker = FakeWorker(ArrayDeque()))

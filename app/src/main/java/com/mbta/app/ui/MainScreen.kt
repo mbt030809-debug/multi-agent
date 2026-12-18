@@ -167,6 +167,9 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import java.util.UUID
 
+/** 앱이 아직 할 일이 남은 v2 작업 상태 */
+private val V2_WORKING_STATES = setOf("RUNNING", "RETRYING", "QUEUED")
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScreen(
@@ -178,9 +181,9 @@ fun MainScreen(
     onRecordTokens: (connectionId: String, kind: ConnectionKind, inTok: Long, outTok: Long) -> Unit,
     onResetAgentTokens: (String) -> Unit,
     onResetAllTokens: () -> Unit,
-    onNotifyEvent: (sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) -> Unit = { _, _, _, _, _ -> },
+    onNotifyEvent: (sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>, messageId: String) -> Unit = { _, _, _, _, _, _ -> },
     pendingNotifSessionId: String? = null,
-    pendingNotifReply: Pair<String, String>? = null,
+    pendingNotifReply: NotificationReply? = null,
     onConsumeNotifAction: () -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
@@ -431,6 +434,9 @@ fun MainScreen(
 
     val latestOnRecordTokens by rememberUpdatedState(onRecordTokens)
     val latestOnNotifyEvent by rememberUpdatedState(onNotifyEvent)
+    // 알림 버튼이 지난 것인지 가리도록, 알릴 때 마지막이던 메시지를 같이 넘김
+    fun emitNotify(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) =
+        latestOnNotifyEvent(sessionId, title, body, isUrgent, actions, sessionRepo.sessions.firstOrNull { it.id == sessionId }?.messages?.lastOrNull()?.id.orEmpty())
 
     /** 답 하나의 토큰 사용량과 한도 표시를 반영 */
     fun recordUsage(conn: AiConnection, reply: AgentReply) {
@@ -522,18 +528,21 @@ fun MainScreen(
                 sessionRepo.updateSession(folderSessionId) { s ->
                     s.copy(messages = s.messages + com.mbta.app.model.ChatMessage(id = "msg_${java.util.UUID.randomUUID()}", role = com.mbta.app.model.MessageRole.ASSISTANT, content = text))
                 }
+            }
+            override fun answerReady(folderSessionId: String, text: String) {
                 // 출구는 일반 대화와 같은 하나: 안 보고 있으면 새 결과 표시, 백그라운드면 알림 (완료 ✅ / 질문 ❓)
                 val s = session(folderSessionId) ?: return
                 if (!folderMainInView(s)) unreadDoneSessions[folderSessionId] = true
                 val conn = connections.firstOrNull { it.id == s.connectionId }
-                val n = com.mbta.app.chat.answerNotice(conn?.labelIn(connections) ?: "오케", text, com.mbta.app.chat.detectQuickReplies(text, structuredOnly = true))
-                latestOnNotifyEvent(folderSessionId, n.title, n.body, n.urgent, n.actions)
+                val n = com.mbta.app.chat.answerNotice(conn?.labelIn(connections) ?: "오케", text)
+                emitNotify(folderSessionId, n.title, n.body, n.urgent, n.actions)
             }
             override fun noticeError(folderSessionId: String, text: String) {
                 sessionRepo.updateSession(folderSessionId) { s ->
                     s.copy(messages = s.messages + com.mbta.app.model.ChatMessage(id = "msg_${java.util.UUID.randomUUID()}", role = com.mbta.app.model.MessageRole.ASSISTANT, content = text, agentName = "오케", isError = true))
                 }
-                latestOnNotifyEvent(folderSessionId, "❌ 오케 작업 오류", text.take(140), true, emptyList())
+                val n = com.mbta.app.chat.errorNotice("오케", text)
+                emitNotify(folderSessionId, n.title, n.body, n.urgent, n.actions)
             }
             override fun notice(folderSessionId: String, text: String) {
                 sessionRepo.updateSession(folderSessionId) { s ->
@@ -601,7 +610,7 @@ fun MainScreen(
             override fun isAppForeground(): Boolean = isAppForegroundState
             override fun toast(message: String, long: Boolean) = showToast(message, long)
             override fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) =
-                latestOnNotifyEvent(sessionId, title, body, isUrgent, actions)
+                emitNotify(sessionId, title, body, isUrgent, actions)
             override fun recordReplyUsage(conn: AiConnection, reply: AgentReply) = recordUsage(conn, reply)
             override fun quotaPercentOf(conn: AiConnection): Int? = tokenUsageMap[conn.id]?.let { u ->
                 if (u.quotaResetFiveHourMs > 0L && System.currentTimeMillis() >= u.quotaResetFiveHourMs) null else u.quotaPercent
@@ -640,7 +649,7 @@ fun MainScreen(
         orchV2Tick
         if (sess == null || !sess.isFolderMain) return false
         val snap = orchV2Engine.uiBoardSnapshot(sess.id) ?: return false
-        return snap.mainBusy || snap.lanes.any { it.stateName == "RUNNING" }
+        return snap.mainBusy || snap.mergeQueueTaskIds.isNotEmpty() || snap.lanes.any { it.stateName in V2_WORKING_STATES }
     }
     DisposableEffect(context) {
         val prefs = com.mbta.app.data.AppPrefs.uiPrefs(context)
@@ -1108,8 +1117,18 @@ fun MainScreen(
         expandedFolderKey = syncedExpandedFolder(expandedFolderKey, activeFolderKey, cur?.id, groups)
     }
 
+    fun retryLastInSession(session: AgentSession, conn: AiConnection) {
+        val lastUserIdx = session.messages.indexOfLast { it.role == MessageRole.USER }
+        if (lastUserIdx == -1) return
+        val lastPrompt = session.messages[lastUserIdx].content
+        val trimmed = session.messages.take(lastUserIdx)
+        val cleaned = session.copy(messages = trimmed)
+        sessionRepo.update { list -> list.map { if (it.id == session.id) cleaned else it } }
+        chatRunner.send(cleaned, conn, lastPrompt)
+    }
+
     /** 알림을 눌렀을 때: 그 세션을 열고, 알림 버튼 답이 있으면 바로 보냄 */
-    fun applyNotificationAction(targetSid: String, replyText: String?) {
+    fun applyNotificationAction(targetSid: String, action: NotificationReply?) {
         val targetSess = sessions.find { it.id == targetSid } ?: return
         // 오케 폴더의 메인·서브 알림은 메인창을 엶 (버튼 답은 아래에서 그 세션으로 보냄)
         val folder = notificationFolderKey(targetSess.id, sessions)
@@ -1122,8 +1141,14 @@ fun MainScreen(
             store.saveActiveSessionId(targetSess.id)
         }
         unreadDoneSessions.remove(targetSess.id)
-        if (replyText.isNullOrBlank()) return
+        val replyText = action?.reply ?: return
         val targetConn = connections.find { it.id == targetSess.connectionId } ?: return
+        val working = isSessionWorking(targetSess, sendingMap[targetSess.id] == true) || activeJobs[targetSess.id] != null || isV2Busy(targetSess)
+        if (!com.mbta.app.chat.canRunNoticeAction(targetSess, action.messageId, replyText, working)) return
+        if (replyText == com.mbta.app.chat.RETRY_REPLY) {
+            retryLastInSession(targetSess, targetConn)
+            return
+        }
         val isPermChoice = replyText in setOf("허용", "허용 안 함", "항상 허용", "거부")
         if (isPermChoice && targetConn.usesHiddenWebBridge()) {
             gateway.clickWebActionButton(com.mbta.app.model.webSessionKey(targetConn.id, targetSess.id), replyText) { clicked ->
@@ -1136,9 +1161,9 @@ fun MainScreen(
 
     // 앱이 이미 떠 있을 때는 화면이 앞으로 오기를 기다리지 않고 알림 버튼 답을 바로 처리 (화면이 멈춰 있으면 화면을 열 때까지 안 보내지던 문제)
     // 처음 그릴 때의 함수를 붙잡지 않게 늘 마지막으로 그린 화면의 함수를 부름
-    val latestNotificationAction by rememberUpdatedState<(String, String?) -> Unit> { sid, reply -> applyNotificationAction(sid, reply) }
+    val latestNotificationAction by rememberUpdatedState<(String, NotificationReply?) -> Unit> { sid, action -> applyNotificationAction(sid, action) }
     DisposableEffect(Unit) {
-        NotificationActionBridge.handler = { sid, reply -> latestNotificationAction(sid, reply) }
+        NotificationActionBridge.handler = { sid, action -> latestNotificationAction(sid, action) }
         onDispose { NotificationActionBridge.handler = null }
     }
 
@@ -1146,7 +1171,7 @@ fun MainScreen(
     LaunchedEffect(pendingNotifSessionId, pendingNotifReply) {
         val targetSid = pendingNotifSessionId ?: return@LaunchedEffect
         val replyPair = pendingNotifReply
-        applyNotificationAction(targetSid, replyPair?.takeIf { it.first == targetSid }?.second)
+        applyNotificationAction(targetSid, replyPair?.takeIf { it.sessionId == targetSid })
         onConsumeNotifAction()
     }
 
@@ -1341,16 +1366,6 @@ fun MainScreen(
                 nextDelay = pollViewed()
             }
         }
-    }
-
-    fun retryLastInSession(session: AgentSession, conn: AiConnection) {
-        val lastUserIdx = session.messages.indexOfLast { it.role == MessageRole.USER }
-        if (lastUserIdx == -1) return
-        val lastPrompt = session.messages[lastUserIdx].content
-        val trimmed = session.messages.take(lastUserIdx)
-        val cleaned = session.copy(messages = trimmed)
-        sessionRepo.update { list -> list.map { if (it.id == session.id) cleaned else it } }
-        chatRunner.send(cleaned, conn, lastPrompt)
     }
 
     /** 멈춘 요청을 중지한 뒤 마지막 사용자 메시지를 다시 보냄 */
@@ -1690,7 +1705,7 @@ fun MainScreen(
                                                         folderMain?.let { orchV2Engine.uiBoardSnapshot(it.id) }
                                                     }
                                                     val laneKinds = v2Snap?.lanes.orEmpty().map { laneBadgeKind(it.stateName) }
-                                                    val v2Working = v2Snap != null && (v2Snap.mainBusy || SessionBadgeKind.WORKING in laneKinds)
+                                                    val v2Working = v2Snap != null && (v2Snap.mainBusy || v2Snap.mergeQueueTaskIds.isNotEmpty() || v2Snap.lanes.any { it.stateName in V2_WORKING_STATES })
                                                     val v2Error = SessionBadgeKind.ERROR in laneKinds
                                                     val v2Question = SessionBadgeKind.QUESTION in laneKinds
                                                     OrchFolderStatusBadge(

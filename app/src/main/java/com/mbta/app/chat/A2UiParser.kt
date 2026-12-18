@@ -98,6 +98,15 @@ object A2UiParser {
         }
     }
 
+    /** 본문의 A2UI 코드 블록들을 순서대로 파싱 */
+    fun surfacesIn(text: String): List<A2UiSurface> {
+        if (!text.contains("```")) return emptyList()
+        return codeFencePattern.findAll(text).mapNotNull { m ->
+            val body = m.groupValues[2].trimEnd()
+            if (isA2UiBlock(m.groupValues[1].ifBlank { "code" }, body)) parse(body) else null
+        }.toList()
+    }
+
     /**
      * 구형 <<ASK>>{json}<</ASK>> 마커를 네이티브 A2UI v1.0 JSON 카드로 변환한다.
      * 웹뷰 전용 질문 카드(web=true)나 유효하지 않은 마커면 null 을 반환한다.
@@ -616,26 +625,22 @@ object A2UiParser {
         return cur
     }
 
-    /** 중첩 맵은 제자리에서 고치지 않고 복사한다. 그래야 최상위 값이 바뀌어 Compose 상태 맵이 화면을 다시 그린다. */
-    @Suppress("UNCHECKED_CAST")
+    /**
+     * 중첩 맵은 복사본에 값을 다 쓴 뒤 최상위에 한 번만 넣는다.
+     * Compose 상태 맵은 내용이 같은(==) 새 값을 버리므로, 복사본을 먼저 넣고 나중에 고치면 두 번째 입력부터 사라진다.
+     */
     fun setPath(model: MutableMap<String, Any?>, path: String, newValue: Any?) {
         val parts = path.trim().trimStart('/').split('/').filter { it.isNotEmpty() }
         if (parts.isEmpty()) return
-        if (parts.size == 1) {
-            model[parts[0]] = newValue
-            return
-        }
-        var cur: MutableMap<String, Any?> = model
-        for (i in 0 until parts.lastIndex) {
-            val key = parts[i]
-            val existing = cur[key]
-            val next = when (existing) {
-                is Map<*, *> -> LinkedHashMap(existing as Map<String, Any?>).also { cur[key] = it }
-                else -> LinkedHashMap<String, Any?>().also { cur[key] = it }
-            }
-            cur = next
-        }
-        cur[parts.last()] = newValue
+        model[parts[0]] = withPath(model[parts[0]], parts.drop(1), newValue)
+    }
+
+    private fun withPath(node: Any?, parts: List<String>, newValue: Any?): Any? {
+        if (parts.isEmpty()) return newValue
+        val copy = LinkedHashMap<String, Any?>()
+        (node as? Map<*, *>)?.forEach { (k, v) -> if (k is String) copy[k] = v }
+        copy[parts[0]] = withPath(copy[parts[0]], parts.drop(1), newValue)
+        return copy
     }
 
     /** 질문 선택지 버튼(ask_select)은 하나를 누른 뒤부터 누른 것만 강조한다. 그 밖에는 원래 variant. */

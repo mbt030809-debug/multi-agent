@@ -1,5 +1,6 @@
 package com.mbta.app.chat
 
+import androidx.compose.runtime.mutableStateMapOf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -7,6 +8,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class A2UiParserTest {
+
+    @Test
+    fun setPathKeepsLaterNestedWritesInComposeStateMap() {
+        val model = mutableStateMapOf<String, Any?>()
+        A2UiParser.setPath(model, "/term/how", listOf("a"))
+        A2UiParser.setPath(model, "/term/move", listOf("x"))
+        A2UiParser.setPath(model, "/term/move", listOf("x", "y"))
+        A2UiParser.setPath(model, "/term/note", "메")
+        A2UiParser.setPath(model, "/term/note", "메모")
+        A2UiParser.setPath(model, "/term/how", listOf("b"))
+        assertEquals(listOf("b"), A2UiParser.resolvePath(model, "/term/how"))
+        assertEquals(listOf("x", "y"), A2UiParser.resolvePath(model, "/term/move"))
+        assertEquals("메모", A2UiParser.resolvePath(model, "/term/note"))
+    }
 
     @Test
     fun setPathReplacesNestedMapsInsteadOfMutating() {

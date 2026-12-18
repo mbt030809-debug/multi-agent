@@ -34,7 +34,7 @@ class MainActivity : ComponentActivity() {
     private var themeMode by mutableStateOf(AppThemeMode.DARK)
     private var isAppInForeground = true
     private var pendingNotifSessionId by mutableStateOf<String?>(null)
-    private var pendingNotifReply by mutableStateOf<Pair<String, String>?>(null)
+    private var pendingNotifReply by mutableStateOf<com.mbta.app.ui.NotificationReply?>(null)
     /** 오류 화면만 띄우고 앱 본체를 시작하지 않았는지. 이때 받은 알림 인텐트는 처리하지 않고 '다시 시작' 뒤에 처리함 */
     private var showingCrashScreen = false
 
@@ -44,20 +44,22 @@ class MainActivity : ComponentActivity() {
         if (notifId > 0) NotificationHelper.cancel(this, notifId)
         val sid = intent.getStringExtra(NotificationHelper.EXTRA_SESSION_ID)
         val quickReply = intent.getStringExtra(NotificationHelper.EXTRA_QUICK_REPLY)
+        // 버튼은 알림당 한 번만 (연속 탭·인텐트 재전달에도 같은 글이 두 번 가지 않게)
+        val action = if (sid.isNullOrBlank() || quickReply.isNullOrBlank()) null else {
+            NotificationHelper.consumeAction(this, notifId, sid)?.let { com.mbta.app.ui.NotificationReply(sid, quickReply, it) }
+        }
         // 화면이 이미 있으면 앞으로 오기를 기다리지 않고 바로 처리 (앞으로 못 오는 상태에서도 답이 전송되도록)
         val live = com.mbta.app.ui.NotificationActionBridge.handler
         if (!sid.isNullOrBlank() && live != null) {
             intent.removeExtra(NotificationHelper.EXTRA_SESSION_ID)
             intent.removeExtra(NotificationHelper.EXTRA_QUICK_REPLY)
             intent.removeExtra(NotificationHelper.EXTRA_NOTIF_ID)
-            live(sid, quickReply)
+            live(sid, action)
             return
         }
         if (!sid.isNullOrBlank()) {
             pendingNotifSessionId = sid
-            if (!quickReply.isNullOrBlank()) {
-                pendingNotifReply = sid to quickReply
-            }
+            if (action != null) pendingNotifReply = action
             intent.removeExtra(NotificationHelper.EXTRA_SESSION_ID)
             intent.removeExtra(NotificationHelper.EXTRA_QUICK_REPLY)
             intent.removeExtra(NotificationHelper.EXTRA_NOTIF_ID)
@@ -204,9 +206,9 @@ class MainActivity : ComponentActivity() {
                         tokenUsageMap.clear()
                         store.saveTokenUsage(emptyMap())
                     },
-                    onNotifyEvent = { sessionId, title, body, isUrgent, actions ->
+                    onNotifyEvent = { sessionId, title, body, isUrgent, actions, messageId ->
                         if (!isAppInForeground) {
-                            NotificationHelper.notifyEvent(this, sessionId, title, body, isUrgent, actions)
+                            NotificationHelper.notifyEvent(this, sessionId, title, body, isUrgent, actions, messageId)
                         }
                     },
                     pendingNotifSessionId = pendingNotifSessionId,

@@ -75,6 +75,8 @@ interface OrchV2Host {
     fun session(folderSessionId: String): AgentSession?
     fun appendUser(folderSessionId: String, text: String)
     fun appendAssistant(folderSessionId: String, text: String)
+    /** 메인의 답을 알릴 때(완료·질문 알림, 새 결과 표시). 작업이 남아 있는 동안의 중간 답은 부르지 않고 모두 끝난 뒤 한 번 부름 */
+    fun answerReady(folderSessionId: String, text: String) {}
     /** 고정 문구 알림만 (생성 문장 아님) */
     fun notice(folderSessionId: String, text: String)
     /** 사용자 조치가 필요한 고정 문구 오류 (오류 마크 ! 와 알림이 붙음). 기본은 일반 알림과 같음 */
