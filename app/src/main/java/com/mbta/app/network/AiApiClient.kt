@@ -170,6 +170,10 @@ object AiApiClient {
             when (connection.kind) {
                 ConnectionKind.REMOTE_CONTROL -> {
                     val kind = connection.bridgeKind()
+                    if (com.mbta.app.terminal.DirectCliClient.isReady()) {
+                        val direct = com.mbta.app.terminal.DirectCliClient.fetchModels(kind)
+                        return@withContext direct.ifEmpty { fallback }
+                    }
                     val forceQuery = if (forceRefresh) "&force=1" else ""
                     val req = Request.Builder().url("${GitBridgeClient.BASE_URL}/models?kind=$kind$forceQuery").get().build()
                     client.newCall(req).await().use { resp ->
@@ -544,6 +548,10 @@ object AiApiClient {
         connection: AiConnection,
         command: String
     ): AiReply {
+        if (com.mbta.app.terminal.DirectCliClient.isReady()) {
+            val r = com.mbta.app.terminal.DirectCliClient.runShell(command)
+            return AiReply(text = r.text, error = r.error)
+        }
         val url = connection.endpointUrl.ifBlank { defaultEndpointFor(ConnectionKind.TERMUX_CLI) }
         val payload = buildJsonObject {
             put("command", JsonPrimitive(command))
@@ -606,11 +614,38 @@ object AiApiClient {
         val isLocalBridge = (lowerUrl.contains("127.0.0.1:8765/agy") || lowerUrl.contains("127.0.0.1:8765/claude") ||
             lowerUrl.contains("127.0.0.1:8765/opencode") ||
             lowerUrl.contains("localhost:8765/agy") || lowerUrl.contains("localhost:8765/claude") ||
-            lowerUrl.contains("localhost:8765/opencode"))
+            lowerUrl.contains("localhost:8765/opencode") ||
+            lowerUrl.startsWith("local://"))
         val bridgeEndpoint = when {
-            lowerUrl.contains("/opencode") -> "/opencode"
-            lowerUrl.contains("/claude") -> "/claude"
+            lowerUrl.contains("opencode") -> "/opencode"
+            lowerUrl.contains("claude") -> "/claude"
             else -> "/agy"
+        }
+        // 브릿지 서버 없이 앱 내장 리눅스 환경에서 claude · opencode · agy CLI 를 직접 원클릭 실행
+        if (isLocalBridge) {
+            val directKind = bridgeEndpoint.removePrefix("/")
+            val directRes = com.mbta.app.terminal.DirectCliClient.runAgent(
+                kind = directKind,
+                prompt = prompt,
+                model = connection.model,
+                effort = effort,
+                cwd = cwd,
+                sessionId = sessionId,
+                cliSessionId = resumeCliId,
+                systemPrompt = systemPrompt,
+                skipPermissions = skipPermissions,
+                permissionMode = connection.permissionMode,
+                noShip = noShip,
+                newConversation = newConversation
+            )
+            return AiReply(
+                text = directRes.text,
+                error = directRes.error,
+                inputTokens = directRes.inputTokens,
+                outputTokens = directRes.outputTokens,
+                servedModel = directRes.servedModel,
+                cliSessionId = directRes.cliSessionId
+            )
         }
         val payload = buildJsonObject {
             put("prompt", JsonPrimitive(prompt))

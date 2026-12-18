@@ -6,6 +6,13 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-18 (0.8.72-test333, versionCode 460)
+
+- 브릿지·리모트 서버 없이 앱이 직접 Claude Code(`claude`) · OpenCode(`opencode`) · Antigravity(`agy`) · Bash CLI 를 실행하는 `terminal/DirectCliClient.kt` 및 스트림 파서 단위 테스트 `DirectCliClientTest.kt` 추가.
+- `network/AiApiClient.kt`, `network/GitBridgeClient.kt`: 로컬 브릿지(`/claude`, `/opencode`, `/agy`) 및 `TERMUX_CLI` 요청·모델 조회·실시간 진행 줄·취소·파일 업로드를 `DirectCliClient` 직접 실행으로 연결.
+- `ui/ReconnectBar.kt`: 내장 리눅스 준비 시 불필요한 `BridgeBar`(브릿지 꺼짐 알림) 숨김.
+- `ui/TerminalScreen.kt`: `Claude` · `OpenCode` · `AGY` 원클릭 설치/실행 바 및 상태 갱신 버튼 추가.
+
 ## 2026-12-18 (0.8.72-test332, versionCode 459)
 
 - 내장 네이티브 터미널 추가: `applicationId = "com.termux"`, `targetSdk = 28` (`compileSdk = 35` 유지), `com.termux.termux-app:terminal-view:0.118.0` 의존성 및 ProGuard JNI 보존 규칙 추가.

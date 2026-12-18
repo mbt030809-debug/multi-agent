@@ -168,6 +168,7 @@ internal fun ReconnectBar(
  */
 @Composable
 internal fun BridgeBar(sessionKey: String = "") {
+    if (com.mbta.app.terminal.DirectCliClient.isReady()) return
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()

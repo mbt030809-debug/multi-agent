@@ -145,6 +145,7 @@ class MainActivity : ComponentActivity() {
             notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
 
+        com.mbta.app.terminal.DirectCliClient.init(this)
         store = WorkspaceStore(this)
         com.mbta.app.debug.DebugHook.install(this)
         // 다시 만들어진 화면(프로세스가 정리된 뒤 최근 앱·아이콘으로 복귀 등)은 처음 띄운 인텐트를 그대로 받음.

@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.mbta.app.terminal.DirectCliClient
 import com.mbta.app.terminal.TerminalBootstrap
 import com.mbta.app.terminal.TerminalManager
 import com.termux.terminal.TerminalSession
@@ -427,6 +428,36 @@ fun TerminalScreen(
                 }
             }
         } else {
+            // CLI 원클릭 설치/실행 바 (Claude Code · OpenCode · AGY)
+            var cliScanTick by remember { mutableStateOf(0) }
+            val claudeOk = remember(cliScanTick, installed) { DirectCliClient.isCliInstalled("claude") }
+            val opencodeOk = remember(cliScanTick, installed) { DirectCliClient.isCliInstalled("opencode") }
+            val agyOk = remember(cliScanTick, installed) { DirectCliClient.isCliInstalled("agy") }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(TerminalBarBg)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                CliQuickChip("Claude", claudeOk) {
+                    if (claudeOk) TerminalManager.sendText("claude\n")
+                    else TerminalManager.sendText(DirectCliClient.installCommandFor("claude"))
+                }
+                CliQuickChip("OpenCode", opencodeOk) {
+                    if (opencodeOk) TerminalManager.sendText("opencode\n")
+                    else TerminalManager.sendText(DirectCliClient.installCommandFor("opencode"))
+                }
+                CliQuickChip("AGY", agyOk) {
+                    if (agyOk) TerminalManager.sendText("agy\n")
+                    else TerminalManager.sendText(DirectCliClient.installCommandFor("agy"))
+                }
+                SmallHeaderBtn("상태 갱신") { cliScanTick++ }
+            }
+            HorizontalDivider(color = TerminalBorder)
+
             // 본문: 네이티브 TerminalView
             val activeSession = TerminalManager.activeSession()
             Box(
@@ -635,5 +666,27 @@ private fun ExtraKey(
                 fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
             )
         }
+    }
+}
+
+@Composable
+private fun CliQuickChip(
+    name: String,
+    installed: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(6.dp),
+        color = if (installed) Color(0xFF12261E) else TerminalKeyBg,
+        border = BorderStroke(1.dp, if (installed) Color(0xFF2EA043) else TerminalBorder)
+    ) {
+        Text(
+            text = if (installed) "✓ $name 실행" else "+ $name 설치",
+            color = if (installed) Color(0xFF3FB950) else Color(0xFFC9D1D9),
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+        )
     }
 }

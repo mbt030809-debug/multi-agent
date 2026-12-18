@@ -154,6 +154,7 @@ object GitBridgeClient {
     }
 
     suspend fun cancelSession(sessionId: String): Boolean = withContext(Dispatchers.IO) {
+        if (com.mbta.app.terminal.DirectCliClient.cancelSession(sessionId)) return@withContext true
         if (sessionId.isBlank()) return@withContext false
         try {
             val body = buildJsonObject { put("session_id", JsonPrimitive(sessionId)) }.toString()
@@ -165,6 +166,9 @@ object GitBridgeClient {
     }
 
     suspend fun uploadFile(filename: String, bytes: ByteArray): String? = withContext(Dispatchers.IO) {
+        if (com.mbta.app.terminal.DirectCliClient.isReady()) {
+            return@withContext com.mbta.app.terminal.DirectCliClient.saveUpload(filename, bytes)
+        }
         try {
             val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
             val body = buildJsonObject {
@@ -237,6 +241,11 @@ object GitBridgeClient {
     }
 
     suspend fun fetchProgress(sessionId: String): List<String> = withContext(Dispatchers.IO) {
+        val directProg = com.mbta.app.terminal.DirectCliClient.getProgress(sessionId)
+        if (directProg.isNotEmpty() || com.mbta.app.terminal.DirectCliClient.isRunning(sessionId)) {
+            return@withContext directProg
+        }
+        if (com.mbta.app.terminal.DirectCliClient.isReady()) return@withContext emptyList()
         if (sessionId.isBlank()) return@withContext emptyList()
         try {
             val encoded = java.net.URLEncoder.encode(sessionId, "UTF-8")

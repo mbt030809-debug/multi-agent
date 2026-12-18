@@ -1,0 +1,642 @@
+package com.mbta.app.terminal
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
+
+/**
+ * 브릿지 서버(127.0.0.1:8765) 없이 MbtA 내장 리눅스 환경에서
+ * claude · opencode · agy · bash CLI 를 직접 실행하고 스트리밍 출력을 파싱한다.
+ */
+object DirectCliClient {
+
+    data class CliResult(
+        val text: String = "",
+        val error: String? = null,
+        val inputTokens: Int = 0,
+        val outputTokens: Int = 0,
+        val servedModel: String = "",
+        val cliSessionId: String = ""
+    )
+
+    private const val ARG_PROMPT_LIMIT = 60_000
+    private val NO_SHIP_TOOLS = listOf(
+        "Bash(git commit:*)",
+        "Bash(git push:*)",
+        "Bash(git tag:*)",
+        "Bash(gh workflow:*)",
+        "Bash(gh release:*)",
+        "Bash(gradle:*)",
+        "Bash(./gradlew:*)",
+        "Bash(gradlew:*)"
+    )
+
+    @Volatile
+    private var appContext: Context? = null
+
+    private val activeProcs = ConcurrentHashMap<String, Process>()
+    private val progressMap = ConcurrentHashMap<String, CopyOnWriteArrayList<String>>()
+
+    fun init(context: Context) {
+        appContext = context.applicationContext
+    }
+
+    /** 내장 리눅스(bootstrap)가 설치되어 직접 CLI 실행이 가능한지 */
+    fun isReady(): Boolean {
+        val ctx = appContext ?: return false
+        return TerminalBootstrap.isInstalled(ctx)
+    }
+
+    /** 실행 가능한 CLI 바이너리 탐색 ($PREFIX/bin 및 사용자 npm/local bin 경로 포함) */
+    fun findBinary(name: String): File? {
+        val ctx = appContext ?: return null
+        val prefix = TerminalBootstrap.prefixDir(ctx)
+        val home = TerminalBootstrap.homeDir(ctx)
+        val candidates = listOf(
+            File(prefix, "bin/$name"),
+            File(home, ".local/bin/$name"),
+            File(home, ".opencode/bin/$name"),
+            File(home, ".npm-global/bin/$name"),
+            File(home, "bin/$name")
+        )
+        return candidates.firstOrNull { it.isFile && it.canExecute() }
+    }
+
+    fun isCliInstalled(kind: String): Boolean = when (kind.lowercase()) {
+        "claude" -> findBinary("claude") != null
+        "opencode" -> findBinary("opencode") != null
+        "agy" -> findBinary("agy") != null
+        else -> false
+    }
+
+    /** 내장 터미널에서 원클릭으로 실행할 CLI 설치 명령 */
+    fun installCommandFor(kind: String): String = when (kind.lowercase()) {
+        "claude" -> "pkg update -y && pkg install -y nodejs-lts git && npm install -g @anthropic-ai/claude-code && echo '=== Claude Code 설치 완료! claude 를 입력해 로그인하세요 ==='\n"
+        "opencode" -> "pkg update -y && pkg install -y nodejs-lts git && npm install -g opencode-ai && echo '=== OpenCode 설치 완료! opencode 를 입력해 설정하세요 ==='\n"
+        "agy" -> "pkg update -y && pkg install -y nodejs-lts git && (npm install -g @google/antigravity-cli || npm install -g agy) && echo '=== AGY 설치 완료 ==='\n"
+        else -> "echo '알 수 없는 CLI 종류입니다'\n"
+    }
+
+    fun isRunning(sessionId: String): Boolean =
+        sessionId.isNotBlank() && activeProcs.containsKey(sessionId)
+
+    fun getProgress(sessionId: String): List<String> =
+        if (sessionId.isBlank()) emptyList() else progressMap[sessionId]?.toList().orEmpty()
+
+    fun cancelSession(sessionId: String): Boolean {
+        if (sessionId.isBlank()) return false
+        val proc = activeProcs.remove(sessionId) ?: return false
+        runCatching { proc.destroyForcibly() }
+        progressMap.remove(sessionId)
+        return true
+    }
+
+    /** 첨부 파일을 내장 홈의 .mbta-uploads 에 직접 저장 */
+    fun saveUpload(filename: String, bytes: ByteArray): String? {
+        val ctx = appContext ?: return null
+        return runCatching {
+            val dir = File(TerminalBootstrap.homeDir(ctx), ".mbta-uploads").apply { mkdirs() }
+            val safe = filename.replace(Regex("[^A-Za-z0-9._가-힣-]"), "_").ifBlank { "file.bin" }
+            val dest = File(dir, "${System.currentTimeMillis()}_$safe")
+            dest.writeBytes(bytes)
+            dest.absolutePath
+        }.getOrNull()
+    }
+
+    /** 내장 bash 로 일반 셸 명령 직접 실행 (TERMUX_CLI 연결용) */
+    suspend fun runShell(command: String, cwd: String = ""): CliResult = withContext(Dispatchers.IO) {
+        val ctx = appContext ?: return@withContext CliResult(error = "앱 컨텍스트가 초기화되지 않았습니다.")
+        if (!TerminalBootstrap.isInstalled(ctx)) {
+            return@withContext CliResult(error = "내장 리눅스 환경이 아직 설치되지 않았습니다. 상단 터미널(>_ ) 버튼에서 먼저 설치해 주세요.")
+        }
+        val bash = TerminalBootstrap.bashFile(ctx).absolutePath
+        val workDir = resolveWorkDir(ctx, cwd)
+        val env = buildCliEnv(ctx)
+        val pb = ProcessBuilder(bash, "-c", command).directory(workDir)
+        pb.environment().putAll(env)
+        val proc = runCatching { pb.start() }.getOrElse {
+            return@withContext CliResult(error = "셸 실행 실패: ${it.message}")
+        }
+        val outDeferred = async { proc.inputStream.bufferedReader().use { it.readText() } }
+        val errDeferred = async { proc.errorStream.bufferedReader().use { it.readText() } }
+        val finished = proc.waitFor(180, TimeUnit.SECONDS)
+        if (!finished) {
+            proc.destroyForcibly()
+            return@withContext CliResult(error = "명령 실행 시간이 초과되었습니다 (180초).")
+        }
+        val out = outDeferred.await().trim()
+        val err = errDeferred.await().trim()
+        val code = proc.exitValue()
+        val combined = listOf(out, err).filter { it.isNotBlank() }.joinToString("\n")
+        if (code != 0) {
+            CliResult(text = combined, error = combined.ifBlank { "종료 코드 $code" })
+        } else {
+            CliResult(text = combined.ifBlank { "(출력 없음)" })
+        }
+    }
+
+    /** OpenCode 설치 모델 목록을 직접 조회 (`opencode models`) */
+    suspend fun fetchModels(kind: String): List<String> = withContext(Dispatchers.IO) {
+        if (kind.lowercase() != "opencode") return@withContext emptyList()
+        val ctx = appContext ?: return@withContext emptyList()
+        val bin = findBinary("opencode") ?: return@withContext emptyList()
+        runCatching {
+            val pb = ProcessBuilder(bin.absolutePath, "models")
+                .directory(TerminalBootstrap.homeDir(ctx).apply { mkdirs() })
+            pb.environment().putAll(buildCliEnv(ctx))
+            val proc = pb.start()
+            val out = proc.inputStream.bufferedReader().use { it.readText() }
+            if (!proc.waitFor(10, TimeUnit.SECONDS)) {
+                proc.destroyForcibly()
+                return@runCatching emptyList()
+            }
+            out.lines()
+                .map { it.trim() }
+                .filter { it.isNotBlank() && !it.startsWith("INFO") && !it.startsWith("WARN") && it.contains("/") }
+                .distinct()
+        }.getOrDefault(emptyList())
+    }
+
+    /**
+     * claude / opencode / agy CLI 를 내장 리눅스 환경에서 직접 실행한다.
+     * 브릿지 서버 없이 실시간 진행 줄·최종 답변·토큰·세션 ID 를 반환.
+     */
+    suspend fun runAgent(
+        kind: String,
+        prompt: String,
+        model: String = "",
+        effort: String = "",
+        cwd: String = "",
+        sessionId: String = "",
+        cliSessionId: String = "",
+        systemPrompt: String = "",
+        skipPermissions: Boolean = false,
+        permissionMode: String = "",
+        noShip: Boolean = false,
+        newConversation: Boolean = false
+    ): CliResult = withContext(Dispatchers.IO) {
+        val ctx = appContext ?: return@withContext CliResult(error = "앱 컨텍스트가 초기화되지 않았습니다.")
+        if (!TerminalBootstrap.isInstalled(ctx)) {
+            return@withContext CliResult(error = "내장 리눅스 환경이 아직 설치되지 않았습니다. 상단 터미널(>_ ) 버튼을 눌러 먼저 설치해 주세요.")
+        }
+
+        val normalizedKind = kind.lowercase()
+        val bin = findBinary(normalizedKind)
+            ?: return@withContext CliResult(
+                error = "${displayNameOf(normalizedKind)} CLI(`$normalizedKind`)가 설치되지 않았습니다. 상단 터미널(>_ )에서 설치 버튼을 눌러 주세요."
+            )
+
+        val workDir = resolveWorkDir(ctx, cwd)
+        val env = buildCliEnv(ctx)
+        val resumeId = if (newConversation || cliSessionId == sessionId) "" else cliSessionId.trim()
+
+        when (normalizedKind) {
+            "claude" -> runClaude(bin.absolutePath, prompt, model, effort, workDir, env, sessionId, resumeId, systemPrompt, skipPermissions, permissionMode, noShip)
+            "opencode" -> runOpenCode(bin.absolutePath, prompt, model, workDir, env, sessionId, resumeId, systemPrompt, skipPermissions, permissionMode)
+            "agy" -> runAgy(ctx, bin.absolutePath, prompt, model, workDir, env, sessionId, resumeId, systemPrompt, skipPermissions, permissionMode)
+            else -> CliResult(error = "지원하지 않는 CLI 종류입니다: $kind")
+        }
+    }
+
+    private suspend fun runClaude(
+        binPath: String,
+        prompt: String,
+        model: String,
+        effort: String,
+        workDir: File,
+        env: Map<String, String>,
+        sessionId: String,
+        resumeId: String,
+        systemPrompt: String,
+        skipPermissions: Boolean,
+        permissionMode: String,
+        noShip: Boolean
+    ): CliResult {
+        val viaStdin = prompt.toByteArray(Charsets.UTF_8).size > ARG_PROMPT_LIMIT
+        val cmd = mutableListOf(binPath, "-p")
+        if (!viaStdin) cmd.add(prompt)
+        cmd.addAll(listOf("--output-format", "stream-json", "--verbose"))
+        if (systemPrompt.isNotBlank()) {
+            cmd.addAll(listOf("--append-system-prompt", systemPrompt.trim()))
+        }
+        if (model.isNotBlank()) {
+            cmd.addAll(listOf("--model", model.trim()))
+        }
+        val eff = effort.trim().lowercase()
+        if (eff in setOf("low", "medium", "high", "max")) {
+            cmd.addAll(listOf("--effort", eff))
+        }
+        if (noShip) {
+            cmd.add("--disallowedTools")
+            cmd.addAll(NO_SHIP_TOOLS)
+        }
+        if (skipPermissions) {
+            cmd.add("--dangerously-skip-permissions")
+        } else if (permissionMode in setOf("plan", "acceptEdits", "auto", "default", "bypassPermissions", "dontAsk")) {
+            cmd.addAll(listOf("--permission-mode", permissionMode))
+        }
+        if (resumeId.isNotBlank()) {
+            cmd.addAll(listOf("--resume", resumeId))
+        }
+
+        var exec = executeStreaming(cmd, workDir, env, sessionId, if (viaStdin) prompt else null, "claude")
+        if (exec.exitCode != 0 && resumeId.isNotBlank() &&
+            "No conversation found" in (exec.stderr + exec.stdout)
+        ) {
+            val retryCmd = cmd.toMutableList()
+            val idx = retryCmd.indexOf("--resume")
+            if (idx >= 0 && idx + 1 < retryCmd.size) {
+                retryCmd.removeAt(idx + 1)
+                retryCmd.removeAt(idx)
+            }
+            exec = executeStreaming(retryCmd, workDir, env, sessionId, if (viaStdin) prompt else null, "claude")
+        }
+        if (exec.cancelled) return CliResult(error = "작업이 취소되었습니다.")
+        if (exec.exitCode != 0) {
+            return CliResult(error = exec.stderr.ifBlank { exec.stdout }.ifBlank { "claude 실행 실패 (종료 코드 ${exec.exitCode})" }.takeLast(1200))
+        }
+        return parseClaudeStream(exec.stdout)
+    }
+
+    private suspend fun runOpenCode(
+        binPath: String,
+        prompt: String,
+        model: String,
+        workDir: File,
+        env: Map<String, String>,
+        sessionId: String,
+        resumeId: String,
+        systemPrompt: String,
+        skipPermissions: Boolean,
+        permissionMode: String
+    ): CliResult {
+        val fullPrompt = if (systemPrompt.isNotBlank()) "${systemPrompt.trim()}\n\n$prompt" else prompt
+        val viaStdin = fullPrompt.toByteArray(Charsets.UTF_8).size > ARG_PROMPT_LIMIT
+        val cmd = mutableListOf(binPath, "run", "--format", "json")
+        if (!viaStdin) cmd.add(fullPrompt)
+        if (model.isNotBlank()) {
+            cmd.addAll(listOf("--model", model.trim()))
+        }
+        if (skipPermissions || permissionMode == "auto") {
+            cmd.add("--auto")
+        }
+        if (resumeId.isNotBlank()) {
+            cmd.addAll(listOf("--session", resumeId))
+        } else {
+            val title = prompt.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(60).orEmpty()
+            if (title.isNotBlank()) cmd.addAll(listOf("--title", title))
+        }
+
+        val exec = executeStreaming(cmd, workDir, env, sessionId, if (viaStdin) fullPrompt else null, "opencode")
+        if (exec.cancelled) return CliResult(error = "작업이 취소되었습니다.")
+        if (exec.exitCode != 0) {
+            return CliResult(error = exec.stderr.ifBlank { exec.stdout }.ifBlank { "opencode 실행 실패 (종료 코드 ${exec.exitCode})" }.takeLast(1200))
+        }
+        return parseOpenCodeStream(exec.stdout)
+    }
+
+    private suspend fun runAgy(
+        ctx: Context,
+        binPath: String,
+        prompt: String,
+        model: String,
+        workDir: File,
+        env: Map<String, String>,
+        sessionId: String,
+        resumeId: String,
+        systemPrompt: String,
+        skipPermissions: Boolean,
+        permissionMode: String
+    ): CliResult {
+        var effectivePrompt = if (systemPrompt.isNotBlank()) "${systemPrompt.trim()}\n\n$prompt" else prompt
+        if (effectivePrompt.toByteArray(Charsets.UTF_8).size > ARG_PROMPT_LIMIT) {
+            val spillFile = File(TerminalBootstrap.tmpDir(ctx).apply { mkdirs() }, "agy_prompt_${System.currentTimeMillis()}.txt")
+            spillFile.writeText(effectivePrompt)
+            effectivePrompt = "다음 파일에 적힌 전체 지시를 읽고 그대로 수행하세요: ${spillFile.absolutePath}"
+        }
+        val cmd = mutableListOf(binPath, "-p", effectivePrompt, "--output-format", "stream-json")
+        if (skipPermissions || permissionMode == "auto") {
+            cmd.addAll(listOf("--mode", "auto", "--dangerously-skip-permissions"))
+        } else if (permissionMode == "plan") {
+            cmd.addAll(listOf("--mode", "plan"))
+        } else {
+            cmd.addAll(listOf("--mode", "accept-edits"))
+        }
+        if (model.isNotBlank()) {
+            cmd.addAll(listOf("--model", model.trim()))
+        }
+        if (resumeId.isNotBlank()) {
+            cmd.addAll(listOf("--resume", resumeId))
+        }
+
+        var exec = executeStreaming(cmd, workDir, env, sessionId, null, "agy")
+        var warning = ""
+        if (exec.exitCode != 0 && model.isNotBlank() &&
+            "invalid model selection" in (exec.stderr + exec.stdout).lowercase()
+        ) {
+            val retryCmd = mutableListOf<String>()
+            var skipNext = false
+            for (arg in cmd) {
+                if (skipNext) {
+                    skipNext = false
+                    continue
+                }
+                if (arg == "--model") {
+                    skipNext = true
+                    continue
+                }
+                retryCmd.add(arg)
+            }
+            exec = executeStreaming(retryCmd, workDir, env, sessionId, null, "agy")
+            warning = "⚠️ 모델 전환 실패: agy가 '$model' 모델을 받지 않아 기본 모델로 답했습니다.\n\n"
+        }
+        if (exec.cancelled) return CliResult(error = "작업이 취소되었습니다.")
+        if (exec.exitCode != 0) {
+            return CliResult(error = warning + exec.stderr.ifBlank { exec.stdout }.ifBlank { "agy 실행 실패 (종료 코드 ${exec.exitCode})" }.takeLast(1200))
+        }
+        val parsed = parseAgyStream(exec.stdout)
+        return if (warning.isNotBlank() && parsed.error == null) parsed.copy(text = warning + parsed.text) else parsed
+    }
+
+    private data class ExecOutput(
+        val stdout: String,
+        val stderr: String,
+        val exitCode: Int,
+        val cancelled: Boolean
+    )
+
+    private suspend fun executeStreaming(
+        cmd: List<String>,
+        workDir: File,
+        env: Map<String, String>,
+        sessionId: String,
+        stdinText: String?,
+        kind: String
+    ): ExecOutput = withContext(Dispatchers.IO) {
+        val pb = ProcessBuilder(cmd).directory(workDir)
+        pb.environment().putAll(env)
+        val proc = pb.start()
+
+        val progress = CopyOnWriteArrayList<String>()
+        if (sessionId.isNotBlank()) {
+            activeProcs[sessionId] = proc
+            progressMap[sessionId] = progress
+            progress.add("${displayNameOf(kind)} 실행 중...")
+        }
+
+        try {
+            if (stdinText != null) {
+                runCatching {
+                    proc.outputStream.bufferedWriter().use { it.write(stdinText) }
+                }
+            } else {
+                runCatching { proc.outputStream.close() }
+            }
+
+            val errJob = async { proc.errorStream.bufferedReader().use { it.readText() } }
+            val outBuf = StringBuilder()
+            proc.inputStream.bufferedReader().useLines { lines ->
+                for (line in lines) {
+                    outBuf.append(line).append('\n')
+                    extractProgressLine(kind, line)?.let { pLine ->
+                        if (progress.lastOrNull() != pLine) {
+                            progress.add(pLine)
+                            while (progress.size > 14) progress.removeAt(0)
+                        }
+                    }
+                }
+            }
+
+            val code = proc.waitFor()
+            val err = errJob.await()
+            val wasCancelled = sessionId.isNotBlank() && activeProcs[sessionId] !== proc
+            ExecOutput(outBuf.toString(), err, code, wasCancelled)
+        } finally {
+            if (sessionId.isNotBlank()) {
+                activeProcs.remove(sessionId, proc)
+                progressMap.remove(sessionId)
+            }
+        }
+    }
+
+    private fun extractProgressLine(kind: String, rawLine: String): String? {
+        val s = rawLine.trim()
+        if (!s.startsWith("{")) return null
+        val obj = runCatching { JSONObject(s) }.getOrNull() ?: return null
+        return when (kind) {
+            "opencode" -> {
+                val tp = obj.optString("type")
+                val part = obj.optJSONObject("part")
+                when (tp) {
+                    "tool_use" -> {
+                        val tool = part?.optString("tool").orEmpty().ifBlank { "도구" }
+                        "🔧 $tool 실행 중..."
+                    }
+                    "text" -> part?.optString("text")?.trim()?.lineSequence()?.firstOrNull()?.take(70)
+                    else -> null
+                }
+            }
+            else -> {
+                val tp = obj.optString("type")
+                if (tp == "assistant") {
+                    val content = obj.optJSONObject("message")?.optJSONArray("content") ?: return null
+                    for (i in 0 until content.length()) {
+                        val item = content.optJSONObject(i) ?: continue
+                        when (item.optString("type")) {
+                            "tool_use" -> {
+                                val name = item.optString("name").ifBlank { "도구" }
+                                val input = item.optJSONObject("input")
+                                val hint = input?.optString("command")?.take(50)
+                                    ?: input?.optString("file_path")?.substringAfterLast('/')
+                                    ?: input?.optString("pattern")?.take(40)
+                                    ?: ""
+                                return if (hint.isNotBlank()) "🔧 $name: $hint" else "🔧 $name 실행 중..."
+                            }
+                            "text" -> {
+                                val t = item.optString("text").trim().lineSequence().firstOrNull()?.take(70)
+                                if (!t.isNullOrBlank()) return t
+                            }
+                        }
+                    }
+                }
+                null
+            }
+        }
+    }
+
+    internal fun parseClaudeStream(stdout: String): CliResult {
+        var resultObj: JSONObject? = null
+        var lastSessionId = ""
+        val fallbackTexts = mutableListOf<String>()
+        for (line in stdout.lines()) {
+            val s = line.trim()
+            if (!s.startsWith("{")) continue
+            val obj = runCatching { JSONObject(s) }.getOrNull() ?: continue
+            val sid = obj.optString("session_id")
+            if (sid.isNotBlank()) lastSessionId = sid
+            when (obj.optString("type")) {
+                "result" -> resultObj = obj
+                "assistant" -> {
+                    val content = obj.optJSONObject("message")?.optJSONArray("content") ?: continue
+                    for (i in 0 until content.length()) {
+                        val item = content.optJSONObject(i) ?: continue
+                        if (item.optString("type") == "text") {
+                            val t = item.optString("text").trim()
+                            if (t.isNotBlank()) fallbackTexts.add(t)
+                        }
+                    }
+                }
+            }
+        }
+        val r = resultObj
+        if (r != null) {
+            val text = r.optString("result").ifBlank { fallbackTexts.joinToString("\n\n") }
+            val usage = r.optJSONObject("usage")
+            val inputTok = (usage?.optInt("input_tokens", 0) ?: 0) +
+                (usage?.optInt("cache_creation_input_tokens", 0) ?: 0) +
+                (usage?.optInt("cache_read_input_tokens", 0) ?: 0)
+            val outputTok = usage?.optInt("output_tokens", 0) ?: 0
+            val sid = r.optString("session_id").ifBlank { lastSessionId }
+            val mu = r.optJSONObject("modelUsage")
+            val served = mu?.keys()?.let { if (it.hasNext()) it.next() else "" }.orEmpty()
+            val isError = r.optBoolean("is_error", false)
+            return if (isError) {
+                CliResult(error = text.ifBlank { "Claude CLI 오류가 발생했습니다." }, cliSessionId = sid)
+            } else {
+                CliResult(
+                    text = text,
+                    inputTokens = inputTok,
+                    outputTokens = outputTok,
+                    servedModel = served,
+                    cliSessionId = sid
+                )
+            }
+        }
+        return CliResult(
+            text = fallbackTexts.joinToString("\n\n").ifBlank { stdout.trim() },
+            cliSessionId = lastSessionId
+        )
+    }
+
+    internal fun parseOpenCodeStream(stdout: String): CliResult {
+        val texts = mutableListOf<String>()
+        var sessionId = ""
+        var lastInput = 0
+        var outputTokens = 0
+        var error = ""
+        for (line in stdout.lines()) {
+            val s = line.trim()
+            if (!s.startsWith("{")) continue
+            val obj = runCatching { JSONObject(s) }.getOrNull() ?: continue
+            val sid = obj.optString("sessionID").ifBlank { obj.optString("session_id") }
+            if (sid.isNotBlank()) sessionId = sid
+            val tp = obj.optString("type")
+            val part = obj.optJSONObject("part")
+            when (tp) {
+                "text" -> {
+                    if (part?.optString("type") == "text") {
+                        val txt = part.optString("text").trim()
+                        if (txt.isNotBlank()) texts.add(txt)
+                    }
+                }
+                "step_finish" -> {
+                    val tokens = part?.optJSONObject("tokens")
+                    if (tokens != null) {
+                        lastInput = tokens.optInt("input", 0)
+                        outputTokens += tokens.optInt("output", 0)
+                    }
+                }
+                "error" -> {
+                    error = part?.optString("error").orEmpty()
+                        .ifBlank { part?.optString("message").orEmpty() }
+                        .ifBlank { obj.optString("error") }
+                        .ifBlank { "OpenCode 오류" }
+                }
+            }
+        }
+        val resp = texts.joinToString("\n").trim()
+        if (error.isNotBlank() && resp.isBlank()) {
+            return CliResult(error = error, cliSessionId = sessionId)
+        }
+        if (resp.isBlank()) {
+            return CliResult(error = "OpenCode 응답을 읽지 못했습니다.", cliSessionId = sessionId)
+        }
+        return CliResult(
+            text = resp,
+            inputTokens = lastInput,
+            outputTokens = outputTokens,
+            cliSessionId = sessionId
+        )
+    }
+
+    internal fun parseAgyStream(stdout: String): CliResult {
+        var lastObj: JSONObject? = null
+        var sid = ""
+        for (line in stdout.lines()) {
+            val s = line.trim()
+            if (!s.startsWith("{")) continue
+            val obj = runCatching { JSONObject(s) }.getOrNull() ?: continue
+            val foundSid = obj.optString("conversation_id").ifBlank { obj.optString("session_id") }
+            if (foundSid.isNotBlank()) sid = foundSid
+            if (obj.has("result") || obj.has("response") || obj.has("text")) {
+                lastObj = obj
+            }
+        }
+        val r = lastObj
+        if (r != null) {
+            val text = r.optString("result")
+                .ifBlank { r.optString("response") }
+                .ifBlank { r.optString("text") }
+            val usage = r.optJSONObject("usage")
+            val inputTok = (usage?.optInt("input_tokens", 0) ?: 0) +
+                (usage?.optInt("cache_read_input_tokens", 0) ?: 0)
+            val outputTok = usage?.optInt("output_tokens", 0) ?: 0
+            return CliResult(
+                text = text,
+                inputTokens = inputTok,
+                outputTokens = outputTok,
+                cliSessionId = sid
+            )
+        }
+        val clean = stdout.lines()
+            .filterNot { it.startsWith("ERROR: logging before google.Init") }
+            .joinToString("\n")
+            .trim()
+        return CliResult(text = clean, cliSessionId = sid)
+    }
+
+    private fun resolveWorkDir(ctx: Context, cwd: String): File {
+        val home = TerminalBootstrap.homeDir(ctx).apply { mkdirs() }
+        val trimmed = cwd.trim()
+        if (trimmed.isBlank()) return home
+        val expanded = if (trimmed.startsWith("~/")) {
+            File(home, trimmed.removePrefix("~/"))
+        } else if (trimmed == "~") {
+            home
+        } else {
+            File(trimmed)
+        }
+        return if (expanded.isDirectory) expanded else home
+    }
+
+    private fun buildCliEnv(ctx: Context): Map<String, String> {
+        val env = TerminalBootstrap.buildEnvironmentMap(ctx).toMutableMap()
+        val home = TerminalBootstrap.homeDir(ctx).absolutePath
+        val basePath = env["PATH"].orEmpty()
+        env["PATH"] = "$home/.local/bin:$home/.opencode/bin:$home/.npm-global/bin:$home/bin:$basePath"
+        return env
+    }
+
+    private fun displayNameOf(kind: String): String = when (kind) {
+        "claude" -> "Claude Code"
+        "opencode" -> "OpenCode"
+        "agy" -> "Antigravity"
+        else -> kind
+    }
+}
