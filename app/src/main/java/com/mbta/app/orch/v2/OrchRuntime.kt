@@ -1010,6 +1010,17 @@ class OrchRuntime(
         }
     }
 
+    /**
+     * 지금 앱이 살아서 해야 할 일이 남았는지: 메인 호출 중·대기열·지연 재시도 대기·돌고 있거나 곧 돌 워커·승인 단계 실행.
+     * 사용자 답을 기다리는 작업(waiting_*)이나 끝난 작업은 앱이 할 일이 아니므로 세지 않는다. 잠금 없이 읽는다
+     */
+    fun isActive(): Boolean =
+        mainBusy || intakeBusy || mainRetryScheduled || mainPausedOnDelay ||
+            queueMain.isNotEmpty() || inflightMain.isNotEmpty() || approvedRunning.isNotEmpty() ||
+            board.tasks.values.any {
+                it.state == TaskState.RUNNING || it.state == TaskState.RETRYING || it.state == TaskState.QUEUED
+            }
+
     /** UI 상단 상태 줄용 요약 (열린 작업이 없으면 null) */
     fun statusSummary(): String? = buildStatusSummary(board)
 

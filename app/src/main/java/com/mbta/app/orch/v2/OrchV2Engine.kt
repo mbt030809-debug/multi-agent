@@ -191,6 +191,8 @@ class OrchV2Engine(
     override fun uiBoardSnapshot(folderSessionId: String): OrchV2BoardSnapshot? =
         ensureRestored(folderSessionId)?.uiBoardSnapshot()
 
+    override fun isActive(): Boolean = synchronized(this) { runtimes.values.toList() }.any { it.isActive() }
+
     override fun overallStatusSummary(): String? {
         val summaries = synchronized(this) { runtimes.values.toList() }.mapNotNull { it.statusSummary() }
         return if (summaries.isEmpty()) null else summaries.joinToString(" | ")

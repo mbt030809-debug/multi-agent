@@ -421,6 +421,20 @@ class OrchRuntimeTest {
     }
 
     @Test
+    fun isActiveIsTrueWhileMainCallIsPendingAndFalseWhenIdle(): Unit = runBlocking {
+        val rig = Rig()
+        rig.main.gate = CompletableDeferred()
+        val rt = rig.runtime()
+        rt.start()
+        assertFalse(rt.isActive())
+        rt.onUserMessage("안부 인사")
+        waitUntil { rig.main.prompts.size == 1 }
+        assertTrue(rt.isActive())
+        rig.main.gate!!.complete(Unit)
+        waitUntil { !rt.isActive() }
+    }
+
+    @Test
     fun memoryWriteAppendsToMemoryFile(): Unit = runBlocking {
         val main = FakeMain(ArrayDeque(listOf(
             mainSay("기억할게요", """{"action":"memory_write","op":"append","text":"규칙 A"}"""),

@@ -659,6 +659,7 @@ fun MainScreen(
         sessionRepo.syncCompactedFromStorage(compactedIds = pendingIds, busyIds = busyIds)
     }
 
+    var idleCompactingNow by remember { mutableStateOf(false) }
     fun triggerIdleCompactIfDue() {
         if (!com.mbta.app.data.AppPrefs.isIdleCompactEnabled(context)) return
         if (com.mbta.app.service.IdleCompactScheduler.isHeadlessRunning) return
@@ -667,17 +668,32 @@ fun MainScreen(
         val jobs = sessionCompactor.compactIdle(System.currentTimeMillis(), idleMs, minTokens)
         if (jobs.isEmpty()) return
         com.mbta.app.service.AgentKeepAliveService.start(context, "유휴 세션 ${jobs.size}개 자동 컴팩트 중...")
+        idleCompactingNow = true
         scope.launch {
             try {
                 jobs.forEach { it.join() }
             } finally {
-                if (sendingMap.values.none { it }) {
-                    com.mbta.app.service.AgentKeepAliveService.stop(context)
-                }
+                idleCompactingNow = false
             }
         }
     }
 
+    // 백그라운드에서도 일이 이어지게: 보내는 중인 대화·오케 일·자동 압축이 하나라도 있으면 포그라운드 서비스를 켜 둠 (끝나면 끔).
+    // 서비스가 앱 프로세스를 살려 두므로, 화면이 가려져도 워커 결과를 받아 게이트·머지·메인 호출로 넘기는 일이 멈추지 않음
+    val keepAliveNeeded = remember(orchV2Tick, sendingMap.toMap(), idleCompactingNow) {
+        sendingMap.values.any { it } || idleCompactingNow || orchV2Engine.isActive()
+    }
+    var keepAliveStartedByApp by remember { mutableStateOf(false) }
+    LaunchedEffect(keepAliveNeeded) {
+        if (keepAliveNeeded) {
+            com.mbta.app.service.AgentKeepAliveService.start(context, "AI 작업 진행 중...")
+            keepAliveStartedByApp = true
+        } else if (keepAliveStartedByApp) {
+            // 이 화면이 켠 것만 끔 (앱을 열기 전부터 돌던 백그라운드 자동 압축 서비스는 건드리지 않음)
+            com.mbta.app.service.AgentKeepAliveService.stop(context)
+            keepAliveStartedByApp = false
+        }
+    }
     val idleLifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
     val latestTriggerIdleCompact by rememberUpdatedState { triggerIdleCompactIfDue() }
     val latestSyncHeadlessCompacted by rememberUpdatedState { ids: Set<String> -> syncHeadlessCompactedSessions(ids) }
