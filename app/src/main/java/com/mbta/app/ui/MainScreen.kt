@@ -56,7 +56,6 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material.icons.filled.ViewColumn
 import androidx.compose.material.icons.filled.ViewStream
@@ -1535,6 +1534,10 @@ fun MainScreen(
                             }
                         }
                     },
+                    onOpenTerminal = {
+                        showSettings = false
+                        showTerminal = true
+                    },
                     onBack = { showSettings = false }
                 )
             } else if (showTerminal) {
@@ -1840,16 +1843,6 @@ fun MainScreen(
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Surface(
-                                onClick = { showTerminal = true },
-                                shape = RoundedCornerShape(6.dp),
-                                color = androidx.compose.ui.graphics.Color.Transparent,
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Default.Terminal, contentDescription = "내장 터미널", modifier = Modifier.size(17.dp))
-                                }
-                            }
-                            Surface(
                                 onClick = { showGlobalSearch = true },
                                 shape = RoundedCornerShape(6.dp),
                                 color = androidx.compose.ui.graphics.Color.Transparent,
@@ -2056,7 +2049,6 @@ fun MainScreen(
                 webQuestionMap = webQuestionMap,
                 onSearch = { showGlobalSearch = true },
                 onOrchestration = { openOrchForFolder(activeFolderKey ?: primarySession?.groupFolderKey().orEmpty()) },
-                onTerminal = { showTerminal = true },
                 onSettings = { showSettings = true },
                 onSelectSession = { sess ->
                     unreadDoneSessions.remove(sess.id)
@@ -2165,6 +2157,13 @@ fun MainScreen(
                         SubBackBar(onBack = { openFolderMain(subOfOrch.groupFolderKey()) })
                     }
                     Box(modifier = Modifier.weight(1f)) {
+                if (targetConn?.kind == ConnectionKind.TERMUX_CLI) {
+                    TerminalScreen(
+                        onBack = {},
+                        embedded = true,
+                        initialWorkDir = targetSess.workDir.ifBlank { null }
+                    )
+                } else {
                 SessionPane(
                     drafts = sessionDrafts,
                     // 폴더 메인창은 사이드바에 없어 가로 화면에서도 여기서 모델을 바꿈
@@ -2285,6 +2284,7 @@ fun MainScreen(
                     onToggleSkipPermissions = { toggleSkipPermissions(targetSess) },
                     modifier = Modifier.fillMaxSize()
                 )
+                }
                     }
                 }
             }

@@ -6,6 +6,12 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-19 (0.8.72-test336, versionCode 463)
+
+- `ui/SettingsScreen.kt`: 연결 추가의 `로컬 CLI` 그룹에 `Claude Code`, `Antigravity`, `OpenCode`, `내장 터미널` 원탭 추가 버튼 직접 표시; 메인 상단바·사이드바의 터미널 버튼을 제거하고 설정 상단 `자주 쓰는 도구` 카드로 이동(메인 화면 UI 기존과 100% 동일 유지).
+- `terminal/TerminalBootstrap.kt`, `ui/TerminalScreen.kt`: 백그라운드 IO 스레드에서 Compose 상태를 직접 변경하던 크래시 및 `TerminalView` 초기화 순서(`setTerminalViewClient` 선행 호출) 수정, 시스템 바·키보드 인셋 적용.
+- `ui/MainScreen.kt`, `ui/TerminalScreen.kt`, `terminal/TerminalManager.kt`: `내장 터미널`(`TERMUX_CLI`) 세션을 열면 AI 채팅창 대신 실제 인터랙티브 PTY 터미널 화면이 바로 열리도록 연결.
+
 ## 2026-12-19 (0.8.72-test335, versionCode 462)
 
 - `terminal/LocalWorkspaceOps.kt` + `LocalWorkspaceOpsTest.kt` 추가: 브릿지 서버 없이 앱에서 직접 폴더 탐색/생성(`listDirs`, `createDir`), 내장 `git` 명령(`status`, `worktree`, `commit`, `push`, `diff-names`), 전역·프로젝트 지침(`CLAUDE.md`/`GEMINI.md`), 통합 스킬 CRUD, 슬래시 명령, 플랜 파일(`.mbta/plans`), Claude Code 로컬 세션(`.claude/projects/*/*.jsonl`) 조회를 수행.

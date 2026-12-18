@@ -128,11 +128,11 @@ object TerminalManager {
     fun activeSession(): TerminalSession? =
         sessions.getOrNull(activeIndex.coerceIn(0, (sessions.size - 1).coerceAtLeast(0)))
 
-    fun ensureDefaultSession(context: Context): TerminalSession {
+    fun ensureDefaultSession(context: Context, workingDir: String? = null): TerminalSession {
         appContext = context.applicationContext
         val existing = activeSession()
         if (existing != null) return existing
-        return createSession(context)
+        return createSession(context, workingDir)
     }
 
     fun createSession(context: Context, workingDir: String? = null): TerminalSession {

@@ -144,12 +144,16 @@ object TerminalBootstrap {
         context: Context,
         onProgress: (InstallProgress) -> Unit
     ): Result<Unit> = withContext(Dispatchers.IO) {
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        val reportProgress: (InstallProgress) -> Unit = { prog ->
+            mainHandler.post { onProgress(prog) }
+        }
         runCatching {
             val app = context.applicationContext
             val arch = determineTermuxArch()
             val assetName = "bootstrap-$arch.zip"
 
-            onProgress(InstallProgress("최신 리눅스 환경 주소 확인 중...", 0.03f))
+            reportProgress(InstallProgress("최신 리눅스 환경 주소 확인 중...", 0.03f))
             val downloadUrl = resolveBootstrapUrl(assetName)
 
             val files = filesDir(app)
@@ -161,7 +165,7 @@ object TerminalBootstrap {
             if (staging.exists()) staging.deleteRecursively()
             staging.mkdirs()
 
-            onProgress(InstallProgress("$assetName 다운로드 중...", 0.08f))
+            reportProgress(InstallProgress("$assetName 다운로드 중...", 0.08f))
             downloadFile(downloadUrl, zipFile) { dlFrac ->
                 onProgress(
                     InstallProgress(
@@ -171,7 +175,7 @@ object TerminalBootstrap {
                 )
             }
 
-            onProgress(InstallProgress("압축 해제 및 심볼릭 링크 구성 중...", 0.62f))
+            reportProgress(InstallProgress("압축 해제 및 심볼릭 링크 구성 중...", 0.62f))
             val symlinks = mutableListOf<Pair<String, String>>()
             val buffer = ByteArray(16384)
             var extractedCount = 0
@@ -224,12 +228,12 @@ object TerminalBootstrap {
                     extractedCount++
                     if (extractedCount % 120 == 0) {
                         val frac = (0.62f + (extractedCount / 3000f).coerceAtMost(0.28f))
-                        onProgress(InstallProgress("파일 설치 중 (${extractedCount}개)...", frac))
+                        reportProgress(InstallProgress("파일 설치 중 (${extractedCount}개)...", frac))
                     }
                 }
             }
 
-            onProgress(InstallProgress("심볼릭 링크 적용 중 (${symlinks.size}개)...", 0.92f))
+            reportProgress(InstallProgress("심볼릭 링크 적용 중 (${symlinks.size}개)...", 0.92f))
             for ((target, linkPath) in symlinks) {
                 val linkFile = File(linkPath)
                 linkFile.parentFile?.mkdirs()
@@ -251,7 +255,7 @@ object TerminalBootstrap {
             ensureStorageSymlinks(app)
             zipFile.delete()
 
-            onProgress(InstallProgress("설치 완료!", 1.0f))
+            reportProgress(InstallProgress("설치 완료!", 1.0f))
         }
     }
 

@@ -115,6 +115,7 @@ fun SettingsScreen(
     onCopyDiagnostics: () -> Unit = {},
     totalTokens: Long = 0L,
     onOpenTokenDashboard: () -> Unit = {},
+    onOpenTerminal: () -> Unit = {},
     onOpenWiki: () -> Unit = {},
     orchV2StatusSummary: String? = null,
     onBack: () -> Unit
@@ -294,6 +295,27 @@ fun SettingsScreen(
                             }
                         }
 
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val termReady = remember { com.mbta.app.terminal.TerminalBootstrap.isInstalled(context) }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("내장 터미널", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                SettingsStatusBadge(if (termReady) "준비됨" else "환경 설치 필요", ok = termReady)
+                            }
+                            OutlinedButton(
+                                onClick = onOpenTerminal,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(30.dp)
+                            ) {
+                                Text(if (termReady) "열기" else "환경 세팅", fontSize = 11.sp)
+                            }
+                        }
+
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
 
@@ -398,7 +420,7 @@ fun SettingsScreen(
                 androidx.compose.animation.AnimatedVisibility(visible = showManualAdd || connections.isEmpty()) {
                     val groups = listOf(
                         "웹" to listOf(ConnectionKind.CLAUDE_WEB, ConnectionKind.CHATGPT_WEB, ConnectionKind.GEMINI_WEB),
-                        "로컬 CLI" to listOf(ConnectionKind.REMOTE_CONTROL, ConnectionKind.TERMUX_CLI),
+                        "로컬 CLI" to listOf(ConnectionKind.TERMUX_CLI),
                         "API" to listOf(ConnectionKind.CLAUDE_API, ConnectionKind.OPENAI_API, ConnectionKind.GEMINI_API)
                     )
                     Surface(
@@ -418,6 +440,33 @@ fun SettingsScreen(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
+                                        if (groupName == "로컬 CLI") {
+                                            listOf(
+                                                Triple("Claude Code", "${com.mbta.app.model.LOCAL_BRIDGE_BASE}/claude", "sonnet"),
+                                                Triple("Antigravity", "${com.mbta.app.model.LOCAL_BRIDGE_BASE}/agy", "Gemini 4 Neon (Medium)"),
+                                                Triple("OpenCode", "${com.mbta.app.model.LOCAL_BRIDGE_BASE}/opencode", "")
+                                            ).forEach { (cliName, cliUrl, cliModel) ->
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        editingConnection = AiConnection(
+                                                            id = "conn_${UUID.randomUUID()}",
+                                                            name = cliName,
+                                                            kind = ConnectionKind.REMOTE_CONTROL,
+                                                            endpointUrl = cliUrl,
+                                                            model = cliModel,
+                                                            remoteMode = RemoteMode.BRIDGE_API,
+                                                            enabled = true
+                                                        )
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                    modifier = Modifier.height(32.dp)
+                                                ) {
+                                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                    Spacer(modifier = Modifier.size(3.dp))
+                                                    Text(cliName, fontSize = 11.sp, maxLines = 1)
+                                                }
+                                            }
+                                        }
                                         kinds.forEach { kind ->
                                             OutlinedButton(
                                                 onClick = { addingKind = kind },
@@ -446,25 +495,6 @@ fun SettingsScreen(
                                                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp))
                                                 Spacer(modifier = Modifier.size(3.dp))
                                                 Text("Claude Code", fontSize = 11.sp, maxLines = 1)
-                                            }
-                                        }
-                                        if (groupName == "로컬 CLI") {
-                                            OutlinedButton(
-                                                onClick = {
-                                                    editingConnection = AiConnection(
-                                                        id = "conn_${UUID.randomUUID()}",
-                                                        name = "OpenCode",
-                                                        kind = ConnectionKind.REMOTE_CONTROL,
-                                                        endpointUrl = "${com.mbta.app.model.LOCAL_BRIDGE_BASE}/opencode",
-                                                        enabled = true
-                                                    )
-                                                },
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                                modifier = Modifier.height(32.dp)
-                                            ) {
-                                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp))
-                                                Spacer(modifier = Modifier.size(3.dp))
-                                                Text("OpenCode", fontSize = 11.sp, maxLines = 1)
                                             }
                                         }
                                     }

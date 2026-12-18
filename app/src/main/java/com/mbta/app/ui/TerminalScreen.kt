@@ -16,6 +16,9 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -83,7 +86,9 @@ private val TerminalKeyActiveBg = Color(0xFF1F6FEB)
  */
 @Composable
 fun TerminalScreen(
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    embedded: Boolean = false,
+    initialWorkDir: String? = null
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -116,7 +121,8 @@ fun TerminalScreen(
     // 설치가 완료되면 기본 터미널 세션 자동 생성
     LaunchedEffect(installed) {
         if (installed) {
-            TerminalManager.ensureDefaultSession(context)
+            runCatching { TerminalManager.ensureDefaultSession(context, initialWorkDir) }
+                .onFailure { installError = "터미널 시작 오류: ${it.message ?: it.javaClass.simpleName}" }
         }
     }
 
@@ -140,20 +146,24 @@ fun TerminalScreen(
                 }
                 installing = false
                 res.onSuccess {
-                    installed = true
-                    TerminalManager.ensureDefaultSession(context)
+                    runCatching { TerminalManager.ensureDefaultSession(context, initialWorkDir) }
+                        .onSuccess { installed = true }
+                        .onFailure { err ->
+                            installError = "터미널 시작 오류: ${err.message ?: err.javaClass.simpleName}"
+                        }
                 }.onFailure { err ->
-                    installError = err.message ?: "설치 중 오류가 발생했습니다."
+                    installError = err.message ?: err.javaClass.simpleName
                 }
             }
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(TerminalBg)
-    ) {
+    val rootMod = if (embedded) {
+        Modifier.fillMaxSize().background(TerminalBg)
+    } else {
+        Modifier.fillMaxSize().background(TerminalBg).statusBarsPadding().navigationBarsPadding().imePadding()
+    }
+    Column(modifier = rootMod) {
         // 상단 바: 뒤로가기 · 탭 목록 · 새 탭 · 저장소 권한 / /sdcard · 글자 크기
         Row(
             modifier = Modifier
@@ -163,13 +173,15 @@ fun TerminalScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            IconButton(onClick = onBack, modifier = Modifier.size(32.dp)) {
-                Icon(
-                    Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "채팅으로 돌아가기",
-                    tint = Color(0xFFE6EDF3),
-                    modifier = Modifier.size(18.dp)
-                )
+            if (!embedded) {
+                IconButton(onClick = onBack, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "채팅으로 돌아가기",
+                        tint = Color(0xFFE6EDF3),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
 
             if (installed) {
@@ -471,8 +483,6 @@ fun TerminalScreen(
                     factory = { ctx ->
                         TerminalView(ctx, null).apply {
                             setBackgroundColor(android.graphics.Color.parseColor("#0E1117"))
-                            setTypeface(Typeface.MONOSPACE)
-                            applyTextSize(this, fontSizeSp)
                             keepScreenOn = true
                             isFocusable = true
                             isFocusableInTouchMode = true
@@ -542,6 +552,8 @@ fun TerminalScreen(
                                 override fun logStackTraceWithMessage(tag: String?, message: String?, e: Exception?) {}
                                 override fun logStackTrace(tag: String?, e: Exception?) {}
                             })
+                            setTypeface(Typeface.MONOSPACE)
+                            applyTextSize(this, fontSizeSp)
                             terminalViewRef = this
                             TerminalManager.attachView(this)
                             requestFocus()
