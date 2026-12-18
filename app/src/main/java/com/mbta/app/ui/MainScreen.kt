@@ -1538,6 +1538,11 @@ fun MainScreen(
                         showSettings = false
                         showTerminal = true
                     },
+                    onRunTerminalCommand = { cmd ->
+                        showSettings = false
+                        showTerminal = true
+                        com.mbta.app.terminal.TerminalManager.queueCommand(cmd)
+                    },
                     onBack = { showSettings = false }
                 )
             } else if (showTerminal) {

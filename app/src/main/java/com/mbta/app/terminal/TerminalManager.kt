@@ -194,6 +194,27 @@ object TerminalManager {
         uiTick++
     }
 
+    @Volatile
+    private var pendingCommand: String? = null
+
+    fun queueCommand(cmd: String) {
+        val session = activeSession()
+        if (session != null && session.isRunning) {
+            val bytes = cmd.toByteArray(Charsets.UTF_8)
+            session.write(bytes, 0, bytes.size)
+        } else {
+            pendingCommand = cmd
+        }
+    }
+
+    fun flushPendingCommand() {
+        val cmd = pendingCommand ?: return
+        val session = activeSession() ?: return
+        pendingCommand = null
+        val bytes = cmd.toByteArray(Charsets.UTF_8)
+        session.write(bytes, 0, bytes.size)
+    }
+
     fun sendText(text: String) {
         val session = activeSession() ?: return
         val bytes = text.toByteArray(Charsets.UTF_8)
