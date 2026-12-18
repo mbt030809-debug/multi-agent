@@ -6,6 +6,11 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-19 (0.8.72-test335, versionCode 462)
+
+- `terminal/LocalWorkspaceOps.kt` + `LocalWorkspaceOpsTest.kt` 추가: 브릿지 서버 없이 앱에서 직접 폴더 탐색/생성(`listDirs`, `createDir`), 내장 `git` 명령(`status`, `worktree`, `commit`, `push`, `diff-names`), 전역·프로젝트 지침(`CLAUDE.md`/`GEMINI.md`), 통합 스킬 CRUD, 슬래시 명령, 플랜 파일(`.mbta/plans`), Claude Code 로컬 세션(`.claude/projects/*/*.jsonl`) 조회를 수행.
+- `network/GitBridgeClient.kt`: 모든 로컬 파일시스템·Git·지침·스킬·플랜·세션 조회 함수를 `LocalWorkspaceOps` 직접 실행으로 전환.
+
 ## 2026-12-19 (0.8.72-test334, versionCode 461)
 
 - `MainActivity.kt`, `ui/theme/Theme.kt`: `targetSdk = 28` 환경에서도 기존(`targetSdk = 35`)과 동일하게 투명 상태바·내비게이션바, 디스플레이 컷아웃(`SHORT_EDGES`), 다크/라이트 시스템 바 아이콘 대비가 유지되도록 명시적 edge-to-edge 설정 추가.

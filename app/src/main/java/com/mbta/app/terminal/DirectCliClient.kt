@@ -47,6 +47,8 @@ object DirectCliClient {
         appContext = context.applicationContext
     }
 
+    internal fun contextOrNull(): Context? = appContext
+
     /** 내장 리눅스(bootstrap)가 설치되어 직접 CLI 실행이 가능한지 */
     fun isReady(): Boolean {
         val ctx = appContext ?: return false

@@ -109,6 +109,8 @@ object GitBridgeClient {
     }
 
     suspend fun listDirs(path: String = "~", showHidden: Boolean = false): DirListResult = withContext(Dispatchers.IO) {
+        val local = com.mbta.app.terminal.LocalWorkspaceOps.listDirs(path, showHidden)
+        return@withContext DirListResult(path = local.path, parent = local.parent, dirs = local.dirs, error = local.error)
         try {
             val encoded = java.net.URLEncoder.encode(path.ifBlank { "~" }, "UTF-8")
             val hiddenParam = if (showHidden) "&hidden=1" else ""
@@ -131,6 +133,7 @@ object GitBridgeClient {
     }
 
     suspend fun createDir(parent: String, name: String): Result<String> = withContext(Dispatchers.IO) {
+        return@withContext com.mbta.app.terminal.LocalWorkspaceOps.createDir(parent, name)
         try {
             val body = buildJsonObject {
                 put("parent", JsonPrimitive(parent.ifBlank { "~" }))
@@ -205,6 +208,11 @@ object GitBridgeClient {
         mbtaSessionId: String = ""
     ): FetchedBridgeSession = withContext(Dispatchers.IO) {
         if (sessionId.isBlank() && mbtaSessionId.isBlank()) return@withContext FetchedBridgeSession(emptyList())
+        val localHist = com.mbta.app.terminal.LocalWorkspaceOps.fetchLocalSessionMessages(kind, sessionId, agentName)
+        if (localHist.messages.isNotEmpty()) {
+            return@withContext FetchedBridgeSession(localHist.messages, localHist.cliSessionId)
+        }
+        return@withContext FetchedBridgeSession(emptyList())
         try {
             val encoded = java.net.URLEncoder.encode(sessionId, "UTF-8")
             val encodedMbta = java.net.URLEncoder.encode(mbtaSessionId, "UTF-8")
@@ -262,6 +270,7 @@ object GitBridgeClient {
     }
 
     suspend fun fetchBridgeSessions(kind: String): List<com.mbta.app.model.ExternalSessionItem> = withContext(Dispatchers.IO) {
+        return@withContext com.mbta.app.terminal.LocalWorkspaceOps.fetchLocalSessions(kind)
         try {
             val req = Request.Builder().url("$BASE/sessions?kind=$kind").get().build()
             client.newCall(req).execute().use { resp ->
@@ -288,6 +297,8 @@ object GitBridgeClient {
     }
 
     suspend fun fetchStatus(cwd: String): GitStatusResult = withContext(Dispatchers.IO) {
+        val st = com.mbta.app.terminal.LocalWorkspaceOps.fetchGitStatus(cwd)
+        return@withContext GitStatusResult(isGit = st.isGit, branch = st.branch, files = st.files, diff = st.diff, error = st.error)
         try {
             val body = buildJsonObject { put("cwd", JsonPrimitive(cwd)) }.toString()
             val req = Request.Builder().url("$BASE/git/status").post(body.toRequestBody(jsonMedia)).build()
@@ -318,6 +329,8 @@ object GitBridgeClient {
     )
 
     suspend fun createWorktreeInfo(cwd: String, name: String): WorktreeInfo? = withContext(Dispatchers.IO) {
+        val wt = com.mbta.app.terminal.LocalWorkspaceOps.createWorktreeInfo(cwd, name) ?: return@withContext null
+        return@withContext WorktreeInfo(worktreePath = wt.worktreePath, branch = wt.branch, baseCwd = wt.baseCwd)
         runCatching {
             val body = buildJsonObject {
                 put("cwd", JsonPrimitive(cwd))
@@ -345,6 +358,7 @@ object GitBridgeClient {
         branch: String,
         removeAfter: Boolean = true
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        return@withContext com.mbta.app.terminal.LocalWorkspaceOps.mergeWorktree(baseCwd, worktreePath, branch, removeAfter)
         try {
             val body = buildJsonObject {
                 put("baseCwd", JsonPrimitive(baseCwd))
@@ -371,6 +385,7 @@ object GitBridgeClient {
         worktreePath: String,
         branch: String
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        return@withContext com.mbta.app.terminal.LocalWorkspaceOps.removeWorktree(baseCwd, worktreePath, branch)
         try {
             val body = buildJsonObject {
                 put("baseCwd", JsonPrimitive(baseCwd))
@@ -392,6 +407,7 @@ object GitBridgeClient {
     }
 
     suspend fun commit(cwd: String, message: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        return@withContext com.mbta.app.terminal.LocalWorkspaceOps.commit(cwd, message)
         try {
             val body = buildJsonObject {
                 put("cwd", JsonPrimitive(cwd))
@@ -410,6 +426,7 @@ object GitBridgeClient {
     }
 
     suspend fun push(cwd: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        return@withContext com.mbta.app.terminal.LocalWorkspaceOps.push(cwd)
         try {
             val body = buildJsonObject { put("cwd", JsonPrimitive(cwd)) }.toString()
             val req = Request.Builder().url("$BASE/git/push").post(body.toRequestBody(jsonMedia)).build()
@@ -435,6 +452,7 @@ object GitBridgeClient {
     data class CliCommand(val command: String, val description: String, val isSkill: Boolean)
 
     suspend fun fetchCommands(kind: String, cwd: String = ""): List<CliCommand> = withContext(Dispatchers.IO) {
+        return@withContext com.mbta.app.terminal.LocalWorkspaceOps.fetchCommands(cwd).map { CliCommand(it.command, it.description, it.isSkill) }
         runCatching {
             val url = if (cwd.isNotBlank()) {
                 "$BASE/commands?kind=$kind&cwd=${java.net.URLEncoder.encode(cwd, "UTF-8")}"
@@ -454,6 +472,7 @@ object GitBridgeClient {
     }
 
     suspend fun fetchProjectRules(cwd: String): String = withContext(Dispatchers.IO) {
+        return@withContext com.mbta.app.terminal.LocalWorkspaceOps.fetchProjectRules(cwd)
         if (cwd.isBlank()) return@withContext ""
         runCatching {
             val encoded = java.net.URLEncoder.encode(cwd, "UTF-8")
@@ -467,6 +486,7 @@ object GitBridgeClient {
 
     /** 로컬 전역 지침(CLAUDE.md·GEMINI.md 중 최신) 읽기. 브리지 연결 실패 시 null */
     suspend fun fetchGlobalRules(): String? = withContext(Dispatchers.IO) {
+        return@withContext com.mbta.app.terminal.LocalWorkspaceOps.fetchGlobalRules()
         runCatching {
             val req = Request.Builder().url("$BASE/global/rules").get().build()
             client.newCall(req).execute().use { resp ->
@@ -478,6 +498,7 @@ object GitBridgeClient {
 
     /** 전역 지침을 CLAUDE.md·GEMINI.md 양쪽에 동기화 저장 */
     suspend fun saveGlobalRules(rules: String): Boolean = withContext(Dispatchers.IO) {
+        return@withContext com.mbta.app.terminal.LocalWorkspaceOps.saveGlobalRules(rules)
         runCatching {
             val body = buildJsonObject { put("rules", JsonPrimitive(rules)) }.toString()
             val req = Request.Builder().url("$BASE/global/rules").post(body.toRequestBody(jsonMedia)).build()
@@ -489,6 +510,7 @@ object GitBridgeClient {
     data class LocalSkill(val name: String, val description: String, val content: String)
 
     suspend fun fetchGlobalSkills(): List<LocalSkill>? = withContext(Dispatchers.IO) {
+        return@withContext com.mbta.app.terminal.LocalWorkspaceOps.fetchGlobalSkills().map { LocalSkill(it.name, it.description, it.content) }
         runCatching {
             val req = Request.Builder().url("$BASE/global/skills").get().build()
             client.newCall(req).execute().use { resp ->
@@ -507,6 +529,8 @@ object GitBridgeClient {
     }
 
     suspend fun fetchGlobalSkill(name: String): LocalSkill? = withContext(Dispatchers.IO) {
+        val item = com.mbta.app.terminal.LocalWorkspaceOps.fetchGlobalSkill(name) ?: return@withContext null
+        return@withContext LocalSkill(item.name, item.description, item.content)
         runCatching {
             val enc = java.net.URLEncoder.encode(name.removePrefix("/").trim(), "UTF-8")
             val req = Request.Builder().url("$BASE/global/skills?name=$enc").get().build()
@@ -520,6 +544,7 @@ object GitBridgeClient {
     }
 
     suspend fun saveGlobalSkill(name: String, description: String, content: String): Boolean = withContext(Dispatchers.IO) {
+        return@withContext com.mbta.app.terminal.LocalWorkspaceOps.saveGlobalSkill(name, description, content)
         runCatching {
             val body = buildJsonObject {
                 put("name", JsonPrimitive(name.removePrefix("/").trim()))
@@ -532,6 +557,7 @@ object GitBridgeClient {
     }
 
     suspend fun deleteGlobalSkill(name: String): Boolean = withContext(Dispatchers.IO) {
+        return@withContext com.mbta.app.terminal.LocalWorkspaceOps.deleteGlobalSkill(name)
         runCatching {
             val body = buildJsonObject { put("name", JsonPrimitive(name.removePrefix("/").trim())) }.toString()
             val req = Request.Builder().url("$BASE/global/skills/delete").post(body.toRequestBody(jsonMedia)).build()
@@ -694,6 +720,7 @@ object GitBridgeClient {
 
     /** 오케 v2 MechanicalGate용: 지정 기준(baseRef) 대비 변경·신규 파일 경로 목록 조회 */
     suspend fun fetchGitDiffNames(cwd: String, baseRef: String = "HEAD"): Result<List<String>> = withContext(Dispatchers.IO) {
+        return@withContext com.mbta.app.terminal.LocalWorkspaceOps.fetchGitDiffNames(cwd, baseRef)
         runCatching {
             val body = buildJsonObject {
                 put("cwd", JsonPrimitive(cwd))
@@ -712,6 +739,7 @@ object GitBridgeClient {
 
     /** 브리지를 통해 작업 폴더의 `.mbta/plans/<planId>.md` 플랜 파일을 생성/덮어씀 */
     suspend fun writePlanFile(workDir: String, planId: String, content: String): String? = withContext(Dispatchers.IO) {
+        return@withContext com.mbta.app.terminal.LocalWorkspaceOps.writePlanFile(workDir, planId, content)
         runCatching {
             val body = buildJsonObject {
                 put("workDir", JsonPrimitive(workDir))
@@ -731,6 +759,7 @@ object GitBridgeClient {
 
     /** 브리지를 통해 기존 플랜 파일 하단에 구현·평가 섹션을 누적 기록 */
     suspend fun appendPlanFile(workDir: String, planId: String, heading: String, bodyText: String): Boolean = withContext(Dispatchers.IO) {
+        return@withContext com.mbta.app.terminal.LocalWorkspaceOps.appendPlanFile(workDir, planId, heading, bodyText)
         runCatching {
             val body = buildJsonObject {
                 put("workDir", JsonPrimitive(workDir))
