@@ -26,5 +26,14 @@ class SessionBadgeKindTest {
         assertEquals(listOf(SessionBadgeKind.WORKING, SessionBadgeKind.QUESTION, SessionBadgeKind.ERROR), folderGroupKinds(listOf(SessionBadgeKind.ERROR, SessionBadgeKind.QUESTION, SessionBadgeKind.WORKING)))
         assertEquals(emptyList<SessionBadgeKind>(), folderGroupKinds(listOf(SessionBadgeKind.IDLE)))
     }
-}
 
+    @Test
+    fun `오케 작업 재시도는 오류 느낌표가 아니라 진행 중이고 사용자 조치가 필요한 것만 느낌표와 물음표다`() {
+        assertEquals(SessionBadgeKind.WORKING, laneBadgeKind("RETRYING"))
+        assertEquals(SessionBadgeKind.WORKING, laneBadgeKind("RUNNING"))
+        assertEquals(SessionBadgeKind.ERROR, laneBadgeKind("FAILED"))
+        assertEquals(SessionBadgeKind.QUESTION, laneBadgeKind("WAITING_USER"))
+        assertEquals(SessionBadgeKind.QUESTION, laneBadgeKind("WAITING_APPROVAL"))
+        assertEquals(SessionBadgeKind.IDLE, laneBadgeKind("QUEUED"))
+    }
+}

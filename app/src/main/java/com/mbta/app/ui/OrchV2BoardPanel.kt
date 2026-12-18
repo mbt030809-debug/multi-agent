@@ -88,9 +88,9 @@ private enum class S2Mode { IDLE, FAST, FULL, WAITING, ALERT, ALL_DONE }
 
 private fun resolveS2Mode(board: OrchV2BoardUi): S2Mode {
     if (board.lanes.isEmpty()) return S2Mode.IDLE
-    val hasAlert = board.lanes.any { it.stateName == "FAILED" || it.stateName == "RETRYING" }
+    val hasAlert = board.lanes.any { laneBadgeKind(it.stateName) == SessionBadgeKind.ERROR }
     if (hasAlert) return S2Mode.ALERT
-    val hasWaiting = board.lanes.any { it.stateName == "WAITING_USER" || it.stateName == "WAITING_APPROVAL" }
+    val hasWaiting = board.lanes.any { laneBadgeKind(it.stateName) == SessionBadgeKind.QUESTION }
     if (hasWaiting) return S2Mode.WAITING
     val allDone = board.lanes.all { it.stateName == "DONE" } &&
         board.activeMergeTaskId == null &&
@@ -272,13 +272,7 @@ private fun S2ActiveStrip(board: OrchV2BoardUi, mode: S2Mode) {
             if (escalated > 0) "규칙 변경 확인 ($escalated)" else "답변·승인 대기"
         }
         S2Mode.ALERT -> {
-            val retries = board.lanes.count { it.stateName == "RETRYING" }
-            val fails = board.lanes.count { it.stateName == "FAILED" }
-            buildString {
-                if (retries > 0) append("재시도 $retries")
-                if (retries > 0 && fails > 0) append(" · ")
-                if (fails > 0) append("실패 $fails")
-            }
+            "실패 ${board.lanes.count { it.stateName == "FAILED" }}"
         }
         else -> if (board.contracts.isNotEmpty()) {
             "공유 규칙 ${board.contracts.size}건"
@@ -438,7 +432,7 @@ private fun laneVisual(lane: OrchV2LaneUi): LaneVisual {
         "DONE" -> LaneVisual(SessionBadgeKind.DONE_NEW, "완료", StatusGreen, 1f, false)
         "WAITING_USER" -> LaneVisual(SessionBadgeKind.QUESTION, "답변 대기", StatusAmber, 0.5f, true)
         "WAITING_APPROVAL" -> LaneVisual(SessionBadgeKind.QUESTION, "승인 대기", StatusAmber, 0.5f, true)
-        "RETRYING" -> LaneVisual(SessionBadgeKind.ERROR, "재시도 ${lane.attempts}/${lane.maxAttempts}", StatusAmber, 0.5f, true)
+        "RETRYING" -> LaneVisual(laneBadgeKind(lane.stateName), "재시도 ${lane.attempts}/${lane.maxAttempts}", StatusBlue, 0.5f, true)
         "FAILED" -> LaneVisual(SessionBadgeKind.ERROR, "실패", StatusRed, 1f, true)
         "QUEUED" -> LaneVisual(SessionBadgeKind.IDLE, "대기", StatusIdle, 0.14f, false)
         else -> LaneVisual(SessionBadgeKind.IDLE, lane.stateName, StatusIdle, 0f, false)

@@ -23,3 +23,15 @@ internal fun sessionBadgeKind(isWorking: Boolean, isError: Boolean, hasQuestion:
     unreadDone -> SessionBadgeKind.DONE_NEW
     else -> SessionBadgeKind.IDLE
 }
+
+/**
+ * 오케 v2 작업(레인) 상태 → 마크 종류. 폴더 탭과 상단 보드가 같이 씀 (규칙이 두 곳에 따로 있어 어긋나던 것을 한 곳으로).
+ * 재시도(RETRYING)는 앱이 알아서 다시 보내는 중이라 사용자가 할 일이 없으므로 오류(!)가 아니라 진행 중. 사용자 조치가 필요한 것만 !·? 로 올림
+ */
+internal fun laneBadgeKind(stateName: String): SessionBadgeKind = when (stateName) {
+    "RUNNING", "RETRYING" -> SessionBadgeKind.WORKING
+    "FAILED" -> SessionBadgeKind.ERROR
+    "WAITING_USER", "WAITING_APPROVAL" -> SessionBadgeKind.QUESTION
+    "DONE" -> SessionBadgeKind.DONE_NEW
+    else -> SessionBadgeKind.IDLE
+}

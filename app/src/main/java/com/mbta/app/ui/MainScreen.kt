@@ -1658,9 +1658,10 @@ fun MainScreen(
                                                     val v2Snap = remember(orchV2Tick, folderMain?.id) {
                                                         folderMain?.let { orchV2Engine.uiBoardSnapshot(it.id) }
                                                     }
-                                                    val v2Working = v2Snap != null && (v2Snap.mainBusy || v2Snap.lanes.any { it.stateName == "RUNNING" })
-                                                    val v2Error = v2Snap != null && v2Snap.lanes.any { it.stateName == "FAILED" || it.stateName == "RETRYING" }
-                                                    val v2Question = v2Snap != null && v2Snap.lanes.any { it.stateName == "WAITING_USER" || it.stateName == "WAITING_APPROVAL" }
+                                                    val laneKinds = v2Snap?.lanes.orEmpty().map { laneBadgeKind(it.stateName) }
+                                                    val v2Working = v2Snap != null && (v2Snap.mainBusy || SessionBadgeKind.WORKING in laneKinds)
+                                                    val v2Error = SessionBadgeKind.ERROR in laneKinds
+                                                    val v2Question = SessionBadgeKind.QUESTION in laneKinds
                                                     OrchFolderStatusBadge(
                                                         folderMain = folderMain,
                                                         sending = folderMain != null && sendingMap[folderMain.id] == true,
