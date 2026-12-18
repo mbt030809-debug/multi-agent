@@ -557,20 +557,57 @@ fun MainScreen(
             }
             override fun mainConnection(folderSessionId: String): AiConnection? =
                 session(folderSessionId)?.let { s -> connections.firstOrNull { it.id == s.connectionId } }
+            override fun resolveRouterConnection(folderSessionId: String): AiConnection? {
+                val cid = com.mbta.app.data.AppPrefs.getOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER)
+                val model = com.mbta.app.data.AppPrefs.getOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER)
+                if (cid.isBlank() && model.isBlank()) return null
+                val baseConn = if (cid.isNotBlank()) {
+                    connections.firstOrNull { it.id == cid } ?: return null
+                } else {
+                    com.mbta.app.orch.v2.BridgeRouterBackend.ROUTER_CONNECTION
+                }
+                return if (model.isNotBlank()) baseConn.copy(model = model) else baseConn
+            }
             override fun resolveWorkerConnection(folderSessionId: String, trackName: String, role: String): AiConnection? {
+                val mainSess = session(folderSessionId)
+                val mainConn = mainConnection(folderSessionId)
+                val mainModel = mainSess?.selectedModel.orEmpty()
+                val implConnId = com.mbta.app.data.AppPrefs.getOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL)
+                val implConn = implConnId.takeIf { it.isNotBlank() }?.let { id -> connections.firstOrNull { it.id == id } }
+
+                // 디버거(verify)는 팀장(메인) 모델을 공유하되, 팀장이 파일 편집 불가한 웹/API면 브리지 CLI로 안전 폴백
+                if (role.equals("verify", ignoreCase = true)) {
+                    val verifySlotConnId = com.mbta.app.data.AppPrefs.getOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_VERIFY)
+                    val verifySlotModel = com.mbta.app.data.AppPrefs.getOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_VERIFY)
+                    if (verifySlotConnId.isNotBlank()) {
+                        val explicit = connections.firstOrNull { it.id == verifySlotConnId }
+                        if (explicit != null && explicit.kind == ConnectionKind.REMOTE_CONTROL) {
+                            return if (verifySlotModel.isNotBlank()) explicit.copy(model = verifySlotModel) else explicit
+                        }
+                    }
+                    if (mainConn != null && mainConn.kind == ConnectionKind.REMOTE_CONTROL) {
+                        val m = verifySlotModel.ifBlank { mainModel }
+                        return if (m.isNotBlank()) mainConn.copy(model = m) else mainConn
+                    }
+                    // 팀장이 웹/API이면 워커 슬롯의 브리지 CLI 또는 기본 WORKER_CONNECTION(null)으로 폴백
+                    val fallbackCli = implConn?.takeIf { it.kind == ConnectionKind.REMOTE_CONTROL }
+                        ?: connections.firstOrNull { it.enabled && it.kind == ConnectionKind.REMOTE_CONTROL }
+                        ?: return null
+                    val m = verifySlotModel.ifBlank { com.mbta.app.data.AppPrefs.getOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL) }
+                    return if (m.isNotBlank()) fallbackCli.copy(model = m) else fallbackCli
+                }
+
                 val roleSlot = when (role.lowercase()) {
                     "impl" -> com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL
-                    "verify" -> com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_VERIFY
                     "research" -> com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_RESEARCH
-                    else -> null
+                    else -> com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL
                 }
                 val trackSlot = if (trackName.equals("FULL", ignoreCase = true)) {
                     com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_TRACK_FULL
                 } else {
                     com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_TRACK_FAST
                 }
-                val mainConn = mainConnection(folderSessionId)
-                val slotsToTry = listOfNotNull(roleSlot, trackSlot)
+                val slotsToTry = listOf(roleSlot, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL, trackSlot).distinct()
                 var chosenConnId = ""
                 var chosenModel = ""
                 for (slot in slotsToTry) {
@@ -874,6 +911,9 @@ fun MainScreen(
         com.mbta.app.data.AppPrefs.setGeminiTaskSession(context, session.id, false)
         val remainingInProject = validProjectSessions.filterNot { it.id == session.id }
         sessionRepo.updateUnsaved { list -> list.filterNot { it.id == session.id } }
+        if (session.isFolderMain && activeFolderKey == session.groupFolderKey()) {
+            activeFolderKey = null
+        }
         if (activeSessionId == session.id) {
             activeSessionId = remainingInProject.firstOrNull()?.id ?: ""
             store.saveActiveSessionId(activeSessionId)
@@ -1745,20 +1785,31 @@ fun MainScreen(
                                                         overflow = TextOverflow.Ellipsis,
                                                         modifier = Modifier.widthIn(max = 100.dp)
                                                     )
-                                                    // 오케 폴더는 서브 탭을 펼치지 않음 (서브는 흐름도에서 엶)
-                                                    if (!isOrchFolder) Icon(
-                                                        Icons.Default.ArrowDropDown,
-                                                        contentDescription = "폴더 세션 보기",
-                                                        modifier = Modifier
-                                                            .size(16.dp)
-                                                            .clickable {
-                                                                if (isExpanded) expandedFolderKey = null
-                                                                else {
-                                                                    expandedFolderKey = entry.folderKey
-                                                                    showFolderBody(entry)
+                                                    // 오케 폴더는 서브 탭을 펼치지 않고 X 삭제 버튼을 표시
+                                                    if (!isOrchFolder) {
+                                                        Icon(
+                                                            Icons.Default.ArrowDropDown,
+                                                            contentDescription = "폴더 세션 보기",
+                                                            modifier = Modifier
+                                                                .size(16.dp)
+                                                                .clickable {
+                                                                    if (isExpanded) expandedFolderKey = null
+                                                                    else {
+                                                                        expandedFolderKey = entry.folderKey
+                                                                        showFolderBody(entry)
+                                                                    }
                                                                 }
-                                                            }
-                                                    )
+                                                        )
+                                                    } else if (folderMain != null) {
+                                                        Icon(
+                                                            Icons.Default.Close,
+                                                            contentDescription = "오케 세션 삭제",
+                                                            modifier = Modifier
+                                                                .size(14.dp)
+                                                                .clickable { sessionPendingDelete = folderMain },
+                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -2497,16 +2548,27 @@ fun MainScreen(
         val existingMain = findFolderMain(fk)
         val initialMainConn = existingMain?.connectionId?.let { cid -> enabledConnections.find { it.id == cid } }
         val initialMainModel = existingMain?.selectedModel
-        FolderMainPickerDialog(
+        val initRouterCid = com.mbta.app.data.AppPrefs.getOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER)
+        val initRouterModel = com.mbta.app.data.AppPrefs.getOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER)
+        val initWorkerCid = com.mbta.app.data.AppPrefs.getOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL)
+        val initWorkerModel = com.mbta.app.data.AppPrefs.getOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL)
+        OrchRoleModelPickerDialog(
             folderLabel = com.mbta.app.model.folderDisplayName(fk).ifBlank { "폴더" },
             sessionId = existingMain?.id ?: "folder_main_$fk",
             connections = enabledConnections,
-            initialConn = initialMainConn,
-            initialModel = initialMainModel,
-            confirmLabel = "저장",
-            onConfirm = { mainConn, mainModel ->
+            initialMainConn = initialMainConn,
+            initialMainModel = initialMainModel,
+            initialRouterConn = initRouterCid.takeIf { it.isNotBlank() }?.let { cid -> enabledConnections.find { it.id == cid } },
+            initialRouterModel = initRouterModel.takeIf { it.isNotBlank() },
+            initialWorkerConn = initWorkerCid.takeIf { it.isNotBlank() }?.let { cid -> enabledConnections.find { it.id == cid } },
+            initialWorkerModel = initWorkerModel.takeIf { it.isNotBlank() },
+            onConfirm = { sel ->
                 mainPickerFolder = null
-                setFolderMain(fk, mainConn, mainModel)
+                setFolderMain(fk, sel.mainConn, sel.mainModel)
+                com.mbta.app.data.AppPrefs.setOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER, sel.routerConnId)
+                com.mbta.app.data.AppPrefs.setOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER, sel.routerModel)
+                com.mbta.app.data.AppPrefs.setOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL, sel.workerConnId)
+                com.mbta.app.data.AppPrefs.setOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL, sel.workerModel)
                 activeFolderKey = fk
             },
             onDismiss = { mainPickerFolder = null }

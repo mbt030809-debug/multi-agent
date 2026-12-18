@@ -1,7 +1,11 @@
 package com.mbta.app.orch.v2
 
+import com.mbta.app.agent.AgentReply
+import com.mbta.app.agent.AgentRequest
 import com.mbta.app.chat.v2.OpenTask
 import com.mbta.app.chat.v2.Route
+import com.mbta.app.model.AiConnection
+import com.mbta.app.model.ConnectionKind
 import com.mbta.app.model.orch2.TaskState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -129,5 +133,42 @@ class RouterTest {
         assertTrue(ROUTER_SYSTEM_PROMPT.contains("\"route\":\"new|follow|ack|unsure\""))
         assertTrue(ROUTER_SYSTEM_PROMPT.contains("JSON"))
         assertTrue(ROUTER_SYSTEM_PROMPT.contains("도구"))
+    }
+
+    @Test
+    fun bridgeRouterUsesDefaultHaikuWhenNotOverridden() = runBlocking {
+        var captured: AgentRequest? = null
+        val backend = BridgeRouterBackend { req ->
+            captured = req
+            AgentReply(text = """{"route":"new","conf":0.9}""")
+        }
+        val out = backend.complete("sys", "usr")
+        assertTrue(out.contains("new"))
+        val req = captured!!
+        assertEquals("haiku", req.connection.model)
+        assertEquals("plan", req.connection.permissionMode)
+        assertEquals("low", req.effort)
+    }
+
+    @Test
+    fun bridgeRouterSupportsApiConnectionWithoutCliEffort() = runBlocking {
+        var captured: AgentRequest? = null
+        val apiConn = AiConnection(
+            id = "gemini-api-1",
+            name = "Gemini API",
+            kind = ConnectionKind.GEMINI_API,
+            model = "gemini-2.5-flash",
+            endpointUrl = "https://generativelanguage.googleapis.com",
+        )
+        val backend = BridgeRouterBackend(resolveConn = { apiConn }) { req ->
+            captured = req
+            AgentReply(text = """{"route":"ack","conf":0.95}""")
+        }
+        backend.complete("sys", "usr")
+        val req = captured!!
+        assertEquals(ConnectionKind.GEMINI_API, req.connection.kind)
+        assertEquals("gemini-2.5-flash", req.connection.model)
+        assertEquals("", req.effort)
+        assertEquals("", req.webKey)
     }
 }

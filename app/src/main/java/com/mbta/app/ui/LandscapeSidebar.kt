@@ -209,13 +209,24 @@ internal fun LandscapeSidebar(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f)
                                         )
-                                        if (!isFolderOrch(entry.folderKey)) Icon(
-                                            Icons.Default.ArrowDropDown,
-                                            contentDescription = if (isExpanded) "폴더 접기" else "폴더 펼치기",
-                                            modifier = Modifier
-                                                .size(18.dp)
-                                                .clickable { onToggleFolder(entry.folderKey) }
-                                        )
+                                        if (!isFolderOrch(entry.folderKey)) {
+                                            Icon(
+                                                Icons.Default.ArrowDropDown,
+                                                contentDescription = if (isExpanded) "폴더 접기" else "폴더 펼치기",
+                                                modifier = Modifier
+                                                    .size(18.dp)
+                                                    .clickable { onToggleFolder(entry.folderKey) }
+                                            )
+                                        } else if (fm != null) {
+                                            Icon(
+                                                Icons.Default.Close,
+                                                contentDescription = "오케 세션 삭제",
+                                                modifier = Modifier
+                                                    .size(15.dp)
+                                                    .clickable { onDeleteSession(fm) },
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
+                                            )
+                                        }
                                     }
                                 }
                             }

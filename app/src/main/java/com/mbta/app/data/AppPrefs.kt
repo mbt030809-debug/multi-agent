@@ -96,6 +96,7 @@ object AppPrefs {
         getIdleCompactMinTokensK(context).toLong() * 1_000L
 
     /** 오케 v2 트랙·역할별 워커 연결/모델 슬롯 (빈 문자열이면 폴더 메인 연결·모델을 따름) */
+    const val ORCH_V2_SLOT_ROUTER = "router"
     const val ORCH_V2_SLOT_TRACK_FAST = "track_fast"
     const val ORCH_V2_SLOT_TRACK_FULL = "track_full"
     const val ORCH_V2_SLOT_ROLE_IMPL = "role_impl"
@@ -103,6 +104,7 @@ object AppPrefs {
     const val ORCH_V2_SLOT_ROLE_RESEARCH = "role_research"
 
     val ORCH_V2_ALL_SLOTS = listOf(
+        ORCH_V2_SLOT_ROUTER,
         ORCH_V2_SLOT_TRACK_FAST,
         ORCH_V2_SLOT_TRACK_FULL,
         ORCH_V2_SLOT_ROLE_IMPL,

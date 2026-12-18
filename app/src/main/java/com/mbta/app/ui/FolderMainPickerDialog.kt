@@ -92,9 +92,166 @@ private fun isPickerSelectionReady(conn: AiConnection?, model: String?): Boolean
     return !needsModel || model != null
 }
 
+/** 오케 v2 3역할(라우터 / 팀장·디버거 / 워커) 선택 결과 */
+internal data class OrchRoleModelsSelection(
+    val mainConn: AiConnection,
+    val mainModel: String,
+    val routerConnId: String,
+    val routerModel: String,
+    val workerConnId: String,
+    val workerModel: String,
+)
+
+private enum class OrchRoleTab(val label: String, val hint: String) {
+    MAIN("팀장·디버거", "플랜·대화 + 검증(verify) 워커가 이 모델을 공유합니다."),
+    ROUTER("라우터", "메시지 분류 전용 (미지정 시 기본 Haiku 라우터 사용)"),
+    WORKER("워커", "구현(impl)·탐색(research) 작업자 (미지정 시 팀장/기본 워커 사용)"),
+}
+
 /**
- * 폴더 메인창의 AI 와 모델을 고름. 메인은 미리 골라 두지 않음.
- * 새 서브를 고를 때는 [initialConn]·[initialModel](메인 것)이 미리 골라져 있고, [extraLabel] 버튼(예: 모두 기본값)을 더 둘 수 있음
+ * 오케 세션 전용 3역할(라우터 / 팀장·디버거 / 워커) 모델 선택창.
+ * 각 역할마다 AI 회사(연결) 제한 없이 기존 모델 선택기와 동일한 방식으로 연결·모델을 고른다.
+ */
+@Composable
+internal fun OrchRoleModelPickerDialog(
+    folderLabel: String,
+    sessionId: String,
+    connections: List<AiConnection>,
+    initialMainConn: AiConnection?,
+    initialMainModel: String?,
+    initialRouterConn: AiConnection?,
+    initialRouterModel: String?,
+    initialWorkerConn: AiConnection?,
+    initialWorkerModel: String?,
+    onConfirm: (OrchRoleModelsSelection) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var activeTab by remember { mutableStateOf(OrchRoleTab.MAIN) }
+    var mainConn by remember { mutableStateOf(initialMainConn) }
+    var mainModel by remember { mutableStateOf(initialMainModel) }
+    var routerConn by remember { mutableStateOf(initialRouterConn) }
+    var routerModel by remember { mutableStateOf(initialRouterModel) }
+    var workerConn by remember { mutableStateOf(initialWorkerConn) }
+    var workerModel by remember { mutableStateOf(initialWorkerModel) }
+
+    val mainReady = isPickerSelectionReady(mainConn, mainModel)
+    val routerReady = routerConn == null || isPickerSelectionReady(routerConn, routerModel)
+    val workerReady = workerConn == null || isPickerSelectionReady(workerConn, workerModel)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "$folderLabel 오케 모델 설정",
+                fontSize = 15.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    OrchRoleTab.entries.forEach { tab ->
+                        FilterChip(
+                            selected = activeTab == tab,
+                            onClick = { activeTab = tab },
+                            label = {
+                                Text(
+                                    text = tab.label,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                Text(
+                    text = activeTab.hint,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                when (activeTab) {
+                    OrchRoleTab.MAIN -> AiModelPickerBody(
+                        sessionId = "$sessionId#main",
+                        connections = connections,
+                        selectedConn = mainConn,
+                        selectedModel = mainModel,
+                        onSelectConn = { mainConn = it; mainModel = null },
+                        onSelectModel = { mainModel = it },
+                        maxListHeightDp = 220
+                    )
+                    OrchRoleTab.ROUTER -> {
+                        if (routerConn != null) {
+                            OutlinedButton(
+                                onClick = { routerConn = null; routerModel = null },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("기본값 사용 (Haiku 라우터)", fontSize = 11.sp)
+                            }
+                        }
+                        AiModelPickerBody(
+                            sessionId = "$sessionId#router",
+                            connections = connections,
+                            selectedConn = routerConn,
+                            selectedModel = routerModel,
+                            onSelectConn = { routerConn = it; routerModel = null },
+                            onSelectModel = { routerModel = it },
+                            maxListHeightDp = 200
+                        )
+                    }
+                    OrchRoleTab.WORKER -> {
+                        if (workerConn != null) {
+                            OutlinedButton(
+                                onClick = { workerConn = null; workerModel = null },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("기본값 사용 (팀장/기본 워커)", fontSize = 11.sp)
+                            }
+                        }
+                        AiModelPickerBody(
+                            sessionId = "$sessionId#worker",
+                            connections = connections,
+                            selectedConn = workerConn,
+                            selectedModel = workerModel,
+                            onSelectConn = { workerConn = it; workerModel = null },
+                            onSelectModel = { workerModel = it },
+                            maxListHeightDp = 200
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = mainReady && routerReady && workerReady,
+                onClick = {
+                    val mc = mainConn ?: return@TextButton
+                    onConfirm(
+                        OrchRoleModelsSelection(
+                            mainConn = mc,
+                            mainModel = mainModel ?: initialModelFor(mc),
+                            routerConnId = routerConn?.id.orEmpty(),
+                            routerModel = routerConn?.let { routerModel ?: initialModelFor(it) }.orEmpty(),
+                            workerConnId = workerConn?.id.orEmpty(),
+                            workerModel = workerConn?.let { workerModel ?: initialModelFor(it) }.orEmpty(),
+                        )
+                    )
+                }
+            ) { Text("저장") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("취소") }
+        }
+    )
+}
+
+/**
+ * 폴더 메인창 또는 일반 세션의 AI 와 모델을 1개 고름.
  */
 @Composable
 internal fun FolderMainPickerDialog(

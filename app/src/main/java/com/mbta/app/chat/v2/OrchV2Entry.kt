@@ -90,6 +90,8 @@ interface OrchV2Host {
      * null 이면 OrchV2Engine 기본 WORKER_CONNECTION 폴백.
      */
     fun resolveWorkerConnection(folderSessionId: String, trackName: String, role: String): AiConnection? = null
+    /** 오케 v2 라우터 실행에 쓸 AI 연결·모델 해석 (null 이면 기본 Haiku 라우터 폴백) */
+    fun resolveRouterConnection(folderSessionId: String): AiConnection? = null
     /** 앱 재시작 복원 시 폴더 메인에 쓸 AI 연결 (null 이면 첫 submit 까지 대기) */
     fun mainConnection(folderSessionId: String): AiConnection? = null
 }

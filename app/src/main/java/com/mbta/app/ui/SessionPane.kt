@@ -530,13 +530,17 @@ fun SessionPane(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                // 마크는 AI 바꾸기(폴더 메인창이면 메인 AI 선택), 이름은 이름 수정
-                Box(
-                    modifier = Modifier
-                        .clickable { if (session.isFolderMain) onChangeMainAi() else onChangeAi() }
-                        .padding(top = 4.dp, bottom = 4.dp, end = 4.dp)
+                // 둥근 네모 테두리 버튼: AI/모델 선택(오케 세션이면 3역할 설정, 일반 세션이면 단일 모델 선택)
+                Surface(
+                    onClick = { if (session.isFolderMain) onChangeMainAi() else onChangeAi() },
+                    shape = RoundedCornerShape(7.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                    modifier = Modifier.padding(end = 5.dp)
                 ) {
-                    ProviderMarkIcon(connection = connection, size = 14.dp)
+                    Box(modifier = Modifier.padding(horizontal = 5.dp, vertical = 3.dp)) {
+                        ProviderMarkIcon(connection = connection, size = 14.dp)
+                    }
                 }
                 Text(
                     text = session.title.ifBlank { connection?.labelIn(enabledConnections) ?: "연결 없음" },
@@ -594,25 +598,7 @@ fun SessionPane(
                     )
                 }
             }
-            if (connection != null && showModelControls && !isTerminal) {
-                Spacer(modifier = Modifier.size(6.dp))
-                com.mbta.app.ui.common.SessionModelChip(
-                    session = session,
-                    connection = connection,
-                    onSelectModel = onSelectModel,
-                    onSelectEffort = onSelectEffort,
-                    onCustomInput = { showCustomModelDialog = true },
-                    resolveBadgeLabel = { activeModel ->
-                        webQueries.modelDisplayName(
-                            com.mbta.app.model.webSessionKey(connection.id, session.id), activeModel
-                        )
-                    },
-                    fontSize = 9.5.sp,
-                    cornerRadius = 6.dp,
-                    horizontalPadding = 6.dp,
-                    verticalPadding = 2.dp
-                )
-            }
+            // 모델 선택은 좌측 둥근 테두리 아이콘 버튼으로 통일 (중복 텍스트 칩 제거)
             Spacer(modifier = Modifier.weight(1f))
 
             if (connection != null && !isTerminal) {

@@ -251,7 +251,12 @@ class OrchV2Engine(
             worker = GatewayWorkerPort(gateway, folderId, host, cancelBridge),
             main = port,
             approved = GatewayApprovedRunner(gateway, folderId, host),
-            router = Router(BridgeRouterBackend { gateway.ask(it) }),
+            router = Router(
+                BridgeRouterBackend(
+                    resolveConn = { host.resolveRouterConnection(folderId) ?: BridgeRouterBackend.ROUTER_CONNECTION },
+                    send = { gateway.ask(it) },
+                )
+            ),
             host = host,
             scope = scope,
             // 워커는 브리지(Termux)에서 돌므로 앱 내부 폴더는 보이지 않음: 폴더 메인이 쓰는 프로젝트 폴더에서 일함 (v1 서브와 같은 폴더).

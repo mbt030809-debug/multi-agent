@@ -34,6 +34,14 @@
 
 ## 작업 기록
 
+### 2026-12-18 (`0.8.72-test327`, `versionCode` 454)
+- **오케 v2 3역할 모델 UI·삭제 버튼·개선** (CI 확인, 폰 확인 없음):
+  - `SessionPane`: 중복 모델 텍스트 칩(`SessionModelChip`) 제거, `ProviderMarkIcon`을 둥근 네모 테두리 버튼으로 단일화.
+  - `FolderMainPickerDialog` (`OrchRoleModelPickerDialog`): 오케 세션은 `[팀장·디버거 / 라우터 / 워커]` 3개 탭으로 AI 회사 제한 없이 모델 개별 선택, 일반 세션은 기존 1개 모델 선택 유지.
+  - `AppPrefs`·`OrchV2Entry`·`BridgeRouterBackend`·`OrchV2Engine`·`MainScreen`: `ORCH_V2_SLOT_ROUTER` 추가(경량 API 연결 지원), `verify`(디버거) 워커가 팀장 모델을 공유하되 팀장이 웹/API면 브리지 CLI로 안전 폴백.
+  - `MainScreen`·`LandscapeSidebar`: 오케 폴더 탭에 `X` 삭제 버튼 추가 및 삭제 시 `activeFolderKey` 정리.
+  - `MainProtocol`: FULL/사전 탐색 작업에서 `research → impl → verify` 분해 기준 추가.
+
 ### 2026-12-18: A2UI 입력 갱신 재수정, 상태별 알림, 0.8.72-test326 (CI 확인 전, 폰 확인 없음)
 
 - A2UI 원인: `setPath` 가 중첩 맵 복사본을 최상위에 먼저 넣고 나중에 고쳐, Compose 상태 맵이 내용이 같은(==) 새 값을 버림 → 두 번째 입력·선택부터 사라짐. 복사본을 다 고친 뒤 한 번만 넣게 바꿈

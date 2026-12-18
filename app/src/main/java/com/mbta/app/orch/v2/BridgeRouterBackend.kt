@@ -4,22 +4,35 @@ import com.mbta.app.agent.AgentReply
 import com.mbta.app.agent.AgentRequest
 import com.mbta.app.model.AiConnection
 import com.mbta.app.model.ConnectionKind
+import com.mbta.app.model.usesHiddenWebBridge
+import com.mbta.app.model.webSessionKey
 
 /**
- * 라우터 연결: 로컬 브리지 `/claude`(Claude Code), 모델 haiku, 권한 plan(편집 없음), 호출마다 새 세션.
- * 실제 전송은 [send] 로 받는다(화면이 AgentGateway.ask 를 넘기거나, 시험이 가짜를 넘김). 웹이 아니므로 게이트웨이를 거쳐도 같은 DirectPort 로 간다.
+ * 라우터 연결 백엔드. 기본은 로컬 브리지 `/claude`(haiku, plan 모드, 호출마다 새 세션)이며,
+ * [resolveConn] 으로 사용자가 지정한 경량 API·웹·브리지 연결을 주입받아 사용할 수 있다.
  */
-class BridgeRouterBackend(private val send: suspend (AgentRequest) -> AgentReply) : RouterBackend {
+class BridgeRouterBackend(
+    private val resolveConn: () -> AiConnection = { ROUTER_CONNECTION },
+    private val send: suspend (AgentRequest) -> AgentReply,
+) : RouterBackend {
     override suspend fun complete(system: String, user: String): String {
+        val rawConn = resolveConn()
+        val isCli = rawConn.kind == ConnectionKind.REMOTE_CONTROL || rawConn.kind == ConnectionKind.TERMUX_CLI
+        val conn = if (rawConn.kind == ConnectionKind.REMOTE_CONTROL) {
+            rawConn.copy(permissionMode = "plan")
+        } else {
+            rawConn
+        }
+        val sessionId = "orch2-router-${java.util.UUID.randomUUID()}"
         val reply = send(
             AgentRequest(
-                connection = ROUTER_CONNECTION,
+                connection = conn,
                 prompt = user,
-                webKey = "",
+                webKey = if (conn.usesHiddenWebBridge()) webSessionKey(conn.id, sessionId) else "",
                 // 호출마다 새 세션 이름: 브리지에서 진행 표시·중지를 이 호출에 할 수 있게 (다른 호출과 겹치지 않게)
-                sessionId = "orch2-router-${java.util.UUID.randomUUID()}",
+                sessionId = sessionId,
                 systemPrompt = system,
-                effort = "low",
+                effort = if (isCli) "low" else "",
                 noShipTextRule = false,
                 disableAskAndWiki = true,
             )
