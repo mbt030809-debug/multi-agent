@@ -641,8 +641,8 @@ object AiApiClient {
             return AiReply(
                 text = directRes.text,
                 error = directRes.error,
-                inputTokens = directRes.inputTokens,
-                outputTokens = directRes.outputTokens,
+                inputTokens = directRes.inputTokens.toLong(),
+                outputTokens = directRes.outputTokens.toLong(),
                 servedModel = directRes.servedModel,
                 cliSessionId = directRes.cliSessionId
             )
