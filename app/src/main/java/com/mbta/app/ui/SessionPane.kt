@@ -59,7 +59,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
@@ -718,12 +717,16 @@ fun SessionPane(
                         modifier = Modifier.size(26.dp)
                     ) {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (isOrchSession) Icons.AutoMirrored.Filled.Undo else Icons.Default.AccountTree,
-                                contentDescription = if (isOrchSession) "단일 세션으로 돌아가기" else "이 폴더를 오케로",
-                                tint = skyBlue,
-                                modifier = Modifier.size(17.dp)
-                            )
+                            if (isOrchSession) {
+                                OrchCancelIcon(tint = skyBlue, modifier = Modifier.size(17.dp))
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.AccountTree,
+                                    contentDescription = "이 폴더를 오케로",
+                                    tint = skyBlue,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -2806,4 +2809,64 @@ private fun Modifier.softTapEffect(color: androidx.compose.ui.graphics.Color, on
                 }
             }
         }
+}
+
+/**
+ * 오케 해제(단일 세션 복귀) 아이콘: AccountTree 구조에서 왼쪽 메인 네모만 선명하게 남기고
+ * 연결선과 오른쪽 두 서브 네모를 흐리게 표현한다.
+ */
+@Composable
+private fun OrchCancelIcon(
+    tint: androidx.compose.ui.graphics.Color,
+    modifier: Modifier = Modifier,
+) {
+    val faded = tint.copy(alpha = 0.25f)
+    androidx.compose.foundation.Canvas(modifier = modifier) {
+        val sx = size.width / 24f
+        val sy = size.height / 24f
+        val stroke = 2f * ((sx + sy) / 2f)
+        val r = androidx.compose.ui.geometry.CornerRadius(1f * sx, 1f * sy)
+
+        // 연결선 (흐리게)
+        drawLine(
+            color = faded,
+            start = androidx.compose.ui.geometry.Offset(9f * sx, 7f * sy),
+            end = androidx.compose.ui.geometry.Offset(15f * sx, 7f * sy),
+            strokeWidth = stroke,
+        )
+        drawLine(
+            color = faded,
+            start = androidx.compose.ui.geometry.Offset(11f * sx, 7f * sy),
+            end = androidx.compose.ui.geometry.Offset(11f * sx, 17f * sy),
+            strokeWidth = stroke,
+        )
+        drawLine(
+            color = faded,
+            start = androidx.compose.ui.geometry.Offset(11f * sx, 17f * sy),
+            end = androidx.compose.ui.geometry.Offset(15f * sx, 17f * sy),
+            strokeWidth = stroke,
+        )
+
+        // 오른쪽 서브 네모 2개 (흐리게)
+        drawRoundRect(
+            color = faded,
+            topLeft = androidx.compose.ui.geometry.Offset(15f * sx, 3f * sy),
+            size = androidx.compose.ui.geometry.Size(7f * sx, 8f * sy),
+            cornerRadius = r,
+        )
+        drawRoundRect(
+            color = faded,
+            topLeft = androidx.compose.ui.geometry.Offset(15f * sx, 13f * sy),
+            size = androidx.compose.ui.geometry.Size(7f * sx, 8f * sy),
+            cornerRadius = r,
+        )
+
+        // 왼쪽 메인 네모 (선명하게 유지)
+        drawRoundRect(
+            color = tint,
+            topLeft = androidx.compose.ui.geometry.Offset(2f * sx, 3f * sy),
+            size = androidx.compose.ui.geometry.Size(7f * sx, 8f * sy),
+            cornerRadius = r,
+        )
+    }
 }
