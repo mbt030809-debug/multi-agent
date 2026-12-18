@@ -65,7 +65,7 @@
 | 오케 v2 워커·메인 프로토콜 (워커 브리프·보고 읽기, 메인 입력·교체 조건) | `orch/v2/WorkerProtocol.kt`, `orch/v2/MainProtocol.kt` | 유지 | S4–S5 |
 | 오케 v2 엔진 (폴더 메인마다 런타임, AgentGateway 연결 창구, 승인된 단계 실행 `GatewayApprovedRunner`) | `orch/v2/OrchV2Engine.kt` | 유지 | S4 |
 | 오케 v2 진입점 (인터페이스·화면 창구) | `chat/v2/OrchV2Entry.kt`, 분기 `chat/ChatRunner.kt` `send` 한 줄, `chat/ChatEnv.kt` `orchV2()`, 엔진 생성 `ui/MainScreen.kt` | 유지 | S4 |
-| 오케 v2 저장소 (폴더별 events.jsonl·inbox·tasks·memory·chat) | `data/OrchStore.kt` | 유지 | S4 |
+| 오케 v2 저장소 (폴더별 events.jsonl·inbox·tasks·memory·chat·pending_main 못 보낸 메인 줄) | `data/OrchStore.kt` | 유지 | S4 |
 | 오케 v2 2-Track·계약·레인·머지 순수 규칙 | `model/orch2/TrackPolicy.kt`(FAST/FULL 기계 판정), `ContractRegistry.kt`(계약 해시·변경 요청 횟수), `LaneScheduler.kt`(파일·공유 자원 충돌 시 직렬), `MergeQueueState.kt` | 유지 | Phase 1 |
 | 오케 v2 기계 게이트·직렬 머지 | `orch/v2/MechanicalGate.kt`(`/git/diff-names` 로 scope 이탈 검사, `.mbta/` 등 로컬 경로 제외, 형제 레인 scope 제외), `orch/v2/SerialMergeRunner.kt`(rebase → 통합 테스트 → merge, 충돌 시 원 워커 반려) | 유지 | Phase 2·4 |
 | 오케 v2 화면 (상단 보드·상세 시트) | `ui/OrchV2BoardPanel.kt`(좌우 분할 컴팩트 보드), 스냅샷 DTO `chat/v2/OrchV2Entry.kt`(`OrchV2BoardSnapshot`), 연결 `ui/MainScreen.kt` `orchV2Host` | 유지 | - |

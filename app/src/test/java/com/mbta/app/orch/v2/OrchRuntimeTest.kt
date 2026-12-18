@@ -26,6 +26,9 @@ private class MemStore : OrchStore {
     val metas = HashMap<String, TaskMeta>()
     val chat = Collections.synchronizedList(ArrayList<String>())
     var mem = ""
+    @Volatile var pending: List<String> = emptyList()
+    override fun pendingMain(): List<String> = pending
+    override fun writePendingMain(lines: List<String>) { pending = lines }
     override fun events(): List<OrchEvent> = synchronized(ev) { ev.toList() }
     override fun appendEvent(event: OrchEvent) { synchronized(ev) { ev.add(event) } }
     override fun inbox(taskId: String): List<String> = synchronized(inboxes) { inboxes[taskId]?.toList() ?: emptyList() }
@@ -235,6 +238,26 @@ class OrchRuntimeTest {
         assertTrue(again.dumpNow().any { it.startsWith("t1 waiting_user") })
         assertEquals(0, FakeWorker(ArrayDeque()).prompts.size)
         assertEquals(eventsBefore, rig.store.events().size)
+    }
+
+    @Test
+    fun mainLineNotAnsweredBeforeRestartIsSentAgainAndThenCleared(): Unit = runBlocking {
+        // 메인이 답하기 전에 앱이 꺼진 상황: 답이 오지 않는 메인에 글을 보낸다
+        val first = Rig()
+        first.main.gate = CompletableDeferred()
+        val rt = first.runtime()
+        rt.start()
+        rt.onUserMessage("그냥 안부 인사")
+        waitUntil { first.main.prompts.size == 1 }
+        assertTrue(first.store.pending.any { it.contains("그냥 안부 인사") })
+        // 같은 저장소로 새 런타임 (앱 재시작)
+        val main2 = FakeMain(ArrayDeque(listOf(mainSay("안녕하세요"))))
+        val again = Rig(store = first.store, main = main2, host = first.host).runtime()
+        again.start()
+        waitUntil { main2.prompts.size == 1 }
+        assertTrue(main2.prompts[0].contains("그냥 안부 인사"))
+        waitUntil { first.host.assistant.contains("안녕하세요") }
+        waitUntil { first.store.pending.isEmpty() }
     }
 
     @Test

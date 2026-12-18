@@ -213,6 +213,10 @@ class OrchV2Engine(
         ensureRestored(folderSessionId)?.userCancelAll()
     }
 
+    override fun restoreAll(folderSessionIds: Collection<String>) {
+        folderSessionIds.forEach { ensureRestored(it) }
+    }
+
     override fun onAppResume() {
         val list = synchronized(this) { runtimes.values.toList() }
         list.forEach { it.onAppResume() }

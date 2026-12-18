@@ -147,6 +147,8 @@ class OrchRuntime(
     private var msgSeq = 0L
     private var taskSeq = 0
     private val queueMain = ArrayList<String>()
+    /** 지금 메인에게 보내 답을 기다리는 묶음. 답이 처리되기 전에는 파일에도 남겨 앱이 꺼져도 다시 보낸다 */
+    private var inflightMain: List<String> = emptyList()
     private val msgText = HashMap<Long, String>()
     private val recent = ArrayList<String>()
     private val running = HashSet<String>()
@@ -208,6 +210,8 @@ class OrchRuntime(
             taskSeq = board.tasks.keys.maxOfOrNull { numOf(it) } ?: 0
             mainCli = store.meta(MAIN_META_KEY)?.cliSessionId.orEmpty()
             recent.addAll(store.recentChat(20))
+            // 앱이 꺼지기 전에 메인에게 가지 못했거나 답을 받지 못한 줄을 대기열로 되살린다
+            queueMain.addAll(store.pendingMain())
             for (t in board.tasks.values) {
                 if (!t.isOpen) continue
                 val m = store.meta(t.id) ?: continue
@@ -232,6 +236,7 @@ class OrchRuntime(
             }
         }
         startWorkers()
+        if (lock.withLock { queueMain.isNotEmpty() }) flushLater()
     }
 
     // ------------------------------------------------------------ 사용자 메시지 배분
@@ -645,9 +650,17 @@ class OrchRuntime(
         try {
             while (true) {
                 val batch = lock.withLock {
-                    if (queueMain.isEmpty()) null else ArrayList(queueMain).also { queueMain.clear() }
+                    if (queueMain.isEmpty()) null else ArrayList(queueMain).also {
+                        queueMain.clear()
+                        inflightMain = it
+                    }
                 } ?: break
-                if (!mainOnce(batch, depth = 0)) break
+                val ok = mainOnce(batch, depth = 0)
+                if (ok) lock.withLock {
+                    inflightMain = emptyList()
+                    persistPendingLocked()
+                }
+                if (!ok) break
             }
         } finally {
             val again = withContext(NonCancellable) {
@@ -681,6 +694,7 @@ class OrchRuntime(
                 // 응답 지연은 오류 사유·알림으로 기록하지 않고 묶음을 보존한 채 앱을 열면(onAppResume) 다시 시도
                 lock.withLock {
                     queueMain.addAll(0, batch)
+                    inflightMain = emptyList()
                     mainPausedOnDelay = true
                 }
                 host.onStateChanged(folderId)
@@ -689,6 +703,7 @@ class OrchRuntime(
             val errors = lock.withLock {
                 mainErrors += 1
                 queueMain.addAll(0, batch)
+                inflightMain = emptyList()
                 mainRetryScheduled = true
                 mainErrors
             }
@@ -899,8 +914,13 @@ class OrchRuntime(
     private fun openTasksLocked(): List<OpenTask> =
         board.tasks.values.filter { it.isOpen }.map { OpenTask(it.id, it.state, it.title) }
 
+    private fun persistPendingLocked() = store.writePendingMain(inflightMain + queueMain)
+
     private suspend fun queueMainLine(line: String) {
-        lock.withLock { queueMain += line }
+        lock.withLock {
+            queueMain += line
+            persistPendingLocked()
+        }
         store.appendChat("알림: $line")
     }
 
@@ -1022,6 +1042,8 @@ class OrchRuntime(
                 }
                 val wasBusy = mainBusy || intakeBusy || mainRetryScheduled || mainPausedOnDelay || queueMain.isNotEmpty()
                 queueMain.clear()
+                inflightMain = emptyList()
+                persistPendingLocked()
                 mainPausedOnDelay = false
                 mainRetryScheduled = false
                 mainRetryJob?.cancel()

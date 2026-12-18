@@ -34,6 +34,9 @@ interface OrchStore {
     fun writeMemory(text: String)
     fun appendChat(line: String)
     fun recentChat(n: Int): List<String>
+    /** 메인에게 아직 전해지지 않은 줄(호출 중이던 묶음 + 대기열). 앱이 꺼졌다 켜져도 사용자 글·작업 소식이 사라지지 않게 */
+    fun pendingMain(): List<String> = emptyList()
+    fun writePendingMain(lines: List<String>) {}
 }
 
 /** 앱 파일 영역의 폴더별 디렉터리 구현. 한 줄 한 기록(추가 전용)이 원칙 */
@@ -41,6 +44,7 @@ class FileOrchStore(private val dir: File) : OrchStore {
     private val eventFile = File(dir, "events.jsonl")
     private val chatFile = File(dir, "chat.jsonl")
     private val memoryFile = File(dir, "memory.md")
+    private val pendingFile = File(dir, "pending_main.jsonl")
     private val inboxDir = File(dir, "inbox")
     private val taskDir = File(dir, "tasks")
     private val json = Json { ignoreUnknownKeys = true }
@@ -92,5 +96,23 @@ class FileOrchStore(private val dir: File) : OrchStore {
     override fun recentChat(n: Int): List<String> {
         if (!chatFile.exists()) return emptyList()
         return chatFile.readLines().mapNotNull { runCatching { json.decodeFromString(String.serializer(), it) }.getOrNull() }.takeLast(n)
+    }
+
+    override fun pendingMain(): List<String> {
+        if (!pendingFile.exists()) return emptyList()
+        return pendingFile.readLines().mapNotNull { runCatching { json.decodeFromString(String.serializer(), it) }.getOrNull() }
+    }
+
+    override fun writePendingMain(lines: List<String>) {
+        if (lines.isEmpty()) {
+            pendingFile.delete()
+            return
+        }
+        val tmp = File(dir, "pending_main.tmp")
+        tmp.writeText(lines.joinToString("") { json.encodeToString(String.serializer(), it) + "\n" })
+        if (!tmp.renameTo(pendingFile)) {
+            pendingFile.writeText(tmp.readText())
+            tmp.delete()
+        }
     }
 }

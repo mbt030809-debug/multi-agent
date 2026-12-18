@@ -24,6 +24,8 @@ interface OrchV2Entry {
     fun cancelTask(folderSessionId: String, taskId: String) {}
     /** 진행 중인 메인·라우터 대기와 모든 열린 작업을 한꺼번에 취소함 */
     fun cancelAll(folderSessionId: String) {}
+    /** 앱을 켤 때 디스크에 오케 기록이 남은 폴더 메인들을 모두 되살린다 (보지 않던 폴더도 이어받기·못 보낸 글 재전송이 돈다) */
+    fun restoreAll(folderSessionIds: Collection<String>) {}
     /** 앱을 다시 열거나 포그라운드로 복귀했을 때 응답 지연으로 보류된 메인·워커 작업을 즉시 재시도 */
     fun onAppResume() {}
 }

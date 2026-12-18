@@ -1158,6 +1158,7 @@ fun MainScreen(
     }
     LaunchedEffect(returnCount) {
         if (returnCount == 0) return@LaunchedEffect
+        orchV2Engine.restoreAll(sessions.filter { it.isFolderMain }.map { it.id })
         orchV2Engine.onAppResume()
         // 화면과 숨은 웹 창을 붙인 뒤에, 보고 있는 세션 우선 + 종료되지 않은 다른 모든 세션 바로 리프레시
         kotlinx.coroutines.delay(500L)
