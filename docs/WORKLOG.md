@@ -34,6 +34,9 @@
 
 ## 작업 기록
 
+### 2026-12-18 (`0.8.72-test328`, `versionCode` 455)
+- `SessionPane`: 모델 아이콘 버튼 테두리·안쪽 배경색을 `surfaceVariant`로 통일하고 가로세로 동일 크기(`22.dp` 정사각형)로 조정.
+
 ### 2026-12-18 (`0.8.72-test327`, `versionCode` 454)
 - **오케 v2 3역할 모델 UI·삭제 버튼·개선** (CI 확인, 폰 확인 없음):
   - `SessionPane`: 중복 모델 텍스트 칩(`SessionModelChip`) 제거, `ProviderMarkIcon`을 둥근 네모 테두리 버튼으로 단일화.

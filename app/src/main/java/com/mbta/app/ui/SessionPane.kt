@@ -530,15 +530,16 @@ fun SessionPane(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                // 둥근 네모 테두리 버튼: AI/모델 선택(오케 세션이면 3역할 설정, 일반 세션이면 단일 모델 선택)
+                // 정사각형 둥근 네모 버튼: 테두리·안쪽 배경색 통일, 가로세로 동일(22dp)
+                val modelBtnColor = MaterialTheme.colorScheme.surfaceVariant
                 Surface(
                     onClick = { if (session.isFolderMain) onChangeMainAi() else onChangeAi() },
-                    shape = RoundedCornerShape(7.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
-                    modifier = Modifier.padding(end = 5.dp)
+                    shape = RoundedCornerShape(6.dp),
+                    color = modelBtnColor,
+                    border = BorderStroke(1.dp, modelBtnColor),
+                    modifier = Modifier.padding(end = 5.dp).size(22.dp)
                 ) {
-                    Box(modifier = Modifier.padding(horizontal = 5.dp, vertical = 3.dp)) {
+                    Box(contentAlignment = Alignment.Center) {
                         ProviderMarkIcon(connection = connection, size = 14.dp)
                     }
                 }
