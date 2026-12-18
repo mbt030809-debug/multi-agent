@@ -1013,15 +1013,6 @@ fun SessionPane(
 
             // 작업 폴더 컨텍스트는 항상 자동 적용 (입력창 위 ON/OFF 칩 제거)
 
-            if (connection.kind == ConnectionKind.REMOTE_CONTROL || connection.kind == ConnectionKind.TERMUX_CLI) {
-                BridgeBar(sessionKey = session.id)
-            }
-            if (connection.usesHiddenWebBridge()) {
-                ReconnectBar(
-                    webQueries, com.mbta.app.model.webSessionKey(connection.id, session.id), session.webConversationUrl,
-                    onUrlChanged = onWebUrlChanged
-                )
-            }
 
             // 웹 답변이 한동안 멈추면 알려주고, 어떻게 할지는 사용자가 정함
             var stalledSec by remember(session.id) { mutableStateOf(0L) }

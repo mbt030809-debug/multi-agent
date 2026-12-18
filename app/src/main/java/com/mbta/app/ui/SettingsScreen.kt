@@ -40,7 +40,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
-import com.mbta.app.util.TermuxRemote
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -97,7 +96,6 @@ import com.mbta.app.model.shortLabel
 import com.mbta.app.util.AppUpdater
 import java.util.UUID
 
-private const val TERMUX_BRIDGE_CMD = "nohup python3 ~/MbtA/scripts/mbta-bridge.py > ~/mbta-bridge.log 2>&1 &"
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -160,8 +158,6 @@ fun SettingsScreen(
         }
     }
     LaunchedEffect(Unit) { reloadLocalSkills() }
-    var copiedBanner by remember { mutableStateOf(false) }
-    val clipboard = LocalClipboardManager.current
 
     Scaffold(
         topBar = {
@@ -190,7 +186,7 @@ fun SettingsScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 1. 최상단: 자주 쓰는 도구 (위키 · 토큰 · 브릿지 · 55분 자동 컴팩트 — 항상 펼침)
+            // 1. 최상단: 자주 쓰는 도구 (위키 · 토큰 · 55분 자동 컴팩트 — 항상 펼침)
             item {
                 SettingsSectionHeader("자주 쓰는 도구")
                 val wikiIngestScope = rememberCoroutineScope()
@@ -232,75 +228,6 @@ fun SettingsScreen(
                             if (ok) android.widget.Toast.LENGTH_LONG else android.widget.Toast.LENGTH_SHORT
                         ).show()
                     }
-                }
-
-                var bridgeVersion by remember { mutableStateOf<Int?>(null) }
-                var bridgeChecked by remember { mutableStateOf(false) }
-                var bridgeVersions by remember { mutableStateOf<TermuxRemote.BridgeVersions?>(null) }
-                var bridgeUpdating by remember { mutableStateOf(false) }
-                var confirmBridgeUpdate by remember { mutableStateOf(false) }
-                var confirmBridgePull by remember { mutableStateOf(false) }
-                var latestBridge by remember { mutableStateOf<Int?>(null) }
-                var bridgeUpdateMessage by remember { mutableStateOf<String?>(null) }
-                suspend fun refreshBridgeInfo() {
-                    bridgeVersion = GitBridgeClient.fetchBridgeVersion()
-                    bridgeChecked = true
-                    bridgeVersions = if (TermuxRemote.hasPermission(context)) TermuxRemote.bridgeVersions(context).getOrNull() else null
-                    latestBridge = AppUpdater.fetchLatestBridgeVersion()
-                }
-                LaunchedEffect(Unit) { refreshBridgeInfo() }
-
-                if (confirmBridgeUpdate) {
-                    AlertDialog(
-                        onDismissRequest = { confirmBridgeUpdate = false },
-                        title = { Text("브릿지 재실행") },
-                        text = {
-                            val v = bridgeVersions
-                            val change = if (v != null && v.updatable) "v${v.running} → v${v.disk} 로 " else ""
-                            Text("브릿지를 ${change}다시 시작합니다.\n지금 실행 중인 Claude Code·agy 작업은 끊깁니다. 작업이 없을 때 진행하세요.")
-                        },
-                        confirmButton = {
-                            TextButton(onClick = {
-                                confirmBridgeUpdate = false
-                                bridgeUpdating = true
-                                bridgeUpdateMessage = null
-                                bridgeScope.launch {
-                                    val failure = TermuxRemote.restartBridge(context).exceptionOrNull()
-                                    bridgeUpdateMessage = failure?.message ?: "브릿지를 다시 시작했습니다"
-                                    android.widget.Toast.makeText(context, bridgeUpdateMessage, android.widget.Toast.LENGTH_LONG).show()
-                                    refreshBridgeInfo()
-                                    bridgeUpdating = false
-                                }
-                            }) { Text("다시 시작") }
-                        },
-                        dismissButton = { TextButton(onClick = { confirmBridgeUpdate = false }) { Text("취소") } }
-                    )
-                }
-
-                if (confirmBridgePull) {
-                    AlertDialog(
-                        onDismissRequest = { confirmBridgePull = false },
-                        title = { Text("브릿지 업데이트") },
-                        text = {
-                            val target = latestBridge?.let { " (원격 v$it)" } ?: ""
-                            Text("Termux 의 MbtA 저장소를 원격 main 으로 받고$target, 브릿지가 바뀌었으면 다시 시작합니다.\nmain 이 아닌 브랜치면 main 으로 바꿉니다 (원래 브랜치는 남음). 로컬 변경이 있으면 받지 않습니다.\n다시 시작하면 실행 중인 Claude Code·agy 작업은 끊깁니다.")
-                        },
-                        confirmButton = {
-                            TextButton(onClick = {
-                                confirmBridgePull = false
-                                bridgeUpdating = true
-                                bridgeUpdateMessage = null
-                                bridgeScope.launch {
-                                    val result = TermuxRemote.updateBridge(context)
-                                    bridgeUpdateMessage = result.getOrElse { it.message ?: "브릿지 업데이트 실패" }
-                                    android.widget.Toast.makeText(context, bridgeUpdateMessage, android.widget.Toast.LENGTH_LONG).show()
-                                    refreshBridgeInfo()
-                                    bridgeUpdating = false
-                                }
-                            }) { Text("업데이트") }
-                        },
-                        dismissButton = { TextButton(onClick = { confirmBridgePull = false }) { Text("취소") } }
-                    )
                 }
 
                 var idleCompactOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isIdleCompactEnabled(context)) }
@@ -367,54 +294,6 @@ fun SettingsScreen(
                             }
                         }
 
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            val v = bridgeVersion
-                            val latest = latestBridge
-                            val ok = bridgeChecked && v != null && v >= GitBridgeClient.MIN_BRIDGE_VERSION
-                            val badgeText = when {
-                                !bridgeChecked -> "확인 중"
-                                v == null -> "미실행"
-                                v < GitBridgeClient.MIN_BRIDGE_VERSION -> "v$v (구버전)"
-                                latest != null && latest > maxOf(v, bridgeVersions?.disk ?: 0) -> "v$v → v$latest 받기 가능"
-                                bridgeVersions?.updatable == true -> "v$v → v${bridgeVersions?.disk} 업데이트 가능"
-                                else -> "v$v"
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
-                                Text("Termux 브릿지", fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                                SettingsStatusBadge(badgeText, ok = ok)
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(
-                                    onClick = { confirmBridgePull = true },
-                                    enabled = !bridgeUpdating,
-                                    modifier = Modifier.size(30.dp)
-                                ) {
-                                    Icon(Icons.Default.Download, contentDescription = "브릿지 업데이트", modifier = Modifier.size(18.dp))
-                                }
-                                IconButton(
-                                    onClick = { confirmBridgeUpdate = true },
-                                    enabled = !bridgeUpdating,
-                                    modifier = Modifier.size(30.dp)
-                                ) {
-                                    Icon(Icons.Default.RestartAlt, contentDescription = "브릿지 재실행", modifier = Modifier.size(18.dp))
-                                }
-                                IconButton(
-                                    onClick = {
-                                        clipboard.setText(AnnotatedString(TERMUX_BRIDGE_CMD))
-                                        copiedBanner = true
-                                    },
-                                    modifier = Modifier.size(30.dp)
-                                ) {
-                                    Icon(Icons.Default.ContentCopy, contentDescription = "명령 복사", modifier = Modifier.size(16.dp))
-                                }
-                            }
-                        }
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
 
@@ -519,9 +398,8 @@ fun SettingsScreen(
                 androidx.compose.animation.AnimatedVisibility(visible = showManualAdd || connections.isEmpty()) {
                     val groups = listOf(
                         "웹" to listOf(ConnectionKind.CLAUDE_WEB, ConnectionKind.CHATGPT_WEB, ConnectionKind.GEMINI_WEB),
-                        "브릿지" to listOf(ConnectionKind.REMOTE_CONTROL, ConnectionKind.TERMUX_CLI),
-                        "API" to listOf(ConnectionKind.CLAUDE_API, ConnectionKind.OPENAI_API, ConnectionKind.GEMINI_API),
-                        "Remote" to listOf(ConnectionKind.REMOTE_WEB)
+                        "로컬 CLI" to listOf(ConnectionKind.REMOTE_CONTROL, ConnectionKind.TERMUX_CLI),
+                        "API" to listOf(ConnectionKind.CLAUDE_API, ConnectionKind.OPENAI_API, ConnectionKind.GEMINI_API)
                     )
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -570,7 +448,7 @@ fun SettingsScreen(
                                                 Text("Claude Code", fontSize = 11.sp, maxLines = 1)
                                             }
                                         }
-                                        if (groupName == "브릿지") {
+                                        if (groupName == "로컬 CLI") {
                                             OutlinedButton(
                                                 onClick = {
                                                     editingConnection = AiConnection(
@@ -809,7 +687,7 @@ fun SettingsScreen(
                                                         globalRulesStatus = "로컬 파일 최신본 불러옴 (${fresh.length}자)"
                                                     } else {
                                                         globalRulesDraft = com.mbta.app.data.AppPrefs.getCachedGlobalRules(context)
-                                                        globalRulesStatus = "브릿지 미연결 — 앱 캐시 표시 중"
+                                                        globalRulesStatus = "로컬 파일 미확인 — 앱 캐시 표시 중"
                                                     }
                                                     globalRulesLoading = false
                                                 }
@@ -845,7 +723,7 @@ fun SettingsScreen(
                                             fontSize = 12.5.sp
                                         )
                                         Text(
-                                            if (localSkillsOffline) "브릿지 미연결 (재실행 후 조회 가능)"
+                                            if (localSkillsOffline) "로컬 스킬 미확인 (내장 터미널 초기화 후 조회)"
                                             else "Claude · agy · API · 웹 AI 공통 적용",
                                             fontSize = 10.5.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -876,7 +754,7 @@ fun SettingsScreen(
                                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         if (localSkills.isEmpty()) {
                                             Text(
-                                                text = if (localSkillsOffline) "브릿지 연결 후 스킬 목록을 볼 수 있습니다." else "등록된 스킬이 없습니다.",
+                                                text = if (localSkillsOffline) "내장 터미널 초기화 후 스킬 목록을 볼 수 있습니다." else "등록된 스킬이 없습니다.",
                                                 fontSize = 11.sp,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -953,7 +831,7 @@ fun SettingsScreen(
                                         globalRulesSaving = false
                                         android.widget.Toast.makeText(
                                             context,
-                                            if (ok) "전역 지침 저장됨 (CLAUDE.md · GEMINI.md 동기화)" else "앱 캐시에만 저장됨 (브릿지 미연결)",
+                                            if (ok) "전역 지침 저장됨 (CLAUDE.md · GEMINI.md 동기화)" else "앱 캐시에만 저장됨",
                                             android.widget.Toast.LENGTH_SHORT
                                         ).show()
                                         if (ok) showGlobalRulesDialog = false
@@ -1539,7 +1417,7 @@ fun SettingsScreen(
                     val ok = GitBridgeClient.saveGlobalSkill(name, desc, body)
                     android.widget.Toast.makeText(
                         context,
-                        if (ok) "스킬 저장 완료 (모든 AI 동기화)" else "스킬 저장 실패 (브릿지 확인 필요)",
+                        if (ok) "스킬 저장 완료 (모든 AI 동기화)" else "스킬 저장 실패",
                         android.widget.Toast.LENGTH_SHORT
                     ).show()
                     if (ok) {
@@ -1566,7 +1444,7 @@ fun SettingsScreen(
                             val ok = GitBridgeClient.deleteGlobalSkill(name)
                             android.widget.Toast.makeText(
                                 context,
-                                if (ok) "'/$name' 삭제 완료 (~/.trash 이동)" else "삭제 실패 (브릿지 확인 필요)",
+                                if (ok) "'/$name' 삭제 완료 (~/.trash 이동)" else "삭제 실패",
                                 android.widget.Toast.LENGTH_SHORT
                             ).show()
                             if (ok) reloadLocalSkills()
@@ -1840,7 +1718,7 @@ private fun ConnectionEditorDialog(
                 )
                 if (isRemoteKind) {
                     Text(
-                        "로컬 브릿지",
+                        "로컬 CLI",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1863,18 +1741,6 @@ private fun ConnectionEditorDialog(
                             model = ""
                             remoteMode = RemoteMode.BRIDGE_API
                         }) { Text("OpenCode", fontSize = 11.sp) }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(
-                            RemoteMode.BRIDGE_API to "네이티브 브릿지",
-                            RemoteMode.WEB_EMBED to "웹 원격"
-                        ).forEach { (mode, label) ->
-                            FilterChip(
-                                selected = remoteMode == mode,
-                                onClick = { remoteMode = mode },
-                                label = { Text(label, fontSize = 11.sp) }
-                            )
-                        }
                     }
                     Text(
                         "Claude Code 권한 모드",

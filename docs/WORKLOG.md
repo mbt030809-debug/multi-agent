@@ -6,6 +6,14 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-19 (0.8.72-test334, versionCode 461)
+
+- `MainActivity.kt`, `ui/theme/Theme.kt`: `targetSdk = 28` 환경에서도 기존(`targetSdk = 35`)과 동일하게 투명 상태바·내비게이션바, 디스플레이 컷아웃(`SHORT_EDGES`), 다크/라이트 시스템 바 아이콘 대비가 유지되도록 명시적 edge-to-edge 설정 추가.
+- `ui/SettingsScreen.kt`: `Termux 브릿지` 상태 카드·재실행/업데이트 다이얼로그·`Remote` 연결 그룹·`네이티브 브릿지/웹 원격` 모드 칩 삭제, 웹(`Claude`/`ChatGPT`/`Gemini`/`Claude Code`) 및 `로컬 CLI` 연결 유지.
+- `ui/NewSessionDialog.kt`: `PhoneRemoteOption`(폰 리모트 서버 토글) 삭제 및 선택 문구를 `로컬 CLI` 기준으로 정리.
+- `ui/SessionPane.kt`: `BridgeBar` 및 `ReconnectBar` 제거 (웹 세션·내장 CLI 직접 실행 유지).
+- `model/Connections.kt`: `REMOTE_CONTROL`·`TERMUX_CLI` 표시 라벨을 `로컬 CLI`·`내장 터미널`로 정리 (`findConnectionByName`의 기존 `"로컬 브릿지"` 호환 유지).
+
 ## 2026-12-18 (0.8.72-test333, versionCode 460)
 
 - 브릿지·리모트 서버 없이 앱이 직접 Claude Code(`claude`) · OpenCode(`opencode`) · Antigravity(`agy`) · Bash CLI 를 실행하는 `terminal/DirectCliClient.kt` 및 스트림 파서 단위 테스트 `DirectCliClientTest.kt` 추가.

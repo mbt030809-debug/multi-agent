@@ -151,7 +151,7 @@ internal fun NewSessionDialog(
     var pickedOpenId by remember { mutableStateOf<String?>(null) }
     val dialogContext = LocalContext.current
     var phone by remember { mutableStateOf(PhoneRemote.load(dialogContext)) }
-    val offersPhone = mainConn?.kind == ConnectionKind.REMOTE_WEB
+    val offersPhone = false
     val offersBridgeDir = (mainConn?.kind == ConnectionKind.REMOTE_CONTROL || mainConn?.kind == ConnectionKind.TERMUX_CLI)
     val offersGeminiTask = mainConn?.kind == ConnectionKind.GEMINI_WEB
     var geminiTask by remember { mutableStateOf(false) }
@@ -211,7 +211,7 @@ internal fun NewSessionDialog(
                     )
 
                     run {
-                        Text("AI 또는 Termux 터미널 선택 (등록된 연결만 표시)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text("AI 또는 로컬 CLI 선택 (등록된 연결만 표시)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         val brandGroups = remember(enabledConnections) { enabledConnections.groupedByBrand() }
                         brandGroups.forEach { (brand, conns) ->
                             val selectedInBrand = conns.find { it.id == selectedConnId }
@@ -340,7 +340,6 @@ internal fun NewSessionDialog(
                         }
                         if (geminiTask) Text("태스크 모드에서는 보내기·답 읽기가 안 맞을 수 있어요", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    if (!isOrchMode && offersPhone) PhoneRemoteOption(phone, phoneStatus) { phone = it }
                     if (isOrchMode || offersBridgeDir) {
                         WorkDirField(
                             value = bridgeWorkDir,

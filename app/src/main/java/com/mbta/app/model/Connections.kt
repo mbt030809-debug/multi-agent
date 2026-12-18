@@ -73,8 +73,8 @@ fun ConnectionKind.displayLabel(): String = when (this) {
     ConnectionKind.CLAUDE_API -> "Claude API"
     ConnectionKind.OPENAI_API -> "ChatGPT API"
     ConnectionKind.GEMINI_API -> "Gemini API"
-    ConnectionKind.TERMUX_CLI -> "Termux CLI"
-    ConnectionKind.REMOTE_CONTROL -> "로컬 브릿지"
+    ConnectionKind.TERMUX_CLI -> "내장 터미널"
+    ConnectionKind.REMOTE_CONTROL -> "로컬 CLI"
 }
 
 /** 연결 종류 배지: Claude Code 웹(claude.ai/code)은 'Remote'가 아니라 '웹'으로 표시 */
@@ -111,7 +111,7 @@ fun findConnectionByName(all: List<AiConnection>, wanted: String, prefer: AiConn
         { it.labelIn(all).equals(raw, ignoreCase = true) },
         { norm(it.name) == w || norm(it.labelIn(all)) == w },
         { norm(it.name).contains(w) || norm(it.labelIn(all)).contains(w) },
-        { norm(it.kind.name).contains(w) || norm(it.kind.displayLabel()).contains(w) }
+        { norm(it.kind.name).contains(w) || norm(it.kind.displayLabel()).contains(w) || (it.kind == ConnectionKind.REMOTE_CONTROL && "로컬브릿지".contains(w)) }
     )
     for (match in tiers) {
         val hits = all.filter(match)
@@ -364,7 +364,7 @@ fun autoDetectConnection(rawInput: String): DetectedConnection {
             )
             else -> DetectedConnection(
                 kind = ConnectionKind.REMOTE_CONTROL,
-                suggestedName = "로컬 브릿지",
+                suggestedName = "로컬 CLI",
                 endpointUrl = normalizeUrl(raw, defaultScheme = "http://")
             )
         }
