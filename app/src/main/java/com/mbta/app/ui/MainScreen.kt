@@ -2240,6 +2240,22 @@ fun MainScreen(
                         }
                     },
                     onMakeFolderOrch = { openOrchForFolder(targetSess.groupFolderKey()) },
+                    onConvertToSingleSession = {
+                        if (isV2Busy(targetSess)) {
+                            showToast("진행 중인 오케 작업을 끝내거나 취소한 뒤 전환해 주세요", false)
+                        } else {
+                            if (orchV2Engine.uiBoardSnapshot(targetSess.id)?.lanes.orEmpty().isNotEmpty()) {
+                                cancelV2OpenTasks(targetSess.id)
+                            }
+                            sessionRepo.updateSession(targetSess.id) {
+                                it.copy(isFolderMain = false, mainAiChosen = false)
+                            }
+                            activeFolderKey = null
+                            activeSessionId = targetSess.id
+                            store.saveActiveSessionId(targetSess.id)
+                            showToast("단일 세션으로 전환했습니다", false)
+                        }
+                    },
                     onChangeMainAi = {
                         if (sendingMap[targetSess.id] == true || isV2Busy(targetSess)) showToast("답변이 끝난 뒤 바꿔 주세요", false)
                         else mainPickerFolder = targetSess.groupFolderKey()

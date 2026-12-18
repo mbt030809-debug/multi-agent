@@ -59,6 +59,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
@@ -385,6 +386,8 @@ fun SessionPane(
     compactingSince: Long = 0L,
     /** 오케 버튼·/orchestrate: 이 세션의 폴더를 오케로(이미 오케면 메인창 열기). 없으면 예전 서브 연결 창 */
     onMakeFolderOrch: (() -> Unit)? = null,
+    /** 오케 세션에서 단일 세션으로 되돌리기 */
+    onConvertToSingleSession: (() -> Unit)? = null,
     onToggleSkipPermissions: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -704,16 +707,20 @@ fun SessionPane(
                 }
 
                 if (!isTerminal && enabledConnections.isNotEmpty()) {
+                    val isOrchSession = session.isFolderMain
                     Surface(
-                        onClick = { onMakeFolderOrch?.invoke() },
+                        onClick = {
+                            if (isOrchSession) onConvertToSingleSession?.invoke()
+                            else onMakeFolderOrch?.invoke()
+                        },
                         shape = RoundedCornerShape(6.dp),
                         color = androidx.compose.ui.graphics.Color.Transparent,
                         modifier = Modifier.size(26.dp)
                     ) {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Icon(
-                                Icons.Default.AccountTree,
-                                contentDescription = "이 폴더를 오케로",
+                                imageVector = if (isOrchSession) Icons.AutoMirrored.Filled.Undo else Icons.Default.AccountTree,
+                                contentDescription = if (isOrchSession) "단일 세션으로 돌아가기" else "이 폴더를 오케로",
                                 tint = skyBlue,
                                 modifier = Modifier.size(17.dp)
                             )
