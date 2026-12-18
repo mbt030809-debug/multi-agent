@@ -1536,11 +1536,71 @@ fun MainScreen(
                     },
                     onOpenTerminal = {
                         showSettings = false
-                        showTerminal = true
+                        val existingTerm = connections.find { it.kind == ConnectionKind.TERMUX_CLI }
+                        val termConn = if (existingTerm != null) {
+                            if (!existingTerm.enabled) {
+                                val enabledTerm = existingTerm.copy(enabled = true)
+                                connections = connections.map { if (it.id == enabledTerm.id) enabledTerm else it }
+                                store.saveConnections(connections)
+                                enabledTerm
+                            } else existingTerm
+                        } else {
+                            val created = AiConnection(
+                                id = "conn_${UUID.randomUUID()}",
+                                name = "내장 터미널",
+                                kind = ConnectionKind.TERMUX_CLI,
+                                endpointUrl = defaultEndpointFor(ConnectionKind.TERMUX_CLI),
+                                enabled = true
+                            )
+                            connections = connections + created
+                            store.saveConnections(connections)
+                            created
+                        }
+                        val termIdx = sessionRepo.sessions.count { it.connectionId == termConn.id } + 1
+                        val newSess = AgentSession(
+                            id = "sess_${UUID.randomUUID()}",
+                            title = if (termIdx == 1) "터미널" else "터미널 $termIdx",
+                            connectionId = termConn.id
+                        )
+                        sessionRepo.update { it + newSess }
+                        activeFolderKey = null
+                        activeSessionId = newSess.id
+                        store.saveActiveFolderKey("")
+                        store.saveActiveSessionId(newSess.id)
                     },
                     onRunTerminalCommand = { cmd ->
                         showSettings = false
-                        showTerminal = true
+                        val existingTerm = connections.find { it.kind == ConnectionKind.TERMUX_CLI }
+                        val termConn = if (existingTerm != null) {
+                            if (!existingTerm.enabled) {
+                                val enabledTerm = existingTerm.copy(enabled = true)
+                                connections = connections.map { if (it.id == enabledTerm.id) enabledTerm else it }
+                                store.saveConnections(connections)
+                                enabledTerm
+                            } else existingTerm
+                        } else {
+                            val created = AiConnection(
+                                id = "conn_${UUID.randomUUID()}",
+                                name = "내장 터미널",
+                                kind = ConnectionKind.TERMUX_CLI,
+                                endpointUrl = defaultEndpointFor(ConnectionKind.TERMUX_CLI),
+                                enabled = true
+                            )
+                            connections = connections + created
+                            store.saveConnections(connections)
+                            created
+                        }
+                        val termIdx = sessionRepo.sessions.count { it.connectionId == termConn.id } + 1
+                        val newSess = AgentSession(
+                            id = "sess_${UUID.randomUUID()}",
+                            title = if (termIdx == 1) "터미널" else "터미널 $termIdx",
+                            connectionId = termConn.id
+                        )
+                        sessionRepo.update { it + newSess }
+                        activeFolderKey = null
+                        activeSessionId = newSess.id
+                        store.saveActiveFolderKey("")
+                        store.saveActiveSessionId(newSess.id)
                         com.mbta.app.terminal.TerminalManager.queueCommand(cmd)
                     },
                     onBack = { showSettings = false }

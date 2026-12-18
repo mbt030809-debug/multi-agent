@@ -6,6 +6,11 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-19 (0.8.72-test340, versionCode 467)
+
+- `ui/SettingsScreen.kt`, `ui/MainScreen.kt`: 설정의 `내장 터미널` 버튼이 별도 오버레이 대신 메인 화면에 실제 `내장 터미널` 새 세션을 생성해 열도록 변경; 각 CLI(`Claude Code`·`Antigravity`·`OpenCode`)의 설치/재설치 버튼을 웹 연결의 `로그인 필요/로그인됨`과 동일한 위치인 `AI 연결` 카드 하위로 통합.
+- `terminal/DirectCliClient.kt`: `Claude Code` 설치를 안드로이드 네이티브 호환 JS 버전(`2.1.112` + `DISABLE_AUTOUPDATER=1`)으로 고정하고, `Antigravity(agy)` 설치에 `glibc-repo` + `glibc` 패키지 설치를 포함해 로더 누락 오류 해결.
+
 ## 2026-12-19 (0.8.72-test339, versionCode 466)
 
 - `terminal/DirectCliClient.kt`: 내장 터미널 원클릭 CLI 설치 명령 3종 전면 수정 — `pkg upgrade -y -o Dpkg::Options::="--force-confold"` 기본 포함(`libcrypto.so.4` 누락 해결), `Claude Code`에 `--allow-scripts=@anthropic-ai/claude-code` 추가, `Antigravity(agy)`를 Termux 네이티브 설치 스크립트(`wallentx/antigravity-cli-termux`)로 교체, `OpenCode`를 Termux Bionic 네이티브 설치 스크립트(`bd-loser/opencode-bionic`)로 교체.

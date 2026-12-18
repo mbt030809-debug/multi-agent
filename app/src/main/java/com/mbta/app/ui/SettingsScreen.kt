@@ -298,66 +298,24 @@ fun SettingsScreen(
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
 
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            var cliScanTick by remember { mutableStateOf(0) }
-                            val termReady = remember(cliScanTick) { com.mbta.app.terminal.TerminalBootstrap.isInstalled(context) }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text("내장 터미널", fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                                    SettingsStatusBadge(if (termReady) "준비됨" else "환경 설치 필요", ok = termReady)
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    if (termReady) {
-                                        IconButton(onClick = { cliScanTick++ }, modifier = Modifier.size(28.dp)) {
-                                            Icon(Icons.Default.Refresh, contentDescription = "CLI 상태 갱신", modifier = Modifier.size(16.dp))
-                                        }
-                                    }
-                                    OutlinedButton(
-                                        onClick = onOpenTerminal,
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        modifier = Modifier.height(30.dp)
-                                    ) {
-                                        Text(if (termReady) "열기" else "환경 세팅", fontSize = 11.sp)
-                                    }
-                                }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val termReady = remember { com.mbta.app.terminal.TerminalBootstrap.isInstalled(context) }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("내장 터미널", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                SettingsStatusBadge(if (termReady) "준비됨" else "환경 설치 필요", ok = termReady)
                             }
-                            if (termReady) {
-                                val claudeOk = remember(cliScanTick) { com.mbta.app.terminal.DirectCliClient.isCliInstalled("claude") }
-                                val agyOk = remember(cliScanTick) { com.mbta.app.terminal.DirectCliClient.isCliInstalled("agy") }
-                                val opencodeOk = remember(cliScanTick) { com.mbta.app.terminal.DirectCliClient.isCliInstalled("opencode") }
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    listOf(
-                                        Triple("Claude Code", "claude", claudeOk),
-                                        Triple("Antigravity", "agy", agyOk),
-                                        Triple("OpenCode", "opencode", opencodeOk)
-                                    ).forEach { (label, kind, installedCli) ->
-                                        OutlinedButton(
-                                            onClick = {
-                                                val cmd = if (installedCli) "$kind\n"
-                                                else com.mbta.app.terminal.DirectCliClient.installCommandFor(kind)
-                                                onRunTerminalCommand(cmd)
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                            modifier = Modifier.height(28.dp)
-                                        ) {
-                                            Text(
-                                                text = if (installedCli) "● $label" else "+ $label 설치",
-                                                fontSize = 11.sp,
-                                                color = if (installedCli) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                            )
-                                        }
-                                    }
-                                }
+                            OutlinedButton(
+                                onClick = onOpenTerminal,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(30.dp)
+                            ) {
+                                Text(if (termReady) "새 세션 열기" else "환경 세팅", fontSize = 11.sp)
                             }
                         }
-
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
 
@@ -598,9 +556,11 @@ fun SettingsScreen(
                                             "$label · $badge"
                                         } else label
                                         val needsLogin = conn.kind.isHiddenWebBridge() && loginStatusMap[conn.id] != true
+                                        val needsCliInstall = conn.kind == ConnectionKind.REMOTE_CONTROL &&
+                                            !com.mbta.app.terminal.DirectCliClient.isCliInstalled(conn.bridgeKind())
                                         val dotColor = when {
                                             !conn.enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                                            needsLogin -> MaterialTheme.colorScheme.error
+                                            needsLogin || needsCliInstall -> MaterialTheme.colorScheme.error
                                             else -> com.mbta.app.ui.common.AppStatusColors.Success
                                         }
                                         Surface(
@@ -660,6 +620,21 @@ fun SettingsScreen(
                                                             fontSize = 11.sp,
                                                             maxLines = 1,
                                                             color = if (isLoggedIn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                                                        )
+                                                    }
+                                                } else if (conn.kind == ConnectionKind.REMOTE_CONTROL) {
+                                                    val cliKind = conn.bridgeKind()
+                                                    val cliInstalled = com.mbta.app.terminal.DirectCliClient.isCliInstalled(cliKind)
+                                                    TextButton(onClick = {
+                                                        onRunTerminalCommand(
+                                                            com.mbta.app.terminal.DirectCliClient.installCommandFor(cliKind)
+                                                        )
+                                                    }) {
+                                                        Text(
+                                                            text = if (cliInstalled) "● 설치됨 · 재설치" else "○ CLI 설치",
+                                                            fontSize = 11.sp,
+                                                            maxLines = 1,
+                                                            color = if (cliInstalled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
                                                         )
                                                     }
                                                 }

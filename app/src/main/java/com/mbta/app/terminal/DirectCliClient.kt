@@ -80,9 +80,9 @@ object DirectCliClient {
 
     /** 내장 터미널에서 원클릭으로 실행할 CLI 설치 명령 */
     fun installCommandFor(kind: String): String = when (kind.lowercase()) {
-        "claude" -> "pkg update -y && pkg upgrade -y -o Dpkg::Options::=\"--force-confold\" && pkg install -y nodejs-lts git && npm install -g @anthropic-ai/claude-code --allow-scripts=@anthropic-ai/claude-code && echo '=== Claude Code 설치 완료! claude 를 입력해 로그인하세요 ==='\n"
+        "claude" -> "pkg update -y && pkg upgrade -y -o Dpkg::Options::=\"--force-confold\" && pkg install -y nodejs-lts git && (npm uninstall -g @anthropic-ai/claude-code 2>/dev/null || true) && npm install -g @anthropic-ai/claude-code@2.1.112 --allow-scripts=@anthropic-ai/claude-code && mkdir -p ~/.claude && printf '{\"env\":{\"DISABLE_AUTOUPDATER\":\"1\"}}\n' > ~/.claude/settings.json && echo '=== Claude Code 설치 완료! claude 를 입력해 로그인하세요 ==='\n"
         "opencode" -> "pkg update -y && pkg upgrade -y -o Dpkg::Options::=\"--force-confold\" && pkg install -y curl git && curl -fsSL https://raw.githubusercontent.com/bd-loser/opencode-bionic/main/repo-setup.sh | bash && echo '=== OpenCode 설치 완료! opencode 를 입력해 설정하세요 ==='\n"
-        "agy" -> "pkg update -y && pkg upgrade -y -o Dpkg::Options::=\"--force-confold\" && pkg install -y curl git && (npm uninstall -g agy 2>/dev/null || true) && curl -fsSL https://raw.githubusercontent.com/wallentx/antigravity-cli-termux/dev/install.sh | bash && echo '=== Antigravity(agy) 설치 완료! agy 를 입력해 로그인하세요 ==='\n"
+        "agy" -> "pkg update -y && pkg upgrade -y -o Dpkg::Options::=\"--force-confold\" && pkg install -y curl git glibc-repo && pkg install -y glibc && (npm uninstall -g agy 2>/dev/null || true) && curl -fsSL https://raw.githubusercontent.com/wallentx/antigravity-cli-termux/dev/install.sh | bash && echo '=== Antigravity(agy) 설치 완료! agy 를 입력해 로그인하세요 ==='\n"
         else -> "echo '알 수 없는 CLI 종류입니다'\n"
     }
 
