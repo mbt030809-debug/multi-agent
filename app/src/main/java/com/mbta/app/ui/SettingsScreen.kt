@@ -340,8 +340,7 @@ fun SettingsScreen(
                                     ).forEach { (label, kind, installedCli) ->
                                         OutlinedButton(
                                             onClick = {
-                                                val cmd = if (installedCli) "$kind
-"
+                                                val cmd = if (installedCli) "$kind\n"
                                                 else com.mbta.app.terminal.DirectCliClient.installCommandFor(kind)
                                                 onRunTerminalCommand(cmd)
                                             },
