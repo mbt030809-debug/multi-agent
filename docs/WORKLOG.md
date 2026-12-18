@@ -6,6 +6,10 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-19 (0.8.72-test339, versionCode 466)
+
+- `terminal/DirectCliClient.kt`: 내장 터미널 원클릭 CLI 설치 명령 3종 전면 수정 — `pkg upgrade -y -o Dpkg::Options::="--force-confold"` 기본 포함(`libcrypto.so.4` 누락 해결), `Claude Code`에 `--allow-scripts=@anthropic-ai/claude-code` 추가, `Antigravity(agy)`를 Termux 네이티브 설치 스크립트(`wallentx/antigravity-cli-termux`)로 교체, `OpenCode`를 Termux Bionic 네이티브 설치 스크립트(`bd-loser/opencode-bionic`)로 교체.
+
 ## 2026-12-19 (0.8.72-test338, versionCode 465)
 
 - `ui/TerminalScreen.kt`, `ui/SettingsScreen.kt`, `ui/MainScreen.kt`, `terminal/TerminalManager.kt`: 터미널 상단의 `Claude`·`OpenCode`·`AGY` 설치/실행 바를 제거해 순수 터미널 화면으로 정리하고, 해당 원클릭 설치/실행 버튼을 설정 화면의 `내장 터미널` 항목 안으로 이동.
