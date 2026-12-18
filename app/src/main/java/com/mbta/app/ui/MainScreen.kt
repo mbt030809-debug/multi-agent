@@ -507,6 +507,8 @@ fun MainScreen(
 
     // 오케 v2: 화면이 채우는 창구와 진입점 한 개. 세션 변경은 화면 스레드에서만 일어난다
     var orchV2Tick by remember { mutableStateOf(0) }
+    /** 사용자가 지금 이 폴더 메인창을 보고 있는지 (앱이 켜져 있고 이 폴더의 메인창이 열려 있음) */
+    fun folderMainInView(main: AgentSession): Boolean = isAppForegroundState && activeFolderKey == main.groupFolderKey()
     val orchV2Host = remember {
         object : com.mbta.app.chat.v2.OrchV2Host {
             override fun session(folderSessionId: String): AgentSession? = sessionRepo.sessions.firstOrNull { it.id == folderSessionId }
@@ -520,6 +522,18 @@ fun MainScreen(
                 sessionRepo.updateSession(folderSessionId) { s ->
                     s.copy(messages = s.messages + com.mbta.app.model.ChatMessage(id = "msg_${java.util.UUID.randomUUID()}", role = com.mbta.app.model.MessageRole.ASSISTANT, content = text))
                 }
+                // 출구는 일반 대화와 같은 하나: 안 보고 있으면 새 결과 표시, 백그라운드면 알림 (완료 ✅ / 질문 ❓)
+                val s = session(folderSessionId) ?: return
+                if (!folderMainInView(s)) unreadDoneSessions[folderSessionId] = true
+                val conn = connections.firstOrNull { it.id == s.connectionId }
+                val n = com.mbta.app.chat.answerNotice(conn?.labelIn(connections) ?: "오케", text, com.mbta.app.chat.detectQuickReplies(text, structuredOnly = true))
+                latestOnNotifyEvent(folderSessionId, n.title, n.body, n.urgent, n.actions)
+            }
+            override fun noticeError(folderSessionId: String, text: String) {
+                sessionRepo.updateSession(folderSessionId) { s ->
+                    s.copy(messages = s.messages + com.mbta.app.model.ChatMessage(id = "msg_${java.util.UUID.randomUUID()}", role = com.mbta.app.model.MessageRole.ASSISTANT, content = text, agentName = "오케", isError = true))
+                }
+                latestOnNotifyEvent(folderSessionId, "❌ 오케 작업 오류", text.take(140), true, emptyList())
             }
             override fun notice(folderSessionId: String, text: String) {
                 sessionRepo.updateSession(folderSessionId) { s ->

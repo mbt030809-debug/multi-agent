@@ -16,6 +16,7 @@
 | 질문 표시·진행 줄·대화 주소 판정 (순수 함수) | `agent/WebText.kt` | 유지 | 2 완료 |
 | 중단된 작업의 진행 표시 정리 | `model/InterruptedMessages.kt` | 유지 | - |
 | 컨텍스트 압축 (세션 하나·폴더 팀 전체·오케 종료 뒤 자동) | 실행 `chat/SessionCompactor.kt`, 판정·요약 글 `chat/ContextCompaction.kt` | 유지 | - |
+| 답이 오면 알림 문구·긴급도 판정 (일반 대화와 오케 v2 메인 답이 같이 씀) | `chat/AnswerNotice.kt` `answerNotice` (v2 연결은 `ui/MainScreen.kt` `orchV2Host.appendAssistant`·`noticeError`) | 유지 | - |
 | 일반 대화의 대기열·중지·재시도·알림 | `chat/ChatRunner.kt` (화면 연결은 `ui/MainScreen.kt` 의 `ChatEnv`) | 유지 | 3-2 완료 |
 | 빌드·커밋은 메인만 | 오케 v2 워커 요청에 `AgentRequest.noShip`(항상 켬) → `AiApiClient` 가 `no_ship` 을 보냄 → `scripts/mbta-bridge.py` 가 Claude CLI 에 `--disallowedTools`(`NO_SHIP_TOOLS`)를, `noShipTextRule` 이 켜진 요청에만 규칙 글을 붙임(v2 는 JSON 출력이라 끔) | 유지 | - |
 | 세션 AI 바꾸기 (머리줄 마크) | 창 `ui/FolderMainPickerDialog.kt` 재사용, 적용 `MainScreen` `changeSessionAi`(폴더 메인 AI 선택도 같이 씀). 웹·CLI 로 바꾸면 `AgentSession.carryTranscript` → 다음 전송에 `chat/HandoffText.kt` `carryBlock` 원문(일반 `ChatRunner`), 답을 받으면 끔 | 유지 | - |

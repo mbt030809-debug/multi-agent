@@ -73,6 +73,8 @@ interface OrchV2Host {
     fun appendAssistant(folderSessionId: String, text: String)
     /** 고정 문구 알림만 (생성 문장 아님) */
     fun notice(folderSessionId: String, text: String)
+    /** 사용자 조치가 필요한 고정 문구 오류 (오류 마크 ! 와 알림이 붙음). 기본은 일반 알림과 같음 */
+    fun noticeError(folderSessionId: String, text: String) = notice(folderSessionId, text)
     /** 웹 메인의 대화 주소 저장 (다음 호출을 같은 대화로 잇기 위해) */
     fun saveMainWebUrl(folderSessionId: String, url: String)
     /** 런타임 상태(트랙·계약·머지 큐 등)가 바뀔 때 UI 갱신 신호 */

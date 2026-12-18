@@ -341,13 +341,8 @@ class ChatRunner(
             detectQuickReplies(content, structuredOnly = true)
 
         fun notifyAnswered(content: String, replies: List<String>) {
-            val name = targetConn.labelIn(env.connectionList())
-            when {
-                replies.firstOrNull() == "허용" -> env.notifyEvent(session.id, "⚠️ $name 권한 승인 필요", content.take(140), true, listOf("허용", "거부"))
-                replies.isNotEmpty() -> env.notifyEvent(session.id, "❓ $name 확인 대기 중", content.take(140), true, replies.take(2))
-                A2UiParser.hasQuestionBlock(content) -> env.notifyEvent(session.id, "❓ $name 확인 대기 중", a2uiQuestionBody(content), true, emptyList())
-                else -> env.notifyEvent(session.id, "✅ $name 응답 완료", content.take(140), false, emptyList())
-            }
+            val n = answerNotice(targetConn.labelIn(env.connectionList()), content, replies)
+            env.notifyEvent(session.id, n.title, n.body, n.urgent, n.actions)
         }
 
         /** 답의 위키 기록 줄을 처리하고, 답 전체가 `[[WIKI: 검색어]]` 면 찾아서 결과를 다음 글로 보냄. 조회를 시작했으면 true */

@@ -728,7 +728,7 @@ class OrchRuntime(
         res.conversationUrl?.let { host.saveMainWebUrl(folderId, it) }
         val parsed = reply
         if (parsed == null) {
-            host.notice(folderId, "메인 답 형식 오류 — 이 묶음은 건너뜀")
+            host.noticeError(folderId, "메인 답 형식 오류 — 이 묶음은 건너뜀")
             return true
         }
         val outcome = lock.withLock { executeMainReplyLocked(parsed) }
@@ -737,7 +737,7 @@ class OrchRuntime(
                 // 거부된 액션이 있으면 말은 보이지 않고, 거부 알림으로 한 번만 다시 부른다
                 if (depth == 0) mainOnce(listOf(rejectionNotice(outcome.rejections)) + batch, depth = 1)
                 else {
-                    host.notice(folderId, "메인 액션 거부 — 이 묶음은 건너뜀")
+                    host.noticeError(folderId, "메인 액션 거부 — 이 묶음은 건너뜀")
                     true
                 }
             }

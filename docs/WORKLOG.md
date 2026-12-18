@@ -19,7 +19,7 @@
 1. [x] 문서 정리: ARCHITECTURE·WORKLOG·CLAUDE.md 를 v2 기준으로 (2026-12-17)
 2. [x] 입구 교체 (2026-12-18, CI 확인 전): 폴더 메인 버튼 하나로 통합(`sendDirect` 삭제), 승인한 단계를 `GatewayApprovedRunner` 가 실행(워커는 그동안 대기, 결과는 inbox·알림), 메인 지시문에서 "오케 버튼으로 들어온 지시" 문구 제거(작업 지시는 start_task, 단순 질문은 say), 열린 작업이 없으면 무조건 새 작업이던 지름길 제거. `docs/ORCH_RULES.md` 갱신
 3. [~] 통합·삭제 (일부 완료 2026-12-17 — 삭제 완료: `FolderOrchestrationDialog`(오케 버튼은 메인 AI 선택창으로 교체), `SubAgentEditor`·새 세션 창의 죽은 오케 모드, `SubAgentConfig`·`subConnectionId·subModel·subEffort`·`subAgents`, 안 쓰던 `FolderMainAndSubPickerDialog`, `RetryQueue`(큐 맨 뒤에 붙이기로 단순화), `subSessionFrom`, `RouterProbe`·`RouteProbeCommand`·`adb_selftest` 8번. `isOrchMain` 은 `isFolderMain` 과 달라(메인 AI 를 골랐는지 포함) 남김. 남음: `docs/ORCH_RULES.md`(2단계 뒤 정리), WORKLOG v1 기록 축소, 한도 판정·"응답을 받지 못했습니다" 문구 중복). 원래 목록: `FolderOrchestrationDialog`, `SubAgentEditor`, `subConnectionId·subModel·subEffort`, `RetryQueue` 미사용 함수, `OrchMigration`, `RouterProbe`·`RouteProbeCommand`, `docs/ORCH_RULES.md`, 한도 판정·"응답을 받지 못했습니다" 문구 중복 (삭제는 이름을 확인받고 진행)
-4. [ ] 출구 교체: v2 답·질문·오류·완료를 일반 전송의 알림·새 결과 표시 경로로 합침 (`!`·`?`·`v`)
+4. [x] 출구 교체 (2026-12-18, CI 확인 전): 알림 문구 판정을 `chat/AnswerNotice.kt` `answerNotice` 한 곳으로 빼 일반 대화와 v2 메인 답이 같이 씀. v2 메인 답이 오면 보고 있지 않을 때 새 결과 표시(v), 백그라운드면 알림(✅·❓·⚠️), v2 오류 안내(`noticeError`)는 ! 마크와 ❌ 알림. 폰 확인 없음
 5. [ ] 복구 확인·수정: 앱을 켜면 그동안 받은 답을 보여주는지 (`ensureRestored`·메인 호출 `reattach`)
 6. [ ] 명령어 규칙 수정: 취소·승인 단어가 문장 어디에든 있으면 메인으로 가는 규칙 (`chat/v2/RouteRules.kt`)
 7. [ ] `orch/v2/OrchRuntime.kt`(1090줄) 분리 (동작 변경 없음)
