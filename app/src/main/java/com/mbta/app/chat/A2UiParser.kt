@@ -616,6 +616,7 @@ object A2UiParser {
         return cur
     }
 
+    /** 중첩 맵은 제자리에서 고치지 않고 복사한다. 그래야 최상위 값이 바뀌어 Compose 상태 맵이 화면을 다시 그린다. */
     @Suppress("UNCHECKED_CAST")
     fun setPath(model: MutableMap<String, Any?>, path: String, newValue: Any?) {
         val parts = path.trim().trimStart('/').split('/').filter { it.isNotEmpty() }
@@ -629,13 +630,19 @@ object A2UiParser {
             val key = parts[i]
             val existing = cur[key]
             val next = when (existing) {
-                is MutableMap<*, *> -> existing as MutableMap<String, Any?>
                 is Map<*, *> -> LinkedHashMap(existing as Map<String, Any?>).also { cur[key] = it }
                 else -> LinkedHashMap<String, Any?>().also { cur[key] = it }
             }
             cur = next
         }
         cur[parts.last()] = newValue
+    }
+
+    /** 질문 선택지 버튼(ask_select)은 하나를 누른 뒤부터 누른 것만 강조한다. 그 밖에는 원래 variant. */
+    fun buttonVariant(action: A2UiAction?, variant: String, picked: Any?): String = when {
+        picked == null || action?.name != "ask_select" -> variant.lowercase()
+        action == picked -> "primary"
+        else -> "secondary"
     }
 
     /** 사용자가 버튼을 눌렀을 때 AI에게 보낼 표준 액션 메시지 생성 */

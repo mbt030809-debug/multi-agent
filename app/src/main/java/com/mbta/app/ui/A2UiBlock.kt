@@ -142,14 +142,11 @@ internal fun A2UiBlock(
         val dataModel = remember(rawJson) {
             mutableStateMapOf<String, Any?>().apply { putAll(surface.initialData) }
         }
-        // 중첩 경로 변경 시에도 리컴포지션을 보장하기 위한 버전 카운터
-        var dataVersion by remember(rawJson) { mutableIntStateOf(0) }
         var lastActionLabel by remember(rawJson) { mutableStateOf<String?>(null) }
 
         fun writePath(value: A2UiValue?, newVal: Any?) {
             if (value is A2UiValue.Path) {
                 A2UiParser.setPath(dataModel, value.path, newVal)
-                dataVersion++
             }
         }
 
@@ -161,9 +158,6 @@ internal fun A2UiBlock(
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-                // dataVersion 을 읽어 중첩 데이터 모델 변경 시 재렌더
-                @Suppress("UNUSED_EXPRESSION")
-                dataVersion
                 A2UiNode(
                     surface = surface,
                     componentId = surface.rootId,
@@ -174,6 +168,7 @@ internal fun A2UiBlock(
                     onFireAction = { act ->
                         val msg = A2UiParser.formatActionMessage(act, dataModel)
                         lastActionLabel = act.name
+                        if (act.name == "ask_select") dataModel[ASK_PICKED_KEY] = act
                         onAction(msg)
                     }
                 )
@@ -197,6 +192,9 @@ internal fun A2UiBlock(
             }
         }
     }
+
+/** 마지막으로 누른 질문 선택지를 데이터 모델에 두는 키. 경로(/...)로는 만들 수 없어 AI 값과 겹치지 않는다. */
+private const val ASK_PICKED_KEY = "/ask_picked"
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -315,7 +313,7 @@ private fun A2UiNode(
                 comp.action?.let(onFireAction)
                 Unit
             }
-            when (comp.variant.lowercase()) {
+            when (A2UiParser.buttonVariant(comp.action, comp.variant, dataModel[ASK_PICKED_KEY])) {
                 "borderless", "text" -> TextButton(
                     onClick = onClick,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)

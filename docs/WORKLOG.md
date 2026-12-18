@@ -34,6 +34,12 @@
 
 ## 작업 기록
 
+### 2026-12-18: A2UI 선택 표시 갱신 수정, 0.8.72-test325 (CI 확인 전, 폰 확인 없음)
+
+- 원인: `chat/A2UiParser.setPath` 가 중첩 맵을 제자리에서 고쳐 Compose 상태 맵(최상위)이 바뀐 것을 알지 못함. 질문 선택지 버튼(`ask_select`)은 누른 것을 표시하는 상태가 없었음
+- 변경: `setPath` 는 중첩 맵을 복사해 다시 넣음, `buttonVariant` 로 누른 선택지만 강조, `ui/A2UiBlock.kt` 의 `dataVersion` 우회 삭제. `A2UiParserTest` 시험 2개 추가
+- 실기기 확인 안 함
+
 ### 2026-12-17: 새 세션에서 Termux 터미널 열기, 문서 정리 시작, 0.8.72-test309 (CI 확인 전, 폰 확인 없음)
 
 - `ui/MainScreen.kt`: 새 세션 창을 열 때 Termux 터미널 연결이 없으면 기본 연결(`127.0.0.1:8765/exec`)을 자동 등록. `ui/NewSessionDialog.kt` 안내 문구를 "AI 또는 Termux 터미널 선택"으로

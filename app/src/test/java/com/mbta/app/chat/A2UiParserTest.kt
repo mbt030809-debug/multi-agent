@@ -9,6 +9,26 @@ import org.junit.Test
 class A2UiParserTest {
 
     @Test
+    fun setPathReplacesNestedMapsInsteadOfMutating() {
+        val form = linkedMapOf<String, Any?>("choice" to listOf("a"))
+        val model = linkedMapOf<String, Any?>("form" to form)
+        A2UiParser.setPath(model, "/form/choice", listOf("b"))
+        assertEquals(listOf("b"), A2UiParser.resolvePath(model, "/form/choice"))
+        assertEquals(listOf("a"), form["choice"])
+        assertTrue(model["form"] !== form)
+    }
+
+    @Test
+    fun askSelectHighlightFollowsPickedButton() {
+        val a = A2UiAction("ask_select", mapOf("value" to A2UiValue.Literal("A")))
+        val b = A2UiAction("ask_select", mapOf("value" to A2UiValue.Literal("B")))
+        assertEquals("primary", A2UiParser.buttonVariant(a, "primary", null))
+        assertEquals("secondary", A2UiParser.buttonVariant(a, "primary", b))
+        assertEquals("primary", A2UiParser.buttonVariant(b, "secondary", b))
+        assertEquals("secondary", A2UiParser.buttonVariant(A2UiAction("go"), "secondary", b))
+    }
+
+    @Test
     fun parsesOfficialV1LoginFormAndFormatsActionContext() {
         val raw = """
             {
