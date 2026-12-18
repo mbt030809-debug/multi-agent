@@ -56,6 +56,7 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material.icons.filled.ViewColumn
 import androidx.compose.material.icons.filled.ViewStream
@@ -217,11 +218,12 @@ fun MainScreen(
     var newSessionDefaultFolder by remember { mutableStateOf<String?>(null) }
 
     var showSettings by remember { mutableStateOf(false) }
+    var showTerminal by remember { mutableStateOf(false) }
     androidx.activity.compose.BackHandler {
-        if (showSettings) {
-            showSettings = false
-        } else {
-            (context as? android.app.Activity)?.moveTaskToBack(true)
+        when {
+            showTerminal -> showTerminal = false
+            showSettings -> showSettings = false
+            else -> (context as? android.app.Activity)?.moveTaskToBack(true)
         }
     }
     var loginConnection by remember { mutableStateOf<AiConnection?>(null) }
@@ -1391,7 +1393,7 @@ fun MainScreen(
 
     // 앱이 화면에 있고 세션이 보이는 동안 확인 (작업 중이면 1.5초, 유휴 시 4초로 배터리 절감)
     val pollViewed by rememberUpdatedState<suspend () -> Long> {
-        val visible = if (!showSettings && loginConnection == null) {
+        val visible = if (!showSettings && !showTerminal && loginConnection == null) {
             listOfNotNull(primarySession)
         } else emptyList()
         visible.forEach { pollSession(it) }
@@ -1425,7 +1427,7 @@ fun MainScreen(
     val isLandscape = LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
 
     // 지금 보고 있는 세션 (설정·웹 화면이 덮고 있으면 없음) — 답변 확인 간격을 정함
-    val viewedWebKeys: Set<String> = if (showSettings || loginConnection != null) emptySet() else {
+    val viewedWebKeys: Set<String> = if (showSettings || showTerminal || loginConnection != null) emptySet() else {
         listOfNotNull(primarySession).mapNotNull { s ->
             val c = connections.find { it.id == s.connectionId }
             if (c != null && c.enabled && c.usesHiddenWebBridge()) com.mbta.app.model.webSessionKey(c.id, s.id) else null
@@ -1535,6 +1537,8 @@ fun MainScreen(
                     },
                     onBack = { showSettings = false }
                 )
+            } else if (showTerminal) {
+                TerminalScreen(onBack = { showTerminal = false })
             } else {
                 Scaffold(
         topBar = {
@@ -1836,6 +1840,16 @@ fun MainScreen(
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             Surface(
+                                onClick = { showTerminal = true },
+                                shape = RoundedCornerShape(6.dp),
+                                color = androidx.compose.ui.graphics.Color.Transparent,
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.Terminal, contentDescription = "내장 터미널", modifier = Modifier.size(17.dp))
+                                }
+                            }
+                            Surface(
                                 onClick = { showGlobalSearch = true },
                                 shape = RoundedCornerShape(6.dp),
                                 color = androidx.compose.ui.graphics.Color.Transparent,
@@ -2042,6 +2056,7 @@ fun MainScreen(
                 webQuestionMap = webQuestionMap,
                 onSearch = { showGlobalSearch = true },
                 onOrchestration = { openOrchForFolder(activeFolderKey ?: primarySession?.groupFolderKey().orEmpty()) },
+                onTerminal = { showTerminal = true },
                 onSettings = { showSettings = true },
                 onSelectSession = { sess ->
                     unreadDoneSessions.remove(sess.id)

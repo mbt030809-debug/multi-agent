@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material.icons.filled.ViewColumn
 import androidx.compose.material.icons.filled.ViewStream
@@ -89,6 +90,7 @@ internal fun LandscapeSidebar(
     webQuestionMap: Map<String, String>,
     onSearch: () -> Unit,
     onOrchestration: () -> Unit = {},
+    onTerminal: () -> Unit = {},
     onSettings: () -> Unit,
     onSelectSession: (AgentSession) -> Unit,
     onDeleteSession: (AgentSession) -> Unit,
@@ -111,6 +113,9 @@ internal fun LandscapeSidebar(
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            IconButton(onClick = onTerminal, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Default.Terminal, contentDescription = "내장 터미널", modifier = Modifier.size(18.dp))
+            }
             IconButton(onClick = onSearch, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Default.Search, contentDescription = "통합 검색", modifier = Modifier.size(18.dp))
             }

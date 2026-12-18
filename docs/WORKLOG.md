@@ -6,6 +6,13 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-18 (0.8.72-test332, versionCode 459)
+
+- 내장 네이티브 터미널 추가: `applicationId = "com.termux"`, `targetSdk = 28` (`compileSdk = 35` 유지), `com.termux.termux-app:terminal-view:0.118.0` 의존성 및 ProGuard JNI 보존 규칙 추가.
+- `terminal/TerminalBootstrap.kt`: 공식 Termux bootstrap(`aarch64`/`arm`/`x86_64`/`i686`) 자동 다운로드·압축 해제·`SYMLINKS.txt` 적용·`~/storage` 심볼릭 링크 및 `MANAGE_EXTERNAL_STORAGE`(`/sdcard` 접근) 권한 관리 추가.
+- `terminal/TerminalManager.kt`, `ui/TerminalScreen.kt`: 앱 프로세스 수명의 멀티 탭 내장 터미널, 핀치 줌·폰트 조절, `ESC/TAB/CTRL/ALT/Ctrl+C/방향키/붙여넣기` 보조 키 바, `/sdcard` 바로가기 및 상단바·사이드바 `Terminal` 버튼 연결.
+- `util/TermuxRemote.kt`: 외부 Termux `RUN_COMMAND` 대신 내장 `/data/data/com.termux/files/usr/bin/bash`를 `ProcessBuilder`로 직접 실행하도록 전환.
+
 ## 현재 상태 (2026-12-17)
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)

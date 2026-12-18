@@ -10,11 +10,13 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.mbta.app"
+        // 공식 Termux bootstrap 바이너리(/data/data/com.termux/files/usr)를 proot 없이 네이티브 속도로 실행
+        applicationId = "com.termux"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 458
-        versionName = "0.8.72-test331"
+        // API 29+ W^X 제한 없이 앱 내부 리눅스 바이너리(bash·pkg·node·git·claude)를 직접 execve 실행
+        targetSdk = 28
+        versionCode = 459
+        versionName = "0.8.72-test332"
     }
 
     signingConfigs {
@@ -35,6 +37,12 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+        }
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
         }
     }
 
@@ -69,6 +77,8 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // 답변의 LaTeX 수식 그리기 (GPLv2, 링크 예외 조항 있음)
     implementation("ru.noties:jlatexmath-android:0.2.0")
+    // 내장 네이티브 터미널 (TerminalView + TerminalEmulator + libtermux.so)
+    implementation("com.termux.termux-app:terminal-view:0.118.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
     testImplementation("junit:junit:4.13.2")
