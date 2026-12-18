@@ -102,6 +102,7 @@ private class Rig(
     val main: FakeMain = FakeMain(ArrayDeque()),
     val host: FakeHost = FakeHost(),
     val mainRetryDelaysMs: LongArray = longArrayOf(1L, 1L, 1L),
+    val approved: ApprovedCommandRunner = DisabledApprovedCommandRunner,
 ) {
     val scope = CoroutineScope(Dispatchers.Default)
     fun runtime(): OrchRuntime = OrchRuntime(
@@ -117,6 +118,7 @@ private class Rig(
         workDirOf = { "/tmp/work/$it" },
         workerRetryDelaysMs = longArrayOf(1L, 1L),
         mainRetryDelaysMs = mainRetryDelaysMs,
+        approved = approved,
     )
 }
 
@@ -318,6 +320,37 @@ class OrchRuntimeTest {
         waitUntil { rig.host.notices.any { it.contains("자동 실행이 꺼져 있어") } }
         waitUntil { worker.prompts.size == 2 }
         assertTrue(worker.prompts[1].contains("직접 실행"))
+    }
+
+    @Test
+    fun approvedStepIsRunByRunnerAndWorkerResumesWithItsResult(): Unit = runBlocking {
+        val ran = mutableListOf<String>()
+        val runner = object : ApprovedCommandRunner {
+            override suspend fun run(taskId: String, step: String): String {
+                ran += "$taskId:$step"
+                return "승인됨($taskId $step): 실행 완료 — 푸시함"
+            }
+        }
+        val worker = FakeWorker(ArrayDeque(listOf(
+            TurnResult("""{"status":"need_approval","summary":"푸시 필요","step":"git push"}""", null, 1L, 1L, "c1"),
+            done("푸시 뒤 마침"),
+        )))
+        val main = FakeMain(ArrayDeque(listOf(
+            mainSay("", ""),
+            mainSay("승인할게요", """{"action":"approve","task_id":"t1","step_id":"git push"}"""),
+        )))
+        val rig = Rig(worker = worker, main = main, approved = runner)
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("/new 푸시 시험")
+        waitUntil { rt.dumpNow().any { it.startsWith("t1 waiting_approval") } }
+        waitUntil { rig.main.prompts.any { it.contains("[워커 보고] t1 승인 필요") } }
+        rt.onUserMessage("승인해 줘")
+        waitUntil { worker.prompts.size == 2 }
+        assertEquals(listOf("t1:git push"), ran)
+        // 워커는 실행이 끝난 뒤에야 다시 뜨고, 그 결과를 inbox 로 받는다
+        assertTrue(worker.prompts[1].contains("푸시함"))
+        assertTrue(rig.host.notices.any { it.contains("실행 완료") })
     }
 
     @Test

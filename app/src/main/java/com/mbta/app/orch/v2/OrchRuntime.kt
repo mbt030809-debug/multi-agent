@@ -95,15 +95,14 @@ interface OrchMainPort {
     suspend fun cancel() {}
 }
 
-/** 승인된 위험 단계를 앱이 실행하는 창구. 기본은 실행하지 않음 (아래 [DisabledApprovedCommandRunner]) */
+/** 승인된 위험 단계를 앱이 실행하는 창구. 실제 구현은 OrchV2Engine 의 `GatewayApprovedRunner`, 기본값은 실행하지 않음 (아래 [DisabledApprovedCommandRunner]) */
 interface ApprovedCommandRunner {
     /** 사용자에게 보일 결과 글(고정 문구) */
     suspend fun run(taskId: String, step: String): String
 }
 
 /**
- * 기본 구현: 실행하지 않고 사용자가 직접 실행하라는 안내만 한다.
- * 이유: 브리지 `/exec` 인증 문제가 해결되기 전에는 앱이 명령을 실행하는 길을 열지 않는다 (ORCH_V2.md D6).
+ * 시험용 기본 구현: 실행하지 않고 사용자가 직접 실행하라는 안내만 한다.
  */
 object DisabledApprovedCommandRunner : ApprovedCommandRunner {
     override suspend fun run(taskId: String, step: String): String =
@@ -152,6 +151,8 @@ class OrchRuntime(
     private val recent = ArrayList<String>()
     private val running = HashSet<String>()
     private val pausedOnDelayTasks = HashSet<String>()
+    /** 승인된 단계를 앱이 실행하는 중인 작업: 실행이 끝나 결과가 inbox 에 오기 전에는 워커를 다시 띄우지 않음 */
+    private val approvedRunning = HashSet<String>()
     private val workSpecs = HashMap<String, WorkSpec>()
     private val taskRoles = HashMap<String, String>()
     private val pendingReports = HashMap<String, WorkerReport>()
@@ -271,8 +272,6 @@ class OrchRuntime(
         val busy = lock.withLock { mainBusy }
         return when (whenNeedModel(busy)) {
             NeedModelAction.CallRouter -> {
-                // 버튼 분리 규칙(B안): 열린 작업이 없으면 라우터 호출 없이 바로 새 작업으로 시작
-                if (open.isEmpty()) return Route.NEW to null
                 intakePhase = "분류 중…"
                 host.onStateChanged(folderId)
                 val recentLines = lock.withLock { recent.takeLast(3) }
@@ -316,7 +315,7 @@ class OrchRuntime(
             val runningSpecs = running.map { id -> workSpecs[id] ?: WorkSpec(id) }
             val queuedSpecs = board.tasks.values
                 .sortedBy { numOf(it.id) }
-                .filter { it.state == TaskState.QUEUED && it.id !in running }
+                .filter { it.state == TaskState.QUEUED && it.id !in running && it.id !in approvedRunning }
                 .map { t -> workSpecs[t.id] ?: WorkSpec(t.id) }
             val runnableIds = LaneScheduler.pickRunnable(
                 queued = queuedSpecs,
@@ -745,7 +744,8 @@ class OrchRuntime(
             is MainOutcome.Done -> {
                 // 실행 중이던 작업을 취소했으면 브리지에서 도는 실행도 멈춤 (보고는 상태 전이가 받지 않음)
                 for (taskId in outcome.cancelled) scope.launch { worker.cancel(taskId) }
-                for ((taskId, step) in outcome.approved) host.notice(folderId, approved.run(taskId, step))
+                // 승인한 단계는 메인을 붙잡지 않고 따로 실행 (빌드처럼 오래 걸릴 수 있음). 끝나면 결과를 사용자에게 알리고 워커를 다시 띄움
+                for ((taskId, step) in outcome.approved) scope.launch { runApprovedStep(taskId, step) }
                 if (parsed.say.isNotBlank()) {
                     host.appendAssistant(folderId, parsed.say)
                     lock.withLock { recent.add("메인: ${parsed.say}") }
@@ -841,8 +841,29 @@ class OrchRuntime(
 
     private fun approveLocked(taskId: String, step: String): Boolean {
         if (transition(board.tasks[taskId], Approve(0L, taskId, step)) !is Move.Applied) return false
-        store.appendInbox(taskId, "승인됨 $step: 앱은 이 단계를 자동으로 실행하지 않는다. 사용자가 직접 실행했다고 보고 나머지를 이어 가라.")
-        return applyLocked(Approve(nextSeq(), taskId, step)) is Move.Applied
+        store.appendInbox(taskId, "승인됨 $step: 앱이 이 단계를 실행하는 중이다. 결과가 다음 줄로 오면 그에 맞춰 나머지를 이어 가라.")
+        val applied = applyLocked(Approve(nextSeq(), taskId, step)) is Move.Applied
+        if (applied) approvedRunning += taskId
+        return applied
+    }
+
+    /** 승인된 단계 하나를 [approved] 로 실행하고, 결과를 작업 inbox 와 사용자 알림에 남긴 뒤 워커를 다시 띄움 */
+    private suspend fun runApprovedStep(taskId: String, step: String) {
+        var result = "승인됨($taskId $step): 실행하지 못함"
+        try {
+            result = try {
+                approved.run(taskId, step)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                "승인됨($taskId $step): 실행 중 오류 (${e.javaClass.simpleName})"
+            }
+            lock.withLock { appendInboxLocked(taskId, result) }
+        } finally {
+            withContext(NonCancellable) { lock.withLock { approvedRunning -= taskId } }
+        }
+        host.notice(folderId, result)
+        startWorkers()
     }
 
     // ------------------------------------------------------------ 저장과 상태 (잠금 안에서만 호출)

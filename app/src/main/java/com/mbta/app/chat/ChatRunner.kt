@@ -123,19 +123,13 @@ class ChatRunner(
     /** 세션에 메시지 한 개를 보냄. 전송 중이면 대기열에 넣고, 쉬는 중이어도 대기열이 남아 있으면 그 뒤에 서고 맨 앞 글부터 보냄 */
     fun send(session: AgentSession, conn: AiConnection, textRaw: String) = sendInternal(session, conn, textRaw, afterQueue = true)
 
-    /** 폴더 메인창에서 오케 분배를 타지 않고 메인 세션으로 직접 보냄 */
-    fun sendDirect(session: AgentSession, conn: AiConnection, textRaw: String) =
-        sendInternal(session, conn, textRaw, afterQueue = true, directMain = true)
-
     /** [afterQueue] 가 false 면 대기열에서 꺼낸 글·바로 보내기·위키 조회 결과처럼 남은 대기열보다 먼저 보낼 글 */
-    private fun sendInternal(session: AgentSession, conn: AiConnection, textRaw: String, afterQueue: Boolean, directMain: Boolean = false) {
+    private fun sendInternal(session: AgentSession, conn: AiConnection, textRaw: String, afterQueue: Boolean) {
         // 첨부 표시용 마커(<<ATT>>…)는 말풍선에만 남기고 AI로 보내는 프롬프트에서는 제외
         val text = stripAttMarker(textRaw)
         if (text.isBlank()) return
         // 오케 v2 분기 (기능 플래그가 켜진 폴더 메인만). 응답 중이어도 기다리지 않고 런타임이 받는다
-        if (!directMain) {
-            env.orchV2()?.let { v2 -> if (session.isFolderMain && v2.accepts(session)) { v2.submit(session, conn, textRaw); return } }
-        }
+        env.orchV2()?.let { v2 -> if (session.isFolderMain && v2.accepts(session)) { v2.submit(session, conn, textRaw); return } }
         // 응답 중이거나 질문 카드가 떠 있으면 대기열에 보관 (질문은 사용자가 질문창에서 답하거나 건너뜀)
         com.mbta.app.util.AppEvents.emit("chat-send") { "session=${session.id.take(8)} len=${text.length} busy=${state.sendingMap[session.id] == true} folderMain=${session.isFolderMain}" }
         if (state.sendingMap[session.id] == true || state.webQuestionMap[session.id] != null) {

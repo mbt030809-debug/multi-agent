@@ -75,6 +75,40 @@ private class GatewayWorkerPort(
     override suspend fun cancel(taskId: String) = cancelBridge(workerSessionId(taskId))
 }
 
+/** 승인된 위험 단계 실행자의 지시문: 승인받은 한 단계만 한다 */
+const val APPROVED_STEP_SYSTEM_PROMPT = """너는 사용자가 방금 승인한 위험 단계 하나만 실행하는 실행자다.
+지정된 단계 말고 다른 명령을 실행하거나 파일을 고치지 마라. 단계가 모호하면 실행하지 말고 이유만 적어라.
+끝나면 결과를 한두 문장(성공 또는 실패와 핵심 근거)으로만 답하라."""
+
+/**
+ * 승인된 단계를 실제로 실행: 브리지 Claude Code 를 `noShip` 없이 한 번 부른다(일반 워커는 커밋·푸시·빌드가 막혀 있음).
+ * 사용자가 승인한 단계 하나에만 쓰며, 새 대화로 시작해 워커의 이전 맥락을 끌고 가지 않는다.
+ */
+private class GatewayApprovedRunner(
+    private val gateway: AgentGateway,
+    private val folderId: String,
+    private val host: OrchV2Host,
+) : ApprovedCommandRunner {
+    override suspend fun run(taskId: String, step: String): String {
+        val reply = gateway.ask(
+            AgentRequest(
+                connection = WORKER_CONNECTION,
+                prompt = "승인된 단계: $step (작업 $taskId)\n이 단계만 실행하라.",
+                webKey = webSessionKey(WORKER_CONNECTION.id, "approve-$taskId"),
+                sessionId = "orch2-approve-$taskId",
+                cwd = host.session(folderId)?.effectiveWorkDir().orEmpty(),
+                newConversation = true,
+                noShip = false,
+                noShipTextRule = false,
+                disableAskAndWiki = true,
+                systemPrompt = APPROVED_STEP_SYSTEM_PROMPT,
+            ),
+        )
+        return if (reply.error != null) "승인됨($taskId $step): 실행 실패 — ${reply.error.take(300)}"
+        else "승인됨($taskId $step): 실행 완료 — ${reply.text.trim().take(400).ifBlank { "(출력 없음)" }}"
+    }
+}
+
 /** 메인 창구: 폴더 메인이 쓰는 연결·모델 그대로 (새 연결 없음). [conn] 은 배분 때마다 최신 값으로 바뀐다 */
 private class GatewayMainPort(
     private val gateway: AgentGateway,
@@ -215,6 +249,7 @@ class OrchV2Engine(
             store = FileOrchStore(dir),
             worker = GatewayWorkerPort(gateway, folderId, host, cancelBridge),
             main = port,
+            approved = GatewayApprovedRunner(gateway, folderId, host),
             router = Router(BridgeRouterBackend { gateway.ask(it) }),
             host = host,
             scope = scope,

@@ -1151,21 +1151,4 @@ class ChatRunnerTest {
         until { f.state.sendingMap["s"] == false }
     }
 
-    @Test
-    fun sendDirectOnFolderMainSkipsOrchestrationAndSendsDirectly() = runBlocking {
-        val folder = AgentSession(id = "s", projectId = "p", title = "메인", connectionId = api.id, isFolderMain = true)
-        val f = Fixture(this, api, initial = folder)
-        val v2Calls = mutableListOf<String>()
-        f.env.v2 = object : com.mbta.app.chat.v2.OrchV2Entry {
-            override fun accepts(session: AgentSession): Boolean = session.isFolderMain
-            override fun submit(session: AgentSession, conn: AiConnection, textRaw: String) { v2Calls += textRaw }
-        }
-        f.runner.sendDirect(f.session, api, "직접 질문")
-        until { f.direct.replies.size == 1 }
-        assertTrue(v2Calls.isEmpty())
-        f.direct.replies[0].complete(AgentReply("직접 답"))
-        until { f.state.sendingMap["s"] == false }
-        assertEquals("직접 답", f.session.messages.last().content)
-    }
-
 }

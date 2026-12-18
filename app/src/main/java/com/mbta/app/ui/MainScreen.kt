@@ -2080,9 +2080,6 @@ fun MainScreen(
                     onSendNow = { text ->
                         if (targetConn != null) chatRunner.sendNow(targetSess, targetConn, text)
                     },
-                    onSendDirect = { text ->
-                        if (targetConn != null) chatRunner.sendDirect(targetSess, targetConn, text)
-                    },
                     onRetryLast = {
                         if (targetConn != null) retryLastInSession(targetSess, targetConn)
                     },

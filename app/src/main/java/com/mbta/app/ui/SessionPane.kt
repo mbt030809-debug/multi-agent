@@ -340,7 +340,6 @@ fun SessionPane(
     isSending: Boolean,
     onSendMessage: (String) -> Unit,
     onSendNow: (String) -> Unit = onSendMessage,
-    onSendDirect: (String) -> Unit = onSendMessage,
     onRetryLast: () -> Unit,
     onClearSession: () -> Unit,
     onSelectModel: (String) -> Unit,
@@ -1395,11 +1394,11 @@ fun SessionPane(
                                                         if (clicked) {
                                                             android.widget.Toast.makeText(context, "'$choice' 버튼을 클릭했습니다.", android.widget.Toast.LENGTH_SHORT).show()
                                                         } else {
-                                                            (if (session.isFolderMain) onSendDirect else onSendMessage)(choice)
+                                                            onSendMessage(choice)
                                                         }
                                                     }
                                                 } else {
-                                                    (if (session.isFolderMain) onSendDirect else onSendMessage)(choice)
+                                                    onSendMessage(choice)
                                                 }
                                             },
                                             shape = RoundedCornerShape(10.dp),
@@ -1632,7 +1631,7 @@ fun SessionPane(
                                                 modifier = Modifier.height(34.dp),
                                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                                                 enabled = canSubmitAnswer,
-                                                onClick = { submitAskAnswer(onSendDirect) }
+                                                onClick = { submitAskAnswer(onSendMessage) }
                                             ) {
                                                 Text("전송", fontSize = 12.sp)
                                             }
@@ -1843,21 +1842,8 @@ fun SessionPane(
                     }
                     val canSend = inputText.isNotBlank() || attachments.isNotEmpty()
                     if (canSend) {
-                        if (session.isFolderMain) {
-                            IconButton(
-                                onClick = { submitInput(onSendMessage) },
-                                modifier = Modifier.size(34.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.AccountTree,
-                                    contentDescription = "오케 분배",
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
                         IconButton(
-                            onClick = { submitInput(if (session.isFolderMain) onSendDirect else onSendMessage) },
+                            onClick = { submitInput(onSendMessage) },
                             modifier = Modifier.size(34.dp)
                         ) {
                             Icon(

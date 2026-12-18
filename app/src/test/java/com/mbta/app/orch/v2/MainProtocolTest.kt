@@ -50,7 +50,7 @@ class MainProtocolTest {
     fun mainSystemPromptSaysJsonAndNoTools() {
         assertTrue(MAIN_SYSTEM_PROMPT.contains("\"say\""))
         assertTrue(MAIN_SYSTEM_PROMPT.contains("도구를 쓰지 말고"))
-        assertTrue(MAIN_SYSTEM_PROMPT.contains("오케 버튼으로 들어온 지시는 크기와 무관하게"))
+        assertTrue(MAIN_SYSTEM_PROMPT.contains("작업 지시면 크기와 무관하게"))
         assertTrue(MAIN_SYSTEM_PROMPT.contains("쌓아 두지 마라"))
     }
 
