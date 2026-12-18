@@ -1255,7 +1255,7 @@ fun MainScreen(
                     list.map { s ->
                         if (s.id != sess.id) s else s.copy(
                             messages = s.messages.map { m ->
-                                if (m.id == lastWeb.id) m.copy(content = "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요.", isError = true) else m
+                                if (m.id == lastWeb.id) m.copy(content = com.mbta.app.model.NO_REPLY_NOTICE, isError = true) else m
                             }
                         )
                     }
@@ -1283,7 +1283,7 @@ fun MainScreen(
                                 if (s.id != sess.id) s else s.copy(
                                     pendingRequestId = "",
                                     messages = s.messages.map { m ->
-                                        if (m.id == lastCli.id) m.copy(content = "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요.", isError = true) else m
+                                        if (m.id == lastCli.id) m.copy(content = com.mbta.app.model.NO_REPLY_NOTICE, isError = true) else m
                                     }
                                 )
                             }

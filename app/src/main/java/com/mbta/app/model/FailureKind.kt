@@ -63,6 +63,12 @@ fun classifyFailure(text: String): FailureKind {
 /** 남은 한도가 0% 인데 답이 비어 온 경우의 안내 */
 const val LIMIT_ZERO_NOTICE = "⏳ 사용 한도 초과: 남은 한도가 0% 입니다. 리셋 뒤에 다시 보내 주세요."
 
+/** 답이 비어 왔는데 한도 때문도 아닌 경우의 안내 (이 문구의 "응답을 받지 못" 은 [classifyFailure] 의 자동 재시도 패턴과 짝이다) */
+const val NO_REPLY_NOTICE = "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요."
+
+/** 빈 답 안내 한 곳: 남은 한도가 0% 면 한도 안내, 아니면 응답 없음 안내 */
+fun emptyReplyNotice(quotaZero: Boolean): String = if (quotaZero) LIMIT_ZERO_NOTICE else NO_REPLY_NOTICE
+
 /** 한도 문구의 리셋 시각을 기기 시간대의 "M/d (E) a h:mm" 로. 원문이 다른 시간대(UTC 등)여도 같은 순간을 보여 줌. 해석 못 하면 null */
 private fun localResetOf(text: String, now: Long): String? {
     val at = limitResumeAt(text, now)?.minus(LIMIT_RESUME_MARGIN_MS) ?: return null

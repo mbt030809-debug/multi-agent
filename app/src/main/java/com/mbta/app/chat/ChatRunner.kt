@@ -4,6 +4,8 @@ import com.mbta.app.model.FailureKind
 import com.mbta.app.model.InterruptedMessages
 import com.mbta.app.model.classifyFailure
 import com.mbta.app.model.LIMIT_ZERO_NOTICE
+import com.mbta.app.model.NO_REPLY_NOTICE
+import com.mbta.app.model.emptyReplyNotice
 import com.mbta.app.model.limitNoticeOf
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Mutex
@@ -438,7 +440,7 @@ class ChatRunner(
             val error = reply.error ?: when {
                 limitZero -> LIMIT_ZERO_NOTICE
                 slashDone -> null
-                emptyReply && !rereadable -> "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요."
+                emptyReply && !rereadable -> NO_REPLY_NOTICE
                 else -> null
             }
             val deferError = (emptyReply && rereadable && !limitZero && !slashDone) || (error != null && rereadable && classifyFailure(error) == FailureKind.AUTO_RETRY &&
@@ -676,11 +678,11 @@ class ChatRunner(
             val emptyReply = blank && !slashDone
             val shown = when {
                 slashDone -> "✅ 완료"
-                emptyReply -> if (zero) LIMIT_ZERO_NOTICE else "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요."
+                emptyReply -> emptyReplyNotice(zero)
                 limitNotice != null -> limitNotice
                 error == null -> reply.text
                 // 브릿지가 작업을 잃은 경우(브릿지 재시작·만료 등)에는 다시 보내도록 안내
-                error.contains("job not found", ignoreCase = true) -> "⚠️ 응답을 받지 못했습니다. 다시 시도해 주세요."
+                error.contains("job not found", ignoreCase = true) -> NO_REPLY_NOTICE
                 // 브릿지·CLI 실행 오류나 시간 초과는 실제 오류를 표시하고 이어받기 종료
                 else -> if (error.startsWith("⚠️") || error.startsWith("❌")) error else "⚠️ $error"
             }
