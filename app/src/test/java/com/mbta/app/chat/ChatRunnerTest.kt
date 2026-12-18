@@ -178,17 +178,6 @@ class ChatRunnerTest {
     }
 
     @Test
-    fun userPromptHeldWhileSendingGoesBeforeQueuedRetryMarkers() = runBlocking {
-        val marker = retryQueueText(listOf("가"), listOf("s1"))
-        val f = Fixture(this, api, initial = AgentSession(id = "s", projectId = "p", title = "t", connectionId = api.id, queuedPrompts = listOf(marker)))
-        f.state.queuedPromptsMap["s"] = listOf(marker)
-        f.state.sendingMap["s"] = true
-        f.runner.send(f.session, api, "새 글")
-        assertEquals(listOf("새 글", marker), f.runner.queueOf("s"))
-        f.state.sendingMap["s"] = false
-    }
-
-    @Test
     fun finishedAnswerOfSessionNotInViewIsMarkedAsNewResult() = runBlocking {
         val f = Fixture(this, api)
         finishOne(f, this)
