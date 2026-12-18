@@ -98,21 +98,6 @@ object A2UiParser {
         }
     }
 
-    /** 본문 안에 Button 또는 ChoicePicker 가 포함된 A2UI 질문 블록이 있는지 검사 */
-    fun hasQuestionBlock(text: String): Boolean {
-        if (text.isBlank() || !text.contains("```")) return false
-        return codeFencePattern.findAll(text).any { m ->
-            val lang = m.groupValues[1].ifBlank { "code" }
-            val body = m.groupValues[2].trimEnd()
-            if (!isA2UiBlock(lang, body)) return@any false
-            val surface = parse(body) ?: return@any false
-            surface.components.values.any { c ->
-                c.type.equals("Button", ignoreCase = true) ||
-                    c.type.equals("ChoicePicker", ignoreCase = true)
-            }
-        }
-    }
-
     /**
      * 구형 <<ASK>>{json}<</ASK>> 마커를 네이티브 A2UI v1.0 JSON 카드로 변환한다.
      * 웹뷰 전용 질문 카드(web=true)나 유효하지 않은 마커면 null 을 반환한다.

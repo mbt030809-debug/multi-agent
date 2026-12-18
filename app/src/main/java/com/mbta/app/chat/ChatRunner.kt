@@ -337,8 +337,7 @@ class ChatRunner(
             }
         }
 
-        fun quickRepliesOf(content: String) =
-            detectQuickReplies(content, structuredOnly = true)
+        fun quickRepliesOf(content: String) = questionSignalOptions(content)
 
         fun notifyAnswered(content: String, replies: List<String>) {
             val n = answerNotice(targetConn.labelIn(env.connectionList()), content, replies)
@@ -701,8 +700,8 @@ class ChatRunner(
             if (error == null && !emptyReply && limitNotice == null) {
                 env.recordReplyUsage(conn, reply)
                 if (!env.isSessionInView(session.id)) state.unreadDoneSessions[session.id] = true
-                if (A2UiParser.hasQuestionBlock(shown)) env.notifyEvent(session.id, "❓ $displayName 확인 대기 중", a2uiQuestionBody(shown), true, emptyList())
-                else env.notifyEvent(session.id, "✅ $displayName 응답 완료", shown.take(140), false, emptyList())
+                val n = answerNotice(displayName, shown, questionSignalOptions(shown))
+                env.notifyEvent(session.id, n.title, n.body, n.urgent, n.actions)
             } else {
                 env.notifyEvent(session.id, "❌ $displayName 작업 오류", shown.take(140), true, emptyList())
             }
@@ -876,7 +875,3 @@ internal fun isTransientReattachError(error: String): Boolean =
     error.contains("상태 조회가 연속", ignoreCase = true) ||
         error.contains("연결할 수 없습니다", ignoreCase = true) ||
         error.contains("(connection)", ignoreCase = true)
-
-/** a2ui 질문 알림 본문: 코드블록 앞의 안내 글만 쓰고, 없으면 기본 문구 */
-internal fun a2uiQuestionBody(content: String): String =
-    content.substringBefore("```").trim().take(140).ifBlank { "선택지가 도착했습니다. 앱에서 골라 주세요." }

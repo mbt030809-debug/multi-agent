@@ -72,6 +72,8 @@ class OrchRuntime(
     private val approved: ApprovedCommandRunner = DisabledApprovedCommandRunner,
     private val workerRetryDelaysMs: LongArray = longArrayOf(30_000L, 120_000L),
     private val mainRetryDelaysMs: LongArray = longArrayOf(30_000L, 120_000L, 300_000L),
+    /** 응답 지연(네트워크 끊김·시간 초과)으로 멈춘 묶음·작업을 스스로 이어서 시도하는 간격. 점점 늘려 배터리를 아낀다 (앱을 다시 열면 바로 시도) */
+    private val delayWaitsMs: LongArray = longArrayOf(60_000L, 120_000L, 300_000L, 600_000L, 900_000L),
     private val maxWorkers: Int = MAX_WORKERS,
     private val buildSlots: Int = 2,
     private val mechanicalGate: MechanicalGate? = null,
@@ -110,6 +112,8 @@ class OrchRuntime(
     /** 진단·테스트용 현재 보드 스냅샷 읽기 */
     fun boardSnapshot(): TaskBoard = board
     private var mainErrors = 0
+    private val delayWaitCount = java.util.concurrent.atomic.AtomicInteger(0)
+    @Volatile private var delayWaitJob: Job? = null
     private var mainCalls = 0
     private var mainLastInput = 0L
     private var mainCli = ""
@@ -299,18 +303,20 @@ class OrchRuntime(
             if (spend(taskId, plan.gen, turn)) return
             if (turn.error != null) {
                 if (isTransientDelayError(turn.error)) {
-                    // 응답 지연·일시 연결 끊김은 오류 사유로 처리하지 않고 앱을 다시 열면(onAppResume) 재시도
+                    // 응답 지연·일시 연결 끊김은 오류 사유로 처리하지 않고 간격을 늘려 가며 스스로 이어서 시도(없으면 앱을 다시 열 때 바로 시도)
                     lock.withLock {
                         if (board.tasks[taskId]?.state == TaskState.RUNNING) {
                             pausedOnDelayTasks += taskId
                         }
                     }
                     host.onStateChanged(folderId)
+                    scheduleDelayResume()
                     return
                 }
                 failTask(taskId, plan.gen, "워커 실행 오류")
                 return
             }
+            delayWaitCount.set(0)
             var report = parseWorkerReport(turn.text)
             if (report == null) {
                 // 보고 형식이 깨졌으면 같은 세션에 한 번 더 요청. 새 턴이므로 새 요청 id (같은 id 면 브리지가 중복으로 보고 첫 답을 돌려줌)
@@ -639,6 +645,7 @@ class OrchRuntime(
                     mainPausedOnDelay = true
                 }
                 host.onStateChanged(folderId)
+                scheduleDelayResume()
                 return false
             }
             val errors = lock.withLock {
@@ -671,6 +678,7 @@ class OrchRuntime(
         }
         lock.withLock {
             mainErrors = 0
+            delayWaitCount.set(0)
             mainCalls += 1
             mainLastInput = res.inputTokens
             if (res.cliSessionId.isNotBlank()) mainCli = res.cliSessionId
@@ -943,6 +951,8 @@ class OrchRuntime(
                 mainRetryScheduled = false
                 mainRetryJob?.cancel()
                 mainRetryJob = null
+                delayWaitJob?.cancel()
+                delayWaitJob = null
                 mainJob?.cancel()
                 mainJob = null
                 intakeJob?.cancel()
@@ -961,6 +971,24 @@ class OrchRuntime(
 
     /** 사용자가 앱을 다시 열었을 때 응답 지연으로 보류된 메인 묶음·워커 작업을 즉시 재시도 */
     fun onAppResume() {
+        delayWaitCount.set(0)
+        resumeDelayed()
+    }
+
+    /** 응답 지연으로 멈춘 것이 남아 있으면 간격을 늘려 가며 다시 시도하는 타이머를 건다 (하나만) */
+    private fun scheduleDelayResume() {
+        synchronized(delayWaitCount) {
+            if (delayWaitJob?.isActive == true) return
+            val d = delayWaitsMs[delayWaitCount.getAndIncrement().coerceAtMost(delayWaitsMs.size - 1)]
+            delayWaitJob = scope.launch {
+                delay(d)
+                resumeDelayed()
+            }
+        }
+    }
+
+    /** 응답 지연으로 보류된 메인 묶음·워커를 다시 올린다. 다시 지연이 나면 [scheduleDelayResume] 이 다음 간격으로 이어 건다 */
+    private fun resumeDelayed() {
         scope.launch {
             val (retryMain, retryWorkers) = lock.withLock {
                 val shouldMain = (mainPausedOnDelay || mainRetryScheduled) && queueMain.isNotEmpty()

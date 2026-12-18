@@ -189,28 +189,4 @@ class A2UiParserTest {
         )
     }
 
-    @Test
-    fun hasQuestionBlockDetectsButtonOrChoicePickerOnly() {
-        val summaryOnly = """
-            ```a2ui
-            {"messages":[{"version":"1.0","createSurface":{"surfaceId":"s1"}},{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"root","component":"Card","child":"t1"},{"id":"t1","component":"Text","text":"요약"}]}}]}
-            ```
-        """.trimIndent()
-        assertTrue(!A2UiParser.hasQuestionBlock(summaryOnly))
-
-        val withButton = """
-            ```a2ui
-            {"messages":[{"version":"1.0","createSurface":{"surfaceId":"s1"}},{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"root","component":"Column","children":["b1"]},{"id":"b1","component":"Button","child":"bl"},{"id":"bl","component":"Text","text":"확인"}]}}]}
-            ```
-        """.trimIndent()
-        assertTrue(A2UiParser.hasQuestionBlock(withButton))
-
-        val withChoicePicker = """
-            ```a2ui
-            {"messages":[{"version":"1.0","createSurface":{"surfaceId":"s1"}},{"version":"1.0","updateComponents":{"surfaceId":"s1","components":[{"id":"root","component":"ChoicePicker","options":[{"label":"A","value":"A"}]}]}}]}
-            ```
-        """.trimIndent()
-        assertTrue(A2UiParser.hasQuestionBlock(withChoicePicker))
-        assertTrue(!A2UiParser.hasQuestionBlock("일반 텍스트"))
     }
-}

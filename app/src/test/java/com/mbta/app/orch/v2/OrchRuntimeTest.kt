@@ -105,6 +105,7 @@ private class Rig(
     val main: FakeMain = FakeMain(ArrayDeque()),
     val host: FakeHost = FakeHost(),
     val mainRetryDelaysMs: LongArray = longArrayOf(1L, 1L, 1L),
+    val delayWaitsMs: LongArray = longArrayOf(1L, 1L),
     val approved: ApprovedCommandRunner = DisabledApprovedCommandRunner,
 ) {
     val scope = CoroutineScope(Dispatchers.Default)
@@ -121,6 +122,7 @@ private class Rig(
         workDirOf = { "/tmp/work/$it" },
         workerRetryDelaysMs = longArrayOf(1L, 1L),
         mainRetryDelaysMs = mainRetryDelaysMs,
+        delayWaitsMs = delayWaitsMs,
         approved = approved,
     )
 }
@@ -402,6 +404,20 @@ class OrchRuntimeTest {
         Thread.sleep(100)
         assertTrue(ran.isEmpty())
         assertTrue(rt.dumpNow().any { it.startsWith("t1 waiting_approval") })
+    }
+
+    @Test
+    fun delayedMainCallResumesByItselfWithoutAppResume(): Unit = runBlocking {
+        // 응답 지연(시간 초과)이면 앱을 다시 열지 않아도 타이머로 이어서 다시 시도한다
+        val timeout = TurnResult("", "timeout", 0L, 0L, "m1")
+        val main = FakeMain(ArrayDeque(listOf(timeout, mainSay("이어서 답함"))))
+        val rig = Rig(main = main)
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("안부 인사")
+        waitUntil { rig.host.assistant.contains("이어서 답함") }
+        assertEquals(2, main.prompts.size)
+        assertTrue(rig.store.pending.isEmpty())
     }
 
     @Test

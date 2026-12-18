@@ -27,4 +27,14 @@ class AnswerNoticeTest {
         assertEquals("⚠️ Claude 권한 승인 필요", n.title)
         assertEquals(listOf("허용", "거부"), n.actions)
     }
+
+    @Test
+    fun `ASK 마커만 질문 신호이고 글 모양이나 A2UI 버튼은 신호가 아니다`() {
+        val ask = """먼저 고르세요 <<ASK>>{"question":"어느 쪽?","options":["가","나"]}<</ASK>>"""
+        assertEquals(listOf("가", "나"), questionSignalOptions(ask))
+        assertTrue(questionSignalOptions("진행할까요?").isEmpty())
+        assertTrue(questionSignalOptions("고르세요\n1. 가\n2. 나").isEmpty())
+        val a2ui = "```a2ui\n{\"version\":\"v1.0\"}\n```"
+        assertTrue(questionSignalOptions(a2ui).isEmpty())
+    }
 }
