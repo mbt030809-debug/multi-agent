@@ -224,7 +224,7 @@ object TerminalBootstrap {
                     extractedCount++
                     if (extractedCount % 120 == 0) {
                         val frac = (0.62f + (extractedCount / 3000f).coerceAtMost(0.28f))
-                        onProgress(InstallProgress("파일 설치 중 ($extractedCount개)...", frac))
+                        onProgress(InstallProgress("파일 설치 중 (${extractedCount}개)...", frac))
                     }
                 }
             }
