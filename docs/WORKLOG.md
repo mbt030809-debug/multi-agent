@@ -6,6 +6,10 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-19 (0.8.72-test355, versionCode 482)
+
+- `terminal/LocalQuotaFetcher.kt`, `network/GitBridgeClient.kt`, `ui/MainScreen.kt`: 외부 HTTP 브리지 서버 없이 내장 Termux에서 직접 Claude Code(`~/.claude/.credentials.json` → Anthropic OAuth usage API)와 Antigravity(`agy -p /usage --output-format text`)의 5시간·주간 사용량을 조회하도록 구현하고, 설정 화면 진입 시 자동 갱신 추가.
+
 ## 2026-12-19 (0.8.72-test354, versionCode 481)
 
 - `ui/SessionPane.kt`: `/` 스킬·명령 자동완성 목록이 비동기 항목 추가 시 기존 키 위치에 고정되어 하단부터 보이던 문제를 수정 — `slashListState.scrollToItem(0)`으로 항상 최상단부터 표시하고, 접두사 일치 항목이 최상단에 오도록 정렬.

@@ -566,6 +566,12 @@ object GitBridgeClient {
     }
 
     suspend fun fetchQuota(kind: String, force: Boolean = false): QuotaInfo = withContext(Dispatchers.IO) {
+        val local = runCatching {
+            com.mbta.app.terminal.LocalQuotaFetcher.fetchQuota(kind, force)
+        }.getOrNull()
+        if (local?.pct != null) {
+            return@withContext QuotaInfo(local.pct, local.label, local.fiveHourResetMs, local.weekResetMs)
+        }
         runCatching {
             val f = if (force) "1" else "0"
             val req = Request.Builder().url("$BASE/quota?kind=$kind&force=$f").get().build()

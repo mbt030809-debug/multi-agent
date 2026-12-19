@@ -411,6 +411,9 @@ fun MainScreen(
     LaunchedEffect(enabledConnections.size) {
         refreshAllQuotas(force = false)
     }
+    LaunchedEffect(showSettings) {
+        if (showSettings) refreshAllQuotas(force = false)
+    }
 
     // 웹 WebView 가 죽어 풀에서 사라지거나, 웹 자동화가 로그인 만료를 보고했을 때 상태를 맞춤
     LaunchedEffect(Unit) {
