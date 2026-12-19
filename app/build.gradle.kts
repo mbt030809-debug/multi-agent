@@ -15,8 +15,8 @@ android {
         minSdk = 26
         // API 29+ W^X 제한 없이 앱 내부 리눅스 바이너리(bash·pkg·node·git·claude)를 직접 execve 실행
         targetSdk = 28
-        versionCode = 493
-        versionName = "0.8.72-test366"
+        versionCode = 494
+        versionName = "0.8.72-test367"
     }
 
     signingConfigs {
@@ -63,6 +63,15 @@ android {
         compose = true
     }
 }
+
+// 앱이 직접 실행하는 위키 도구를 자산(wiki/)으로 담음
+val wikiAssets = layout.buildDirectory.dir("generated/wikiAssets")
+val copyWikiTool = tasks.register<Copy>("copyWikiTool") {
+    from("../scripts") { include("mbta_wiki_cli.py", "mbta_wiki/*.py") }
+    into(wikiAssets.map { it.dir("wiki") })
+}
+android.sourceSets.getByName("main").assets.srcDir(wikiAssets)
+tasks.named("preBuild") { dependsOn(copyWikiTool) }
 
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")

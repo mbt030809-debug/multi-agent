@@ -85,7 +85,7 @@ import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-/** 브리지 위키 읽기 전용 화면: 검색, 페이지 목록, 관계도(옵시디언 스타일 그래프), 페이지(끝난 사실은 취소선), 연결·역링크로 이동 */
+/** 위키 읽기 전용 화면: 검색, 페이지 목록, 관계도(옵시디언 스타일 그래프), 페이지(끝난 사실은 취소선), 연결·역링크로 이동 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WikiDialog(onDismiss: () -> Unit) {
@@ -104,13 +104,9 @@ fun WikiDialog(onDismiss: () -> Unit) {
     var openName by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
-        val ver = GitBridgeClient.fetchBridgeVersion()
-        error = when {
-            ver == null -> "브리지가 꺼져 있습니다. Termux 에서 브리지를 켜 주세요."
-            ver < GitBridgeClient.WIKI_BRIDGE_VERSION -> "위키 화면은 브리지 v${GitBridgeClient.WIKI_BRIDGE_VERSION} 이상이 필요합니다 (지금 v$ver). Termux 에서 브리지를 새로 받아 다시 켜 주세요."
-            else -> null
-        }
-        if (error == null) pages = GitBridgeClient.wikiPages() ?: emptyList<WikiPageInfo>().also { error = "페이지 목록을 읽지 못했습니다" }
+        val loaded = GitBridgeClient.wikiPages()
+        pages = loaded.orEmpty()
+        error = if (loaded == null) "위키를 읽지 못했습니다. ${com.mbta.app.terminal.WikiLocal.NEEDS_PYTHON}" else null
     }
     LaunchedEffect(activeTab, error) {
         if (activeTab == 1 && error == null && graph == null && !graphLoading) {
@@ -119,7 +115,7 @@ fun WikiDialog(onDismiss: () -> Unit) {
             val loaded = GitBridgeClient.wikiGraph()
             graph = loaded
             if (loaded == null) {
-                graphError = "관계도 데이터를 불러오지 못했습니다. 브리지를 최신 버전으로 재시작해 주세요."
+                graphError = "관계도 데이터를 불러오지 못했습니다."
             }
             graphLoading = false
         }

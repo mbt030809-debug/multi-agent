@@ -670,7 +670,7 @@ fun MainScreen(
             override fun wikiOn(): Boolean = true
             override suspend fun wikiSearch(query: String): String =
                 GitBridgeClient.wikiSearch(query)?.joinToString("\n") { "${it.page} | ${it.line}" }
-                    ?: "위키를 읽지 못했습니다 (브리지 v${GitBridgeClient.WIKI_BRIDGE_VERSION} 이상이 켜져 있어야 함)"
+                    ?: "위키를 읽지 못했습니다 (${com.mbta.app.terminal.WikiLocal.NEEDS_PYTHON})"
             override suspend fun wikiRecord(record: com.mbta.app.chat.WikiLookup.Record): String =
                 GitBridgeClient.wikiRecord(record.page, record.fact, record.source, record.replaces).second
         }

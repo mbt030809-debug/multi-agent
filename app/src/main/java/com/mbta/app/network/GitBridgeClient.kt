@@ -587,15 +587,9 @@ object GitBridgeClient {
         }.getOrDefault(QuotaInfo(null, ""))
     }
 
-    /** 위키 쓰려면 필요한 브리지 버전 */
-    const val WIKI_BRIDGE_VERSION = 37
-
     private fun wikiGet(path: String): Pair<Int, kotlinx.serialization.json.JsonObject?> {
-        val req = Request.Builder().url("$BASE$path").get().build()
-        client.newCall(req).execute().use { resp ->
-            val obj = runCatching { json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject }.getOrNull()
-            return resp.code to obj
-        }
+        val ctx = com.mbta.app.terminal.DirectCliClient.contextOrNull() ?: return 0 to null
+        return com.mbta.app.terminal.WikiLocal.run(ctx, listOf("get", path))
     }
 
     private fun enc(text: String) = java.net.URLEncoder.encode(text, "UTF-8")
@@ -687,15 +681,14 @@ object GitBridgeClient {
                 put("source", JsonPrimitive(source))
                 put("replaces", JsonPrimitive(replaces))
             }.toString()
-            val req = Request.Builder().url("$BASE/wiki/record").post(body.toRequestBody(jsonMedia)).build()
-            client.newCall(req).execute().use { resp ->
-                val obj = runCatching { json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject }.getOrNull()
-                val ok = obj?.get("ok")?.jsonPrimitive?.booleanOrNull == true
-                val msg = obj?.get(if (ok) "message" else "error")?.jsonPrimitive?.contentOrNull
-                ok to (msg ?: "브리지 v$WIKI_BRIDGE_VERSION 이상이 필요합니다 (HTTP ${resp.code})")
-            }
+            val ctx = com.mbta.app.terminal.DirectCliClient.contextOrNull()
+                ?: return@withContext false to "앱 컨텍스트가 초기화되지 않았습니다"
+            val (code, obj) = com.mbta.app.terminal.WikiLocal.run(ctx, listOf("record"), body)
+            val ok = obj?.get("ok")?.jsonPrimitive?.booleanOrNull == true
+            val msg = obj?.get(if (ok) "message" else "error")?.jsonPrimitive?.contentOrNull
+            ok to (msg ?: "위키에 기록하지 못했습니다 ($code)")
         } catch (e: Exception) {
-            false to "브리지에 연결하지 못했습니다"
+            false to "위키에 기록하지 못했습니다: ${e.message}"
         }
     }
 

@@ -245,8 +245,10 @@ object CliPtyBridge {
         }
         // --disallowedTools 는 뒤의 인자를 모두 삼키므로 맨 끝에 둠
         val blocked = if (noShip && normKind == "claude") listOf("--disallowedTools") + DirectCliClient.NO_SHIP_TOOLS else emptyList()
+        // 위키 도구 (--mcp-config·--allowedTools 도 뒤의 값을 삼키므로 뒤에 다른 옵션이 와야 함). 워커·내부 호출에는 안 붙임
+        val wiki = if (normKind == "claude" && !noShip && !isOneOff(sessionId)) WikiLocal.claudeArgs(ctx) else emptyList()
         val cliArgs = buildInteractiveArgs(normKind, bin.absolutePath, model, effort, skipPermissions, permissionMode) +
-            sessionArgs + blocked
+            wiki + sessionArgs + blocked
         val launchCmd = DirectCliClient.wrapForTermuxExec(ctx, cliArgs)
         val baseEnv = DirectCliClient.buildCliEnvPublic(ctx)
         val envMap = if (normKind == "claude") {
