@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -177,6 +179,7 @@ fun SettingsScreen(
             )
         }
     ) { innerPadding ->
+        var showQuickTools by remember { mutableStateOf(true) }
         var showConnections by remember { mutableStateOf(connections.isEmpty()) }
         var showManualAdd by remember { mutableStateOf(false) }
         var showSkillsList by remember { mutableStateOf(false) }
@@ -189,9 +192,8 @@ fun SettingsScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 1. 최상단: 자주 쓰는 도구 (위키 · 토큰 · 55분 자동 컴팩트 — 항상 펼침)
+            // 1. 최상단: 자주 쓰는 도구 (위키 · 토큰 · 내장 터미널 · 55분 자동 컴팩트)
             item {
-                SettingsSectionHeader("자주 쓰는 도구")
                 val wikiIngestScope = rememberCoroutineScope()
                 var wikiIngestBusy by remember { mutableStateOf(false) }
                 var wikiIngestStatus by remember { mutableStateOf<String?>(null) }
@@ -237,16 +239,12 @@ fun SettingsScreen(
                 var idleCompactMinK by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getIdleCompactMinTokensK(context)) }
                 var idleCompactMinKText by remember { mutableStateOf(idleCompactMinK.toString()) }
 
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-                    modifier = Modifier.fillMaxWidth()
+                SettingsSectionCard(
+                    title = "자주 쓰는 도구",
+                    subtitle = "위키 · 토큰 · 내장 터미널 · 자동 컴팩트",
+                    expanded = showQuickTools,
+                    onToggle = { showQuickTools = !showQuickTools }
                 ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -379,27 +377,22 @@ fun SettingsScreen(
                                 )
                             }
                         }
-                    }
                 }
             }
 
-            // 2. AI 연결 관리 (한 번 연결하면 기본 접힘, 탭하면 목록 펼침)
+            // 2. AI 연결 관리 (단일 접이식 카드 — 추가 버튼 + 브랜드별 연결 통합)
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                SettingsSectionCard(
+                    title = "AI 연결",
+                    subtitle = "등록됨 ${connections.size}개 · 웹 · 로컬 CLI · API",
+                    expanded = showConnections,
+                    onToggle = { showConnections = !showConnections }
                 ) {
-                    Text(
-                        text = "AI 연결 (${connections.size}개) ${if (showConnections) "▴" else "▾"}",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .clickable { showConnections = !showConnections }
-                            .padding(vertical = 4.dp)
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Button(
                             onClick = { showSmartAdd = true },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
@@ -417,19 +410,18 @@ fun SettingsScreen(
                             Text(if (showManualAdd) "직접 추가 ▴" else "직접 추가 ▾", fontSize = 11.sp)
                         }
                     }
-                }
-                androidx.compose.animation.AnimatedVisibility(visible = showManualAdd || connections.isEmpty()) {
-                    val groups = listOf(
-                        "웹" to listOf(ConnectionKind.CLAUDE_WEB, ConnectionKind.CHATGPT_WEB, ConnectionKind.GEMINI_WEB),
-                        "로컬 CLI" to listOf(ConnectionKind.TERMUX_CLI),
-                        "API" to listOf(ConnectionKind.CLAUDE_API, ConnectionKind.OPENAI_API, ConnectionKind.GEMINI_API)
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
-                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-                    ) {
+                    androidx.compose.animation.AnimatedVisibility(visible = showManualAdd || connections.isEmpty()) {
+                        val groups = listOf(
+                            "웹" to listOf(ConnectionKind.CLAUDE_WEB, ConnectionKind.CHATGPT_WEB, ConnectionKind.GEMINI_WEB),
+                            "로컬 CLI" to listOf(ConnectionKind.TERMUX_CLI),
+                            "API" to listOf(ConnectionKind.CLAUDE_API, ConnectionKind.OPENAI_API, ConnectionKind.GEMINI_API)
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                         Column(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -503,48 +495,38 @@ fun SettingsScreen(
                             }
                         }
                     }
-                }
-            }
+                    }
 
-            if (connections.isEmpty()) {
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+                    if (connections.isEmpty()) {
                         Text(
                             text = "위 버튼으로 AI 연결을 추가해 주세요",
-                            fontSize = 13.sp,
+                            fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(14.dp)
+                            modifier = Modifier.padding(vertical = 4.dp)
                         )
-                    }
-                }
-            } else if (showConnections) {
-                connections.groupedByBrand().forEach { (brand, conns) ->
-                    item(key = "brand_card_$brand") {
-                        val activeConn = conns.find { it.id == expandedConnId }
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
-                            border = BorderStroke(
-                                1.dp,
-                                if (activeConn != null) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    } else {
+                        connections.groupedByBrand().forEach { (brand, conns) ->
+                            val activeConn = conns.find { it.id == expandedConnId }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (activeConn != null) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                                ),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(
-                                    text = "$brand · ${conns.size}",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "$brand · ${conns.size}",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -689,6 +671,7 @@ fun SettingsScreen(
                                                 }
                                             }
                                         }
+                                        }
                                     }
                                 }
                             }
@@ -707,38 +690,12 @@ fun SettingsScreen(
                 var globalRulesSaving by remember { mutableStateOf(false) }
                 var globalRulesStatus by remember { mutableStateOf("") }
 
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-                    modifier = Modifier.fillMaxWidth()
+                SettingsSectionCard(
+                    title = "AI 규칙 · 스킬",
+                    subtitle = "전역 지침 ${if (globalRulesOn) "켜짐" else "꺼짐"} · 스킬 ${localSkills.size}개",
+                    expanded = showRulesAndSkills,
+                    onToggle = { showRulesAndSkills = !showRulesAndSkills }
                 ) {
-                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showRulesAndSkills = !showRulesAndSkills },
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("AI 규칙 · 스킬", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                Text(
-                                    "전역 지침 ${if (globalRulesOn) "켜짐" else "꺼짐"} · 스킬 ${localSkills.size}개",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Text(
-                                if (showRulesAndSkills) "접기 ▴" else "열기 ▾",
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-
-                        androidx.compose.animation.AnimatedVisibility(visible = showRulesAndSkills) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -869,9 +826,6 @@ fun SettingsScreen(
                                         }
                                     }
                                 }
-                            }
-                        }
-                    }
                 }
 
                 if (showGlobalRulesDialog) {
@@ -943,38 +897,12 @@ fun SettingsScreen(
                     com.mbta.app.model.SessionSortMode.MANUAL -> "유저 자유"
                 }
 
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-                    modifier = Modifier.fillMaxWidth()
+                SettingsSectionCard(
+                    title = "화면 · 대화 표시",
+                    subtitle = "$themeLabel · $sortLabel · A2UI ${if (a2uiRenderOn) "켜짐" else "꺼짐"}",
+                    expanded = showDisplaySettings,
+                    onToggle = { showDisplaySettings = !showDisplaySettings }
                 ) {
-                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showDisplaySettings = !showDisplaySettings },
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("화면 · 대화 표시", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                Text(
-                                    "$themeLabel · $sortLabel · A2UI ${if (a2uiRenderOn) "켜짐" else "꺼짐"}",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Text(
-                                if (showDisplaySettings) "접기 ▴" else "열기 ▾",
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-
-                        androidx.compose.animation.AnimatedVisibility(visible = showDisplaySettings) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -1077,9 +1005,6 @@ fun SettingsScreen(
                                         }
                                     )
                                 }
-                            }
-                        }
-                    }
                 }
             }
 
@@ -1106,46 +1031,18 @@ fun SettingsScreen(
                     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
                 }
 
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-                    modifier = Modifier.fillMaxWidth()
+                SettingsSectionCard(
+                    title = "시스템 · 고급",
+                    subtitle = "v${AppUpdater.getCurrentVersionName(context)} · 기기 권한 · 진단 · 업데이트",
+                    headerExtra = {
+                        SettingsStatusBadge(
+                            text = if (okPermCount == 3) "권한 3/3" else "권한 ${okPermCount}/3",
+                            ok = okPermCount == 3
+                        )
+                    },
+                    expanded = showSystemSettings,
+                    onToggle = { showSystemSettings = !showSystemSettings }
                 ) {
-                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showSystemSettings = !showSystemSettings },
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("시스템 · 고급", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                SettingsStatusBadge(
-                                    text = if (okPermCount == 3) "권한 3/3" else "권한 ${okPermCount}/3",
-                                    ok = okPermCount == 3
-                                )
-                                Text(
-                                    "v${AppUpdater.getCurrentVersionName(context)}",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Text(
-                                if (showSystemSettings) "접기 ▴" else "열기 ▾",
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-
-                        androidx.compose.animation.AnimatedVisibility(visible = showSystemSettings) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -1433,9 +1330,6 @@ fun SettingsScreen(
                                         }
                                     }
                                 }
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -1862,14 +1756,73 @@ private fun ConnectionEditorDialog(
 }
 
 @Composable
-private fun SettingsSectionHeader(title: String) {
-    Text(
-        text = title,
-        fontSize = 12.sp,
-        fontWeight = FontWeight.Bold,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
-    )
+private fun SettingsSectionCard(
+    title: String,
+    subtitle: String? = null,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    headerExtra: (@Composable RowScope.() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggle),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = title,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.5.sp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        if (headerExtra != null) {
+                            headerExtra()
+                        }
+                    }
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Text(
+                    text = if (expanded) "접기 ▴" else "열기 ▾",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            androidx.compose.animation.AnimatedVisibility(visible = expanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                    content()
+                }
+            }
+        }
+    }
 }
 
 @Composable
