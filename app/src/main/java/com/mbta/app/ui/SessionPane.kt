@@ -1164,12 +1164,30 @@ fun SessionPane(
                 (liveTuiSkills + actionSkills + userSkills + cliSkills + templateSkills).forEach { s ->
                     merged.putIfAbsent(s.command, s)
                 }
+                val qBody = query.removePrefix("/")
                 val matched = merged.values.filter {
                     it.command.lowercase().contains(query) ||
-                        it.title.lowercase().contains(query.removePrefix("/")) ||
-                        it.description.lowercase().contains(query.removePrefix("/"))
+                        it.title.lowercase().contains(qBody) ||
+                        it.description.lowercase().contains(qBody)
+                }.let { list ->
+                    if (qBody.isEmpty()) list
+                    else list.sortedBy { s ->
+                        val cmd = s.command.lowercase()
+                        when {
+                            cmd == query -> 0
+                            cmd.startsWith(query) -> 1
+                            cmd.contains(query) -> 2
+                            s.title.lowercase().contains(qBody) -> 3
+                            else -> 4
+                        }
+                    }
                 }
                 if (matched.isNotEmpty()) {
+                    val slashListState = rememberLazyListState()
+                    val firstMatchedCmd = matched.firstOrNull()?.command.orEmpty()
+                    LaunchedEffect(query, firstMatchedCmd, matched.size) {
+                        slashListState.scrollToItem(0)
+                    }
                     Surface(
                         shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -1179,7 +1197,10 @@ fun SessionPane(
                             .padding(horizontal = 10.dp)
                             .heightIn(max = 260.dp)
                     ) {
-                        LazyColumn(contentPadding = PaddingValues(6.dp)) {
+                        LazyColumn(
+                            state = slashListState,
+                            contentPadding = PaddingValues(6.dp)
+                        ) {
                             items(matched, key = { it.command }) { skill ->
                                 Row(
                                     modifier = Modifier
