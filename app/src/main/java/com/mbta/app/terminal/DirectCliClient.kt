@@ -45,6 +45,7 @@ object DirectCliClient {
 
     fun init(context: Context) {
         appContext = context.applicationContext
+        CliPtyBridge.init(context)
     }
 
     internal fun contextOrNull(): Context? = appContext
@@ -95,17 +96,24 @@ object DirectCliClient {
     }
 
     fun isRunning(sessionId: String): Boolean =
-        sessionId.isNotBlank() && activeProcs.containsKey(sessionId)
+        sessionId.isNotBlank() && (CliPtyBridge.isRunningTurn(sessionId) || activeProcs.containsKey(sessionId))
 
-    fun getProgress(sessionId: String): List<String> =
-        if (sessionId.isBlank()) emptyList() else progressMap[sessionId]?.toList().orEmpty()
+    fun getProgress(sessionId: String): List<String> {
+        if (sessionId.isBlank()) return emptyList()
+        val ptyProg = CliPtyBridge.getProgress(sessionId)
+        return if (ptyProg.isNotEmpty()) ptyProg else progressMap[sessionId]?.toList().orEmpty()
+    }
 
     fun cancelSession(sessionId: String): Boolean {
         if (sessionId.isBlank()) return false
-        val proc = activeProcs.remove(sessionId) ?: return false
-        runCatching { proc.destroyForcibly() }
-        progressMap.remove(sessionId)
-        return true
+        val cancelledPty = CliPtyBridge.cancelTurn(sessionId)
+        val proc = activeProcs.remove(sessionId)
+        if (proc != null) {
+            runCatching { proc.destroyForcibly() }
+            progressMap.remove(sessionId)
+            return true
+        }
+        return cancelledPty
     }
 
     /** 첨부 파일을 내장 홈의 .mbta-uploads 에 직접 저장 */
@@ -213,14 +221,27 @@ object DirectCliClient {
                 error = "${displayNameOf(normalizedKind)} CLI(`$normalizedKind`)가 설치되지 않았습니다. 상단 터미널(>_ )에서 설치 버튼을 눌러 주세요."
             )
 
-        val workDir = resolveWorkDir(ctx, cwd)
-        val env = buildCliEnv(ctx)
-        val resumeId = if (newConversation || cliSessionId == sessionId) "" else cliSessionId.trim()
+        if (newConversation && sessionId.isNotBlank()) {
+            CliPtyBridge.stopSession(sessionId)
+        }
+        val effectiveSessionId = sessionId.ifBlank { "cli_${normalizedKind}" }
+        val combinedPrompt = if (systemPrompt.isNotBlank() && !prompt.trimStart().startsWith("/")) {
+            "${systemPrompt.trim()}
 
+$prompt"
+        } else {
+            prompt
+        }
         when (normalizedKind) {
-            "claude" -> runClaude(bin.absolutePath, prompt, model, effort, workDir, env, sessionId, resumeId, systemPrompt, skipPermissions, permissionMode, noShip)
-            "opencode" -> runOpenCode(bin.absolutePath, prompt, model, workDir, env, sessionId, resumeId, systemPrompt, skipPermissions, permissionMode)
-            "agy" -> runAgy(ctx, bin.absolutePath, prompt, model, workDir, env, sessionId, resumeId, systemPrompt, skipPermissions, permissionMode)
+            "claude", "opencode", "agy" -> CliPtyBridge.sendChatTurn(
+                sessionId = effectiveSessionId,
+                kind = normalizedKind,
+                prompt = combinedPrompt,
+                model = model,
+                cwd = cwd,
+                skipPermissions = skipPermissions,
+                permissionMode = permissionMode
+            )
             else -> CliResult(error = "지원하지 않는 CLI 종류입니다: $kind")
         }
     }
@@ -697,7 +718,7 @@ object DirectCliClient {
         return resolvedPrefix + cmd
     }
 
-    private fun wrapForTermuxExec(ctx: Context, cmd: List<String>): List<String> {
+    internal fun wrapForTermuxExec(ctx: Context, cmd: List<String>): List<String> {
         val resolved = resolveShebangCommand(cmd, TerminalBootstrap.prefixDir(ctx))
         val bash = TerminalBootstrap.bashFile(ctx)
         return if (bash.isFile && bash.canExecute()) {
@@ -730,6 +751,8 @@ object DirectCliClient {
         out["CLAUDE_CODE_SUBAGENT_MODEL"] = m
         return out
     }
+
+    internal fun buildCliEnvPublic(ctx: Context): Map<String, String> = buildCliEnv(ctx)
 
     private fun buildCliEnv(ctx: Context): Map<String, String> {
         val env = TerminalBootstrap.buildEnvironmentMap(ctx).toMutableMap()

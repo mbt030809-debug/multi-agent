@@ -227,6 +227,7 @@ class ChatRunner(
         val isSlashCommand = cleanPrompt.startsWith("/")
         if (mentionedConn == null && !targetConn.usesHiddenWebBridge() &&
             targetConn.kind != ConnectionKind.TERMUX_CLI &&
+            targetConn.kind != ConnectionKind.REMOTE_CONTROL &&
             (cleanPrompt.equals("/model", ignoreCase = true) || cleanPrompt.startsWith("/model ", ignoreCase = true))
         ) {
             val reqModel = cleanPrompt.substring(6).trim()

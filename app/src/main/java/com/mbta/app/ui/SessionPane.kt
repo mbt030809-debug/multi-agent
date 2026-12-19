@@ -921,6 +921,179 @@ fun SessionPane(
                 }
             }
             val effectiveSkillCwd = session.effectiveWorkDir(projectWorkDir)
+            val isLocalCliSession = connection?.kind == ConnectionKind.REMOTE_CONTROL
+            val tuiScope = rememberCoroutineScope()
+
+            // 로컬 CLI 세션 진입 시 백그라운드 인터랙티브 TUI(PTY)를 즉시 기동해
+            // / 자동완성·/config·/model 등 CLI 본체 기능을 앱 UI 위에 바로 덧씌운다
+            LaunchedEffect(session.id, connection?.id, effectiveSkillCwd, isLocalCliSession) {
+                if (isLocalCliSession && bridgeCliKind != null) {
+                    val activeModel = session.selectedModel.ifBlank { connection?.model.orEmpty() }
+                    com.mbta.app.terminal.CliPtyBridge.ensureRunning(
+                        sessionId = session.id,
+                        kind = bridgeCliKind,
+                        cwd = effectiveSkillCwd,
+                        model = activeModel,
+                        skipPermissions = session.skipPermissions,
+                        permissionMode = connection?.permissionMode.orEmpty()
+                    )
+                }
+            }
+
+            // 입력창에서 `/` 입력 시 실행 중인 TUI에 그대로 동기화해 CLI가 띄우는 실시간 스킬/명령 목록을 읽어온다
+            LaunchedEffect(session.id, isLocalCliSession, bridgeCliKind, effectiveSkillCwd, slashOpen, inputText) {
+                if (isLocalCliSession && bridgeCliKind != null) {
+                    com.mbta.app.terminal.CliPtyBridge.syncSlashPrefix(
+                        sessionId = session.id,
+                        kind = bridgeCliKind,
+                        cwd = effectiveSkillCwd,
+                        prefix = if (slashOpen) inputText else ""
+                    )
+                }
+            }
+
+            // 백그라운드 TUI에 /config · /model · 도구 승인 등 인터랙티브 메뉴가 열리면 네이티브 앱 UI 카드로 렌더링
+            val tuiOverlay = if (isLocalCliSession) com.mbta.app.terminal.CliPtyBridge.overlayMap[session.id] else null
+            if (tuiOverlay != null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = tuiOverlay.title,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (tuiOverlay.subtitle.isNotBlank()) {
+                                    Text(
+                                        text = tuiOverlay.subtitle,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            TextButton(
+                                onClick = {
+                                    tuiScope.launch {
+                                        com.mbta.app.terminal.CliPtyBridge.sendKey(
+                                            session.id,
+                                            com.mbta.app.terminal.CliPtyBridge.TuiKey.ESC
+                                        )
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text("닫기 (Esc)", fontSize = 11.sp)
+                            }
+                        }
+                        if (tuiOverlay.options.isNotEmpty()) {
+                            LazyColumn(
+                                modifier = Modifier.heightIn(max = 200.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                items(tuiOverlay.options, key = { "${it.index}_${it.label}" }) { opt ->
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (opt.selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (opt.selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                tuiScope.launch {
+                                                    com.mbta.app.terminal.CliPtyBridge.selectOverlayOption(session.id, opt.index)
+                                                }
+                                            }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text(
+                                                text = if (opt.selected) "❯" else "·",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (opt.selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Text(
+                                                text = opt.label,
+                                                fontSize = 12.sp,
+                                                fontWeight = if (opt.selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.weight(1f),
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (opt.detail.isNotBlank()) {
+                                                Text(
+                                                    text = opt.detail,
+                                                    fontSize = 11.sp,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (tuiOverlay.rawLines.isNotEmpty()) {
+                            Text(
+                                text = tuiOverlay.rawLines.take(8).joinToString("\n"),
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            listOf(
+                                "↑" to com.mbta.app.terminal.CliPtyBridge.TuiKey.UP,
+                                "↓" to com.mbta.app.terminal.CliPtyBridge.TuiKey.DOWN,
+                                "←" to com.mbta.app.terminal.CliPtyBridge.TuiKey.LEFT,
+                                "→" to com.mbta.app.terminal.CliPtyBridge.TuiKey.RIGHT,
+                                "Space" to com.mbta.app.terminal.CliPtyBridge.TuiKey.SPACE,
+                                "Enter" to com.mbta.app.terminal.CliPtyBridge.TuiKey.ENTER
+                            ).forEach { (label, key) ->
+                                OutlinedButton(
+                                    onClick = {
+                                        tuiScope.launch {
+                                            com.mbta.app.terminal.CliPtyBridge.sendKey(session.id, key)
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text(label, fontSize = 11.sp, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             var cliCommands by remember(connection?.id, bridgeCliKind, effectiveSkillCwd) {
                 mutableStateOf<List<GitBridgeClient.CliCommand>>(emptyList())
             }
@@ -943,13 +1116,18 @@ fun SessionPane(
                 val userSkills = customSkills.map {
                     SlashSkill(it.command, it.title, it.description, it.promptTemplate)
                 }
+                val liveTuiSkills = if (isLocalCliSession) {
+                    com.mbta.app.terminal.CliPtyBridge.slashSuggestionsMap[session.id].orEmpty().map {
+                        SlashSkill(it.command, "TUI", it.description, "${it.command} ")
+                    }
+                } else emptyList()
                 val cliSkills = cliCommands.map {
                     SlashSkill(it.command, if (it.isSkill) "스킬" else "명령", it.description, "${it.command} ")
                 }
                 val templateSkills = builtInSkills.filterNot { it.isAction }
-                // 우선순위: 앱 액션(/clear·/orchestrate) → 사용자 스킬 → 실제 CLI 명령·스킬 → 앱 기본 템플릿
+                // 우선순위: 실시간 TUI 명령·스킬 → 앱 액션(/clear·/orchestrate) → 사용자 스킬 → 로컬 스캔 스킬 → 앱 기본 템플릿
                 val merged = LinkedHashMap<String, SlashSkill>()
-                (actionSkills + userSkills + cliSkills + templateSkills).forEach { s ->
+                (liveTuiSkills + actionSkills + userSkills + cliSkills + templateSkills).forEach { s ->
                     merged.putIfAbsent(s.command, s)
                 }
                 val matched = merged.values.filter {
