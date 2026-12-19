@@ -339,6 +339,7 @@ class ChatRunnerTest {
         f.runner.send(f.session, api, "[A2UI 액션: 병합해]")
         assertEquals(listOf("다른 글", "[A2UI 액션: 병합해]"), f.state.queuedPromptsMap["s"])
         f.runner.cancelSessionTask(f.session, api)
+        Unit
     }
 
     @Test
