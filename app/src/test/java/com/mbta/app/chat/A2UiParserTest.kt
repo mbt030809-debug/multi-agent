@@ -224,8 +224,6 @@ class A2UiParserTest {
         )
     }
 
-    }
-
     @Test
     fun parse_readsComponentsInsideCreateSurface() {
         val json = """{"version":"v1.0","createSurface":{"surfaceId":"t1","components":[

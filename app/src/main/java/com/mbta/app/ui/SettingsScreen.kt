@@ -943,6 +943,7 @@ fun SettingsScreen(
             // 4. 화면 · 대화 표시 (기본 접힘: 테마 · 세션 정렬 · A2UI · RAW 보기)
             item {
                 var showDisplaySettings by remember { mutableStateOf(false) }
+                var autoTrustOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isAutoTrustFolderEnabled(context)) }
                 var a2uiRenderOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isA2UiRenderEnabled(context)) }
                 var a2uiAutoPromptOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isA2UiAutoPromptEnabled(context)) }
                 var rawViewOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isRawViewEnabled(context)) }
@@ -1014,6 +1015,23 @@ fun SettingsScreen(
 
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
 
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("폴더 신뢰 자동 허용", fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                                        Text("새 CLI 가 폴더를 믿을지 물으면 앱이 승인. 끄면 직접 승인해야 입력 가능", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Switch(
+                                        checked = autoTrustOn,
+                                        onCheckedChange = { enabled ->
+                                            autoTrustOn = enabled
+                                            com.mbta.app.data.AppPrefs.setAutoTrustFolderEnabled(context, enabled)
+                                        }
+                                    )
+                                }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,

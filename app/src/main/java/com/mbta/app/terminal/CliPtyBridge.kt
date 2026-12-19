@@ -314,10 +314,11 @@ object CliPtyBridge {
             val lines = CliTuiParser.visibleScreenLines(session.emulator)
             val overlay = CliTuiParser.detectInteractiveOverlay(lines)
             if (overlay != null) {
-                if (!autoTrustedOnce && isFolderTrustOverlay(overlay)) {
+                if (!autoTrustedOnce && isFolderTrustOverlay(overlay) && autoTrusts(sessionId, noShip)) {
                     autoTrustedOnce = true
                     if (autoAcceptFolderTrust(session, overlay)) {
-                        delay(450)
+                        // 화면이 바뀌기 전에 다시 읽으면 지나간 신뢰 창이 카드로 남음
+                        awaitTrustGone(session)
                         continue
                     }
                 }
@@ -623,7 +624,9 @@ object CliPtyBridge {
     private suspend fun clearDialogBeforeSend(sessionId: String, managed: ManagedPty): Boolean {
         fun screenOverlay() = CliTuiParser.detectInteractiveOverlay(CliTuiParser.visibleScreenLines(managed.session.emulator))
         var overlay = screenOverlay()
-        if (overlay != null && isFolderTrustOverlay(overlay) && autoAcceptFolderTrust(managed.session, overlay)) {
+        if (overlay != null && isFolderTrustOverlay(overlay) && autoTrusts(sessionId, managed.noShip) &&
+            autoAcceptFolderTrust(managed.session, overlay)
+        ) {
             val trustWaitStart = System.currentTimeMillis()
             while (System.currentTimeMillis() - trustWaitStart < 4_000L && managed.session.isRunning) {
                 delay(180)
@@ -675,6 +678,7 @@ object CliPtyBridge {
         }
         writeRaw(managed.session, TuiKey.ENTER.seq)
         delay(220)
+        if (isFolderTrustOverlay(overlay)) awaitTrustGone(managed.session)
         refreshOverlay(sessionId, managed)
     }
 
@@ -780,6 +784,23 @@ object CliPtyBridge {
             delay(if (text.startsWith("/")) 150 else 60)
         }
         writeRaw(session, "\r")
+    }
+
+    /** 폴더 신뢰 창이 승인을 기다리는 중 (그동안 입력창을 막음) */
+    fun isTrustPending(sessionId: String): Boolean = overlayMap[sessionId]?.let(::isFolderTrustOverlay) == true
+
+    /** 오케 워커·내부 호출은 누를 화면이 없으므로 설정과 상관없이 승인 */
+    private fun autoTrusts(sessionId: String, noShip: Boolean): Boolean =
+        noShip || isOneOff(sessionId) ||
+            (appContext?.let { com.mbta.app.data.AppPrefs.isAutoTrustFolderEnabled(it) } ?: true)
+
+    private suspend fun awaitTrustGone(session: TerminalSession) {
+        val start = System.currentTimeMillis()
+        while (System.currentTimeMillis() - start < 4_000L && session.isRunning) {
+            delay(180)
+            val overlay = CliTuiParser.detectInteractiveOverlay(CliTuiParser.visibleScreenLines(session.emulator))
+            if (overlay == null || !isFolderTrustOverlay(overlay)) return
+        }
     }
 
     private fun isFolderTrustOverlay(overlay: CliTuiParser.TuiInteractiveOverlay): Boolean {

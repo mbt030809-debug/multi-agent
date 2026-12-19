@@ -1924,7 +1924,10 @@ fun SessionPane(
             }
 
             // 입력칸의 글과 첨부를 deliver 로 보냄
+            val trustPending = com.mbta.app.terminal.CliPtyBridge.isTrustPending(session.id)
             fun submitInput(deliver: (String) -> Unit) {
+                // 폴더 신뢰를 승인하기 전에는 보내지 않고 써 둔 글을 남김
+                if (com.mbta.app.terminal.CliPtyBridge.isTrustPending(session.id)) return
                 val text = inputText.trim()
                 val pendingAtts = attachments
                 inputText = ""
@@ -2051,6 +2054,7 @@ fun SessionPane(
                             inputFieldValue = next
                             if (inputText != next.text) inputText = next.text
                         },
+                        enabled = !trustPending,
                         maxLines = 4,
                         textStyle = TextStyle(
                             fontSize = 12.sp,
@@ -2069,7 +2073,7 @@ fun SessionPane(
                             ) {
                                 if (inputText.isEmpty()) {
                                     Text(
-                                        text = "메세지 입력",
+                                        text = if (trustPending) "위의 카드에서 폴더 신뢰를 먼저 승인해 주세요" else "메세지 입력",
                                         fontSize = 12.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f),
                                         maxLines = 1
@@ -2110,7 +2114,7 @@ fun SessionPane(
                             )
                         }
                     }
-                    val canSend = inputText.isNotBlank() || attachments.isNotEmpty()
+                    val canSend = !trustPending && (inputText.isNotBlank() || attachments.isNotEmpty())
                     if (canSend) {
                         IconButton(
                             onClick = { submitInput(onSendMessage) },
