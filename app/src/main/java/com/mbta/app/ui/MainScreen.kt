@@ -2243,7 +2243,7 @@ fun MainScreen(
                 } else {
                 SessionPane(
                     drafts = sessionDrafts,
-                    projectWorkDir = projectFor(targetSess).workDir,
+                    projectWorkDir = projectOf(targetSess).workDir,
                     // 폴더 메인창은 사이드바에 없어 가로 화면에서도 여기서 모델을 바꿈
                     showModelControls = !isLandscape || targetSess.isFolderMain,
                     session = targetSess,
