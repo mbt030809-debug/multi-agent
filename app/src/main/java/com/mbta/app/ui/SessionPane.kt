@@ -388,6 +388,7 @@ fun SessionPane(
     /** 오케 세션에서 단일 세션으로 되돌리기 */
     onConvertToSingleSession: (() -> Unit)? = null,
     onToggleSkipPermissions: () -> Unit = {},
+    projectWorkDir: String = "",
     modifier: Modifier = Modifier
 ) {
     // 입력창의 글/첨부는 모든 세션이 같은 것을 공유(앱이 켜진 동안만): 세션을 옮기거나 설정에 다녀와도 그대로 유지
@@ -919,7 +920,7 @@ fun SessionPane(
                     else -> null
                 }
             }
-            val effectiveSkillCwd = session.effectiveWorkDir()
+            val effectiveSkillCwd = session.effectiveWorkDir(projectWorkDir)
             var cliCommands by remember(connection?.id, bridgeCliKind, effectiveSkillCwd) {
                 mutableStateOf<List<GitBridgeClient.CliCommand>>(emptyList())
             }
@@ -933,7 +934,7 @@ fun SessionPane(
                             GitBridgeClient.CliCommand("/${it.name}", it.description, true)
                         }
                     }
-                    if (fetched.isNotEmpty()) cliCommands = fetched
+                    cliCommands = fetched
                 }
             }
             if (slashOpen) {

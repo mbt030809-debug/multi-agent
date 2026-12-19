@@ -414,35 +414,89 @@ object LocalWorkspaceOps {
         }.getOrDefault(false)
     }
 
-    fun fetchCommands(cwd: String = "", home: File = homeDir()): List<LocalCommandEntry> {
-        val out = linkedMapOf<String, LocalCommandEntry>()
-        for (skill in fetchGlobalSkills(home)) {
-            val cmd = "/${skill.name}"
-            out[cmd] = LocalCommandEntry(cmd, skill.description, isSkill = true)
-        }
-        if (cwd.isNotBlank()) {
-            val dir = resolvePath(cwd, home)
-            val projectCmds = File(dir, ".claude/commands")
-            if (projectCmds.isDirectory) {
-                projectCmds.listFiles()?.filter { it.isFile && it.name.endsWith(".md") }?.forEach { f ->
-                    val name = f.name.removeSuffix(".md")
-                    val firstLine = runCatching { f.readLines(Charsets.UTF_8).firstOrNull { it.isNotBlank() }.orEmpty() }.getOrDefault("")
-                    val cmd = "/$name"
-                    out.putIfAbsent(cmd, LocalCommandEntry(cmd, firstLine.take(100), isSkill = false))
-                }
-            }
-            val projectSkills = File(dir, ".claude/skills")
-            if (projectSkills.isDirectory) {
-                projectSkills.listFiles()?.filter { it.isDirectory }?.forEach { sub ->
-                    val md = File(sub, "SKILL.md")
+    private fun scanSkillsDir(dir: File, out: LinkedHashMap<String, LocalCommandEntry>) {
+        if (!dir.isDirectory) return
+        dir.listFiles()?.sortedBy { it.name.lowercase(Locale.US) }?.forEach { entry ->
+            when {
+                entry.isDirectory -> {
+                    val md = File(entry, "SKILL.md")
                     if (md.isFile) {
-                        val parsed = parseSkillMarkdown(sub.name, runCatching { md.readText(Charsets.UTF_8) }.getOrDefault(""))
-                        val cmd = "/${parsed.name}"
+                        val parsed = parseSkillMarkdown(entry.name, runCatching { md.readText(Charsets.UTF_8) }.getOrDefault(""))
+                        val cmd = "/${parsed.name.removePrefix("/")}"
                         out.putIfAbsent(cmd, LocalCommandEntry(cmd, parsed.description, isSkill = true))
                     }
                 }
+                entry.isFile && entry.name.endsWith(".md", ignoreCase = true) && !entry.name.equals("README.md", ignoreCase = true) -> {
+                    val base = entry.name.removeSuffix(".md")
+                    val parsed = parseSkillMarkdown(base, runCatching { entry.readText(Charsets.UTF_8) }.getOrDefault(""))
+                    val cmd = "/${parsed.name.removePrefix("/")}"
+                    out.putIfAbsent(cmd, LocalCommandEntry(cmd, parsed.description, isSkill = true))
+                }
             }
         }
+    }
+
+    private fun scanCommandsDir(dir: File, out: LinkedHashMap<String, LocalCommandEntry>, prefix: String = "", depth: Int = 0) {
+        if (!dir.isDirectory || depth > 3) return
+        dir.listFiles()?.sortedBy { it.name.lowercase(Locale.US) }?.forEach { entry ->
+            when {
+                entry.isDirectory && !entry.name.startsWith(".") -> {
+                    val nextPrefix = if (prefix.isBlank()) entry.name else "$prefix:${entry.name}"
+                    scanCommandsDir(entry, out, nextPrefix, depth + 1)
+                }
+                entry.isFile && entry.name.endsWith(".md", ignoreCase = true) -> {
+                    val base = entry.name.removeSuffix(".md")
+                    val raw = runCatching { entry.readText(Charsets.UTF_8) }.getOrDefault("")
+                    val parsed = parseSkillMarkdown(base, raw)
+                    val fullName = if (prefix.isBlank()) base else "$prefix:$base"
+                    val cmd = "/$fullName"
+                    out.putIfAbsent(cmd, LocalCommandEntry(cmd, parsed.description.take(100), isSkill = false))
+                }
+            }
+        }
+    }
+
+    private fun scanPluginRoots(root: File, out: LinkedHashMap<String, LocalCommandEntry>, depth: Int = 0) {
+        if (!root.isDirectory || depth > 5) return
+        root.listFiles()?.sortedBy { it.name.lowercase(Locale.US) }?.forEach { entry ->
+            if (!entry.isDirectory) return@forEach
+            val n = entry.name
+            if (n == ".git" || n == "node_modules" || n == ".trash") return@forEach
+            when (n) {
+                "skills" -> scanSkillsDir(entry, out)
+                "commands" -> scanCommandsDir(entry, out)
+                else -> scanPluginRoots(entry, out, depth + 1)
+            }
+        }
+    }
+
+    fun fetchCommands(cwd: String = "", home: File = homeDir()): List<LocalCommandEntry> {
+        val out = linkedMapOf<String, LocalCommandEntry>()
+        // 프로젝트 로컬 스킬·커맨드 우선
+        if (cwd.isNotBlank()) {
+            val dir = resolvePath(cwd, home)
+            scanSkillsDir(File(dir, ".claude/skills"), out)
+            scanCommandsDir(File(dir, ".claude/commands"), out)
+            scanSkillsDir(File(dir, ".agents/skills"), out)
+            scanSkillsDir(File(dir, ".gemini/skills"), out)
+            scanSkillsDir(File(dir, ".opencode/skills"), out)
+            scanCommandsDir(File(dir, ".opencode/commands"), out)
+        }
+        // 전역 스킬·커맨드 (~/.claude, ~/.gemini, ~/.agents, ~/.config/opencode, 플러그인)
+        for (skill in fetchGlobalSkills(home)) {
+            val cmd = "/${skill.name.removePrefix("/")}"
+            out.putIfAbsent(cmd, LocalCommandEntry(cmd, skill.description, isSkill = true))
+        }
+        scanCommandsDir(File(home, ".claude/commands"), out)
+        scanSkillsDir(File(home, ".gemini/config/skills"), out)
+        scanSkillsDir(File(home, ".gemini/skills"), out)
+        scanSkillsDir(File(home, ".agents/skills"), out)
+        scanSkillsDir(File(home, ".config/opencode/skills"), out)
+        scanCommandsDir(File(home, ".config/opencode/commands"), out)
+        scanPluginRoots(File(home, ".claude/plugins/cache"), out)
+        scanPluginRoots(File(home, ".claude/plugins/marketplaces"), out)
+        // 앱에서 직접 지원하는 CLI 모델 전환 명령
+        out.putIfAbsent("/model", LocalCommandEntry("/model", "현재 모델 확인·변경 (예: /model opus, /model sonnet)", isSkill = false))
         return out.values.toList()
     }
 

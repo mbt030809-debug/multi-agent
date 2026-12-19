@@ -6,6 +6,10 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-19 (0.8.72-test343, versionCode 470)
+
+- `terminal/LocalWorkspaceOps.kt`, `ui/SessionPane.kt`, `ui/MainScreen.kt`: `/` 입력 시 CLI 스킬·슬래시 명령이 즉시 로딩되도록 수정 — `SessionPane`에 `projectWorkDir`을 전달해 프로젝트 `.claude/skills`·`.claude/commands`가 실제로 스캔되도록 고치고, 전역 `~/.claude/commands`·`~/.claude/plugins`·`~/.gemini`·`~/.agents`·`~/.config/opencode` 및 `/model` 명령까지 일괄 로딩.
+
 ## 2026-12-19 (0.8.72-test342, versionCode 469)
 
 - `terminal/DirectCliClient.kt`: 사용자가 지정한 모델만 엄격히 사용하도록 개선 — Claude Code 실행 시 `ANTHROPIC_MODEL`·`ANTHROPIC_DEFAULT_HAIKU_MODEL`·`ANTHROPIC_SMALL_FAST_MODEL`·`CLAUDE_CODE_SUBAGENT_MODEL`을 지정 모델로 고정해 내부 Haiku 보조/서브에이전트 호출 차단; `parseClaudeStream`이 `assistant.message.model`을 우선 읽도록 수정; `agy` 모델 미지원 시 기본 모델로 임의 폴백하지 않고 오류 반환.

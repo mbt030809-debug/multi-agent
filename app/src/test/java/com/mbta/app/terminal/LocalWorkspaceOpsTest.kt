@@ -69,4 +69,23 @@ class LocalWorkspaceOpsTest {
         assertTrue(content.contains("## Result"))
         assertTrue(content.contains("All passed"))
     }
+
+    @Test
+    fun fetchCommandsScansGlobalProjectPluginSkillsAndCommands() {
+        val home = tmp.root
+        val proj = File(home, "proj").apply { mkdirs() }
+        File(home, ".claude/commands").apply { mkdirs() }
+            .let { File(it, "ship.md").writeText("Ship release") }
+        File(proj, ".claude/skills/my-skill").apply { mkdirs() }
+            .let { File(it, "SKILL.md").writeText("---\nname: my-skill\ndescription: Project skill\n---\nBody") }
+        File(home, ".claude/plugins/cache/demo/skills/plug-skill").apply { mkdirs() }
+            .let { File(it, "SKILL.md").writeText("---\nname: plug-skill\ndescription: Plugin skill\n---\nBody") }
+
+        val cmds = LocalWorkspaceOps.fetchCommands(cwd = proj.absolutePath, home = home)
+        val names = cmds.map { it.command }.toSet()
+        assertTrue(names.contains("/ship"))
+        assertTrue(names.contains("/my-skill"))
+        assertTrue(names.contains("/plug-skill"))
+        assertTrue(names.contains("/model"))
+    }
 }
