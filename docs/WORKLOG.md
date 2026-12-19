@@ -6,6 +6,10 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-19 (0.8.72-test356, versionCode 483)
+
+- `ui/SessionPane.kt`: 누락된 `rememberLazyListState` import 추가 (컴파일 오류 수정).
+
 ## 2026-12-19 (0.8.72-test355, versionCode 482)
 
 - `terminal/LocalQuotaFetcher.kt`, `network/GitBridgeClient.kt`, `ui/MainScreen.kt`: 외부 HTTP 브리지 서버 없이 내장 Termux에서 직접 Claude Code(`~/.claude/.credentials.json` → Anthropic OAuth usage API)와 Antigravity(`agy -p /usage --output-format text`)의 5시간·주간 사용량을 조회하도록 구현하고, 설정 화면 진입 시 자동 갱신 추가.
