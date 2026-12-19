@@ -1457,6 +1457,27 @@ fun SessionPane(
                 }
             }
             val questionKey = detectedQuestion?.dismissKey(if (detectedQuestion.webCard) "web" else lastMsg?.id.orEmpty()).orEmpty()
+            // Gemini 웹에서 자동 승인(빨간 방패)이 켜져 있으면 대기 중인 허용/승인 버튼을 자동으로 클릭
+            LaunchedEffect(session.id, connection?.id, connection?.kind, session.skipPermissions, isSending) {
+                if (connection?.kind == ConnectionKind.GEMINI_WEB && session.skipPermissions) {
+                    val webKey = com.mbta.app.model.webSessionKey(connection.id, session.id)
+                    var idleChecks = 0
+                    while (true) {
+                        gateway.clickWebActionButton(webKey, "허용") { clicked ->
+                            if (clicked) {
+                                android.widget.Toast.makeText(context, "⚡ Gemini 웹 자동 허용됨", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        if (!isSending) {
+                            idleChecks++
+                            if (idleChecks >= 3) break
+                            kotlinx.coroutines.delay(2000L)
+                        } else {
+                            kotlinx.coroutines.delay(1500L)
+                        }
+                    }
+                }
+            }
             LaunchedEffect(lastMsg?.id, questionKey, detectedQuestion?.isPermission, session.skipPermissions) {
                 if (detectedQuestion != null) {
                     if (detectedQuestion.isPermission && session.skipPermissions && autoApprovedMsgId != questionKey &&

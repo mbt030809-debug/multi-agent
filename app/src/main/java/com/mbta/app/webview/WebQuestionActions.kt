@@ -56,30 +56,73 @@ internal fun HeadlessWebBridge.clickWebActionButtonImpl(key: String, label: Stri
         return
     }
     val norm = label.trim().lowercase()
+    val isAllowAction = norm == "허용" || norm == "자동 허용" || norm == "항상 허용"
     val candidates = when (norm) {
-        "허용" -> listOf("허용", "allow", "allow once", "approve", "run")
+        "허용", "자동 허용" -> listOf(
+            "자동 허용", "항상 허용", "auto allow", "auto-allow", "always allow", "allow always",
+            "허용", "이번만 허용", "승인", "실행", "allow", "allow once", "approve", "run"
+        )
         "허용 안 함", "거부" -> listOf("허용 안 함", "거부", "deny", "don't allow", "do not allow", "reject")
-        "항상 허용" -> listOf("항상 허용", "always allow", "allow always")
+        "항상 허용" -> listOf("항상 허용", "자동 허용", "always allow", "allow always", "auto allow")
         else -> listOf(norm)
     }
+    val pairedConfirmJson = if (isAllowAction) {
+        org.json.JSONArray(listOf("확인", "계속", "계속 진행", "confirm", "continue", "proceed")).toString()
+    } else "[]"
+    val denySiblingsJson = org.json.JSONArray(
+        listOf("취소", "거부", "허용 안 함", "안 함", "cancel", "deny", "reject", "decline", "don't allow", "do not allow")
+    ).toString()
     val candJson = org.json.JSONArray(candidates).toString()
     val js = """
         (function() {
             try {
                 $DEEP_QUERY_JS
                 var cands = $candJson;
+                var pairedConfirm = $pairedConfirmJson;
+                var denySiblings = $denySiblingsJson;
                 var btns = queryAllDeep('button, [role="button"]');
-                // 승인은 되돌릴 수 없어 이름이 정확히 같은 버튼만 누름
-                for (var i = btns.length - 1; i >= 0; i--) {
-                    var b = btns[i];
-                    if (b.disabled || b.getAttribute('aria-disabled') === 'true') continue;
-                    var r = b.getBoundingClientRect();
-                    if (r.width <= 0 || r.height <= 0) continue;
-                    var t = ((b.innerText || b.textContent || b.getAttribute('aria-label') || '') + '').replace(/\s+/g, ' ').trim().toLowerCase();
-                    if (!t || t.length > 40) continue;
-                    for (var j = 0; j < cands.length; j++) {
-                        var c = cands[j];
+                function btnText(el) {
+                    return ((el.innerText || el.textContent || el.getAttribute('aria-label') || '') + '')
+                        .replace(/\s+/g, ' ').trim().toLowerCase();
+                }
+                function isVisibleBtn(el) {
+                    if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+                    var r = el.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                }
+                // 1) 우선순위 순으로 정확한 허용/승인 버튼 클릭 (자동 허용·항상 허용 우선)
+                for (var j = 0; j < cands.length; j++) {
+                    var c = cands[j];
+                    for (var i = btns.length - 1; i >= 0; i--) {
+                        var b = btns[i];
+                        if (!isVisibleBtn(b)) continue;
+                        var t = btnText(b);
+                        if (!t || t.length > 40) continue;
                         if (t === c) {
+                            b.scrollIntoView({block: 'center'});
+                            b.click();
+                            return '1';
+                        }
+                    }
+                }
+                // 2) 같은 카드/컨테이너 안에 취소·거부 버튼이 함께 있을 때만 확인·계속 버튼 클릭
+                if (pairedConfirm.length > 0) {
+                    for (var i = btns.length - 1; i >= 0; i--) {
+                        var b = btns[i];
+                        if (!isVisibleBtn(b)) continue;
+                        var t = btnText(b);
+                        if (!t || t.length > 40 || pairedConfirm.indexOf(t) < 0) continue;
+                        var box = b.parentElement;
+                        var hasDeny = false;
+                        for (var depth = 0; depth < 4 && box && !hasDeny; depth++) {
+                            var sibs = box.querySelectorAll('button, [role="button"]');
+                            for (var k = 0; k < sibs.length; k++) {
+                                if (sibs[k] === b || !isVisibleBtn(sibs[k])) continue;
+                                if (denySiblings.indexOf(btnText(sibs[k])) >= 0) { hasDeny = true; break; }
+                            }
+                            box = box.parentElement;
+                        }
+                        if (hasDeny) {
                             b.scrollIntoView({block: 'center'});
                             b.click();
                             return '1';

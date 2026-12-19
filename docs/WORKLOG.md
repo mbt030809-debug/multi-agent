@@ -6,6 +6,10 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-19 (0.8.72-test357, versionCode 484)
+
+- `ui/SessionPane.kt`, `webview/WebQuestionActions.kt`: Gemini 웹 세션에서 자동 승인(빨간 방패)을 켜면 웹 화면의 `자동 허용`·`항상 허용`·`허용`·`승인`·`실행`(및 취소/거부와 짝지어진 `확인`·`계속`) 버튼을 즉시 및 스트리밍 중 자동 클릭하도록 구현.
+
 ## 2026-12-19 (0.8.72-test356, versionCode 483)
 
 - `ui/SessionPane.kt`: 누락된 `rememberLazyListState` import 추가 (컴파일 오류 수정).
