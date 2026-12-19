@@ -6,6 +6,10 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-19 (0.8.72-test373, versionCode 500, 폰 확인 전)
+
+- 채팅의 기기 파일 카드(미리보기·다운로드)를 브리지 대신 앱이 직접 읽음. 홈·공용 저장소 아래의 산출물 확장자만 열고 숨김 파일·폴더는 막음(`network/LocalFileRules.kt`).
+
 ## 2026-12-19 (0.8.72-test372, versionCode 499, 폰 확인 전)
 
 - Termux 브리지 서버(`scripts/mbta-bridge.py`, 시험, `assets/mbta-bridge.sh`)와 앱의 브리지 HTTP 경로, 호출되지 않던 `ui/ReconnectBar.kt` 를 삭제.

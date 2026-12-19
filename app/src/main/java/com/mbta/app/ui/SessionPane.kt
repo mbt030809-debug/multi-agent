@@ -2399,7 +2399,7 @@ private fun FileRefCard(ref: FileRef, fromWeb: Boolean, ctx: android.content.Con
             var savedMime by remember(ref.url, ref.path) { mutableStateOf("") }
             var exists by remember(ref.path) { mutableStateOf(ref.path == null) }
             androidx.compose.runtime.LaunchedEffect(ref.path) {
-                if (ref.path != null) exists = com.mbta.app.network.FileDownloader.bridgeFileExists(ref.path)
+                if (ref.path != null) exists = com.mbta.app.network.FileDownloader.localFileExists(ref.path)
             }
             if (!exists) return
             val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -2408,7 +2408,7 @@ private fun FileRefCard(ref: FileRef, fromWeb: Boolean, ctx: android.content.Con
             var showZoom by remember(ref.url, ref.path) { mutableStateOf(false) }
             if (isImage) {
                 androidx.compose.runtime.LaunchedEffect(ref.url, ref.path) {
-                    val u = ref.url ?: com.mbta.app.network.FileDownloader.bridgeUrl(ref.path.orEmpty())
+                    val u = ref.url ?: com.mbta.app.network.FileDownloader.localUrl(ref.path.orEmpty())
                     previewBytes = com.mbta.app.network.FileDownloader.fetchBytes(u, useWebCookies = ref.url != null && fromWeb)
                 }
                 val pb = previewBytes
@@ -2472,7 +2472,7 @@ private fun FileRefCard(ref: FileRef, fromWeb: Boolean, ctx: android.content.Con
                         onClick = {
                             state = "loading"
                             scope.launch {
-                                val url = ref.url ?: com.mbta.app.network.FileDownloader.bridgeUrl(ref.path.orEmpty())
+                                val url = ref.url ?: com.mbta.app.network.FileDownloader.localUrl(ref.path.orEmpty())
                                 val saved = com.mbta.app.network.FileDownloader.download(ctx, url, ref.name, useWebCookies = ref.url != null && fromWeb)
                                 if (saved != null) {
                                     savedLoc = saved.location; savedUri = saved.uri; savedMime = saved.mime
