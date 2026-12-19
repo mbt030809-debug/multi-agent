@@ -84,109 +84,25 @@ object GitBridgeClient {
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .build()
-    /** 병합·푸시는 브릿지에서 여러 git 명령을 거쳐 60초를 넘을 수 있음 (브릿지는 성공했는데 앱만 실패로 보던 문제).
-     *  브릿지 병합 단계들의 시간 한도 합보다 길게 둠 */
-    private val slowGitClient = client.newBuilder()
-        .readTimeout(180, TimeUnit.SECONDS)
-        .build()
-
-    /** 이보다 낮은 브릿지는 구버전으로 알림 (전송은 막지 않음).
-     *  v38: no_ship(서브의 커밋·푸시 차단), new_conversation(새 CLI 대화), 작업 결과의 cli_session_id */
-    const val MIN_BRIDGE_VERSION = 38
-
-    /** /health 응답의 version 정수. 꺼져 있거나 응답 실패면 null. */
-    suspend fun fetchBridgeVersion(): Int? = withContext(Dispatchers.IO) {
-        try {
-            val req = Request.Builder().url("$BASE/health").get().build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@withContext null
-                val raw = resp.body?.string().orEmpty()
-                json.parseToJsonElement(raw).jsonObject["version"]?.jsonPrimitive?.intOrNull ?: 0
-            }
-        } catch (_: Exception) {
-            null
-        }
-    }
-
     suspend fun listDirs(path: String = "~", showHidden: Boolean = false): DirListResult = withContext(Dispatchers.IO) {
         val local = com.mbta.app.terminal.LocalWorkspaceOps.listDirs(path, showHidden)
         return@withContext DirListResult(path = local.path, parent = local.parent, dirs = local.dirs, error = local.error)
-        try {
-            val encoded = java.net.URLEncoder.encode(path.ifBlank { "~" }, "UTF-8")
-            val hiddenParam = if (showHidden) "&hidden=1" else ""
-            val req = Request.Builder().url("$BASE/dirs?path=$encoded$hiddenParam").get().build()
-            client.newCall(req).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    val err = runCatching { json.parseToJsonElement(raw).jsonObject["error"]?.jsonPrimitive?.contentOrNull }.getOrNull()
-                    return@withContext DirListResult(path = path, error = err ?: "폴더 조회 실패 (HTTP ${resp.code})")
-                }
-                val obj = json.parseToJsonElement(raw).jsonObject
-                val curPath = obj["path"]?.jsonPrimitive?.contentOrNull ?: path
-                val parent = obj["parent"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val dirs = obj["dirs"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
-                DirListResult(path = curPath, parent = parent, dirs = dirs)
-            }
-        } catch (e: Exception) {
-            DirListResult(path = path, error = "브릿지 연결 실패: ${e.message ?: "응답 없음"}")
-        }
     }
 
     suspend fun createDir(parent: String, name: String): Result<String> = withContext(Dispatchers.IO) {
         return@withContext com.mbta.app.terminal.LocalWorkspaceOps.createDir(parent, name)
-        try {
-            val body = buildJsonObject {
-                put("parent", JsonPrimitive(parent.ifBlank { "~" }))
-                put("name", JsonPrimitive(name.trim()))
-            }.toString()
-            val req = Request.Builder().url("$BASE/mkdir").post(body.toRequestBody(jsonMedia)).build()
-            client.newCall(req).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
-                if (!resp.isSuccessful) {
-                    val err = obj?.get("error")?.jsonPrimitive?.contentOrNull ?: "폴더 생성 실패 (HTTP ${resp.code})"
-                    return@withContext Result.failure(IllegalStateException(err))
-                }
-                val created = obj?.get("path")?.jsonPrimitive?.contentOrNull
-                    ?: return@withContext Result.failure(IllegalStateException("응답에 경로가 없습니다"))
-                Result.success(created)
-            }
-        } catch (e: Exception) {
-            Result.failure(IllegalStateException("브릿지 연결 실패: ${e.message ?: "응답 없음"}"))
-        }
     }
 
     suspend fun cancelSession(sessionId: String): Boolean = withContext(Dispatchers.IO) {
         if (com.mbta.app.terminal.DirectCliClient.cancelSession(sessionId)) return@withContext true
-        if (sessionId.isBlank()) return@withContext false
-        try {
-            val body = buildJsonObject { put("session_id", JsonPrimitive(sessionId)) }.toString()
-            val req = Request.Builder().url("$BASE/cancel").post(body.toRequestBody(jsonMedia)).build()
-            client.newCall(req).execute().use { it.isSuccessful }
-        } catch (_: Exception) {
-            false
-        }
+        false
     }
 
     suspend fun uploadFile(filename: String, bytes: ByteArray): String? = withContext(Dispatchers.IO) {
         if (com.mbta.app.terminal.DirectCliClient.isReady()) {
             return@withContext com.mbta.app.terminal.DirectCliClient.saveUpload(filename, bytes)
         }
-        try {
-            val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
-            val body = buildJsonObject {
-                put("filename", JsonPrimitive(filename))
-                put("base64", JsonPrimitive(b64))
-            }.toString()
-            val req = Request.Builder().url("$BASE/upload").post(body.toRequestBody(jsonMedia)).build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@withContext null
-                val raw = resp.body?.string().orEmpty()
-                json.parseToJsonElement(raw).jsonObject["path"]?.jsonPrimitive?.contentOrNull
-            }
-        } catch (_: Exception) {
-            null
-        }
+        null
     }
 
     data class FetchedBridgeSession(
@@ -213,39 +129,6 @@ object GitBridgeClient {
             return@withContext FetchedBridgeSession(localHist.messages, localHist.cliSessionId)
         }
         return@withContext FetchedBridgeSession(emptyList())
-        try {
-            val encoded = java.net.URLEncoder.encode(sessionId, "UTF-8")
-            val encodedMbta = java.net.URLEncoder.encode(mbtaSessionId, "UTF-8")
-            val url = if (mbtaSessionId.isNotBlank()) {
-                "$BASE/session_messages?kind=$kind&id=$encoded&mbta_session_id=$encodedMbta"
-            } else {
-                "$BASE/session_messages?kind=$kind&id=$encoded"
-            }
-            val req = Request.Builder().url(url).get().build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@withContext FetchedBridgeSession(emptyList())
-                val raw = resp.body?.string().orEmpty()
-                val root = json.parseToJsonElement(raw).jsonObject
-                val resolvedSid = root["cli_session_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val arr = root["messages"]?.jsonArray ?: return@withContext FetchedBridgeSession(emptyList(), resolvedSid)
-                val msgs = arr.mapNotNull { el ->
-                    val obj = el.jsonObject
-                    val roleStr = obj["role"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-                    val content = obj["content"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                    if (content.isBlank()) return@mapNotNull null
-                    val role = if (roleStr == "user") com.mbta.app.model.MessageRole.USER else com.mbta.app.model.MessageRole.ASSISTANT
-                    com.mbta.app.model.ChatMessage(
-                        id = "msg_${java.util.UUID.randomUUID()}",
-                        role = role,
-                        content = content,
-                        agentName = if (role == com.mbta.app.model.MessageRole.ASSISTANT) agentName else ""
-                    )
-                }
-                FetchedBridgeSession(msgs, resolvedSid)
-            }
-        } catch (_: Exception) {
-            FetchedBridgeSession(emptyList())
-        }
     }
 
     suspend fun fetchProgress(sessionId: String): List<String> = withContext(Dispatchers.IO) {
@@ -253,73 +136,16 @@ object GitBridgeClient {
         if (directProg.isNotEmpty() || com.mbta.app.terminal.DirectCliClient.isRunning(sessionId)) {
             return@withContext directProg
         }
-        if (com.mbta.app.terminal.DirectCliClient.isReady()) return@withContext emptyList()
-        if (sessionId.isBlank()) return@withContext emptyList()
-        try {
-            val encoded = java.net.URLEncoder.encode(sessionId, "UTF-8")
-            val req = Request.Builder().url("$BASE/progress?session_id=$encoded").get().build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@withContext emptyList()
-                val raw = resp.body?.string().orEmpty()
-                val arr = json.parseToJsonElement(raw).jsonObject["lines"]?.jsonArray ?: return@withContext emptyList()
-                arr.mapNotNull { it.jsonPrimitive.contentOrNull }
-            }
-        } catch (_: Exception) {
-            emptyList()
-        }
+        emptyList()
     }
 
     suspend fun fetchBridgeSessions(kind: String): List<com.mbta.app.model.ExternalSessionItem> = withContext(Dispatchers.IO) {
         return@withContext com.mbta.app.terminal.LocalWorkspaceOps.fetchLocalSessions(kind)
-        try {
-            val req = Request.Builder().url("$BASE/sessions?kind=$kind").get().build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@withContext emptyList()
-                val raw = resp.body?.string().orEmpty()
-                val arr = json.parseToJsonElement(raw).jsonObject["sessions"]?.jsonArray ?: return@withContext emptyList()
-                arr.mapNotNull { el ->
-                    val obj = el.jsonObject
-                    val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-                    val title = obj["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: id
-                    val updatedAt = obj["updatedAt"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L
-                    val updatedLabel = obj["updatedLabel"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    com.mbta.app.model.ExternalSessionItem(
-                        id = id,
-                        title = title,
-                        updatedAt = updatedAt,
-                        updatedLabel = updatedLabel
-                    )
-                }
-            }
-        } catch (_: Exception) {
-            emptyList()
-        }
     }
 
     suspend fun fetchStatus(cwd: String): GitStatusResult = withContext(Dispatchers.IO) {
         val st = com.mbta.app.terminal.LocalWorkspaceOps.fetchGitStatus(cwd)
         return@withContext GitStatusResult(isGit = st.isGit, branch = st.branch, files = st.files, diff = st.diff, error = st.error)
-        try {
-            val body = buildJsonObject { put("cwd", JsonPrimitive(cwd)) }.toString()
-            val req = Request.Builder().url("$BASE/git/status").post(body.toRequestBody(jsonMedia)).build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    return@withContext GitStatusResult(isGit = false, error = "로컬 브릿지 오류 (HTTP ${resp.code})")
-                }
-                val raw = resp.body?.string().orEmpty()
-                val obj = json.parseToJsonElement(raw).jsonObject
-                GitStatusResult(
-                    isGit = obj["isGit"]?.jsonPrimitive?.booleanOrNull == true,
-                    branch = obj["branch"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                    files = obj["files"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty(),
-                    diff = obj["diff"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                    ciSummary = obj["ciSummary"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                    error = obj["error"]?.jsonPrimitive?.contentOrNull
-                )
-            }
-        } catch (e: Exception) {
-            GitStatusResult(isGit = false, error = "로컬 브릿지 연결 실패 (${e.message})")
-        }
     }
 
     data class WorktreeInfo(
@@ -331,22 +157,6 @@ object GitBridgeClient {
     suspend fun createWorktreeInfo(cwd: String, name: String): WorktreeInfo? = withContext(Dispatchers.IO) {
         val wt = com.mbta.app.terminal.LocalWorkspaceOps.createWorktreeInfo(cwd, name) ?: return@withContext null
         return@withContext WorktreeInfo(worktreePath = wt.worktreePath, branch = wt.branch, baseCwd = wt.baseCwd)
-        runCatching {
-            val body = buildJsonObject {
-                put("cwd", JsonPrimitive(cwd))
-                put("name", JsonPrimitive(name))
-            }.toString()
-            val req = Request.Builder().url("$BASE/git/worktree/create").post(body.toRequestBody(jsonMedia)).build()
-            client.newCall(req).execute().use { resp ->
-                val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                if (obj["ok"]?.jsonPrimitive?.booleanOrNull == true) {
-                    val path = obj["worktreePath"]?.jsonPrimitive?.contentOrNull ?: return@use null
-                    val branch = obj["branch"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    val base = obj["baseCwd"]?.jsonPrimitive?.contentOrNull ?: cwd
-                    WorktreeInfo(worktreePath = path, branch = branch, baseCwd = base)
-                } else null
-            }
-        }.getOrNull()
     }
 
     suspend fun createWorktree(cwd: String, name: String): String? =
@@ -359,25 +169,6 @@ object GitBridgeClient {
         removeAfter: Boolean = true
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         return@withContext com.mbta.app.terminal.LocalWorkspaceOps.mergeWorktree(baseCwd, worktreePath, branch, removeAfter)
-        try {
-            val body = buildJsonObject {
-                put("baseCwd", JsonPrimitive(baseCwd))
-                put("worktreePath", JsonPrimitive(worktreePath))
-                put("branch", JsonPrimitive(branch))
-                put("removeAfter", JsonPrimitive(removeAfter))
-            }.toString()
-            val req = Request.Builder().url("$BASE/git/worktree/merge").post(body.toRequestBody(jsonMedia)).build()
-            slowGitClient.newCall(req).execute().use { resp ->
-                val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                val ok = obj["ok"]?.jsonPrimitive?.booleanOrNull == true
-                val msg = obj["output"]?.jsonPrimitive?.contentOrNull
-                    ?: obj["error"]?.jsonPrimitive?.contentOrNull
-                    ?: if (ok) "병합 완료" else "병합 실패"
-                ok to msg
-            }
-        } catch (e: Exception) {
-            false to (e.message ?: "오류")
-        }
     }
 
     suspend fun removeWorktree(
@@ -386,59 +177,14 @@ object GitBridgeClient {
         branch: String
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         return@withContext com.mbta.app.terminal.LocalWorkspaceOps.removeWorktree(baseCwd, worktreePath, branch)
-        try {
-            val body = buildJsonObject {
-                put("baseCwd", JsonPrimitive(baseCwd))
-                put("worktreePath", JsonPrimitive(worktreePath))
-                put("branch", JsonPrimitive(branch))
-            }.toString()
-            val req = Request.Builder().url("$BASE/git/worktree/remove").post(body.toRequestBody(jsonMedia)).build()
-            client.newCall(req).execute().use { resp ->
-                val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                val ok = obj["ok"]?.jsonPrimitive?.booleanOrNull == true
-                val msg = obj["output"]?.jsonPrimitive?.contentOrNull
-                    ?: obj["error"]?.jsonPrimitive?.contentOrNull
-                    ?: if (ok) "삭제 완료" else "삭제 실패"
-                ok to msg
-            }
-        } catch (e: Exception) {
-            false to (e.message ?: "오류")
-        }
     }
 
     suspend fun commit(cwd: String, message: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         return@withContext com.mbta.app.terminal.LocalWorkspaceOps.commit(cwd, message)
-        try {
-            val body = buildJsonObject {
-                put("cwd", JsonPrimitive(cwd))
-                put("message", JsonPrimitive(message))
-            }.toString()
-            val req = Request.Builder().url("$BASE/git/commit").post(body.toRequestBody(jsonMedia)).build()
-            client.newCall(req).execute().use { resp ->
-                val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                val ok = obj["ok"]?.jsonPrimitive?.booleanOrNull == true
-                val out = obj["output"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                ok to out
-            }
-        } catch (e: Exception) {
-            false to (e.message ?: "오류")
-        }
     }
 
     suspend fun push(cwd: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         return@withContext com.mbta.app.terminal.LocalWorkspaceOps.push(cwd)
-        try {
-            val body = buildJsonObject { put("cwd", JsonPrimitive(cwd)) }.toString()
-            val req = Request.Builder().url("$BASE/git/push").post(body.toRequestBody(jsonMedia)).build()
-            slowGitClient.newCall(req).execute().use { resp ->
-                val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                val ok = obj["ok"]?.jsonPrimitive?.booleanOrNull == true
-                val out = obj["output"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                ok to out
-            }
-        } catch (e: Exception) {
-            false to (e.message ?: "오류")
-        }
     }
 
     data class QuotaInfo(
@@ -453,57 +199,20 @@ object GitBridgeClient {
 
     suspend fun fetchCommands(kind: String, cwd: String = ""): List<CliCommand> = withContext(Dispatchers.IO) {
         return@withContext com.mbta.app.terminal.LocalWorkspaceOps.fetchCommands(cwd).map { CliCommand(it.command, it.description, it.isSkill) }
-        runCatching {
-            val url = if (cwd.isNotBlank()) {
-                "$BASE/commands?kind=$kind&cwd=${java.net.URLEncoder.encode(cwd, "UTF-8")}"
-            } else {
-                "$BASE/commands?kind=$kind"
-            }
-            val req = Request.Builder().url(url).get().build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@runCatching emptyList()
-                json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["commands"]?.jsonArray.orEmpty().mapNotNull { el ->
-                    val o = el.jsonObject
-                    val command = o["command"]?.jsonPrimitive?.contentOrNull?.takeIf { it.startsWith("/") } ?: return@mapNotNull null
-                    CliCommand(command, o["description"]?.jsonPrimitive?.contentOrNull.orEmpty(), o["type"]?.jsonPrimitive?.contentOrNull == "skill")
-                }
-            }
-        }.getOrDefault(emptyList())
     }
 
     suspend fun fetchProjectRules(cwd: String): String = withContext(Dispatchers.IO) {
         return@withContext com.mbta.app.terminal.LocalWorkspaceOps.fetchProjectRules(cwd)
-        if (cwd.isBlank()) return@withContext ""
-        runCatching {
-            val encoded = java.net.URLEncoder.encode(cwd, "UTF-8")
-            val req = Request.Builder().url("$BASE/project/rules?cwd=$encoded").get().build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@runCatching ""
-                json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["rules"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            }
-        }.getOrDefault("")
     }
 
     /** 로컬 전역 지침(CLAUDE.md·GEMINI.md 중 최신) 읽기. 브리지 연결 실패 시 null */
     suspend fun fetchGlobalRules(): String? = withContext(Dispatchers.IO) {
         return@withContext com.mbta.app.terminal.LocalWorkspaceOps.fetchGlobalRules()
-        runCatching {
-            val req = Request.Builder().url("$BASE/global/rules").get().build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@runCatching null
-                json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["rules"]?.jsonPrimitive?.contentOrNull
-            }
-        }.getOrNull()
     }
 
     /** 전역 지침을 CLAUDE.md·GEMINI.md 양쪽에 동기화 저장 */
     suspend fun saveGlobalRules(rules: String): Boolean = withContext(Dispatchers.IO) {
         return@withContext com.mbta.app.terminal.LocalWorkspaceOps.saveGlobalRules(rules)
-        runCatching {
-            val body = buildJsonObject { put("rules", JsonPrimitive(rules)) }.toString()
-            val req = Request.Builder().url("$BASE/global/rules").post(body.toRequestBody(jsonMedia)).build()
-            client.newCall(req).execute().use { it.isSuccessful }
-        }.getOrDefault(false)
     }
 
     /** 모든 AI가 공통으로 쓰는 로컬 스킬 (~/.claude/skills 원본 + ~/.gemini/config/skills 링크) */
@@ -511,80 +220,26 @@ object GitBridgeClient {
 
     suspend fun fetchGlobalSkills(): List<LocalSkill>? = withContext(Dispatchers.IO) {
         return@withContext com.mbta.app.terminal.LocalWorkspaceOps.fetchGlobalSkills().map { LocalSkill(it.name, it.description, it.content) }
-        runCatching {
-            val req = Request.Builder().url("$BASE/global/skills").get().build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@runCatching null
-                json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["skills"]?.jsonArray.orEmpty().mapNotNull { el ->
-                    val o = el.jsonObject
-                    val name = o["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                    LocalSkill(
-                        name = name,
-                        description = o["description"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                        content = o["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    )
-                }
-            }
-        }.getOrNull()
     }
 
     suspend fun fetchGlobalSkill(name: String): LocalSkill? = withContext(Dispatchers.IO) {
         val item = com.mbta.app.terminal.LocalWorkspaceOps.fetchGlobalSkill(name) ?: return@withContext null
         return@withContext LocalSkill(item.name, item.description, item.content)
-        runCatching {
-            val enc = java.net.URLEncoder.encode(name.removePrefix("/").trim(), "UTF-8")
-            val req = Request.Builder().url("$BASE/global/skills?name=$enc").get().build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@runCatching null
-                val o = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["skill"]?.jsonObject ?: return@runCatching null
-                val n = o["name"]?.jsonPrimitive?.contentOrNull ?: return@runCatching null
-                LocalSkill(n, o["description"]?.jsonPrimitive?.contentOrNull.orEmpty(), o["content"]?.jsonPrimitive?.contentOrNull.orEmpty())
-            }
-        }.getOrNull()
     }
 
     suspend fun saveGlobalSkill(name: String, description: String, content: String): Boolean = withContext(Dispatchers.IO) {
         return@withContext com.mbta.app.terminal.LocalWorkspaceOps.saveGlobalSkill(name, description, content)
-        runCatching {
-            val body = buildJsonObject {
-                put("name", JsonPrimitive(name.removePrefix("/").trim()))
-                put("description", JsonPrimitive(description))
-                put("content", JsonPrimitive(content))
-            }.toString()
-            val req = Request.Builder().url("$BASE/global/skills").post(body.toRequestBody(jsonMedia)).build()
-            client.newCall(req).execute().use { it.isSuccessful }
-        }.getOrDefault(false)
     }
 
     suspend fun deleteGlobalSkill(name: String): Boolean = withContext(Dispatchers.IO) {
         return@withContext com.mbta.app.terminal.LocalWorkspaceOps.deleteGlobalSkill(name)
-        runCatching {
-            val body = buildJsonObject { put("name", JsonPrimitive(name.removePrefix("/").trim())) }.toString()
-            val req = Request.Builder().url("$BASE/global/skills/delete").post(body.toRequestBody(jsonMedia)).build()
-            client.newCall(req).execute().use { it.isSuccessful }
-        }.getOrDefault(false)
     }
 
     suspend fun fetchQuota(kind: String, force: Boolean = false): QuotaInfo = withContext(Dispatchers.IO) {
         val local = runCatching {
             com.mbta.app.terminal.LocalQuotaFetcher.fetchQuota(kind, force)
         }.getOrNull()
-        if (local?.pct != null) {
-            return@withContext QuotaInfo(local.pct, local.label, local.fiveHourResetMs, local.weekResetMs)
-        }
-        runCatching {
-            val f = if (force) "1" else "0"
-            val req = Request.Builder().url("$BASE/quota?kind=$kind&force=$f").get().build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@runCatching QuotaInfo(null, "")
-                val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                val pct = obj["quotaPercent"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
-                val lbl = obj["quotaLabel"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                val r5 = obj["fiveHourResetsAt"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L
-                val r7 = obj["weekResetsAt"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L
-                QuotaInfo(pct, lbl, r5, r7)
-            }
-        }.getOrDefault(QuotaInfo(null, ""))
+        QuotaInfo(local?.pct, local?.label.orEmpty(), local?.fiveHourResetMs ?: 0L, local?.weekResetMs ?: 0L)
     }
 
     private fun wikiGet(path: String): Pair<Int, kotlinx.serialization.json.JsonObject?> {
@@ -695,58 +350,15 @@ object GitBridgeClient {
     /** 오케 v2 MechanicalGate용: 지정 기준(baseRef) 대비 변경·신규 파일 경로 목록 조회 */
     suspend fun fetchGitDiffNames(cwd: String, baseRef: String = "HEAD"): Result<List<String>> = withContext(Dispatchers.IO) {
         return@withContext com.mbta.app.terminal.LocalWorkspaceOps.fetchGitDiffNames(cwd, baseRef)
-        runCatching {
-            val body = buildJsonObject {
-                put("cwd", JsonPrimitive(cwd))
-                put("base", JsonPrimitive(baseRef))
-            }.toString()
-            val req = Request.Builder().url("$BASE/git/diff-names").post(body.toRequestBody(jsonMedia)).build()
-            client.newCall(req).execute().use { resp ->
-                val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                if (obj["ok"]?.jsonPrimitive?.booleanOrNull != true) {
-                    error(obj["error"]?.jsonPrimitive?.contentOrNull ?: "git diff-names 실패 (HTTP ${resp.code})")
-                }
-                obj["files"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()
-            }
-        }
     }
 
     /** 브리지를 통해 작업 폴더의 `.mbta/plans/<planId>.md` 플랜 파일을 생성/덮어씀 */
     suspend fun writePlanFile(workDir: String, planId: String, content: String): String? = withContext(Dispatchers.IO) {
         return@withContext com.mbta.app.terminal.LocalWorkspaceOps.writePlanFile(workDir, planId, content)
-        runCatching {
-            val body = buildJsonObject {
-                put("workDir", JsonPrimitive(workDir))
-                put("planId", JsonPrimitive(planId))
-                put("content", JsonPrimitive(content))
-            }.toString()
-            val req = Request.Builder().url("$BASE/plan/write").post(body.toRequestBody(jsonMedia)).build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@runCatching null
-                val obj = runCatching { json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject }.getOrNull()
-                if (obj?.get("ok")?.jsonPrimitive?.booleanOrNull == true) {
-                    obj["path"]?.jsonPrimitive?.contentOrNull
-                } else null
-            }
-        }.getOrNull()
     }
 
     /** 브리지를 통해 기존 플랜 파일 하단에 구현·평가 섹션을 누적 기록 */
     suspend fun appendPlanFile(workDir: String, planId: String, heading: String, bodyText: String): Boolean = withContext(Dispatchers.IO) {
         return@withContext com.mbta.app.terminal.LocalWorkspaceOps.appendPlanFile(workDir, planId, heading, bodyText)
-        runCatching {
-            val body = buildJsonObject {
-                put("workDir", JsonPrimitive(workDir))
-                put("planId", JsonPrimitive(planId))
-                put("heading", JsonPrimitive(heading))
-                put("body", JsonPrimitive(bodyText))
-            }.toString()
-            val req = Request.Builder().url("$BASE/plan/append").post(body.toRequestBody(jsonMedia)).build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@runCatching false
-                val obj = runCatching { json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject }.getOrNull()
-                obj?.get("ok")?.jsonPrimitive?.booleanOrNull == true
-            }
-        }.getOrDefault(false)
     }
 }

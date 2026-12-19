@@ -63,7 +63,6 @@ object AiApiClient {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     /** 로컬 브릿지 작업 최대 대기 시간 (초과 시 작업을 취소하고 오류로 종료) */
-    private const val BRIDGE_MAX_WAIT_MS = 90L * 60L * 1000L
     private const val TRUNCATED_NOTE = "\n\n(⚠️ 최대 길이에 도달해 응답이 잘렸습니다)"
     private val GEMINI_BLOCKED_FINISH = setOf("SAFETY", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "RECITATION", "IMAGE_SAFETY")
 
@@ -117,12 +116,6 @@ object AiApiClient {
         }
     }
 
-    /** 로컬 브릿지 작업 취소 (best-effort). 코루틴 취소 중에도 실행되도록 NonCancellable 에서 호출한다. */
-    private suspend fun cancelBridgeSession(sessionId: String) = withContext(NonCancellable + Dispatchers.IO) {
-        if (sessionId.isNotBlank()) runCatching { GitBridgeClient.cancelSession(sessionId) }
-        Unit
-    }
-
     /** 웹 연결의 모델 목록을 웹 화면에서 읽는 곳 (MainActivity 가 웹 창과 연결) */
     var webModelSource: (suspend (AiConnection, String, (List<String>) -> Unit) -> List<String>)? = null
 
@@ -170,18 +163,8 @@ object AiApiClient {
             when (connection.kind) {
                 ConnectionKind.REMOTE_CONTROL -> {
                     val kind = connection.bridgeKind()
-                    if (com.mbta.app.terminal.DirectCliClient.isReady()) {
-                        val direct = com.mbta.app.terminal.DirectCliClient.fetchModels(kind)
-                        return@withContext direct.ifEmpty { fallback }
-                    }
-                    val forceQuery = if (forceRefresh) "&force=1" else ""
-                    val req = Request.Builder().url("${GitBridgeClient.BASE_URL}/models?kind=$kind$forceQuery").get().build()
-                    client.newCall(req).await().use { resp ->
-                        if (!resp.isSuccessful) return@withContext fallback
-                        val arr = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["models"]?.jsonArray
-                        val list = arr?.mapNotNull { it.jsonPrimitive.contentOrNull }?.filter { it.isNotBlank() }.orEmpty()
-                        list.ifEmpty { fallback }
-                    }
+                    if (!com.mbta.app.terminal.DirectCliClient.isReady()) return@withContext fallback
+                    com.mbta.app.terminal.DirectCliClient.fetchModels(kind).ifEmpty { fallback }
                 }
                 ConnectionKind.OPENAI_API -> {
                     if (connection.apiKey.isBlank()) return@withContext fallback
@@ -649,13 +632,6 @@ object AiApiClient {
         }
         val payload = buildJsonObject {
             put("prompt", JsonPrimitive(prompt))
-            if (isLocalBridge) {
-                put("endpoint", JsonPrimitive(bridgeEndpoint))
-                // 브릿지가 같은 글을 두 번 실행하지 않게 하는 식별자 (응답을 잃고 다시 보내도 같은 작업으로 처리됨)
-                if (requestId.isNotBlank()) put("request_id", JsonPrimitive(requestId))
-                put("no_ship_text_rule", JsonPrimitive(noShipTextRule))
-                put("disable_ask_and_wiki", JsonPrimitive(disableAskAndWiki))
-            }
             if (connection.model.isNotBlank()) {
                 put("model", JsonPrimitive(connection.model))
             }
@@ -683,37 +659,16 @@ object AiApiClient {
             } else if (connection.permissionMode.isNotBlank()) {
                 put("permission_mode", JsonPrimitive(connection.permissionMode))
             }
-            // 로컬 브리지는 자체 CLI 세션(--resume)을 사용하며 payload의 history를 읽지 않으므로 전송 제외
-            // (단, pollBridgeJob의 job not found 복구용 메모리 내 history 인자는 유지)
-            if (!isLocalBridge) {
-                put("history", buildJsonArray {
-                    history.forEach { msg ->
-                        add(buildJsonObject {
-                            put("role", JsonPrimitive(msg.role.name.lowercase()))
-                            put("content", JsonPrimitive(stripAtt(msg.content)))
-                        })
-                    }
-                })
-            }
+            put("history", buildJsonArray {
+                history.forEach { msg ->
+                    add(buildJsonObject {
+                        put("role", JsonPrimitive(msg.role.name.lowercase()))
+                        put("content", JsonPrimitive(stripAtt(msg.content)))
+                    })
+                }
+            })
         }.toString()
 
-        if (isLocalBridge) {
-            // 이어받기: 이미 브릿지에서 돌고 있는 작업(request_id)에 다시 붙음. 새로 시작하지 않음
-            if (reattach && requestId.isNotBlank()) {
-                return pollBridgeJob("request_id=${java.net.URLEncoder.encode(requestId, "UTF-8")}", sessionId, resumeCliId, history, bridgeEndpoint, detachOnCancel = true)
-            }
-            when (val start = startBridgeJobWaitingIfBusy(payload)) {
-                is JobStart.Failed -> return AiReply(text = "", error = start.error)
-                is JobStart.Started -> {
-                    // request_id 를 돌려주는 브릿지(v11~)는 그 값으로, 아니면 job_id 로 조회
-                    val query = if (start.pollByRequest) "request_id=${java.net.URLEncoder.encode(start.requestId, "UTF-8")}" else "job_id=${start.jobId}"
-                    // 요청 ID 를 붙여 보낸 작업은 앱 화면이 사라져도(다시 시작 등) 중지하지 않고 다시 붙을 수 있게 둠. 사용자가 누른 중지는 따로 브릿지에 전달됨
-                    return pollBridgeJob(query, sessionId, resumeCliId, history, bridgeEndpoint, detachOnCancel = requestId.isNotBlank())
-                }
-                JobStart.Busy -> return AiReply(text = "", error = "이 세션의 앞 작업이 끝나지 않아 보내지 못했습니다. (busy)")
-                JobStart.Unsupported -> Unit // 작업 API 가 없는 아주 오래된 브릿지만 아래 직접 호출로 보냄
-            }
-        }
 
         val reqBuilder = Request.Builder()
             .url(url)
@@ -730,7 +685,7 @@ object AiApiClient {
                     if (response.code == 405) {
                         return AiReply(
                             text = "",
-                            error = "Remote Control 오류 (405): 입력하신 URL($url)은 웹페이지 주소로 보입니다.\n설정 > 해당 연결 편집에서 모드를 '웹 원격'으로 변경하거나, 로컬 브릿지 URL(http://127.0.0.1:8765/claude, /agy, /opencode)을 사용하세요."
+                            error = "Remote Control 오류 (405): 입력하신 URL($url)은 웹페이지 주소로 보입니다.\n설정 > 해당 연결 편집에서 모드를 '웹 원격'으로 변경하거나, 로컬 CLI 주소(http://127.0.0.1:8765/claude, /agy, /opencode)을 사용하세요."
                         )
                     }
                     return AiReply(text = "", error = "Remote Control 오류 (${response.code}): ${extractError(bodyStr)}")
@@ -755,163 +710,6 @@ object AiApiClient {
                 error = "Remote Control 서버에 연결할 수 없습니다 ($url).\n(${e.message})"
             )
         }
-    }
-
-    /** 로컬 브릿지 작업 시작 결과 */
-    private sealed class JobStart {
-        data class Started(val jobId: String, val requestId: String, val pollByRequest: Boolean) : JobStart()
-        data class Failed(val error: String) : JobStart()
-        /** 작업 API(/start_job)가 없는 오래된 브릿지 */
-        object Unsupported : JobStart()
-        /** 같은 세션에서 앞 작업이 아직 실행 중(409). 끝나길 기다렸다가 다시 보냄 */
-        object Busy : JobStart()
-    }
-
-    /**
-     * 브릿지에 작업을 시작시킴. 응답을 못 받아도 같은 request_id 로 다시 보내므로 글이 두 번 실행되지 않음
-     * (브릿지가 같은 request_id 는 기존 작업을 돌려줌). 직접 호출로 대신 보내지 않음.
-     */
-    /** 앞 작업이 실행 중(busy)이면 오류로 끝내지 않고, 끝날 때까지 같은 요청을 2초마다 다시 보냄 (취소되면 즉시 멈춤) */
-    private suspend fun startBridgeJobWaitingIfBusy(payload: String): JobStart {
-        val startedAt = System.currentTimeMillis()
-        while (true) {
-            val result = startBridgeJob(payload)
-            if (result !is JobStart.Busy) return result
-            if (System.currentTimeMillis() - startedAt > BRIDGE_MAX_WAIT_MS) {
-                return JobStart.Failed("이 세션의 앞 작업이 최대 대기 시간(90분) 안에 끝나지 않아 보내지 못했습니다. (busy)")
-            }
-            delay(2000L)
-        }
-    }
-
-    private suspend fun startBridgeJob(payload: String): JobStart {
-        var lastError = ""
-        for (wait in longArrayOf(0L, 400L, 1000L, 2000L)) {
-            if (wait > 0L) delay(wait)
-            val req = Request.Builder()
-                .url("${GitBridgeClient.BASE_URL}/start_job")
-                .addHeader("content-type", "application/json")
-                .post(payload.toRequestBody(jsonMediaType))
-                .build()
-            try {
-                val outcome: JobStart? = client.newCall(req).await().use { resp ->
-                    val body = resp.body?.string().orEmpty()
-                    when {
-                        resp.code == 404 -> JobStart.Unsupported
-                        resp.code == 409 -> JobStart.Busy
-                        resp.isSuccessful -> {
-                            val obj = json.parseToJsonElement(body).jsonObject
-                            val jid = obj["job_id"]?.jsonPrimitive?.contentOrNull
-                            if (jid.isNullOrBlank()) {
-                                lastError = "job_id 없음"
-                                null
-                            } else {
-                                JobStart.Started(jid, obj["request_id"]?.jsonPrimitive?.contentOrNull.orEmpty(), obj.containsKey("request_id"))
-                            }
-                        }
-                        else -> {
-                            lastError = "HTTP ${resp.code}"
-                            null
-                        }
-                    }
-                }
-                if (outcome != null) return outcome
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                lastError = e.message ?: e.javaClass.simpleName
-            }
-        }
-        return JobStart.Failed("로컬 브릿지 작업을 시작하지 못했습니다 (connection): $lastError")
-    }
-
-    /**
-     * 브릿지 작업이 끝날 때까지 1초마다 확인. [query] 는 job_id=… 또는 request_id=….
-     * [detachOnCancel] 이면 호출한 쪽이 취소돼도(앱 화면 재생성 등) 브릿지 작업은 중지하지 않음
-     */
-    private suspend fun pollBridgeJob(
-        query: String,
-        sessionId: String,
-        cliSessionId: String,
-        history: List<ChatMessage>,
-        bridgeEndpoint: String,
-        detachOnCancel: Boolean
-    ): AiReply {
-        val startedAt = System.currentTimeMillis()
-        var consecutiveFailures = 0
-        var finished = false
-        try {
-            while (true) {
-                // delay 는 취소를 감지한다
-                delay(1000L)
-                if (System.currentTimeMillis() - startedAt > BRIDGE_MAX_WAIT_MS) {
-                    finished = true
-                    cancelBridgeSession(sessionId)
-                    return AiReply(text = "", error = "로컬 브릿지 작업이 최대 대기 시간(90분)을 초과해 중단했습니다.")
-                }
-                val pollReq = Request.Builder()
-                    .url("${GitBridgeClient.BASE_URL}/job_status?$query")
-                    .get()
-                    .build()
-                val pollResult = try {
-                    client.newCall(pollReq).await().use { resp ->
-                        if (!resp.isSuccessful) null
-                        else json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    null
-                }
-                if (pollResult == null) {
-                    consecutiveFailures++
-                    if (consecutiveFailures >= 25) {
-                        finished = true
-                        return AiReply(text = "", error = "로컬 브릿지 상태 조회가 연속 25회 실패해 중단했습니다.")
-                    }
-                    continue
-                }
-                consecutiveFailures = 0
-                val status = pollResult["status"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                if (status == "done") {
-                    finished = true
-                    val text = pollResult["response"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    val inTok = pollResult["input_tokens"]?.jsonPrimitive?.longOrNull ?: 0L
-                    val outTok = pollResult["output_tokens"]?.jsonPrimitive?.longOrNull ?: 0L
-                    val served = pollResult["model"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    // 실제 CLI 대화 ID 는 cli_session_id 에만 있음. 작업의 session_id 는 브릿지가 mbta 세션 ID 로 덮으므로
-                    // 쓰지 않음 (그 값을 cliSessionId 로 저장하면 새로고침·재개·job not found 복구가 깨짐)
-                    val sid = bridgeCliSessionId(pollResult, sessionId)
-                    return AiReply(text = text, inputTokens = inTok, outputTokens = outTok, servedModel = served, cliSessionId = sid)
-                } else if (status == "error") {
-                    finished = true
-                    val err = pollResult["error"]?.jsonPrimitive?.contentOrNull ?: "로컬 브릿지 실행 오류"
-                    // 브릿지 재시작 등으로 job not found 가 떴을 때, 이미 디스크 세션 기록에 새 답이 있으면 재전송 없이 복구
-                    if (err.contains("job not found", ignoreCase = true) && cliSessionId.isNotBlank()) {
-                        val kind = bridgeEndpoint.removePrefix("/")
-                        val saved = runCatching {
-                            GitBridgeClient.fetchSessionMessages(kind, cliSessionId, "")
-                        }.getOrDefault(emptyList())
-                        val latest = saved.lastOrNull()
-                        val prevAssistant = history.lastOrNull { it.role == MessageRole.ASSISTANT }?.content?.trim()
-                        if (latest != null && latest.role == MessageRole.ASSISTANT &&
-                            latest.content.isNotBlank() && latest.content.trim() != prevAssistant
-                        ) {
-                            return AiReply(text = latest.content)
-                        }
-                    }
-                    return AiReply(text = "", error = err)
-                }
-            }
-        } finally {
-            if (!finished && !detachOnCancel) cancelBridgeSession(sessionId)
-        }
-    }
-
-    /** 작업 결과에서 저장할 CLI 대화 ID. cli_session_id 만 보고, mbta 세션 ID 와 같으면 버림 (예전 브릿지) */
-    internal fun bridgeCliSessionId(result: JsonObject, mbtaSessionId: String): String {
-        val sid = result["cli_session_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-        return if (sid == mbtaSessionId) "" else sid
     }
 
     private fun extractError(bodyStr: String): String {

@@ -91,47 +91,5 @@ class WikiRouterTableTest(unittest.TestCase):
         self.assertTrue(len(rag_res["hits"]) >= 1)
 
 
-class WikiRouterHttpTest(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.old_dir = bridge.WIKI_DIR
-        bridge.WIKI_DIR = os.path.join(self.tmp.name, "wiki")
-        bridge.wiki_record(
-            "projects/MbtA",
-            "컴팩트 55분",
-            "AppPrefs.kt",
-            relation={"predicate": "depends_on", "target": "concepts/compact"},
-        )
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), bridge.BridgeHandler)
-        self.port = self.server.server_address[1]
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
-        self.base = f"http://127.0.0.1:{self.port}"
-
-    def tearDown(self):
-        self.server.shutdown()
-        self.server.server_close()
-        bridge.WIKI_DIR = self.old_dir
-        self.tmp.cleanup()
-
-    def _get(self, path):
-        with urllib.request.urlopen(self.base + path, timeout=5) as r:
-            return r.status, json.loads(r.read().decode("utf-8"))
-
-    def test_http_search_with_mode_and_page_relation(self):
-        q = urllib.parse.quote("MbtA 의존")
-        st, body = self._get(f"/wiki/search?q={q}&mode=auto")
-        self.assertEqual(st, 200)
-        self.assertEqual(body["route"], router.ROUTE_ONTOLOGY_WIKI)
-        self.assertIn("results", body)
-        self.assertEqual(len(body["edges"]), 1)
-
-        # GET /wiki/page 에 relation 필드 포함 확인
-        pq = urllib.parse.quote("projects/MbtA", safe="")
-        st, page = self._get(f"/wiki/page?name={pq}")
-        self.assertEqual(st, 200)
-        self.assertEqual(page["lines"][0].get("relation"), "depends_on -> concepts/compact")
-
-
 if __name__ == "__main__":
     unittest.main()

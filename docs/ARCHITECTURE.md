@@ -18,7 +18,7 @@
 | 컨텍스트 압축 (세션 하나·폴더 팀 전체·오케 종료 뒤 자동) | 실행 `chat/SessionCompactor.kt`, 판정·요약 글 `chat/ContextCompaction.kt` | 유지 | - |
 | 답이 오면 알림 문구·긴급도 판정 (일반 대화와 오케 v2 메인 답이 같이 씀) | `chat/AnswerNotice.kt` `answerNotice` (v2 연결은 `ui/MainScreen.kt` `orchV2Host.appendAssistant`·`noticeError`) | 유지 | - |
 | 일반 대화의 대기열·중지·재시도·알림 | `chat/ChatRunner.kt` (화면 연결은 `ui/MainScreen.kt` 의 `ChatEnv`) | 유지 | 3-2 완료 |
-| 빌드·커밋은 메인만 | 오케 v2 워커 요청에 `AgentRequest.noShip`(항상 켬) → `AiApiClient` 가 `no_ship` 을 보냄 → `scripts/mbta-bridge.py` 가 Claude CLI 에 `--disallowedTools`(`NO_SHIP_TOOLS`)를, `noShipTextRule` 이 켜진 요청에만 규칙 글을 붙임(v2 는 JSON 출력이라 끔) | 유지 | - |
+| 빌드·커밋은 메인만 | 오케 v2 워커 요청에 `AgentRequest.noShip`(항상 켬) → `terminal/CliPtyBridge.kt` 가 Claude CLI 에 `--disallowedTools`(`NO_SHIP_TOOLS`)를, `noShipTextRule` 이 켜진 요청에만 규칙 글을 붙임(v2 는 JSON 출력이라 끔) | 유지 | - |
 | 세션 AI 바꾸기 (머리줄 마크) | 창 `ui/FolderMainPickerDialog.kt` 재사용, 적용 `MainScreen` `changeSessionAi`(폴더 메인 AI 선택도 같이 씀). 웹·CLI 로 바꾸면 `AgentSession.carryTranscript` → 다음 전송에 `chat/HandoffText.kt` `carryBlock` 원문(일반 `ChatRunner`), 답을 받으면 끔 | 유지 | - |
 | 상단 세션 목록 위치(선택된 카드 보이기·순서가 바뀌어도 자리 고정) | 순수 함수 `ui/TabScroll.kt`(`selectedNavKey`·`tabCardFullyVisible`·`scrollTargetForSelected`·`pinnedScrollAfterReorder`), 화면 연결 `MainScreen` 상단 줄(`LaunchedEffect`+`SideEffect`). 키에 세션 상태를 넣지 않음 | 유지 | - |
 | 취소를 삼키지 않는 비동기 호출 감싸기 | `chat/SafeSuspend.kt` `suspendRunCatching`(`runCatching` 과 같되 CancellationException 은 다시 던짐). 오케·채팅의 설정·규칙·위키 호출에 씀 | 유지 | - |
@@ -36,7 +36,7 @@
 | 예상 밖 예외 | `ChatRunner`(일반 전송) 실행 코루틴이 취소는 다시 던지고 그 밖의 예외는 잡아 전송 중 표시를 풀고 `internalErrorText`(예외 종류 이름만, 메시지 미포함) 오류를 남김 | 유지 | - |
 | 세션 전달 (요약 → 다른 세션에 전달, 원래 대화 유지) | `chat/HandoffRunner.kt`, `chat/HandoffText.kt`, 창은 새 세션 창 + `ui/TransferUi.kt` | 유지 | - |
 | 웹·CLI 에서 다시 읽은 대화를 앱 대화에 반영 | `chat/RemoteMerge.kt`, 읽는 시점은 `ui/MainScreen.kt` | 유지 | - |
-| 가벼운 위키 (주제별 md, 사실마다 출처·시작일, 바뀐 사실은 종료일로 남김, `[[페이지]]` 연결·역링크. Claude CLI 호출에 MCP 도구로 항상 붙음, 기록 뒤 git 커밋·푸시) | `scripts/mbta-bridge.py` 의 `wiki_record`·`wiki_search`·`wiki_read`·`wiki_page`·`wiki_git_sync`·`--wiki-mcp`·`/wiki/*` 경로, 폴더 `MbtA-Vault/wiki/`(`MBTA_WIKI` 로 바꿈) | 유지 | - |
+| 가벼운 위키 (주제별 md, 사실마다 출처·시작일, 바뀐 사실은 종료일로 남김, `[[페이지]]` 연결·역링크. Claude CLI 호출에 MCP 도구로 항상 붙음, 기록 뒤 git 커밋·푸시) | `scripts/mbta_wiki_cli.py` 의 `wiki_record`·`wiki_search`·`wiki_read`·`wiki_page`·`wiki_git_sync`·`--wiki-mcp`·`/wiki/*` 경로, 폴더 `MbtA-Vault/wiki/`(`MBTA_WIKI` 로 바꿈) | 유지 | - |
 | 도구 없는 AI 의 위키 읽기·쓰기 (`[[WIKI: 검색어]]`·`[[WIKI+ 페이지 \| 사실 \| 출처]]` 표식) | `chat/WikiLookup.kt`, `ChatRunner` 의 `handleWiki`·안내 글, `ChatEnv.wikiOn`·`wikiSearch`·`wikiRecord`, `GitBridgeClient.wiki*` | 유지 | `WikiLookupTest`, `ChatRunnerTest` |
 | 위키 화면 (읽기 전용: 검색·목록·페이지·연결 이동) | `ui/WikiDialog.kt`, 설정 데이터 · 사용량 칸 | 유지 | - |
 | 세션 변경·저장 | `data/SessionRepository.kt` (화면은 이 저장소만 호출, 대입·저장 지점 이동 완료) | 유지 | 3-1 완료 |
@@ -56,8 +56,6 @@
 | 웹의 질문 카드 | 상태는 `ChatRunState.webQuestionMap` 하나 (대화 글에 저장하지 않음). 보내는 중에는 `agent/AgentGateway`, 그 밖에는 `ui/MainScreen.kt` 의 1초 확인이 읽음. 카드가 있으면 새 글은 `chat/ChatRunner` 가 대기열에 보관. 닫는 것은 사용자의 답·`건너뛰기`뿐 | 유지 | - |
 | 입력창 위 알림 줄의 모양 (연결 끊김·답변 멈춤·질문·권한) | `ui/NoticeBar.kt` — 새 알림 줄도 이것을 씀 | 유지 | - |
 | Antigravity(agy) 리모트 켜기·`재실행`·켜짐 확인 | `assets/mbta-agy.sh` (Claude Code 는 `mbta-rc.sh`), 호출은 `util/TermuxRemote.kt` | 유지 | - |
-| 로컬 브릿지 켜기 (`브릿지 꺼짐` 줄의 `켜기`) | `assets/mbta-bridge.sh`, `ui/ReconnectBar.kt` 의 `BridgeBar` | 유지 | - |
-| 브릿지 업데이트 (설정 Termux 브릿지 줄의 받기 버튼: 원격 main 받기·다시 켜기·실패 시 되돌림) | `assets/mbta-bridge.sh` 의 `update`, `util/TermuxRemote.updateBridge`, 원격 버전 `util/AppUpdater.fetchLatestBridgeVersion`, `ui/SettingsScreen.kt` | 유지 | `tests/bridge/test_restart_script.py` |
 | 끊긴 리모트 세션의 `재실행` (같은 폴더·대화로 다시 연결) | 끊김 확인·버튼 `ui/ReconnectBar.kt`, 실행은 `util/TermuxRemote.kt` + `assets/mbta-rc.sh --resume` | 유지 | - |
 | 백그라운드 서비스·알림·업데이트 | `service/`, `util/` | 유지 | - |
 | 개발자 · adb 진단 (상태 덤프·사건 로그·시험 명령, 설정에서 켬, 기본 꺼짐) | `debug/` 패키지(진입 `DebugHook.install` 한 곳). 본 코드와 잇는 얇은 창구는 `util/AppEvents.kt`(사건 알림), `util/AppClock.kt`(시계 주입), `ui/AppProbe.kt`(화면이 내놓는 읽기·동작 창구). Termux 실행기 `scripts/adb_selftest.py`. 설명 `docs/ADB_TEST.md` | 유지 | - |

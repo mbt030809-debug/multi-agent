@@ -21,7 +21,7 @@ import urllib.parse
 import urllib.request
 
 ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
-BRIDGE_PY = os.path.join(ROOT, "scripts", "mbta-bridge.py")
+BRIDGE_PY = os.path.join(ROOT, "scripts", "mbta_wiki_cli.py")
 spec = importlib.util.spec_from_file_location("mbta_bridge", BRIDGE_PY)
 bridge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bridge)
@@ -125,42 +125,6 @@ class WikiLite(unittest.TestCase):
         self.assertIn("p | [f1] f | 출처: s", out[4]["result"]["content"][0]["text"])
 
 
-class ClaudeArgs(unittest.TestCase):
-    def test_claude_호출에_위키_도구가_항상_붙음(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            fb = os.path.join(tmp, "bin")
-            os.makedirs(fb)
-            exe = os.path.join(fb, "claude")
-            open(exe, "w").write(FAKE_CLAUDE.replace("%PY%", sys.executable))
-            os.chmod(exe, os.stat(exe).st_mode | stat.S_IEXEC)
-            argv_log = os.path.join(tmp, "argv.json")
-            old_path = os.environ["PATH"]
-            os.environ["PATH"] = fb + os.pathsep + old_path
-            os.environ["FAKE_ARGV"] = argv_log
-            server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), bridge.BridgeHandler)
-            threading.Thread(target=server.serve_forever, daemon=True).start()
-            try:
-                port = server.server_address[1]
-                req = urllib.request.Request(f"http://127.0.0.1:{port}/claude", data=json.dumps({"prompt": "hi", "skip_permissions": True}).encode(),
-                                             headers={"Content-Type": "application/json"}, method="POST")
-                with urllib.request.urlopen(req, timeout=20) as r:
-                    self.assertEqual(json.loads(r.read())["response"], "ok")
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=20) as r:
-                    self.assertEqual(json.loads(r.read()).get("version"), 38)
-            finally:
-                server.shutdown()
-                server.server_close()
-                os.environ["PATH"] = old_path
-                os.environ.pop("FAKE_ARGV", None)
-            with open(argv_log) as fh:
-                argv = json.load(fh)
-            cfg = json.loads(argv[argv.index("--mcp-config") + 1])
-            self.assertEqual(cfg["mcpServers"]["mbta_wiki"]["args"][-1], "--wiki-mcp")
-            i = argv.index("--allowedTools")
-            self.assertEqual(argv[i + 1:i + 4], ["mcp__mbta_wiki__wiki_search", "mcp__mbta_wiki__wiki_read", "mcp__mbta_wiki__wiki_record"])
-            self.assertEqual(argv[i + 4], "--dangerously-skip-permissions")
-
-
 class WikiLinksAndRoutes(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -194,43 +158,6 @@ class WikiLinksAndRoutes(unittest.TestCase):
         self.assertEqual(bridge.wiki_pages(), [{"name": "p", "current": 1, "ended": 1}])
         self.assertIsNone(bridge.wiki_page("없음"))
         self.assertIsNone(bridge.wiki_page("../밖"))
-
-    def test_http_경로(self):
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), bridge.BridgeHandler)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        base = f"http://127.0.0.1:{server.server_address[1]}"
-
-        def post(body):
-            req = urllib.request.Request(base + "/wiki/record", data=json.dumps(body).encode(),
-                                         headers={"Content-Type": "application/json"}, method="POST")
-            try:
-                with urllib.request.urlopen(req, timeout=20) as r:
-                    return r.status, json.loads(r.read())
-            except urllib.error.HTTPError as e:
-                return e.code, json.loads(e.read())
-
-        def get(path):
-            try:
-                with urllib.request.urlopen(base + path, timeout=20) as r:
-                    return r.status, json.loads(r.read())
-            except urllib.error.HTTPError as e:
-                return e.code, json.loads(e.read())
-        try:
-            self.assertEqual(post({"page": "브리지", "fact": "x"})[0], 400)  # 출처 없음
-            self.assertEqual(post({"page": "브리지", "fact": "포트 8765", "source": "s"}), (200, {"ok": True, "message": "브리지 에 f1 기록"}))
-            self.assertEqual(get("/wiki/pages")[1]["pages"], [{"name": "브리지", "current": 1, "ended": 0}])
-            q = urllib.parse.quote("브리지")
-            self.assertEqual(get(f"/wiki/page?name={q}")[1]["lines"][0]["text"], "포트 8765")
-            self.assertEqual(get("/wiki/page?name=%EC%97%86%EC%9D%8C")[0], 404)
-            self.assertEqual(get("/wiki/search?q=8765")[1]["results"], [{"page": "브리지", "line": f"[f1] 포트 8765 | 출처: s | {TODAY}~", "ended": False}])
-            g_status, g_body = get("/wiki/graph")
-            self.assertEqual(g_status, 200)
-            self.assertEqual(g_body["nodes"], [{"id": "브리지", "name": "브리지", "title": "브리지", "group": "root", "degree": 0, "missing": False}])
-            self.assertEqual(g_body["edges"], [])
-        finally:
-            server.shutdown()
-            server.server_close()
-
 
 @unittest.skipUnless(shutil.which("git"), "git 없음")
 class WikiGitSync(unittest.TestCase):
@@ -475,42 +402,6 @@ class WikiNestedAndMarkdown(unittest.TestCase):
         node_ids = {n["id"] for n in graph["nodes"]}
         self.assertNotIn("링크", node_ids)
         self.assertNotIn("코드안문서", node_ids)
-
-    def test_플랜_파일_HTTP_쓰기와_추가(self):
-        from http.server import ThreadingHTTPServer
-        srv = ThreadingHTTPServer(("127.0.0.1", 0), bridge.BridgeHandler)
-        port = srv.server_address[1]
-        t = threading.Thread(target=srv.serve_forever, daemon=True)
-        t.start()
-        work = tempfile.mkdtemp(prefix="mbta_plan_work_")
-        try:
-            def post(path, payload):
-                req = urllib.request.Request(
-                    f"http://127.0.0.1:{port}{path}",
-                    data=json.dumps(payload).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
-                )
-                with urllib.request.urlopen(req, timeout=5) as r:
-                    return r.status, json.loads(r.read().decode("utf-8"))
-
-            st, body = post("/plan/write", {"workDir": work, "planId": "../evil/p1", "content": "# 플랜\n목표\n"})
-            self.assertEqual(st, 200)
-            self.assertTrue(body["ok"])
-            self.assertTrue(body["path"].startswith(".mbta/plans/"))
-            plan_file = os.path.join(work, body["path"])
-            self.assertTrue(os.path.isfile(plan_file))
-
-            st2, body2 = post("/plan/append", {"workDir": work, "planId": "../evil/p1", "heading": "평가 통과", "body": "PASS"})
-            self.assertEqual(st2, 200)
-            self.assertTrue(body2["ok"])
-            with open(plan_file, encoding="utf-8") as fh:
-                text = fh.read()
-            self.assertIn("## 평가 통과\nPASS", text)
-        finally:
-            srv.shutdown()
-            srv.server_close()
-            shutil.rmtree(work, ignore_errors=True)
 
     def test_신규_하위폴더_페이지_생성_및_탈출차단(self):
         msg = bridge.wiki_record("projects/new-app", "초기 스펙 확정", "대화")

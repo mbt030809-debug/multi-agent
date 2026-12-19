@@ -4,7 +4,7 @@ import os
 import tempfile
 import unittest
 
-from tests.bridge._loader import load_bridge
+from _loader import load_bridge
 
 
 def _tree_hashes(root):

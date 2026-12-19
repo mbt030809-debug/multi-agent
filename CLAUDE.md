@@ -50,7 +50,7 @@ gh run download <run-id> -n MbtA-release-apk -D _work/apk-<버전>
 
 1. `ui/MainScreen.kt` 가 `SessionRepository`, `ChatRunState`, `AgentGateway` 를 만들고 `ChatEnv` 를 구현합니다.
 2. 일반 대화는 `chat/ChatRunner`(대기열·중지·재시도·알림), 폴더 메인 세션의 글은 `chat/v2/OrchV2Entry` → `orch/v2/OrchV2Engine`·`OrchRuntime` 이 처리합니다(규칙·라우터 분류 → 워커 실행 → 기계 게이트 → 직렬 머지 → 메인 보고).
-3. 모든 AI 요청은 `AgentGateway.ask(AgentRequest)` 를 지납니다. 연결 종류에 따라 `WebPort`(숨은 WebView) 또는 `DirectPort`(API·CLI 브리지)로 갑니다. 실제 구현은 `agent/AppAgentPorts.kt` 이고, 단위 테스트는 이 인터페이스들(`WebPort`, `DirectPort`, `ChatEnv`, `SessionStorage`)을 가짜로 바꿔 씁니다.
+3. 모든 AI 요청은 `AgentGateway.ask(AgentRequest)` 를 지납니다. 연결 종류에 따라 `WebPort`(숨은 WebView) 또는 `DirectPort`(API·CLI)로 갑니다. 실제 구현은 `agent/AppAgentPorts.kt` 이고, 단위 테스트는 이 인터페이스들(`WebPort`, `DirectPort`, `ChatEnv`, `SessionStorage`)을 가짜로 바꿔 씁니다.
 
 상태에서 주의할 점:
 
@@ -66,9 +66,9 @@ gh run download <run-id> -n MbtA-release-apk -D _work/apk-<버전>
 - 모의 시험은 AI 사이트의 화면 변경을 잡지 못합니다. 웹 연결을 바꾸면 실기기에서도 확인합니다. 앱은 WebView 원격 디버깅을 켜 두므로 adb 연결 후 CDP 로 DOM 을 볼 수 있습니다.
 - 사이트별 선택자가 전송 스크립트와 `fetchWebSessionMessages` 에 따로 있어, 선택자를 고칠 때는 양쪽을 확인합니다.
 
-### CLI 브리지 (`scripts/mbta-bridge.py`)
+### CLI 실행
 
-Termux 에서 실행하는 로컬 HTTP 서버(`127.0.0.1:8765`)로, 앱의 CLI 연결을 Claude Code·Antigravity(`agy`)·셸에 이어 줍니다. 앱 쪽은 `network/AiApiClient.kt`, `GitBridgeClient.kt` 입니다. 브리지를 고치면 APK 와 별개로 Termux 에서 브리지를 다시 시작해야 반영됩니다.
+앱이 내장 터미널의 CLI 를 직접 실행합니다(`terminal/DirectCliClient.kt`, `CliPtyBridge.kt`). Termux 브리지 서버(`mbta-bridge.py`)는 삭제했습니다. 연결 설정의 `127.0.0.1:8765` 주소는 로컬 CLI 를 뜻하는 구분값입니다. 위키는 `scripts/mbta_wiki_cli.py` 를 앱 자산에 담아 python 으로 실행하며, 시험은 `python3 -m unittest discover -s tests/bridge` 입니다.
 
 ## 작업 폴더
 

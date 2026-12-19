@@ -452,5 +452,5 @@ fun claudeSupportsThinking(model: String): Boolean {
     return m.contains("claude") && !Regex("claude-3-(5|haiku|opus|sonnet)|claude-3\\.5|claude-2|claude-instant").containsMatchIn(m)
 }
 
-/** Termux CLI 브리지(scripts/mbta-bridge.py) 주소. 포트를 바꾸면 브리지의 ThreadingHTTPServer 주소도 함께 바꿈 */
+/** 로컬 CLI 연결을 나타내는 주소. 저장된 설정의 구분값이며 이 포트를 듣는 서버는 없음 (CLI 는 앱이 직접 실행) */
 const val LOCAL_BRIDGE_BASE = "http://127.0.0.1:8765"

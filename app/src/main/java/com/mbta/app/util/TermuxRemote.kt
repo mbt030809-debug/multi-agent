@@ -89,37 +89,6 @@ object TermuxRemote {
         return if (result.exceptionOrNull()?.message.orEmpty().contains(NOT_RUNNING)) false else null
     }
 
-    /** 로컬 브릿지가 꺼져 있거나 디스크 스크립트보다 낮은 버전이면 (다시) 켬 */
-    suspend fun ensureBridge(context: Context): Result<String> = runScript(context, "mbta-bridge.sh")
-
-    /** 최신이어도 브릿지를 끄고 다시 켬 */
-    suspend fun restartBridge(context: Context): Result<String> = runScript(context, "mbta-bridge.sh", "restart")
-
-    /** 브릿지 저장소 업데이트 후 재시작 */
-    suspend fun updateBridge(context: Context): Result<String> =
-        runScriptWith(context, "mbta-bridge.sh", arrayOf("update")) { out ->
-            out.lines().lastOrNull { it.startsWith(UPDATE_PREFIX) }?.removePrefix(UPDATE_PREFIX)?.trim()
-        }
-
-    private const val UPDATE_PREFIX = "update: "
-
-    /** 떠 있는 브릿지 버전과 디스크의 브릿지 스크립트 버전 (0 이면 없음) */
-    data class BridgeVersions(val running: Int, val disk: Int) {
-        val updatable: Boolean get() = disk > running && disk > 0
-    }
-
-    /** 브릿지를 바꾸지 않고 두 버전만 확인 */
-    suspend fun bridgeVersions(context: Context): Result<BridgeVersions> =
-        runScriptWith(context, "mbta-bridge.sh", arrayOf("status")) { out -> BRIDGE_STATUS.findAll(out).lastOrNull()?.value }
-            .mapCatching { checkNotNull(parseBridgeVersions(it)) { "브릿지 버전을 읽지 못했습니다" } }
-
-    private val BRIDGE_STATUS = Regex("running=\\d+\\s+disk=\\d+")
-
-    internal fun parseBridgeVersions(output: String): BridgeVersions? {
-        val m = Regex("running=(\\d+)\\s+disk=(\\d+)").findAll(output).lastOrNull() ?: return null
-        return BridgeVersions(m.groupValues[1].toInt(), m.groupValues[2].toInt())
-    }
-
     const val NOT_RUNNING = "실행 중이 아님"
 
     private suspend fun runScript(context: Context, asset: String, vararg args: String): Result<String> =

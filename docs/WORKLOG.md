@@ -6,6 +6,11 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-19 (0.8.72-test372, versionCode 499, 폰 확인 전)
+
+- Termux 브리지 서버(`scripts/mbta-bridge.py`, 시험, `assets/mbta-bridge.sh`)와 앱의 브리지 HTTP 경로, 호출되지 않던 `ui/ReconnectBar.kt` 를 삭제.
+- 남음: 폰 원격(`TermuxRemote`·`PhoneRemoteOption`)은 유지. 채팅의 로컬 파일 카드(`FileDownloader.bridgeUrl`)는 아직 브리지 주소를 써서 동작하지 않음.
+
 ## 2026-12-19 (0.8.72-test371, versionCode 498, 폰 확인 전)
 
 - A2UI 템플릿 목록(`children: {componentId, path}`) 지원, 목록 항목에 값을 쓸 때 다른 항목이 사라지지 않게 함.
