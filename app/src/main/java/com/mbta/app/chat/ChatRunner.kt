@@ -134,6 +134,11 @@ class ChatRunner(
         env.orchV2()?.let { v2 -> if (session.isFolderMain && v2.accepts(session)) { v2.submit(session, conn, textRaw); return } }
         // 응답 중이거나 질문 카드가 떠 있으면 대기열에 보관 (질문은 사용자가 질문창에서 답하거나 건너뜀)
         com.mbta.app.util.AppEvents.emit("chat-send") { "session=${session.id.take(8)} len=${text.length} busy=${state.sendingMap[session.id] == true} folderMain=${session.isFolderMain}" }
+        // 카드 버튼 글은 같은 것이 기다리는 중이거나 지금 처리 중이면 한 번 더 넣지 않음 (나중에 저절로 다시 실행되는 것을 막음)
+        if (afterQueue && isRepeatedCardAction(session.id, textRaw)) {
+            env.toast("이미 보낸 버튼입니다", false)
+            return
+        }
         if (state.sendingMap[session.id] == true || state.webQuestionMap[session.id] != null) {
             hold(session.id, textRaw)
             return
@@ -164,6 +169,14 @@ class ChatRunner(
     /** 답에 한도가 실려 있으면 그 값, 없으면(웹·브리지·이어받기) 앱이 조회해 둔 연결별 남은 한도가 0% 인지 */
     private fun isQuotaZero(conn: AiConnection, reply: AgentReply): Boolean =
         (reply.quotaPercent ?: env.quotaPercentOf(conn)) == 0
+
+    private fun isRepeatedCardAction(sessionId: String, textRaw: String): Boolean {
+        val text = textRaw.trim()
+        if (!text.startsWith("[A2UI 액션")) return false
+        if (queueOf(sessionId).any { it == text }) return true
+        val lastUser = repo.sessions.find { it.id == sessionId }?.messages?.lastOrNull { it.role == MessageRole.USER }?.content?.trim()
+        return state.sendingMap[sessionId] == true && lastUser == text
+    }
 
     private fun hold(sessionId: String, textRaw: String) {
         setQueue(sessionId, queueOf(sessionId) + textRaw.trim())

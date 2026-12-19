@@ -329,6 +329,19 @@ class ChatRunnerTest {
     }
 
     @Test
+    fun sameCardActionIsNotQueuedTwice() = runBlocking {
+        val f = Fixture(this, api)
+        val action = "[A2UI 액션: 설치해]"
+        f.runner.send(f.session, api, action)
+        f.runner.send(f.session, api, action)
+        f.runner.send(f.session, api, "다른 글")
+        f.runner.send(f.session, api, "[A2UI 액션: 병합해]")
+        f.runner.send(f.session, api, "[A2UI 액션: 병합해]")
+        assertEquals(listOf("다른 글", "[A2UI 액션: 병합해]"), f.state.queuedPromptsMap["s"])
+        f.runner.cancelSessionTask(f.session, api)
+    }
+
+    @Test
     fun messagesSentWhileBusyAreQueuedAndSentInOrder() = runBlocking {
         val f = Fixture(this, api)
         f.runner.send(f.session, api, "하나")

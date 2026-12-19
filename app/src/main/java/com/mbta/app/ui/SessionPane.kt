@@ -904,6 +904,7 @@ fun SessionPane(
                 }
                 val lastMsgId = session.messages.lastOrNull()?.id
                 items(session.messages.asReversed(), key = { it.id }) { msg ->
+                    androidx.compose.runtime.CompositionLocalProvider(LocalA2UiMessageId provides msg.id) {
                     ChatBubble(
                         message = msg,
                         isCli = connection.kind == ConnectionKind.TERMUX_CLI,
@@ -918,6 +919,7 @@ fun SessionPane(
                         onA2UiAction = { text -> if (text.isNotBlank()) onSendMessage(text) },
                         onStopSending = onCancelSending
                     )
+                    }
                 }
             }
 

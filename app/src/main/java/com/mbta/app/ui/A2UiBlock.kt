@@ -100,6 +100,23 @@ import java.net.URL
  * A2UI (Agent-to-User Interface) v1.0 / v0.9 선언형 UI 블록의 네이티브 Jetpack Compose 렌더러.
  * AI 응답 안의 ```a2ui 코드 블록을 Material 3 위젯으로 렌더링하고, 버튼 액션을 AI에게 전송한다.
  */
+/** 카드가 실린 글의 ID. 같은 내용의 카드가 다른 글에 있으면 따로 잠금 */
+internal val LocalA2UiMessageId = androidx.compose.runtime.compositionLocalOf { "" }
+
+/** 이 카드의 보내기 버튼을 이미 눌렀는지 */
+private val LocalA2UiSent = androidx.compose.runtime.compositionLocalOf { false }
+
+private const val SENT_PREFS = "mbta_a2ui_sent"
+private const val SENT_KEEP = 300
+
+/** 누른 카드는 앱을 다시 켜도 잠긴 채로 둠. 오래된 것부터 지움 */
+private fun rememberSent(context: android.content.Context, key: String) {
+    val prefs = context.getSharedPreferences(SENT_PREFS, android.content.Context.MODE_PRIVATE)
+    val edit = prefs.edit().putLong(key, System.currentTimeMillis())
+    prefs.all.entries.sortedByDescending { it.value as? Long ?: 0L }.drop(SENT_KEEP).forEach { edit.remove(it.key) }
+    edit.apply()
+}
+
 @Composable
 internal fun A2UiBlock(
     rawJson: String,
@@ -142,8 +159,13 @@ internal fun A2UiBlock(
         val dataModel = remember(rawJson) {
             mutableStateMapOf<String, Any?>().apply { putAll(surface.initialData) }
         }
-        var lastActionLabel by remember(rawJson) { mutableStateOf<String?>(null) }
         val context = LocalContext.current
+        val sentKey = "${LocalA2UiMessageId.current}:${rawJson.hashCode()}"
+        var lastActionLabel by remember(sentKey) {
+            mutableStateOf<String?>(
+                if (context.getSharedPreferences(SENT_PREFS, android.content.Context.MODE_PRIVATE).contains(sentKey)) "sent" else null
+            )
+        }
 
         fun writePath(value: A2UiValue?, newVal: Any?) {
             if (value is A2UiValue.Path) {
@@ -159,6 +181,7 @@ internal fun A2UiBlock(
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+                androidx.compose.runtime.CompositionLocalProvider(LocalA2UiSent provides (lastActionLabel != null)) {
                 A2UiNode(
                     surface = surface,
                     componentId = surface.rootId,
@@ -174,12 +197,14 @@ internal fun A2UiBlock(
                             // 고른 것이 없으면 보내지 않으므로 '전송됨' 도 띄우지 않음
                             if (msg.isNotBlank()) {
                                 lastActionLabel = act.name
+                                rememberSent(context, sentKey)
                                 if (act.name == "ask_select") dataModel[ASK_PICKED_KEY] = act
                                 onAction(msg)
                             }
                         }
                     }
                 )
+                }
 
                 if (lastActionLabel != null) {
                     Text(
@@ -337,6 +362,8 @@ private fun A2UiNode(
 
         "Button" -> {
             val labelText = buttonLabel(surface, comp, dataModel)
+            // 보내기 버튼은 한 번만. 링크 열기·동작 없는 버튼은 계속 쓸 수 있음
+            val usable = !(LocalA2UiSent.current && comp.action != null && comp.action.name != A2UiParser.OPEN_URL)
             val onClick = {
                 comp.action?.let(onFireAction)
                 Unit
@@ -344,14 +371,17 @@ private fun A2UiNode(
             when (A2UiParser.buttonVariant(comp.action, comp.variant, dataModel[ASK_PICKED_KEY])) {
                 "borderless", "text" -> TextButton(
                     onClick = onClick,
+                    enabled = usable,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                 ) { Text(labelText, fontSize = (12f * fontScale).sp) }
                 "secondary", "outlined" -> OutlinedButton(
                     onClick = onClick,
+                    enabled = usable,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                 ) { Text(labelText, fontSize = (12f * fontScale).sp) }
                 else -> Button(
                     onClick = onClick,
+                    enabled = usable,
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                 ) { Text(labelText, fontSize = (12f * fontScale).sp) }
             }
