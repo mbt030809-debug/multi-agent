@@ -278,7 +278,7 @@ class ChatRunner(
         } else {
             cleanPrompt
         }
-        val effectivePrompt = if (!isSlashCommand && env.a2uiAutoPromptOn() && targetConn.kind != ConnectionKind.TERMUX_CLI) {
+        val effectivePrompt = if (!isSlashCommand && env.a2uiAutoPromptOn() && targetConn.kind != ConnectionKind.TERMUX_CLI && targetConn.kind != ConnectionKind.REMOTE_CONTROL) {
             "[A2UI 안내] 폼·카드·비교·차트·설정이 유용할 때는 ```a2ui 코드 블록(v1.0 JSON: Column/Row/Card/Text/Button/TextField/CheckBox/Slider/ChoicePicker/Tabs/Image/Modal/VegaChart/AudioPlayer/Video 지원)으로 네이티브 UI를 제공하라. 다이어그램·흐름도도 Mermaid 대신 A2UI(Card/List/VegaChart 등)로 보여라. 선택지·질문도 <<ASK>> 대신 ```a2ui(Button/ChoicePicker)로 통일하고 <<ASK>>와 중복 쓰지 마라.\n\n$basePrompt"
         } else {
             basePrompt

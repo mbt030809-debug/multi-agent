@@ -44,6 +44,7 @@ object CliPtyBridge {
         val kind: String,
         val cwd: String,
         val model: String,
+        val effort: String,
         val skipPermissions: Boolean,
         val permissionMode: String,
         val session: TerminalSession,
@@ -91,6 +92,7 @@ object CliPtyBridge {
         kind: String,
         cwd: String = "",
         model: String = "",
+        effort: String = "",
         skipPermissions: Boolean = false,
         permissionMode: String = ""
     ): Result<Unit> = withContext(Dispatchers.IO) {
@@ -108,6 +110,7 @@ object CliPtyBridge {
         if (existing != null && existing.session.isRunning &&
             existing.kind == normKind && existing.cwd == workDir &&
             existing.model == model &&
+            existing.effort == effort &&
             existing.skipPermissions == skipPermissions &&
             existing.permissionMode == permissionMode
         ) {
@@ -120,11 +123,16 @@ object CliPtyBridge {
 
         withContext(Dispatchers.Main) { statusMap[sessionId] = "TUI 시작 중..." }
 
-        val cliArgs = buildInteractiveArgs(normKind, bin.absolutePath, model, skipPermissions, permissionMode)
+        val cliArgs = buildInteractiveArgs(normKind, bin.absolutePath, model, effort, skipPermissions, permissionMode)
         val launchCmd = DirectCliClient.wrapForTermuxExec(ctx, cliArgs)
         val baseEnv = DirectCliClient.buildCliEnvPublic(ctx)
         val envMap = if (normKind == "claude") {
-            DirectCliClient.buildClaudePinnedModelEnv(baseEnv, model)
+            val pinned = DirectCliClient.buildClaudePinnedModelEnv(baseEnv, model).toMutableMap()
+            val normEff = effort.trim().lowercase()
+            if (normEff in setOf("low", "medium", "high", "max")) {
+                pinned["CLAUDE_CODE_EFFORT_LEVEL"] = normEff
+            }
+            pinned
         } else {
             baseEnv
         }
@@ -166,7 +174,7 @@ object CliPtyBridge {
                 TRANSCRIPT_ROWS,
                 client
             )
-            val managed = ManagedPty(sessionId, normKind, workDir, model, skipPermissions, permissionMode, s)
+            val managed = ManagedPty(sessionId, normKind, workDir, model, effort, skipPermissions, permissionMode, s)
             managedRef = managed
             ptys[sessionId] = managed
             s.updateSize(COLS, ROWS)
@@ -247,11 +255,12 @@ object CliPtyBridge {
         kind: String,
         prompt: String,
         model: String = "",
+        effort: String = "",
         cwd: String = "",
         skipPermissions: Boolean = false,
         permissionMode: String = ""
     ): DirectCliClient.CliResult = withContext(Dispatchers.IO) {
-        val booted = ensureRunning(sessionId, kind, cwd, model, skipPermissions, permissionMode)
+        val booted = ensureRunning(sessionId, kind, cwd, model, effort, skipPermissions, permissionMode)
         if (booted.isFailure) {
             return@withContext DirectCliClient.CliResult(error = booted.exceptionOrNull()?.message ?: "TUI 실행 실패")
         }
@@ -426,13 +435,18 @@ object CliPtyBridge {
         kind: String,
         binPath: String,
         model: String,
+        effort: String,
         skipPermissions: Boolean,
         permissionMode: String
     ): List<String> {
         val args = mutableListOf(binPath)
+        val normEff = effort.trim().lowercase()
         when (kind) {
             "claude" -> {
                 if (model.isNotBlank()) args.addAll(listOf("--model", model.trim()))
+                if (normEff in setOf("low", "medium", "high", "max")) {
+                    args.addAll(listOf("--effort", normEff))
+                }
                 if (skipPermissions) {
                     args.add("--dangerously-skip-permissions")
                 } else if (permissionMode in setOf("plan", "acceptEdits", "auto", "default", "bypassPermissions", "dontAsk")) {
@@ -440,7 +454,8 @@ object CliPtyBridge {
                 }
             }
             "agy" -> {
-                if (model.isNotBlank()) args.addAll(listOf("--model", model.trim()))
+                val effModel = model.trim()
+                if (effModel.isNotBlank()) args.addAll(listOf("--model", effModel))
                 if (skipPermissions || permissionMode == "auto") {
                     args.addAll(listOf("--mode", "auto", "--dangerously-skip-permissions"))
                 } else if (permissionMode == "plan") {

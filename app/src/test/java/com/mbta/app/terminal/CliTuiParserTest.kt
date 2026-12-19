@@ -2,6 +2,7 @@ package com.mbta.app.terminal
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -87,5 +88,18 @@ class CliTuiParserTest {
         assertNotNull(overlay)
         assertEquals("Select model", overlay!!.title)
         assertEquals(3, overlay.options.size)
+    }
+
+    @Test
+    fun detectInteractiveOverlay_doesNotMistakeChatHistoryForMenu() {
+        val chatScreen = listOf(
+            "❯ ㅎㅇ",
+            "● 안녕하세요! 무엇을 도와드릴까요?",
+            "✳ Sautéed for 1s · done 4:31 AM",
+            "  ⎿ Voice mode needs SoX to record.",
+            "❯ ",
+            "? for shortcuts"
+        )
+        assertNull(CliTuiParser.detectInteractiveOverlay(chatScreen))
     }
 }

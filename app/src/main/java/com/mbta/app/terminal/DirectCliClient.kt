@@ -236,6 +236,7 @@ object DirectCliClient {
                 kind = normalizedKind,
                 prompt = combinedPrompt,
                 model = model,
+                effort = effort,
                 cwd = cwd,
                 skipPermissions = skipPermissions,
                 permissionMode = permissionMode

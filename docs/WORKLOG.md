@@ -6,6 +6,12 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-19 (0.8.72-test351, versionCode 478)
+
+- `chat/ChatRunner.kt`, `terminal/CliTuiParser.kt`: 로컬 CLI TUI(`REMOTE_CONTROL`)에 `[A2UI 안내]` 프롬프트 주입을 중단하고, `extractTurnReply`에서 프롬프트 에코(`❯ ...`)와 프로모션 배너(`talk with Claude out loud · /voice call`)를 제거해 답변 본문만 표시.
+- `terminal/CliTuiParser.kt`: `● `을 메뉴 커서 목록에서 제거하고 `detectInteractiveOverlay`가 화면 하단 모달 영역만 검사하도록 제한해 `/model` 실행 시 이전 대화 기록이 메뉴 카드로 오인되던 문제 해결.
+- `terminal/CliPtyBridge.kt`, `terminal/DirectCliClient.kt`, `ui/SessionPane.kt`: 사용자가 모델 또는 에포트(`selectedEffort`)를 변경하면 `--model`·`--effort`·`CLAUDE_CODE_EFFORT_LEVEL`을 즉시 반영해 백그라운드 TUI를 재동기화하도록 연동.
+
 ## 2026-12-19 (0.8.72-test350, versionCode 477)
 
 - `ui/SettingsScreen.kt`, `ui/MainScreen.kt`: `설정 → 자주 쓰는 도구`에서 `내장 터미널` 항목을 제거하고, 기존 `토큰 사용량` 대신 연결된 각 AI별 5시간·주간 사용량을 1줄 게이지(`5h [바] XX%  w [바] YY%`)로 표시하도록 변경.

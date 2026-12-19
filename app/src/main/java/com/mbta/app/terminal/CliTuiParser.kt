@@ -33,7 +33,7 @@ object CliTuiParser {
     private val STAR_SPINNERS = setOf('✶', '✻', '✽', '✢', '✳')
     private val SPINNER_CHARS = BRAILLE_SPINNERS + STAR_SPINNERS
     private val COMPLETED_SUMMARY_REGEX = Regex("^[✶✻✽✢✳·•]\\s+\\S+\\s+for\\s+\\d+[smh].*", RegexOption.IGNORE_CASE)
-    private val CURSOR_PREFIXES = listOf("❯ ", "▸ ", "› ", "▶ ", "● ", "◉ ", "→ ")
+    private val CURSOR_PREFIXES = listOf("❯ ", "▸ ", "› ", "▶ ", "◉ ", "→ ")
     private val BOX_BORDER_REGEX = Regex("^[\\s╭╮╰╯─━═│┃┌┐└┘├┤┬┴┼]+$")
     private val SLASH_ROW_REGEX = Regex("^[❯▸›▶•\\s]*(/[a-zA-Z0-9._:-]+)(?:\\s{2,}|\\s+[-–—:]\\s+|\\s+)(.*)$")
     private val SLASH_ONLY_REGEX = Regex("^[❯▸›▶•\\s]*(/[a-zA-Z0-9._:-]+)\\s*$")
@@ -96,8 +96,46 @@ object CliTuiParser {
      * 방향키·Enter·Esc로 조작하는 인터랙티브 TUI 화면을 감지해 네이티브 UI 모델로 변환한다.
      */
     fun detectInteractiveOverlay(lines: List<String>): TuiInteractiveOverlay? {
-        val cleaned = lines.map { stripBoxSides(it).trimEnd() }
-        val nonBlank = cleaned.map { it.trim() }.filter { it.isNotBlank() && !BOX_BORDER_REGEX.matches(it) }
+        val rawTrimmed = lines.map { it.trim() }
+        // 인터랙티브 메뉴는 항상 화면 하단 푸터 힌트 위에 박스/구분선 블록으로 뜬다.
+        // 위쪽 이전 대화 기록(● 답변, ❯ 이전 질문, ✳ 완료 요약, ⎿ 오류)이 메뉴로 오인되지 않도록 하단 블록만 잘라낸다.
+        val footerRawIdx = rawTrimmed.indexOfLast { line ->
+            val stripped = stripBoxSides(line).trim()
+            val low = stripped.lowercase()
+            ("esc" in low && ("cancel" in low || "close" in low || "back" in low || "exit" in low)) ||
+                ("enter" in low && ("select" in low || "confirm" in low || "toggle" in low || "save" in low || "continue" in low)) ||
+                ("↑" in stripped && "↓" in stripped) ||
+                ("space" in low && "toggle" in low) ||
+                ("tab" in low && ("switch" in low || "next" in low))
+        }
+        val scopedRaw = if (footerRawIdx >= 0) {
+            // 푸터 힌트 위쪽에서 가장 가까운 박스 시작선/구분선까지를 모달 블록으로 한정
+            var blockStart = (footerRawIdx - 22).coerceAtLeast(0)
+            for (k in (footerRawIdx - 1) downTo blockStart) {
+                val r = rawTrimmed[k]
+                if (r.startsWith("╭") || r.startsWith("┌") || (r.length >= 12 && BOX_BORDER_REGEX.matches(r))) {
+                    // 박스 하단선(╰/└)은 무시하고 상단/구분선에서만 끊음
+                    if (!r.startsWith("╰") && !r.startsWith("└")) {
+                        blockStart = k
+                        break
+                    }
+                }
+            }
+            lines.subList(blockStart, (footerRawIdx + 1).coerceAtMost(lines.size))
+        } else {
+            lines.takeLast(20)
+        }
+
+        val cleaned = scopedRaw.map { stripBoxSides(it).trimEnd() }
+        val nonBlank = cleaned.map { it.trim() }.filter { line ->
+            line.isNotBlank() &&
+                !BOX_BORDER_REGEX.matches(line) &&
+                !isCompletedSummaryLine(line) &&
+                !line.startsWith("● ") &&
+                !line.startsWith("⏺ ") &&
+                !line.startsWith("⎿") &&
+                !isPromoBanner(line)
+        }
         if (nonBlank.isEmpty()) return null
 
         val footerHint = nonBlank.lastOrNull { line ->
@@ -109,6 +147,7 @@ object CliTuiParser {
                 ("tab" in low && ("switch" in low || "next" in low))
         }.orEmpty()
 
+        // 명확한 대화형 푸터 힌트가 없으면 일반 채팅 화면을 메뉴로 오인하지 않음 (단, 2개 이상 번호 선택지가 있으면 예외)
         val options = mutableListOf<TuiMenuOption>()
         var title = ""
         var subtitle = ""
@@ -130,20 +169,19 @@ object CliTuiParser {
                 continue
             }
 
+            if (footerHint.isBlank()) continue
+
             val cursorHit = CURSOR_PREFIXES.firstOrNull { line.startsWith(it) }
             if (cursorHit != null) {
                 val rest = line.removePrefix(cursorHit).trim()
                 // 일반 빈 입력 프롬프트(`❯` 또는 `❯ /...`)는 메뉴 항목이 아님
                 if (rest.isNotBlank() && !rest.startsWith("/") && !isChromeFooter(rest)) {
-                    // 같은 블록 안에 형제 항목이 있거나 푸터 힌트가 있으면 메뉴 항목으로 간주
-                    if (footerHint.isNotBlank() || options.isNotEmpty() || looksLikeMenuContext(nonBlank, i)) {
-                        hasSelectedCursor = true
-                        val (lbl, det) = splitLabelDetail(rest)
-                        options.add(TuiMenuOption(options.size, lbl, det, selected = true))
-                        continue
-                    }
+                    hasSelectedCursor = true
+                    val (lbl, det) = splitLabelDetail(rest)
+                    options.add(TuiMenuOption(options.size, lbl, det, selected = true))
+                    continue
                 }
-            } else if (options.isNotEmpty() && footerHint.isNotBlank()) {
+            } else if (options.isNotEmpty()) {
                 // 이미 선택지가 시작된 뒤 이어지는 비선택 형제 행
                 if (!line.startsWith("?") && line.length <= 90 && !line.startsWith("Tip:")) {
                     val (lbl, det) = splitLabelDetail(line)
@@ -169,7 +207,7 @@ object CliTuiParser {
             }
         }
 
-        // 최소 기준: 푸터 힌트가 있거나 (커서 선택지 + 2개 이상 옵션)일 때만 오버레이로 판정
+        // 최소 기준: 푸터 힌트가 있거나 (번호 선택지 2개 이상 + 커서 선택)일 때만 오버레이로 판정
         if (options.size >= 2 && (hasSelectedCursor || footerHint.isNotBlank())) {
             return TuiInteractiveOverlay(
                 title = title.ifBlank { "CLI 선택 메뉴" },
@@ -290,9 +328,14 @@ object CliTuiParser {
                 continue
             }
             if (BOX_BORDER_REGEX.matches(trimmed)) continue
-            if (isChromeFooter(trimmed)) continue
+            if (isChromeFooter(trimmed) || isPromoBanner(trimmed) || isCompletedSummaryLine(trimmed)) continue
             if (trimmed == "❯" || trimmed == ">" || trimmed == "›") continue
             if (trimmed.firstOrNull() in SPINNER_CHARS) continue
+            // 사용자 입력 프롬프트 에코(`❯ ...` 또는 `> ...`)가 본문 시작 전에 나오면 건너뜀
+            if (cleaned.isEmpty() && (trimmed.startsWith("❯ ") || trimmed.startsWith("> "))) {
+                skippedPromptEcho = true
+                continue
+            }
             if (!skippedPromptEcho && promptFirstLine.isNotBlank() &&
                 (trimmed == promptFirstLine || trimmed == "❯ $promptFirstLine" || trimmed == "> $promptFirstLine")
             ) {
