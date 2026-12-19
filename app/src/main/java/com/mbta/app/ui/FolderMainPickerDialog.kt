@@ -72,7 +72,8 @@ private fun AiModelPickerBody(
                 FilterChip(
                     selected = c.id == selectedConn?.id,
                     onClick = { onSelectConn(c) },
-                    label = { Text(c.labelIn(connections), fontSize = 12.sp) },
+                    leadingIcon = { ProviderMarkIcon(connection = c, size = 15.dp) },
+                    label = { Text(c.labelIn(connections), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier.fillMaxWidth()
                 )
             }

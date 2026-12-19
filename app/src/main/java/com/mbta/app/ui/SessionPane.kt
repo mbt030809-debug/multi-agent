@@ -797,6 +797,24 @@ fun SessionPane(
                 }
             }
         } else {
+            // 웹 답변이 한동안 멈추면 대화창 안에서 알려주고, 어떻게 할지는 사용자가 정함
+            var stalledSec by remember(session.id) { mutableStateOf(0L) }
+            val stallLifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
+            LaunchedEffect(session.id, isSending, stallLifecycle) {
+                stallLifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+                    stalledSec = 0L
+                    while (isSending) {
+                        kotlinx.coroutines.delay(5000L)
+                        stalledSec = webQueries.stalledSeconds(session.id)
+                    }
+                }
+            }
+            val liveWebActivityText = remember(webActivity, webQuestion) {
+                if (webActivity != null && webQuestion == null) formatWebActivityText(webActivity) else null
+            }
+            val stalledWithNoDetail = webActivity == null || (!hasDetailedWebActivity(webActivity) && stalledSec >= 60L)
+            val showStallInChat = isSending && !isSummarizing && stalledSec > 0L && webQuestion == null && stalledWithNoDetail
+
             LazyColumn(
                 state = listState,
                 reverseLayout = true,
@@ -820,38 +838,65 @@ fun SessionPane(
                 contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 3.dp, bottom = 6.dp + (if (sheetDragging) with(sheetDensity) { sheetStartPx[0].toDp() } else 0.dp)),
                 verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.Top)
             ) {
-                if (isSending && !isSummarizing && session.messages.lastOrNull()?.role != MessageRole.ASSISTANT) {
+                if (showStallInChat) {
+                    item(key = "chat_stall_notice") {
+                        NoticeBar("${stalledSec}초째 멈춤 · 재시도 시 중복 가능") {
+                            NoticeAction("재시도", onClick = onRetryStalled)
+                            NoticeAction("중지", onClick = onCancelSending)
+                        }
+                    }
+                }
+                if (compactingSince > 0L) {
+                    item(key = "chat_compacting_notice") {
+                        var nowMs by remember(compactingSince) { mutableStateOf(System.currentTimeMillis()) }
+                        LaunchedEffect(compactingSince) {
+                            while (true) {
+                                kotlinx.coroutines.delay(1000L)
+                                nowMs = System.currentTimeMillis()
+                            }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                    Text(
+                                        text = "컨텍스트 압축 중 · ${((nowMs - compactingSince) / 1000L).coerceAtLeast(0L)}초",
+                                        fontSize = (10.5f * zoomScale).sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                val lastIsAssistant = session.messages.lastOrNull()?.role == MessageRole.ASSISTANT
+                val showChatWorkingBubble = (isSending && !isSummarizing && !lastIsAssistant) ||
+                    (liveWebActivityText != null && !isSending)
+                if (showChatWorkingBubble) {
                     item(key = "waiting_spinner") {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant
                             ) {
-                                var loadingDots by remember { mutableStateOf(1) }
-                                LaunchedEffect(Unit) {
-                                    while (true) {
-                                        kotlinx.coroutines.delay(400L)
-                                        loadingDots = (loadingDots % 3) + 1
-                                    }
-                                }
                                 Row(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                                     Text(
-                                        text = "Loading",
-                                        fontSize = (11.5f * zoomScale).sp,
+                                        text = liveWebActivityText ?: "응답 대기 중...",
+                                        fontSize = (10.5f * zoomScale).sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
-                                    for (i in 1..3) {
-                                        Text(
-                                            text = ".",
-                                            fontSize = (11.5f * zoomScale).sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                                                alpha = if (i <= loadingDots) 1f else 0f,
-                                            ),
-                                        )
-                                    }
                                 }
                             }
                         }
@@ -863,6 +908,7 @@ fun SessionPane(
                         message = msg,
                         isCli = connection.kind == ConnectionKind.TERMUX_CLI,
                         fontScale = zoomScale,
+                        liveStatusText = if (isSending && msg.id == lastMsgId) liveWebActivityText else null,
                         isStreaming = isSending && msg.id == lastMsgId && msg.role == MessageRole.ASSISTANT,
                         isLastMessage = msg.id == lastMsgId,
                         onRetryLast = onRetryLast,
@@ -1249,41 +1295,7 @@ fun SessionPane(
             // 작업 폴더 컨텍스트는 항상 자동 적용 (입력창 위 ON/OFF 칩 제거)
 
 
-            // 웹 답변이 한동안 멈추면 알려주고, 어떻게 할지는 사용자가 정함
-            var stalledSec by remember(session.id) { mutableStateOf(0L) }
-            val stallLifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
-            LaunchedEffect(session.id, isSending, stallLifecycle) {
-                // 화면에 돌아오면 예전 값을 지우고 다시 확인
-                stallLifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
-                    stalledSec = 0L
-                    while (isSending) {
-                        kotlinx.coroutines.delay(5000L)
-                        stalledSec = webQueries.stalledSeconds(session.id)
-                    }
-                }
-            }
-            if (webActivity != null && webQuestion == null) {
-                WebActivityBar(webActivity, connection)
-            }
-            // 웹이 작업 이름·시간 등을 보여주면 멈춘 것이 아님. 단 중지 버튼만 남고 60초 이상 변화가 없으면 멈춤 안내
-            val stalledWithNoDetail = webActivity == null || (!hasDetailedWebActivity(webActivity) && stalledSec >= 60L)
-            if (isSending && !isSummarizing && stalledSec > 0L && webQuestion == null && stalledWithNoDetail) {
-                NoticeBar("${stalledSec}초째 멈춤 · 재시도 시 중복 가능") {
-                    NoticeAction("재시도", onClick = onRetryStalled)
-                    NoticeAction("중지", onClick = onCancelSending)
-                }
-            }
-            if (compactingSince > 0L) {
-                // 압축이 끝나면 compactingSince 가 0 이 되어 이 줄은 저절로 사라짐
-                var nowMs by remember(compactingSince) { mutableStateOf(System.currentTimeMillis()) }
-                androidx.compose.runtime.LaunchedEffect(compactingSince) {
-                    while (true) {
-                        kotlinx.coroutines.delay(1000L)
-                        nowMs = System.currentTimeMillis()
-                    }
-                }
-                NoticeBar("컨텍스트 압축 중 · ${((nowMs - compactingSince) / 1000L).coerceAtLeast(0L)}초", alert = false, working = true) {}
-            }
+            // 작업 중·압축 중·멈춤 안내는 입력창 위 중복 표시 없이 대화창 내부에서만 표시
 
             if (queuedMessages.isNotEmpty()) {
                 Row(
@@ -2505,6 +2517,7 @@ private fun ChatBubble(
     message: ChatMessage,
     isCli: Boolean,
     fontScale: Float = 1f,
+    liveStatusText: String? = null,
     isStreaming: Boolean = false,
     isLastMessage: Boolean = false,
     onRetryLast: () -> Unit,
@@ -2804,7 +2817,7 @@ private fun ChatBubble(
                             ) {
                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                                 Text(
-                                    text = message.content,
+                                    text = liveStatusText?.takeIf { it.isNotBlank() } ?: message.content,
                                     fontSize = (10.5f * fontScale).sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

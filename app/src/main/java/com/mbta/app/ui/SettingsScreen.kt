@@ -340,7 +340,7 @@ fun SettingsScreen(
                                             color = MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.width(86.dp)
+                                            modifier = Modifier.width(104.dp)
                                         )
                                         Text("5h", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         androidx.compose.material3.LinearProgressIndicator(
@@ -596,11 +596,7 @@ fun SettingsScreen(
                                 ) {
                                     conns.forEach { conn ->
                                         val isSelected = conn.id == expandedConnId
-                                        val label = conn.labelIn(connections)
-                                        val badge = conn.kindBadge()
-                                        val chipText = if (!conn.name.contains(badge, ignoreCase = true) && badge.isNotBlank()) {
-                                            "$label · $badge"
-                                        } else label
+                                        val chipText = conn.labelIn(connections)
                                         val needsLogin = conn.kind.isHiddenWebBridge() && loginStatusMap[conn.id] != true
                                         val needsCliInstall = conn.kind == ConnectionKind.REMOTE_CONTROL &&
                                             !com.mbta.app.terminal.DirectCliClient.isCliInstalled(conn.bridgeKind())
@@ -626,6 +622,7 @@ fun SettingsScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                                             ) {
                                                 Text("●", fontSize = 8.sp, color = dotColor)
+                                                ProviderMarkIcon(connection = conn, size = 14.dp)
                                                 Text(
                                                     text = chipText,
                                                     fontSize = 12.sp,

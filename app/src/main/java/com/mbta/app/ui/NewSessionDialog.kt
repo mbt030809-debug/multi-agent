@@ -275,11 +275,7 @@ internal fun NewSessionDialog(
                                     ) {
                                         conns.forEach { conn ->
                                             val selected = conn.id == selectedConnId
-                                            val label = conn.labelIn(enabledConnections)
-                                            val badge = conn.kindBadge()
-                                            val chipText = if (!conn.name.contains(conn.kind.shortLabel(), ignoreCase = true) && badge.isNotBlank()) {
-                                                "$label · $badge"
-                                            } else label
+                                            val chipText = conn.labelIn(enabledConnections)
                                             Surface(
                                                 shape = RoundedCornerShape(8.dp),
                                                 color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
@@ -295,15 +291,21 @@ internal fun NewSessionDialog(
                                                     }
                                                 }
                                             ) {
-                                                Text(
-                                                    text = chipText,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                                                    maxLines = 1,
-                                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                                )
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                ) {
+                                                    ProviderMarkIcon(connection = conn, size = 14.dp)
+                                                    Text(
+                                                        text = chipText,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                                        maxLines = 1,
+                                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                                    )
+                                                }
                                             }
                                         }
                                     }

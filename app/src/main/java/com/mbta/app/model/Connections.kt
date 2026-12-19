@@ -77,24 +77,46 @@ fun ConnectionKind.displayLabel(): String = when (this) {
     ConnectionKind.REMOTE_CONTROL -> "로컬 CLI"
 }
 
-/** 연결 종류 배지: Claude Code 웹(claude.ai/code)은 'Remote'가 아니라 '웹'으로 표시 */
-fun AiConnection.kindBadge(): String =
-    if (kind == ConnectionKind.REMOTE_WEB && endpointUrl.contains("claude.ai/code", ignoreCase = true)) "웹"
-    else kind.displayLabel()
+/** 연결 방식 태그: WEB / CLI / API */
+fun AiConnection.modeTag(): String = when (kind) {
+    ConnectionKind.CLAUDE_WEB,
+    ConnectionKind.CHATGPT_WEB,
+    ConnectionKind.GEMINI_WEB,
+    ConnectionKind.REMOTE_WEB -> "WEB"
+    ConnectionKind.REMOTE_CONTROL,
+    ConnectionKind.TERMUX_CLI -> "CLI"
+    ConnectionKind.CLAUDE_API,
+    ConnectionKind.OPENAI_API,
+    ConnectionKind.GEMINI_API -> "API"
+}
 
-/** 연결 표시 이름: "(계정)/(웹)" 접미사를 떼고, 로그인 계정이 있으면 "이름 (계정ID)", 없고 이름/종류가 중복이면 순번 */
+/** 연결 종류 배지: WEB / CLI / API 로 통일 */
+fun AiConnection.kindBadge(): String = modeTag()
+
+/** 연결 표시 이름 통일 양식: "AI이름 (WEB, 계정이름)" 또는 "AI이름 (CLI)" / "AI이름 (WEB)" / "AI이름 (API)" */
 fun AiConnection.labelIn(all: List<AiConnection>): String {
-    val base = name.replace(Regex("\\s*\\((?:계정|웹)\\)"), "").trim().ifEmpty { name }
-    if (accountName.isNotBlank()) {
-        val acct = accountName.trim().substringBefore("@").ifBlank { accountName.trim() }
-        return "$base ($acct)"
+    val mode = modeTag()
+    var base = name
+        .replace(Regex("\\s*\\((?:계정|웹|WEB|CLI|API)\\)", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("\\s*로컬$"), "")
+        .trim()
+        .ifEmpty { name.trim() }
+    if (mode == "API" && base.endsWith(" API", ignoreCase = true)) {
+        base = base.dropLast(4).trim().ifEmpty { base }
+    }
+    if (mode == "CLI" && base.endsWith(" CLI", ignoreCase = true)) {
+        base = base.dropLast(4).trim().ifEmpty { base }
+    }
+    val acct = accountName.trim().substringBefore("@").ifBlank { accountName.trim() }
+    if (acct.isNotBlank()) {
+        return "$base ($mode, $acct)"
     }
     val same = all.filter { it.name == name && it.kind == kind }
     if (same.size > 1) {
         val idx = same.indexOfFirst { it.id == id } + 1
-        return "$base #$idx"
+        return "$base ($mode #$idx)"
     }
-    return base
+    return "$base ($mode)"
 }
 
 /**
