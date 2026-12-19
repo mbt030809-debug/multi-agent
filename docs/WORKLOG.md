@@ -6,6 +6,10 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-19 (0.8.72-test344, versionCode 471)
+
+- `terminal/DirectCliClient.kt`, `model/Connections.kt`, `ui/SettingsScreen.kt`: Claude Code 설치를 구형 `2.1.112` 고정에서 최신 네이티브 glibc 런처(`bd-loser/claude-code-termux`, `2.1.353+`)로 전환하고 `findBinary`가 `~/.local/bin`을 우선 탐색하도록 수정; Claude/Antigravity 기본 모델 목록을 최신(Claude 5.5/Fable 5.2, Gemini 4 Neon/Carbon/Hydrogen/Orchestrator)으로 갱신하고 `agy models` 동적 조회 추가; `설정 → AI 연결` 각 CLI 카드에 원클릭 `● 최신 업데이트` 버튼 추가.
+
 ## 2026-12-19 (0.8.72-test343, versionCode 470)
 
 - `terminal/LocalWorkspaceOps.kt`, `ui/SessionPane.kt`, `ui/MainScreen.kt`: `/` 입력 시 CLI 스킬·슬래시 명령이 즉시 로딩되도록 수정 — `SessionPane`에 `projectWorkDir`을 전달해 프로젝트 `.claude/skills`·`.claude/commands`가 실제로 스캔되도록 고치고, 전역 `~/.claude/commands`·`~/.claude/plugins`·`~/.gemini`·`~/.agents`·`~/.config/opencode` 및 `/model` 명령까지 일괄 로딩.

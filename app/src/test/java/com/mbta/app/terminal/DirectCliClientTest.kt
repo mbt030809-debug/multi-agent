@@ -77,8 +77,8 @@ class DirectCliClientTest {
     fun buildClaudePinnedModelEnv_pinsMainHelperAndSubagentSlots() {
         val env = DirectCliClient.buildClaudePinnedModelEnv(mapOf("HOME" to "/tmp"), "sonnet")
         assertEquals("sonnet", env["ANTHROPIC_MODEL"])
-        assertEquals("claude-sonnet-4-6", env["ANTHROPIC_DEFAULT_HAIKU_MODEL"])
-        assertEquals("claude-sonnet-4-6", env["ANTHROPIC_SMALL_FAST_MODEL"])
+        assertEquals("claude-sonnet-5-5", env["ANTHROPIC_DEFAULT_HAIKU_MODEL"])
+        assertEquals("claude-sonnet-5-5", env["ANTHROPIC_SMALL_FAST_MODEL"])
         assertEquals("sonnet", env["CLAUDE_CODE_SUBAGENT_MODEL"])
     }
 

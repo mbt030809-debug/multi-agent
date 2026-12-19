@@ -444,7 +444,7 @@ fun SettingsScreen(
                                         if (groupName == "로컬 CLI") {
                                             listOf(
                                                 Triple("Claude Code", "${com.mbta.app.model.LOCAL_BRIDGE_BASE}/claude", "sonnet"),
-                                                Triple("Antigravity", "${com.mbta.app.model.LOCAL_BRIDGE_BASE}/agy", "Gemini 4 Neon (Medium)"),
+                                                Triple("Antigravity", "${com.mbta.app.model.LOCAL_BRIDGE_BASE}/agy", "gemini-4-neon-medium"),
                                                 Triple("OpenCode", "${com.mbta.app.model.LOCAL_BRIDGE_BASE}/opencode", "")
                                             ).forEach { (cliName, cliUrl, cliModel) ->
                                                 OutlinedButton(
@@ -626,17 +626,44 @@ fun SettingsScreen(
                                                 } else if (conn.kind == ConnectionKind.REMOTE_CONTROL) {
                                                     val cliKind = conn.bridgeKind()
                                                     val cliInstalled = com.mbta.app.terminal.DirectCliClient.isCliInstalled(cliKind)
-                                                    TextButton(onClick = {
-                                                        onRunTerminalCommand(
-                                                            com.mbta.app.terminal.DirectCliClient.installCommandFor(cliKind)
-                                                        )
-                                                    }) {
-                                                        Text(
-                                                            text = if (cliInstalled) "● 설치됨 · 재설치" else "○ CLI 설치",
-                                                            fontSize = 11.sp,
-                                                            maxLines = 1,
-                                                            color = if (cliInstalled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                                                        )
+                                                    if (cliInstalled) {
+                                                        TextButton(onClick = {
+                                                            onRunTerminalCommand(
+                                                                com.mbta.app.terminal.DirectCliClient.updateCommandFor(cliKind)
+                                                            )
+                                                        }) {
+                                                            Text(
+                                                                text = "● 최신 업데이트",
+                                                                fontSize = 11.sp,
+                                                                maxLines = 1,
+                                                                color = MaterialTheme.colorScheme.primary
+                                                            )
+                                                        }
+                                                        TextButton(onClick = {
+                                                            onRunTerminalCommand(
+                                                                com.mbta.app.terminal.DirectCliClient.installCommandFor(cliKind)
+                                                            )
+                                                        }) {
+                                                            Text(
+                                                                text = "재설치",
+                                                                fontSize = 11.sp,
+                                                                maxLines = 1,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                            )
+                                                        }
+                                                    } else {
+                                                        TextButton(onClick = {
+                                                            onRunTerminalCommand(
+                                                                com.mbta.app.terminal.DirectCliClient.installCommandFor(cliKind)
+                                                            )
+                                                        }) {
+                                                            Text(
+                                                                text = "○ CLI 설치",
+                                                                fontSize = 11.sp,
+                                                                maxLines = 1,
+                                                                color = MaterialTheme.colorScheme.error
+                                                            )
+                                                        }
                                                     }
                                                 }
                                                 Spacer(modifier = Modifier.weight(1f))

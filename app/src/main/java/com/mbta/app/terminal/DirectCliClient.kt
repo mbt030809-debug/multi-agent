@@ -61,8 +61,8 @@ object DirectCliClient {
         val prefix = TerminalBootstrap.prefixDir(ctx)
         val home = TerminalBootstrap.homeDir(ctx)
         val candidates = listOf(
-            File(prefix, "bin/$name"),
             File(home, ".local/bin/$name"),
+            File(prefix, "bin/$name"),
             File(home, ".opencode/bin/$name"),
             File(home, ".antigravity/bin/$name"),
             File(home, ".npm-global/bin/$name"),
@@ -78,11 +78,19 @@ object DirectCliClient {
         else -> false
     }
 
-    /** 내장 터미널에서 원클릭으로 실행할 CLI 설치 명령 */
+    /** 내장 터미널에서 원클릭으로 실행할 최신 CLI 설치 명령 */
     fun installCommandFor(kind: String): String = when (kind.lowercase()) {
-        "claude" -> "pkg update -y && pkg upgrade -y -o Dpkg::Options::=\"--force-confold\" && pkg install -y nodejs-lts git && (npm uninstall -g @anthropic-ai/claude-code 2>/dev/null || true) && npm install -g @anthropic-ai/claude-code@2.1.112 --allow-scripts=@anthropic-ai/claude-code && mkdir -p ~/.claude && printf '{\"env\":{\"DISABLE_AUTOUPDATER\":\"1\"}}\n' > ~/.claude/settings.json && echo '=== Claude Code 설치 완료! claude 를 입력해 로그인하세요 ==='\n"
-        "opencode" -> "pkg update -y && pkg upgrade -y -o Dpkg::Options::=\"--force-confold\" && pkg install -y curl git && curl -fsSL https://raw.githubusercontent.com/bd-loser/opencode-bionic/main/repo-setup.sh | bash && echo '=== OpenCode 설치 완료! opencode 를 입력해 설정하세요 ==='\n"
-        "agy" -> "pkg update -y && pkg upgrade -y -o Dpkg::Options::=\"--force-confold\" && pkg install -y curl git glibc-repo && pkg install -y glibc && (npm uninstall -g agy 2>/dev/null || true) && curl -fsSL https://raw.githubusercontent.com/wallentx/antigravity-cli-termux/dev/install.sh | bash && echo '=== Antigravity(agy) 설치 완료! agy 를 입력해 로그인하세요 ==='\n"
+        "claude" -> "pkg update -y && pkg upgrade -y -o Dpkg::Options::=\"--force-confold\" && pkg install -y curl git nodejs-lts glibc-repo && pkg install -y glibc-runner gcc-glibc && (rm -f ~/.claude/settings.json.bak 2>/dev/null || true) && npm install -g @anthropic-ai/claude-code@latest && curl -fsSL https://raw.githubusercontent.com/bd-loser/claude-code-termux/main/install.sh | bash && ~/.local/bin/claude --version && echo '=== Claude Code 최신 버전 설치 완료! claude 를 입력해 로그인하세요 ==='\n"
+        "opencode" -> "pkg update -y && pkg upgrade -y -o Dpkg::Options::=\"--force-confold\" && pkg install -y curl git && curl -fsSL https://raw.githubusercontent.com/bd-loser/opencode-bionic/main/repo-setup.sh | bash && opencode --version && echo '=== OpenCode 최신 버전 설치 완료! opencode 를 입력해 설정하세요 ==='\n"
+        "agy" -> "pkg update -y && pkg upgrade -y -o Dpkg::Options::=\"--force-confold\" && pkg install -y curl git glibc-repo && pkg install -y glibc && (npm uninstall -g agy 2>/dev/null || true) && curl -fsSL https://raw.githubusercontent.com/wallentx/antigravity-cli-termux/dev/install.sh | bash && agy --version && echo '=== Antigravity(agy) 최신 버전 설치 완료! agy 를 입력해 로그인하세요 ==='\n"
+        else -> "echo '알 수 없는 CLI 종류입니다'\n"
+    }
+
+    /** 내장 터미널에서 원클릭으로 실행할 CLI 최신 자동 업데이트 명령 */
+    fun updateCommandFor(kind: String): String = when (kind.lowercase()) {
+        "claude" -> "pkg update -y && pkg upgrade -y -o Dpkg::Options::=\"--force-confold\" && pkg install -y curl git nodejs-lts glibc-repo && pkg install -y glibc-runner gcc-glibc && npm install -g @anthropic-ai/claude-code@latest && (claude-code-termux update || curl -fsSL https://raw.githubusercontent.com/bd-loser/claude-code-termux/main/install.sh | bash) && ~/.local/bin/claude --version && echo '=== Claude Code 최신 업데이트 완료 ==='\n"
+        "opencode" -> "pkg update -y && pkg upgrade -y -o Dpkg::Options::=\"--force-confold\" && (pkg upgrade -y opencode || curl -fsSL https://raw.githubusercontent.com/bd-loser/opencode-bionic/main/repo-setup.sh | bash) && opencode --version && echo '=== OpenCode 최신 업데이트 완료 ==='\n"
+        "agy" -> "pkg update -y && pkg upgrade -y -o Dpkg::Options::=\"--force-confold\" && (agy update || curl -fsSL https://raw.githubusercontent.com/wallentx/antigravity-cli-termux/dev/install.sh | bash) && agy --version && echo '=== Antigravity(agy) 최신 업데이트 완료 ==='\n"
         else -> "echo '알 수 없는 CLI 종류입니다'\n"
     }
 
@@ -144,11 +152,12 @@ object DirectCliClient {
         }
     }
 
-    /** OpenCode 설치 모델 목록을 직접 조회 (`opencode models`) */
+    /** OpenCode · Antigravity(agy) 설치 모델 목록을 직접 조회 (`opencode models` / `agy models`) */
     suspend fun fetchModels(kind: String): List<String> = withContext(Dispatchers.IO) {
-        if (kind.lowercase() != "opencode") return@withContext emptyList()
+        val norm = kind.lowercase()
+        if (norm != "opencode" && norm != "agy") return@withContext emptyList()
         val ctx = appContext ?: return@withContext emptyList()
-        val bin = findBinary("opencode") ?: return@withContext emptyList()
+        val bin = findBinary(norm) ?: return@withContext emptyList()
         runCatching {
             val pb = ProcessBuilder(wrapForTermuxExec(ctx, listOf(bin.absolutePath, "models")))
                 .directory(TerminalBootstrap.homeDir(ctx).apply { mkdirs() })
@@ -159,10 +168,19 @@ object DirectCliClient {
                 proc.destroyForcibly()
                 return@runCatching emptyList()
             }
-            out.lines()
-                .map { it.trim() }
-                .filter { it.isNotBlank() && !it.startsWith("INFO") && !it.startsWith("WARN") && it.contains("/") }
-                .distinct()
+            if (norm == "opencode") {
+                out.lines()
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() && !it.startsWith("INFO") && !it.startsWith("WARN") && it.contains("/") }
+                    .distinct()
+            } else {
+                out.lines()
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() && !it.startsWith("ERROR") && !it.startsWith("WARN") && !it.startsWith("INFO") }
+                    .map { it.split('\t', ' ').firstOrNull().orEmpty().trim() }
+                    .filter { it.isNotBlank() && it.matches(Regex("[a-z0-9][a-z0-9._-]+")) }
+                    .distinct()
+            }
         }.getOrDefault(emptyList())
     }
 
@@ -694,9 +712,10 @@ object DirectCliClient {
      * (`ANTHROPIC_DEFAULT_HAIKU_MODEL` / `ANTHROPIC_SMALL_FAST_MODEL`은 실제 모델 ID가 필요하므로 별칭을 구체 ID로 변환)
      */
     internal fun resolveConcreteClaudeModelId(model: String): String = when (model.trim().lowercase()) {
-        "sonnet" -> "claude-sonnet-4-6"
-        "opus" -> "claude-opus-4-6"
-        "haiku" -> "claude-haiku-4-5-20251001"
+        "sonnet" -> "claude-sonnet-5-5"
+        "opus" -> "claude-opus-5-5"
+        "haiku" -> "claude-haiku-5-5"
+        "fable" -> "claude-fable-5-2"
         else -> model.trim()
     }
 

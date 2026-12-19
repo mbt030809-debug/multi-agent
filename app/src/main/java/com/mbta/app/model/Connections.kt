@@ -128,7 +128,7 @@ fun defaultModelFor(kind: ConnectionKind): String = when (kind) {
     ConnectionKind.CLAUDE_API -> "claude-sonnet-5-5"
     ConnectionKind.OPENAI_API -> "gpt-4o"
     ConnectionKind.GEMINI_API -> "gemini-2.5-flash"
-    ConnectionKind.REMOTE_CONTROL -> "Gemini 4 Neon (Medium)"
+    ConnectionKind.REMOTE_CONTROL -> "gemini-4-neon-medium"
     else -> ""
 }
 
@@ -148,12 +148,21 @@ fun availableModelsFor(kind: ConnectionKind): List<String> = when (kind) {
     // 웹 연결의 모델은 저장하지 않고 웹 메뉴에서 읽음 (새 모델이 생겨도 바로 보이도록)
     ConnectionKind.CLAUDE_WEB, ConnectionKind.CHATGPT_WEB, ConnectionKind.GEMINI_WEB, ConnectionKind.REMOTE_WEB -> emptyList()
     ConnectionKind.REMOTE_CONTROL -> listOf(
-        "Gemini 4 Neon (Low)",
-        "Gemini 4 Neon (Medium)",
-        "Gemini 4 Neon (High)",
-        "Gemini 4 Hydrogen (Low)",
-        "Claude Sonnet 5.5 (Medium)",
-        "Claude Opus 5.5 (Medium)"
+        "gemini-4-neon-low",
+        "gemini-4-neon-medium",
+        "gemini-4-neon-high",
+        "gemini-4-neon-xhigh",
+        "gemini-4-carbon-low",
+        "gemini-4-carbon-medium",
+        "gemini-4-carbon-high",
+        "gemini-4-hydrogen-low",
+        "gemini-4-hydrogen-medium",
+        "gemini-4-hydrogen-high",
+        "gemini-pro-orchestrator",
+        "claude-sonnet-5-5-medium",
+        "claude-sonnet-5-5-high",
+        "claude-opus-5-5-medium",
+        "claude-opus-5-5-high"
     )
     ConnectionKind.TERMUX_CLI -> emptyList()
 }
@@ -181,7 +190,7 @@ fun availableModelsFor(connection: AiConnection): List<String> {
     if (connection.kind == ConnectionKind.REMOTE_CONTROL &&
         (lower.contains("/claude") || lower.contains("claude.ai"))
     ) {
-        return listOf("sonnet", "opus", "haiku", "claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5")
+        return listOf("sonnet", "opus", "haiku", "fable", "claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2")
     }
     return availableModelsFor(connection.kind)
 }
