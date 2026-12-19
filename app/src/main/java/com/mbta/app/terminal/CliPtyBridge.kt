@@ -44,10 +44,13 @@ object CliPtyBridge {
         val kind: String,
         val cwd: String,
         val model: String,
+        val skipPermissions: Boolean,
+        val permissionMode: String,
         val session: TerminalSession,
         val mutex: Mutex = Mutex(),
         @Volatile var lastUpdateMs: Long = System.currentTimeMillis(),
-        @Volatile var busy: Boolean = false
+        @Volatile var busy: Boolean = false,
+        @Volatile var hasSyncedSlash: Boolean = false
     )
 
     @Volatile
@@ -75,6 +78,13 @@ object CliPtyBridge {
     fun getProgress(sessionId: String): List<String> =
         progressMap[sessionId]?.toList().orEmpty()
 
+    fun currentScreenPreview(sessionId: String): List<String> {
+        val managed = ptys[sessionId] ?: return emptyList()
+        return CliTuiParser.visibleScreenLines(managed.session.emulator)
+            .filter { it.isNotBlank() }
+            .takeLast(18)
+    }
+
     /** 세션 생성/진입 시 해당 CLI의 인터랙티브 TUI PTY를 백그라운드에서 미리 기동한다. */
     suspend fun ensureRunning(
         sessionId: String,
@@ -96,7 +106,10 @@ object CliPtyBridge {
         val workDir = resolveWorkDir(ctx, cwd).absolutePath
         val existing = ptys[sessionId]
         if (existing != null && existing.session.isRunning &&
-            existing.kind == normKind && existing.cwd == workDir
+            existing.kind == normKind && existing.cwd == workDir &&
+            existing.model == model &&
+            existing.skipPermissions == skipPermissions &&
+            existing.permissionMode == permissionMode
         ) {
             return@withContext Result.success(Unit)
         }
@@ -153,7 +166,7 @@ object CliPtyBridge {
                 TRANSCRIPT_ROWS,
                 client
             )
-            val managed = ManagedPty(sessionId, normKind, workDir, model, s)
+            val managed = ManagedPty(sessionId, normKind, workDir, model, skipPermissions, permissionMode, s)
             managedRef = managed
             ptys[sessionId] = managed
             s.updateSize(COLS, ROWS)
@@ -202,14 +215,18 @@ object CliPtyBridge {
         prefix: String
     ) = withContext(Dispatchers.IO) {
         val managed = ptys[sessionId] ?: return@withContext
-        if (!managed.session.isRunning || managed.busy) return@withContext
+        if (!managed.session.isRunning || managed.busy || overlayMap.containsKey(sessionId)) return@withContext
         managed.mutex.withLock {
-            if (!managed.session.isRunning || managed.busy) return@withLock
+            if (!managed.session.isRunning || managed.busy || overlayMap.containsKey(sessionId)) return@withLock
             if (prefix.isBlank() || !prefix.startsWith("/")) {
-                // 입력창이 닫히면 TUI 입력줄 임시 텍스트만 지움 (Ctrl+U)
-                writeRaw(managed.session, "\u0015")
+                // 직전에 `/`를 동기화한 경우에만 TUI 입력줄 임시 텍스트를 지움 (전송 직후 불필요한 Ctrl+U 방지)
+                if (managed.hasSyncedSlash) {
+                    managed.hasSyncedSlash = false
+                    writeRaw(managed.session, "\u0015")
+                }
                 return@withLock
             }
+            managed.hasSyncedSlash = true
             writeRaw(managed.session, "\u0015")
             delay(50)
             writeRaw(managed.session, prefix)
@@ -249,8 +266,16 @@ object CliPtyBridge {
             managed.busy = true
             withContext(Dispatchers.Main) { statusMap[sessionId] = "응답 생성 중..." }
             try {
+                // 이전에 열린 TUI 메뉴(/config 등)가 남아 있으면 Esc로 먼저 닫아 새 입력이 먹히지 않게 함
+                if (overlayMap.containsKey(sessionId)) {
+                    writeRaw(managed.session, TuiKey.ESC.seq)
+                    delay(180)
+                    withContext(Dispatchers.Main) { overlayMap.remove(sessionId) }
+                }
+
                 val beforeTranscript = CliTuiParser.transcriptText(managed.session.emulator)
                 // 혹시 열려 있던 이전 `/` 임시 입력 지우기
+                managed.hasSyncedSlash = false
                 writeRaw(managed.session, "\u0015")
                 delay(40)
 
@@ -263,23 +288,25 @@ object CliPtyBridge {
                     writeRaw(managed.session, "\r")
                 } else {
                     writeRaw(managed.session, trimmedPrompt)
-                    delay(60)
+                    delay(if (isSlash) 150 else 60)
                     writeRaw(managed.session, "\r")
                 }
 
-                // 슬래시 명령(/config, /model 등)은 인터랙티브 메뉴가 바로 열릴 수 있으므로 우선 감지
+                // 슬래시 명령(/config, /model 등)은 인터랙티브 메뉴가 바로 열릴 수 있으므로 3회 폴링해 감지
                 if (isSlash) {
-                    delay(450)
-                    val slashLines = CliTuiParser.visibleScreenLines(managed.session.emulator)
-                    val overlay = CliTuiParser.detectInteractiveOverlay(slashLines)
-                    if (overlay != null) {
-                        withContext(Dispatchers.Main) {
-                            overlayMap[sessionId] = overlay
-                            statusMap[sessionId] = "메뉴 열림"
+                    for (waitMs in listOf(350L, 400L, 450L)) {
+                        delay(waitMs)
+                        val slashLines = CliTuiParser.visibleScreenLines(managed.session.emulator)
+                        val overlay = CliTuiParser.detectInteractiveOverlay(slashLines)
+                        if (overlay != null) {
+                            withContext(Dispatchers.Main) {
+                                overlayMap[sessionId] = overlay
+                                statusMap[sessionId] = "메뉴 열림"
+                            }
+                            return@withLock DirectCliClient.CliResult(
+                                text = "⚙️ **${overlay.title}** 메뉴가 열렸습니다. 아래 카드에서 항목을 누르거나 방향키 버튼으로 선택하세요."
+                            )
                         }
-                        return@withLock DirectCliClient.CliResult(
-                            text = "⚙️ **${overlay.title}** 메뉴가 열렸습니다. 아래 카드에서 항목을 누르거나 방향키 버튼으로 선택하세요."
-                        )
                     }
                 }
 

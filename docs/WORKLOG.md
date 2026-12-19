@@ -6,6 +6,12 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-19 (0.8.72-test349, versionCode 476)
+
+- `terminal/CliPtyBridge.kt`, `ui/SessionPane.kt`, `chat/ChatRunner.kt`, `ui/MainScreen.kt`: TUI↔앱 UI 전면 안정화 — 열린 메뉴 중 `syncSlashPrefix` 입력 간섭·불필요한 `Ctrl+U` 차단, 오버레이 카드에 `Tab` 버튼 및 `원문` 미리보기 토글 추가, 모델/권한 변경 및 세션 삭제·비우기 시 백그라운드 PTY 자동 동기화/정리, `REMOTE_CONTROL`에서 매 턴 `[프로젝트 컨텍스트]` 중복 주입 및 역할 자동 요약용 임시 PTY 생성 제거.
+- `terminal/CliPtyBridge.kt`, `terminal/CliTuiParser.kt`: 이전 메뉴(`/config` 등)가 열려 있는 상태에서 `/model` 등 새 명령을 보내면 `Esc`로 먼저 닫은 뒤 실행하도록 수정하고, Claude Code 상단 프로모션 배너(`┃ Talk with Claude out loud · /voice call`)가 메뉴 제목으로 잘못 잡히던 문제 제거.
+- `terminal/CliTuiParser.kt`, `CliTuiParserTest.kt`: Claude Code 턴 완료 후 화면에 남는 요약 줄(`✳ Churned for 3s · done 3:38 AM` 등)의 `✳`/`✻`/`✶`/`✽`/`✢` 기호를 활성 스피너로 오인해 답변이 끝났는데도 계속 대기하던 문제 수정 — 완료 요약 줄(`isCompletedSummaryLine`)과 실제 작업 중 스피너(`isActiveWorkingLine`)를 분리해 턴 종료를 즉시 감지.
+
 ## 2026-12-19 (0.8.72-test348, versionCode 475)
 
 - `terminal/CliPtyBridge.kt`: `TerminalSession`이 `args[0]`을 `argv[0]`으로 전달하는 Termux JNI 규격 때문에 `launchCmd.drop(1)`로 넘겼을 때 `bash`가 `-c`를 프로그램명으로 해석해 `-c: exec "$@": No such file or directory (code 127)` 오류가 발생하던 문제 수정 — `launchCmd.toTypedArray()`로 `argv[0]`을 포함해 전달.

@@ -29,7 +29,10 @@ object CliTuiParser {
         val rawLines: List<String> = emptyList()
     )
 
-    private val SPINNER_CHARS = setOf('⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏', '✶', '✻', '✽', '✢', '✳')
+    private val BRAILLE_SPINNERS = setOf('⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏')
+    private val STAR_SPINNERS = setOf('✶', '✻', '✽', '✢', '✳')
+    private val SPINNER_CHARS = BRAILLE_SPINNERS + STAR_SPINNERS
+    private val COMPLETED_SUMMARY_REGEX = Regex("^[✶✻✽✢✳·•]\\s+\\S+\\s+for\\s+\\d+[smh].*", RegexOption.IGNORE_CASE)
     private val CURSOR_PREFIXES = listOf("❯ ", "▸ ", "› ", "▶ ", "● ", "◉ ", "→ ")
     private val BOX_BORDER_REGEX = Regex("^[\\s╭╮╰╯─━═│┃┌┐└┘├┤┬┴┼]+$")
     private val SLASH_ROW_REGEX = Regex("^[❯▸›▶•\\s]*(/[a-zA-Z0-9._:-]+)(?:\\s{2,}|\\s+[-–—:]\\s+|\\s+)(.*)$")
@@ -150,15 +153,20 @@ object CliTuiParser {
             }
         }
 
-        // 선택지 앞쪽에서 제목/부제 추출
+        // 선택지 앞쪽에서 제목/부제 추출 (프로모션 배너·하단 크롬 제외)
         if (options.isNotEmpty()) {
             val firstOptLabel = options.first().label
             val firstIdx = nonBlank.indexOfFirst { it.contains(firstOptLabel) }.coerceAtLeast(0)
             val headerLines = nonBlank.take(firstIdx)
-                .filterNot { isChromeFooter(it) || it.startsWith("❯") || it.startsWith(">") }
+                .filterNot { isChromeFooter(it) || isPromoBanner(it) || it.startsWith("❯") || it.startsWith(">") }
                 .takeLast(2)
-            title = headerLines.firstOrNull().orEmpty().ifBlank { "CLI 메뉴" }
-            subtitle = headerLines.drop(1).firstOrNull().orEmpty()
+            if (headerLines.size == 2 && headerLines[0].length > 40 && headerLines[1].length <= 32) {
+                title = headerLines[1]
+                subtitle = ""
+            } else {
+                title = headerLines.firstOrNull().orEmpty().ifBlank { "CLI 메뉴" }
+                subtitle = headerLines.drop(1).firstOrNull().orEmpty()
+            }
         }
 
         // 최소 기준: 푸터 힌트가 있거나 (커서 선택지 + 2개 이상 옵션)일 때만 오버레이로 판정
@@ -173,7 +181,7 @@ object CliTuiParser {
         }
         // 옵션 파싱은 못 했지만 명확한 대화형 푸터 힌트(`Esc to cancel`, `Enter to confirm`)가 뜬 화면
         if (footerHint.isNotBlank() && nonBlank.size >= 2) {
-            val bodyLines = nonBlank.filterNot { it == footerHint || isChromeFooter(it) }.takeLast(14)
+            val bodyLines = nonBlank.filterNot { it == footerHint || isChromeFooter(it) || isPromoBanner(it) }.takeLast(14)
             if (bodyLines.isNotEmpty()) {
                 return TuiInteractiveOverlay(
                     title = bodyLines.first().take(60),
@@ -187,13 +195,33 @@ object CliTuiParser {
         return null
     }
 
+    /** Claude Code 등의 완료 요약 줄(`✳ Churned for 3s · done 3:38 AM` 등)인지 판정한다. */
+    fun isCompletedSummaryLine(line: String): Boolean {
+        val t = line.trim()
+        if (t.isEmpty()) return false
+        return COMPLETED_SUMMARY_REGEX.matches(t) ||
+            (t.firstOrNull() in STAR_SPINNERS && (t.contains("· done", ignoreCase = true) || t.contains(" for ", ignoreCase = true) && !t.contains("…") && !t.contains("...")))
+    }
+
+    /** 현재 실제로 응답 생성/도구 실행 중인 활성 스피너 줄인지 판정한다. */
+    private fun isActiveWorkingLine(line: String): Boolean {
+        val t = line.trim()
+        if (t.isEmpty() || isCompletedSummaryLine(t)) return false
+        val first = t.firstOrNull()
+        if (first in BRAILLE_SPINNERS) return true
+        if ("Esc to interrupt" in t || "esc to interrupt" in t.lowercase()) return true
+        if (first in STAR_SPINNERS && (t.contains("…") || t.contains("...") || t.contains("ing", ignoreCase = true))) return true
+        if ("Thinking…" in t || "Thinking..." in t || "Working…" in t || "Working..." in t) return true
+        return false
+    }
+
     /** CLI가 작업을 마치고 입력 프롬프트(`❯` / `>`)에서 대기 중인지 판정한다. */
     fun isPromptReady(lines: List<String>): Boolean {
         val tail = lines.map { stripBoxSides(it).trim() }
             .filter { it.isNotBlank() && !BOX_BORDER_REGEX.matches(it) }
             .takeLast(8)
         if (tail.isEmpty()) return false
-        if (tail.any { line -> line.firstOrNull() in SPINNER_CHARS || "Thinking" in line || "Working" in line || "Esc to interrupt" in line }) {
+        if (tail.any { isActiveWorkingLine(it) }) {
             return false
         }
         return tail.any { line ->
@@ -202,7 +230,8 @@ object CliTuiParser {
                 line == "›" || line.startsWith("› ") ||
                 line.contains("? for shortcuts") ||
                 line.contains("Type a message") ||
-                line.contains("Ask anything")
+                line.contains("Ask anything") ||
+                isCompletedSummaryLine(line)
         }
     }
 
@@ -248,6 +277,7 @@ object CliTuiParser {
             delta = afterLines.takeLast(60)
         }
 
+        val promptLines = userPrompt.trim().lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         val promptFirstLine = userPrompt.trim().lineSequence().firstOrNull()?.trim().orEmpty()
         val cleaned = mutableListOf<String>()
         var skippedPromptEcho = false
@@ -269,6 +299,9 @@ object CliTuiParser {
                 skippedPromptEcho = true
                 continue
             }
+            if (cleaned.isEmpty() && trimmed in promptLines) {
+                continue
+            }
             // Claude Code 답변 마커 `⏺ ` / `● ` 정리
             val normalized = when {
                 trimmed.startsWith("⏺ ") -> trimmed.removePrefix("⏺ ")
@@ -285,10 +318,19 @@ object CliTuiParser {
     }
 
     private fun stripBoxSides(line: String): String {
-        var s = line
+        var s = line.trim()
         if (s.startsWith("│") || s.startsWith("┃")) s = s.drop(1)
         if (s.endsWith("│") || s.endsWith("┃")) s = s.dropLast(1)
         return s
+    }
+
+    private fun isPromoBanner(trimmed: String): Boolean {
+        val low = trimmed.lowercase()
+        return low.contains("talk with claude out loud") ||
+            low.contains("/voice call") ||
+            low.startsWith("tip:") ||
+            low.startsWith("update available") ||
+            low.startsWith("claude code v")
     }
 
     private fun isChromeFooter(trimmed: String): Boolean {

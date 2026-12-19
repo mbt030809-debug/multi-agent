@@ -264,6 +264,9 @@ class ChatRunner(
         val basePrompt = if (!isSlashCommand && env.projectContextOn() && (effectiveDir.isNotBlank() || project.memoryText.isNotBlank())) {
             if (targetConn.kind == ConnectionKind.TERMUX_CLI && effectiveDir.isNotBlank()) {
                 "cd $effectiveDir && $cleanPrompt"
+            } else if (targetConn.kind == ConnectionKind.REMOTE_CONTROL) {
+                // 인터랙티브 CLI TUI는 이미 작업 폴더(cwd)에서 상주 실행 중이므로 매 턴 경로 헤더 중복 주입을 생략
+                cleanPrompt
             } else {
                 buildString {
                     append("[프로젝트 컨텍스트]\n")
@@ -847,8 +850,10 @@ class ChatRunner(
                 if (s.rolePinnedByUser) s else s.copy(role = role, autoRoleVersion = AUTO_ROLE_VERSION)
             }
         }
-        if (conn.usesHiddenWebBridge() || conn.kind == ConnectionKind.TERMUX_CLI) {
-            assign(fallback)
+        if (conn.usesHiddenWebBridge() || conn.kind == ConnectionKind.TERMUX_CLI || conn.kind == ConnectionKind.REMOTE_CONTROL) {
+            if (!fallback.startsWith("/") && !fallback.startsWith("[Process")) {
+                assign(fallback)
+            }
             return
         }
         scope.launch {

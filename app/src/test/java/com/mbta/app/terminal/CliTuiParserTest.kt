@@ -2,6 +2,7 @@ package com.mbta.app.terminal
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -52,5 +53,39 @@ class CliTuiParserTest {
         val after = before + "\n❯ 안녕\n⠋ Thinking...\n⏺ 안녕하세요! 무엇을 도와드릴까요?\n? for shortcuts\n❯ "
         val reply = CliTuiParser.extractTurnReply(before, after, "안녕")
         assertEquals("안녕하세요! 무엇을 도와드릴까요?", reply)
+    }
+
+    @Test
+    fun isPromptReady_ignoresCompletedTurnSummaryLine() {
+        val doneScreen = listOf(
+            "● ㅎㅇ 👋 mbta 작업 준비됐어요. 뭐 할까요?",
+            "",
+            "✳ Churned for 3s · done 3:38 AM",
+            "❯ ",
+            "? for shortcuts"
+        )
+        assertTrue(CliTuiParser.isPromptReady(doneScreen))
+
+        val workingScreen = listOf(
+            "✳ Churning… (esc to interrupt)",
+            "❯ "
+        )
+        assertFalse(CliTuiParser.isPromptReady(workingScreen))
+    }
+
+    @Test
+    fun detectInteractiveOverlay_ignoresVoiceCallPromoBannerAboveModelPicker() {
+        val screen = listOf(
+            "  ┃ Talk with Claude out loud · /voice call",
+            "  Select model",
+            "  ❯ 1. Default (recommended)",
+            "    2. Sonnet",
+            "    3. Opus",
+            "  Enter to confirm · Esc to exit"
+        )
+        val overlay = CliTuiParser.detectInteractiveOverlay(screen)
+        assertNotNull(overlay)
+        assertEquals("Select model", overlay!!.title)
+        assertEquals(3, overlay.options.size)
     }
 }

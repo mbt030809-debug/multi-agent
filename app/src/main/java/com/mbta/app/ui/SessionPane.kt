@@ -926,7 +926,7 @@ fun SessionPane(
 
             // 로컬 CLI 세션 진입 시 백그라운드 인터랙티브 TUI(PTY)를 즉시 기동해
             // / 자동완성·/config·/model 등 CLI 본체 기능을 앱 UI 위에 바로 덧씌운다
-            LaunchedEffect(session.id, connection?.id, effectiveSkillCwd, isLocalCliSession) {
+            LaunchedEffect(session.id, connection?.id, effectiveSkillCwd, isLocalCliSession, session.selectedModel, session.skipPermissions, connection?.permissionMode) {
                 if (isLocalCliSession && bridgeCliKind != null) {
                     val activeModel = session.selectedModel.ifBlank { connection?.model.orEmpty() }
                     com.mbta.app.terminal.CliPtyBridge.ensureRunning(
@@ -954,6 +954,7 @@ fun SessionPane(
 
             // 백그라운드 TUI에 /config · /model · 도구 승인 등 인터랙티브 메뉴가 열리면 네이티브 앱 UI 카드로 렌더링
             val tuiOverlay = if (isLocalCliSession) com.mbta.app.terminal.CliPtyBridge.overlayMap[session.id] else null
+            var showTuiRawPreview by remember(session.id) { mutableStateOf(false) }
             if (tuiOverlay != null) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -991,7 +992,14 @@ fun SessionPane(
                                 }
                             }
                             TextButton(
+                                onClick = { showTuiRawPreview = !showTuiRawPreview },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(if (showTuiRawPreview) "원문 숨김" else "원문", fontSize = 11.sp)
+                            }
+                            TextButton(
                                 onClick = {
+                                    showTuiRawPreview = false
                                     tuiScope.launch {
                                         com.mbta.app.terminal.CliPtyBridge.sendKey(
                                             session.id,
@@ -1065,8 +1073,32 @@ fun SessionPane(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                        if (showTuiRawPreview) {
+                            val rawText = remember(tuiOverlay) {
+                                com.mbta.app.terminal.CliPtyBridge.currentScreenPreview(session.id)
+                                    .ifEmpty { tuiOverlay.rawLines }
+                                    .joinToString("\n")
+                            }
+                            if (rawText.isNotBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = rawText,
+                                        fontSize = 10.sp,
+                                        lineHeight = 13.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(8.dp)
+                                    )
+                                }
+                            }
+                        }
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             listOf(
@@ -1074,6 +1106,7 @@ fun SessionPane(
                                 "↓" to com.mbta.app.terminal.CliPtyBridge.TuiKey.DOWN,
                                 "←" to com.mbta.app.terminal.CliPtyBridge.TuiKey.LEFT,
                                 "→" to com.mbta.app.terminal.CliPtyBridge.TuiKey.RIGHT,
+                                "Tab" to com.mbta.app.terminal.CliPtyBridge.TuiKey.TAB,
                                 "Space" to com.mbta.app.terminal.CliPtyBridge.TuiKey.SPACE,
                                 "Enter" to com.mbta.app.terminal.CliPtyBridge.TuiKey.ENTER
                             ).forEach { (label, key) ->
