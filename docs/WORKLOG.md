@@ -6,6 +6,10 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-19 (0.8.72-test348, versionCode 475)
+
+- `terminal/CliPtyBridge.kt`: `TerminalSession`이 `args[0]`을 `argv[0]`으로 전달하는 Termux JNI 규격 때문에 `launchCmd.drop(1)`로 넘겼을 때 `bash`가 `-c`를 프로그램명으로 해석해 `-c: exec "$@": No such file or directory (code 127)` 오류가 발생하던 문제 수정 — `launchCmd.toTypedArray()`로 `argv[0]`을 포함해 전달.
+
 ## 2026-12-19 (0.8.72-test347, versionCode 474)
 
 - `ui/SettingsScreen.kt`: 설정 화면 5개 섹션(`자주 쓰는 도구`·`AI 연결`·`AI 규칙 · 스킬`·`화면 · 대화 표시`·`시스템 · 고급`)을 공통 접이식 카드(`SettingsSectionCard`)로 전면 통일 — 카드 바깥에 분리되어 있던 제목(`SettingsSectionHeader`)과 제목 클릭 접힘(`AI 연결`)을 제거하고, 모든 섹션 제목을 카드 헤더 내부에 `primary` 강조 색·굵은 글씨로 배치해 일관되게 카드로 접고 펼치도록 개선.

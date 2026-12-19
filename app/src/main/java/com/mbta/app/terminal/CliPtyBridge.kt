@@ -148,7 +148,7 @@ object CliPtyBridge {
             val s = TerminalSession(
                 launchCmd.first(),
                 workDir,
-                launchCmd.drop(1).toTypedArray(),
+                launchCmd.toTypedArray(),
                 envArray,
                 TRANSCRIPT_ROWS,
                 client
