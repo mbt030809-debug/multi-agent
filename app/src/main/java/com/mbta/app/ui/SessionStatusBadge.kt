@@ -130,7 +130,7 @@ internal fun SessionStatusBadge(
     val hasQuestion = remember(last?.id, last?.content, isWorking, ignored, webQuestion) {
         hasPendingQuestion(sess, isWorking, webQuestion)
     }
-    SessionBadgeIcon(sessionBadgeKind(isWorking, last?.isError == true, hasQuestion, unreadDone))
+    SessionBadgeIcon(sessionBadgeKind(isWorking, LimitedConnections.has(sess.connectionId), hasQuestion, unreadDone))
 }
 
 /** 세션·오케 공통 상태 마크: 진행중(회전 화살표) / 오류(!) / 질문(?) / 완료(v) / 대기(달) */
@@ -147,7 +147,7 @@ internal fun SessionBadgeIcon(kind: SessionBadgeKind) {
             // 화살촉이 반시계 방향이므로 반대로 회전
             StatusIcon("진행 중", AppStatusColors.Running, SpinnerMark, rotation = -rot)
         }
-        SessionBadgeKind.ERROR -> StatusIcon("오류", AppStatusColors.Error, ExclaimMark)
+        SessionBadgeKind.ERROR -> StatusIcon("한도 소진", AppStatusColors.Error, ExclaimMark)
         SessionBadgeKind.QUESTION -> StatusIcon("질문", AppStatusColors.Warning, QuestionMark)
         SessionBadgeKind.DONE_NEW -> StatusIcon("완료(새 결과)", AppStatusColors.Success, CheckMark)
         SessionBadgeKind.IDLE -> StatusIcon("확인함·대기", AppStatusColors.Idle, MoonMark)
@@ -162,17 +162,16 @@ internal fun OrchFolderStatusBadge(
     unreadDone: Boolean,
     webQuestion: Boolean,
     v2Working: Boolean = false,
-    v2Error: Boolean = false,
     v2Question: Boolean = false,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     QuestionDismissals.load(context)
     val last = folderMain?.messages?.lastOrNull()
     val isWorking = v2Working || (folderMain != null && isSessionWorking(folderMain, sending))
-    val isError = v2Error || last?.isError == true
+    val limitHit = folderMain != null && LimitedConnections.has(folderMain.connectionId)
     val ignored = last != null && QuestionDismissals.contains(last.id)
     val hasQuestion = v2Question || (folderMain != null && !ignored && hasPendingQuestion(folderMain, isWorking, webQuestion))
-    SessionBadgeIcon(sessionBadgeKind(isWorking, isError, hasQuestion, unreadDone))
+    SessionBadgeIcon(sessionBadgeKind(isWorking, limitHit, hasQuestion, unreadDone))
 }
 
 /**
@@ -188,12 +187,12 @@ internal fun FolderStatusBadge(
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     QuestionDismissals.load(context)
-    val colors = remember(sessions, sendingMap.toMap(), unreadDoneSessions.toMap(), webQuestionMap.keys.toSet()) {
+    val colors = remember(sessions, sendingMap.toMap(), unreadDoneSessions.toMap(), webQuestionMap.keys.toSet(), LimitedConnections.ids.keys.toSet()) {
         val kinds = sessions.map { sess ->
             val last = sess.messages.lastOrNull()
             val isWorking = isSessionWorking(sess, sendingMap[sess.id] == true)
             val hasQ = hasPendingQuestion(sess, isWorking, sess.id in webQuestionMap)
-            sessionBadgeKind(isWorking, last?.isError == true, hasQ, unreadDoneSessions[sess.id] == true)
+            sessionBadgeKind(isWorking, LimitedConnections.has(sess.connectionId), hasQ, unreadDoneSessions[sess.id] == true)
         }
         // 작업 중: 파랑 · 질문: 노랑 · 오류: 빨강 · 완료 미읽음: 초록 (작업 중이 있으면 초록은 올리지 않음)
         folderGroupKinds(kinds).mapNotNull { k ->

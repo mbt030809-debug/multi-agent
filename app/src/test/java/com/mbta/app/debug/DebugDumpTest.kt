@@ -89,9 +89,9 @@ class DebugDumpTest {
     }
 
     @Test
-    fun 오류로_끝난_서브는_ERROR() {
+    fun 답이_오류여도_한도가_남았으면_느낌표가_아니다() {
         val d = buildDump(input(listOf(main(), sub("sub00001", ChatMessage("m4", MessageRole.ASSISTANT, "x", isError = true)))))
         val s = d["sessions"]!!.jsonArray.map { it.jsonObject }.first { it["id"]!!.jsonPrimitive.content == "sub00001" }
-        assertEquals("ERROR", s["badge"]!!.jsonPrimitive.content)
+        org.junit.Assert.assertNotEquals("ERROR", s["badge"]!!.jsonPrimitive.content)
     }
 }

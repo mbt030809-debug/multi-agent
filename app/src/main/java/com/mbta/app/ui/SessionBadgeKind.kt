@@ -1,6 +1,12 @@
 package com.mbta.app.ui
 
-/** 세션카드·탭 상태 마크의 종류. 위쪽일수록 우선 (완료 미확인이 쉬는 표시에 가려지지 않음) */
+/** 한도가 다 찬 연결. MainScreen 이 사용량 조회 값으로 갱신하고, 마크가 구독함 */
+internal object LimitedConnections {
+    val ids = androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
+    fun has(connectionId: String?): Boolean = connectionId != null && ids[connectionId] == true
+}
+
+/** 세션카드·탭 상태 마크의 종류 (ERROR 는 `!` = 5시간·주간 한도 소진). 위쪽일수록 우선 (완료 미확인이 쉬는 표시에 가려지지 않음) */
 internal enum class SessionBadgeKind { WORKING, ERROR, QUESTION, DONE_NEW, IDLE }
 
 /**
@@ -16,9 +22,9 @@ internal fun folderGroupKinds(kinds: List<SessionBadgeKind>): List<SessionBadgeK
         .filter { k -> k in present && !(k == SessionBadgeKind.DONE_NEW && SessionBadgeKind.WORKING in present) }
 }
 
-internal fun sessionBadgeKind(isWorking: Boolean, isError: Boolean, hasQuestion: Boolean, unreadDone: Boolean): SessionBadgeKind = when {
+internal fun sessionBadgeKind(isWorking: Boolean, limitHit: Boolean, hasQuestion: Boolean, unreadDone: Boolean): SessionBadgeKind = when {
     isWorking -> SessionBadgeKind.WORKING
-    isError -> SessionBadgeKind.ERROR
+    limitHit -> SessionBadgeKind.ERROR
     hasQuestion -> SessionBadgeKind.QUESTION
     unreadDone -> SessionBadgeKind.DONE_NEW
     else -> SessionBadgeKind.IDLE

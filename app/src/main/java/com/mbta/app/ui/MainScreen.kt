@@ -354,6 +354,16 @@ fun MainScreen(
     val activeWorkDir = primarySession?.effectiveWorkDir().orEmpty()
 
     val totalTokensAll = tokenUsageMap.values.sumOf { it.totalTokens }
+    // `!` 마크용: 초기화 시각이 지나면 내려가도록 1분마다 다시 봄
+    LaunchedEffect(tokenUsageMap.toMap()) {
+        while (true) {
+            val now = System.currentTimeMillis()
+            val hit = tokenUsageMap.filterValues { com.mbta.app.model.isLimitHit(it, now) }.keys
+            LimitedConnections.ids.keys.retainAll(hit)
+            hit.forEach { LimitedConnections.ids[it] = true }
+            kotlinx.coroutines.delay(60_000L)
+        }
+    }
 
     fun applyQuotaUpdate(connId: String, pct: Int, lbl: String, reset5: Long = 0L, reset7: Long = 0L) {
         val cur = tokenUsageMap[connId] ?: AgentTokenUsage(panelId = connId)
@@ -1847,7 +1857,6 @@ fun MainScreen(
                                                     }
                                                     val laneKinds = v2Snap?.lanes.orEmpty().map { laneBadgeKind(it.stateName) }
                                                     val v2Working = v2Snap != null && (v2Snap.mainBusy || v2Snap.mergeQueueTaskIds.isNotEmpty() || v2Snap.lanes.any { it.stateName in V2_WORKING_STATES })
-                                                    val v2Error = SessionBadgeKind.ERROR in laneKinds
                                                     val v2Question = SessionBadgeKind.QUESTION in laneKinds
                                                     OrchFolderStatusBadge(
                                                         folderMain = folderMain,
@@ -1855,7 +1864,6 @@ fun MainScreen(
                                                         unreadDone = folderMain != null && unreadDoneSessions[folderMain.id] == true,
                                                         webQuestion = folderMain != null && folderMain.id in webQuestionMap,
                                                         v2Working = v2Working,
-                                                        v2Error = v2Error,
                                                         v2Question = v2Question,
                                                     )
                                                 } else {

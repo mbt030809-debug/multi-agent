@@ -119,10 +119,9 @@ fun buildDump(i: DumpInput): JsonObject = buildJsonObject {
 }
 
 private fun badgeOf(i: DumpInput, s: AgentSession): SessionBadgeKind {
-    val last = s.messages.lastOrNull()
     val working = isSessionWorking(s, s.id in i.sending)
     val q = hasPendingQuestion(s, working, s.id in i.webQuestion)
-    return sessionBadgeKind(working, last?.isError == true, q, s.id in i.unreadDone)
+    return sessionBadgeKind(working, com.mbta.app.ui.LimitedConnections.has(s.connectionId), q, s.id in i.unreadDone)
 }
 
 /** 폴더별 서브 번호(만든 순서 1부터). 메인은 없음 */
