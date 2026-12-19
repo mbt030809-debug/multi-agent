@@ -211,3 +211,11 @@ test('ChatGPT·Gemini: 코드 블록이 있으면 innerText 대신 펜스를 살
   body.innerText = '화면\na2ui\n' + a2uiJson;
   assert.strictEqual(load().plainReplyText(body), '화면\n\n```a2ui\n' + a2uiJson + '\n```');
 });
+
+test('코드 블록: 들여쓰기와 빈 줄을 그대로 두고 머리의 언어 이름은 펜스로 옮김', () => {
+  const code = 'def greet(name):\n    if name:\n\n        return name';
+  const body = el('div', {}, el('p', { text: '예제' }),
+    el('div', {}, el('div', { text: 'Python' }), el('pre', {}, el('code', { inline: true, text: '\n' + code + '\n' }))),
+    el('p', { text: '끝' }));
+  assert.strictEqual(load().rowText(body), '예제\n\n```python\n' + code + '\n```\n\n끝');
+});

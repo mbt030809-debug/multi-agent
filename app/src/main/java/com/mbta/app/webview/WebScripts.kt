@@ -1219,21 +1219,34 @@ internal const val ROW_TEXT_JS = """
         return (node.innerText || '').trim();
     }
     function finishText(joined) {
-        // 블록 경계: 중첩 div가 빈 줄을 만들지 않도록 연속 경계는 하나로 합침 (문단/제목/목록만 빈 줄 유지)
-        var t = joined
-            .replace(/([\u0001\u0002])[ \t]+/g, '$1').replace(/[ \t]+([\u0001\u0002])/g, '$1')
-            .replace(/[\u0001\u0002]*\u0002[\u0001\u0002]*/g, '\n\n')
-            .replace(/\u0001+/g, '\n')
-            .replace(/[ \t]+\n/g, '\n')
-            .replace(/\n[ \t]+/g, '\n')
-            .replace(/\n{3,}/g, '\n\n')
+        // 코드 블록 머리에 보이는 언어 이름(Python 등)은 펜스의 언어로 옮김
+        var labeled = joined
+            .replace(/(^|[\n\u0001\u0002])(Text|text|plaintext|Bash|bash|shell|Shell|sh|JSON|json|Kotlin|kotlin|kt|Python|python|py|JavaScript|Javascript|javascript|js|TypeScript|Typescript|typescript|ts|HTML|html|CSS|css|XML|xml|YAML|yaml|yml|Java|java|SQL|sql|Diff|diff|Markdown|markdown|md)[ \t]*[\n\u0001\u0002]+\x60\x60\x60\n/g,
+                function(m, head, lang) { return head + '\x60\x60\x60' + lang.toLowerCase() + '\n'; });
+        // 코드 블록 안은 들여쓰기와 빈 줄을 그대로 둠
+        var parts = labeled.split(/(\x60\x60\x60[^\n\u0001\u0002\x60]*\n[\s\S]*?\n\x60\x60\x60)/);
+        for (var i = 0; i < parts.length; i++) {
+            if (i % 2 === 1) {
+                parts[i] = parts[i].replace(/[\u0001\u0002]+/g, '\n')
+                    .replace(/^(\x60\x60\x60[^\n]*\n)(?:[ \t]*\n)+/, '$1')
+                    .replace(/(?:\n[ \t]*)+\n\x60\x60\x60$/, '\n\x60\x60\x60');
+                continue;
+            }
+            // 블록 경계: 중첩 div가 빈 줄을 만들지 않도록 연속 경계는 하나로 합침 (문단/제목/목록만 빈 줄 유지)
+            parts[i] = parts[i]
+                .replace(/([\u0001\u0002])[ \t]+/g, '$1').replace(/[ \t]+([\u0001\u0002])/g, '$1')
+                .replace(/[\u0001\u0002]*\u0002[\u0001\u0002]*/g, '\n\n')
+                .replace(/\u0001+/g, '\n')
+                .replace(/[ \t]+\n/g, '\n')
+                .replace(/\n[ \t]+/g, '\n')
+                .replace(/\n{3,}/g, '\n\n');
+        }
+        return parts.join('')
             // 사이트가 코드 블록 머리에 보이는 언어 이름 a2ui (블록 바로 앞이나 첫 줄)를 펜스 언어로
-            .replace(/(^|\n)a2ui[ \t]*\n+```(?:a2ui)?[ \t]*\n/gi, '$1```a2ui\n')
-            .replace(/```(?:a2ui)?[ \t]*\n\s*a2ui[ \t]*\n/gi, '```a2ui\n')
-            .replace(/\n(Text|text|plaintext|bash|shell|sh|json|kotlin|kt|python|py|js|javascript|ts|typescript|html|css|xml|yaml|yml|java|sql|diff|markdown|md)[ \t]*\n+```/g, '\n```')
+            .replace(/(^|\n)a2ui[ \t]*\n+\x60\x60\x60(?:a2ui)?[ \t]*\n/gi, '$1\x60\x60\x60a2ui\n')
+            .replace(/\x60\x60\x60(?:a2ui)?[ \t]*\n\s*a2ui[ \t]*\n/gi, '\x60\x60\x60a2ui\n')
             .trim()
             .replace(/\u0003/g, ' ');
-        return t;
     }
     function rowText(row) {
         var out = [];
