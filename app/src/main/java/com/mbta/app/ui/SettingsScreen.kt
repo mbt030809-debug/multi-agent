@@ -304,14 +304,16 @@ fun SettingsScreen(
                                 val nowMs = System.currentTimeMillis()
                                 aiConns.forEach { conn ->
                                     val u = tokenUsageMap[conn.id]
+                                    val reset5h = u?.quotaResetFiveHourMs ?: 0L
+                                    val resetWeek = u?.quotaResetWeekMs ?: 0L
                                     val rem5h: Int? = u?.quotaPercent?.let { p ->
-                                        if (u.quotaResetFiveHourMs > 0L && nowMs >= u.quotaResetFiveHourMs) 100 else p.coerceIn(0, 100)
+                                        if (reset5h > 0L && nowMs >= reset5h) 100 else p.coerceIn(0, 100)
                                     }
                                     val used5h: Int? = rem5h?.let { (100 - it).coerceIn(0, 100) }
                                     val remWeek: Int? = u?.quotaLabel?.let { lbl ->
-                                        Regex("주간\s*(\d{1,3})%").find(lbl)?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 100)
+                                        Regex("주간\\s*(\\d{1,3})%").find(lbl)?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 100)
                                     }?.let { p ->
-                                        if (u.quotaResetWeekMs > 0L && nowMs >= u.quotaResetWeekMs) 100 else p
+                                        if (resetWeek > 0L && nowMs >= resetWeek) 100 else p
                                     }
                                     val usedWeek: Int? = remWeek?.let { (100 - it).coerceIn(0, 100) }
 
