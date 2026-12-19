@@ -2562,7 +2562,7 @@ private fun ChatBubble(
     if (rawDialogBody != null) {
         val rawText = rawDialogBody.orEmpty()
         val rawPaths = remember(rawText) {
-            val rawUrls = Regex("https?://[^\\s<>)\"'`\\]]+").findAll(rawText).map { it.value.trimEnd('.', ',', ';') }.distinct().toList()
+            val rawUrls = Regex("https?://[^\\s<>)\"'`\\]]+").findAll(rawText).map { trimUrlTail(it.value) }.distinct().toList()
             extractCopyPaths(rawText, rawUrls, limit = 20)
         }
         AlertDialog(
@@ -3030,10 +3030,14 @@ private fun FormattedMessageContent(text: String, isCli: Boolean, fontScale: Flo
     }
 }
 
-private fun extractHttpUrls(text: String): List<String> =
+/** 주소 끝의 문장부호와, CLI 화면에서 서식이 사라져 바로 붙은 조사(`…/device에`)를 떼어냄. `/` 뒤의 한글 경로는 그대로 둠 */
+private fun trimUrlTail(url: String): String =
+    url.trimEnd('.', ',', ';', ':').replace(pathTailHangul, "").trimEnd('.', ',', ';', ':')
+
+internal fun extractHttpUrls(text: String): List<String> =
     Regex("https?://[^\\s<>)\"'`\\]]+")
         .findAll(text)
-        .map { it.value.trimEnd('.', ',', ';', ':') }
+        .map { trimUrlTail(it.value) }
         .distinct()
         .take(10)
         .toList()

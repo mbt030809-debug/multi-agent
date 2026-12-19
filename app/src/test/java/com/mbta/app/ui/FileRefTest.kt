@@ -86,4 +86,16 @@ class FileRefTest {
         // 한글로만 된 마지막 이름은 실제 이름일 수 있어 그대로 둠
         assertEquals("~/storage/downloads/만화", cleanPathTail("~/storage/downloads/만화"))
     }
+
+    @Test
+    fun urlDropsAttachedKoreanParticleButKeepsKoreanPath() {
+        assertEquals(
+            listOf("https://github.com/login/device"),
+            extractHttpUrls("https://github.com/login/device에 직접 들어가세요")
+        )
+        assertEquals(
+            listOf("https://namu.wiki/w/한글"),
+            extractHttpUrls("참고: https://namu.wiki/w/한글")
+        )
+    }
 }
