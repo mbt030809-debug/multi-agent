@@ -113,7 +113,7 @@ object CliTuiParser {
             var blockStart = (footerRawIdx - 22).coerceAtLeast(0)
             for (k in (footerRawIdx - 1) downTo blockStart) {
                 val r = rawTrimmed[k]
-                if (r.startsWith("╭") || r.startsWith("┌") || (r.length >= 12 && BOX_BORDER_REGEX.matches(r))) {
+                if (r.startsWith("╭") || r.startsWith("┌") || ((r.contains('─') || r.contains('━') || r.contains('═')) && r.length >= 12 && BOX_BORDER_REGEX.matches(r))) {
                     // 박스 하단선(╰/└)은 무시하고 상단/구분선에서만 끊음
                     if (!r.startsWith("╰") && !r.startsWith("└")) {
                         blockStart = k
