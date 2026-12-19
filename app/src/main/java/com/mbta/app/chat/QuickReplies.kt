@@ -60,6 +60,7 @@ internal fun parseAskMarker(raw: String, index: Int = 0): DetectedQuestion? {
         val obj = org.json.JSONObject(body)
         val qs = obj.optJSONArray("questions")
         val web = obj.optBoolean("web")
+        val perm = obj.optBoolean("permission", false)
         // 웹 질문 카드는 같은 메시지에서 다음 질문으로 바뀌므로 한 개씩만 다룸. 그 밖의 여러 질문은 앱이 차례로 묻고 답을 모아 한 번에 보냄
         val total = if (qs != null && !web) qs.length().coerceAtLeast(1) else 1
         val step = index.coerceIn(0, total - 1)
@@ -81,7 +82,7 @@ internal fun parseAskMarker(raw: String, index: Int = 0): DetectedQuestion? {
                 (1 until qs.length()).joinToString(" / ") { qs.getJSONObject(it).optString("question") } + ")"
         } else ""
         DetectedQuestion(
-            title = (if (total > 1) "(${step + 1}/$total) " else "") + question + extra, options = opts, isPermission = false, webCard = web,
+            title = (if (total > 1) "(${step + 1}/$total) " else "") + question + extra, options = opts, isPermission = perm, webCard = web,
             multiSelect = first.optBoolean("multiSelect", true), step = step, total = total
         )
     }.getOrNull()

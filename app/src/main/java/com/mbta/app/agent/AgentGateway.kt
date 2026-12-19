@@ -74,7 +74,7 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
             showNotices(notices, listener)
         }
         var shownCard: String? = null
-        val questionWatch = if (request.connection.kind == ConnectionKind.REMOTE_WEB) {
+        val questionWatch = if (request.connection.usesHiddenWebBridge()) {
             launch {
                 delay(QUESTION_FIRST_CHECK_MS)
                 while (true) {

@@ -59,48 +59,69 @@ internal fun HeadlessWebBridge.clickWebActionButtonImpl(key: String, label: Stri
     val isAllowAction = norm == "허용" || norm == "자동 허용" || norm == "항상 허용"
     val candidates = when (norm) {
         "허용", "자동 허용" -> listOf(
-            "자동 허용", "항상 허용", "auto allow", "auto-allow", "always allow", "allow always",
-            "허용", "이번만 허용", "승인", "실행", "allow", "allow once", "approve", "run"
+            "자동 허용", "항상 허용", "자동으로 허용", "auto allow", "auto-allow", "always allow", "allow always",
+            "이번만 허용", "허용", "승인", "실행", "allow once", "allow", "approve", "run"
         )
-        "허용 안 함", "거부" -> listOf("허용 안 함", "거부", "deny", "don't allow", "do not allow", "reject")
-        "항상 허용" -> listOf("항상 허용", "자동 허용", "always allow", "allow always", "auto allow")
+        "허용 안 함", "거부" -> listOf("허용 안 함", "거부", "취소", "안 함", "deny", "don't allow", "do not allow", "reject", "cancel")
+        "항상 허용" -> listOf("항상 허용", "자동 허용", "자동으로 허용", "always allow", "allow always", "auto allow")
         else -> listOf(norm)
     }
     val pairedConfirmJson = if (isAllowAction) {
         org.json.JSONArray(listOf("확인", "계속", "계속 진행", "confirm", "continue", "proceed")).toString()
     } else "[]"
     val denySiblingsJson = org.json.JSONArray(
-        listOf("취소", "거부", "허용 안 함", "안 함", "cancel", "deny", "reject", "decline", "don't allow", "do not allow")
+        listOf("취소", "거부", "허용 안 함", "안 함", "차단", "cancel", "deny", "reject", "decline", "don't allow", "do not allow", "block")
     ).toString()
     val candJson = org.json.JSONArray(candidates).toString()
     val js = """
         (function() {
             try {
                 $DEEP_QUERY_JS
+                $FULL_CLICK_JS
                 var cands = $candJson;
                 var pairedConfirm = $pairedConfirmJson;
                 var denySiblings = $denySiblingsJson;
                 var btns = queryAllDeep('button, [role="button"]');
-                function btnText(el) {
-                    return ((el.innerText || el.textContent || el.getAttribute('aria-label') || '') + '')
+                function cleanBtnText(el) {
+                    try {
+                        var clone = el.cloneNode(true);
+                        var icons = clone.querySelectorAll('mat-icon, .material-icons, .material-symbols-outlined, .material-symbols-rounded, .google-symbols, svg');
+                        for (var x = 0; x < icons.length; x++) icons[x].remove();
+                        var s = ((clone.innerText || clone.textContent || '') + '').replace(/\s+/g, ' ').trim();
+                        if (s) return s.toLowerCase();
+                    } catch(e) {}
+                    return ((el.getAttribute('aria-label') || el.innerText || el.textContent || '') + '')
                         .replace(/\s+/g, ' ').trim().toLowerCase();
+                }
+                function ariaText(el) {
+                    return ((el.getAttribute('aria-label') || '') + '').replace(/\s+/g, ' ').trim().toLowerCase();
                 }
                 function isVisibleBtn(el) {
                     if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
                     var r = el.getBoundingClientRect();
                     return r.width > 0 && r.height > 0;
                 }
-                // 1) 우선순위 순으로 정확한 허용/승인 버튼 클릭 (자동 허용·항상 허용 우선)
+                function matchesCand(t, a, c) {
+                    if (t === c || a === c) return true;
+                    if (c.length >= 2 && t && t.length <= 24 && t.indexOf(c) >= 0) {
+                        if (c === '허용' && (t.indexOf('안 함') >= 0 || t.indexOf('안함') >= 0 || t.indexOf('거부') >= 0)) return false;
+                        if (c === 'allow' && (t.indexOf("don't") >= 0 || t.indexOf('not ') >= 0 || t.indexOf('dis') >= 0)) return false;
+                        return true;
+                    }
+                    return false;
+                }
+                // 1) 우선순위 순으로 허용/승인 버튼 클릭 (자동 허용·항상 허용 우선, 아이콘 텍스트 제외)
                 for (var j = 0; j < cands.length; j++) {
                     var c = cands[j];
                     for (var i = btns.length - 1; i >= 0; i--) {
                         var b = btns[i];
                         if (!isVisibleBtn(b)) continue;
-                        var t = btnText(b);
-                        if (!t || t.length > 40) continue;
-                        if (t === c) {
+                        var t = cleanBtnText(b);
+                        var a = ariaText(b);
+                        if ((!t && !a) || t.length > 40) continue;
+                        if (matchesCand(t, a, c)) {
                             b.scrollIntoView({block: 'center'});
-                            b.click();
+                            fullClick(b);
                             return '1';
                         }
                     }
@@ -110,21 +131,22 @@ internal fun HeadlessWebBridge.clickWebActionButtonImpl(key: String, label: Stri
                     for (var i = btns.length - 1; i >= 0; i--) {
                         var b = btns[i];
                         if (!isVisibleBtn(b)) continue;
-                        var t = btnText(b);
+                        var t = cleanBtnText(b);
                         if (!t || t.length > 40 || pairedConfirm.indexOf(t) < 0) continue;
                         var box = b.parentElement;
                         var hasDeny = false;
-                        for (var depth = 0; depth < 4 && box && !hasDeny; depth++) {
+                        for (var depth = 0; depth < 5 && box && !hasDeny; depth++) {
                             var sibs = box.querySelectorAll('button, [role="button"]');
                             for (var k = 0; k < sibs.length; k++) {
                                 if (sibs[k] === b || !isVisibleBtn(sibs[k])) continue;
-                                if (denySiblings.indexOf(btnText(sibs[k])) >= 0) { hasDeny = true; break; }
+                                var st = cleanBtnText(sibs[k]);
+                                if (denySiblings.indexOf(st) >= 0) { hasDeny = true; break; }
                             }
                             box = box.parentElement;
                         }
                         if (hasDeny) {
                             b.scrollIntoView({block: 'center'});
-                            b.click();
+                            fullClick(b);
                             return '1';
                         }
                     }
@@ -154,13 +176,89 @@ internal fun HeadlessWebBridge.readWebQuestionImpl(key: String, onResult: (Strin
                 $DEEP_QUERY_JS
                 $QUESTION_CARD_JS
                 var card = questionCard();
-                if (!card) return '';
-                return JSON.stringify({
-                    web: true,
-                    question: card.question,
-                    multiSelect: card.multiSelect,
-                    options: card.options.map(function(o) { return { label: o.label, description: o.description }; })
-                });
+                if (card) {
+                    return JSON.stringify({
+                        web: true,
+                        permission: false,
+                        question: card.question,
+                        multiSelect: card.multiSelect,
+                        options: card.options.map(function(o) { return { label: o.label, description: o.description }; })
+                    });
+                }
+                // 일반 웹 권한/승인 카드 감지 (Gemini 웹, Claude 웹 등: 허용/승인/확인 + 거부/취소 버튼 쌍)
+                var btns = queryAllDeep('button, [role="button"]');
+                var allowWords = ['자동 허용', '항상 허용', '자동으로 허용', '이번만 허용', '허용', '승인', '실행', '확인', '계속', '계속 진행',
+                    'auto allow', 'auto-allow', 'always allow', 'allow always', 'allow once', 'allow', 'approve', 'run', 'confirm', 'continue', 'proceed'];
+                var denyWords = ['허용 안 함', '허용안함', '거부', '취소', '안 함', '차단', 'deny', 'reject', 'decline', "don't allow", 'do not allow', 'cancel', 'block'];
+                function cleanLabel(el) {
+                    try {
+                        var clone = el.cloneNode(true);
+                        var icons = clone.querySelectorAll('mat-icon, .material-icons, .material-symbols-outlined, .material-symbols-rounded, .google-symbols, svg');
+                        for (var x = 0; x < icons.length; x++) icons[x].remove();
+                        var s = ((clone.innerText || clone.textContent || '') + '').replace(/\s+/g, ' ').trim();
+                        if (s) return s;
+                    } catch(e) {}
+                    return ((el.getAttribute('aria-label') || el.innerText || el.textContent || '') + '').replace(/\s+/g, ' ').trim();
+                }
+                function isVis(el) {
+                    if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+                    var r = el.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                }
+                function isDeny(t) {
+                    var l = t.toLowerCase();
+                    for (var i = 0; i < denyWords.length; i++) if (l === denyWords[i]) return true;
+                    return false;
+                }
+                function isAllow(t) {
+                    var l = t.toLowerCase();
+                    if (isDeny(t)) return false;
+                    for (var i = 0; i < allowWords.length; i++) {
+                        if (l === allowWords[i]) return true;
+                        if (allowWords[i].length >= 2 && l.length <= 24 && l.indexOf(allowWords[i]) >= 0 && allowWords[i] !== '확인' && allowWords[i] !== '계속') return true;
+                    }
+                    return false;
+                }
+                for (var i = btns.length - 1; i >= 0; i--) {
+                    var b = btns[i];
+                    if (!isVis(b)) continue;
+                    var lbl = cleanLabel(b);
+                    if (!lbl || lbl.length > 30 || !isAllow(lbl)) continue;
+                    var box = b.parentElement;
+                    for (var d = 0; d < 5 && box && box !== document.body && box.tagName !== 'MAIN'; d++) {
+                        var sibs = Array.prototype.slice.call(box.querySelectorAll('button, [role="button"]')).filter(isVis);
+                        if (sibs.length >= 2 && sibs.length <= 6) {
+                            var labels = [];
+                            var seen = {};
+                            var hasAllowBtn = false, hasDenyBtn = false;
+                            for (var k = 0; k < sibs.length; k++) {
+                                var sl = cleanLabel(sibs[k]);
+                                if (!sl || sl.length > 30 || seen[sl]) continue;
+                                if (isAllow(sl)) hasAllowBtn = true;
+                                if (isDeny(sl)) hasDenyBtn = true;
+                                if (isAllow(sl) || isDeny(sl)) {
+                                    seen[sl] = true;
+                                    labels.push(sl);
+                                }
+                            }
+                            if (hasAllowBtn && hasDenyBtn && labels.length >= 2) {
+                                var rawTxt = ((box.innerText || '') + '').replace(/\s+/g, ' ').trim();
+                                for (var m = 0; m < labels.length; m++) rawTxt = rawTxt.split(labels[m]).join(' ');
+                                rawTxt = rawTxt.replace(/\s+/g, ' ').trim();
+                                var qTitle = rawTxt.length >= 4 ? rawTxt.slice(0, 180) : '웹 권한 승인 요청';
+                                return JSON.stringify({
+                                    web: true,
+                                    permission: true,
+                                    question: qTitle,
+                                    multiSelect: false,
+                                    options: labels.map(function(x) { return { label: x, description: '' }; })
+                                });
+                            }
+                        }
+                        box = box.parentElement;
+                    }
+                }
+                return '';
             } catch(e) { return ''; }
         })();
     """.trimIndent()

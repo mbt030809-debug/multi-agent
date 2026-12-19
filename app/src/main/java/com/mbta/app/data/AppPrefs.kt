@@ -130,11 +130,21 @@ object AppPrefs {
             .putString("orch_v2_worker_model_$slot", model.trim()).apply()
     }
 
+    fun getOrchV2WorkerEffort(context: Context, slot: String): String =
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
+            .getString("orch_v2_worker_effort_$slot", "").orEmpty()
+
+    fun setOrchV2WorkerEffort(context: Context, slot: String, effort: String) {
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit()
+            .putString("orch_v2_worker_effort_$slot", effort.trim()).apply()
+    }
+
     fun clearOrchV2WorkerOverrides(context: Context) {
         val ed = context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit()
         ORCH_V2_ALL_SLOTS.forEach { slot ->
             ed.remove("orch_v2_worker_conn_$slot")
             ed.remove("orch_v2_worker_model_$slot")
+            ed.remove("orch_v2_worker_effort_$slot")
         }
         ed.apply()
     }

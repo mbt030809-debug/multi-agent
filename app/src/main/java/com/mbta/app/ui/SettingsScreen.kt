@@ -1221,17 +1221,20 @@ fun SettingsScreen(
                                         val enabledConns = remember(connections) { connections.filter { it.enabled } }
                                         val slotDefs = remember {
                                             listOf(
-                                                Triple(com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_TRACK_FAST, "Track A · FAST", "단건·소형 작업 기본"),
-                                                Triple(com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_TRACK_FULL, "Track B · FULL", "병렬·계약 작업 기본"),
-                                                Triple(com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL, "역할 · 구현(impl)", "코드 작성·수정 워커"),
-                                                Triple(com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_VERIFY, "역할 · 검증(verify)", "테스트·디버깅 워커"),
-                                                Triple(com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_RESEARCH, "역할 · 리서치(research)", "분석·조회 워커"),
+                                                Triple(com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER, "라우터", "메시지 분류 전용"),
+                                                Triple(com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_TRACK_FAST, "Track A", "단건·소형 작업 기본"),
+                                                Triple(com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_TRACK_FULL, "Track B", "병렬·계약 작업 기본"),
+                                                Triple(com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL, "구현(impl)", "코드 작성·수정 워커"),
+                                                Triple(com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_VERIFY, "검증(verify)", "테스트·디버깅 워커"),
+                                                Triple(com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_RESEARCH, "리서치", "분석·조회 워커"),
                                             )
                                         }
+                                        var activeSlotIdx by remember { mutableStateOf(0) }
                                         val customizedCount = remember(workerPrefsTick) {
                                             com.mbta.app.data.AppPrefs.ORCH_V2_ALL_SLOTS.count { slot ->
                                                 com.mbta.app.data.AppPrefs.getOrchV2WorkerConnectionId(context, slot).isNotBlank() ||
-                                                    com.mbta.app.data.AppPrefs.getOrchV2WorkerModel(context, slot).isNotBlank()
+                                                    com.mbta.app.data.AppPrefs.getOrchV2WorkerModel(context, slot).isNotBlank() ||
+                                                    com.mbta.app.data.AppPrefs.getOrchV2WorkerEffort(context, slot).isNotBlank()
                                             }
                                         }
                                         Surface(
@@ -1249,7 +1252,7 @@ fun SettingsScreen(
                                                 verticalAlignment = Alignment.CenterVertically,
                                             ) {
                                                 Column(modifier = Modifier.weight(1f)) {
-                                                    Text("워커 모델 설정 (트랙 · 역할별)", fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                                                    Text("워커 모델·Effort 설정 (역할·트랙별)", fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
                                                     Text(
                                                         if (customizedCount == 0) "기본값 · 모든 워커가 폴더 메인 연결·모델을 따름" else "사용자 지정 ${customizedCount}개 슬롯 · 미지정은 메인 따름",
                                                         fontSize = 10.sp,
@@ -1265,83 +1268,77 @@ fun SettingsScreen(
                                             }
                                         }
                                         if (showWorkerModels) {
+                                            val (slot, slotLabel, slotDesc) = slotDefs[activeSlotIdx.coerceIn(slotDefs.indices)]
+                                            val curConnId = remember(slot, workerPrefsTick) {
+                                                com.mbta.app.data.AppPrefs.getOrchV2WorkerConnectionId(context, slot)
+                                            }
+                                            val curConn = enabledConns.find { it.id == curConnId }
+                                            val curModel = remember(slot, workerPrefsTick) {
+                                                com.mbta.app.data.AppPrefs.getOrchV2WorkerModel(context, slot).ifBlank { null }
+                                            }
+                                            val curEffort = remember(slot, workerPrefsTick) {
+                                                com.mbta.app.data.AppPrefs.getOrchV2WorkerEffort(context, slot)
+                                            }
                                             Column(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .padding(top = 4.dp),
                                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                                             ) {
-                                                Text(
-                                                    "우선순위: 역할별 > 트랙별(FAST/FULL) > 폴더 메인 연결·모델(기본)",
-                                                    fontSize = 10.sp,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                                slotDefs.forEach { (slot, label, desc) ->
-                                                    var connId by remember(slot, workerPrefsTick) {
-                                                        mutableStateOf(com.mbta.app.data.AppPrefs.getOrchV2WorkerConnectionId(context, slot))
-                                                    }
-                                                    var modelText by remember(slot, workerPrefsTick) {
-                                                        mutableStateOf(com.mbta.app.data.AppPrefs.getOrchV2WorkerModel(context, slot))
-                                                    }
-                                                    Surface(
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                        shape = RoundedCornerShape(8.dp),
-                                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                                    ) {
-                                                        Column(
-                                                            modifier = Modifier.padding(8.dp),
-                                                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                                                        ) {
-                                                            Row(
-                                                                modifier = Modifier.fillMaxWidth(),
-                                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                                verticalAlignment = Alignment.CenterVertically,
-                                                            ) {
-                                                                Text(label, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                                                                Text(desc, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                                            }
-                                                            Row(
-                                                                modifier = Modifier
-                                                                    .fillMaxWidth()
-                                                                    .horizontalScroll(rememberScrollState()),
-                                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                            ) {
-                                                                FilterChip(
-                                                                    selected = connId.isBlank(),
-                                                                    onClick = {
-                                                                        connId = ""
-                                                                        com.mbta.app.data.AppPrefs.setOrchV2WorkerConnectionId(context, slot, "")
-                                                                        workerPrefsTick++
-                                                                    },
-                                                                    label = { Text("메인 따름", fontSize = 10.5.sp) },
-                                                                )
-                                                                enabledConns.forEach { c ->
-                                                                    FilterChip(
-                                                                        selected = connId == c.id,
-                                                                        onClick = {
-                                                                            connId = c.id
-                                                                            com.mbta.app.data.AppPrefs.setOrchV2WorkerConnectionId(context, slot, c.id)
-                                                                            workerPrefsTick++
-                                                                        },
-                                                                        label = { Text(c.name.ifBlank { c.model.ifBlank { c.id } }, fontSize = 10.5.sp) },
-                                                                    )
-                                                                }
-                                                            }
-                                                            OutlinedTextField(
-                                                                value = modelText,
-                                                                onValueChange = { v ->
-                                                                    modelText = v
-                                                                    com.mbta.app.data.AppPrefs.setOrchV2WorkerModel(context, slot, v)
-                                                                    workerPrefsTick++
-                                                                },
-                                                                label = { Text("모델명 오버라이드 (비우면 연결/메인 모델)", fontSize = 10.sp) },
-                                                                singleLine = true,
-                                                                textStyle = androidx.compose.ui.text.TextStyle(fontSize = 11.5.sp),
-                                                                modifier = Modifier.fillMaxWidth(),
-                                                            )
-                                                        }
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .horizontalScroll(rememberScrollState()),
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    slotDefs.forEachIndexed { idx, (_, lbl, _) ->
+                                                        FilterChip(
+                                                            selected = activeSlotIdx == idx,
+                                                            onClick = { activeSlotIdx = idx },
+                                                            label = { Text(lbl, fontSize = 10.5.sp, maxLines = 1) },
+                                                        )
                                                     }
                                                 }
+                                                Text(
+                                                    "$slotLabel · $slotDesc (미지정 시 메인 따름)",
+                                                    fontSize = 10.5.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                                if (curConn != null) {
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            com.mbta.app.data.AppPrefs.setOrchV2WorkerConnectionId(context, slot, "")
+                                                            com.mbta.app.data.AppPrefs.setOrchV2WorkerModel(context, slot, "")
+                                                            com.mbta.app.data.AppPrefs.setOrchV2WorkerEffort(context, slot, "")
+                                                            workerPrefsTick++
+                                                        },
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    ) {
+                                                        Text("기본값 사용 (메인 따름)", fontSize = 11.sp)
+                                                    }
+                                                }
+                                                AiModelPickerBody(
+                                                    sessionId = "settings_orch_$slot",
+                                                    connections = enabledConns,
+                                                    selectedConn = curConn,
+                                                    selectedModel = curModel,
+                                                    onSelectConn = { c ->
+                                                        com.mbta.app.data.AppPrefs.setOrchV2WorkerConnectionId(context, slot, c.id)
+                                                        com.mbta.app.data.AppPrefs.setOrchV2WorkerModel(context, slot, com.mbta.app.model.initialModelFor(c))
+                                                        com.mbta.app.data.AppPrefs.setOrchV2WorkerEffort(context, slot, "")
+                                                        workerPrefsTick++
+                                                    },
+                                                    onSelectModel = { m ->
+                                                        com.mbta.app.data.AppPrefs.setOrchV2WorkerModel(context, slot, m)
+                                                        workerPrefsTick++
+                                                    },
+                                                    selectedEffort = curEffort,
+                                                    onSelectEffort = { ef ->
+                                                        com.mbta.app.data.AppPrefs.setOrchV2WorkerEffort(context, slot, ef)
+                                                        workerPrefsTick++
+                                                    },
+                                                    maxListHeightDp = 180
+                                                )
                                                 Row(
                                                     modifier = Modifier.fillMaxWidth(),
                                                     horizontalArrangement = Arrangement.End,

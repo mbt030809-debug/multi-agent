@@ -1072,13 +1072,14 @@ fun MainScreen(
     fun setFolderMain(
         folderKey: String,
         conn: AiConnection,
-        model: String
+        model: String,
+        effort: String = ""
     ) {
         val norm = normalizedFolderKey(folderKey)
         if (norm.isBlank()) return
         val existing = findFolderMain(norm)
         if (existing != null) {
-            changeSessionAi(existing.id, conn, model) {
+            changeSessionAi(existing.id, conn, model, effort) {
                 it.copy(mainAiChosen = true)
             }
             return
@@ -1091,6 +1092,7 @@ fun MainScreen(
                 title = "${com.mbta.app.model.folderDisplayName(norm).ifBlank { "폴더" }} 메인창",
                 connectionId = conn.id,
                 selectedModel = model,
+                selectedEffort = effort,
                 workDir = norm,
                 isFolderMain = true,
                 mainAiChosen = true
@@ -2660,27 +2662,35 @@ fun MainScreen(
         val existingMain = findFolderMain(fk)
         val initialMainConn = existingMain?.connectionId?.let { cid -> enabledConnections.find { it.id == cid } }
         val initialMainModel = existingMain?.selectedModel
+        val initialMainEffort = existingMain?.selectedEffort.orEmpty()
         val initRouterCid = com.mbta.app.data.AppPrefs.getOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER)
         val initRouterModel = com.mbta.app.data.AppPrefs.getOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER)
+        val initRouterEffort = com.mbta.app.data.AppPrefs.getOrchV2WorkerEffort(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER)
         val initWorkerCid = com.mbta.app.data.AppPrefs.getOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL)
         val initWorkerModel = com.mbta.app.data.AppPrefs.getOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL)
+        val initWorkerEffort = com.mbta.app.data.AppPrefs.getOrchV2WorkerEffort(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL)
         OrchRoleModelPickerDialog(
             folderLabel = com.mbta.app.model.folderDisplayName(fk).ifBlank { "폴더" },
             sessionId = existingMain?.id ?: "folder_main_$fk",
             connections = enabledConnections,
             initialMainConn = initialMainConn,
             initialMainModel = initialMainModel,
+            initialMainEffort = initialMainEffort,
             initialRouterConn = initRouterCid.takeIf { it.isNotBlank() }?.let { cid -> enabledConnections.find { it.id == cid } },
             initialRouterModel = initRouterModel.takeIf { it.isNotBlank() },
+            initialRouterEffort = initRouterEffort,
             initialWorkerConn = initWorkerCid.takeIf { it.isNotBlank() }?.let { cid -> enabledConnections.find { it.id == cid } },
             initialWorkerModel = initWorkerModel.takeIf { it.isNotBlank() },
+            initialWorkerEffort = initWorkerEffort,
             onConfirm = { sel ->
                 mainPickerFolder = null
-                setFolderMain(fk, sel.mainConn, sel.mainModel)
+                setFolderMain(fk, sel.mainConn, sel.mainModel, sel.mainEffort)
                 com.mbta.app.data.AppPrefs.setOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER, sel.routerConnId)
                 com.mbta.app.data.AppPrefs.setOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER, sel.routerModel)
+                com.mbta.app.data.AppPrefs.setOrchV2WorkerEffort(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER, sel.routerEffort)
                 com.mbta.app.data.AppPrefs.setOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL, sel.workerConnId)
                 com.mbta.app.data.AppPrefs.setOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL, sel.workerModel)
+                com.mbta.app.data.AppPrefs.setOrchV2WorkerEffort(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL, sel.workerEffort)
                 activeFolderKey = fk
             },
             onDismiss = { mainPickerFolder = null }

@@ -796,7 +796,7 @@ private fun A2UiAudioCard(url: String, title: String, fontScale: Float) {
                             }
                             player = mp
                         }.onFailure {
-                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                            openUrlInSamsungInternet(context, url)
                         }
                     }
                 },
@@ -834,7 +834,7 @@ private fun A2UiVideoCard(url: String, title: String, fontScale: Float) {
             Button(
                 onClick = {
                     if (url.isNotBlank()) {
-                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                        openUrlInSamsungInternet(context, url)
                     }
                 },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),

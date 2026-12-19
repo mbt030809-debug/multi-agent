@@ -38,7 +38,7 @@ import com.mbta.app.ui.common.rememberDynamicModels
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AiModelPickerBody(
+internal fun AiModelPickerBody(
     sessionId: String,
     connections: List<AiConnection>,
     selectedConn: AiConnection?,
@@ -142,10 +142,13 @@ private fun isPickerSelectionReady(conn: AiConnection?, model: String?): Boolean
 internal data class OrchRoleModelsSelection(
     val mainConn: AiConnection,
     val mainModel: String,
+    val mainEffort: String = "",
     val routerConnId: String,
     val routerModel: String,
+    val routerEffort: String = "",
     val workerConnId: String,
     val workerModel: String,
+    val workerEffort: String = "",
 )
 
 private enum class OrchRoleTab(val label: String, val hint: String) {
@@ -155,8 +158,8 @@ private enum class OrchRoleTab(val label: String, val hint: String) {
 }
 
 /**
- * 오케 세션 전용 3역할(라우터 / 팀장·디버거 / 워커) 모델 선택창.
- * 각 역할마다 AI 회사(연결) 제한 없이 기존 모델 선택기와 동일한 방식으로 연결·모델을 고른다.
+ * 오케 세션 전용 3역할(라우터 / 팀장·디버거 / 워커) 모델·Effort 선택창.
+ * 각 역할마다 일반 AI 바꾸기와 동일한 통합 AiModelPickerBody 를 사용한다.
  */
 @Composable
 internal fun OrchRoleModelPickerDialog(
@@ -165,20 +168,26 @@ internal fun OrchRoleModelPickerDialog(
     connections: List<AiConnection>,
     initialMainConn: AiConnection?,
     initialMainModel: String?,
+    initialMainEffort: String = "",
     initialRouterConn: AiConnection?,
     initialRouterModel: String?,
+    initialRouterEffort: String = "",
     initialWorkerConn: AiConnection?,
     initialWorkerModel: String?,
+    initialWorkerEffort: String = "",
     onConfirm: (OrchRoleModelsSelection) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var activeTab by remember { mutableStateOf(OrchRoleTab.MAIN) }
     var mainConn by remember { mutableStateOf(initialMainConn) }
     var mainModel by remember { mutableStateOf(initialMainModel) }
+    var mainEffort by remember { mutableStateOf(initialMainEffort) }
     var routerConn by remember { mutableStateOf(initialRouterConn) }
     var routerModel by remember { mutableStateOf(initialRouterModel) }
+    var routerEffort by remember { mutableStateOf(initialRouterEffort) }
     var workerConn by remember { mutableStateOf(initialWorkerConn) }
     var workerModel by remember { mutableStateOf(initialWorkerModel) }
+    var workerEffort by remember { mutableStateOf(initialWorkerEffort) }
 
     val mainReady = isPickerSelectionReady(mainConn, mainModel)
     val routerReady = routerConn == null || isPickerSelectionReady(routerConn, routerModel)
@@ -227,14 +236,16 @@ internal fun OrchRoleModelPickerDialog(
                         connections = connections,
                         selectedConn = mainConn,
                         selectedModel = mainModel,
-                        onSelectConn = { mainConn = it; mainModel = null },
+                        onSelectConn = { mainConn = it; mainModel = null; mainEffort = "" },
                         onSelectModel = { mainModel = it },
-                        maxListHeightDp = 220
+                        selectedEffort = mainEffort,
+                        onSelectEffort = { mainEffort = it },
+                        maxListHeightDp = 200
                     )
                     OrchRoleTab.ROUTER -> {
                         if (routerConn != null) {
                             OutlinedButton(
-                                onClick = { routerConn = null; routerModel = null },
+                                onClick = { routerConn = null; routerModel = null; routerEffort = "" },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text("기본값 사용 (Haiku 라우터)", fontSize = 11.sp)
@@ -245,15 +256,17 @@ internal fun OrchRoleModelPickerDialog(
                             connections = connections,
                             selectedConn = routerConn,
                             selectedModel = routerModel,
-                            onSelectConn = { routerConn = it; routerModel = null },
+                            onSelectConn = { routerConn = it; routerModel = null; routerEffort = "" },
                             onSelectModel = { routerModel = it },
-                            maxListHeightDp = 200
+                            selectedEffort = routerEffort,
+                            onSelectEffort = { routerEffort = it },
+                            maxListHeightDp = 180
                         )
                     }
                     OrchRoleTab.WORKER -> {
                         if (workerConn != null) {
                             OutlinedButton(
-                                onClick = { workerConn = null; workerModel = null },
+                                onClick = { workerConn = null; workerModel = null; workerEffort = "" },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text("기본값 사용 (팀장/기본 워커)", fontSize = 11.sp)
@@ -264,9 +277,11 @@ internal fun OrchRoleModelPickerDialog(
                             connections = connections,
                             selectedConn = workerConn,
                             selectedModel = workerModel,
-                            onSelectConn = { workerConn = it; workerModel = null },
+                            onSelectConn = { workerConn = it; workerModel = null; workerEffort = "" },
                             onSelectModel = { workerModel = it },
-                            maxListHeightDp = 200
+                            selectedEffort = workerEffort,
+                            onSelectEffort = { workerEffort = it },
+                            maxListHeightDp = 180
                         )
                     }
                 }
@@ -281,10 +296,13 @@ internal fun OrchRoleModelPickerDialog(
                         OrchRoleModelsSelection(
                             mainConn = mc,
                             mainModel = mainModel ?: initialModelFor(mc),
+                            mainEffort = mainEffort,
                             routerConnId = routerConn?.id.orEmpty(),
                             routerModel = routerConn?.let { routerModel ?: initialModelFor(it) }.orEmpty(),
+                            routerEffort = if (routerConn != null) routerEffort else "",
                             workerConnId = workerConn?.id.orEmpty(),
                             workerModel = workerConn?.let { workerModel ?: initialModelFor(it) }.orEmpty(),
+                            workerEffort = if (workerConn != null) workerEffort else "",
                         )
                     )
                 }

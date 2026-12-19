@@ -1639,18 +1639,24 @@ fun SessionPane(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     detectedQuestion.options.forEach { choice ->
-                                        val isApprove = choice == "허용" || choice == "항상 허용"
-                                        val isDeny = choice == "허용 안 함" || choice == "거부"
+                                        val lowChoice = choice.trim().lowercase()
+                                        val isDeny = lowChoice in setOf("허용 안 함", "허용안함", "거부", "취소", "안 함", "차단", "deny", "reject", "decline", "don't allow", "do not allow", "cancel", "block")
+                                        val isApprove = !isDeny && (
+                                            lowChoice.contains("허용") || lowChoice.contains("승인") || lowChoice in setOf("실행", "확인", "계속", "계속 진행", "run", "confirm", "continue", "proceed") ||
+                                                lowChoice.contains("allow") || lowChoice.contains("approve")
+                                            )
                                         Surface(
                                             onClick = {
                                                 dismissedQuestionMsgId = questionKey
                                                 expandedQuestionMsgId = null
-                                                if ((isApprove || isDeny) && connection != null && connection.usesHiddenWebBridge()) {
+                                                if ((isApprove || isDeny || detectedQuestion.webCard) && connection != null && connection.usesHiddenWebBridge()) {
                                                     gateway.clickWebActionButton(com.mbta.app.model.webSessionKey(connection.id, session.id), choice) { clicked ->
                                                         if (clicked) {
                                                             android.widget.Toast.makeText(context, "'$choice' 버튼을 클릭했습니다.", android.widget.Toast.LENGTH_SHORT).show()
-                                                        } else {
+                                                        } else if (!detectedQuestion.webCard) {
                                                             onSendMessage(choice)
+                                                        } else {
+                                                            android.widget.Toast.makeText(context, "웹에서 '$choice' 버튼을 찾지 못했습니다.", android.widget.Toast.LENGTH_SHORT).show()
                                                         }
                                                     }
                                                 } else {
@@ -2639,27 +2645,33 @@ private fun ChatBubble(
     }
     when (message.role) {
         MessageRole.SYSTEM -> {
+            val clipboard = LocalClipboardManager.current
+            val sysUrls = remember(message.content) { extractHttpUrls(message.content) }
             Surface(
                 shape = RoundedCornerShape(8.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier.padding(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (message.content.contains("불러오는 중") || message.content.startsWith(HandoffText.PROGRESS_PREFIX)) {
-                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                Column(modifier = Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (message.content.contains("불러오는 중") || message.content.startsWith(HandoffText.PROGRESS_PREFIX)) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        }
+                        Text(
+                            text = message.content,
+                            fontSize = (9.5f * fontScale).sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (showRawButton) {
+                            ActionSquareBadge("R") { openRaw(message) }
+                        }
                     }
-                    Text(
-                        text = message.content,
-                        fontSize = (9.5f * fontScale).sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (showRawButton) {
-                        ActionSquareBadge("R") { openRaw(message) }
+                    if (sysUrls.isNotEmpty()) {
+                        UrlActionCards(urls = sysUrls, clipboard = clipboard)
                     }
                 }
             }
@@ -2711,6 +2723,11 @@ private fun ChatBubble(
                                     fontFamily = if (isCli) FontFamily.Monospace else FontFamily.Default,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
+                            }
+                            val userUrls = remember(shownText) { extractHttpUrls(shownText) }
+                            if (userUrls.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                UrlActionCards(urls = userUrls, clipboard = clipboard)
                             }
                         }
                         Row(
@@ -2862,6 +2879,14 @@ private fun ChatBubble(
                                     section = progressSection,
                                     fontScale = fontScale
                                 )
+                                val progressUrls = remember(cleanBody, progressSection.prefixText) {
+                                    val prefixSet = extractHttpUrls(progressSection.prefixText).toSet()
+                                    extractHttpUrls(cleanBody).filterNot { it in prefixSet }
+                                }
+                                if (progressUrls.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    UrlActionCards(urls = progressUrls, clipboard = clipboard)
+                                }
                             } else if (cleanBody.isNotEmpty()) {
                                 SelectionContainer {
                                     FormattedMessageContent(text = cleanBody, isCli = isCli, fontScale = fontScale, onA2UiAction = onA2UiAction)
@@ -2998,18 +3023,49 @@ private fun FormattedMessageContent(text: String, isCli: Boolean, fontScale: Flo
             }
         }
 
-        val context = LocalContext.current
-        val urls = remember(text) {
-            Regex("https?://[^\\s<>)\"'`\\]]+").findAll(text).map { it.value.trimEnd('.', ',', ';') }.distinct().take(4).toList()
+        val urls = remember(text) { extractHttpUrls(text) }
+        if (urls.isNotEmpty()) {
+            UrlActionCards(urls = urls, clipboard = clipboard)
         }
+    }
+}
+
+private fun extractHttpUrls(text: String): List<String> =
+    Regex("https?://[^\\s<>)\"'`\\]]+")
+        .findAll(text)
+        .map { it.value.trimEnd('.', ',', ';', ':') }
+        .distinct()
+        .take(10)
+        .toList()
+
+internal fun openUrlInSamsungInternet(context: android.content.Context, url: String) {
+    runCatching {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            setPackage("com.sec.android.app.sbrowser")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }.onFailure {
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+}
+
+@Composable
+private fun UrlActionCards(urls: List<String>, clipboard: androidx.compose.ui.platform.ClipboardManager) {
+    val context = LocalContext.current
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         urls.forEach { u ->
             Surface(
                 shape = RoundedCornerShape(6.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f),
-                modifier = Modifier.fillMaxWidth()
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { openUrlInSamsungInternet(context, u) }
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -3022,19 +3078,7 @@ private fun FormattedMessageContent(text: String, isCli: Boolean, fontScale: Flo
                         modifier = Modifier.weight(1f)
                     )
                     ActionSquareBadge("C") { clipboard.setText(AnnotatedString(u)) }
-                    ActionSquareBadge("I") {
-                        runCatching {
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(u)).apply {
-                                setPackage("com.sec.android.app.sbrowser")
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            context.startActivity(intent)
-                        }.onFailure {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                            }
-                        }
-                    }
+                    ActionSquareBadge("I") { openUrlInSamsungInternet(context, u) }
                 }
             }
         }

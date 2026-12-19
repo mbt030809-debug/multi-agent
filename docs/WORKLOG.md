@@ -6,6 +6,12 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-19 (0.8.72-test359, versionCode 486)
+
+- `ui/FolderMainPickerDialog.kt`, `ui/SettingsScreen.kt`, `ui/MainScreen.kt`, `data/AppPrefs.kt`: 오케스트레이터 역할·트랙별 모델 선택에 Effort 선택을 추가하고, `SettingsScreen`의 중복 워커 모델 UI를 `AiModelPickerBody` 한 곳으로 통일.
+- `ui/SessionPane.kt`, `ui/A2UiBlock.kt`: URL 카드의 삼성인터넷 `I` 버튼(`ActionSquareBadge("I")`)을 유지·복구하고, CLI/웹 진행 로그·SYSTEM·USER 메시지까지 URL 카드를 확장(최대 10개)하며 행 전체 클릭 및 A2UI 링크도 삼성인터넷(`com.sec.android.app.sbrowser`)으로 열리도록 통합.
+- `agent/AgentGateway.kt`, `chat/QuickReplies.kt`, `webview/WebQuestionActions.kt`, `ui/SessionPane.kt`: Gemini/Claude/ChatGPT 웹의 권한 승인 카드(허용·자동 허용·항상 허용·거부 등)를 `readWebQuestion` + `questionWatch`로 감지해 앱 내 승인 버튼으로 표시하고, 빨간 방패 자동허용 시 아이콘 텍스트 제거 + `fullClick`으로 실제 클릭되도록 수정.
+
 ## 2026-12-19 (0.8.72-test358, versionCode 485)
 
 - `model/Connections.kt`, `ui/NewSessionDialog.kt`, `ui/SettingsScreen.kt`, `ui/FolderMainPickerDialog.kt`: AI 연결 표시 이름을 `AI이름 (WEB, 계정이름)` / `AI이름 (CLI)` / `AI이름 (API)` 양식으로 설정·세션 추가·AI 바꾸기 전체 통일하고, 각 AI 이름 앞에 `ProviderMarkIcon` 마크를 추가.
