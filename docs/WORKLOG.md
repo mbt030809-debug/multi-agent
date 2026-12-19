@@ -6,6 +6,10 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-19 (0.8.72-test360, versionCode 487)
+
+- `terminal/CliPtyBridge.kt`: Claude Code CLI 시작 시 홈 폴더·새 폴더 신뢰 프롬프트(`This is your home folder... / Yes, I trust this folder`)가 떠서 `No, exit`에 걸리거나 오케스트레이터 메인 답 형식 오류로 진행이 막히던 문제를 `Yes, I trust this folder` 자동 선택·통과 처리로 수정.
+
 ## 2026-12-19 (0.8.72-test359, versionCode 486)
 
 - `ui/FolderMainPickerDialog.kt`, `ui/SettingsScreen.kt`, `ui/MainScreen.kt`, `data/AppPrefs.kt`: 오케스트레이터 역할·트랙별 모델 선택에 Effort 선택을 추가하고, `SettingsScreen`의 중복 워커 모델 UI를 `AiModelPickerBody` 한 곳으로 통일.

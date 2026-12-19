@@ -183,11 +183,19 @@ object CliPtyBridge {
 
         // 최대 15초 동안 인터랙티브 프롬프트 또는 초기 오버레이(신뢰/로그인 안내)가 뜰 때까지 대기
         val startMs = System.currentTimeMillis()
+        var autoTrustedOnce = false
         while (System.currentTimeMillis() - startMs < 15_000L && session.isRunning) {
             delay(200)
             val lines = CliTuiParser.visibleScreenLines(session.emulator)
             val overlay = CliTuiParser.detectInteractiveOverlay(lines)
             if (overlay != null) {
+                if (!autoTrustedOnce && isFolderTrustOverlay(overlay)) {
+                    autoTrustedOnce = true
+                    if (autoAcceptFolderTrust(session, overlay)) {
+                        delay(450)
+                        continue
+                    }
+                }
                 withContext(Dispatchers.Main) {
                     overlayMap[sessionId] = overlay
                     statusMap[sessionId] = "선택 대기"
@@ -275,11 +283,23 @@ object CliPtyBridge {
             managed.busy = true
             withContext(Dispatchers.Main) { statusMap[sessionId] = "응답 생성 중..." }
             try {
-                // 이전에 열린 TUI 메뉴(/config 등)가 남아 있으면 Esc로 먼저 닫아 새 입력이 먹히지 않게 함
-                if (overlayMap.containsKey(sessionId)) {
-                    writeRaw(managed.session, TuiKey.ESC.seq)
-                    delay(180)
-                    withContext(Dispatchers.Main) { overlayMap.remove(sessionId) }
+                // 폴더 신뢰 프롬프트가 남아 있으면 Esc 대신 'Yes, I trust this folder'를 자동 선택해 통과
+                val existingOverlay = overlayMap[sessionId]
+                    ?: CliTuiParser.detectInteractiveOverlay(CliTuiParser.visibleScreenLines(managed.session.emulator))
+                if (existingOverlay != null) {
+                    if (isFolderTrustOverlay(existingOverlay) && autoAcceptFolderTrust(managed.session, existingOverlay)) {
+                        withContext(Dispatchers.Main) { overlayMap.remove(sessionId) }
+                        val trustWaitStart = System.currentTimeMillis()
+                        while (System.currentTimeMillis() - trustWaitStart < 4_000L && managed.session.isRunning) {
+                            delay(180)
+                            if (CliTuiParser.isPromptReady(CliTuiParser.visibleScreenLines(managed.session.emulator))) break
+                        }
+                    } else if (overlayMap.containsKey(sessionId)) {
+                        // 이전에 열린 TUI 메뉴(/config 등)가 남아 있으면 Esc로 먼저 닫아 새 입력이 먹히지 않게 함
+                        writeRaw(managed.session, TuiKey.ESC.seq)
+                        delay(180)
+                        withContext(Dispatchers.Main) { overlayMap.remove(sessionId) }
+                    }
                 }
 
                 val beforeTranscript = CliTuiParser.transcriptText(managed.session.emulator)
@@ -484,5 +504,40 @@ object CliPtyBridge {
     private fun writeRaw(session: TerminalSession, text: String) {
         val bytes = text.toByteArray(Charsets.UTF_8)
         session.write(bytes, 0, bytes.size)
+    }
+
+    private fun isFolderTrustOverlay(overlay: CliTuiParser.TuiInteractiveOverlay): Boolean {
+        val text = (overlay.title + " " + overlay.subtitle + " " + overlay.options.joinToString(" ") { it.label }).lowercase()
+        val hasTrustCue = text.contains("trust this folder") ||
+            text.contains("home folder") ||
+            text.contains("run code without asking") ||
+            text.contains("quick safety check") ||
+            text.contains("do you trust")
+        val hasYesTrustOption = overlay.options.any { opt ->
+            val l = opt.label.lowercase()
+            (l.contains("yes") && (l.contains("trust") || l.contains("proceed") || l.contains("continue"))) ||
+                l.contains("i trust this folder")
+        }
+        return hasTrustCue && hasYesTrustOption
+    }
+
+    private suspend fun autoAcceptFolderTrust(
+        session: TerminalSession,
+        overlay: CliTuiParser.TuiInteractiveOverlay
+    ): Boolean {
+        val targetIdx = overlay.options.indexOfFirst { opt ->
+            val l = opt.label.lowercase()
+            (l.contains("yes") || l.contains("trust")) && !l.contains("no,") && !l.contains("exit")
+        }
+        if (targetIdx < 0) return false
+        val currentIdx = overlay.options.indexOfFirst { it.selected }.coerceAtLeast(0)
+        val delta = targetIdx - currentIdx
+        val key = if (delta >= 0) TuiKey.DOWN.seq else TuiKey.UP.seq
+        repeat(kotlin.math.abs(delta)) {
+            writeRaw(session, key)
+            delay(70)
+        }
+        writeRaw(session, TuiKey.ENTER.seq)
+        return true
     }
 }
