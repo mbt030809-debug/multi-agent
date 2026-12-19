@@ -6,6 +6,10 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-19 (0.8.72-test350, versionCode 477)
+
+- `ui/SettingsScreen.kt`, `ui/MainScreen.kt`: `설정 → 자주 쓰는 도구`에서 `내장 터미널` 항목을 제거하고, 기존 `토큰 사용량` 대신 연결된 각 AI별 5시간·주간 사용량을 1줄 게이지(`5h [바] XX%  w [바] YY%`)로 표시하도록 변경.
+
 ## 2026-12-19 (0.8.72-test349, versionCode 476)
 
 - `terminal/CliPtyBridge.kt`, `ui/SessionPane.kt`, `chat/ChatRunner.kt`, `ui/MainScreen.kt`: TUI↔앱 UI 전면 안정화 — 열린 메뉴 중 `syncSlashPrefix` 입력 간섭·불필요한 `Ctrl+U` 차단, 오버레이 카드에 `Tab` 버튼 및 `원문` 미리보기 토글 추가, 모델/권한 변경 및 세션 삭제·비우기 시 백그라운드 PTY 자동 동기화/정리, `REMOTE_CONTROL`에서 매 턴 `[프로젝트 컨텍스트]` 중복 주입 및 역할 자동 요약용 임시 PTY 생성 제거.

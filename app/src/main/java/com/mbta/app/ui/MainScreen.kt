@@ -1517,6 +1517,7 @@ fun MainScreen(
                     },
                     onLoginConnection = { conn -> loginConnection = conn },
                     totalTokens = totalTokensAll,
+                    tokenUsageMap = tokenUsageMap,
                     onOpenTokenDashboard = { showTokenDashboard = true },
                     onOpenWiki = { showWiki = true },
                     orchV2StatusSummary = remember(orchV2Tick, showSettings) { orchV2Engine.overallStatusSummary() },

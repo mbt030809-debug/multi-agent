@@ -117,6 +117,7 @@ fun SettingsScreen(
     onCheckUpdate: () -> Unit,
     onCopyDiagnostics: () -> Unit = {},
     totalTokens: Long = 0L,
+    tokenUsageMap: Map<String, com.mbta.app.model.AgentTokenUsage> = emptyMap(),
     onOpenTokenDashboard: () -> Unit = {},
     onOpenTerminal: () -> Unit = {},
     onRunTerminalCommand: (String) -> Unit = {},
@@ -241,7 +242,7 @@ fun SettingsScreen(
 
                 SettingsSectionCard(
                     title = "자주 쓰는 도구",
-                    subtitle = "위키 · 토큰 · 내장 터미널 · 자동 컴팩트",
+                    subtitle = "위키 · AI 사용량 · 자동 컴팩트",
                     expanded = showQuickTools,
                     onToggle = { showQuickTools = !showQuickTools }
                 ) {
@@ -277,42 +278,102 @@ fun SettingsScreen(
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("토큰 사용량", fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                                SettingsStatusBadge(com.mbta.app.model.formatTokens(totalTokens), ok = true)
-                            }
-                            OutlinedButton(
-                                onClick = onOpenTokenDashboard,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                modifier = Modifier.height(30.dp)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("대시보드", fontSize = 11.sp)
+                                Text("AI 사용량", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                OutlinedButton(
+                                    onClick = onOpenTokenDashboard,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(28.dp)
+                                ) {
+                                    Text("상세", fontSize = 11.sp)
+                                }
                             }
-                        }
+                            val aiConns = connections.filter { it.enabled && it.kind != ConnectionKind.TERMUX_CLI }
+                            if (aiConns.isEmpty()) {
+                                Text(
+                                    text = "연결된 AI가 없습니다.",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                val nowMs = System.currentTimeMillis()
+                                aiConns.forEach { conn ->
+                                    val u = tokenUsageMap[conn.id]
+                                    val rem5h: Int? = u?.quotaPercent?.let { p ->
+                                        if (u.quotaResetFiveHourMs > 0L && nowMs >= u.quotaResetFiveHourMs) 100 else p.coerceIn(0, 100)
+                                    }
+                                    val used5h: Int? = rem5h?.let { (100 - it).coerceIn(0, 100) }
+                                    val remWeek: Int? = u?.quotaLabel?.let { lbl ->
+                                        Regex("주간\s*(\d{1,3})%").find(lbl)?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 100)
+                                    }?.let { p ->
+                                        if (u.quotaResetWeekMs > 0L && nowMs >= u.quotaResetWeekMs) 100 else p
+                                    }
+                                    val usedWeek: Int? = remWeek?.let { (100 - it).coerceIn(0, 100) }
 
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                                    val color5h = when {
+                                        used5h != null && used5h >= 85 -> MaterialTheme.colorScheme.error
+                                        used5h != null && used5h >= 65 -> com.mbta.app.ui.common.AppStatusColors.Warning
+                                        else -> MaterialTheme.colorScheme.primary
+                                    }
+                                    val colorWeek = when {
+                                        usedWeek != null && usedWeek >= 85 -> MaterialTheme.colorScheme.error
+                                        usedWeek != null && usedWeek >= 65 -> com.mbta.app.ui.common.AppStatusColors.Warning
+                                        else -> MaterialTheme.colorScheme.secondary
+                                    }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            val termReady = remember { com.mbta.app.terminal.TerminalBootstrap.isInstalled(context) }
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("내장 터미널", fontWeight = FontWeight.Medium, fontSize = 13.sp)
-                                SettingsStatusBadge(if (termReady) "준비됨" else "환경 설치 필요", ok = termReady)
-                            }
-                            OutlinedButton(
-                                onClick = onOpenTerminal,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                modifier = Modifier.height(30.dp)
-                            ) {
-                                Text(if (termReady) "새 세션 열기" else "환경 세팅", fontSize = 11.sp)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = conn.labelIn(connections),
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.width(86.dp)
+                                        )
+                                        Text("5h", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        androidx.compose.material3.LinearProgressIndicator(
+                                            progress = { (used5h ?: 0) / 100f },
+                                            color = color5h,
+                                            trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(5.dp)
+                                        )
+                                        Text(
+                                            text = used5h?.let { "${it}%" } ?: "-",
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (used5h != null) color5h else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.width(28.dp)
+                                        )
+                                        Text("w", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        androidx.compose.material3.LinearProgressIndicator(
+                                            progress = { (usedWeek ?: 0) / 100f },
+                                            color = colorWeek,
+                                            trackColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(5.dp)
+                                        )
+                                        Text(
+                                            text = usedWeek?.let { "${it}%" } ?: "-",
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (usedWeek != null) colorWeek else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.width(28.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
 
