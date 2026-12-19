@@ -338,8 +338,12 @@ class ChatRunnerTest {
         f.runner.send(f.session, api, "[A2UI 액션: 병합해]")
         f.runner.send(f.session, api, "[A2UI 액션: 병합해]")
         assertEquals(listOf("다른 글", "[A2UI 액션: 병합해]"), f.state.queuedPromptsMap["s"])
-        f.runner.cancelSessionTask(f.session, api)
-        Unit
+        repeat(3) { i ->
+            until { f.direct.replies.size == i + 1 }
+            f.direct.replies[i].complete(AgentReply("답"))
+        }
+        until { f.state.sendingMap["s"] == false }
+        assertEquals(listOf(action, "다른 글", "[A2UI 액션: 병합해]"), f.direct.requests.map { it.prompt })
     }
 
     @Test
