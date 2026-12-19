@@ -72,6 +72,13 @@ class AgentKeepAliveService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
+        startPending = false
+        // 시작하기 전에 끄라는 요청이 왔으면 foreground 를 건 뒤에 끔
+        if (stopAfterStart) {
+            stopAfterStart = false
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
         runCatching {
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
@@ -155,13 +162,23 @@ class AgentKeepAliveService : Service() {
             }
         }
 
+        /** startForegroundService 를 부르고 아직 startForeground 전 */
+        @Volatile
+        private var startPending = false
+
+        /** 그 사이에 들어온 끄기 요청 */
+        @Volatile
+        private var stopAfterStart = false
+
         fun start(context: Context, status: String) {
             runCatching {
                 val appCtx = context.applicationContext
                 val intent = Intent(appCtx, AgentKeepAliveService::class.java)
                     .putExtra(EXTRA_STATUS, status)
+                stopAfterStart = false
+                startPending = true
                 ContextCompat.startForegroundService(appCtx, intent)
-            }
+            }.onFailure { startPending = false }
         }
 
         fun startHeadlessIdleCompact(context: Context): Boolean {
@@ -171,9 +188,12 @@ class AgentKeepAliveService : Service() {
                 val intent = Intent(appCtx, AgentKeepAliveService::class.java)
                     .putExtra(EXTRA_STATUS, "유휴 세션 백그라운드 자동 컴팩트 중...")
                     .putExtra(EXTRA_HEADLESS_IDLE_COMPACT, true)
+                stopAfterStart = false
+                startPending = true
                 ContextCompat.startForegroundService(appCtx, intent)
                 true
             }.getOrElse { err ->
+                startPending = false
                 Log.e(TAG, "Failed to start headless idle compact foreground service", err)
                 releaseHandoffWakeLock()
                 false
@@ -181,6 +201,11 @@ class AgentKeepAliveService : Service() {
         }
 
         fun stop(context: Context) {
+            // 시작 전에 stopService 하면 ForegroundServiceDidNotStartInTimeException 으로 앱이 죽음
+            if (startPending) {
+                stopAfterStart = true
+                return
+            }
             runCatching {
                 val appCtx = context.applicationContext
                 appCtx.stopService(Intent(appCtx, AgentKeepAliveService::class.java))
