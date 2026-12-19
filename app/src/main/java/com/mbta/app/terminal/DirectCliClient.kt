@@ -150,7 +150,7 @@ object DirectCliClient {
         val ctx = appContext ?: return@withContext emptyList()
         val bin = findBinary("opencode") ?: return@withContext emptyList()
         runCatching {
-            val pb = ProcessBuilder(bin.absolutePath, "models")
+            val pb = ProcessBuilder(wrapForTermuxExec(ctx, listOf(bin.absolutePath, "models")))
                 .directory(TerminalBootstrap.homeDir(ctx).apply { mkdirs() })
             pb.environment().putAll(buildCliEnv(ctx))
             val proc = pb.start()
@@ -382,7 +382,10 @@ object DirectCliClient {
         stdinText: String?,
         kind: String
     ): ExecOutput = withContext(Dispatchers.IO) {
-        val pb = ProcessBuilder(cmd).directory(workDir)
+        val ctx = appContext
+        val launchCmd = if (ctx != null) wrapForTermuxExec(ctx, cmd) else cmd
+        val safeWorkDir = if (workDir.isDirectory) workDir else (ctx?.let { TerminalBootstrap.homeDir(it).apply { mkdirs() } } ?: workDir)
+        val pb = ProcessBuilder(launchCmd).directory(safeWorkDir)
         pb.environment().putAll(env)
         val proc = pb.start()
 
@@ -628,11 +631,70 @@ object DirectCliClient {
         return if (expanded.isDirectory) expanded else home
     }
 
+    /**
+     * Android JVM의 ProcessBuilder는 libtermux-exec LD_PRELOAD가 적용되지 않은 상태에서
+     * 직접 execve()를 호출하므로 `#!/usr/bin/env node` 같은 스크립트 실행 시 ENOENT(error=2)가 발생한다.
+     * 1) 첫 줄 셰뱅(#!)을 `$PREFIX/bin` 기준으로 해석하고,
+     * 2) 내장 bash(네이티브 ELF)의 `exec "$@"`를 통해 실행해 자식 프로세스까지 LD_PRELOAD가 유지되도록 한다.
+     */
+    internal fun resolveShebangCommand(cmd: List<String>, prefixDir: File): List<String> {
+        if (cmd.isEmpty()) return cmd
+        val target = File(cmd[0])
+        if (!target.isFile) return cmd
+        val firstLine = runCatching {
+            target.inputStream().use { ins ->
+                val buf = ByteArray(256)
+                val n = ins.read(buf)
+                if (n <= 2 || buf[0] != '#'.code.toByte() || buf[1] != '!'.code.toByte()) return@use null
+                String(buf, 2, n - 2, Charsets.UTF_8).lineSequence().firstOrNull()?.trim()
+            }
+        }.getOrNull() ?: return cmd
+        if (firstLine.isBlank()) return cmd
+
+        val parts = firstLine.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (parts.isEmpty()) return cmd
+        val interp = parts[0]
+        val arg = parts.getOrNull(1)
+        val prefixBin = File(prefixDir, "bin")
+
+        val resolvedPrefix: List<String> = when {
+            interp == "/usr/bin/env" || interp == "/bin/env" -> {
+                if (!arg.isNullOrBlank()) {
+                    val direct = File(prefixBin, arg)
+                    if (direct.isFile) listOf(direct.absolutePath)
+                    else listOf(File(prefixBin, "env").absolutePath, arg)
+                } else {
+                    listOf(File(prefixBin, "env").absolutePath)
+                }
+            }
+            interp.startsWith("/usr/bin/") || interp.startsWith("/bin/") -> {
+                val base = interp.substringAfterLast('/')
+                val mapped = File(prefixBin, base)
+                val resolvedInterp = if (mapped.isFile) mapped.absolutePath else interp
+                if (!arg.isNullOrBlank()) listOf(resolvedInterp, arg) else listOf(resolvedInterp)
+            }
+            else -> {
+                if (!arg.isNullOrBlank()) listOf(interp, arg) else listOf(interp)
+            }
+        }
+        return resolvedPrefix + cmd
+    }
+
+    private fun wrapForTermuxExec(ctx: Context, cmd: List<String>): List<String> {
+        val resolved = resolveShebangCommand(cmd, TerminalBootstrap.prefixDir(ctx))
+        val bash = TerminalBootstrap.bashFile(ctx)
+        return if (bash.isFile && bash.canExecute()) {
+            listOf(bash.absolutePath, "-c", "exec \"\$@\"", "--") + resolved
+        } else {
+            resolved
+        }
+    }
+
     private fun buildCliEnv(ctx: Context): Map<String, String> {
         val env = TerminalBootstrap.buildEnvironmentMap(ctx).toMutableMap()
         val home = TerminalBootstrap.homeDir(ctx).absolutePath
         val basePath = env["PATH"].orEmpty()
-        env["PATH"] = "$home/.local/bin:$home/.opencode/bin:$home/.npm-global/bin:$home/bin:$basePath"
+        env["PATH"] = "$home/.local/bin:$home/.opencode/bin:$home/.antigravity/bin:$home/.npm-global/bin:$home/bin:$basePath"
         return env
     }
 

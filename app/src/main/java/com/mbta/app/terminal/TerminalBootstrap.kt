@@ -121,8 +121,11 @@ object TerminalBootstrap {
             "EXTERNAL_STORAGE" to "/sdcard",
             "TERMUX_VERSION" to "0.118.0-mbta"
         )
-        val execLib = File(prefix, "lib/libtermux-exec.so")
-        if (execLib.isFile) {
+        val execLib = listOf(
+            File(prefix, "lib/libtermux-exec-ld-preload.so"),
+            File(prefix, "lib/libtermux-exec.so")
+        ).firstOrNull { it.isFile }
+        if (execLib != null) {
             env["LD_PRELOAD"] = execLib.absolutePath
         }
         return env

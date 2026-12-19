@@ -53,4 +53,23 @@ class DirectCliClientTest {
         assertEquals(80, res.inputTokens)
         assertEquals(20, res.outputTokens)
     }
+
+    @Test
+    fun resolveShebangCommand_rewritesUsrBinEnvNodeToPrefixBin() {
+        val tmpRoot = java.nio.file.Files.createTempDirectory("mbta-shebang-test").toFile()
+        try {
+            val prefixBin = java.io.File(tmpRoot, "bin").apply { mkdirs() }
+            val fakeNode = java.io.File(prefixBin, "node").apply { writeText("#!/bin/sh\n") }
+            val fakeClaude = java.io.File(prefixBin, "claude").apply {
+                writeText("#!/usr/bin/env node\nconsole.log(\'ok\')\n")
+            }
+            val resolved = DirectCliClient.resolveShebangCommand(
+                listOf(fakeClaude.absolutePath, "-p", "hi"),
+                tmpRoot
+            )
+            assertEquals(listOf(fakeNode.absolutePath, fakeClaude.absolutePath, "-p", "hi"), resolved)
+        } finally {
+            tmpRoot.deleteRecursively()
+        }
+    }
 }

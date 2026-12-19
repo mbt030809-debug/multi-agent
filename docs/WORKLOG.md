@@ -6,6 +6,10 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-19 (0.8.72-test341, versionCode 468)
+
+- `terminal/DirectCliClient.kt`, `terminal/TerminalBootstrap.kt`: Android JVM `ProcessBuilder`가 `#!/usr/bin/env node` 셰뱅 스크립트(`claude` 등)를 직접 실행할 때 `error=2, No such file or directory`가 발생하던 문제 수정 — 셰뱅을 `$PREFIX/bin`으로 자동 해석하고 내장 `bash -c 'exec "$@"'`로 감싸 실행하며, `LD_PRELOAD`에 `libtermux-exec-ld-preload.so` 우선 탐색 및 `PATH`에 `~/.antigravity/bin` 추가.
+
 ## 2026-12-19 (0.8.72-test340, versionCode 467)
 
 - `ui/SettingsScreen.kt`, `ui/MainScreen.kt`: 설정의 `내장 터미널` 버튼이 별도 오버레이 대신 메인 화면에 실제 `내장 터미널` 새 세션을 생성해 열도록 변경; 각 CLI(`Claude Code`·`Antigravity`·`OpenCode`)의 설치/재설치 버튼을 웹 연결의 `로그인 필요/로그인됨`과 동일한 위치인 `AI 연결` 카드 하위로 통합.
