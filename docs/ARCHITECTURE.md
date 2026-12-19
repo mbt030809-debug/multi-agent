@@ -48,15 +48,12 @@
 | 웹 글자 정리·추출 | `webview/WebTextCleaner.kt`, `HeadlessWebBridge.kt` 의 `ROW_TEXT_JS` (Claude·Claude Code 웹) | `web` | 4 |
 | 연결·모델·effort 규칙 | `model/Connections.kt` | 유지 | - |
 | 모델·effort 선택 화면 | `ui/common/ModelPicker.kt` (`SessionPane`·`LandscapeSidebar` 공통화, `NewSessionDialog.kt` 분리) | 유지 | 5 일부 완료 |
-| 새 리모트 세션의 폰 서버 켜기 (내장 리눅스 bash 직접 실행) | `util/TermuxRemote.kt`, 실행 스크립트 `assets/mbta-rc.sh`, 설정 화면 `ui/PhoneRemoteOption.kt` | 유지 | - |
 | 내장 네이티브 터미널 (`applicationId=com.termux`, `targetSdk=28`, 공식 bootstrap 자동 설치, 멀티 탭, `/sdcard` 접근) | `terminal/TerminalBootstrap.kt`, `terminal/TerminalManager.kt`, 화면 `ui/TerminalScreen.kt` (상단바·사이드바 `>_` 버튼) | 유지 | - |
 | 브릿지 없는 직접 CLI 실행 (Claude Code · OpenCode · Antigravity · Bash) | `terminal/DirectCliClient.kt`, 연결 `network/AiApiClient.kt`·`WorkspaceClient.kt`·`ui/TerminalScreen.kt` 원클릭 설치/실행 바 | 유지 | `DirectCliClientTest` |
 | CLI 대화 PTY·이어가기, Claude 대화 기록(`.jsonl`) 읽기, 화면 메뉴 판독 | `terminal/CliPtyBridge.kt`, `ClaudeTranscript.kt`, `CliTuiParser.kt` | 유지 | `ClaudeTranscriptTest`, `CliTuiParserTest` |
 | 웹의 작업 중 상태 표시 | 읽기 `HeadlessWebBridge` 의 `ACTIVITY_JS`, 표시 `ui/WebActivityBar.kt`, 상태 `ChatRunState.webActivityMap` | 유지 | - |
 | 웹의 질문 카드 | 상태는 `ChatRunState.webQuestionMap` 하나 (대화 글에 저장하지 않음). 보내는 중에는 `agent/AgentGateway`, 그 밖에는 `ui/MainScreen.kt` 의 1초 확인이 읽음. 카드가 있으면 새 글은 `chat/ChatRunner` 가 대기열에 보관. 닫는 것은 사용자의 답·`건너뛰기`뿐 | 유지 | - |
 | 입력창 위 알림 줄의 모양 (연결 끊김·답변 멈춤·질문·권한) | `ui/NoticeBar.kt` — 새 알림 줄도 이것을 씀 | 유지 | - |
-| Antigravity(agy) 리모트 켜기·`재실행`·켜짐 확인 | `assets/mbta-agy.sh` (Claude Code 는 `mbta-rc.sh`), 호출은 `util/TermuxRemote.kt` | 유지 | - |
-| 끊긴 리모트 세션의 `재실행` (같은 폴더·대화로 다시 연결) | 끊김 확인·버튼 `ui/ReconnectBar.kt`, 실행은 `util/TermuxRemote.kt` + `assets/mbta-rc.sh --resume` | 유지 | - |
 | 백그라운드 서비스·알림·업데이트 | `service/`, `util/` | 유지 | - |
 | 개발자 · adb 진단 (상태 덤프·사건 로그·시험 명령, 설정에서 켬, 기본 꺼짐) | `debug/` 패키지(진입 `DebugHook.install` 한 곳). 본 코드와 잇는 얇은 창구는 `util/AppEvents.kt`(사건 알림), `util/AppClock.kt`(시계 주입), `ui/AppProbe.kt`(화면이 내놓는 읽기·동작 창구). Termux 실행기 `scripts/adb_selftest.py`. 설명 `docs/ADB_TEST.md` | 유지 | - |
 | 오케 v2 작업 상태·이벤트 기록·재생·행동 검사 (순수) | `model/orch2/TaskState.kt`, `OrchEvent.kt`, `Transition.kt`, `Replay.kt`, `ActionCheck.kt` | 유지 | S2 (화면 연결 없음) |
