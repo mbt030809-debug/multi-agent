@@ -6,6 +6,11 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-19 (0.8.72-test352, versionCode 479)
+
+- `ui/FolderMainPickerDialog.kt`, `ui/MainScreen.kt`: `AI 바꾸기` 다이얼로그에 Effort 선택 칩(`기본`, `low`, `medium`, `high`, `max`)과 2열 모델·Effort 드롭다운을 추가하고, 선택 결과를 `changeSessionAi`로 저장해 백그라운드 CLI TUI에 즉시 반영되도록 연동.
+- `model/Connections.kt`: Claude Code CLI(`REMOTE_CONTROL`)의 모든 모델(`haiku` 포함)에서 `availableEffortsFor`가 `low/medium/high/max`를 반환하도록 수정.
+
 ## 2026-12-19 (0.8.72-test351, versionCode 478)
 
 - `chat/ChatRunner.kt`, `terminal/CliTuiParser.kt`: 로컬 CLI TUI(`REMOTE_CONTROL`)에 `[A2UI 안내]` 프롬프트 주입을 중단하고, `extractTurnReply`에서 프롬프트 에코(`❯ ...`)와 프로모션 배너(`talk with Claude out loud · /voice call`)를 제거해 답변 본문만 표시.

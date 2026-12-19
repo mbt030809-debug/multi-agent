@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -24,7 +26,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mbta.app.model.AiConnection
+import com.mbta.app.model.availableEffortsFor
 import com.mbta.app.model.availableModelsFor
+import com.mbta.app.model.defaultModelFor
 import com.mbta.app.model.initialModelFor
 import com.mbta.app.model.labelIn
 import com.mbta.app.model.usesHiddenWebBridge
@@ -39,14 +43,25 @@ private fun AiModelPickerBody(
     selectedModel: String?,
     onSelectConn: (AiConnection) -> Unit,
     onSelectModel: (String) -> Unit,
+    selectedEffort: String = "",
+    onSelectEffort: ((String) -> Unit)? = null,
     maxListHeightDp: Int = 280
 ) {
     var menuOpen by remember(selectedConn?.id, sessionId) { mutableStateOf(false) }
     val dyn = selectedConn?.let { rememberDynamicModels(it, sessionId, menuOpen) }
     val models = selectedConn?.let { c -> dyn?.models.orEmpty().ifEmpty { availableModelsFor(c) } }.orEmpty()
     val needsModel = selectedConn != null && (models.isNotEmpty() || selectedConn.usesHiddenWebBridge())
+    val effectiveModel = selectedConn?.let { c ->
+        selectedModel?.ifBlank { c.model.ifBlank { defaultModelFor(c) } }
+            ?: c.model.ifBlank { defaultModelFor(c) }
+    }.orEmpty()
+    val efforts = if (selectedConn != null && onSelectEffort != null) {
+        availableEffortsFor(selectedConn, effectiveModel, models)
+    } else {
+        emptyList()
+    }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        // AI 목록만 스크롤. 모델 버튼은 목록 밖에 두어 항상 보임
+        // AI 목록만 스크롤. 모델·Effort 선택은 목록 밖에 두어 항상 보임
         Column(
             modifier = Modifier.heightIn(max = maxListHeightDp.dp).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -63,12 +78,17 @@ private fun AiModelPickerBody(
         if (selectedConn != null && needsModel) {
             Box {
                 OutlinedButton(onClick = { menuOpen = true }, modifier = Modifier.fillMaxWidth()) {
-                    val label = when (selectedModel) {
+                    val baseLabel = when (selectedModel) {
                         null -> "모델 선택 (필수)"
                         "" -> "웹 기본"
                         else -> selectedModel
                     }
-                    Text("$label ▾", fontSize = 12.sp)
+                    val label = if (selectedEffort.isNotBlank() && efforts.isNotEmpty()) {
+                        "$baseLabel · $selectedEffort"
+                    } else {
+                        baseLabel
+                    }
+                    Text("$label ▾", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 ModelDropdownMenu(
                     expanded = menuOpen,
@@ -79,8 +99,40 @@ private fun AiModelPickerBody(
                     activeModel = selectedModel.orEmpty(),
                     loading = dyn?.loading == true,
                     stale = dyn?.stale == true,
-                    onSelectModel = onSelectModel
+                    onSelectModel = onSelectModel,
+                    efforts = efforts,
+                    activeEffort = selectedEffort,
+                    onSelectEffort = onSelectEffort
                 )
+            }
+        }
+        if (onSelectEffort != null && efforts.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Effort",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 2.dp)
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterChip(
+                        selected = selectedEffort.isBlank(),
+                        onClick = { onSelectEffort("") },
+                        label = { Text("기본", fontSize = 11.sp, maxLines = 1) }
+                    )
+                    efforts.forEach { ef ->
+                        FilterChip(
+                            selected = selectedEffort.equals(ef, ignoreCase = true),
+                            onClick = { onSelectEffort(ef) },
+                            label = { Text(ef, fontSize = 11.sp, maxLines = 1) }
+                        )
+                    }
+                }
             }
         }
     }
@@ -258,11 +310,12 @@ internal fun FolderMainPickerDialog(
     folderLabel: String,
     sessionId: String,
     connections: List<AiConnection>,
-    onConfirm: (AiConnection, String) -> Unit,
+    onConfirm: (AiConnection, String, String) -> Unit,
     onDismiss: () -> Unit,
     title: String = "$folderLabel 메인창 AI 선택",
     initialConn: AiConnection? = null,
     initialModel: String? = null,
+    initialEffort: String = "",
     confirmLabel: String = "시작",
     dismissLabel: String = "취소",
     extraLabel: String? = null,
@@ -270,6 +323,7 @@ internal fun FolderMainPickerDialog(
 ) {
     var picked by remember { mutableStateOf(initialConn) }
     var model by remember { mutableStateOf(initialModel) }
+    var effort by remember { mutableStateOf(initialEffort) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title, fontSize = 15.sp) },
@@ -279,14 +333,16 @@ internal fun FolderMainPickerDialog(
                 connections = connections,
                 selectedConn = picked,
                 selectedModel = model,
-                onSelectConn = { picked = it; model = null },
-                onSelectModel = { model = it }
+                onSelectConn = { picked = it; model = null; effort = "" },
+                onSelectModel = { model = it },
+                selectedEffort = effort,
+                onSelectEffort = { effort = it }
             )
         },
         confirmButton = {
             TextButton(
                 enabled = isPickerSelectionReady(picked, model),
-                onClick = { picked?.let { onConfirm(it, model ?: initialModelFor(it)) } }
+                onClick = { picked?.let { onConfirm(it, model ?: initialModelFor(it), effort) } }
             ) { Text(confirmLabel) }
         },
         dismissButton = {

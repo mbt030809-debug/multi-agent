@@ -1045,13 +1045,20 @@ fun MainScreen(
      * 세션의 AI(연결·모델)를 바꿈. 연결이 바뀌면 예전 AI 의 대화에 이어 붙지 않게 웹 대화 주소·CLI 세션·effort 를 비우고,
      * 새 AI 가 앱 기록을 받지 않는 연결(웹·CLI)이면 다음 전송에 앞 대화 원문을 붙이게 표시함 (API 는 기록을 늘 보내므로 안 붙임)
      */
-    fun changeSessionAi(sessionId: String, conn: AiConnection, model: String, extra: (AgentSession) -> AgentSession = { it }) {
+    fun changeSessionAi(
+        sessionId: String,
+        conn: AiConnection,
+        model: String,
+        effort: String? = null,
+        extra: (AgentSession) -> AgentSession = { it }
+    ) {
         sessionRepo.updateSession(sessionId) {
             val changedAi = it.connectionId != conn.id
+            val nextEffort = effort ?: if (changedAi) "" else it.selectedEffort
             extra(it.copy(
                 connectionId = conn.id,
                 selectedModel = model,
-                selectedEffort = if (changedAi) "" else it.selectedEffort,
+                selectedEffort = nextEffort,
                 webConversationUrl = if (changedAi) "" else it.webConversationUrl,
                 cliSessionId = if (changedAi) "" else it.cliSessionId,
                 carryTranscript = if (changedAi) it.messages.isNotEmpty() && conn.forgetsAppHistory() else it.carryTranscript
@@ -2687,10 +2694,11 @@ fun MainScreen(
             title = "${target.title.trim().ifBlank { "세션" }} AI 바꾸기",
             initialConn = enabledConnections.find { it.id == target.connectionId },
             initialModel = target.selectedModel,
+            initialEffort = target.selectedEffort,
             confirmLabel = "바꾸기",
-            onConfirm = { conn, model ->
+            onConfirm = { conn, model, effort ->
                 aiPickerSessionId = null
-                changeSessionAi(target.id, conn, model)
+                changeSessionAi(target.id, conn, model, effort)
             },
             onDismiss = { aiPickerSessionId = null }
         )

@@ -249,8 +249,8 @@ fun availableEffortsFor(
     }
     return when (connection.kind) {
         ConnectionKind.REMOTE_CONTROL -> {
-            if (urlLower.contains("/claude")) {
-                if (mLower.contains("haiku")) emptyList() else listOf("low", "medium", "high", "max")
+            if (urlLower.contains("/claude") || urlLower.contains("claude.ai")) {
+                listOf("low", "medium", "high", "max")
             } else {
                 emptyList()
             }
