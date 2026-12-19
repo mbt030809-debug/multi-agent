@@ -103,7 +103,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import com.mbta.app.util.TermuxRemote
 import com.mbta.app.agent.AgentGateway
 import com.mbta.app.agent.AgentListener
 import com.mbta.app.agent.WebDiagnostics
@@ -135,10 +134,7 @@ internal fun NewSessionDialog(
     onPickExisting: (AiConnection, com.mbta.app.model.ExternalSessionItem) -> Unit = { _, _ -> },
     /** 세션 전달로 열면 열린 세션 / 새 세션 탭과 전달 방식이 붙음 */
     transfer: TransferUi? = null,
-    onCreate: (title: String, connectionId: String, useWorktree: Boolean, phone: PhoneRemote?, customWorkDir: String, geminiTask: Boolean, isOrch: Boolean) -> Unit,
-    /** 폰에서 서버를 켜는 중이면 true, status 는 진행·실패 안내 */
-    phoneBusy: Boolean = false,
-    phoneStatus: String? = null
+    onCreate: (title: String, connectionId: String, useWorktree: Boolean, customWorkDir: String, geminiTask: Boolean, isOrch: Boolean) -> Unit
 ) {
     var title by remember { mutableStateOf("세션 $defaultIndex") }
     var selectedConnId by remember { mutableStateOf(enabledConnections.firstOrNull()?.id) }
@@ -150,8 +146,6 @@ internal fun NewSessionDialog(
     var openTab by remember { mutableStateOf(transfer?.openTargets?.isNotEmpty() == true) }
     var pickedOpenId by remember { mutableStateOf<String?>(null) }
     val dialogContext = LocalContext.current
-    var phone by remember { mutableStateOf(PhoneRemote.load(dialogContext)) }
-    val offersPhone = false
     val offersBridgeDir = (mainConn?.kind == ConnectionKind.REMOTE_CONTROL || mainConn?.kind == ConnectionKind.TERMUX_CLI)
     val offersGeminiTask = mainConn?.kind == ConnectionKind.GEMINI_WEB
     var geminiTask by remember { mutableStateOf(false) }
@@ -380,11 +374,9 @@ internal fun NewSessionDialog(
     var openPickerFromWarning by remember { mutableStateOf(false) }
 
     fun doCreate() {
-        if (!isOrchMode && offersPhone) phone.save(dialogContext)
         selectedConnId?.let { id ->
                 onCreate(
                     title.trim().ifEmpty { "세션 $defaultIndex" }, id, !isOrchMode && useWorktree,
-                    phone.takeIf { !isOrchMode && offersPhone && it.enabled },
                     if (isOrchMode || offersBridgeDir) bridgeWorkDir else "",
                     !isOrchMode && offersGeminiTask && geminiTask,
                     transfer == null && isOrchMode
@@ -407,7 +399,7 @@ internal fun NewSessionDialog(
                     enabled = if (isOrchMode) {
                         selectedConnId != null && bridgeWorkDir.isNotBlank()
                     } else {
-                        selectedExisting != null || (selectedConnId != null && !phoneBusy && !(offersPhone && phone.enabled && phone.dir.isBlank()))
+                        selectedExisting != null || selectedConnId != null
                     },
                     onClick = {
                         val picked = selectedExisting
@@ -420,7 +412,7 @@ internal fun NewSessionDialog(
                         }
                     }
                 ) {
-                    Text(if (phoneBusy) "서버 켜는 중…" else if (transfer != null) "만들고 전달" else "생성")
+                    Text(if (transfer != null) "만들고 전달" else "생성")
                 }
             }
     }

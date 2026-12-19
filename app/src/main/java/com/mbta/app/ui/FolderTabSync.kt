@@ -54,17 +54,6 @@ internal fun orchFolderMain(folderKey: String?, sessions: List<AgentSession>): A
 }
 
 /**
- * 질문 답을 받은 서브가 끝났을 때 메인에게 자동으로 보내는 글. [failed] 면 막힘·실패로 끝난 것,
- * [merged] 면 앞서 보관한 라운드 결과와 합쳐 한 번에 취합(결과는 보관분에 있어 글에 안 붙임)
- */
-internal fun subAnsweredNote(subTitle: String, result: String, failed: Boolean = false, merged: Boolean = false): String {
-    val head = "$DEFERRED_RESUME_PREFIX$subTitle' 가 질문에 답을 받고 " + if (failed) "막힘·실패로 끝났습니다." else "작업을 마쳤습니다."
-    return if (merged) "$head 보관해 둔 이번 라운드 결과와 합쳐 취합합니다."
-    else head + (if (failed) " 결과를 보고 취합하거나 사용자에게 확인이 필요한 점을 보고하세요." else " 결과를 취합해 남은 작업을 이어서 진행하세요.") +
-        "\n\n[서브 결과]\n${result.take(2500)}"
-}
-
-/**
  * 앱을 켰을 때 처음 열 폴더 메인창의 폴더 키 (없으면 null = 세션 화면).
  * - 저장된 폴더 키가 오케 폴더(메인 AI 를 고른 폴더)면 그 메인창을 다시 연다.
  * - 아니면 세션 화면이 실제로 보일 세션으로 정한다. 저장된 선택이 오케 폴더의 메인이거나 서브면 그 폴더 메인창.

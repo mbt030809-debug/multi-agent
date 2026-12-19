@@ -147,9 +147,6 @@ class ChatRunner(
         sendGeneral(session, conn, textRaw, text)
     }
 
-    /** 대기열에서 이미 꺼낸 글을 보냄 (남은 대기열 뒤로 다시 줄 세우지 않음) */
-    fun sendQueued(session: AgentSession, conn: AiConnection, textRaw: String) = sendInternal(session, conn, textRaw, afterQueue = false)
-
     fun queueOf(sessionId: String): List<String> =
         state.queuedPromptsMap[sessionId] ?: repo.sessions.find { it.id == sessionId }?.queuedPrompts.orEmpty()
 

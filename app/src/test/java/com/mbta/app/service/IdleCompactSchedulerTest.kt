@@ -18,15 +18,6 @@ class IdleCompactSchedulerTest {
     }
 
     @Test
-    fun foregroundHandlerUnregistrationSwitchesDispatchToHeadless() {
-        assertFalse(IdleCompactScheduler.shouldDispatchForeground())
-        IdleCompactScheduler.registerHandler { }
-        assertTrue(IdleCompactScheduler.shouldDispatchForeground())
-        IdleCompactScheduler.registerHandler(null)
-        assertFalse(IdleCompactScheduler.shouldDispatchForeground())
-    }
-
-    @Test
     fun followUpTriggerAppliesRetryBackoffWhenStillDue() {
         val now = 1_000_000L
         assertNull(IdleCompactScheduler.resolveFollowUpTriggerAtMs(null, now))

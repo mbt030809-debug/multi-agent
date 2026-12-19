@@ -123,7 +123,7 @@ interface WebPort {
     fun checkIntervalMs(key: String): Long
 }
 
-/** API·CLI 브리지 (앱에서는 AiApiClient·GitBridgeClient) */
+/** API·CLI 브리지 (앱에서는 AiApiClient·WorkspaceClient) */
 interface DirectPort {
     suspend fun send(request: AgentRequest): AgentReply
     suspend fun progress(sessionId: String): List<String>

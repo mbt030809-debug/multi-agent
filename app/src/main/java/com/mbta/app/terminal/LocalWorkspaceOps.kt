@@ -222,25 +222,6 @@ object LocalWorkspaceOps {
         return true to (mergeOut.ifBlank { "병합 완료" })
     }
 
-    fun removeWorktree(baseCwd: String, worktreePath: String, branch: String): Pair<Boolean, String> {
-        val baseDir = resolvePath(baseCwd)
-        if (!baseDir.isDirectory) return false to "기본 저장소 폴더를 찾을 수 없습니다"
-        var lastOut = ""
-        if (worktreePath.isNotBlank()) {
-            val (code, out) = runGit(baseDir, "worktree", "remove", "--force", worktreePath, timeoutSec = 30L)
-            lastOut = out
-            if (code != 0) {
-                runCatching { File(worktreePath).deleteRecursively() }
-            }
-            runGit(baseDir, "worktree", "prune", timeoutSec = 15L)
-        }
-        if (branch.isNotBlank()) {
-            val (_, out) = runGit(baseDir, "branch", "-D", branch, timeoutSec = 15L)
-            if (out.isNotBlank()) lastOut = out
-        }
-        return true to (lastOut.ifBlank { "Worktree 삭제 완료" })
-    }
-
     fun commit(cwd: String, message: String): Pair<Boolean, String> {
         val dir = resolvePath(cwd)
         if (!dir.isDirectory) return false to "폴더를 찾을 수 없습니다"

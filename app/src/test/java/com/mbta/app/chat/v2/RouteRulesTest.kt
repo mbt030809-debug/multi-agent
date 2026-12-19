@@ -122,28 +122,6 @@ class RouteRulesTest {
     }
 
     @Test
-    fun dispatchFollowsMsgIdOrderWithoutGaps() {
-        assertEquals(listOf(1L, 2L), dispatchableInOrder(listOf(2L, 1L, 3L), setOf(1L, 2L)))
-        assertEquals(emptyList<Long>(), dispatchableInOrder(listOf(1L, 2L), setOf(2L)))
-    }
-
-    @Test
-    fun messageBehindUnfinishedMainMessageOfSameTaskIsHeld() {
-        val later = Incoming(5, "그 다음 추가")
-        assertTrue(heldBehindMain(later, "t1", listOf(3L to "t1")))
-        assertTrue(!heldBehindMain(later, "t2", listOf(3L to "t1")))
-        assertTrue(!heldBehindMain(Incoming(2, "앞"), "t1", listOf(3L to "t1")))
-        assertTrue(!heldBehindMain(later, null, listOf(3L to "t1")))
-    }
-
-    @Test
-    fun routerConcurrencyLimitIsFour() {
-        assertTrue(canStartRouterCall(0))
-        assertTrue(canStartRouterCall(3))
-        assertTrue(!canStartRouterCall(MAX_ROUTER_CONCURRENCY))
-    }
-
-    @Test
     fun routerIsCalledOnlyWhenMainIsBusy() {
         assertEquals(NeedModelAction.CallRouter, whenNeedModel(mainBusy = true))
         assertEquals(NeedModelAction.SendToMain, whenNeedModel(mainBusy = false))

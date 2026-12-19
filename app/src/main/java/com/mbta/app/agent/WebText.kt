@@ -29,32 +29,6 @@ fun lastAskMarkerMatch(text: String): MatchResult? {
 fun lastAskMarkerJson(text: String): String? =
     lastAskMarkerMatch(text)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
 
-/** 실제 유효한 질문 JSON(question/header + options 2개 이상 또는 questions 배열)인지 검증 */
-private fun isValidAskJson(body: String): Boolean = runCatching {
-    val obj = org.json.JSONObject(body)
-    val qs = obj.optJSONArray("questions")
-    val target = if (qs != null && qs.length() > 0) qs.getJSONObject(0) else obj
-    val q = target.optString("question").ifBlank { target.optString("header") }
-    val opts = target.optJSONArray("options")
-    q.isNotBlank() && opts != null && opts.length() >= 2
-}.getOrDefault(false)
-
-/**
- * 서브/AI 응답이 실제로 사용자 질문을 던지고 멈춘 상태인지 판정.
- * - 코드 블록·인라인 코드 안의 문법 예시는 무시
- * - 유효한 질문 JSON이어야 함
- * - 마커 뒤에 긴 본문이나 '[결과] 완료'가 이어지면 설명용 인용으로 보고 질문 대기로 판정하지 않음
- */
-fun hasActiveAskMarker(text: String): Boolean {
-    val match = lastAskMarkerMatch(text) ?: return false
-    val body = match.groupValues.getOrNull(1)?.trim().orEmpty()
-    if (!isValidAskJson(body)) return false
-    val trailing = text.substring(match.range.last + 1).trim()
-    if (trailing.length > 80) return false
-    if (Regex("""(?m)^\s*`?\[결과]\s*완료""").containsMatchIn(trailing)) return false
-    return true
-}
-
 fun stripAskMarker(text: String): String {
     val codes = codeSpanRanges(text)
     val sb = StringBuilder(text.length)

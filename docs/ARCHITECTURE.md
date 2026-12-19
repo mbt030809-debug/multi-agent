@@ -10,7 +10,7 @@
 | 역할 | 지금 | 목표 | 단계 |
 |---|---|---|---|
 | AI에게 보내고 답 받기 (일반·오케 메인·서브·비교) | `agent/AgentGateway.kt` — 모든 요청의 한 통로. 앱 연결은 `agent/AppAgentPorts.kt` | 유지 | 2 완료 |
-| API·CLI 브리지 통신 | `network/AiApiClient.kt`, `network/GitBridgeClient.kt` | 유지 (메시지 전송은 `agent` 만 호출. 사용량·대화 목록·Git 은 화면이 아직 직접 호출) | 3 |
+| API·CLI 브리지 통신 | `network/AiApiClient.kt`, `network/WorkspaceClient.kt` | 유지 (메시지 전송은 `agent` 만 호출. 사용량·대화 목록·Git 은 화면이 아직 직접 호출) | 3 |
 | OpenCode 로컬 브릿지 | 브릿지 `/opencode`(`opencode run --format json`, 세션·모델·대화·목록), 앱 구분 `model/Connections.kt` 의 `bridgeKind()`/`autoDetectConnection`, 전송 `network/AiApiClient.kt` `sendRemoteControl`, 선택지 `ui/SettingsScreen.kt` | 유지 | - |
 | 질문 카드 확인, CLI 진행 확인, 모델·effort 전환 | `agent/AgentGateway.kt` | 유지 | 2 완료 |
 | 질문 표시·진행 줄·대화 주소 판정 (순수 함수) | `agent/WebText.kt` | 유지 | 2 완료 |
@@ -37,7 +37,7 @@
 | 세션 전달 (요약 → 다른 세션에 전달, 원래 대화 유지) | `chat/HandoffRunner.kt`, `chat/HandoffText.kt`, 창은 새 세션 창 + `ui/TransferUi.kt` | 유지 | - |
 | 웹·CLI 에서 다시 읽은 대화를 앱 대화에 반영 | `chat/RemoteMerge.kt`, 읽는 시점은 `ui/MainScreen.kt` | 유지 | - |
 | 가벼운 위키 (주제별 md, 사실마다 출처·시작일, 바뀐 사실은 종료일로 남김, `[[페이지]]` 연결·역링크. Claude CLI 호출에 MCP 도구로 항상 붙음, 기록 뒤 git 커밋·푸시) | `scripts/mbta_wiki_cli.py` 의 `wiki_record`·`wiki_search`·`wiki_read`·`wiki_page`·`wiki_git_sync`·`--wiki-mcp`·`/wiki/*` 경로, 폴더 `MbtA-Vault/wiki/`(`MBTA_WIKI` 로 바꿈) | 유지 | - |
-| 도구 없는 AI 의 위키 읽기·쓰기 (`[[WIKI: 검색어]]`·`[[WIKI+ 페이지 \| 사실 \| 출처]]` 표식) | `chat/WikiLookup.kt`, `ChatRunner` 의 `handleWiki`·안내 글, `ChatEnv.wikiOn`·`wikiSearch`·`wikiRecord`, `GitBridgeClient.wiki*` | 유지 | `WikiLookupTest`, `ChatRunnerTest` |
+| 도구 없는 AI 의 위키 읽기·쓰기 (`[[WIKI: 검색어]]`·`[[WIKI+ 페이지 \| 사실 \| 출처]]` 표식) | `chat/WikiLookup.kt`, `ChatRunner` 의 `handleWiki`·안내 글, `ChatEnv.wikiOn`·`wikiSearch`·`wikiRecord`, `WorkspaceClient.wiki*` | 유지 | `WikiLookupTest`, `ChatRunnerTest` |
 | 위키 화면 (읽기 전용: 검색·목록·페이지·연결 이동) | `ui/WikiDialog.kt`, 설정 데이터 · 사용량 칸 | 유지 | - |
 | 세션 변경·저장 | `data/SessionRepository.kt` (화면은 이 저장소만 호출, 대입·저장 지점 이동 완료) | 유지 | 3-1 완료 |
 | 웹 창 생성·휴면·확인 간격 | `webview/HeadlessWebBridge.kt`, `webview/IdleWebViewPolicy.kt` | `web/pool` | 4 |
@@ -50,7 +50,7 @@
 | 모델·effort 선택 화면 | `ui/common/ModelPicker.kt` (`SessionPane`·`LandscapeSidebar` 공통화, `NewSessionDialog.kt` 분리) | 유지 | 5 일부 완료 |
 | 새 리모트 세션의 폰 서버 켜기 (내장 리눅스 bash 직접 실행) | `util/TermuxRemote.kt`, 실행 스크립트 `assets/mbta-rc.sh`, 설정 화면 `ui/PhoneRemoteOption.kt` | 유지 | - |
 | 내장 네이티브 터미널 (`applicationId=com.termux`, `targetSdk=28`, 공식 bootstrap 자동 설치, 멀티 탭, `/sdcard` 접근) | `terminal/TerminalBootstrap.kt`, `terminal/TerminalManager.kt`, 화면 `ui/TerminalScreen.kt` (상단바·사이드바 `>_` 버튼) | 유지 | - |
-| 브릿지 없는 직접 CLI 실행 (Claude Code · OpenCode · Antigravity · Bash) | `terminal/DirectCliClient.kt`, 연결 `network/AiApiClient.kt`·`GitBridgeClient.kt`·`ui/TerminalScreen.kt` 원클릭 설치/실행 바 | 유지 | `DirectCliClientTest` |
+| 브릿지 없는 직접 CLI 실행 (Claude Code · OpenCode · Antigravity · Bash) | `terminal/DirectCliClient.kt`, 연결 `network/AiApiClient.kt`·`WorkspaceClient.kt`·`ui/TerminalScreen.kt` 원클릭 설치/실행 바 | 유지 | `DirectCliClientTest` |
 | CLI 대화 PTY·이어가기, Claude 대화 기록(`.jsonl`) 읽기, 화면 메뉴 판독 | `terminal/CliPtyBridge.kt`, `ClaudeTranscript.kt`, `CliTuiParser.kt` | 유지 | `ClaudeTranscriptTest`, `CliTuiParserTest` |
 | 웹의 작업 중 상태 표시 | 읽기 `HeadlessWebBridge` 의 `ACTIVITY_JS`, 표시 `ui/WebActivityBar.kt`, 상태 `ChatRunState.webActivityMap` | 유지 | - |
 | 웹의 질문 카드 | 상태는 `ChatRunState.webQuestionMap` 하나 (대화 글에 저장하지 않음). 보내는 중에는 `agent/AgentGateway`, 그 밖에는 `ui/MainScreen.kt` 의 1초 확인이 읽음. 카드가 있으면 새 글은 `chat/ChatRunner` 가 대기열에 보관. 닫는 것은 사용자의 답·`건너뛰기`뿐 | 유지 | - |
@@ -94,7 +94,7 @@
 | 4 (완료) | 진단 3종(`dumpDomDiagnostics`, `dumpSidebarDiagnostics`, `getLogsText`)을 `WebDiagnostics` 인터페이스로 묶고 `AgentGateway.diagnostics()` 로 노출 | `AgentGateway.diagnostics()` |
 
 - 순서는 1 → 2 → 3 입니다. 4 는 아무 때나 해도 됩니다.
-- `GitBridgeClient`·`AiApiClient` 를 화면이 직접 부르는 곳(워크트리·모델 목록·사용량)은 전송 경로가 아니므로 이번 계획에서 제외하고, 단계 1~3 이 끝난 뒤 `ui` 용 얇은 창구를 따로 정합니다.
+- `WorkspaceClient`·`AiApiClient` 를 화면이 직접 부르는 곳(워크트리·모델 목록·사용량)은 전송 경로가 아니므로 이번 계획에서 제외하고, 단계 1~3 이 끝난 뒤 `ui` 용 얇은 창구를 따로 정합니다.
 - 단계마다 가짜 `WebPort` 로 `AgentGatewayTest`·`ChatRunnerTest` 를 먼저 쓰고, 실기기에서 전송·중지·질문 카드·세션 불러오기를 확인합니다.
 
 ## 정리 규칙

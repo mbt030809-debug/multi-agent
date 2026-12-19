@@ -4,7 +4,7 @@ import com.mbta.app.model.orch2.MergeCompleted
 import com.mbta.app.model.orch2.MergeConflictKind
 import com.mbta.app.model.orch2.MergeQueueEntry
 import com.mbta.app.model.orch2.MergeQueueState
-import com.mbta.app.network.GitBridgeClient
+import com.mbta.app.network.WorkspaceClient
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -28,7 +28,7 @@ object BridgeMergePort : MergePort {
         if (branch.isBlank()) {
             return MergePortResult(commitSha = "local", conflictKind = MergeConflictKind.NONE, detail = "로컬 워킹트리 직렬 반영")
         }
-        val (ok, msg) = GitBridgeClient.mergeWorktree(baseCwd = cwd, worktreePath = "", branch = branch, removeAfter = false)
+        val (ok, msg) = WorkspaceClient.mergeWorktree(baseCwd = cwd, worktreePath = "", branch = branch, removeAfter = false)
         return if (ok) {
             MergePortResult(commitSha = branch, conflictKind = MergeConflictKind.NONE, detail = msg)
         } else {

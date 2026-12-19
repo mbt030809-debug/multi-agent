@@ -151,7 +151,7 @@ import com.mbta.app.model.isHiddenWebBridge
 import com.mbta.app.model.readsWebEffort
 import com.mbta.app.model.stripParenEffort
 import com.mbta.app.model.usesHiddenWebBridge
-import com.mbta.app.network.GitBridgeClient
+import com.mbta.app.network.WorkspaceClient
 import com.mbta.app.model.WebQueries
 import com.mbta.app.webview.WebHost
 import androidx.compose.ui.draw.clipToBounds
@@ -159,7 +159,6 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.IntOffset
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
-
 
 internal data class FileRef(val name: String, val url: String?, val path: String?)
 
@@ -1177,16 +1176,16 @@ fun SessionPane(
             }
 
             var cliCommands by remember(connection?.id, bridgeCliKind, effectiveSkillCwd) {
-                mutableStateOf<List<GitBridgeClient.CliCommand>>(emptyList())
+                mutableStateOf<List<WorkspaceClient.CliCommand>>(emptyList())
             }
             LaunchedEffect(connection?.id, bridgeCliKind, effectiveSkillCwd, slashOpen) {
                 if (cliCommands.isEmpty() || slashOpen) {
                     val fetched = if (bridgeCliKind != null) {
-                        GitBridgeClient.fetchCommands(bridgeCliKind, effectiveSkillCwd)
+                        WorkspaceClient.fetchCommands(bridgeCliKind, effectiveSkillCwd)
                     } else {
                         // API·웹 AI 에서도 통합 스킬 목록을 / 팝업에 표시 (전송 시 ChatRunner 가 SKILL.md 본문으로 확장)
-                        GitBridgeClient.fetchGlobalSkills().orEmpty().map {
-                            GitBridgeClient.CliCommand("/${it.name}", it.description, true)
+                        WorkspaceClient.fetchGlobalSkills().orEmpty().map {
+                            WorkspaceClient.CliCommand("/${it.name}", it.description, true)
                         }
                     }
                     cliCommands = fetched
@@ -1294,7 +1293,6 @@ fun SessionPane(
             }
 
             // 작업 폴더 컨텍스트는 항상 자동 적용 (입력창 위 ON/OFF 칩 제거)
-
 
             // 작업 중·압축 중·멈춤 안내는 입력창 위 중복 표시 없이 대화창 내부에서만 표시
 
@@ -1987,7 +1985,7 @@ fun SessionPane(
                                     extra.append("\n[📎 첨부 실패: ${att.name}]")
                                 }
                             } else {
-                                val savedPath = GitBridgeClient.uploadFile(att.name, att.bytes)
+                                val savedPath = WorkspaceClient.uploadFile(att.name, att.bytes)
                                 if (savedPath != null) {
                                     extra.append("\n[📎 첨부: ${att.name}]\n경로: $savedPath")
                                 } else {
@@ -3099,36 +3097,6 @@ private fun UrlActionCards(urls: List<String>, clipboard: androidx.compose.ui.pl
             }
         }
     }
-}
-
-/** 대화창 빈 곳을 눌렀을 때의 빛. 기본 효과(창 전체, 진하기 0.1)의 절반 범위·절반 진하기로 누른 자리에 그림 */
-@Composable
-private fun Modifier.softTapEffect(color: androidx.compose.ui.graphics.Color, onTap: () -> Unit): Modifier {
-    val currentOnTap by androidx.compose.runtime.rememberUpdatedState(onTap)
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-    val progress = remember { androidx.compose.animation.core.Animatable(1f) }
-    var center by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
-    return this
-        .pointerInput(Unit) {
-            detectTapGestures { position ->
-                currentOnTap()
-                center = position
-                scope.launch {
-                    progress.snapTo(0f)
-                    progress.animateTo(1f, androidx.compose.animation.core.tween(300))
-                }
-            }
-        }
-        .drawWithContent {
-            drawContent()
-            val p = progress.value
-            if (p < 1f) {
-                val full = kotlin.math.hypot(size.width, size.height) / 2f
-                clipRect {
-                    drawCircle(color.copy(alpha = 0.05f * (1f - p)), radius = full * 0.5f * (0.4f + 0.6f * p), center = center)
-                }
-            }
-        }
 }
 
 /**

@@ -72,7 +72,7 @@ data class WikiGraph(
     val edges: List<WikiGraphEdge>
 )
 
-object GitBridgeClient {
+object WorkspaceClient {
     const val BASE_URL = com.mbta.app.model.LOCAL_BRIDGE_BASE
     private const val BASE = BASE_URL
     private val json = Json { ignoreUnknownKeys = true }
@@ -169,22 +169,6 @@ object GitBridgeClient {
         removeAfter: Boolean = true
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         return@withContext com.mbta.app.terminal.LocalWorkspaceOps.mergeWorktree(baseCwd, worktreePath, branch, removeAfter)
-    }
-
-    suspend fun removeWorktree(
-        baseCwd: String,
-        worktreePath: String,
-        branch: String
-    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
-        return@withContext com.mbta.app.terminal.LocalWorkspaceOps.removeWorktree(baseCwd, worktreePath, branch)
-    }
-
-    suspend fun commit(cwd: String, message: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
-        return@withContext com.mbta.app.terminal.LocalWorkspaceOps.commit(cwd, message)
-    }
-
-    suspend fun push(cwd: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
-        return@withContext com.mbta.app.terminal.LocalWorkspaceOps.push(cwd)
     }
 
     data class QuotaInfo(
@@ -352,13 +336,4 @@ object GitBridgeClient {
         return@withContext com.mbta.app.terminal.LocalWorkspaceOps.fetchGitDiffNames(cwd, baseRef)
     }
 
-    /** 브리지를 통해 작업 폴더의 `.mbta/plans/<planId>.md` 플랜 파일을 생성/덮어씀 */
-    suspend fun writePlanFile(workDir: String, planId: String, content: String): String? = withContext(Dispatchers.IO) {
-        return@withContext com.mbta.app.terminal.LocalWorkspaceOps.writePlanFile(workDir, planId, content)
-    }
-
-    /** 브리지를 통해 기존 플랜 파일 하단에 구현·평가 섹션을 누적 기록 */
-    suspend fun appendPlanFile(workDir: String, planId: String, heading: String, bodyText: String): Boolean = withContext(Dispatchers.IO) {
-        return@withContext com.mbta.app.terminal.LocalWorkspaceOps.appendPlanFile(workDir, planId, heading, bodyText)
-    }
 }

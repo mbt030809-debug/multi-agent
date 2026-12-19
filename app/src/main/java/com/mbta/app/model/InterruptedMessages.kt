@@ -11,7 +11,6 @@ object InterruptedMessages {
     const val RESTARTED = "⚠️ 앱이 다시 시작되어 작업이 중단되었습니다."
     /** 사용자가 멈췄거나 앱 사정으로 답이 끝나지 못한 것을 뜻하는 안내 문구 (재전송·이어받기 판정이 같이 씀) */
     val stoppedNotices: List<String> = listOf(CANCELLED, REPLACED, RESTARTED)
-    fun isStoppedNotice(text: String): Boolean = stoppedNotices.any { text.contains(it) }
     /** 앱이 다시 켜져도 웹·CLI 의 작업은 계속되므로 중단으로 보지 않고, 답이 읽힐 때까지 두는 상태 */
     const val CHECKING = "⏳ 답 이어받는 중"
 

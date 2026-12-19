@@ -71,11 +71,5 @@ class InterruptedMessagesTest {
         }
     }
 
-    @Test
-    fun stoppedNoticesAreTheOnlyStopMarkers() {
-        assertEquals(listOf(InterruptedMessages.CANCELLED, InterruptedMessages.REPLACED, InterruptedMessages.RESTARTED), InterruptedMessages.stoppedNotices)
-        assertTrue(InterruptedMessages.isStoppedNotice("앞 글\n\n" + InterruptedMessages.RESTARTED))
-        assertFalse(InterruptedMessages.isStoppedNotice(InterruptedMessages.CHECKING))
-    }
 }
 

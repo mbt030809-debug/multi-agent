@@ -23,11 +23,6 @@ class ChatRunState {
         deferredRounds.entries.filter { it.value.mainId == mainId }.map { it.key }.forEach { deferredRounds.remove(it) }
     }
 
-    /** 새 지시가 [subIds] 서브에 다시 일을 줌: 예전 보관분에서 그 서브는 '새 지시로 대체됨'으로 정리 (결과를 섞지 않고 그 라운드는 남은 서브만으로 따로 취합) */
-    fun supersedeDeferred(mainId: String, subIds: Set<String>) {
-        subIds.forEach { settleDeferred(mainId, it, SUPERSEDED_RESULT, failed = false) }
-    }
-
     /**
      * 질문 대기였던 [subId] 가 [result] 로 끝남: 보관한 라운드에 합침. 그 라운드의 대기 서브가 아니면 null.
      * 돌려받은 값이 [DeferredRound.ready] 면 마지막 대기 서브였던 것 → 메인 취합을 한 번 돌림

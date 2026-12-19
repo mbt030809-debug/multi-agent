@@ -48,7 +48,6 @@ object TerminalBootstrap {
     fun homeDir(context: Context): File = File(filesDir(context), "home")
     fun tmpDir(context: Context): File = File(prefixDir(context), "tmp")
     fun bashFile(context: Context): File = File(prefixDir(context), "bin/bash")
-    fun shFile(context: Context): File = File(prefixDir(context), "bin/sh")
 
     /** 공식 bootstrap 이 설치되어 bash 를 실행할 수 있는지 */
     fun isInstalled(context: Context): Boolean {

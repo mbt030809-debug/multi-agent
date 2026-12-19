@@ -228,10 +228,6 @@ fun extractParenEffort(model: String): String =
 fun initialModelFor(connection: AiConnection): String =
     if (connection.usesHiddenWebBridge()) "" else connection.model.ifBlank { defaultModelFor(connection) }
 
-/** 모델을 지정하지 않는 선택지의 이름 */
-fun unsetModelLabel(connection: AiConnection): String =
-    if (connection.usesHiddenWebBridge()) "웹 기본" else "기본"
-
 /**
  * effort가 모델 이름의 "(Low/Medium/High)" 변형으로 표현되는 연결(Antigravity 등)에서,
  * 별도로 고른 effort를 모델 이름에 반영한다. 변형이 없으면 모델을 그대로 돌려준다.

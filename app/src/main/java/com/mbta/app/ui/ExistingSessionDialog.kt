@@ -55,7 +55,7 @@ import com.mbta.app.model.labelIn
 import com.mbta.app.agent.WebDiagnostics
 import com.mbta.app.model.WebQueries
 import com.mbta.app.model.usesHiddenWebBridge
-import com.mbta.app.network.GitBridgeClient
+import com.mbta.app.network.WorkspaceClient
 
 /** 기존 세션 대화 내역 미리보기 (CLI·웹 공통) */
 @Composable
@@ -77,7 +77,7 @@ private fun ExistingSessionPreview(
             }
         } else {
             val bridgeKind = conn.bridgeKind()
-            messages = GitBridgeClient.fetchSessionMessages(bridgeKind, item.id, conn.name)
+            messages = WorkspaceClient.fetchSessionMessages(bridgeKind, item.id, conn.name)
             loading = false
         }
     }
@@ -240,7 +240,7 @@ internal fun ExistingSessionList(
             loading = false
         } else {
             val bridgeKind = conn.bridgeKind()
-            items = GitBridgeClient.fetchBridgeSessions(bridgeKind)
+            items = WorkspaceClient.fetchBridgeSessions(bridgeKind)
             loading = false
         }
     }
@@ -351,66 +351,6 @@ internal fun ExistingSessionList(
             }
         }
     }
-}
-
-@Composable
-internal fun ExistingSessionPickerDialog(
-    enabledConnections: List<AiConnection>,
-    webQueries: WebQueries,
-    webDiagnostics: WebDiagnostics,
-    onDismiss: () -> Unit,
-    onPick: (AiConnection, com.mbta.app.model.ExternalSessionItem) -> Unit
-) {
-    val selectable = enabledConnections.filter {
-        it.usesHiddenWebBridge() || it.kind == ConnectionKind.REMOTE_CONTROL
-    }
-    var selectedConn by remember { mutableStateOf(selectable.firstOrNull()) }
-    var selectedItem by remember(selectedConn?.id) { mutableStateOf<com.mbta.app.model.ExternalSessionItem?>(null) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("기존 세션 불러오기") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (selectable.isEmpty()) {
-                    Text("불러올 연결 없음", fontSize = 13.sp)
-                } else {
-                    if (selectable.size > 1) Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        selectable.forEach { c ->
-                            FilterChip(
-                                selected = c.id == selectedConn?.id,
-                                onClick = { selectedConn = c },
-                                label = { Text(c.labelIn(enabledConnections), fontSize = 11.sp) }
-                            )
-                        }
-                    }
-                    selectedConn?.let { c ->
-                        ExistingSessionList(
-                            conn = c,
-                            webQueries = webQueries,
-                            webDiagnostics = webDiagnostics,
-                            selectedItemId = selectedItem?.id,
-                            onSelect = { _, item -> selectedItem = item }
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                enabled = selectedConn != null && selectedItem != null,
-                onClick = {
-                    val c = selectedConn
-                    val item = selectedItem
-                    if (c != null && item != null) onPick(c, item)
-                }
-            ) { Text("생성") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("닫기") } }
-    )
 }
 
 private fun formatExternalSessionTime(updatedAt: Long, updatedLabel: String): String {

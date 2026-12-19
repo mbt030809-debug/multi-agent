@@ -109,7 +109,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import com.mbta.app.util.TermuxRemote
 import com.mbta.app.agent.AgentGateway
 import com.mbta.app.agent.AgentListener
 import com.mbta.app.agent.AgentReply
@@ -153,7 +152,7 @@ import com.mbta.app.model.shortLabel
 import com.mbta.app.model.forgetsAppHistory
 import com.mbta.app.model.usesHiddenWebBridge
 import com.mbta.app.network.AiApiClient
-import com.mbta.app.network.GitBridgeClient
+import com.mbta.app.network.WorkspaceClient
 import com.mbta.app.util.AppUpdater
 import com.mbta.app.util.UpdateInfo
 import com.mbta.app.agent.WebDiagnostics
@@ -383,7 +382,7 @@ fun MainScreen(
             ConnectionKind.REMOTE_CONTROL -> {
                 val bridgeKind = conn.bridgeKind()
                 scope.launch {
-                    val q = GitBridgeClient.fetchQuota(bridgeKind, force)
+                    val q = WorkspaceClient.fetchQuota(bridgeKind, force)
                     if (q.pct != null) applyQuotaUpdate(conn.id, q.pct, q.label, q.fiveHourResetMs, q.weekResetMs)
                 }
             }
@@ -395,7 +394,7 @@ fun MainScreen(
                 scope.launch {
                     kotlinx.coroutines.delay(8000L)
                     if (tokenUsageMap[conn.id]?.quotaPercent == null) {
-                        val q = GitBridgeClient.fetchQuota("claude", force)
+                        val q = WorkspaceClient.fetchQuota("claude", force)
                         if (q.pct != null) applyQuotaUpdate(conn.id, q.pct, q.label, q.fiveHourResetMs, q.weekResetMs)
                     }
                 }
@@ -488,7 +487,7 @@ fun MainScreen(
 
     suspend fun loadGlobalRulesForSend(): String {
         if (!com.mbta.app.data.AppPrefs.isGlobalRulesEnabled(context)) return ""
-        val fresh = GitBridgeClient.fetchGlobalRules()
+        val fresh = WorkspaceClient.fetchGlobalRules()
         return if (fresh != null) {
             com.mbta.app.data.AppPrefs.setCachedGlobalRules(context, fresh)
             fresh
@@ -643,7 +642,7 @@ fun MainScreen(
             }
         }
     }
-    val orchV2Engine = remember { com.mbta.app.orch.v2.OrchV2Engine(context.filesDir, orchV2Host, gateway, scope, cancelBridge = { GitBridgeClient.cancelSession(it) }) }
+    val orchV2Engine = remember { com.mbta.app.orch.v2.OrchV2Engine(context.filesDir, orchV2Host, gateway, scope, cancelBridge = { WorkspaceClient.cancelSession(it) }) }
     fun cancelV2OpenTasks(folderSessionId: String) {
         orchV2Engine.cancelAll(folderSessionId)
     }
@@ -670,21 +669,21 @@ fun MainScreen(
             override suspend fun insertWhileAnswering(key: String, kind: ConnectionKind, text: String): Boolean =
                 gateway.insertWhileAnswering(key, kind, text)
             override suspend fun cancelBridgeSession(sessionId: String) {
-                GitBridgeClient.cancelSession(sessionId)
+                WorkspaceClient.cancelSession(sessionId)
             }
             override suspend fun fetchProjectRules(cwd: String): String =
-                GitBridgeClient.fetchProjectRules(cwd)
+                WorkspaceClient.fetchProjectRules(cwd)
             override suspend fun fetchGlobalRules(): String = loadGlobalRulesForSend()
             override suspend fun fetchSkillContent(name: String): String =
-                GitBridgeClient.fetchGlobalSkill(name)?.content.orEmpty()
+                WorkspaceClient.fetchGlobalSkill(name)?.content.orEmpty()
             override fun wikiOn(): Boolean = true
             override fun wikiAutoSave(question: String, answer: String) =
                 com.mbta.app.terminal.WikiIngest.autoSave(context.applicationContext, question, answer)
             override suspend fun wikiSearch(query: String): String =
-                GitBridgeClient.wikiSearch(query)?.joinToString("\n") { "${it.page} | ${it.line}" }
+                WorkspaceClient.wikiSearch(query)?.joinToString("\n") { "${it.page} | ${it.line}" }
                     ?: "위키를 읽지 못했습니다 (${com.mbta.app.terminal.WikiLocal.NEEDS_PYTHON})"
             override suspend fun wikiRecord(record: com.mbta.app.chat.WikiLookup.Record): String =
-                GitBridgeClient.wikiRecord(record.page, record.fact, record.source, record.replaces).second
+                WorkspaceClient.wikiRecord(record.page, record.fact, record.source, record.replaces).second
         }
     }
     val chatRunner = remember {
@@ -831,7 +830,7 @@ fun MainScreen(
 
     val handoffEnv = object : HandoffEnv {
         override suspend fun gitSnapshot(dir: String): String {
-            val st = GitBridgeClient.fetchStatus(dir)
+            val st = WorkspaceClient.fetchStatus(dir)
             if (!st.isGit) return ""
             return buildString {
                 append("[현재 Git 상태]\n")
@@ -1036,7 +1035,7 @@ fun MainScreen(
         } else if (!conn.usesHiddenWebBridge() && conn.kind == ConnectionKind.REMOTE_CONTROL) {
             val bridgeKind = conn.bridgeKind()
             scope.launch {
-                val fetched = GitBridgeClient.fetchSessionMessagesWithId(
+                val fetched = WorkspaceClient.fetchSessionMessagesWithId(
                     kind = bridgeKind,
                     sessionId = sess.cliSessionId,
                     agentName = conn.name,
@@ -1359,7 +1358,7 @@ fun MainScreen(
         ) {
             if (sess.cliSessionId.isNotBlank()) {
                 val bridgeKind = conn.bridgeKind()
-                applyFetched(sess.id, GitBridgeClient.fetchSessionMessages(bridgeKind, sess.cliSessionId, conn.name))
+                applyFetched(sess.id, WorkspaceClient.fetchSessionMessages(bridgeKind, sess.cliSessionId, conn.name))
             }
             val afterCli = sessions.find { it.id == sess.id }
             val lastCli = afterCli?.messages?.lastOrNull()
@@ -2637,33 +2636,13 @@ fun MainScreen(
         } else {
             val bridgeKind = conn.bridgeKind()
             scope.launch {
-                applyMessages(GitBridgeClient.fetchSessionMessages(bridgeKind, item.id, conn.name))
+                applyMessages(WorkspaceClient.fetchSessionMessages(bridgeKind, item.id, conn.name))
             }
         }
     }
 
-    var phoneServerJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    var phoneServerStatus by remember { mutableStateOf<String?>(null) }
-    /** 권한을 허용받으면 이어서 할 세션 생성 */
-    var pendingPhoneStart by remember { mutableStateOf<(() -> Unit)?>(null) }
-    val askTermuxPermission = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        val pending = pendingPhoneStart
-        pendingPhoneStart = null
-        when {
-            !granted -> phoneServerStatus = TermuxRemote.PERMISSION_DENIED
-            pending != null -> pending()
-            else -> phoneServerStatus = "권한을 허용했습니다. '생성'을 다시 눌러 주세요."
-        }
-    }
-    // 대화상자를 닫으면 서버 응답을 기다리던 일을 멈춤
     LaunchedEffect(showNewSessionDialog) {
         if (!showNewSessionDialog) {
-            phoneServerJob?.cancel()
-            phoneServerJob = null
-            phoneServerStatus = null
-            pendingPhoneStart = null
             pendingTransfer = null
         }
     }
@@ -2760,9 +2739,7 @@ fun MainScreen(
                 showNewSessionDialog = false
                 showSettings = true
             },
-            phoneBusy = phoneServerJob?.isActive == true,
-            phoneStatus = phoneServerStatus,
-            onCreate = { title, connId, useWorktree, phone, customWorkDir, geminiTask, isOrch ->
+            onCreate = { title, connId, useWorktree, customWorkDir, geminiTask, isOrch ->
                 val conn = enabledConnections.find { it.id == connId } ?: return@NewSessionDialog
                 if (isOrch) {
                     val normDir = normalizedFolderKey(customWorkDir)
@@ -2778,45 +2755,11 @@ fun MainScreen(
                     return@NewSessionDialog
                 }
                 val transfer = pendingTransfer
-                if (phone != null) {
-                    // 서버가 켜진 것을 확인한 뒤에만 세션을 만듦. 폰의 서버에 연결된 새 대화 화면에서 시작
-                    val start: () -> Unit = {
-                        phoneServerStatus = "Termux 에서 서버를 켜는 중입니다…"
-                        phoneServerJob = scope.launch {
-                            TermuxRemote.ensureServer(context, phone.dir.trim(), phone.mode, TermuxRemote.toolOf(conn.endpointUrl)).fold(
-                                onSuccess = { url ->
-                                    val newSess = AgentSession(
-                                        id = "sess_${UUID.randomUUID()}",
-                                        title = title,
-                                        connectionId = conn.id,
-                                        workDir = normalizedFolderKey(phone.dir),
-                                        webConversationUrl = url
-                                    )
-                                    sessionRepo.update { list -> list + newSess }
-                                    // 서버를 기다리는 동안 바꾼 전달 방식을 따름
-                                    openCreated(newSess, pendingTransfer)
-                                    phoneServerJob = null
-                                    showNewSessionDialog = false
-                                },
-                                onFailure = {
-                                    phoneServerJob = null
-                                    phoneServerStatus = it.message
-                                }
-                            )
-                        }
-                    }
-                    if (TermuxRemote.hasPermission(context)) start()
-                    else {
-                        pendingPhoneStart = start
-                        askTermuxPermission.launch(TermuxRemote.PERMISSION)
-                    }
-                    return@NewSessionDialog
-                }
                 showNewSessionDialog = false
                 scope.launch {
                     val baseDir = normalizedFolderKey(customWorkDir)
                     val wtPath = if (useWorktree && baseDir.isNotBlank()) {
-                        GitBridgeClient.createWorktree(baseDir, title) ?: ""
+                        WorkspaceClient.createWorktree(baseDir, title) ?: ""
                     } else ""
                     val newSess = AgentSession(
                         id = "sess_${UUID.randomUUID()}",

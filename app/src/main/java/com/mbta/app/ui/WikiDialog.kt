@@ -67,7 +67,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
-import com.mbta.app.network.GitBridgeClient
+import com.mbta.app.network.WorkspaceClient
 import com.mbta.app.network.WikiGraph
 import com.mbta.app.network.WikiGraphNode
 import com.mbta.app.network.WikiHit
@@ -104,7 +104,7 @@ fun WikiDialog(onDismiss: () -> Unit) {
     var openName by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
-        val loaded = GitBridgeClient.wikiPages()
+        val loaded = WorkspaceClient.wikiPages()
         pages = loaded.orEmpty()
         error = if (loaded == null) "위키를 읽지 못했습니다. ${com.mbta.app.terminal.WikiLocal.NEEDS_PYTHON}" else null
     }
@@ -112,7 +112,7 @@ fun WikiDialog(onDismiss: () -> Unit) {
         if (activeTab == 1 && error == null && graph == null && !graphLoading) {
             graphLoading = true
             graphError = null
-            val loaded = GitBridgeClient.wikiGraph()
+            val loaded = WorkspaceClient.wikiGraph()
             graph = loaded
             if (loaded == null) {
                 graphError = "관계도 데이터를 불러오지 못했습니다."
@@ -123,13 +123,13 @@ fun WikiDialog(onDismiss: () -> Unit) {
     LaunchedEffect(query) {
         if (query.isBlank()) { hits = emptyList(); return@LaunchedEffect }
         delay(300)
-        hits = GitBridgeClient.wikiSearch(query).orEmpty()
+        hits = WorkspaceClient.wikiSearch(query).orEmpty()
     }
     LaunchedEffect(openName) {
         val name = openName ?: run { page = null; pageLoading = false; return@LaunchedEffect }
         page = null
         pageLoading = true
-        val loaded = GitBridgeClient.wikiPage(name)
+        val loaded = WorkspaceClient.wikiPage(name)
         page = loaded
         pageLoading = false
         if (loaded == null) error = "'$name' 페이지가 없습니다"

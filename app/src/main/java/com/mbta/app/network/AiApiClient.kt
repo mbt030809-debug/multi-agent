@@ -50,8 +50,8 @@ data class AiReply(
 )
 
 object AiApiClient {
-    /** GitBridgeClient와 공통 OkHttp ConnectionPool/Dispatcher를 공유해 로컬 브리지 HTTP/1.1 Keep-Alive 연결을 재사용 */
-    private val client = GitBridgeClient.client.newBuilder()
+    /** WorkspaceClient와 공통 OkHttp ConnectionPool/Dispatcher를 공유해 로컬 브리지 HTTP/1.1 Keep-Alive 연결을 재사용 */
+    private val client = WorkspaceClient.client.newBuilder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(300, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)

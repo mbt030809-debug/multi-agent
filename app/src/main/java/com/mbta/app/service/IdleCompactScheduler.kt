@@ -71,8 +71,6 @@ object IdleCompactScheduler {
         }
     }
 
-    internal fun shouldDispatchForeground(): Boolean = alarmHandler != null
-
     internal fun shouldSkipReschedule(
         lastScheduledAtMs: Long,
         safeTriggerAt: Long,

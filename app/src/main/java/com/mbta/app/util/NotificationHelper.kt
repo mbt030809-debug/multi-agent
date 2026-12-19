@@ -89,10 +89,6 @@ object NotificationHelper {
         }
     }
 
-    fun notifyDone(context: Context, title: String, body: String) {
-        notifyEvent(context, sessionId = "", title = title, body = body, isUrgent = false, actions = emptyList())
-    }
-
     fun notifyEvent(
         context: Context,
         sessionId: String,

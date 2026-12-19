@@ -81,7 +81,7 @@ test('debug 패키지는 앱 시작 지점(MainActivity)에서만 import 되고,
 });
 
 test('debug 패키지는 저장·전송 경로를 직접 부르지 않고 읽기 창구(AppProbe)·시험 세션 변경만 씀', () => {
-  const direct = /AiApiClient\.send\(|\bsaveSessions\(|GitBridgeClient\.|HeadlessWebBridge/;
+  const direct = /AiApiClient\.send\(|\bsaveSessions\(|WorkspaceClient\.|HeadlessWebBridge/;
   assert.deepStrictEqual(violations('debug', direct), []);
 });
 

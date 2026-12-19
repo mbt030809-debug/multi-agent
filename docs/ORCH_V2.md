@@ -31,7 +31,7 @@
 | API 연결 | `network/AiApiClient.kt`: 세 API 모두 텍스트 주고받기만, **도구 정의 없음** | API 는 라우터·메인 후보. 워커 불가 |
 | 브리지 CLI | `scripts/mbta-bridge.py` `/claude`: `claude -p` 를 stream-json 으로 실행, `--model`·`--effort`·`--resume`(cli_session_id)·`--permission-mode`·`--dangerously-skip-permissions`·`no_ship` 시 `--disallowedTools`. **`--json-schema`·`--bare`·`--tools` 는 쓰지 않음** | 워커 실행·재개·모델 지정은 이미 있음. 권한은 CLI 플래그에만 의존 |
 | 브리지 진행 확인 | `DirectPort.progress(sessionId)`, `AiApiClient` 가 작업을 시작하고 폴링(최대 90분, 연속 25회 실패 시 중단) | 멈춤 감지 입력으로 재사용 (heartbeat 대신) |
-| 브리지 worktree | `scripts/mbta-bridge.py` `/git/worktree/create·merge·remove`, `network/GitBridgeClient.kt` | 작업 격리에 재사용 |
+| 브리지 worktree | `scripts/mbta-bridge.py` `/git/worktree/create·merge·remove`, `network/WorkspaceClient.kt` | 작업 격리에 재사용 |
 | 중지·이어받기 | `chat/ChatRunner.kt`(794행): 전송·대기열·중지·되받기(`reattach`) | 워커 재개와 진행 중 작업 복구의 기반 |
 | 대기열 | `chat/ChatRunState.kt`(126행) `queuedPromptsMap`, `chat/RetryQueue.kt` | v2 의 inbox 와 같은 역할을 하는 것을 새로 만들 필요 없음(재사용) |
 | 오케 본체 | `orch/FolderOrchestrator.kt`(1,352행): 계획 → 배분 → 병렬 실행 → 취합, 라운드·보관·재개·자동 재시도·한도 재개 | 재사용 가능한 부분은 9장. 나머지는 v2 로 대체 |
@@ -68,7 +68,7 @@
 | 구조화 출력 | `--json-schema` | **앱 파서**: 기존 계획 JSON 파싱(`planFormatError`·재요청 2회 패턴)을 `ActionParser` 로 일반화 | 재사용 패턴. 준수율 낮으면 재요청 증가 |
 | 워커 진행 감시 | `stream-json` 로그 | 브리지 `progress` 와 로그 파일 갱신 시각 | 재사용 |
 | 워커 권한 | `--permission-mode acceptEdits` + `--allowedTools` | 브리지 권한 모드 + 허용 목록. `no_ship` 금지 목록 확장 | **훅이 없어 실행 전 명령 검사 불가**(D6) |
-| 워커 격리 | `git worktree` | 기존 브리지 `/git/worktree/*` (`GitBridgeClient`) | 재사용. 합치기는 승인 뒤 런타임 큐 |
+| 워커 격리 | `git worktree` | 기존 브리지 `/git/worktree/*` (`WorkspaceClient`) | 재사용. 합치기는 승인 뒤 런타임 큐 |
 | 후속 메시지 도구 사이 주입 | `PostToolUse` 훅 | **불가**(훅 금지). 턴 경계에서만 전달: 워커 턴이 끝나면 inbox 를 붙여 재개 | 원본의 "도구 사이 반영"이 사라짐(D5) |
 | 끝낼 때 붙잡기 | `Stop` 훅 `decision: block` | **불가**. 턴이 끝나면 런타임이 inbox 를 보고 queued 로 되돌려 재개 | 경쟁 방지 규칙은 그대로 유지 가능(전이 함수에서 처리) |
 | 재개 주입 | `SessionStart` 훅 | 재개 호출 프롬프트에 안 읽은 inbox 를 앱이 직접 붙임 | 재사용 가능 |
@@ -104,7 +104,7 @@
 | `agent/AgentGateway.kt`, `AgentRequest`, `AgentReply`, `DirectPort`·`WebPort` | 라우터·메인·워커의 모든 호출 |
 | `network/AiApiClient.kt` 의 API 호출과 브리지 작업 폴링 | 라우터(API), 워커(브리지) |
 | `scripts/mbta-bridge.py` `/claude` (모델·effort·cli 재개·권한·`no_ship`) | 워커 실행 |
-| `GitBridgeClient` worktree (`/git/worktree/*`) | 워커 작업 격리 |
+| `WorkspaceClient` worktree (`/git/worktree/*`) | 워커 작업 격리 |
 | `chat/ChatRunState.kt` 의 대기열·중지 상태, `chat/RetryQueue.kt` 의 줄 서기 규칙 | 작업별 inbox 대신 메인 대기열, 재시도 줄 서기 |
 | `model/FailureKind.kt`, `model/InterruptedMessages.kt`, 한도 재개 `model/LimitReset.kt` | 실패 분류 → 상태 전이 입력, 한도 대기 |
 | `chat/MainReplyText.kt` (배분 JSON → 보일 글), `FolderOrchestrator` 의 계획 JSON 재요청 패턴 | `ActionParser` 의 기반 |

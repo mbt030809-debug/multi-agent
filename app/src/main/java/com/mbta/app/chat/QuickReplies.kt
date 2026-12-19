@@ -90,9 +90,6 @@ internal fun parseAskMarker(raw: String, index: Int = 0): DetectedQuestion? {
     }.getOrNull()
 }
 
-internal fun detectQuickReplies(rawContent: String, structuredOnly: Boolean = false): List<String> =
-    detectQuestionPrompt(rawContent, structuredOnly)?.options ?: emptyList()
-
 internal fun detectQuestionPrompt(rawContent: String, structuredOnly: Boolean = false, askStep: Int = 0): DetectedQuestion? {
     if (rawContent.isBlank()) return null
     parseAskMarker(rawContent, askStep)?.let { return it }

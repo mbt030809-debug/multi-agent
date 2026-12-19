@@ -3,7 +3,7 @@ package com.mbta.app.orch.v2
 import com.mbta.app.model.orch2.ContractRegistry
 import com.mbta.app.model.orch2.GateEvaluated
 import com.mbta.app.model.orch2.LaneScheduler
-import com.mbta.app.network.GitBridgeClient
+import com.mbta.app.network.WorkspaceClient
 
 /** 변경 파일 목록 조회 창구 (운영은 브리지 `/git/diff-names`, 테스트는 가짜 주입) */
 fun interface DiffNamesPort {
@@ -13,7 +13,7 @@ fun interface DiffNamesPort {
 /** 기본 브리지 구현 */
 object BridgeDiffNamesPort : DiffNamesPort {
     override suspend fun changedFiles(cwd: String, baseRef: String): Result<List<String>> =
-        GitBridgeClient.fetchGitDiffNames(cwd, baseRef)
+        WorkspaceClient.fetchGitDiffNames(cwd, baseRef)
 }
 
 /** Acceptance 테스트 실행 결과 */

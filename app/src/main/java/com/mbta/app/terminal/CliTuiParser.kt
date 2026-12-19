@@ -436,15 +436,4 @@ object CliTuiParser {
         return if (parts.size == 2) parts[0].trim() to parts[1].trim() else text.trim() to ""
     }
 
-    private fun looksLikeMenuContext(lines: List<String>, idx: Int): Boolean {
-        val next = lines.getOrNull(idx + 1).orEmpty()
-        val prev = lines.getOrNull(idx - 1).orEmpty()
-        return next.isNotBlank() && !isChromeFooter(next) &&
-            (prev.contains("Config", ignoreCase = true) ||
-                prev.contains("Setting", ignoreCase = true) ||
-                prev.contains("Model", ignoreCase = true) ||
-                prev.contains("Select", ignoreCase = true) ||
-                prev.contains("Choose", ignoreCase = true) ||
-                prev.contains("Allow", ignoreCase = true))
-    }
 }

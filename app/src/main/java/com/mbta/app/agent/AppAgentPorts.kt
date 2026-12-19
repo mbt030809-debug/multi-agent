@@ -1,7 +1,7 @@
 package com.mbta.app.agent
 
 import com.mbta.app.network.AiApiClient
-import com.mbta.app.network.GitBridgeClient
+import com.mbta.app.network.WorkspaceClient
 import com.mbta.app.webview.HeadlessWebBridge
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
@@ -136,8 +136,8 @@ class AppDirectPort : DirectPort {
         )
     }
 
-    override suspend fun progress(sessionId: String): List<String> = GitBridgeClient.fetchProgress(sessionId)
+    override suspend fun progress(sessionId: String): List<String> = WorkspaceClient.fetchProgress(sessionId)
 
     override suspend fun uploadFile(filename: String, bytes: ByteArray): String? =
-        GitBridgeClient.uploadFile(filename, bytes)
+        WorkspaceClient.uploadFile(filename, bytes)
 }

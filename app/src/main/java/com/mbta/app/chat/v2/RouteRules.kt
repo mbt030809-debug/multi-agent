@@ -87,25 +87,8 @@ fun checkBeforeDispatch(route: Route, taskId: String?, tasks: List<OpenTask>): R
     }
 }
 
-/**
- * 메시지 배분 순서 (설계 "메시지 흐름 4번"): 분류는 병렬로 끝나도 배분은 msg_id 순서로만.
- * 앞 메시지가 아직 분류 중이면 뒤 메시지는 기다린다. [classified] 는 분류가 끝난 msg_id.
- * 지금 배분해도 되는 msg_id 를 순서대로 돌려준다(앞에서부터 끊기지 않는 연속 구간).
- */
-fun dispatchableInOrder(pendingIds: List<Long>, classified: Set<Long>): List<Long> =
-    pendingIds.sorted().takeWhile { it in classified }
-
-/**
- * 같은 작업으로 가는 뒤 메시지는, 메인에 넘긴 앞 메시지가 아직 처리 전이면 메인 처리 뒤로 보류 (설계 "메시지 흐름 4번").
- * [mainPending] 은 메인에 넘겨 아직 처리 전인 (msg_id, 작업 id) 목록.
- */
-fun heldBehindMain(msg: Incoming, routedTaskId: String?, mainPending: List<Pair<Long, String?>>): Boolean =
-    routedTaskId != null && mainPending.any { (id, task) -> task == routedTaskId && id < msg.msgId }
-
 /** 라우터는 메시지마다 병렬, 동시에 최대 [MAX_ROUTER_CONCURRENCY] 개 (설계 "동시성") */
 const val MAX_ROUTER_CONCURRENCY = 4
-
-fun canStartRouterCall(inFlight: Int): Boolean = inFlight < MAX_ROUTER_CONCURRENCY
 
 /**
  * 규칙에 안 걸린 메시지를 어떻게 할지 (설계: 라우터는 메인이 바쁠 때만).

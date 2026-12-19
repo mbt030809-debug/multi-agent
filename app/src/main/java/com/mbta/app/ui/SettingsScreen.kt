@@ -64,7 +64,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.graphics.Color
-import com.mbta.app.network.GitBridgeClient
+import com.mbta.app.network.WorkspaceClient
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -130,17 +130,17 @@ fun SettingsScreen(
     var expandedConnId by remember { mutableStateOf<String?>(null) }
     var addingKind by remember { mutableStateOf<ConnectionKind?>(null) }
     var showSmartAdd by remember { mutableStateOf(false) }
-    var localSkills by remember { mutableStateOf<List<GitBridgeClient.LocalSkill>>(emptyList()) }
+    var localSkills by remember { mutableStateOf<List<WorkspaceClient.LocalSkill>>(emptyList()) }
     var localSkillsLoading by remember { mutableStateOf(false) }
     var localSkillsOffline by remember { mutableStateOf(false) }
-    var editingLocalSkill by remember { mutableStateOf<GitBridgeClient.LocalSkill?>(null) }
-    var deletingLocalSkill by remember { mutableStateOf<GitBridgeClient.LocalSkill?>(null) }
+    var editingLocalSkill by remember { mutableStateOf<WorkspaceClient.LocalSkill?>(null) }
+    var deletingLocalSkill by remember { mutableStateOf<WorkspaceClient.LocalSkill?>(null) }
     var showAddSkill by remember { mutableStateOf(false) }
     val skillsScope = rememberCoroutineScope()
     fun reloadLocalSkills() {
         skillsScope.launch {
             localSkillsLoading = true
-            val fetched = GitBridgeClient.fetchGlobalSkills()
+            val fetched = WorkspaceClient.fetchGlobalSkills()
             if (fetched != null) {
                 localSkillsOffline = false
                 // 기존 앱 전용 커스텀 스킬이 남아 있으면 통합 로컬 스킬(SKILL.md)로 자동 이관
@@ -148,12 +148,12 @@ fun SettingsScreen(
                     var migratedAny = false
                     customSkills.forEach { cs ->
                         val slug = cs.command.removePrefix("/").trim()
-                        if (slug.isNotBlank() && GitBridgeClient.saveGlobalSkill(slug, cs.description.ifBlank { cs.title }, cs.promptTemplate)) {
+                        if (slug.isNotBlank() && WorkspaceClient.saveGlobalSkill(slug, cs.description.ifBlank { cs.title }, cs.promptTemplate)) {
                             onDeleteSkill(cs.id)
                             migratedAny = true
                         }
                     }
-                    localSkills = if (migratedAny) GitBridgeClient.fetchGlobalSkills() ?: fetched else fetched
+                    localSkills = if (migratedAny) WorkspaceClient.fetchGlobalSkills() ?: fetched else fetched
                 } else {
                     localSkills = fetched
                 }
@@ -809,7 +809,7 @@ fun SettingsScreen(
                                                 globalRulesLoading = true
                                                 globalRulesStatus = ""
                                                 bridgeScope.launch {
-                                                    val fresh = GitBridgeClient.fetchGlobalRules()
+                                                    val fresh = WorkspaceClient.fetchGlobalRules()
                                                     if (fresh != null) {
                                                         com.mbta.app.data.AppPrefs.setCachedGlobalRules(context, fresh)
                                                         globalRulesDraft = fresh
@@ -953,7 +953,7 @@ fun SettingsScreen(
                                     globalRulesSaving = true
                                     bridgeScope.launch {
                                         com.mbta.app.data.AppPrefs.setCachedGlobalRules(context, globalRulesDraft)
-                                        val ok = GitBridgeClient.saveGlobalRules(globalRulesDraft)
+                                        val ok = WorkspaceClient.saveGlobalRules(globalRulesDraft)
                                         globalRulesSaving = false
                                         android.widget.Toast.makeText(
                                             context,
@@ -1495,7 +1495,7 @@ fun SettingsScreen(
             },
             onSave = { name, desc, body ->
                 skillsScope.launch {
-                    val ok = GitBridgeClient.saveGlobalSkill(name, desc, body)
+                    val ok = WorkspaceClient.saveGlobalSkill(name, desc, body)
                     android.widget.Toast.makeText(
                         context,
                         if (ok) "스킬 저장 완료 (모든 AI 동기화)" else "스킬 저장 실패",
@@ -1522,7 +1522,7 @@ fun SettingsScreen(
                         val name = target.name
                         deletingLocalSkill = null
                         skillsScope.launch {
-                            val ok = GitBridgeClient.deleteGlobalSkill(name)
+                            val ok = WorkspaceClient.deleteGlobalSkill(name)
                             android.widget.Toast.makeText(
                                 context,
                                 if (ok) "'/$name' 삭제 완료 (~/.trash 이동)" else "삭제 실패",
@@ -1542,7 +1542,7 @@ fun SettingsScreen(
 
 @Composable
 private fun LocalSkillEditorDialog(
-    initial: GitBridgeClient.LocalSkill?,
+    initial: WorkspaceClient.LocalSkill?,
     onDismiss: () -> Unit,
     onSave: (name: String, description: String, content: String) -> Unit
 ) {

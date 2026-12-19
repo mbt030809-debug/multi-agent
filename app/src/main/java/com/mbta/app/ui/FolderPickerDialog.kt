@@ -52,7 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mbta.app.network.DirListResult
-import com.mbta.app.network.GitBridgeClient
+import com.mbta.app.network.WorkspaceClient
 import kotlinx.coroutines.launch
 
 /** 브라우징 전용 작업 폴더 선택 필드 (직접 입력 불가, 눌러서 폴더 탐색·생성) */
@@ -159,7 +159,7 @@ internal fun FolderPickerDialog(
     fun load(path: String, hidden: Boolean = showHidden) {
         scope.launch {
             loading = true
-            val res = GitBridgeClient.listDirs(path, showHidden = hidden)
+            val res = WorkspaceClient.listDirs(path, showHidden = hidden)
             result = res
             if (res.error == null) currentPath = res.path
             loading = false
@@ -272,7 +272,7 @@ internal fun FolderPickerDialog(
                                     creating = true
                                     createError = null
                                     scope.launch {
-                                        val res = GitBridgeClient.createDir(currentPath, name)
+                                        val res = WorkspaceClient.createDir(currentPath, name)
                                         creating = false
                                         res.onSuccess { createdPath ->
                                             newFolderName = ""
