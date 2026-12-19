@@ -226,9 +226,7 @@ object DirectCliClient {
         }
         val effectiveSessionId = sessionId.ifBlank { "cli_${normalizedKind}" }
         val combinedPrompt = if (systemPrompt.isNotBlank() && !prompt.trimStart().startsWith("/")) {
-            "${systemPrompt.trim()}
-
-$prompt"
+            "${systemPrompt.trim()}\n\n$prompt"
         } else {
             prompt
         }
