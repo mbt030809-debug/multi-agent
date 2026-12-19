@@ -36,6 +36,9 @@ data class A2UiChart(
     val points: List<A2UiChartPoint> = emptyList()
 )
 
+/** 데이터 목록(path)의 항목마다 componentId 모양을 반복 */
+data class A2UiTemplate(val componentId: String, val path: String)
+
 data class A2UiComponent(
     val id: String,
     val type: String,
@@ -59,7 +62,8 @@ data class A2UiComponent(
     val description: A2UiValue? = null,
     val entryPointChild: String? = null,
     val contentChild: String? = null,
-    val chart: A2UiChart? = null
+    val chart: A2UiChart? = null,
+    val template: A2UiTemplate? = null
 )
 
 data class A2UiSurface(
@@ -76,6 +80,8 @@ data class A2UiSurface(
 object A2UiParser {
 
     const val OPEN_URL = "openUrl"
+    private const val MAX_TEMPLATE_ITEMS = 50
+    private const val MAX_TEMPLATE_NODES = 1000
     private const val AUTO_INPUT = "_input"
     private val INPUT_TYPES = setOf("TextField", "DateTimeInput", "CheckBox", "Slider", "ChoicePicker", "MultipleChoice")
 
@@ -322,6 +328,7 @@ object A2UiParser {
         }
 
         if (components.isEmpty()) return null
+        expandTemplates(components, dataModel)
         // 데이터 경로가 없는 입력칸은 글자가 써지지 않으므로 칸마다 자리를 만들어 줌
         for ((id, c) in components.toMap()) {
             if (c.type !in INPUT_TYPES || c.value is A2UiValue.Path) continue
@@ -512,8 +519,97 @@ object A2UiParser {
             description = parseValue(props.opt("description") ?: props.opt("alt") ?: props.opt("title")),
             entryPointChild = props.optString("entryPointChild").ifBlank { props.optString("trigger") }.takeIf { it.isNotBlank() },
             contentChild = props.optString("contentChild").ifBlank { props.optString("content") }.takeIf { it.isNotBlank() },
-            chart = parseChart(props)
+            chart = parseChart(props),
+            template = parseTemplate(props.opt("children"))
         )
+    }
+
+    private fun parseTemplate(raw: Any?): A2UiTemplate? {
+        val obj = raw as? JSONObject ?: return null
+        val spec = obj.optJSONObject("template") ?: obj
+        val id = spec.optString("componentId")
+        val path = spec.optString("path").ifBlank { spec.optString("dataBinding") }
+        return if (id.isBlank() || path.isBlank()) null else A2UiTemplate(id, path)
+    }
+
+    /** 템플릿 목록을 항목 수만큼 복제해 보통의 children 으로 바꿈. 복제본의 상대 경로는 그 항목을 가리킴 */
+    private fun expandTemplates(components: MutableMap<String, A2UiComponent>, data: Map<String, Any?>) {
+        val source = components.toMap()
+        val templated = mutableSetOf<String>()
+        var made = 0
+
+        fun absolute(base: String?, path: String): String = when {
+            base == null || path.startsWith("/") -> path
+            path == "." -> base
+            else -> "$base/$path"
+        }
+
+        fun rebase(value: A2UiValue?, base: String): A2UiValue? =
+            if (value is A2UiValue.Path) A2UiValue.Path(absolute(base, value.path)) else value
+
+        /** [id] 를 복제하거나(base 가 있을 때) 그대로 두고 안의 템플릿을 펼쳐, 쓸 id 를 돌려줌 */
+        fun build(id: String, base: String?, suffix: String, depth: Int): String {
+            val c = source[id] ?: return id
+            if (depth > 12 || made > MAX_TEMPLATE_NODES) return id
+            val newId = id + suffix
+            fun child(childId: String) = build(childId, base, suffix, depth + 1)
+            val template = c.template
+            val children = if (template == null) {
+                c.children.map { child(it) }
+            } else {
+                val listPath = absolute(base, template.path)
+                val items = resolvePath(data, listPath)
+                val keys: List<String> = when (items) {
+                    is List<*> -> items.indices.map { it.toString() }
+                    is Map<*, *> -> items.keys.map { it.toString() }
+                    else -> emptyList()
+                }
+                templated.add(template.componentId)
+                keys.take(MAX_TEMPLATE_ITEMS).map { key ->
+                    build(template.componentId, "${listPath.trimEnd('/')}/$key", "$suffix#$key", depth + 1)
+                }
+            }
+            var next = c.copy(
+                id = newId,
+                children = children,
+                template = null,
+                child = c.child?.let { child(it) },
+                tabs = c.tabs.map { it.copy(child = child(it.child)) },
+                entryPointChild = c.entryPointChild?.let { child(it) },
+                contentChild = c.contentChild?.let { child(it) }
+            )
+            if (base != null) {
+                made++
+                next = next.copy(
+                    text = rebase(next.text, base),
+                    label = rebase(next.label, base),
+                    value = rebase(next.value, base),
+                    iconName = rebase(next.iconName, base),
+                    url = rebase(next.url, base),
+                    description = rebase(next.description, base),
+                    tabs = next.tabs.map { it.copy(title = rebase(it.title, base)!!) },
+                    options = next.options.map { it.copy(label = rebase(it.label, base)!!) },
+                    action = next.action?.let { a -> a.copy(context = a.context.mapValues { rebase(it.value, base)!! }) }
+                )
+            }
+            components[newId] = next
+            return newId
+        }
+
+        if (source.values.none { it.template != null }) return
+        val inside = source.values.mapNotNull { it.template?.componentId }.toSet()
+        val referenced = source.values.flatMap { c ->
+            c.children + listOfNotNull(c.child, c.entryPointChild, c.contentChild) + c.tabs.map { it.child }
+        }.toSet()
+        source.keys.filter { it !in referenced && it !in inside }.forEach { build(it, null, "", 0) }
+        // 원본 모양은 복제본으로 대신했으므로 뺌 (입력칸 값이 겹쳐 보내지지 않게)
+        fun drop(id: String) {
+            val c = source[id] ?: return
+            if (id in referenced && id !in inside) return
+            components.remove(id)
+            (c.children + listOfNotNull(c.child, c.entryPointChild, c.contentChild) + c.tabs.map { it.child }).forEach { drop(it) }
+        }
+        templated.forEach { drop(it) }
     }
 
     private fun parseChart(props: JSONObject): A2UiChart? {
@@ -672,6 +768,10 @@ object A2UiParser {
 
     private fun withPath(node: Any?, parts: List<String>, newValue: Any?): Any? {
         if (parts.isEmpty()) return newValue
+        val index = parts[0].toIntOrNull()
+        if (node is List<*> && index != null && index in node.indices) {
+            return node.toMutableList().also { it[index] = withPath(it[index], parts.drop(1), newValue) }
+        }
         val copy = LinkedHashMap<String, Any?>()
         (node as? Map<*, *>)?.forEach { (k, v) -> if (k is String) copy[k] = v }
         copy[parts[0]] = withPath(copy[parts[0]], parts.drop(1), newValue)

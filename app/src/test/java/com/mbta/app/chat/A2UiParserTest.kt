@@ -289,4 +289,31 @@ class A2UiParserTest {
         val text = "```a2ui \r\n" + card("""{"id":"root","component":"Text","text":"x"}""") + "\n```"
         assertTrue(A2UiParser.hasA2UiBlock(text))
     }
+
+    @Test
+    fun parse_repeatsTemplateForEachItemAndKeepsOtherItemsOnWrite() {
+        val raw = """{"version":"v1.0","createSurface":{"surfaceId":"s",
+            "dataModel":{"files":[{"name":"a.kt"},{"name":"b.kt"}]},
+            "components":[
+              {"id":"root","component":"List","children":{"componentId":"row","path":"/files"}},
+              {"id":"row","component":"Row","children":["name","pick"]},
+              {"id":"name","component":"Text","text":{"path":"name"}},
+              {"id":"pick","component":"CheckBox","value":{"path":"picked"}}
+            ]}}"""
+        val surface = A2UiParser.parse(raw)!!
+        val rows = surface.components["root"]!!.children
+        assertEquals(listOf("row#0", "row#1"), rows)
+        val names = rows.map { row ->
+            val nameId = surface.components[row]!!.children.first()
+            A2UiParser.resolveString(surface.components[nameId]!!.text, surface.initialData)
+        }
+        assertEquals(listOf("a.kt", "b.kt"), names)
+        assertNull(surface.components["row"])
+
+        val model = LinkedHashMap(surface.initialData)
+        A2UiParser.setPath(model, "/files/1/picked", true)
+        assertEquals("a.kt", A2UiParser.resolvePath(model, "/files/0/name"))
+        assertEquals("b.kt", A2UiParser.resolvePath(model, "/files/1/name"))
+        assertEquals(true, A2UiParser.resolvePath(model, "/files/1/picked"))
+    }
 }
