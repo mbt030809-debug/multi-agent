@@ -3,10 +3,11 @@ package com.mbta.app.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -35,6 +36,7 @@ import com.mbta.app.model.usesHiddenWebBridge
 import com.mbta.app.ui.common.ModelDropdownMenu
 import com.mbta.app.ui.common.rememberDynamicModels
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AiModelPickerBody(
     sessionId: String,
@@ -78,15 +80,10 @@ private fun AiModelPickerBody(
         if (selectedConn != null && needsModel) {
             Box {
                 OutlinedButton(onClick = { menuOpen = true }, modifier = Modifier.fillMaxWidth()) {
-                    val baseLabel = when (selectedModel) {
+                    val label = when (selectedModel) {
                         null -> "모델 선택 (필수)"
                         "" -> "웹 기본"
                         else -> selectedModel
-                    }
-                    val label = if (selectedEffort.isNotBlank() && efforts.isNotEmpty()) {
-                        "$baseLabel · $selectedEffort"
-                    } else {
-                        baseLabel
                     }
                     Text("$label ▾", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -99,10 +96,7 @@ private fun AiModelPickerBody(
                     activeModel = selectedModel.orEmpty(),
                     loading = dyn?.loading == true,
                     stale = dyn?.stale == true,
-                    onSelectModel = onSelectModel,
-                    efforts = efforts,
-                    activeEffort = selectedEffort,
-                    onSelectEffort = onSelectEffort
+                    onSelectModel = onSelectModel
                 )
             }
         }
@@ -114,11 +108,10 @@ private fun AiModelPickerBody(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 2.dp)
                 )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(0.dp)
                 ) {
                     FilterChip(
                         selected = selectedEffort.isBlank(),

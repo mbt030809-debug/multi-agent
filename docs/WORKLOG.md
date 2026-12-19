@@ -6,6 +6,10 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-19 (0.8.72-test353, versionCode 480)
+
+- `ui/FolderMainPickerDialog.kt`: `AI 바꾸기` 모델 드롭다운 내부의 중복 Effort 열을 제거하고, 모델 버튼 아래 바깥 Effort 칩(`FlowRow`, 잘림 방지)만 남기도록 정리.
+
 ## 2026-12-19 (0.8.72-test352, versionCode 479)
 
 - `ui/FolderMainPickerDialog.kt`, `ui/MainScreen.kt`: `AI 바꾸기` 다이얼로그에 Effort 선택 칩(`기본`, `low`, `medium`, `high`, `max`)과 2열 모델·Effort 드롭다운을 추가하고, 선택 결과를 `changeSessionAi`로 저장해 백그라운드 CLI TUI에 즉시 반영되도록 연동.
