@@ -36,7 +36,9 @@ internal data class DetectedQuestion(
     val multiSelect: Boolean = true,
     /** 질문이 여러 개일 때(AskUserQuestion) 지금이 몇 번째인지(0부터)와 전체 개수. 하나뿐이면 0/1 */
     val step: Int = 0,
-    val total: Int = 1
+    val total: Int = 1,
+    /** CLI 가 띄운 질문. 답은 대화에 새 글로 보내지 않고 CLI 에 돌려줌 */
+    val cliCard: Boolean = false
 )
 
 /**
@@ -44,7 +46,7 @@ internal data class DetectedQuestion(
  * 질문 내용까지 구분함. 그 밖의 질문은 글이 늘면 제목이 달라질 수 있어 메시지로만 구분.
  */
 internal fun DetectedQuestion.dismissKey(messageId: String): String =
-    if (webCard) "$messageId\n$title\n${options.joinToString("\n")}" else if (total > 1) "$messageId#$step" else messageId
+    if (webCard || cliCard) "$messageId\n$title\n${options.joinToString("\n")}" else if (total > 1) "$messageId#$step" else messageId
 
 /** 선택지를 눌렀을 때의 새 선택. 단일 선택은 하나만 남고, 선택된 것을 다시 누르면 해제 */
 internal fun toggleChoice(selected: Set<Int>, index: Int, multiSelect: Boolean): Set<Int> = when {

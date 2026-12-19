@@ -35,6 +35,12 @@ class QuestionKeyTest {
     }
 
     @Test
+    fun cliQuestionsInOneMessageHaveDifferentKeys() {
+        fun cli(title: String) = card(title, false).copy(cliCard = true)
+        assertNotEquals(cli("첫 질문").dismissKey("m1"), cli("둘째 질문").dismissKey("m1"))
+    }
+
+    @Test
     fun otherQuestionsAreKeyedByMessageOnly() {
         assertEquals("m1", card("진행할까요?", false).dismissKey("m1"))
     }

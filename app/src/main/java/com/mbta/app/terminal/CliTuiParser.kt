@@ -133,6 +133,8 @@ object CliTuiParser {
 
         val footerHint = nonBlank.lastOrNull { isFooterHint(it) }.orEmpty()
 
+        bypassConsentOverlay(nonBlank, footerHint)?.let { return it }
+
         // 명확한 대화형 푸터 힌트가 없으면 일반 채팅 화면을 메뉴로 오인하지 않음 (단, 2개 이상 번호 선택지가 있으면 예외)
         val options = mutableListOf<TuiMenuOption>()
         var title = ""
@@ -219,6 +221,26 @@ object CliTuiParser {
         return null
     }
 
+    /** 권한 건너뛰기 동의 창. 경고 글이 영어로 길어 무엇에 동의하는지 보이도록 제목을 따로 붙임 */
+    private fun bypassConsentOverlay(lines: List<String>, footerHint: String): TuiInteractiveOverlay? {
+        if (lines.none { it.contains("running in Bypass Permissions mode") }) return null
+        val options = lines.mapNotNull { line ->
+            val selected = CURSOR_PREFIXES.any { line.startsWith(it) }
+            val label = CURSOR_PREFIXES.fold(line) { acc, p -> acc.removePrefix(p) }.trim()
+            val number = NUMBERED_OPTION_REGEX.find(label)
+            val text = number?.groupValues?.get(3)?.trim() ?: label
+            if (text == "No, exit" || text == "Yes, I accept") text to selected else null
+        }.mapIndexed { i, (text, selected) -> TuiMenuOption(i, text, selected = selected) }
+        if (options.size != 2) return null
+        return TuiInteractiveOverlay(
+            title = "권한 건너뛰기 동의",
+            subtitle = "Yes 를 고르면 Claude 가 명령을 묻지 않고 실행합니다",
+            options = options,
+            footerHint = footerHint,
+            rawLines = lines.takeLast(24)
+        )
+    }
+
     /**
      * 대화 입력창(가로선 두 줄 사이의 `❯ 글`)이 떠 있는지. 실제 메뉴·질문창은 입력창 자리를 대신해 뜨므로,
      * 입력창이 있으면 화면의 번호 목록은 대화 글(내 글·AI 답)이지 선택지가 아니다.
@@ -262,9 +284,14 @@ object CliTuiParser {
         if (t.isEmpty() || isCompletedSummaryLine(t)) return false
         val first = t.firstOrNull()
         if (first in BRAILLE_SPINNERS) return true
-        if ("Esc to interrupt" in t || "esc to interrupt" in t.lowercase()) return true
+        // 답 본문에 같은 문구가 들어 있을 수 있으므로 상태줄 모양일 때만
+        val status = t.trimStart('·', '*', ' ').lowercase()
+        val low = t.lowercase()
+        if (status.startsWith("esc to interrupt") || "(esc to interrupt" in low ||
+            "· esc to interrupt" in low || low.endsWith("esc to interrupt)")
+        ) return true
         if (first in STAR_SPINNERS && (t.contains("…") || t.contains("...") || t.contains("ing", ignoreCase = true))) return true
-        if ("Thinking…" in t || "Thinking..." in t || "Working…" in t || "Working..." in t) return true
+        if (listOf("thinking…", "thinking...", "working…", "working...").any { status.startsWith(it) }) return true
         return false
     }
 

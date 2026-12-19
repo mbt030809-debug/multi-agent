@@ -461,8 +461,9 @@ fun SessionPane(
     }
     var expandedQuestionMsgId by remember(session.id) { mutableStateOf<String?>(null) }
     // 질문이 여러 개일 때: 지금 몇 번째 질문인지와 앞에서 모은 답 (마지막 질문에서 한 번에 보냄). 새 메시지가 오면 처음부터
-    var askStep by remember(session.id, session.messages.lastOrNull()?.id) { mutableStateOf(0) }
-    val askAnswers = remember(session.id, session.messages.lastOrNull()?.id) { mutableStateListOf<String>() }
+    val cliQuestion = com.mbta.app.terminal.CliPtyBridge.questionMap[session.id]
+    var askStep by remember(session.id, session.messages.lastOrNull()?.id, cliQuestion) { mutableStateOf(0) }
+    val askAnswers = remember(session.id, session.messages.lastOrNull()?.id, cliQuestion) { mutableStateListOf<String>() }
     var autoOpenedQuestionMsgId by remember(session.id) { mutableStateOf("") }
     var autoApprovedMsgId by remember(session.id) { mutableStateOf("") }
     val listState = remember(session.id) {
@@ -1451,9 +1452,11 @@ fun SessionPane(
             val lastMsg = session.messages.lastOrNull()
             QuestionDismissals.load(context)
             val a2uiRenderOn = com.mbta.app.data.AppPrefs.isA2UiRenderEnabled(context)
-            val detectedQuestion = remember(webQuestion, lastMsg?.id, lastMsg?.content, isSending, dismissedQuestionMsgId, askStep, a2uiRenderOn) {
+            val detectedQuestion = remember(webQuestion, cliQuestion, lastMsg?.id, lastMsg?.content, isSending, dismissedQuestionMsgId, askStep, a2uiRenderOn) {
                 if (webQuestion != null) {
                     parseAskMarker(withAskMarker("", webQuestion))
+                } else if (cliQuestion != null) {
+                    parseAskMarker(withAskMarker("", cliQuestion), askStep)?.copy(cliCard = true)
                 } else if (lastMsg == null || lastMsg.role != MessageRole.ASSISTANT || lastMsg.isError) {
                     null
                 } else if (a2uiRenderOn && com.mbta.app.chat.A2UiParser.hasA2UiBlock(lastMsg.content)) {
@@ -1810,13 +1813,15 @@ fun SessionPane(
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                                         onClick = {
                                             expandedQuestionMsgId = null
-                                            if (!detectedQuestion.webCard) {
+                                            if (detectedQuestion.cliCard) {
+                                                com.mbta.app.terminal.CliPtyBridge.answerQuestion(session.id, null)
+                                            } else if (!detectedQuestion.webCard) {
                                                 dismissedQuestionMsgId = questionKey
                                                 QuestionDismissals.add(context, lastMsg?.id.orEmpty())
                                             }
                                             else skipWebCard(context, gateway, connection, session.id, onWebQuestionClosed)
                                         }
-                                    ) { Text(if (detectedQuestion.webCard) "건너뛰기" else "무시", fontSize = 13.sp) }
+                                    ) { Text(if (detectedQuestion.webCard || detectedQuestion.cliCard) "건너뛰기" else "무시", fontSize = 13.sp) }
                                     Spacer(modifier = Modifier.size(6.dp))
                                     if (!sheetOpen && sheetFrac.value < 0.5f) {
                                         Button(
@@ -1826,7 +1831,7 @@ fun SessionPane(
                                         ) { Text("열기") }
                                     } else {
                                         val canSubmitAnswer = selectedOpts.isNotEmpty() || customAnswer.isNotBlank()
-                                        val showDualAskSend = session.isFolderMain && !detectedQuestion.webCard &&
+                                        val showDualAskSend = session.isFolderMain && !detectedQuestion.webCard && !detectedQuestion.cliCard &&
                                             detectedQuestion.step >= detectedQuestion.total - 1
                                         fun submitAskAnswer(deliver: (String) -> Unit) {
                                             val chosenText = selectedOpts.sorted().mapNotNull { detectedQuestion.options.getOrNull(it) }
@@ -1866,11 +1871,14 @@ fun SessionPane(
                                                 askStep = detectedQuestion.step + 1
                                                 expandedQuestionMsgId = "${lastMsg?.id.orEmpty()}#${detectedQuestion.step + 1}"
                                             } else if (replyBody.isNotEmpty()) {
-                                                val all = if (detectedQuestion.total > 1) {
+                                                // CLI 에는 늘 질문과 함께 보냄 (답이 `/`·`!` 로 시작해도 명령이 되지 않음)
+                                                val all = if (detectedQuestion.total > 1 || detectedQuestion.cliCard) {
                                                     (askAnswers + "▪ ${detectedQuestion.title}\n→ $replyBody").joinToString("\n\n")
                                                 } else replyBody
                                                 askAnswers.clear()
-                                                deliver(all)
+                                                if (detectedQuestion.cliCard) {
+                                                    com.mbta.app.terminal.CliPtyBridge.answerQuestion(session.id, all)
+                                                } else deliver(all)
                                             }
                                         }
                                         if (showDualAskSend) {

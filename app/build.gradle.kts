@@ -15,8 +15,8 @@ android {
         minSdk = 26
         // API 29+ W^X 제한 없이 앱 내부 리눅스 바이너리(bash·pkg·node·git·claude)를 직접 execve 실행
         targetSdk = 28
-        versionCode = 490
-        versionName = "0.8.72-test363"
+        versionCode = 491
+        versionName = "0.8.72-test364"
     }
 
     signingConfigs {

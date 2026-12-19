@@ -149,4 +149,44 @@ class CliTuiParserTest {
         assertNotNull(overlay)
         assertEquals(2, overlay!!.options.size)
     }
+
+    @Test
+    fun detectInteractiveOverlay_namesBypassPermissionConsent() {
+        val screen = listOf(
+            rule,
+            "  WARNING: Claude Code running in Bypass Permissions mode",
+            "  In Bypass Permissions mode, Claude Code will not ask for your approval before running commands.",
+            "  By proceeding, you accept all responsibility for actions taken.",
+            "  https://code.claude.com/docs/en/security",
+            "  ❯ No, exit",
+            "    Yes, I accept",
+            "  Enter to confirm · Esc to cancel"
+        )
+        val overlay = CliTuiParser.detectInteractiveOverlay(screen)
+        assertNotNull(overlay)
+        assertEquals("권한 건너뛰기 동의", overlay!!.title)
+        assertEquals(listOf("No, exit", "Yes, I accept"), overlay.options.map { it.label })
+        assertTrue(overlay.options[0].selected)
+    }
+
+    @Test
+    fun isPromptReady_ignoresWorkingPhrasesInsideAnswerText() {
+        val answered = listOf(
+            "⏺ 화면에 Thinking… 이나 esc to interrupt 가 보이면 작업 중입니다.",
+            rule,
+            "❯ ",
+            rule,
+            "  ? for shortcuts"
+        )
+        assertTrue(CliTuiParser.isPromptReady(answered))
+
+        val working = listOf(
+            "· Thinking…",
+            rule,
+            "❯ ",
+            rule,
+            "  ⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt"
+        )
+        assertFalse(CliTuiParser.isPromptReady(working))
+    }
 }

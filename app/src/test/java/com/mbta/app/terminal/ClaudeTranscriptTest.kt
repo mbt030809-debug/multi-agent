@@ -69,4 +69,15 @@ class ClaudeTranscriptTest {
         assertTrue(turn.done)
         assertEquals("비용 0", turn.text)
     }
+
+    @Test
+    fun parseTurn_reportsQuestionUntilItIsAnswered() {
+        val asked = listOf(
+            user("물어봐"),
+            answer("m1", """{"type":"tool_use","id":"q1","name":"AskUserQuestion","input":{"questions":[{"question":"색?","options":[{"label":"빨강"},{"label":"파랑"}]}]}}""", "tool_use")
+        )
+        assertTrue(ClaudeTranscript.parseTurn(asked).question!!.contains("빨강"))
+        val closed = asked + """{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"q1","content":"rejected"}]}}"""
+        assertEquals(null, ClaudeTranscript.parseTurn(closed).question)
+    }
 }

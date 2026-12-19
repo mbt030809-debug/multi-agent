@@ -57,8 +57,13 @@ object CliPtyBridge {
         @Volatile var hasSyncedSlash: Boolean = false,
         /** 사용자가 `/` 명령으로 연 메뉴가 남아 있음 (다음 전송 전에 닫아도 되는 것) */
         @Volatile var menuFromSlash: Boolean = false,
-        @Volatile var cancelled: Boolean = false
+        @Volatile var cancelled: Boolean = false,
+        /** 질문 패널에서 온 답. 완료 대기 루프가 가져가 CLI 에 전달 */
+        @Volatile var questionReply: QuestionReply? = null
     )
+
+    /** [text] 가 null 이면 건너뜀 */
+    private class QuestionReply(val text: String?)
 
     @Volatile
     private var appContext: Context? = null
@@ -128,6 +133,16 @@ object CliPtyBridge {
 
     /** Compose UI가 바로 구독하는 실시간 인터랙티브 TUI 오버레이(/config, /model, 도구 승인 등) */
     val overlayMap = mutableStateMapOf<String, CliTuiParser.TuiInteractiveOverlay>()
+
+    /** CLI 가 답을 기다리는 질문(AskUserQuestion 입력 JSON). 화면은 메뉴 카드 대신 질문 패널로 보여줌 */
+    val questionMap = mutableStateMapOf<String, String>()
+
+    /** 질문 패널의 답([answer] 가 null 이면 건너뜀). 질문창을 Esc 로 닫고 답을 글로 보냄 */
+    fun answerQuestion(sessionId: String, answer: String?) {
+        val managed = ptys[sessionId] ?: return
+        if (questionMap.remove(sessionId) == null) return
+        managed.questionReply = QuestionReply(answer)
+    }
 
     /** Compose UI가 바로 구독하는 실시간 `/` 스킬·명령 자동완성 목록 */
     val slashSuggestionsMap = mutableStateMapOf<String, List<CliTuiParser.TuiSlashItem>>()
@@ -409,6 +424,7 @@ object CliPtyBridge {
         managed.mutex.withLock {
             managed.busy = true
             managed.cancelled = false
+            managed.questionReply = null
             withContext(Dispatchers.Main) { statusMap[sessionId] = "응답 생성 중..." }
             try {
                 if (!clearDialogBeforeSend(sessionId, managed)) {
@@ -419,7 +435,7 @@ object CliPtyBridge {
                 }
 
                 val beforeTranscript = CliTuiParser.transcriptText(managed.session.emulator)
-                val offset = transcriptFile(managed.cliSessionId)?.length() ?: 0L
+                var offset = transcriptFile(managed.cliSessionId)?.length() ?: 0L
                 if (managed.cliSessionId.isNotBlank() && !isOneOff(sessionId)) {
                     prefs()?.edit()?.putString("turn:$sessionId", managed.cliSessionId + "\n" + offset)?.apply()
                 }
@@ -429,16 +445,7 @@ object CliPtyBridge {
                 delay(40)
 
                 val isSlash = trimmedPrompt.startsWith("/")
-                if (trimmedPrompt.contains("\n")) {
-                    // 멀티라인은 bracketed paste로 전송해 중간 줄바꿈에서 조기 제출되지 않게 함
-                    writeRaw(managed.session, "\u001b[200~$trimmedPrompt\u001b[201~")
-                    delay(80)
-                    writeRaw(managed.session, "\r")
-                } else {
-                    writeRaw(managed.session, trimmedPrompt)
-                    delay(if (isSlash) 150 else 60)
-                    writeRaw(managed.session, "\r")
-                }
+                typePrompt(managed.session, trimmedPrompt)
 
                 // 슬래시 명령(/config, /model 등)은 인터랙티브 메뉴가 바로 열릴 수 있으므로 3회 폴링해 감지
                 if (isSlash) {
@@ -471,6 +478,9 @@ object CliPtyBridge {
                 var readLength = -1L
                 var turn = ClaudeTranscript.Turn()
                 var hasRecords = false
+                // 질문에 답하기 전의 도구 기록
+                var priorLog = emptyList<String>()
+                var skipped = false
 
                 while (managed.session.isRunning) {
                     delay(250)
@@ -481,6 +491,36 @@ object CliPtyBridge {
                         idleSince = now
                         sawActivity = true
                         stablePromptSince = 0L
+                    }
+
+                    val reply = managed.questionReply
+                    if (reply != null) {
+                        managed.questionReply = null
+                        writeRaw(managed.session, TuiKey.ESC.seq)
+                        val rejectStart = System.currentTimeMillis()
+                        var closed = false
+                        while (!closed && managed.session.isRunning && System.currentTimeMillis() - rejectStart < 5_000L) {
+                            delay(150)
+                            closed = ClaudeTranscript.parseTurn(linesAfter(file, offset)).done
+                        }
+                        // 창이 안 닫혔으면 글을 치지 않음 (질문은 다음 확인에서 다시 뜸)
+                        if (closed) {
+                            if (reply.text == null) {
+                                skipped = true
+                                break
+                            }
+                            priorLog = priorLog + turn.log
+                            offset = file?.length() ?: offset
+                            turn = ClaudeTranscript.Turn()
+                            hasRecords = false
+                            doneSince = 0L
+                            delay(300)
+                            typePrompt(managed.session, reply.text)
+                        }
+                        readLength = -1L
+                        idleSince = System.currentTimeMillis()
+                        stablePromptSince = 0L
+                        continue
                     }
 
                     if (managed.cliSessionId.isNotBlank()) {
@@ -497,13 +537,27 @@ object CliPtyBridge {
 
                     val screenLines = CliTuiParser.visibleScreenLines(managed.session.emulator)
                     val live = if (hasRecords) {
-                        turn.log + turn.text.lines().filter { it.isNotBlank() }.map { "💬 ${it.trim()}" }
+                        priorLog + turn.log + turn.text.lines().filter { it.isNotBlank() }.map { "💬 ${it.trim()}" }
                     } else {
                         CliTuiParser.extractLiveStatus(screenLines)
                     }
                     if (live.isNotEmpty() && live != progress.toList()) {
                         progress.clear()
                         progress.addAll(live)
+                    }
+
+                    val question = turn.question?.takeIf { !managed.cancelled }
+                    if (question != null) {
+                        withContext(Dispatchers.Main) {
+                            questionMap[sessionId] = question
+                            overlayMap.remove(sessionId)
+                            statusMap[sessionId] = "사용자 선택 대기"
+                        }
+                        stablePromptSince = 0L
+                        idleSince = now
+                        continue
+                    } else if (questionMap.containsKey(sessionId)) {
+                        withContext(Dispatchers.Main) { questionMap.remove(sessionId) }
                     }
 
                     // 작업 중간에 도구 승인/선택 창이 뜨면 카드로 띄우고 사용자를 기다림 (시간 제한 없음)
@@ -549,13 +603,15 @@ object CliPtyBridge {
 
                 if (hasRecords) turn = ClaudeTranscript.parseTurn(linesAfter(file, offset))
                 withContext(Dispatchers.Main) { statusMap[sessionId] = "TUI 대기" }
-                if (turn.text.isNotBlank()) return@withLock resultOf(turn, toolLog)
+                if (skipped) turn = turn.copy(text = "(질문을 건너뛰었습니다.)", isError = false)
+                if (turn.text.isNotBlank()) return@withLock resultOf(turn.copy(log = priorLog + turn.log), toolLog)
 
                 val reply = CliTuiParser.extractTurnReply(beforeTranscript, CliTuiParser.transcriptText(managed.session.emulator), trimmedPrompt)
                 DirectCliClient.CliResult(text = reply.ifBlank { "(TUI 응답을 확인했습니다.)" })
             } finally {
                 managed.busy = false
                 progressMap.remove(sessionId)
+                questionMap.remove(sessionId)
             }
         }
     }
@@ -636,6 +692,7 @@ object CliPtyBridge {
         slashSuggestionsMap.remove(sessionId)
         statusMap.remove(sessionId)
         progressMap.remove(sessionId)
+        questionMap.remove(sessionId)
     }
 
     /** 세션 삭제·대화 비우기: PTY 를 닫고 이어갈 대화도 잊음 */
@@ -711,6 +768,18 @@ object CliPtyBridge {
     private fun writeRaw(session: TerminalSession, text: String) {
         val bytes = text.toByteArray(Charsets.UTF_8)
         session.write(bytes, 0, bytes.size)
+    }
+
+    private suspend fun typePrompt(session: TerminalSession, text: String) {
+        if (text.contains("\n")) {
+            // 멀티라인은 bracketed paste로 전송해 중간 줄바꿈에서 조기 제출되지 않게 함
+            writeRaw(session, "\u001b[200~$text\u001b[201~")
+            delay(80)
+        } else {
+            writeRaw(session, text)
+            delay(if (text.startsWith("/")) 150 else 60)
+        }
+        writeRaw(session, "\r")
     }
 
     private fun isFolderTrustOverlay(overlay: CliTuiParser.TuiInteractiveOverlay): Boolean {

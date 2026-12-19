@@ -23,7 +23,9 @@ internal object ClaudeTranscript {
         val isError: Boolean = false,
         val model: String = "",
         val inputTokens: Int = 0,
-        val outputTokens: Int = 0
+        val outputTokens: Int = 0,
+        /** 답을 기다리는 AskUserQuestion 의 입력(JSON). 없으면 null */
+        val question: String? = null
     )
 
     private const val INTERRUPTED = "[Request interrupted by user"
@@ -39,9 +41,11 @@ internal object ClaudeTranscript {
         var done = false
         var isError = false
         var model = ""
+        var questionId = ""
+        var question: String? = null
 
         fun reset() {
-            log.clear(); texts.clear(); usage.clear(); done = false; isError = false
+            log.clear(); texts.clear(); usage.clear(); done = false; isError = false; question = null
         }
 
         for (line in lines) {
@@ -54,6 +58,7 @@ internal object ClaudeTranscript {
                     val content = message?.get("content")
                     val blocks = (content as? JsonArray)?.filterIsInstance<JsonObject>().orEmpty()
                     if (blocks.any { it.str("type") == "tool_result" }) {
+                        if (blocks.any { it.str("tool_use_id") == questionId }) question = null
                         done = false
                         continue
                     }
@@ -75,6 +80,10 @@ internal object ClaudeTranscript {
                                 texts.clear()
                                 log.add(toolLine(block))
                                 done = false
+                                if (block.str("name") == "AskUserQuestion") {
+                                    questionId = block.str("id")
+                                    question = (block["input"] as? JsonObject)?.toString()
+                                }
                             }
                         }
                     }
@@ -106,7 +115,8 @@ internal object ClaudeTranscript {
             isError = isError,
             model = model,
             inputTokens = usage.values.sumOf { it.first },
-            outputTokens = usage.values.sumOf { it.second }
+            outputTokens = usage.values.sumOf { it.second },
+            question = question
         )
     }
 

@@ -6,7 +6,13 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
-## 2026-12-19 (0.8.72-test363, versionCode 490, CI·폰 확인 전)
+## 2026-12-19 (0.8.72-test364, versionCode 491, 폰 확인 전)
+
+- CLI 의 질문(AskUserQuestion)을 메뉴 카드 대신 질문 패널로 띄움 — 질문은 대화 기록에서 읽고, 답은 Esc 로 질문창을 닫은 뒤 글로 보냄.
+- 권한 건너뛰기 동의 창 카드에 제목을 붙임. 동의는 사용자가 한 번 직접 눌러야 함.
+- 답 본문의 `Thinking…`·`esc to interrupt` 문구를 작업 중으로 읽어 "보내는 중" 이 남던 문제 수정.
+
+## 2026-12-19 (0.8.72-test363, versionCode 490, 폰 확인 전)
 
 - `terminal/CliPtyBridge.kt`, `DirectCliClient.kt`: 오케 워커의 커밋·푸시 차단(noShip)이 터미널 실행에 전달되지 않던 문제 수정 — Claude 는 `--disallowedTools`(`git -C … commit` 형태 포함), 그 밖의 CLI 는 글로 알림.
 - `terminal/ClaudeTranscript.kt`(새 파일): Claude 의 답·도구 호출·완료를 화면 글자가 아니라 대화 기록(`.jsonl`)에서 읽음. `--session-id`/`--resume` 으로 설정을 바꾸거나 앱을 다시 켜도 대화를 이어 감. `ClaudeTranscriptTest` 추가.
