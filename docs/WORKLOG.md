@@ -6,6 +6,11 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-19 (0.8.72-test368, versionCode 495, 폰 확인 전)
+
+- 설정의 "문서 저장" 을 브리지 대신 Claude CLI 한 번 실행으로 바꿈(`terminal/WikiIngest.kt`, PDF·MD·TXT 는 CLI 가 읽고 DOCX·PPTX 는 글자를 뽑아 넘김). 원문 보관·검색(RAG)은 없앰.
+- 문서 저장에 쓸 모델을 설정에서 고름.
+
 ## 2026-12-19 (0.8.72-test367, versionCode 494, 폰 확인 전)
 
 - wiki 를 브리지 없이 동작하게 함: `scripts/mbta_wiki_cli.py`(브리지에서 분리)를 앱 자산에 담아 내장 터미널의 python 으로 실행(`terminal/WikiLocal.kt`). Claude CLI 에는 MCP 도구로 연결. python 이 필요함(`pkg install python`).

@@ -692,31 +692,6 @@ object GitBridgeClient {
         }
     }
 
-    /** 문서(PDF/PPTX/DOCX/MD/TXT)를 브리지로 보내 자동 파싱·Claude 추출·위키/RAG 저장·FTS5 재색인 수행 */
-    suspend fun wikiIngest(filename: String, bytes: ByteArray, useClaude: Boolean = true): Pair<Boolean, String> = withContext(Dispatchers.IO) {
-        try {
-            val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
-            val body = buildJsonObject {
-                put("filename", JsonPrimitive(filename))
-                put("data_base64", JsonPrimitive(b64))
-                put("use_claude", JsonPrimitive(useClaude))
-            }.toString()
-            val ingestClient = client.newBuilder()
-                .readTimeout(180, java.util.concurrent.TimeUnit.SECONDS)
-                .writeTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
-                .build()
-            val req = Request.Builder().url("$BASE/wiki/ingest").post(body.toRequestBody(jsonMedia)).build()
-            ingestClient.newCall(req).execute().use { resp ->
-                val obj = runCatching { json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject }.getOrNull()
-                val ok = obj?.get("ok")?.jsonPrimitive?.booleanOrNull == true
-                val msg = obj?.get(if (ok) "message" else "error")?.jsonPrimitive?.contentOrNull
-                ok to (msg ?: "브리지 재시작이 필요합니다 (HTTP ${resp.code})")
-            }
-        } catch (e: Exception) {
-            false to "문서 저장 실패: ${e.message ?: "브리지 연결 오류"}"
-        }
-    }
-
     /** 오케 v2 MechanicalGate용: 지정 기준(baseRef) 대비 변경·신규 파일 경로 목록 조회 */
     suspend fun fetchGitDiffNames(cwd: String, baseRef: String = "HEAD"): Result<List<String>> = withContext(Dispatchers.IO) {
         return@withContext com.mbta.app.terminal.LocalWorkspaceOps.fetchGitDiffNames(cwd, baseRef)
