@@ -26,7 +26,7 @@ object DirectCliClient {
     )
 
     private const val ARG_PROMPT_LIMIT = 60_000
-    private val NO_SHIP_TOOLS = listOf(
+    internal val NO_SHIP_TOOLS = listOf(
         "Bash(git commit:*)",
         "Bash(git push:*)",
         "Bash(git tag:*)",
@@ -94,6 +94,13 @@ object DirectCliClient {
         "agy" -> "pkg update -y && pkg upgrade -y -o Dpkg::Options::=\"--force-confold\" && (agy update || curl -fsSL https://raw.githubusercontent.com/wallentx/antigravity-cli-termux/dev/install.sh | bash) && agy --version && echo '=== Antigravity(agy) 최신 업데이트 완료 ==='\n"
         else -> "echo '알 수 없는 CLI 종류입니다'\n"
     }
+
+    private const val NO_SHIP_RULE = "커밋·푸시·태그·릴리즈·배포 빌드는 하지 마세요. 메인이 합니다."
+
+    /** 앱이 다시 시작된 뒤 이어받기: 같은 글을 다시 보내지 않고 대화 기록에 남은 답만 가져옴 */
+    fun reattach(sessionId: String): CliResult =
+        CliPtyBridge.recoverTurn(sessionId)
+            ?: CliResult(error = com.mbta.app.model.InterruptedMessages.RESTARTED)
 
     fun isRunning(sessionId: String): Boolean =
         sessionId.isNotBlank() && (CliPtyBridge.isRunningTurn(sessionId) || activeProcs.containsKey(sessionId))
@@ -222,7 +229,7 @@ object DirectCliClient {
             )
 
         if (newConversation && sessionId.isNotBlank()) {
-            CliPtyBridge.stopSession(sessionId)
+            CliPtyBridge.forgetSession(sessionId)
         }
         val effectiveSessionId = sessionId.ifBlank { "cli_${normalizedKind}" }
         val combinedPrompt = if (systemPrompt.isNotBlank() && !prompt.trimStart().startsWith("/")) {
@@ -231,16 +238,25 @@ object DirectCliClient {
             prompt
         }
         when (normalizedKind) {
-            "claude", "opencode", "agy" -> CliPtyBridge.sendChatTurn(
-                sessionId = effectiveSessionId,
-                kind = normalizedKind,
-                prompt = combinedPrompt,
-                model = model,
-                effort = effort,
-                cwd = cwd,
-                skipPermissions = skipPermissions,
-                permissionMode = permissionMode
-            )
+            "claude", "opencode", "agy" -> try {
+                CliPtyBridge.sendChatTurn(
+                    sessionId = effectiveSessionId,
+                    kind = normalizedKind,
+                    // 도구 차단 옵션이 없는 CLI 는 글로 알림
+                    prompt = if (noShip && normalizedKind != "claude") "$combinedPrompt\n\n$NO_SHIP_RULE" else combinedPrompt,
+                    model = model,
+                    effort = effort,
+                    cwd = cwd,
+                    skipPermissions = skipPermissions,
+                    permissionMode = permissionMode,
+                    noShip = noShip,
+                    // 지시문이 붙는 내부 호출(오케)은 답을 그대로 해석하므로 진행 로그를 덧붙이지 않음
+                    toolLog = systemPrompt.isBlank() && !noShip && !CliPtyBridge.isOneOff(effectiveSessionId)
+                )
+            } finally {
+                // 워커는 다음 호출에서 --resume 으로 이어지므로 끝나면 프로세스를 닫음
+                if (noShip || CliPtyBridge.isOneOff(effectiveSessionId)) CliPtyBridge.stopSession(effectiveSessionId)
+            }
             else -> CliResult(error = "지원하지 않는 CLI 종류입니다: $kind")
         }
     }

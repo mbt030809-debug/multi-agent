@@ -908,7 +908,7 @@ fun MainScreen(
         if (session.isFolderMain && (isV2Busy(session) || orchV2Engine.uiBoardSnapshot(session.id)?.lanes.orEmpty().isNotEmpty())) {
             cancelV2OpenTasks(session.id)
         }
-        com.mbta.app.terminal.CliPtyBridge.stopSession(session.id)
+        com.mbta.app.terminal.CliPtyBridge.forgetSession(session.id)
         chatState.forgetSession(session.id)
         val releasedKey = com.mbta.app.model.webSessionKey(session.connectionId.orEmpty(), session.id)
         webHost.releaseWebView(releasedKey)
@@ -930,7 +930,7 @@ fun MainScreen(
         val key = com.mbta.app.model.webSessionKey(session.connectionId.orEmpty(), session.id)
         forgetWebApplied(key)
         // 웹 창을 남기면 다음 전송이 그 창의 예전 대화를 그대로 이어 씀. 닫고, 다음 전송은 웹·브리지 모두 새 대화로 시작
-        com.mbta.app.terminal.CliPtyBridge.stopSession(session.id)
+        com.mbta.app.terminal.CliPtyBridge.forgetSession(session.id)
         webHost.releaseWebView(key)
         sessionRepo.update { list ->
             list.map {

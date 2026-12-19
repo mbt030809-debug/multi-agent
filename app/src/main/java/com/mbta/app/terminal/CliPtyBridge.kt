@@ -47,11 +47,17 @@ object CliPtyBridge {
         val effort: String,
         val skipPermissions: Boolean,
         val permissionMode: String,
+        val noShip: Boolean,
+        /** Claude Code 대화 ID (대화 기록 파일 이름). 다른 CLI 는 빈 값 */
+        val cliSessionId: String,
         val session: TerminalSession,
         val mutex: Mutex = Mutex(),
         @Volatile var lastUpdateMs: Long = System.currentTimeMillis(),
         @Volatile var busy: Boolean = false,
-        @Volatile var hasSyncedSlash: Boolean = false
+        @Volatile var hasSyncedSlash: Boolean = false,
+        /** 사용자가 `/` 명령으로 연 메뉴가 남아 있음 (다음 전송 전에 닫아도 되는 것) */
+        @Volatile var menuFromSlash: Boolean = false,
+        @Volatile var cancelled: Boolean = false
     )
 
     @Volatile
@@ -59,6 +65,66 @@ object CliPtyBridge {
 
     private val ptys = ConcurrentHashMap<String, ManagedPty>()
     private val progressMap = ConcurrentHashMap<String, CopyOnWriteArrayList<String>>()
+    private val bootLocks = ConcurrentHashMap<String, Mutex>()
+
+    private const val PREFS = "mbta_cli_sessions"
+    private const val DIALOG_WAIT_MS = 120_000L
+    private const val NO_RECORD_WAIT_MS = 10_000L
+    private const val IDLE_LIMIT_MS = 900_000L
+
+    /** 한 번 쓰고 버리는 내부 호출 (라우터 분류·압축·역할 요약). 대화를 저장하지 않고 끝나면 PTY 를 닫음 */
+    fun isOneOff(sessionId: String): Boolean =
+        sessionId.startsWith("role_") || sessionId.startsWith("compact_") || sessionId.startsWith("orch2-router-")
+
+    private fun prefs() = appContext?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    /** 저장된 (대화 ID, 작업 폴더) */
+    private fun savedSession(sessionId: String): Pair<String, String>? =
+        prefs()?.getString(sessionId, null)?.split('\n', limit = 2)?.takeIf { it.size == 2 }?.let { it[0] to it[1] }
+
+    private fun transcriptFile(cliSessionId: String): File? {
+        val ctx = appContext ?: return null
+        if (cliSessionId.isBlank()) return null
+        return File(TerminalBootstrap.homeDir(ctx), ".claude/projects").listFiles()
+            ?.map { File(it, "$cliSessionId.jsonl") }
+            ?.firstOrNull { it.isFile }
+    }
+
+    /** `offset` 바이트 뒤에 새로 쌓인 완성된 줄 */
+    private fun linesAfter(file: File?, offset: Long): List<String> {
+        if (file == null || file.length() <= offset) return emptyList()
+        return runCatching {
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                raf.seek(offset)
+                val bytes = ByteArray((raf.length() - offset).toInt())
+                raf.readFully(bytes)
+                String(bytes, Charsets.UTF_8).substringBeforeLast('\n', "").split('\n')
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    /** 앱이 다시 시작된 뒤, 보내 둔 턴이 끝났으면 그 답. 다시 보내지 않음 */
+    fun recoverTurn(sessionId: String): DirectCliClient.CliResult? {
+        val (id, offsetText) = prefs()?.getString("turn:$sessionId", null)?.split('\n', limit = 2)
+            ?.takeIf { it.size == 2 }?.let { it[0] to it[1] } ?: return null
+        val turn = ClaudeTranscript.parseTurn(linesAfter(transcriptFile(id), offsetText.toLongOrNull() ?: return null))
+        return if (turn.done && turn.text.isNotBlank()) resultOf(turn, toolLog = true) else null
+    }
+
+    private fun resultOf(turn: ClaudeTranscript.Turn, toolLog: Boolean): DirectCliClient.CliResult {
+        val body = if (toolLog && turn.log.isNotEmpty()) {
+            turn.text + "\n\n⏳ 작업 진행 로그:\n" + turn.log.joinToString("\n")
+        } else {
+            turn.text
+        }
+        return DirectCliClient.CliResult(
+            text = if (turn.isError) "" else body,
+            error = if (turn.isError) turn.text.ifBlank { "CLI 오류" } else null,
+            inputTokens = turn.inputTokens,
+            outputTokens = turn.outputTokens,
+            servedModel = turn.model
+        )
+    }
 
     /** Compose UI가 바로 구독하는 실시간 인터랙티브 TUI 오버레이(/config, /model, 도구 승인 등) */
     val overlayMap = mutableStateMapOf<String, CliTuiParser.TuiInteractiveOverlay>()
@@ -94,7 +160,22 @@ object CliPtyBridge {
         model: String = "",
         effort: String = "",
         skipPermissions: Boolean = false,
-        permissionMode: String = ""
+        permissionMode: String = "",
+        noShip: Boolean = false
+    ): Result<Unit> = bootLocks.getOrPut(sessionId) { Mutex() }.withLock {
+        boot(sessionId, kind, cwd, model, effort, skipPermissions, permissionMode, noShip, allowResume = true)
+    }
+
+    private suspend fun boot(
+        sessionId: String,
+        kind: String,
+        cwd: String,
+        model: String,
+        effort: String,
+        skipPermissions: Boolean,
+        permissionMode: String,
+        noShip: Boolean,
+        allowResume: Boolean
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val ctx = appContext ?: DirectCliClient.contextOrNull()
             ?: return@withContext Result.failure(IllegalStateException("앱 컨텍스트가 초기화되지 않았습니다."))
@@ -105,14 +186,22 @@ object CliPtyBridge {
         val bin = DirectCliClient.findBinary(normKind)
             ?: return@withContext Result.failure(IllegalStateException("$normKind CLI가 설치되지 않았습니다. 설정 → AI 연결에서 먼저 설치해 주세요."))
 
-        val workDir = resolveWorkDir(ctx, cwd).absolutePath
         val existing = ptys[sessionId]
+        val saved = savedSession(sessionId)
+        // 작업 폴더를 안 넘기는 호출(오케 메인)은 그 세션이 쓰던 폴더를 그대로 씀
+        val workDir = if (cwd.isBlank()) {
+            existing?.cwd ?: saved?.second ?: resolveWorkDir(ctx, cwd).absolutePath
+        } else {
+            resolveWorkDir(ctx, cwd).absolutePath
+        }
         if (existing != null && existing.session.isRunning &&
-            existing.kind == normKind && existing.cwd == workDir &&
-            existing.model == model &&
-            existing.effort == effort &&
-            existing.skipPermissions == skipPermissions &&
-            existing.permissionMode == permissionMode
+            // 답을 만드는 중에는 설정이 달라도 끊지 않음 (다음 전송 때 적용)
+            (existing.busy || (existing.kind == normKind && existing.cwd == workDir &&
+                existing.model == model &&
+                existing.effort == effort &&
+                existing.skipPermissions == skipPermissions &&
+                existing.permissionMode == permissionMode &&
+                existing.noShip == noShip))
         ) {
             return@withContext Result.success(Unit)
         }
@@ -123,7 +212,26 @@ object CliPtyBridge {
 
         withContext(Dispatchers.Main) { statusMap[sessionId] = "TUI 시작 중..." }
 
-        val cliArgs = buildInteractiveArgs(normKind, bin.absolutePath, model, effort, skipPermissions, permissionMode)
+        val resumeId = saved?.takeIf {
+            allowResume && normKind == "claude" && it.second == workDir && transcriptFile(it.first) != null
+        }?.first
+        val cliSessionId = when {
+            normKind != "claude" -> ""
+            resumeId != null -> resumeId
+            else -> java.util.UUID.randomUUID().toString()
+        }
+        val sessionArgs = when {
+            normKind != "claude" -> emptyList()
+            resumeId != null -> listOf("--resume", resumeId)
+            else -> listOf("--session-id", cliSessionId)
+        }
+        if (normKind == "claude" && !isOneOff(sessionId)) {
+            prefs()?.edit()?.putString(sessionId, cliSessionId + "\n" + workDir)?.apply()
+        }
+        // --disallowedTools 는 뒤의 인자를 모두 삼키므로 맨 끝에 둠
+        val blocked = if (noShip && normKind == "claude") listOf("--disallowedTools") + DirectCliClient.NO_SHIP_TOOLS else emptyList()
+        val cliArgs = buildInteractiveArgs(normKind, bin.absolutePath, model, effort, skipPermissions, permissionMode) +
+            sessionArgs + blocked
         val launchCmd = DirectCliClient.wrapForTermuxExec(ctx, cliArgs)
         val baseEnv = DirectCliClient.buildCliEnvPublic(ctx)
         val envMap = if (normKind == "claude") {
@@ -145,6 +253,8 @@ object CliPtyBridge {
             }
             override fun onTitleChanged(changedSession: TerminalSession) {}
             override fun onSessionFinished(finishedSession: TerminalSession) {
+                // 새로 띄운 PTY 를 이전 프로세스의 종료 알림이 지우지 않게 함
+                if (ptys[sessionId]?.session !== finishedSession) return
                 ptys.remove(sessionId)
                 statusMap.remove(sessionId)
                 overlayMap.remove(sessionId)
@@ -174,7 +284,7 @@ object CliPtyBridge {
                 TRANSCRIPT_ROWS,
                 client
             )
-            val managed = ManagedPty(sessionId, normKind, workDir, model, effort, skipPermissions, permissionMode, s)
+            val managed = ManagedPty(sessionId, normKind, workDir, model, effort, skipPermissions, permissionMode, noShip, cliSessionId, s)
             managedRef = managed
             ptys[sessionId] = managed
             s.updateSize(COLS, ROWS)
@@ -209,6 +319,9 @@ object CliPtyBridge {
                 }
                 return@withContext Result.success(Unit)
             }
+        }
+        if (!session.isRunning && resumeId != null) {
+            return@withContext boot(sessionId, kind, cwd, model, effort, skipPermissions, permissionMode, noShip, allowResume = false)
         }
         withContext(Dispatchers.Main) {
             statusMap[sessionId] = if (session.isRunning) "TUI 실행 중" else "종료됨"
@@ -266,14 +379,28 @@ object CliPtyBridge {
         effort: String = "",
         cwd: String = "",
         skipPermissions: Boolean = false,
-        permissionMode: String = ""
+        permissionMode: String = "",
+        noShip: Boolean = false,
+        toolLog: Boolean = true
     ): DirectCliClient.CliResult = withContext(Dispatchers.IO) {
-        val booted = ensureRunning(sessionId, kind, cwd, model, effort, skipPermissions, permissionMode)
+        val trimmedPrompt = prompt.trim()
+        if (trimmedPrompt == "/clear") {
+            forgetSession(sessionId)
+            return@withContext DirectCliClient.CliResult(text = "대화를 새로 시작합니다.")
+        }
+        // 실행 준비 중에 앱이 죽으면 앞 턴의 답이 이번 답으로 이어받아지므로 먼저 지움
+        prefs()?.edit()?.remove("turn:$sessionId")?.apply()
+        // busy 를 실행 잠금 안에서 세워, 화면의 선행 실행이 그 사이 다른 설정(noShip 없음)으로 PTY 를 갈아치우지 않게 함
+        var booted = Result.success(Unit)
+        val started = bootLocks.getOrPut(sessionId) { Mutex() }.withLock {
+            booted = boot(sessionId, kind, cwd, model, effort, skipPermissions, permissionMode, noShip, allowResume = true)
+            ptys[sessionId]?.also { if (booted.isSuccess) it.busy = true }
+        }
         if (booted.isFailure) {
             return@withContext DirectCliClient.CliResult(error = booted.exceptionOrNull()?.message ?: "TUI 실행 실패")
         }
-        val managed = ptys[sessionId]
-            ?: return@withContext DirectCliClient.CliResult(error = "활성 CLI TUI 세션이 없습니다.")
+        val managed = started
+            ?: return@withContext DirectCliClient.CliResult(error = "CLI 가 바로 종료되었습니다. 내장 터미널에서 CLI 가 실행되는지 확인해 주세요.")
 
         val progress = CopyOnWriteArrayList<String>()
         progressMap[sessionId] = progress
@@ -281,34 +408,26 @@ object CliPtyBridge {
 
         managed.mutex.withLock {
             managed.busy = true
+            managed.cancelled = false
             withContext(Dispatchers.Main) { statusMap[sessionId] = "응답 생성 중..." }
             try {
-                // 폴더 신뢰 프롬프트가 남아 있으면 Esc 대신 'Yes, I trust this folder'를 자동 선택해 통과
-                val existingOverlay = overlayMap[sessionId]
-                    ?: CliTuiParser.detectInteractiveOverlay(CliTuiParser.visibleScreenLines(managed.session.emulator))
-                if (existingOverlay != null) {
-                    if (isFolderTrustOverlay(existingOverlay) && autoAcceptFolderTrust(managed.session, existingOverlay)) {
-                        withContext(Dispatchers.Main) { overlayMap.remove(sessionId) }
-                        val trustWaitStart = System.currentTimeMillis()
-                        while (System.currentTimeMillis() - trustWaitStart < 4_000L && managed.session.isRunning) {
-                            delay(180)
-                            if (CliTuiParser.isPromptReady(CliTuiParser.visibleScreenLines(managed.session.emulator))) break
-                        }
-                    } else if (overlayMap.containsKey(sessionId)) {
-                        // 이전에 열린 TUI 메뉴(/config 등)가 남아 있으면 Esc로 먼저 닫아 새 입력이 먹히지 않게 함
-                        writeRaw(managed.session, TuiKey.ESC.seq)
-                        delay(180)
-                        withContext(Dispatchers.Main) { overlayMap.remove(sessionId) }
-                    }
+                if (!clearDialogBeforeSend(sessionId, managed)) {
+                    return@withLock DirectCliClient.CliResult(
+                        error = "CLI 가 선택을 기다리고 있어 글을 보내지 않았습니다. 선택 카드에서 고른 뒤 다시 보내 주세요. " +
+                            "(권한 건너뛰기 동의 창이면 방패를 켠 CLI 세션에서 한 번 동의해야 합니다)"
+                    )
                 }
 
                 val beforeTranscript = CliTuiParser.transcriptText(managed.session.emulator)
+                val offset = transcriptFile(managed.cliSessionId)?.length() ?: 0L
+                if (managed.cliSessionId.isNotBlank() && !isOneOff(sessionId)) {
+                    prefs()?.edit()?.putString("turn:$sessionId", managed.cliSessionId + "\n" + offset)?.apply()
+                }
                 // 혹시 열려 있던 이전 `/` 임시 입력 지우기
                 managed.hasSyncedSlash = false
                 writeRaw(managed.session, "\u0015")
                 delay(40)
 
-                val trimmedPrompt = prompt.trim()
                 val isSlash = trimmedPrompt.startsWith("/")
                 if (trimmedPrompt.contains("\n")) {
                     // 멀티라인은 bracketed paste로 전송해 중간 줄바꿈에서 조기 제출되지 않게 함
@@ -328,6 +447,7 @@ object CliPtyBridge {
                         val slashLines = CliTuiParser.visibleScreenLines(managed.session.emulator)
                         val overlay = CliTuiParser.detectInteractiveOverlay(slashLines)
                         if (overlay != null) {
+                            managed.menuFromSlash = true
                             withContext(Dispatchers.Main) {
                                 overlayMap[sessionId] = overlay
                                 statusMap[sessionId] = "메뉴 열림"
@@ -339,29 +459,54 @@ object CliPtyBridge {
                     }
                 }
 
-                // 일반 응답 또는 비대화형 슬래시 출력 완료 대기 (최대 5분)
+                // 완료 대기. Claude 는 대화 기록의 턴 종료로, 그 밖의 CLI 는 화면의 입력 대기로 판정
                 val startMs = System.currentTimeMillis()
                 var lastChangeMs = managed.lastUpdateMs
+                var idleSince = startMs
                 var sawActivity = false
                 var stablePromptSince = 0L
+                var doneSince = 0L
+                var cancelledSince = 0L
+                var file: File? = null
+                var readLength = -1L
+                var turn = ClaudeTranscript.Turn()
+                var hasRecords = false
 
-                while (System.currentTimeMillis() - startMs < 300_000L && managed.session.isRunning) {
-                    delay(200)
+                while (managed.session.isRunning) {
+                    delay(250)
+                    val now = System.currentTimeMillis()
                     val curUpdate = managed.lastUpdateMs
                     if (curUpdate != lastChangeMs) {
                         lastChangeMs = curUpdate
+                        idleSince = now
                         sawActivity = true
                         stablePromptSince = 0L
                     }
 
-                    val screenLines = CliTuiParser.visibleScreenLines(managed.session.emulator)
-                    val liveStatus = CliTuiParser.extractLiveStatus(screenLines)
-                    if (liveStatus.isNotEmpty()) {
-                        progress.clear()
-                        progress.addAll(liveStatus)
+                    if (managed.cliSessionId.isNotBlank()) {
+                        if (file == null) file = transcriptFile(managed.cliSessionId)
+                        val length = file?.length() ?: 0L
+                        if (length != readLength && length > offset) {
+                            readLength = length
+                            idleSince = now
+                            doneSince = 0L
+                            turn = ClaudeTranscript.parseTurn(linesAfter(file, offset))
+                            hasRecords = true
+                        }
                     }
 
-                    // 작업 중간에 도구 승인/선택 오버레이가 뜨면 즉시 네이티브 카드로 띄워 사용자 입력을 받음
+                    val screenLines = CliTuiParser.visibleScreenLines(managed.session.emulator)
+                    val live = if (hasRecords) {
+                        turn.log + turn.text.lines().filter { it.isNotBlank() }.map { "💬 ${it.trim()}" }
+                    } else {
+                        CliTuiParser.extractLiveStatus(screenLines)
+                    }
+                    if (live.isNotEmpty() && live != progress.toList()) {
+                        progress.clear()
+                        progress.addAll(live)
+                    }
+
+                    // 작업 중간에 도구 승인/선택 창이 뜨면 카드로 띄우고 사용자를 기다림 (시간 제한 없음)
                     val midOverlay = CliTuiParser.detectInteractiveOverlay(screenLines)
                     if (midOverlay != null) {
                         withContext(Dispatchers.Main) {
@@ -369,32 +514,86 @@ object CliPtyBridge {
                             statusMap[sessionId] = "사용자 선택 대기"
                         }
                         stablePromptSince = 0L
+                        doneSince = 0L
+                        idleSince = now
                         continue
                     } else if (overlayMap.containsKey(sessionId)) {
                         withContext(Dispatchers.Main) { overlayMap.remove(sessionId) }
                     }
 
+                    if (managed.cancelled) {
+                        if (cancelledSince == 0L) cancelledSince = now
+                        if (now - cancelledSince >= 1500L) break
+                    }
+                    if (turn.done) {
+                        if (doneSince == 0L) doneSince = now
+                        if (now - doneSince >= 1200L) break
+                        continue
+                    }
+
                     val ready = CliTuiParser.isPromptReady(screenLines)
-                    val idleMs = System.currentTimeMillis() - lastChangeMs
-                    if (ready && (sawActivity || System.currentTimeMillis() - startMs > 1200L)) {
-                        if (stablePromptSince == 0L) stablePromptSince = System.currentTimeMillis()
-                        if (System.currentTimeMillis() - stablePromptSince >= 650L && idleMs >= 500L) {
-                            break
+                    if (ready && (sawActivity || now - startMs > 1200L)) {
+                        if (stablePromptSince == 0L) stablePromptSince = now
+                        // 기록이 있는 CLI 는 턴 종료를 기다림. 기록이 안 생기면(로컬 명령 등) 화면으로 끝냄
+                        val needed = when {
+                            managed.cliSessionId.isBlank() -> 650L
+                            hasRecords -> 60_000L
+                            else -> NO_RECORD_WAIT_MS
                         }
+                        if (now - stablePromptSince >= needed && now - lastChangeMs >= 500L) break
                     } else {
                         stablePromptSince = 0L
                     }
+                    if (now - idleSince >= IDLE_LIMIT_MS) break
                 }
 
-                val afterTranscript = CliTuiParser.transcriptText(managed.session.emulator)
-                val reply = CliTuiParser.extractTurnReply(beforeTranscript, afterTranscript, trimmedPrompt)
+                if (hasRecords) turn = ClaudeTranscript.parseTurn(linesAfter(file, offset))
                 withContext(Dispatchers.Main) { statusMap[sessionId] = "TUI 대기" }
+                if (turn.text.isNotBlank()) return@withLock resultOf(turn, toolLog)
+
+                val reply = CliTuiParser.extractTurnReply(beforeTranscript, CliTuiParser.transcriptText(managed.session.emulator), trimmedPrompt)
                 DirectCliClient.CliResult(text = reply.ifBlank { "(TUI 응답을 확인했습니다.)" })
             } finally {
                 managed.busy = false
                 progressMap.remove(sessionId)
             }
         }
+    }
+
+    /**
+     * 글을 보내기 전에 화면에 남은 창을 정리. 폴더 신뢰 창은 통과, 사용자가 `/` 로 연 메뉴는 닫음.
+     * 그 밖의 선택 창(권한 동의 등)은 앱이 대신 누르거나 닫지 않고 사용자를 기다림. 끝까지 남으면 false
+     */
+    private suspend fun clearDialogBeforeSend(sessionId: String, managed: ManagedPty): Boolean {
+        fun screenOverlay() = CliTuiParser.detectInteractiveOverlay(CliTuiParser.visibleScreenLines(managed.session.emulator))
+        var overlay = screenOverlay()
+        if (overlay != null && isFolderTrustOverlay(overlay) && autoAcceptFolderTrust(managed.session, overlay)) {
+            val trustWaitStart = System.currentTimeMillis()
+            while (System.currentTimeMillis() - trustWaitStart < 4_000L && managed.session.isRunning) {
+                delay(180)
+                if (CliTuiParser.isPromptReady(CliTuiParser.visibleScreenLines(managed.session.emulator))) break
+            }
+            overlay = screenOverlay()
+        } else if (overlay != null && managed.menuFromSlash) {
+            writeRaw(managed.session, TuiKey.ESC.seq)
+            delay(180)
+            overlay = screenOverlay()
+        }
+        managed.menuFromSlash = false
+        val waitStart = System.currentTimeMillis()
+        while (overlay != null && managed.session.isRunning && !managed.cancelled &&
+            System.currentTimeMillis() - waitStart < DIALOG_WAIT_MS
+        ) {
+            val shown = overlay
+            withContext(Dispatchers.Main) {
+                overlayMap[sessionId] = shown
+                statusMap[sessionId] = "사용자 선택 대기"
+            }
+            delay(500)
+            overlay = screenOverlay()
+        }
+        if (overlay == null) withContext(Dispatchers.Main) { overlayMap.remove(sessionId) }
+        return overlay == null && !managed.cancelled && managed.session.isRunning
     }
 
     /** 네이티브 오버레이 카드에서 방향키·Enter·Space·Esc 등을 누를 때 실제 TUI로 키를 전달하고 화면을 갱신한다. */
@@ -426,6 +625,7 @@ object CliPtyBridge {
     fun cancelTurn(sessionId: String): Boolean {
         val managed = ptys[sessionId] ?: return false
         if (!managed.session.isRunning) return false
+        managed.cancelled = true
         writeRaw(managed.session, TuiKey.CTRL_C.seq)
         return true
     }
@@ -436,6 +636,13 @@ object CliPtyBridge {
         slashSuggestionsMap.remove(sessionId)
         statusMap.remove(sessionId)
         progressMap.remove(sessionId)
+    }
+
+    /** 세션 삭제·대화 비우기: PTY 를 닫고 이어갈 대화도 잊음 */
+    fun forgetSession(sessionId: String) {
+        stopSession(sessionId)
+        bootLocks.remove(sessionId)
+        prefs()?.edit()?.remove(sessionId)?.remove("turn:$sessionId")?.apply()
     }
 
     private suspend fun refreshOverlay(sessionId: String, managed: ManagedPty) {

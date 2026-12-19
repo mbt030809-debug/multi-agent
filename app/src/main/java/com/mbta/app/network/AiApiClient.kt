@@ -624,7 +624,7 @@ object AiApiClient {
         // 브릿지 서버 없이 앱 내장 리눅스 환경에서 claude · opencode · agy CLI 를 직접 원클릭 실행
         if (isLocalBridge) {
             val directKind = bridgeEndpoint.removePrefix("/")
-            val directRes = com.mbta.app.terminal.DirectCliClient.runAgent(
+            val directRes = if (reattach) com.mbta.app.terminal.DirectCliClient.reattach(sessionId) else com.mbta.app.terminal.DirectCliClient.runAgent(
                 kind = directKind,
                 prompt = prompt,
                 model = connection.model,
