@@ -1620,7 +1620,7 @@ fun SessionPane(
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(max = 80.dp)
+                                    .heightIn(max = 180.dp)
                             ) {
                                 Column(
                                     modifier = Modifier
