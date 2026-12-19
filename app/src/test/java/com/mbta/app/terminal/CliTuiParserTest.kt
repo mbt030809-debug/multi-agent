@@ -102,4 +102,51 @@ class CliTuiParserTest {
         )
         assertNull(CliTuiParser.detectInteractiveOverlay(chatScreen))
     }
+
+    private val rule = "─".repeat(40)
+
+    @Test
+    fun detectInteractiveOverlay_doesNotMistakeNumberedMessageForMenu() {
+        val screen = listOf(
+            "  4. 삭제는 문서 4번 목록이 대상입니다. 브릿지와 별개라 남겨 뒀습니다.",
+            "❯ 1. 저장소 경로 안내를 없애라는 뜻",
+            "  2. 둘 다 띄워",
+            "  3. 자동으로 저장되도록",
+            "✻ Thinking… (esc to interrupt)",
+            rule,
+            "❯ ",
+            rule,
+            "  ? for shortcuts"
+        )
+        assertNull(CliTuiParser.detectInteractiveOverlay(screen))
+    }
+
+    @Test
+    fun detectInteractiveOverlay_doesNotMistakeTypedNumberedTextForMenu() {
+        val screen = listOf(
+            rule,
+            "❯ 1. 둘 다 띄워",
+            "  2. 응",
+            rule,
+            "  ? for shortcuts"
+        )
+        assertNull(CliTuiParser.detectInteractiveOverlay(screen))
+    }
+
+    @Test
+    fun detectInteractiveOverlay_stillFindsPermissionPromptBelowNumberedMessage() {
+        val screen = listOf(
+            "❯ 1. 첫째",
+            "  2. 둘째",
+            rule,
+            "  Bash command",
+            "  Do you want to proceed?",
+            "  ❯ 1. Yes",
+            "    2. No",
+            "  Esc to cancel"
+        )
+        val overlay = CliTuiParser.detectInteractiveOverlay(screen)
+        assertNotNull(overlay)
+        assertEquals(2, overlay!!.options.size)
+    }
 }

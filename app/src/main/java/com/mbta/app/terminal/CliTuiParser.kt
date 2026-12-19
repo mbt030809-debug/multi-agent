@@ -97,17 +97,10 @@ object CliTuiParser {
      */
     fun detectInteractiveOverlay(lines: List<String>): TuiInteractiveOverlay? {
         val rawTrimmed = lines.map { it.trim() }
+        if (hasInputBox(rawTrimmed)) return null
         // 인터랙티브 메뉴는 항상 화면 하단 푸터 힌트 위에 박스/구분선 블록으로 뜬다.
         // 위쪽 이전 대화 기록(● 답변, ❯ 이전 질문, ✳ 완료 요약, ⎿ 오류)이 메뉴로 오인되지 않도록 하단 블록만 잘라낸다.
-        val footerRawIdx = rawTrimmed.indexOfLast { line ->
-            val stripped = stripBoxSides(line).trim()
-            val low = stripped.lowercase()
-            ("esc" in low && ("cancel" in low || "close" in low || "back" in low || "exit" in low)) ||
-                ("enter" in low && ("select" in low || "confirm" in low || "toggle" in low || "save" in low || "continue" in low)) ||
-                ("↑" in stripped && "↓" in stripped) ||
-                ("space" in low && "toggle" in low) ||
-                ("tab" in low && ("switch" in low || "next" in low))
-        }
+        val footerRawIdx = rawTrimmed.indexOfLast { isFooterHint(stripBoxSides(it).trim()) }
         val scopedRaw = if (footerRawIdx >= 0) {
             // 푸터 힌트 위쪽에서 가장 가까운 박스 시작선/구분선까지를 모달 블록으로 한정
             var blockStart = (footerRawIdx - 22).coerceAtLeast(0)
@@ -138,14 +131,7 @@ object CliTuiParser {
         }
         if (nonBlank.isEmpty()) return null
 
-        val footerHint = nonBlank.lastOrNull { line ->
-            val low = line.lowercase()
-            ("esc" in low && ("cancel" in low || "close" in low || "back" in low || "exit" in low)) ||
-                ("enter" in low && ("select" in low || "confirm" in low || "toggle" in low || "save" in low || "continue" in low)) ||
-                ("↑" in line && "↓" in line) ||
-                ("space" in low && "toggle" in low) ||
-                ("tab" in low && ("switch" in low || "next" in low))
-        }.orEmpty()
+        val footerHint = nonBlank.lastOrNull { isFooterHint(it) }.orEmpty()
 
         // 명확한 대화형 푸터 힌트가 없으면 일반 채팅 화면을 메뉴로 오인하지 않음 (단, 2개 이상 번호 선택지가 있으면 예외)
         val options = mutableListOf<TuiMenuOption>()
@@ -231,6 +217,35 @@ object CliTuiParser {
             }
         }
         return null
+    }
+
+    /**
+     * 대화 입력창(가로선 두 줄 사이의 `❯ 글`)이 떠 있는지. 실제 메뉴·질문창은 입력창 자리를 대신해 뜨므로,
+     * 입력창이 있으면 화면의 번호 목록은 대화 글(내 글·AI 답)이지 선택지가 아니다.
+     */
+    private fun hasInputBox(trimmed: List<String>): Boolean {
+        val rules = trimmed.indices.filter { isHorizontalRule(trimmed[it]) }
+        if (rules.size < 2) return false
+        val top = rules[rules.size - 2]
+        val bottom = rules.last()
+        val first = trimmed.subList(top + 1, bottom)
+            .map { stripBoxSides(it).trim() }
+            .firstOrNull { it.isNotEmpty() } ?: return false
+        val isPrompt = first.startsWith("❯") || first == ">" || first.startsWith("> ")
+        return isPrompt && trimmed.drop(bottom + 1).none { isFooterHint(it) }
+    }
+
+    private fun isHorizontalRule(line: String): Boolean =
+        line.length >= 12 && ('─' in line || '━' in line) && BOX_BORDER_REGEX.matches(line)
+
+    /** 메뉴·질문창 맨 아래의 조작 안내 줄(`Enter to select · Esc to cancel` 등) */
+    private fun isFooterHint(line: String): Boolean {
+        val low = line.lowercase()
+        return ("esc" in low && ("cancel" in low || "close" in low || "back" in low || "exit" in low)) ||
+            ("enter" in low && ("select" in low || "confirm" in low || "toggle" in low || "save" in low || "continue" in low)) ||
+            ("↑" in line && "↓" in line) ||
+            ("space" in low && "toggle" in low) ||
+            ("tab" in low && ("switch" in low || "next" in low))
     }
 
     /** Claude Code 등의 완료 요약 줄(`✳ Churned for 3s · done 3:38 AM` 등)인지 판정한다. */

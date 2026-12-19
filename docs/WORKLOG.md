@@ -6,6 +6,10 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-19 (0.8.72-test361, versionCode 488, CI·폰 확인 전)
+
+- `terminal/CliTuiParser.kt`: 번호를 매긴 대화 글(내 글·AI 답)이 `CLI 메뉴` 카드로 뜨고 누르면 동작하지 않던 문제 수정 — 대화 입력창이 화면에 있으면 메뉴로 판정하지 않음. `CliTuiParserTest` 시험 3개 추가.
+
 ## 2026-12-19 (0.8.72-test360, versionCode 487)
 
 - `terminal/CliPtyBridge.kt`: Claude Code CLI 시작 시 홈 폴더·새 폴더 신뢰 프롬프트(`This is your home folder... / Yes, I trust this folder`)가 떠서 `No, exit`에 걸리거나 오케스트레이터 메인 답 형식 오류로 진행이 막히던 문제를 `Yes, I trust this folder` 자동 선택·통과 처리로 수정.
