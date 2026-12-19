@@ -225,3 +225,14 @@ class A2UiParserTest {
     }
 
     }
+
+    @Test
+    fun parse_readsComponentsInsideCreateSurface() {
+        val json = """{"version":"v1.0","createSurface":{"surfaceId":"t1","components":[
+            {"id":"root","component":"Column","children":["q"]},
+            {"id":"q","component":"Text","text":"커밋할까요?"}]}}"""
+        val surface = A2UiParser.parse(json)!!
+        assertEquals("root", surface.rootId)
+        assertEquals(2, surface.components.size)
+    }
+}

@@ -286,6 +286,8 @@ object A2UiParser {
             val compContainer = msg.optJSONObject("updateComponents")
                 ?: msg.optJSONObject("surfaceUpdate")
                 ?: msg.takeIf { it.has("components") }
+                // v1.0 은 createSurface 안에 구성 요소를 바로 넣을 수도 있음
+                ?: msg.optJSONObject("createSurface")?.takeIf { it.has("components") }
             if (compContainer != null) {
                 compContainer.optString("surfaceId").takeIf { it.isNotBlank() }?.let { surfaceId = it }
                 compContainer.optString("root").takeIf { it.isNotBlank() }?.let { rootId = it }
