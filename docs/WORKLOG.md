@@ -6,6 +6,10 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-19 (0.8.72-test346, versionCode 473)
+
+- `terminal/CliPtyBridge.kt`: `TerminalSession` 생성자가 내부 `MainThreadHandler`를 생성할 때 `Dispatchers.IO`에서 호출되어 `Can't create handler inside thread ... that has not called Looper.prepare()` 크래시가 발생하던 문제 수정 — `TerminalSession` 생성과 `updateSize()`를 `Dispatchers.Main`에서 실행하도록 변경.
+
 ## 2026-12-19 (0.8.72-test345, versionCode 472)
 
 - `terminal/CliPtyBridge.kt`, `terminal/CliTuiParser.kt`, `terminal/DirectCliClient.kt`, `ui/SessionPane.kt`, `chat/ChatRunner.kt`: 비대화형 `-p` 모드 대신 실제 인터랙티브 CLI TUI(`claude`·`agy`·`opencode`)를 백그라운드 PTY(`TerminalSession` + `TerminalEmulator`)로 상주 실행하고 그 위에 MbtA 네이티브 앱 UI를 덧씌우는 구조로 전면 전환 — 세션 진입 시 TUI 자동 기동, `/` 입력 시 TUI 실시간 스킬·명령 자동완성 연동, `/config`·`/model`·도구 승인 등 방향키 메뉴를 네이티브 선택 카드(항목 탭 + `↑↓←→`/`Space`/`Enter`/`Esc` 버튼)로 변환 표시.

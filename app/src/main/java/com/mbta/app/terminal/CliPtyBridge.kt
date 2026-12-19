@@ -144,20 +144,20 @@ object CliPtyBridge {
             override fun logStackTrace(tag: String?, e: Exception?) { Log.e(tag ?: TAG, "err", e) }
         }
 
-        val session = TerminalSession(
-            launchCmd.first(),
-            workDir,
-            launchCmd.drop(1).toTypedArray(),
-            envArray,
-            TRANSCRIPT_ROWS,
-            client
-        )
-        val managed = ManagedPty(sessionId, normKind, workDir, model, session)
-        managedRef = managed
-        ptys[sessionId] = managed
-
-        withContext(Dispatchers.Main) {
-            session.updateSize(COLS, ROWS)
+        val session = withContext(Dispatchers.Main) {
+            val s = TerminalSession(
+                launchCmd.first(),
+                workDir,
+                launchCmd.drop(1).toTypedArray(),
+                envArray,
+                TRANSCRIPT_ROWS,
+                client
+            )
+            val managed = ManagedPty(sessionId, normKind, workDir, model, s)
+            managedRef = managed
+            ptys[sessionId] = managed
+            s.updateSize(COLS, ROWS)
+            s
         }
 
         // 최대 15초 동안 인터랙티브 프롬프트 또는 초기 오버레이(신뢰/로그인 안내)가 뜰 때까지 대기
