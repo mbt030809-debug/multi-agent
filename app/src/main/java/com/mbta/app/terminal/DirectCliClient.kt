@@ -30,6 +30,12 @@ object DirectCliClient {
         "Bash(git commit:*)",
         "Bash(git push:*)",
         "Bash(git tag:*)",
+        // `git -C 폴더 commit`, `git -c 설정=값 push` 처럼 옵션을 앞에 끼운 형태
+        "Bash(git * commit)",
+        "Bash(git * commit *)",
+        "Bash(git * push)",
+        "Bash(git * push *)",
+        "Bash(git * tag *)",
         "Bash(gh workflow:*)",
         "Bash(gh release:*)",
         "Bash(gradle:*)",

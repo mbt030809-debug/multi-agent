@@ -8,7 +8,7 @@
 
 ## 2026-12-19 (0.8.72-test363, versionCode 490, CI·폰 확인 전)
 
-- `terminal/CliPtyBridge.kt`, `DirectCliClient.kt`: 오케 워커의 커밋·푸시 차단(noShip)이 터미널 실행에 전달되지 않던 문제 수정 — Claude 는 `--disallowedTools`, 그 밖의 CLI 는 글로 알림.
+- `terminal/CliPtyBridge.kt`, `DirectCliClient.kt`: 오케 워커의 커밋·푸시 차단(noShip)이 터미널 실행에 전달되지 않던 문제 수정 — Claude 는 `--disallowedTools`(`git -C … commit` 형태 포함), 그 밖의 CLI 는 글로 알림.
 - `terminal/ClaudeTranscript.kt`(새 파일): Claude 의 답·도구 호출·완료를 화면 글자가 아니라 대화 기록(`.jsonl`)에서 읽음. `--session-id`/`--resume` 으로 설정을 바꾸거나 앱을 다시 켜도 대화를 이어 감. `ClaudeTranscriptTest` 추가.
 - `network/AiApiClient.kt`: 앱을 다시 켠 뒤 빈 글을 CLI 에 보내던 문제 수정 — 기록에 남은 답만 가져옴.
 - 답을 만드는 중이거나 선택 창이 떠 있으면 PTY 를 끊거나 취소 키를 보내지 않음. 워커·내부 호출의 PTY 는 끝나면 닫음. 세션 삭제·대화 비우기는 이어갈 대화도 지움.
