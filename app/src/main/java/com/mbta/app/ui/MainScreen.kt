@@ -1480,13 +1480,25 @@ fun MainScreen(
                     loginStatusMap = loginStatusMap,
                     onThemeModeChanged = onThemeModeChanged,
                     onSaveConnection = { saved ->
-                        val exists = connections.any { it.id == saved.id }
-                        connections = if (exists) {
+                        val oldConn = connections.find { it.id == saved.id }
+                        connections = if (oldConn != null) {
                             connections.map { if (it.id == saved.id) saved else it }
                         } else {
                             connections + saved
                         }
                         store.saveConnections(connections)
+                        if (oldConn != null && oldConn.model != saved.model && saved.model.isNotBlank()) {
+                            val oldDefault = com.mbta.app.model.defaultModelFor(oldConn)
+                            sessionRepo.update { list ->
+                                list.map { s ->
+                                    if (s.connectionId == saved.id &&
+                                        (s.selectedModel.isBlank() || s.selectedModel == oldConn.model || s.selectedModel == oldDefault)
+                                    ) {
+                                        s.copy(selectedModel = saved.model)
+                                    } else s
+                                }
+                            }
+                        }
                         if (saved.usesHiddenWebBridge() && saved.endpointUrl.isNotBlank()) {
                             webHost.navigateIfNeeded(saved.id, saved.endpointUrl)
                         }

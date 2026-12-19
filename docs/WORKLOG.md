@@ -6,6 +6,11 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-19 (0.8.72-test342, versionCode 469)
+
+- `terminal/DirectCliClient.kt`: 사용자가 지정한 모델만 엄격히 사용하도록 개선 — Claude Code 실행 시 `ANTHROPIC_MODEL`·`ANTHROPIC_DEFAULT_HAIKU_MODEL`·`ANTHROPIC_SMALL_FAST_MODEL`·`CLAUDE_CODE_SUBAGENT_MODEL`을 지정 모델로 고정해 내부 Haiku 보조/서브에이전트 호출 차단; `parseClaudeStream`이 `assistant.message.model`을 우선 읽도록 수정; `agy` 모델 미지원 시 기본 모델로 임의 폴백하지 않고 오류 반환.
+- `ui/MainScreen.kt`, `chat/ChatRunner.kt`: 설정(`AI 연결`)에서 연결의 모델을 변경하면 기존 세션의 `selectedModel`에도 즉시 반영되도록 수정하고, CLI/API 채팅에서 `/model` 및 `/model <모델명>` 명령으로 바로 모델을 조회·변경할 수 있도록 지원.
+
 ## 2026-12-19 (0.8.72-test341, versionCode 468)
 
 - `terminal/DirectCliClient.kt`, `terminal/TerminalBootstrap.kt`: Android JVM `ProcessBuilder`가 `#!/usr/bin/env node` 셰뱅 스크립트(`claude` 등)를 직접 실행할 때 `error=2, No such file or directory`가 발생하던 문제 수정 — 셰뱅을 `$PREFIX/bin`으로 자동 해석하고 내장 `bash -c 'exec "$@"'`로 감싸 실행하며, `LD_PRELOAD`에 `libtermux-exec-ld-preload.so` 우선 탐색 및 `PATH`에 `~/.antigravity/bin` 추가.

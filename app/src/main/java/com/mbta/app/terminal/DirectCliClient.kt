@@ -248,7 +248,8 @@ object DirectCliClient {
             cmd.addAll(listOf("--resume", resumeId))
         }
 
-        var exec = executeStreaming(cmd, workDir, env, sessionId, if (viaStdin) prompt else null, "claude")
+        val claudeEnv = buildClaudePinnedModelEnv(env, model)
+        var exec = executeStreaming(cmd, workDir, claudeEnv, sessionId, if (viaStdin) prompt else null, "claude")
         if (exec.exitCode != 0 && resumeId.isNotBlank() &&
             "No conversation found" in (exec.stderr + exec.stdout)
         ) {
@@ -258,7 +259,7 @@ object DirectCliClient {
                 retryCmd.removeAt(idx + 1)
                 retryCmd.removeAt(idx)
             }
-            exec = executeStreaming(retryCmd, workDir, env, sessionId, if (viaStdin) prompt else null, "claude")
+            exec = executeStreaming(retryCmd, workDir, claudeEnv, sessionId, if (viaStdin) prompt else null, "claude")
         }
         if (exec.cancelled) return CliResult(error = "작업이 취소되었습니다.")
         if (exec.exitCode != 0) {
@@ -338,33 +339,15 @@ object DirectCliClient {
             cmd.addAll(listOf("--resume", resumeId))
         }
 
-        var exec = executeStreaming(cmd, workDir, env, sessionId, null, "agy")
-        var warning = ""
-        if (exec.exitCode != 0 && model.isNotBlank() &&
-            "invalid model selection" in (exec.stderr + exec.stdout).lowercase()
-        ) {
-            val retryCmd = mutableListOf<String>()
-            var skipNext = false
-            for (arg in cmd) {
-                if (skipNext) {
-                    skipNext = false
-                    continue
-                }
-                if (arg == "--model") {
-                    skipNext = true
-                    continue
-                }
-                retryCmd.add(arg)
-            }
-            exec = executeStreaming(retryCmd, workDir, env, sessionId, null, "agy")
-            warning = "⚠️ 모델 전환 실패: agy가 '$model' 모델을 받지 않아 기본 모델로 답했습니다.\n\n"
-        }
+        val exec = executeStreaming(cmd, workDir, env, sessionId, null, "agy")
         if (exec.cancelled) return CliResult(error = "작업이 취소되었습니다.")
         if (exec.exitCode != 0) {
-            return CliResult(error = warning + exec.stderr.ifBlank { exec.stdout }.ifBlank { "agy 실행 실패 (종료 코드 ${exec.exitCode})" }.takeLast(1200))
+            if (model.isNotBlank() && "invalid model selection" in (exec.stderr + exec.stdout).lowercase()) {
+                return CliResult(error = "지정한 모델('$model')을 agy에서 사용할 수 없습니다. 다른 모델로 변경해 주세요.")
+            }
+            return CliResult(error = exec.stderr.ifBlank { exec.stdout }.ifBlank { "agy 실행 실패 (종료 코드 ${exec.exitCode})" }.takeLast(1200))
         }
-        val parsed = parseAgyStream(exec.stdout)
-        return if (warning.isNotBlank() && parsed.error == null) parsed.copy(text = warning + parsed.text) else parsed
+        return parseAgyStream(exec.stdout)
     }
 
     private data class ExecOutput(
@@ -479,6 +462,8 @@ object DirectCliClient {
     internal fun parseClaudeStream(stdout: String): CliResult {
         var resultObj: JSONObject? = null
         var lastSessionId = ""
+        var assistantModel = ""
+        var initModel = ""
         val fallbackTexts = mutableListOf<String>()
         for (line in stdout.lines()) {
             val s = line.trim()
@@ -487,9 +472,16 @@ object DirectCliClient {
             val sid = obj.optString("session_id")
             if (sid.isNotBlank()) lastSessionId = sid
             when (obj.optString("type")) {
+                "system" -> {
+                    val m = obj.optString("model")
+                    if (m.isNotBlank()) initModel = m
+                }
                 "result" -> resultObj = obj
                 "assistant" -> {
-                    val content = obj.optJSONObject("message")?.optJSONArray("content") ?: continue
+                    val msg = obj.optJSONObject("message")
+                    val m = msg?.optString("model").orEmpty()
+                    if (m.isNotBlank()) assistantModel = m
+                    val content = msg?.optJSONArray("content") ?: continue
                     for (i in 0 until content.length()) {
                         val item = content.optJSONObject(i) ?: continue
                         if (item.optString("type") == "text") {
@@ -510,7 +502,14 @@ object DirectCliClient {
             val outputTok = usage?.optInt("output_tokens", 0) ?: 0
             val sid = r.optString("session_id").ifBlank { lastSessionId }
             val mu = r.optJSONObject("modelUsage")
-            val served = mu?.keys()?.let { if (it.hasNext()) it.next() else "" }.orEmpty()
+            val muBest = mu?.let { map ->
+                val keys = map.keys().asSequence().toList()
+                keys.maxByOrNull { k ->
+                    val entry = map.optJSONObject(k)
+                    (entry?.optInt("outputTokens", 0) ?: 0) + (entry?.optInt("output_tokens", 0) ?: 0)
+                }.orEmpty()
+            }.orEmpty()
+            val served = assistantModel.ifBlank { initModel }.ifBlank { muBest }
             val isError = r.optBoolean("is_error", false)
             return if (isError) {
                 CliResult(error = text.ifBlank { "Claude CLI 오류가 발생했습니다." }, cliSessionId = sid)
@@ -688,6 +687,29 @@ object DirectCliClient {
         } else {
             resolved
         }
+    }
+
+    /**
+     * 사용자가 지정한 모델만 사용하도록 Claude Code의 메인·보조(Haiku)·서브에이전트 슬롯을 모두 고정한다.
+     * (`ANTHROPIC_DEFAULT_HAIKU_MODEL` / `ANTHROPIC_SMALL_FAST_MODEL`은 실제 모델 ID가 필요하므로 별칭을 구체 ID로 변환)
+     */
+    internal fun resolveConcreteClaudeModelId(model: String): String = when (model.trim().lowercase()) {
+        "sonnet" -> "claude-sonnet-4-6"
+        "opus" -> "claude-opus-4-6"
+        "haiku" -> "claude-haiku-4-5-20251001"
+        else -> model.trim()
+    }
+
+    internal fun buildClaudePinnedModelEnv(baseEnv: Map<String, String>, model: String): Map<String, String> {
+        val m = model.trim()
+        if (m.isBlank()) return baseEnv
+        val concrete = resolveConcreteClaudeModelId(m)
+        val out = baseEnv.toMutableMap()
+        out["ANTHROPIC_MODEL"] = m
+        out["ANTHROPIC_DEFAULT_HAIKU_MODEL"] = concrete
+        out["ANTHROPIC_SMALL_FAST_MODEL"] = concrete
+        out["CLAUDE_CODE_SUBAGENT_MODEL"] = m
+        return out
     }
 
     private fun buildCliEnv(ctx: Context): Map<String, String> {

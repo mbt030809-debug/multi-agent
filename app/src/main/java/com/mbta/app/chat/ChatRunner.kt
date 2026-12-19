@@ -225,6 +225,40 @@ class ChatRunner(
             text
         }
         val isSlashCommand = cleanPrompt.startsWith("/")
+        if (mentionedConn == null && !targetConn.usesHiddenWebBridge() &&
+            targetConn.kind != ConnectionKind.TERMUX_CLI &&
+            (cleanPrompt.equals("/model", ignoreCase = true) || cleanPrompt.startsWith("/model ", ignoreCase = true))
+        ) {
+            val reqModel = cleanPrompt.substring(6).trim()
+            val curModel = effectiveConn.model.ifBlank { com.mbta.app.model.defaultModelFor(targetConn) }.ifBlank { "(기본)" }
+            val candidates = availableModelsFor(targetConn)
+            val replyText = if (reqModel.isBlank()) {
+                buildString {
+                    appendLine("현재 모델: `$curModel`")
+                    if (candidates.isNotEmpty()) {
+                        appendLine("선택 가능: ${candidates.joinToString(", ")}")
+                    }
+                    append("변경하려면 `/model 모델명`을 입력하세요 (예: `/model opus`, `/model sonnet`).")
+                }
+            } else {
+                val matched = candidates.firstOrNull { it.equals(reqModel, ignoreCase = true) } ?: reqModel
+                repo.update { list ->
+                    list.map { s -> if (s.id == session.id) s.copy(selectedModel = matched) else s }
+                }
+                "✅ 모델이 `$matched`로 변경되었습니다. 다음 메시지부터 이 모델만 사용합니다."
+            }
+            val uMsg = ChatMessage(id = "msg_${UUID.randomUUID()}", role = MessageRole.USER, content = textRaw)
+            val aMsg = ChatMessage(
+                id = "msg_${UUID.randomUUID()}",
+                role = MessageRole.ASSISTANT,
+                content = replyText,
+                agentName = targetConn.labelIn(env.connectionList())
+            )
+            repo.update { list ->
+                list.map { s -> if (s.id == session.id) s.copy(messages = s.messages + uMsg + aMsg) else s }
+            }
+            return
+        }
         val effectiveDir = session.worktreePath.ifBlank { project.workDir }
         val basePrompt = if (!isSlashCommand && env.projectContextOn() && (effectiveDir.isNotBlank() || project.memoryText.isNotBlank())) {
             if (targetConn.kind == ConnectionKind.TERMUX_CLI && effectiveDir.isNotBlank()) {

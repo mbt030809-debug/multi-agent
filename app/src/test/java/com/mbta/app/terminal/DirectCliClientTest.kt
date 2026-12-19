@@ -72,4 +72,26 @@ class DirectCliClientTest {
             tmpRoot.deleteRecursively()
         }
     }
+
+    @Test
+    fun buildClaudePinnedModelEnv_pinsMainHelperAndSubagentSlots() {
+        val env = DirectCliClient.buildClaudePinnedModelEnv(mapOf("HOME" to "/tmp"), "sonnet")
+        assertEquals("sonnet", env["ANTHROPIC_MODEL"])
+        assertEquals("claude-sonnet-4-6", env["ANTHROPIC_DEFAULT_HAIKU_MODEL"])
+        assertEquals("claude-sonnet-4-6", env["ANTHROPIC_SMALL_FAST_MODEL"])
+        assertEquals("sonnet", env["CLAUDE_CODE_SUBAGENT_MODEL"])
+    }
+
+    @Test
+    fun parseClaudeStream_prefersAssistantModelOverHelperHaikuInModelUsage() {
+        val stream = """
+            {"type":"system","model":"claude-sonnet-4-6","session_id":"sess-2"}
+            {"type":"assistant","message":{"model":"claude-sonnet-4-6","content":[{"type":"text","text":"Sonnet 답변"}]}}
+            {"type":"result","result":"Sonnet 답변","session_id":"sess-2","usage":{"input_tokens":100,"output_tokens":20},"modelUsage":{"claude-haiku-4-5-20251001":{"outputTokens":3},"claude-sonnet-4-6":{"outputTokens":20}}}
+        """.trimIndent()
+
+        val res = DirectCliClient.parseClaudeStream(stream)
+        assertNull(res.error)
+        assertEquals("claude-sonnet-4-6", res.servedModel)
+    }
 }
