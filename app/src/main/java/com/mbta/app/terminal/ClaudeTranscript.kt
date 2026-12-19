@@ -76,9 +76,12 @@ internal object ClaudeTranscript {
                         when (block.str("type")) {
                             "text" -> block.str("text").trim().takeIf { it.isNotEmpty() }?.let { texts.add(it); hasText = true }
                             "tool_use" -> {
-                                texts.forEach { log.add("💬 " + oneLine(it)) }
-                                texts.clear()
-                                log.add(toolLine(block))
+                                // 질문 앞의 설명은 읽고 답해야 하므로 로그로 넘기지 않고 본문에 둠
+                                if (block.str("name") != "AskUserQuestion") {
+                                    texts.forEach { log.add("💬 " + oneLine(it)) }
+                                    texts.clear()
+                                    log.add(toolLine(block))
+                                }
                                 done = false
                                 if (block.str("name") == "AskUserQuestion") {
                                     questionId = block.str("id")

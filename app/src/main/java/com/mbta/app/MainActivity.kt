@@ -252,6 +252,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        AgentKeepAliveService.stopWatching(this)
         isAppInForeground = true
         // 다른 메신저처럼 앱을 켜면 쌓인 알림을 모두 지움 (실행 중 서비스 알림은 시스템이 지우지 않음)
         runCatching { androidx.core.app.NotificationManagerCompat.from(this).cancelAll() }
@@ -273,7 +274,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         if (isFinishing) {
-            AgentKeepAliveService.stop(this)
+            // 답을 만드는 중인 CLI 가 있으면 서비스를 끄지 않고 끝날 때까지 지켜보게 함
+            val running = com.mbta.app.terminal.CliPtyBridge.unfinishedSessions()
+            if (running.isEmpty()) AgentKeepAliveService.stop(this) else AgentKeepAliveService.watch(this, running)
         }
         if (::headlessWebBridge.isInitialized) headlessWebBridge.destroyAll()
         super.onDestroy()

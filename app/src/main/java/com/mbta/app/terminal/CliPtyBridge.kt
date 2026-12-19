@@ -118,6 +118,31 @@ object CliPtyBridge {
         return if (turn.done && turn.text.isNotBlank()) resultOf(turn, toolLog = true) else null
     }
 
+    private fun joinText(a: String, b: String): String = listOf(a, b).filter { it.isNotBlank() }.joinToString("\n\n")
+
+    /** 화면이 닫힌 뒤에도 답을 만드는 중인 세션 */
+    fun unfinishedSessions(): List<String> =
+        ptys.keys.filter { !isOneOff(it) && watchTurn(it) is Watch.Running }
+
+    sealed class Watch {
+        object Running : Watch()
+        object Gone : Watch()
+        data class Done(val text: String, val isError: Boolean) : Watch()
+        data class Waiting(val question: String) : Watch()
+    }
+
+    /** 보낸 턴이 지금 어떤 상태인지. 대화 기록이 있는 CLI(Claude)만 알 수 있음 */
+    fun watchTurn(sessionId: String): Watch {
+        val managed = ptys[sessionId]?.takeIf { it.session.isRunning } ?: return Watch.Gone
+        val (id, offsetText) = prefs()?.getString("turn:$sessionId", null)?.split('\n', limit = 2)
+            ?.takeIf { it.size == 2 }?.let { it[0] to it[1] } ?: return Watch.Gone
+        val turn = ClaudeTranscript.parseTurn(linesAfter(transcriptFile(id), offsetText.toLongOrNull() ?: return Watch.Gone))
+        if (turn.done) return Watch.Done(turn.text, turn.isError)
+        if (turn.question != null) return Watch.Waiting("질문에 답해 주세요")
+        val overlay = CliTuiParser.detectInteractiveOverlay(CliTuiParser.visibleScreenLines(managed.session.emulator))
+        return if (overlay != null) Watch.Waiting(overlay.title) else Watch.Running
+    }
+
     private fun resultOf(turn: ClaudeTranscript.Turn, toolLog: Boolean): DirectCliClient.CliResult {
         val body = if (toolLog && turn.log.isNotEmpty()) {
             turn.text + "\n\n⏳ 작업 진행 로그:\n" + turn.log.joinToString("\n")
@@ -489,6 +514,8 @@ object CliPtyBridge {
                 var hasRecords = false
                 // 질문에 답하기 전의 도구 기록
                 var priorLog = emptyList<String>()
+                // 질문 앞의 설명. 답한 뒤에도 본문에 남김
+                var preface = ""
                 var skipped = false
 
                 while (managed.session.isRunning) {
@@ -519,6 +546,7 @@ object CliPtyBridge {
                                 break
                             }
                             priorLog = priorLog + turn.log
+                            preface = joinText(preface, turn.text)
                             offset = file?.length() ?: offset
                             turn = ClaudeTranscript.Turn()
                             hasRecords = false
@@ -545,10 +573,12 @@ object CliPtyBridge {
                     }
 
                     val screenLines = CliTuiParser.visibleScreenLines(managed.session.emulator)
-                    val live = if (hasRecords) {
-                        priorLog + turn.log + turn.text.lines().filter { it.isNotBlank() }.map { "💬 ${it.trim()}" }
+                    val shownPreface = if (turn.question != null) joinText(preface, turn.text) else preface
+                    val head = if (shownPreface.isBlank()) emptyList() else listOf(com.mbta.app.model.PREFACE_MARK + shownPreface)
+                    val live = head + if (hasRecords) {
+                        priorLog + turn.log + if (turn.question != null) emptyList() else turn.text.lines().filter { it.isNotBlank() }.map { "💬 ${it.trim()}" }
                     } else {
-                        CliTuiParser.extractLiveStatus(screenLines)
+                        priorLog + CliTuiParser.extractLiveStatus(screenLines)
                     }
                     if (live.isNotEmpty() && live != progress.toList()) {
                         progress.clear()
@@ -612,8 +642,10 @@ object CliPtyBridge {
 
                 if (hasRecords) turn = ClaudeTranscript.parseTurn(linesAfter(file, offset))
                 withContext(Dispatchers.Main) { statusMap[sessionId] = "TUI 대기" }
-                if (skipped) turn = turn.copy(text = "(질문을 건너뛰었습니다.)", isError = false)
-                if (turn.text.isNotBlank()) return@withLock resultOf(turn.copy(log = priorLog + turn.log), toolLog)
+                if (skipped) turn = turn.copy(text = joinText(turn.text, "(질문을 건너뛰었습니다.)"), isError = false)
+                if (turn.text.isNotBlank()) {
+                    return@withLock resultOf(turn.copy(text = joinText(preface, turn.text), log = priorLog + turn.log), toolLog)
+                }
 
                 val reply = CliTuiParser.extractTurnReply(beforeTranscript, CliTuiParser.transcriptText(managed.session.emulator), trimmedPrompt)
                 DirectCliClient.CliResult(text = reply.ifBlank { "(TUI 응답을 확인했습니다.)" })

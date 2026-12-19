@@ -19,6 +19,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import com.mbta.app.terminal.CliPtyBridge
+import com.mbta.app.util.NotificationHelper
 import kotlinx.coroutines.launch
 
 class AgentKeepAliveService : Service() {
@@ -26,6 +29,7 @@ class AgentKeepAliveService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var headlessCompactJob: Job? = null
+    private var watchJob: Job? = null
     @Volatile
     private var keepAliveRequested: Boolean = false
 
@@ -91,6 +95,13 @@ class AgentKeepAliveService : Service() {
         }
         releaseHandoffWakeLock()
 
+        intent?.getStringArrayExtra(EXTRA_WATCH_SESSIONS)?.let { ids ->
+            watchJob?.cancel()
+            watchJob = serviceScope.launch { watch(ids.toMutableSet()) }
+            keepAliveRequested = true
+            return START_NOT_STICKY
+        }
+
         val isHeadlessCompact = intent?.getBooleanExtra(EXTRA_HEADLESS_IDLE_COMPACT, false) == true
         if (isHeadlessCompact) {
             if (headlessCompactJob?.isActive != true) {
@@ -111,6 +122,26 @@ class AgentKeepAliveService : Service() {
 
         keepAliveRequested = true
         return START_STICKY
+    }
+
+    /** 앱 화면을 밀어 닫은 뒤에도 CLI 답을 지켜보다가 끝나거나 선택을 기다리면 알림. 답 저장은 앱을 다시 열 때 함 */
+    private suspend fun watch(ids: MutableSet<String>) {
+        val deadline = System.currentTimeMillis() + WATCH_LIMIT_MS
+        while (ids.isNotEmpty() && System.currentTimeMillis() < deadline) {
+            delay(3000L)
+            for (id in ids.toList()) {
+                val notice = when (val state = CliPtyBridge.watchTurn(id)) {
+                    is CliPtyBridge.Watch.Running -> continue
+                    is CliPtyBridge.Watch.Gone -> null
+                    is CliPtyBridge.Watch.Done ->
+                        (if (state.isError) "❌ CLI 작업 오류" else "✅ CLI 응답 완료") to state.text.take(140)
+                    is CliPtyBridge.Watch.Waiting -> "❓ CLI 확인 대기 중" to state.question.take(140)
+                }
+                ids.remove(id)
+                if (notice != null) NotificationHelper.notifyEvent(applicationContext, id, notice.first, notice.second, true)
+            }
+        }
+        stopSelf()
     }
 
     override fun onDestroy() {
@@ -165,6 +196,32 @@ class AgentKeepAliveService : Service() {
         /** startForegroundService 를 부르고 아직 startForeground 전 */
         @Volatile
         private var startPending = false
+
+        private const val EXTRA_WATCH_SESSIONS = "watch_sessions"
+        private const val WATCH_LIMIT_MS = 90L * 60L * 1000L
+
+        /** 화면 없이 지켜보는 중. 앱을 다시 열면 [stopWatching] 으로 끝냄 */
+        @Volatile
+        private var watching = false
+
+        fun watch(context: Context, sessionIds: List<String>) {
+            runCatching {
+                val appCtx = context.applicationContext
+                val intent = Intent(appCtx, AgentKeepAliveService::class.java)
+                    .putExtra(EXTRA_STATUS, "CLI 작업 진행 중... 끝나면 알림")
+                    .putExtra(EXTRA_WATCH_SESSIONS, sessionIds.toTypedArray())
+                stopAfterStart = false
+                startPending = true
+                watching = true
+                ContextCompat.startForegroundService(appCtx, intent)
+            }.onFailure { startPending = false }
+        }
+
+        fun stopWatching(context: Context) {
+            if (!watching) return
+            watching = false
+            stop(context)
+        }
 
         /** 그 사이에 들어온 끄기 요청 */
         @Volatile

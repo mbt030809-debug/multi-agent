@@ -382,7 +382,7 @@ class ChatRunner(
 
             override fun onProgress(lines: List<String>) {
                 if (replyArrived) return
-                if (lines.isNotEmpty()) updatePlaceholder { "⏳ 작업 진행 로그:\n" + lines.joinToString("\n") }
+                if (lines.isNotEmpty()) updatePlaceholder { com.mbta.app.model.progressContent(lines) }
             }
         }
 
@@ -678,7 +678,7 @@ class ChatRunner(
                 if (replyArrived || lines.isEmpty()) return
                 repo.updateSessionUnsaved(session.id) { s ->
                     s.copy(messages = s.messages.map { m ->
-                        if (m.id == placeholderId) m.copy(content = "⏳ 작업 진행 로그:\n" + lines.joinToString("\n")) else m
+                        if (m.id == placeholderId) m.copy(content = com.mbta.app.model.progressContent(lines)) else m
                     })
                 }
             }

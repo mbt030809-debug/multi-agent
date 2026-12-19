@@ -71,6 +71,19 @@ class ClaudeTranscriptTest {
     }
 
     @Test
+    fun parseTurn_keepsTextBeforeQuestionInTheBody() {
+        val turn = ClaudeTranscript.parseTurn(
+            listOf(
+                user("물어봐"),
+                answer("m1", text("먼저 설명"), "tool_use"),
+                answer("m1", """{"type":"tool_use","id":"q1","name":"AskUserQuestion","input":{"questions":[]}}""", "tool_use")
+            )
+        )
+        assertEquals("먼저 설명", turn.text)
+        assertTrue(turn.log.isEmpty())
+    }
+
+    @Test
     fun parseTurn_reportsQuestionUntilItIsAnswered() {
         val asked = listOf(
             user("물어봐"),
