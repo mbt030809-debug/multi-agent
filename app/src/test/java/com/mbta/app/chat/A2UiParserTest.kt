@@ -233,4 +233,60 @@ class A2UiParserTest {
         assertEquals("root", surface.rootId)
         assertEquals(2, surface.components.size)
     }
+
+    private fun card(vararg components: String) =
+        """{"version":"v1.0","createSurface":{"surfaceId":"s","components":[${components.joinToString(",")}]}}"""
+
+    @Test
+    fun parse_readsPrettyPrintedMessagesStuckTogether() {
+        val raw = """
+            {
+              "version": "v1.0",
+              "createSurface": { "surfaceId": "s" }
+            }
+            {
+              "version": "v1.0",
+              "updateComponents": {
+                "surfaceId": "s",
+                "components": [ { "id": "root", "component": "Text", "text": "둘" } ]
+              }
+            }
+        """.trimIndent()
+        assertEquals(1, A2UiParser.parse(raw)!!.components.size)
+    }
+
+    @Test
+    fun parse_bindsInputsWithoutPathAndSendsTheirValues() {
+        val surface = A2UiParser.parse(
+            card(
+                """{"id":"root","component":"Column","children":["name","agree","go"]}""",
+                """{"id":"name","component":"TextField","label":"이름"}""",
+                """{"id":"agree","component":"CheckBox","value":true}""",
+                """{"id":"go","component":"Button","action":{"event":{"name":"save"}}}"""
+            )
+        )!!
+        val value = surface.components["name"]!!.value as A2UiValue.Path
+        val model = LinkedHashMap(surface.initialData)
+        A2UiParser.setPath(model, value.path, "감귤")
+        val message = A2UiParser.formatActionMessage(surface.components["go"]!!.action!!, model)
+        assertTrue(message, message.startsWith("[A2UI 액션: save] "))
+        assertTrue(message, message.contains("감귤") && message.contains("agree"))
+    }
+
+    @Test
+    fun parse_readsDataModelInsideCreateSurfaceAndOpenUrl() {
+        val raw = """{"version":"v1.0","createSurface":{"surfaceId":"s","dataModel":{"title":"제목"},"components":[
+            {"id":"root","component":"Column","children":["t","b"]},
+            {"id":"t","component":"Text","text":{"path":"/title"}},
+            {"id":"b","component":"Button","label":"열기","action":{"functionCall":{"call":"openUrl","args":{"url":"https://example.com"}}}}]}}"""
+        val surface = A2UiParser.parse(raw)!!
+        assertEquals("제목", A2UiParser.resolveString(surface.components["t"]!!.text, surface.initialData))
+        assertEquals(A2UiParser.OPEN_URL, surface.components["b"]!!.action!!.name)
+    }
+
+    @Test
+    fun hasA2UiBlock_allowsSpaceAfterLanguage() {
+        val text = "```a2ui \r\n" + card("""{"id":"root","component":"Text","text":"x"}""") + "\n```"
+        assertTrue(A2UiParser.hasA2UiBlock(text))
+    }
 }

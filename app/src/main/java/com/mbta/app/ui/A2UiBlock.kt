@@ -143,6 +143,7 @@ internal fun A2UiBlock(
             mutableStateMapOf<String, Any?>().apply { putAll(surface.initialData) }
         }
         var lastActionLabel by remember(rawJson) { mutableStateOf<String?>(null) }
+        val context = LocalContext.current
 
         fun writePath(value: A2UiValue?, newVal: Any?) {
             if (value is A2UiValue.Path) {
@@ -166,16 +167,23 @@ internal fun A2UiBlock(
                     depth = 0,
                     onWrite = ::writePath,
                     onFireAction = { act ->
-                        val msg = A2UiParser.formatActionMessage(act, dataModel)
-                        lastActionLabel = act.name
-                        if (act.name == "ask_select") dataModel[ASK_PICKED_KEY] = act
-                        onAction(msg)
+                        if (act.name == A2UiParser.OPEN_URL) {
+                            openUrlInSamsungInternet(context, A2UiParser.resolveString(act.context["url"], dataModel))
+                        } else {
+                            val msg = A2UiParser.formatActionMessage(act, dataModel)
+                            // 고른 것이 없으면 보내지 않으므로 '전송됨' 도 띄우지 않음
+                            if (msg.isNotBlank()) {
+                                lastActionLabel = act.name
+                                if (act.name == "ask_select") dataModel[ASK_PICKED_KEY] = act
+                                onAction(msg)
+                            }
+                        }
                     }
                 )
 
-                lastActionLabel?.let { actName ->
+                if (lastActionLabel != null) {
                     Text(
-                        text = "✓ '$actName' 전송됨",
+                        text = "✓ 전송됨",
                         fontSize = 10.sp,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -195,6 +203,17 @@ internal fun A2UiBlock(
 
 /** 마지막으로 누른 질문 선택지를 데이터 모델에 두는 키. 경로(/...)로는 만들 수 없어 AI 값과 겹치지 않는다. */
 private const val ASK_PICKED_KEY = "/ask_picked"
+
+/** 버튼 글: 안에 든 첫 Text, 없으면 label, 그것도 없으면 동작 이름 */
+private fun buttonLabel(surface: A2UiSurface, comp: A2UiComponent, dataModel: Map<String, Any?>): String {
+    fun firstText(id: String?, depth: Int): String? {
+        val c = surface.components[id ?: return null] ?: return null
+        if (c.type == "Text") return A2UiParser.resolveString(c.text, dataModel).takeIf { it.isNotBlank() }
+        if (depth > 5) return null
+        return (listOfNotNull(c.child) + c.children).firstNotNullOfOrNull { firstText(it, depth + 1) }
+    }
+    return firstText(comp.child, 0) ?: A2UiParser.resolveString(comp.label, dataModel).ifBlank { comp.action?.name ?: "실행" }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -241,15 +260,29 @@ private fun A2UiNode(
                 "spacearound", "space_around" -> Arrangement.SpaceAround
                 else -> Arrangement.spacedBy(8.dp)
             }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                verticalAlignment = vAlign,
-                horizontalArrangement = hArr
-            ) {
-                for (cid in comp.children) {
-                    A2UiNode(surface, cid, dataModel, fontScale, depth + 1, onWrite, onFireAction)
+            if (comp.children.all { surface.components[it]?.type == "Button" }) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = hArr,
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    for (cid in comp.children) {
+                        A2UiNode(surface, cid, dataModel, fontScale, depth + 1, onWrite, onFireAction)
+                    }
+                }
+            } else {
+                // 가로 스크롤 안에서는 너비가 끝이 없어 글이 안 접히고 탭·차트가 깨짐
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = vAlign,
+                    horizontalArrangement = hArr
+                ) {
+                    for (cid in comp.children) {
+                        val fixed = surface.components[cid]?.type in setOf("Button", "Icon", "Divider")
+                        Box(modifier = if (fixed) Modifier else Modifier.weight(1f, fill = false)) {
+                            A2UiNode(surface, cid, dataModel, fontScale, depth + 1, onWrite, onFireAction)
+                        }
+                    }
                 }
             }
         }
@@ -303,12 +336,7 @@ private fun A2UiNode(
         }
 
         "Button" -> {
-            val labelText = comp.child?.let { cid ->
-                val childComp = surface.components[cid]
-                if (childComp != null && childComp.type == "Text") {
-                    A2UiParser.resolveString(childComp.text, dataModel)
-                } else null
-            } ?: A2UiParser.resolveString(comp.label, dataModel).ifBlank { comp.action?.name ?: "실행" }
+            val labelText = buttonLabel(surface, comp, dataModel)
             val onClick = {
                 comp.action?.let(onFireAction)
                 Unit
@@ -487,7 +515,13 @@ private fun A2UiNode(
             var open by remember(comp.id) { mutableStateOf(false) }
             val triggerId = comp.entryPointChild
             val bodyId = comp.contentChild ?: comp.child
-            if (triggerId != null) {
+            val triggerButton = triggerId?.let { surface.components[it] }?.takeIf { it.type == "Button" }
+            if (triggerButton != null) {
+                // 버튼이 누름을 가져가 창이 안 열리므로 같은 글의 버튼을 대신 그림
+                OutlinedButton(onClick = { open = true }) {
+                    Text(buttonLabel(surface, triggerButton, dataModel), fontSize = (12f * fontScale).sp)
+                }
+            } else if (triggerId != null) {
                 Box(modifier = Modifier.clickable { open = true }) {
                     val triggerComp = surface.components[triggerId]
                     if (triggerComp != null && triggerComp.type == "Text") {
@@ -519,9 +553,9 @@ private fun A2UiNode(
         }
 
         "VegaChart", "Chart" -> {
-            comp.chart?.let { chart ->
-                A2UiChartView(chart = chart, fontScale = fontScale)
-            }
+            val chart = comp.chart
+            if (chart != null) A2UiChartView(chart = chart, fontScale = fontScale)
+            else Text("차트 데이터를 읽지 못했습니다", fontSize = (11f * fontScale).sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
         "AudioPlayer" -> {
@@ -537,7 +571,9 @@ private fun A2UiNode(
         }
 
         else -> {
-            // 알 수 없는 커스텀 컴포넌트는 하위 노드가 있으면 렌더링해 내용 손실을 방지
+            // 알 수 없는 커스텀 컴포넌트는 글과 하위 노드를 그려 내용 손실을 방지
+            val unknownText = A2UiParser.resolveString(comp.text ?: comp.label, dataModel)
+            if (unknownText.isNotBlank()) Text(unknownText, fontSize = (12f * fontScale).sp)
             comp.child?.let { A2UiNode(surface, it, dataModel, fontScale, depth + 1, onWrite, onFireAction) }
             for (cid in comp.children) {
                 A2UiNode(surface, cid, dataModel, fontScale, depth + 1, onWrite, onFireAction)

@@ -2,6 +2,7 @@ package com.mbta.app.chat
 
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 
 /** A2UI 바인딩 값: 고정 리터럴 또는 데이터 모델 경로(`@path` / `path`) */
 sealed class A2UiValue {
@@ -74,7 +75,11 @@ data class A2UiSurface(
  */
 object A2UiParser {
 
-    private val codeFencePattern = Regex("```([a-zA-Z0-9_+-]*)\\n([\\s\\S]*?)```")
+    const val OPEN_URL = "openUrl"
+    private const val AUTO_INPUT = "_input"
+    private val INPUT_TYPES = setOf("TextField", "DateTimeInput", "CheckBox", "Slider", "ChoicePicker", "MultipleChoice")
+
+    private val codeFencePattern = Regex("```([a-zA-Z0-9_+-]*)[ \\t]*\\r?\\n([\\s\\S]*?)```")
 
     /**
      * 코드 블록을 A2UI 로 그릴지. 언어가 a2ui 이거나, 웹 AI 처럼 언어 표시가 빠지거나 json 으로 바뀌어도
@@ -278,6 +283,7 @@ object A2UiParser {
             msg.optJSONObject("createSurface")?.let { cs ->
                 cs.optString("surfaceId").takeIf { it.isNotBlank() }?.let { surfaceId = it }
                 cs.optString("root").takeIf { it.isNotBlank() }?.let { rootId = it }
+                (jsonToAny(cs.optJSONObject("dataModel")) as? Map<*, *>)?.forEach { (k, v) -> if (k is String) dataModel[k] = v }
             }
             msg.optJSONObject("beginRendering")?.let { br ->
                 br.optString("surfaceId").takeIf { it.isNotBlank() }?.let { surfaceId = it }
@@ -316,6 +322,13 @@ object A2UiParser {
         }
 
         if (components.isEmpty()) return null
+        // 데이터 경로가 없는 입력칸은 글자가 써지지 않으므로 칸마다 자리를 만들어 줌
+        for ((id, c) in components.toMap()) {
+            if (c.type !in INPUT_TYPES || c.value is A2UiValue.Path) continue
+            val path = "/$AUTO_INPUT/$id"
+            (c.value as? A2UiValue.Literal)?.value?.let { setPath(dataModel, path, it) }
+            components[id] = c.copy(value = A2UiValue.Path(path))
+        }
         val resolvedRoot = rootId?.takeIf { it in components }
             ?: "root".takeIf { it in components }
             ?: components.keys.first()
@@ -348,8 +361,22 @@ object A2UiParser {
             val parsedLines = nonBlankLines.mapNotNull { line -> runCatching { JSONObject(line) }.getOrNull() }
             if (parsedLines.size == nonBlankLines.size) return parsedLines
         }
-        // 3. 단일 JSON 객체 또는 { "messages": [...] }
-        val singleObj = runCatching { JSONObject(trimmed) }.getOrNull()
+        // 3. 여러 줄로 쓴 객체가 이어 붙은 경우까지 차례로 읽음
+        val objects = runCatching {
+            val tokens = JSONTokener(trimmed)
+            buildList {
+                while (true) {
+                    var next = tokens.nextClean()
+                    while (next == ',') next = tokens.nextClean()
+                    if (next == 0.toChar()) break
+                    tokens.back()
+                    add(tokens.nextValue() as JSONObject)
+                }
+            }
+        }.getOrDefault(emptyList())
+        if (objects.size > 1) return objects
+        // 4. 단일 JSON 객체 또는 { "messages": [...] }
+        val singleObj = objects.singleOrNull()
         if (singleObj != null) {
             val inner = singleObj.optJSONArray("messages")
             return if (inner != null) {
@@ -557,6 +584,12 @@ object A2UiParser {
 
     private fun parseAction(obj: JSONObject?): A2UiAction? {
         if (obj == null) return null
+        // v1.0 의 앱 안 동작: 링크 열기만 지원
+        obj.optJSONObject("functionCall")?.let { call ->
+            if (call.optString("call") != OPEN_URL) return null
+            val url = parseValue(call.optJSONObject("args")?.opt("url")) ?: return null
+            return A2UiAction(OPEN_URL, mapOf("url" to url))
+        }
         val target = obj.optJSONObject("event") ?: obj
         val name = target.optString("name").trim()
         if (name.isEmpty()) return null
@@ -674,13 +707,14 @@ object A2UiParser {
             if (custom.isNotEmpty()) parts.add(custom)
             return parts.joinToString("\n")
         }
-        if (action.context.isEmpty()) return "[A2UI 액션: ${action.name}]"
         val jsonObj = JSONObject()
         action.context.forEach { (k, v) ->
             val resolved = resolveValue(v, model)
             jsonObj.put(k, anyToJson(resolved))
         }
-        return "[A2UI 액션: ${action.name}] $jsonObj"
+        // 데이터 경로 없이 만든 입력칸의 값도 함께 보냄
+        (model[AUTO_INPUT] as? Map<*, *>)?.forEach { (k, v) -> if (k is String && !jsonObj.has(k)) jsonObj.put(k, anyToJson(v)) }
+        return if (jsonObj.length() == 0) "[A2UI 액션: ${action.name}]" else "[A2UI 액션: ${action.name}] $jsonObj"
     }
 
     private fun anyToJson(v: Any?): Any = when (v) {
