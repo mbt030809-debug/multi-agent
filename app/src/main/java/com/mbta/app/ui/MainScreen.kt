@@ -668,6 +668,8 @@ fun MainScreen(
             override suspend fun fetchSkillContent(name: String): String =
                 GitBridgeClient.fetchGlobalSkill(name)?.content.orEmpty()
             override fun wikiOn(): Boolean = true
+            override fun wikiAutoSave(question: String, answer: String) =
+                com.mbta.app.terminal.WikiIngest.autoSave(context.applicationContext, question, answer)
             override suspend fun wikiSearch(query: String): String =
                 GitBridgeClient.wikiSearch(query)?.joinToString("\n") { "${it.page} | ${it.line}" }
                     ?: "위키를 읽지 못했습니다 (${com.mbta.app.terminal.WikiLocal.NEEDS_PYTHON})"

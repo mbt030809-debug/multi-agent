@@ -261,7 +261,8 @@ class ChatRunner(
             return
         }
         val effectiveDir = session.worktreePath.ifBlank { project.workDir }
-        val basePrompt = if (!isSlashCommand && env.projectContextOn() && (effectiveDir.isNotBlank() || project.memoryText.isNotBlank())) {
+        // 웹에는 내가 쓴 글 그대로 보냄
+        val basePrompt = if (!isSlashCommand && !targetConn.usesHiddenWebBridge() && env.projectContextOn() && (effectiveDir.isNotBlank() || project.memoryText.isNotBlank())) {
             if (targetConn.kind == ConnectionKind.TERMUX_CLI && effectiveDir.isNotBlank()) {
                 "cd $effectiveDir && $cleanPrompt"
             } else if (targetConn.kind == ConnectionKind.REMOTE_CONTROL) {
@@ -278,7 +279,7 @@ class ChatRunner(
         } else {
             cleanPrompt
         }
-        val effectivePrompt = if (!isSlashCommand && env.a2uiAutoPromptOn() && targetConn.kind != ConnectionKind.TERMUX_CLI && targetConn.kind != ConnectionKind.REMOTE_CONTROL) {
+        val effectivePrompt = if (!isSlashCommand && env.a2uiAutoPromptOn() && !targetConn.usesHiddenWebBridge() && targetConn.kind != ConnectionKind.TERMUX_CLI && targetConn.kind != ConnectionKind.REMOTE_CONTROL) {
             "[A2UI 안내] 폼·카드·비교·차트·설정이 유용할 때는 ```a2ui 코드 블록(v1.0 JSON: Column/Row/Card/Text/Button/TextField/CheckBox/Slider/ChoicePicker/Tabs/Image/Modal/VegaChart/AudioPlayer/Video 지원)으로 네이티브 UI를 제공하라. 다이어그램·흐름도도 Mermaid 대신 A2UI(Card/List/VegaChart 등)로 보여라. 선택지·질문도 <<ASK>> 대신 ```a2ui(Button/ChoicePicker)로 통일하고 <<ASK>>와 중복 쓰지 마라.\n\n$basePrompt"
         } else {
             basePrompt
@@ -470,6 +471,7 @@ class ChatRunner(
             env.recordReplyUsage(targetConn, reply)
             if (!env.isSessionInView(session.id)) state.unreadDoneSessions[session.id] = true
             if (handleWiki(answer)) return
+            if (!isSlashCommand) env.wikiAutoSave(text, answer)
             maybeAutoAssignRole(session.id, targetConn, text)
             notifyAnswered(answer)
             // 응답이 끝나면 대기 큐의 다음 메시지를 바로 보냄. 글 모양으로 질문을 추측해 보류하지 않음
@@ -577,7 +579,7 @@ class ChatRunner(
                     else ""
                 // 위키 표식 안내: 셸 명령(TERMUX_CLI)·슬래시 명령·MCP 도구가 붙는 Claude Code 는 빼고,
                 // 대화가 이어지는 웹·브리지 세션은 한 번, 매번 대화를 다시 보내는 API 는 매번
-                val wikiHint = if (!env.wikiOn() || isUnexpandedSlash || targetConn.kind == ConnectionKind.TERMUX_CLI ||
+                val wikiHint = if (!env.wikiOn() || isWeb || isUnexpandedSlash || targetConn.kind == ConnectionKind.TERMUX_CLI ||
                     (!isWeb && WikiLookup.hasNativeTools(effectiveConn))) ""
                 else if ((isWeb || isBridgeKind) && !fresh && session.id in state.wikiHinted) ""
                 else "${WikiLookup.HINT}\n\n"

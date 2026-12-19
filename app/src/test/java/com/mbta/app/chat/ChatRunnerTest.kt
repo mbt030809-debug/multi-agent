@@ -100,6 +100,8 @@ class ChatRunnerTest {
         val wikiQueries = mutableListOf<String>()
         val wikiRecords = mutableListOf<WikiLookup.Record>()
         override fun wikiOn() = wiki
+        val wikiAutoSaved = mutableListOf<Pair<String, String>>()
+        override fun wikiAutoSave(question: String, answer: String) { wikiAutoSaved.add(question to answer) }
         override suspend fun wikiSearch(query: String): String { wikiQueries.add(query); return "브리지 | [f1] 포트 8765" }
         override suspend fun wikiRecord(record: WikiLookup.Record): String { wikiRecords.add(record); return "기록" }
     }
@@ -859,6 +861,20 @@ class ChatRunnerTest {
         assertTrue(modelMismatch("opus", "claude-sonnet-5-5"))
         assertFalse(modelMismatch("sonnet", "claude-sonnet-5-5"))
         assertFalse(modelMismatch("", "claude-sonnet-5-5"))
+    }
+
+    @Test
+    fun webGetsTextAsTypedAndAnswerGoesToWikiAutoSave() = runBlocking {
+        val webConn = AiConnection(id = "w", name = "웹", kind = ConnectionKind.CLAUDE_WEB)
+        val web = ManualWeb()
+        val f = Fixture(this, webConn, web = web)
+        f.env.wiki = true
+        f.runner.send(f.session, webConn, "내 글")
+        until { web.prompts.size == 1 }
+        assertEquals("내 글", web.prompts[0])
+        web.reply.complete(AgentReply("웹 답"))
+        until { f.state.sendingMap["s"] == false }
+        assertEquals(listOf("내 글" to "웹 답"), f.env.wikiAutoSaved)
     }
 
     @Test

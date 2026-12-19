@@ -198,6 +198,7 @@ fun SettingsScreen(
                 val wikiIngestScope = rememberCoroutineScope()
                 var wikiIngestBusy by remember { mutableStateOf(false) }
                 var wikiIngestStatus by remember { mutableStateOf<String?>(null) }
+                var wikiAutoSaveOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isWikiAutoSaveEnabled(context)) }
                 var wikiIngestModel by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getWikiIngestModel(context)) }
                 val wikiDocPicker = androidx.activity.compose.rememberLauncherForActivityResult(
                     contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
@@ -289,6 +290,23 @@ fun SettingsScreen(
                                         label = { Text(label, fontSize = 11.sp) }
                                     )
                                 }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("웹 답 자동 저장", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                    Text("웹 AI 답에서 남길 사실만 Claude 가 저장 (기본 모델은 Haiku, 사용량이 듦)", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Switch(
+                                    checked = wikiAutoSaveOn,
+                                    onCheckedChange = { enabled ->
+                                        wikiAutoSaveOn = enabled
+                                        com.mbta.app.data.AppPrefs.setWikiAutoSaveEnabled(context, enabled)
+                                    }
+                                )
                             }
                             wikiIngestStatus?.let { st ->
                                 Text(st, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

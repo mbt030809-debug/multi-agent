@@ -58,6 +58,9 @@ interface ChatEnv {
     fun autoInferRoleOnReply(): Boolean = false
     /** 도구 없는 AI 에 위키 표식([[WIKI:]]·[[WIKI+]]) 안내를 붙이고 표식을 처리할지 */
     fun wikiOn(): Boolean = false
+
+    /** 웹 AI 의 답에서 남길 사실을 위키에 저장 (설정이 켜져 있을 때) */
+    fun wikiAutoSave(question: String, answer: String) {}
     /** 브리지 위키 검색. 결과 줄들, 또는 실패 안내 */
     suspend fun wikiSearch(query: String): String = ""
     /** 브리지 위키에 사실 한 줄 기록. 결과 안내 (실패면 이유) */

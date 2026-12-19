@@ -11,6 +11,7 @@ object AppPrefs {
     private const val KEY_GLOBAL_RULES_CACHE = "global_rules_cache"
     private const val KEY_AUTO_TRUST_FOLDER = "auto_trust_folder"
     private const val KEY_WIKI_INGEST_MODEL = "wiki_ingest_model"
+    private const val KEY_WIKI_AUTO_SAVE = "wiki_web_auto_save"
     private const val KEY_A2UI_RENDER = "a2ui_render_enabled"
     private const val KEY_A2UI_AUTO_PROMPT = "a2ui_auto_prompt"
     private const val KEY_SESSION_SORT_MODE = "session_sort_mode"
@@ -58,6 +59,13 @@ object AppPrefs {
 
     fun setWikiIngestModel(context: Context, model: String) {
         context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putString(KEY_WIKI_INGEST_MODEL, model).apply()
+    }
+    /** 웹 AI 의 답에서 사실을 골라 위키에 자동 저장 (기본 켜짐) */
+    fun isWikiAutoSaveEnabled(context: Context): Boolean =
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_WIKI_AUTO_SAVE, true)
+
+    fun setWikiAutoSaveEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_WIKI_AUTO_SAVE, enabled).apply()
     }
     /** 채팅창에서 ```a2ui 블록을 네이티브 Compose UI 로 렌더링할지 (기본 켜짐) */
     fun isA2UiRenderEnabled(context: Context): Boolean =

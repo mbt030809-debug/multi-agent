@@ -34,6 +34,8 @@ object CliPtyBridge {
         CTRL_C("\u0003")
     }
 
+    private const val A2UI_SYSTEM_PROMPT = "사용자는 모바일 앱에서 답을 본다. 비교·표·차트·폼처럼 카드가 더 읽기 좋을 때만, " +
+        "마지막 답에 ```a2ui 코드 블록(v1.0 JSON: Column/Row/Card/Text/Button/TextField/CheckBox/Slider/ChoicePicker/Tabs/Image/VegaChart)을 넣을 수 있다. 중간 설명에는 넣지 않는다."
     private const val TAG = "MbtACliPty"
     private const val COLS = 120
     private const val ROWS = 48
@@ -247,8 +249,12 @@ object CliPtyBridge {
         val blocked = if (noShip && normKind == "claude") listOf("--disallowedTools") + DirectCliClient.NO_SHIP_TOOLS else emptyList()
         // 위키 도구 (--mcp-config·--allowedTools 도 뒤의 값을 삼키므로 뒤에 다른 옵션이 와야 함). 워커·내부 호출에는 안 붙임
         val wiki = if (normKind == "claude" && !noShip && !isOneOff(sessionId)) WikiLocal.claudeArgs(ctx) else emptyList()
+        // A2UI 안내는 글마다 붙이지 않고 CLI 를 켤 때 한 번만
+        val a2ui = if (normKind == "claude" && !noShip && !isOneOff(sessionId) && com.mbta.app.data.AppPrefs.isA2UiAutoPromptEnabled(ctx)) {
+            listOf("--append-system-prompt", A2UI_SYSTEM_PROMPT)
+        } else emptyList()
         val cliArgs = buildInteractiveArgs(normKind, bin.absolutePath, model, effort, skipPermissions, permissionMode) +
-            wiki + sessionArgs + blocked
+            a2ui + wiki + sessionArgs + blocked
         val launchCmd = DirectCliClient.wrapForTermuxExec(ctx, cliArgs)
         val baseEnv = DirectCliClient.buildCliEnvPublic(ctx)
         val envMap = if (normKind == "claude") {
