@@ -715,7 +715,8 @@ class ChatRunner(
                     messages = if (existing == null) {
                         s.messages + ChatMessage(id = placeholderId, role = MessageRole.ASSISTANT, content = waitingText, agentName = displayName)
                     } else {
-                        s.messages.map { m -> if (m.id == placeholderId) m.copy(content = waitingText, isError = false) else m }
+                        // 다시 받는 중인 글은 끝난 답이 아니므로 토큰 수를 지움
+                        s.messages.map { m -> if (m.id == placeholderId) m.copy(content = waitingText, isError = false, inputTokens = 0L, outputTokens = 0L) else m }
                     }
                 )
             }

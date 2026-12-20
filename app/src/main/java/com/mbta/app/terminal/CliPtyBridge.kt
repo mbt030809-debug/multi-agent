@@ -172,6 +172,14 @@ object CliPtyBridge {
         return if (turn.done && turn.text.isNotBlank()) resultOf(turn, mark.toolLog, reportedId) else null
     }
 
+    /** 답이 끝나기 전에 CLI 가 죽었을 때의 오류 글. [exitStatus] 가 음수면 그 번호의 신호로 죽은 것 */
+    internal fun diedNotice(exitStatus: Int, partial: String, log: List<String>): String {
+        val how = if (exitStatus < 0) "signal ${-exitStatus}" else "종료 코드 $exitStatus"
+        val last = if (log.isEmpty()) "" else "마지막 작업:\n" + log.takeLast(5).joinToString("\n")
+        return listOf("⚠️ CLI 가 답을 끝내기 전에 종료되었습니다 ($how).", partial, last)
+            .filter { it.isNotBlank() }.joinToString("\n\n")
+    }
+
     private fun joinText(a: String, b: String): String = listOf(a, b).filter { it.isNotBlank() }.joinToString("\n\n")
 
     /** 화면이 닫힌 뒤에도 답을 만드는 중인 세션 */
@@ -771,6 +779,15 @@ object CliPtyBridge {
                 withContext(Dispatchers.Main) { statusMap[sessionId] = "TUI 대기" }
                 if (skipped) turn = turn.copy(text = joinText(turn.text, "(질문을 건너뛰었습니다.)"), isError = false)
                 val reportedId = reportedCliId(sessionId, toolLog, managed.cliSessionId)
+                // 답이 끝나기 전에 CLI 가 죽은 것은 완료가 아님. 남은 화면 글을 답으로 저장하지 않음
+                if (!managed.session.isRunning && !turn.done && !cancelled() && !skipped && !isSlash) {
+                    return@withLock DirectCliClient.CliResult(
+                        error = diedNotice(managed.session.exitStatus, joinText(preface, turn.text), priorLog + turn.log),
+                        inputTokens = turn.inputTokens,
+                        outputTokens = turn.outputTokens,
+                        cliSessionId = reportedId
+                    )
+                }
                 if (turn.text.isNotBlank()) {
                     return@withLock resultOf(turn.copy(text = joinText(preface, turn.text), log = priorLog + turn.log), toolLog, reportedId)
                 }

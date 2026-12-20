@@ -27,6 +27,22 @@ object InterruptedMessages {
 
     fun isChecking(message: ChatMessage) = message.role == MessageRole.ASSISTANT && message.content.endsWith(CHECKING)
 
+    /**
+     * 토큰 수는 답을 다 받았을 때만 적힘. 끝난 답에도 '⏳ 작업 진행 로그' 가 붙으므로
+     * 글 모양만으로는 진행 중인지 가를 수 없음
+     */
+    private fun answered(message: ChatMessage) = message.inputTokens > 0 || message.outputTokens > 0
+
+    /** 끝난 답에 잘못 붙였던 재시작 안내를 지움. 바꿀 것이 없으면 같은 객체 */
+    fun unflag(session: AgentSession): AgentSession {
+        val messages = session.messages.map { m ->
+            if (m.role == MessageRole.ASSISTANT && answered(m) && m.content.endsWith(RESTARTED)) {
+                m.copy(content = m.content.removeSuffix(RESTARTED).trimEnd(), isError = false)
+            } else m
+        }
+        return if (messages != session.messages) session.copy(messages = messages) else session
+    }
+
     /** 마지막 사용자 메시지 뒤의 진행 중 답변을 중단 상태로 바꿈. 바꿀 것이 없으면 같은 객체 */
     fun interrupt(session: AgentSession, notice: String, runNote: String = ""): AgentSession {
         val lastUser = session.messages.indexOfLast { it.role == MessageRole.USER }
@@ -36,7 +52,7 @@ object InterruptedMessages {
         val rereadable = notice == RESTARTED && !session.isFolderMain &&
             (session.webConversationUrl.isNotBlank() || session.cliSessionId.isNotBlank() || session.pendingRequestId.isNotBlank())
         val messages = session.messages.mapIndexed { i, m ->
-            val closed = if (i > lastUser && m.role == MessageRole.ASSISTANT) close(m.content, if (rereadable) CHECKING else notice) else null
+            val closed = if (i > lastUser && m.role == MessageRole.ASSISTANT && !answered(m)) close(m.content, if (rereadable) CHECKING else notice) else null
             when {
                 closed != null -> {
                     changed = true

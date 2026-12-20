@@ -98,7 +98,9 @@ class SessionRepository(
     /** 화면을 새로 만든 시점에는 실행 중인 작업이 없으므로, 남아 있는 진행 표시는 중단된 것 */
     private fun restore(): List<AgentSession> {
         val loaded = storage.loadSessions()
-        val restored = loaded.map { InterruptedMessages.interrupt(it, InterruptedMessages.RESTARTED, "앱 재시작으로 중단됨") }
+        val restored = loaded.map {
+            InterruptedMessages.interrupt(InterruptedMessages.unflag(it), InterruptedMessages.RESTARTED, "앱 재시작으로 중단됨")
+        }
         if (restored != loaded) storage.saveSessions(restored)
         return restored
     }

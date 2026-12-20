@@ -53,6 +53,34 @@ class InterruptedMessagesTest {
     }
 
     @Test
+    fun finishedAnswerWithToolLogIsNotCalledInterrupted() {
+        val body = "답\n\n⏳ 작업 진행 로그:\n🔧 git status"
+        val done = session(MessageRole.USER to "q", MessageRole.ASSISTANT to body)
+            .let { s -> s.copy(messages = s.messages.map { if (it.role == MessageRole.ASSISTANT) it.copy(outputTokens = 7) else it }) }
+        assertSame(done, InterruptedMessages.interrupt(done, InterruptedMessages.RESTARTED, "note"))
+        // 토큰 수가 없으면 아직 받는 중이던 글
+        val running = session(MessageRole.USER to "q", MessageRole.ASSISTANT to body)
+        assertEquals("답\n\n${InterruptedMessages.RESTARTED}", InterruptedMessages.interrupt(running, InterruptedMessages.RESTARTED, "note").messages.last().content)
+    }
+
+    @Test
+    fun removesWrongRestartNoticeOnlyFromFinishedAnswers() {
+        val text = "답\n\n${InterruptedMessages.RESTARTED}"
+        val wrong = AgentSession(
+            id = "s", projectId = "p", title = "t",
+            messages = listOf(
+                ChatMessage(id = "a", role = MessageRole.ASSISTANT, content = text, outputTokens = 7, isError = true),
+                ChatMessage(id = "b", role = MessageRole.ASSISTANT, content = text, isError = true)
+            )
+        )
+        val out = InterruptedMessages.unflag(wrong)
+        assertEquals("답", out.messages[0].content)
+        assertFalse(out.messages[0].isError)
+        assertEquals(wrong.messages[1], out.messages[1])
+        assertSame(out, InterruptedMessages.unflag(out))
+    }
+
+    @Test
     fun interruptsOnlyCurrentTurn() {
         val s = session(
             MessageRole.USER to "q1", MessageRole.ASSISTANT to "⏳ 작업 중...",

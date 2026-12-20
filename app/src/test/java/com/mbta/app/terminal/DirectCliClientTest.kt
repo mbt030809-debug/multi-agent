@@ -64,4 +64,14 @@ class DirectCliClientTest {
         assertEquals("", CliPtyBridge.reportedCliId("f1", true, "c1"))
         assertEquals("", CliPtyBridge.reportedCliId("orch2-router-x", false, "c1"))
     }
+
+    @Test
+    fun cliThatDiedBeforeFinishingIsAFailureNotAnAnswer() {
+        val notice = CliPtyBridge.diedNotice(-9, "", listOf("a", "b", "c", "d", "e", "f"))
+        assertEquals("⚠️ CLI 가 답을 끝내기 전에 종료되었습니다 (signal 9).\n\n마지막 작업:\nb\nc\nd\ne\nf", notice)
+        assertEquals(
+            com.mbta.app.model.FailureKind.USER_ACTION,
+            com.mbta.app.model.classifyFailure(CliPtyBridge.diedNotice(-9, "", emptyList()))
+        )
+    }
 }

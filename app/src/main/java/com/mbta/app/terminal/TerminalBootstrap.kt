@@ -118,7 +118,9 @@ object TerminalBootstrap {
             "ANDROID_DATA" to (System.getenv("ANDROID_DATA") ?: "/data"),
             "ANDROID_ROOT" to (System.getenv("ANDROID_ROOT") ?: "/system"),
             "EXTERNAL_STORAGE" to "/sdcard",
-            "TERMUX_VERSION" to "0.118.0-mbta"
+            "TERMUX_VERSION" to "0.118.0-mbta",
+            // gh 등이 실행할 때마다 dbus-daemon 을 띄워 남김. 쌓이면 안드로이드가 자식 프로세스 한도로 CLI 를 죽임
+            "DBUS_SESSION_BUS_ADDRESS" to "disabled:"
         )
         val execLib = listOf(
             File(prefix, "lib/libtermux-exec-ld-preload.so"),
