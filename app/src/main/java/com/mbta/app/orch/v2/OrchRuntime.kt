@@ -181,6 +181,7 @@ class OrchRuntime(
         }
         if (events.isNotEmpty()) host.onStateChanged(folderId)
         reportLostApprovals()
+        autoApprovePending()
         val tasks = lock.withLock { board.tasks.values.sortedBy { numOf(it.id) } }
         for (t in tasks) {
             when (t.state) {
@@ -624,8 +625,41 @@ class OrchRuntime(
     }
 
     private suspend fun reportToMain(taskId: String, r: WorkerReport) {
-        queueMainLine(reportLine(taskId, r))
+        var note = ""
+        if (r.kind == ReportKind.NEED_APPROVAL) {
+            lock.withLock {
+                val meta = store.meta(taskId) ?: TaskMeta()
+                val detail = (listOf(r.summary) + r.outputs.map { "결과 파일: $it" }).joinToString("\n")
+                store.writeMeta(taskId, meta.copy(approvalNote = detail))
+            }
+            if (autoApprove(taskId)) note = " (자동 승인: 앱이 실행 중. 사용자에게 승인을 묻지 말고 approve 를 내지 마라)"
+        }
+        queueMainLine(reportLine(taskId, r, note))
         flushLater()
+    }
+
+    /** 빨간 방패가 켜져 있으면 승인을 기다리는 작업들을 승인 */
+    suspend fun autoApprovePending() {
+        val waiting = lock.withLock { board.tasks.values.filter { it.state == TaskState.WAITING_APPROVAL }.map { it.id } }
+        for (id in waiting) {
+            if (autoApprove(id)) {
+                queueMainLine("[자동 승인] $id: 앱이 승인 단계를 실행 중. 사용자에게 승인을 묻지 말고 approve 를 내지 마라")
+                flushLater()
+            }
+        }
+    }
+
+    /** 방패가 켜져 있고 승인 대기 중이면 사용자 말 없이 승인하고 실행을 띄움. 승인했으면 true */
+    private suspend fun autoApprove(taskId: String): Boolean {
+        if (!host.autoApprove(folderId)) return false
+        val step = lock.withLock {
+            val t = board.tasks[taskId] ?: return@withLock null
+            val pending = t.pendingStep ?: return@withLock null
+            if (t.approvedSteps.size >= MAX_AUTO_APPROVALS) null else pending.takeIf { approveLocked(taskId, it) }
+        } ?: return false
+        host.notice(folderId, "자동 승인($taskId $step): 빨간 방패가 켜져 있어 바로 실행합니다")
+        scope.launch { runApprovedStep(taskId, step) }
+        return true
     }
 
     private fun reportLine(taskId: String, r: WorkerReport, note: String = ""): String {
@@ -938,7 +972,7 @@ class OrchRuntime(
         var result = "승인됨($taskId $step): 실행하지 못함"
         try {
             result = try {
-                approved.run(taskId, step)
+                approved.runWithNote(taskId, step, store.meta(taskId)?.approvalNote.orEmpty())
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {

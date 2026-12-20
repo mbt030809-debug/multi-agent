@@ -46,6 +46,8 @@ private class FakeHost : OrchV2Host {
     val assistant = Collections.synchronizedList(ArrayList<String>())
     val notices = Collections.synchronizedList(ArrayList<String>())
     override fun session(folderSessionId: String): AgentSession? = null
+    @Volatile var shield = false
+    override fun autoApprove(folderSessionId: String): Boolean = shield
     override fun appendUser(folderSessionId: String, text: String) {}
     override fun appendAssistant(folderSessionId: String, text: String) { assistant.add(text) }
     val ready = Collections.synchronizedList(ArrayList<String>())
@@ -615,6 +617,58 @@ class OrchRuntimeTest {
         Thread.sleep(100)
         assertTrue(ran.isEmpty())
         assertTrue(rt.dumpNow().any { it.startsWith("t1 waiting_approval") })
+    }
+
+    @Test
+    fun redShieldRunsApprovalStepWithoutUserMessage(): Unit = runBlocking {
+        val ran = Collections.synchronizedList(ArrayList<String>())
+        val runner = object : ApprovedCommandRunner {
+            override suspend fun run(taskId: String, step: String): String = "쓰지 않음"
+            override suspend fun runWithNote(taskId: String, step: String, note: String): String {
+                ran.add("$taskId:$step:$note")
+                return "승인됨($taskId $step): 실행 완료 — 푸시함"
+            }
+        }
+        val worker = FakeWorker(ArrayDeque(listOf(
+            TurnResult("""{"status":"need_approval","summary":"푸시 필요","step":"git push"}""", null, 1L, 1L, "c1"),
+            done("푸시 뒤 마침"),
+        )))
+        val rig = Rig(worker = worker, approved = runner)
+        rig.host.shield = true
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("/new 푸시 시험")
+        waitUntil { worker.prompts.size == 2 }
+        assertEquals(listOf("t1:git push:푸시 필요"), ran.toList())
+        assertTrue(worker.prompts[1].contains("푸시함"))
+        assertTrue(rig.host.notices.any { it.startsWith("자동 승인(t1 git push)") })
+        waitUntil { rig.main.prompts.any { it.contains("승인을 묻지 말고") } }
+    }
+
+    @Test
+    fun turningShieldOnApprovesStepThatWasAlreadyWaiting(): Unit = runBlocking {
+        val ran = Collections.synchronizedList(ArrayList<String>())
+        val runner = object : ApprovedCommandRunner {
+            override suspend fun run(taskId: String, step: String): String {
+                ran.add("$taskId:$step")
+                return "승인됨($taskId $step): 실행 완료"
+            }
+        }
+        val worker = FakeWorker(ArrayDeque(listOf(
+            TurnResult("""{"status":"need_approval","summary":"푸시 필요","step":"git push"}""", null, 1L, 1L, "c1"),
+            done("마침"),
+        )))
+        val rig = Rig(worker = worker, approved = runner)
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("/new 푸시 시험")
+        waitUntil { rt.dumpNow().any { it.startsWith("t1 waiting_approval") } }
+        rt.autoApprovePending() // 방패가 꺼져 있으면 아무것도 안 함
+        assertTrue(ran.isEmpty())
+        rig.host.shield = true
+        rt.autoApprovePending()
+        waitUntil { worker.prompts.size == 2 }
+        assertEquals(listOf("t1:git push"), ran.toList())
     }
 
     @Test

@@ -49,6 +49,8 @@ interface OrchMainPort {
 interface ApprovedCommandRunner {
     /** 사용자에게 보일 결과 글(고정 문구) */
     suspend fun run(taskId: String, step: String): String
+    /** [note] 는 워커가 승인을 요청하며 적은 설명 (기본 구현은 [run] 위임해 기존 테스트 호환) */
+    suspend fun runWithNote(taskId: String, step: String, note: String): String = run(taskId, step)
 }
 
 /**
@@ -61,6 +63,9 @@ object DisabledApprovedCommandRunner : ApprovedCommandRunner {
 
 /** 동시에 도는 워커 최대 수 (설정 상수) */
 const val MAX_WORKERS = 3
+
+/** 작업 하나에서 자동 승인하는 단계 수 한도. 넘으면 사용자에게 물음 (승인 요청이 끝없이 도는 것을 막음) */
+const val MAX_AUTO_APPROVALS = 5
 
 /** 메인 세션의 메타 파일 키 (작업 id 와 겹치지 않는 이름) */
 const val MAIN_META_KEY = "_main"

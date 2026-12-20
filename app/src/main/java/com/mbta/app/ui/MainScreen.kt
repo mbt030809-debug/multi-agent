@@ -991,6 +991,7 @@ fun MainScreen(
                 if (s.id == session.id) s.copy(skipPermissions = !s.skipPermissions) else s
             }
         }
+        if (!session.skipPermissions && session.isFolderMain) orchV2Engine.autoApproveEnabled(session.id)
     }
 
     /** '답 이어받는 중'이 확정되면 기다리던 대기열을 이어 보냄. 일부만 읽힌 답일 수 있어 웹·CLI 작업이 끝날 때까지 기다림 */

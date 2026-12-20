@@ -25,6 +25,8 @@ data class TaskMeta(
     val newConversation: Boolean = false,
     /** 워커: 작업 첫 실행 때 이미 있던 변경 파일 → 내용 해시. null 이면 기준 없음(git 저장소가 아니거나 조회 안 함) */
     val baseline: Map<String, String>? = null,
+    /** 워커: 승인을 요청할 때 적은 단계 설명. 승인 실행기는 새 대화라 이 글로 무엇을 할지 안다 */
+    val approvalNote: String = "",
 )
 
 /**

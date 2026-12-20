@@ -28,6 +28,8 @@ interface OrchV2Entry {
     fun cancelAll(folderSessionId: String) {}
     /** 앱을 켤 때 디스크에 오케 기록이 남은 폴더 메인들을 모두 되살린다 (보지 않던 폴더도 이어받기·못 보낸 글 재전송이 돈다) */
     fun restoreAll(folderSessionIds: Collection<String>) {}
+    /** 폴더 메인의 빨간 방패(자동 승인)를 켰을 때: 이미 승인을 기다리던 단계도 바로 승인 */
+    fun autoApproveEnabled(folderSessionId: String) {}
     /** 앱을 다시 열거나 포그라운드로 복귀했을 때 응답 지연으로 보류된 메인·워커 작업을 즉시 재시도 */
     fun onAppResume() {}
 }
@@ -73,6 +75,8 @@ data class OrchV2ContractSnapshot(
 /** 화면이 채우는 창구: 설정 읽기, 세션 읽기·말풍선 추가·고정 알림. 오케 v2 는 화면 객체를 직접 모른다 */
 interface OrchV2Host {
     fun session(folderSessionId: String): AgentSession?
+    /** 폴더 메인의 빨간 방패(자동 승인)가 켜져 있는지: 켜져 있으면 승인 단계를 사용자에게 묻지 않고 실행 */
+    fun autoApprove(folderSessionId: String): Boolean = session(folderSessionId)?.skipPermissions == true
     fun appendUser(folderSessionId: String, text: String)
     fun appendAssistant(folderSessionId: String, text: String)
     /** 메인의 답을 알릴 때(완료·질문 알림, 새 결과 표시). 작업이 남아 있는 동안의 중간 답은 부르지 않고 모두 끝난 뒤 한 번 부름 */
