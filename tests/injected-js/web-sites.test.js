@@ -89,3 +89,31 @@ test('ChatGPT·Claude 채팅: 새 구조가 없으면 예전 규칙으로 읽음
   const dom = { '[data-message-author-role="user"], [data-message-author-role="assistant"]': [old] };
   assert.deepStrictEqual(read(site('chatgpt.com', '/c/1', dom)), [{ role: 'assistant', content: '예전 답' }]);
 });
+
+test('ChatGPT: 빈 화면에서 만든 규칙도 새 구조가 생기면 작업 중으로 판정', () => {
+  const dom = {};
+  const s = site('chatgpt.com', '/', dom);
+  assert.strictEqual(s.working(), false);
+  assert.strictEqual(s.replyNodes(), null);
+  const answer = el('div', 'MANGO', {}, { 'data-response-body': 'x' });
+  dom['[data-user-message-bubble="true"], [data-response-body]'] = [answer];
+  dom['[data-response-body]'] = [answer];
+  dom['[data-talvt-turn-state="in_progress"]'] = [el('div', '')];
+  assert.strictEqual(s.working(), true);
+  assert.strictEqual(s.replyNodes()[0], answer);
+  assert.deepStrictEqual(read(s), [{ role: 'assistant', content: 'MANGO' }]);
+});
+
+test('Claude 채팅: 빈 화면에서 만든 규칙도 새 구조가 생기면 답 칸과 작업 중을 읽음', () => {
+  const dom = {};
+  const s = site('claude.ai', '/new', dom);
+  assert.strictEqual(s.working(), false);
+  assert.strictEqual(s.replyNodes(), null);
+  const answer = el('div', '답', {}, { 'data-testid': 'assistant-message' });
+  dom['[data-testid="user-message"], [data-testid="assistant-message"]'] = [answer];
+  dom['[data-testid="assistant-message"]'] = [answer];
+  dom['button[aria-label]'] = [el('button', '', {}, { 'aria-label': '응답 중지' })];
+  assert.strictEqual(s.working(), true);
+  assert.strictEqual(s.replyNodes()[0], answer);
+  assert.strictEqual(s.replyText(answer), '답');
+});

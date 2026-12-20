@@ -30,13 +30,16 @@ class AgentKeepAliveService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var headlessCompactJob: Job? = null
     private var watchJob: Job? = null
-    @Volatile
-    private var keepAliveRequested: Boolean = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val status = intent?.getStringExtra(EXTRA_STATUS) ?: "AI 작업 진행 중..."
+        // 프로세스가 죽은 뒤 시스템이 다시 만든 서비스: 이어서 할 작업이 없으므로 알림·wakelock 을 잡지 않고 끝냄
+        if (intent == null) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        val status = intent.getStringExtra(EXTRA_STATUS) ?: "AI 작업 진행 중..."
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -78,8 +81,10 @@ class AgentKeepAliveService : Service() {
         }
         startPending = false
         // 시작하기 전에 끄라는 요청이 왔으면 foreground 를 건 뒤에 끔
-        if (stopAfterStart) {
-            stopAfterStart = false
+        // 자동 압축이 돌고 있으면 끄지 않고, 켜 두라는 표시만 세우지 않음
+        val stopRequested = stopAfterStart
+        stopAfterStart = false
+        if (stopRequested && !headlessActive) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -95,14 +100,14 @@ class AgentKeepAliveService : Service() {
         }
         releaseHandoffWakeLock()
 
-        intent?.getStringArrayExtra(EXTRA_WATCH_SESSIONS)?.let { ids ->
+        intent.getStringArrayExtra(EXTRA_WATCH_SESSIONS)?.let { ids ->
             watchJob?.cancel()
             watchJob = serviceScope.launch { watch(ids.toMutableSet()) }
-            keepAliveRequested = true
+            keepAliveRequested = !stopRequested
             return START_NOT_STICKY
         }
 
-        val isHeadlessCompact = intent?.getBooleanExtra(EXTRA_HEADLESS_IDLE_COMPACT, false) == true
+        val isHeadlessCompact = intent.getBooleanExtra(EXTRA_HEADLESS_IDLE_COMPACT, false)
         if (isHeadlessCompact) {
             if (headlessCompactJob?.isActive != true) {
                 headlessCompactJob = serviceScope.launch {
@@ -111,23 +116,25 @@ class AgentKeepAliveService : Service() {
                     } catch (e: Throwable) {
                         Log.e(TAG, "Headless idle compact failed", e)
                     } finally {
-                        if (!keepAliveRequested) {
+                        headlessActive = false
+                        // 새 시작이 아직 도착하기 전이면 그 시작이 처리하게 둠
+                        if (!keepAliveRequested && !startPending) {
                             stopSelf()
                         }
                     }
                 }
             }
-            return if (keepAliveRequested) START_STICKY else START_NOT_STICKY
+            return START_NOT_STICKY
         }
 
-        keepAliveRequested = true
-        return START_STICKY
+        if (!stopRequested) keepAliveRequested = true
+        return START_NOT_STICKY
     }
 
     /** 앱 화면을 밀어 닫은 뒤에도 CLI 답을 지켜보다가 끝나거나 선택을 기다리면 알림. 답 저장은 앱을 다시 열 때 함 */
     private suspend fun watch(ids: MutableSet<String>) {
         val deadline = System.currentTimeMillis() + WATCH_LIMIT_MS
-        while (ids.isNotEmpty() && System.currentTimeMillis() < deadline) {
+        while (watching && ids.isNotEmpty() && System.currentTimeMillis() < deadline) {
             delay(3000L)
             for (id in ids.toList()) {
                 val notice = when (val state = CliPtyBridge.watchTurn(id)) {
@@ -141,11 +148,15 @@ class AgentKeepAliveService : Service() {
                 if (notice != null) NotificationHelper.notifyEvent(applicationContext, id, notice.first, notice.second, true)
             }
         }
-        stopSelf()
+        // 앱을 다시 열어 끝낸 경우는 stop() 이 처리함. 여기서 끄면 그 뒤에 새로 켠 요청을 덮음
+        if (!watching) return
+        keepAliveRequested = false
+        if (!headlessActive) stopSelf()
     }
 
     override fun onDestroy() {
         keepAliveRequested = false
+        headlessActive = false
         serviceScope.cancel()
         runCatching {
             if (wakeLock?.isHeld == true) {
@@ -192,6 +203,14 @@ class AgentKeepAliveService : Service() {
                 }
             }
         }
+
+        /** 화면·지켜보기 쪽이 서비스를 켜 두라고 한 상태 */
+        @Volatile
+        private var keepAliveRequested = false
+
+        /** 헤드리스 자동 압축을 요청했고 아직 끝나지 않음 */
+        @Volatile
+        private var headlessActive = false
 
         /** startForegroundService 를 부르고 아직 startForeground 전 */
         @Volatile
@@ -247,10 +266,12 @@ class AgentKeepAliveService : Service() {
                     .putExtra(EXTRA_HEADLESS_IDLE_COMPACT, true)
                 stopAfterStart = false
                 startPending = true
+                headlessActive = true
                 ContextCompat.startForegroundService(appCtx, intent)
                 true
             }.getOrElse { err ->
                 startPending = false
+                headlessActive = false
                 Log.e(TAG, "Failed to start headless idle compact foreground service", err)
                 releaseHandoffWakeLock()
                 false
@@ -259,14 +280,26 @@ class AgentKeepAliveService : Service() {
 
         fun stop(context: Context) {
             // 시작 전에 stopService 하면 ForegroundServiceDidNotStartInTimeException 으로 앱이 죽음
-            if (startPending) {
-                stopAfterStart = true
-                return
-            }
-            runCatching {
-                val appCtx = context.applicationContext
-                appCtx.stopService(Intent(appCtx, AgentKeepAliveService::class.java))
+            val action = keepAliveStopAction(startPending, headlessActive)
+            if (startPending) stopAfterStart = true
+            when (action) {
+                StopAction.AFTER_START -> Unit
+                // 압축이 끝나면 스스로 끔. 지금 끄면 serviceScope 취소로 압축과 후속 알람 예약이 끊김
+                StopAction.AFTER_COMPACT -> keepAliveRequested = false
+                StopAction.NOW -> runCatching {
+                    val appCtx = context.applicationContext
+                    appCtx.stopService(Intent(appCtx, AgentKeepAliveService::class.java))
+                }
             }
         }
     }
+}
+
+internal enum class StopAction { NOW, AFTER_START, AFTER_COMPACT }
+
+/** 서비스를 끄라는 요청을 지금 처리할지 미룰지 */
+internal fun keepAliveStopAction(startPending: Boolean, headlessActive: Boolean): StopAction = when {
+    headlessActive -> StopAction.AFTER_COMPACT
+    startPending -> StopAction.AFTER_START
+    else -> StopAction.NOW
 }

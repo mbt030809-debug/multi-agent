@@ -36,6 +36,19 @@ function mbtaSite(kind) {
         return rules;
     }
 
+    // 새 구조가 화면에 있으면 current, 없으면 old 를 부를 때마다 고름.
+    // 빈 새 대화에서 만든 규칙이 예전 화면에 고정되지 않게 함
+    function either(shape, current, old) {
+        var rules = {};
+        ['messages', 'turns', 'textOf', 'stopButton', 'working', 'replyNodes', 'replyText'].forEach(function(name) {
+            rules[name] = function() {
+                var picked = all(shape).length ? current : old;
+                return picked[name].apply(picked, arguments);
+            };
+        });
+        return rules;
+    }
+
     // Claude Code 웹 (2026-12-02 실기기 구조)
     function claudeCode() {
         function userPart(el) {
@@ -104,8 +117,7 @@ function mbtaSite(kind) {
             stopButton: function() { return buttonNamed(/^(중지|stop|stop streaming)$/i); },
             working: function() { return !!document.querySelector('[data-talvt-turn-state="in_progress"]') || !!rules.stopButton(); }
         };
-        var current = site(rules);
-        return all(shape).length ? current : old;
+        return either(shape, site(rules), old);
     }
 
     // Claude 채팅 (2026-12-02 실기기 구조): 내 글 [data-testid="user-message"], 답 [data-testid="assistant-message"],
@@ -123,8 +135,7 @@ function mbtaSite(kind) {
             stopButton: function() { return buttonNamed(/^(응답 중지|stop response)$/i); },
             working: function() { return !!document.querySelector('[data-is-streaming="true"]') || !!rules.stopButton(); }
         };
-        var current = site(rules);
-        return all(shape).length ? current : old;
+        return either(shape, site(rules), old);
     }
 
     // 아래는 실제 화면 구조를 아직 확인하지 못한 웹: 확인 전까지 예전 규칙 그대로

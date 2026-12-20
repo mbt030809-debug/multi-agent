@@ -94,7 +94,9 @@ class ChatRunnerTest {
             onInsert()
             return acceptInsert
         }
-        override suspend fun cancelBridgeSession(sessionId: String) {}
+        /** 정해 두면 CLI 중지가 이 신호를 받을 때까지 끝나지 않음 */
+        var cancelGate: CompletableDeferred<Unit>? = null
+        override suspend fun cancelBridgeSession(sessionId: String) { cancelGate?.await() }
         override val webCancelDelayMs = 0L
         var wiki = false
         val wikiQueries = mutableListOf<String>()
@@ -148,6 +150,48 @@ class ChatRunnerTest {
         f.runner.send(f.session, api, "짧은 질문")
         until { f.direct.replies.size == 1 }
         f.direct.replies[0].complete(AgentReply("답"))
+        until { f.state.sendingMap["s"] == false }
+    }
+
+    @Test
+    fun queueContinuesAfterDeferredAnswerIsSettledOutsideTheSend() = runBlocking {
+        val f = Fixture(this, bridge)
+        f.runner.send(f.session, bridge, "첫 글")
+        until { f.direct.replies.size == 1 }
+        f.runner.send(f.session, bridge, "둘째 글")
+        f.direct.replies[0].complete(AgentReply(""))
+        until { f.state.sendingMap["s"] == false }
+        assertTrue(InterruptedMessages.isChecking(f.session.messages.last()))
+        f.runner.sendQueuedIfSettled("s")
+        assertEquals(listOf("둘째 글"), f.runner.queueOf("s"))
+
+        // 새로고침이 답을 읽어 확정한 상태
+        f.repo.updateSession("s") { s ->
+            s.copy(messages = s.messages.dropLast(1) + s.messages.last().copy(content = "답"), pendingRequestId = "")
+        }
+        f.runner.sendQueuedIfSettled("s")
+        f.runner.sendQueuedIfSettled("s")
+        until { f.direct.replies.size == 2 }
+        assertTrue(f.runner.queueOf("s").isEmpty())
+        f.direct.replies[1].complete(AgentReply("답2"))
+        until { f.state.sendingMap["s"] == false }
+        assertEquals(2, f.direct.replies.size)
+    }
+
+    @Test
+    fun queuedPromptWaitsForCliCancelToFinish() = runBlocking {
+        val f = Fixture(this, bridge)
+        val gate = CompletableDeferred<Unit>()
+        f.env.cancelGate = gate
+        f.runner.send(f.session, bridge, "첫 글")
+        until { f.direct.replies.size == 1 }
+        f.runner.send(f.session, bridge, "둘째 글")
+        f.runner.cancelSessionTask(f.session, bridge)
+        repeat(50) { yield() }
+        assertEquals(1, f.direct.replies.size)
+        gate.complete(Unit)
+        until { f.direct.replies.size == 2 }
+        f.direct.replies[1].complete(AgentReply("답2"))
         until { f.state.sendingMap["s"] == false }
     }
 
@@ -1185,4 +1229,24 @@ class ChatRunnerTest {
         until { f.state.sendingMap["s"] == false }
     }
 
+    @Test
+    fun sendDirectOnFolderMainSkipsOrchestrationEvenWhenQueued() = runBlocking {
+        val folder = AgentSession(id = "s", projectId = "p", title = "메인", connectionId = api.id, isFolderMain = true)
+        val f = Fixture(this, api, initial = folder)
+        val v2Calls = mutableListOf<String>()
+        f.env.v2 = object : com.mbta.app.chat.v2.OrchV2Entry {
+            override fun accepts(session: AgentSession): Boolean = session.isFolderMain
+            override fun submit(session: AgentSession, conn: AiConnection, textRaw: String) { v2Calls += textRaw }
+        }
+        f.runner.sendDirect(f.session, api, "첫 글")
+        until { f.direct.replies.size == 1 }
+        f.runner.sendDirect(f.session, api, "둘째 글")
+        f.runner.send(f.session, api, "오케 지시")
+        f.direct.replies[0].complete(AgentReply("첫 답"))
+        until { f.direct.replies.size == 2 }
+        f.direct.replies[1].complete(AgentReply("둘째 답"))
+        until { f.state.sendingMap["s"] == false }
+        assertEquals(listOf("오케 지시"), v2Calls)
+        assertEquals("둘째 답", f.session.messages.last().content)
+    }
 }

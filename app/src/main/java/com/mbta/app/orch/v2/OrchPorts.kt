@@ -30,12 +30,17 @@ interface OrchWorkerPort {
     suspend fun cancel(taskId: String) {}
 }
 
-/** 워커 작업 하나의 브리지 세션 이름 (작업마다 늘 같음: 진행 표시·중지를 이 이름으로 함) */
-fun workerSessionId(taskId: String): String = "orch2-$taskId"
+/**
+ * 워커 작업 하나의 브리지 세션 이름 (작업마다 늘 같음: 진행 표시·중지를 이 이름으로 함).
+ * 작업 번호는 폴더마다 t1 부터라, 폴더 id 를 넣어야 다른 폴더와 CLI 세션이 겹치지 않음
+ */
+fun workerSessionId(folderId: String, taskId: String): String = "orch2-$folderId-$taskId"
 
 /** 메인 호출 창구. 구현은 폴더 메인이 쓰는 연결 그대로 */
 interface OrchMainPort {
     suspend fun turn(prompt: String, cliSessionId: String): TurnResult
+    /** [newConversation] 이면 저장된 CLI 대화를 잊고 새로 시작 (메인 교체) */
+    suspend fun turn(prompt: String, cliSessionId: String, newConversation: Boolean): TurnResult = turn(prompt, cliSessionId)
     /** 진행 중인 메인 브리지·웹 호출을 중지 (사용자 취소 시) */
     suspend fun cancel() {}
 }

@@ -55,39 +55,21 @@ internal fun orchFolderMain(folderKey: String?, sessions: List<AgentSession>): A
 
 /**
  * 앱을 켰을 때 처음 열 폴더 메인창의 폴더 키 (없으면 null = 세션 화면).
- * - 저장된 폴더 키가 오케 폴더(메인 AI 를 고른 폴더)면 그 메인창을 다시 연다.
- * - 아니면 세션 화면이 실제로 보일 세션으로 정한다. 저장된 선택이 오케 폴더의 메인이거나 서브면 그 폴더 메인창.
- *   저장된 선택이 없거나 지워졌거나 연결이 꺼져 [shownSessions] 의 첫 세션이 보이게 될 때도 같은 규칙을 쓴다
- *   (예전에는 이 경우를 보지 않아, 첫 세션이 오케 서브면 서브 창으로 시작했음).
- * [shownSessions] 는 세션 화면이 고를 수 있는 세션(폴더 메인 제외, 켜진 연결)이며 순서대로 첫 세션을 대신 보인다.
+ * 저장된 폴더 키나 저장된 선택(메인 자신)이 오케 메인일 때만 메인창. 오케 폴더의 다른 세션은 그 세션 화면을 연다.
  */
 internal fun startupFolderKey(
     savedFolderKey: String,
     savedSessionId: String,
-    sessions: List<AgentSession>,
-    shownSessions: List<AgentSession> = sessions.filterNot { it.isFolderMain }
+    sessions: List<AgentSession>
 ): String? {
-    fun orchFolder(key: String): String? =
-        key.takeIf { k -> k.isNotBlank() && isFolderOrch(sessions.firstOrNull { it.isFolderMain && it.groupFolderKey() == k }) }
-    if (savedFolderKey.isNotBlank()) orchFolder(normalizedFolderKey(savedFolderKey))?.let { return it }
-    val saved = sessions.firstOrNull { it.id == savedSessionId }
-    val shown = saved?.takeIf { it.isFolderMain || shownSessions.any { s -> s.id == it.id } } ?: shownSessions.firstOrNull() ?: return null
-    return orchFolder(shown.groupFolderKey())
+    fun orchFolder(key: String): String? = orchFolderMain(key, sessions)?.groupFolderKey()
+    orchFolder(savedFolderKey)?.let { return it }
+    return sessions.firstOrNull { it.id == savedSessionId && it.isFolderMain }?.let { orchFolder(it.groupFolderKey()) }
 }
 
 /**
  * 알림을 눌렀을 때 열 폴더 메인창의 폴더 키 (null 이면 그 세션 화면).
- * - 폴더 메인의 알림(오케 완료·오류·서브 질문)은 그 메인창. 폴더 메인은 세션 화면에 없어서, 예전에는 세션 화면이
- *   첫 세션(대개 오케 서브)을 대신 보였음.
- * - 오케 폴더의 서브 알림(응답 완료·질문·권한)도 메인창. 서브 질문은 메인창의 바로가기로 들어가 답하고,
- *   알림 버튼 답은 화면과 상관없이 그 서브로 보낸다.
+ * 폴더 메인의 알림(오케 완료·오류)만 메인창. 그 밖의 세션은 같은 폴더여도 그 세션을 연다.
  */
-internal fun notificationFolderKey(targetId: String, sessions: List<AgentSession>): String? {
-    val target = sessions.firstOrNull { it.id == targetId } ?: return null
-    val folder = target.groupFolderKey().ifBlank { return null }
-    return when {
-        target.isFolderMain -> folder
-        sessions.any { it.id != target.id && it.groupFolderKey() == folder && isFolderOrch(it) } -> folder
-        else -> null
-    }
-}
+internal fun notificationFolderKey(targetId: String, sessions: List<AgentSession>): String? =
+    sessions.firstOrNull { it.id == targetId && it.isFolderMain }?.groupFolderKey()?.ifBlank { null }

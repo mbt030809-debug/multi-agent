@@ -104,8 +104,9 @@ object DirectCliClient {
     private const val NO_SHIP_RULE = "커밋·푸시·태그·릴리즈·배포 빌드는 하지 마세요. 메인이 합니다."
 
     /** 앱이 다시 시작된 뒤 이어받기: 같은 글을 다시 보내지 않고 대화 기록에 남은 답만 가져옴 */
-    fun reattach(sessionId: String): CliResult =
-        CliPtyBridge.recoverTurn(sessionId)
+    suspend fun reattach(sessionId: String): CliResult =
+        CliPtyBridge.resumeTurn(sessionId)
+            ?: CliPtyBridge.recoverTurn(sessionId)
             ?: CliResult(error = com.mbta.app.model.InterruptedMessages.RESTARTED)
 
     fun isRunning(sessionId: String): Boolean =

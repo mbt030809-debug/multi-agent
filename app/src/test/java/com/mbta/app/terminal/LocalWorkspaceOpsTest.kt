@@ -1,5 +1,6 @@
 package com.mbta.app.terminal
 
+import com.mbta.app.model.NotGitRepositoryException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -87,5 +88,74 @@ class LocalWorkspaceOpsTest {
         assertTrue(names.contains("/my-skill"))
         assertTrue(names.contains("/plug-skill"))
         assertTrue(names.contains("/model"))
+    }
+
+    private fun git(dir: File, vararg args: String) {
+        val p = ProcessBuilder(listOf("git") + args).directory(dir).redirectErrorStream(true).start()
+        p.inputStream.readBytes()
+        assertEquals(0, p.waitFor())
+    }
+
+    @Test
+    fun diffNamesReportsNonGitFolderSeparately() {
+        val result = LocalWorkspaceOps.fetchGitDiffNames(tmp.newFolder("plain").absolutePath)
+        assertTrue(result.exceptionOrNull() is NotGitRepositoryException)
+    }
+
+    @Test
+    fun brokenRepositoryIsNotTreatedAsNonGitFolder() {
+        val repo = tmp.newFolder("broken")
+        File(repo, ".git").writeText("gitdir: /nonexistent\n")
+        val error = LocalWorkspaceOps.fetchGitDiffNames(repo.absolutePath).exceptionOrNull()
+        assertNotNull(error)
+        assertTrue(error !is NotGitRepositoryException)
+    }
+
+    @Test
+    fun diffNamesAndHashesWorkBeforeFirstCommit() {
+        val repo = tmp.newFolder("repo")
+        git(repo, "init", "-q")
+        File(repo, "staged.txt").writeText("a")
+        File(repo, "새 파일.txt").writeText("b")
+        git(repo, "add", "staged.txt")
+        val names = LocalWorkspaceOps.fetchGitDiffNames(repo.absolutePath).getOrThrow()
+        assertEquals(setOf("staged.txt", "새 파일.txt"), names.toSet())
+
+        val before = LocalWorkspaceOps.fetchGitFileHashes(repo.absolutePath, names)
+        File(repo, "staged.txt").writeText("changed")
+        val after = LocalWorkspaceOps.fetchGitFileHashes(repo.absolutePath, names)
+        assertTrue(before["staged.txt"] != after["staged.txt"])
+        assertEquals(before["새 파일.txt"], after["새 파일.txt"])
+    }
+
+    private fun transcript(home: File, vararg lines: String) =
+        File(home, ".claude/projects/-p/s1.jsonl").apply { parentFile!!.mkdirs(); writeText(lines.joinToString("\n") + "\n") }
+
+    @Test
+    fun importedSessionReportsRecordedWorkDir() {
+        val home = tmp.newFolder("home-cwd")
+        transcript(home, """{"type":"mode"}""", """{"type":"user","cwd":"/w/app","message":{"content":"안녕"}}""")
+        assertEquals("/w/app", LocalWorkspaceOps.fetchLocalSessionCwd("s1", home))
+        assertEquals("", LocalWorkspaceOps.fetchLocalSessionCwd("none", home))
+    }
+
+    @Test
+    fun importedMessagesSkipCliInternalsAndMergeOneTurn() {
+        val home = tmp.newFolder("home-msg")
+        transcript(
+            home,
+            """{"type":"user","isMeta":true,"message":{"content":"Caveat"}}""",
+            """{"type":"user","message":{"content":"<command-name>/model</command-name>"}}""",
+            """{"type":"user","message":{"content":"<local-command-stdout>ok</local-command-stdout>"}}""",
+            """{"type":"user","message":{"content":"<b> 태그가 뭐야"}}""",
+            """{"type":"assistant","message":{"content":[{"type":"text","text":"찾아볼게요"}]}}""",
+            """{"type":"user","message":{"content":[{"type":"tool_result","content":"x"}]}}""",
+            """{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":"서브"}]}}""",
+            """{"type":"assistant","message":{"content":[{"type":"text","text":"굵게 표시"}]}}""",
+            """{"type":"user","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}"""
+        )
+        val messages = LocalWorkspaceOps.fetchLocalSessionMessages("claude", "s1", "Claude", home).messages
+        assertEquals(listOf("<b> 태그가 뭐야", "찾아볼게요\n\n굵게 표시"), messages.map { it.content })
+        assertEquals("<b> 태그가 뭐야", LocalWorkspaceOps.fetchLocalSessions("claude", home).single().title)
     }
 }

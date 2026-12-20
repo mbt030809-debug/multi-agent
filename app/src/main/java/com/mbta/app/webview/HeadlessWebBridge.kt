@@ -41,6 +41,13 @@ import org.json.JSONObject
 import kotlin.coroutines.resume
 import kotlin.math.ceil
 
+/**
+ * 첨부 성공 판정. 붙여넣기·끌어놓기 이벤트를 보냈다는 것(paste_drop_sent)만으로는 성공이 아니며,
+ * 파일 입력칸에 직접 넣었거나, 미리보기가 떴거나, 파일 선택창이 파일을 가져갔어야 함
+ */
+internal fun attachSucceeded(firstRes: String, previewShown: Boolean, chooserTookFile: Boolean): Boolean =
+    firstRes == "input_ok" || previewShown || chooserTookFile
+
 class HeadlessWebBridge(
     internal val context: Context,
     private val onFileChooserRequested: (Intent, ValueCallback<Array<Uri>>) -> Unit
@@ -973,7 +980,7 @@ class HeadlessWebBridge(
 
         // Wait briefly and check if attachment preview appeared; if not, trigger Tier 3 (upload button + silent onShowFileChooser)
         kotlinx.coroutines.delay(700L)
-        val previewAfterPaste = suspendCancellableCoroutine<Boolean> { cont ->
+        suspend fun previewShown(): Boolean = suspendCancellableCoroutine { cont ->
             val checkJs = """
                 (function() {
                     try {
@@ -994,7 +1001,16 @@ class HeadlessWebBridge(
             }
         }
 
-        if (previewAfterPaste || firstRes == "input_ok") {
+        var previewAfterPaste = previewShown()
+        // 미리보기는 늦게 뜰 수 있으므로 몇 초 동안 다시 확인함
+        var previewTries = 0
+        while (!previewAfterPaste && firstRes == "paste_drop_sent" && previewTries < 8) {
+            kotlinx.coroutines.delay(400L)
+            previewAfterPaste = previewShown()
+            previewTries++
+        }
+
+        if (attachSucceeded(firstRes, previewAfterPaste, chooserTookFile = false)) {
             pendingAutoUploadUris.remove(key)
             // Give Gemini/web app enough time to finish uploading the image before send
             kotlinx.coroutines.delay(1400L)
@@ -1039,12 +1055,14 @@ class HeadlessWebBridge(
             log("attachFile tier3 key=$key res=$tier3Res")
             if (tier3Res == "clicked_upload") {
                 kotlinx.coroutines.delay(2200L)
-                pendingAutoUploadUris.remove(key)
-                return true
             }
         }
-        pendingAutoUploadUris.remove(key)
-        return firstRes == "paste_drop_sent"
+        // onShowFileChooser 가 파일을 가져가면 대기 목록에서 빠짐. 남아 있으면 선택창이 열리지 않은 것
+        val unusedUri = pendingAutoUploadUris.remove(key)
+        val chooserTookFile = contentUri != null && unusedUri == null
+        val ok = attachSucceeded(firstRes, previewShown = false, chooserTookFile = chooserTookFile)
+        log("attachFile done key=$key ok=$ok chooser=$chooserTookFile")
+        return ok
     }
 
     fun sendPrompt(
@@ -1667,7 +1685,11 @@ class HeadlessWebBridge(
         pendingSendRunnables.remove(key)?.let { mainHandler.removeCallbacks(it) }
         sendReloadedKeys.remove(key)
         injectedReqByKey.remove(key)
-        activeReqByKey.remove(key)?.let { pending.remove(it); lastProgressAt.remove(it) }
+        // 기다리는 쪽(sendPromptSuspend)이 끝나도록 오류로 알림. 알리지 않으면 전송 중 상태가 남음
+        activeReqByKey.remove(key)?.let { reqId ->
+            lastProgressAt.remove(reqId)
+            pending.remove(reqId)?.let { req -> mainHandler.post { req.onError("웹 창을 닫아 요청을 중단했습니다.") } }
+        }
         sleptUrls.remove(key)
         lastUsedAt.remove(key)
         val wv = pool.remove(key) ?: return

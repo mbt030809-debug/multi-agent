@@ -51,7 +51,7 @@ class ChatRunner(
         val text = stripAttMarker(textRaw)
         if (text.isBlank()) return
         if (state.sendingMap[session.id] != true) {
-            sendInternal(session, conn, textRaw, afterQueue = false)
+            sendInternal(session, conn, textRaw, afterQueue = false, directMain = false)
             return
         }
         val lock = state.sendNowLocks.getOrPut(session.id) { Mutex() }
@@ -81,7 +81,7 @@ class ChatRunner(
             }
             if (state.sendingMap[sessionId] == true) env.toast("작업 중에는 받지 않아, 멈추고 보냅니다", false)
         }
-        replaceAndSend(sessionId, conn, textRaw)
+        replaceAndSend(sessionId, conn, textRaw, directMain = false)
     }
 
     /**
@@ -89,10 +89,10 @@ class ChatRunner(
      * 기다리는 작업은 [ChatRunState.pendingSendNow] 에 두어, 그 사이 사용자가 정지를 누르면 취소되고 글은 대기열 맨 앞에 남음.
      * 이 작업은 자기가 멈춘 작업이 아닌 다른 전송의 전송 중 표시를 내리지 않음
      */
-    private suspend fun replaceAndSend(sessionId: String, conn: AiConnection, textRaw: String) {
+    private suspend fun replaceAndSend(sessionId: String, conn: AiConnection, textRaw: String, directMain: Boolean) {
         val session = repo.sessions.find { it.id == sessionId } ?: return
         if (state.sendingMap[sessionId] != true) {
-            sendInternal(session, conn, textRaw, afterQueue = false)
+            sendInternal(session, conn, textRaw, afterQueue = false, directMain = directMain)
             return
         }
         val job = state.activeJobs[sessionId]
@@ -119,19 +119,34 @@ class ChatRunner(
         }
         state.sendingMap[sessionId] = false
         val latest = repo.sessions.find { it.id == sessionId } ?: return
-        sendInternal(latest, conn, textRaw, afterQueue = false)
+        sendInternal(latest, conn, textRaw, afterQueue = false, directMain = directMain)
     }
 
     /** 세션에 메시지 한 개를 보냄. 전송 중이면 대기열에 넣고, 쉬는 중이어도 대기열이 남아 있으면 그 뒤에 서고 맨 앞 글부터 보냄 */
     fun send(session: AgentSession, conn: AiConnection, textRaw: String) = sendInternal(session, conn, textRaw, afterQueue = true)
 
-    /** [afterQueue] 가 false 면 대기열에서 꺼낸 글·바로 보내기·위키 조회 결과처럼 남은 대기열보다 먼저 보낼 글 */
-    private fun sendInternal(session: AgentSession, conn: AiConnection, textRaw: String, afterQueue: Boolean) {
+    /** 빠르게 보내기: 폴더 메인창에서 오케 분배를 타지 않고 메인 세션으로 직접 보냄 */
+    fun sendDirect(session: AgentSession, conn: AiConnection, textRaw: String) =
+        sendInternal(session, conn, textRaw, afterQueue = true, directMain = true)
+
+    /**
+     * [directMain] 이면 오케를 거치지 않음. 오케 글은 이 대기열에 들어오지 않으므로(런타임이 받음),
+     * 대기열에서 꺼낸 글과 직접 보낸 턴의 이어짐은 기본으로 직접 보냄.
+     * [afterQueue] 가 false 면 대기열에서 꺼낸 글·바로 보내기·위키 조회 결과처럼 남은 대기열보다 먼저 보낼 글 */
+    private fun sendInternal(
+        session: AgentSession,
+        conn: AiConnection,
+        textRaw: String,
+        afterQueue: Boolean,
+        directMain: Boolean = !afterQueue,
+    ) {
         // 첨부 표시용 마커(<<ATT>>…)는 말풍선에만 남기고 AI로 보내는 프롬프트에서는 제외
         val text = stripAttMarker(textRaw)
         if (text.isBlank()) return
         // 오케 v2 분기 (기능 플래그가 켜진 폴더 메인만). 응답 중이어도 기다리지 않고 런타임이 받는다
-        env.orchV2()?.let { v2 -> if (session.isFolderMain && v2.accepts(session)) { v2.submit(session, conn, textRaw); return } }
+        if (!directMain) {
+            env.orchV2()?.let { v2 -> if (session.isFolderMain && v2.accepts(session)) { v2.submit(session, conn, textRaw); return } }
+        }
         // 응답 중이거나 질문 카드가 떠 있으면 대기열에 보관 (질문은 사용자가 질문창에서 답하거나 건너뜀)
         com.mbta.app.util.AppEvents.emit("chat-send") { "session=${session.id.take(8)} len=${text.length} busy=${state.sendingMap[session.id] == true} folderMain=${session.isFolderMain}" }
         // 카드 버튼 글은 같은 것이 기다리는 중이거나 지금 처리 중이면 한 번 더 넣지 않음 (나중에 저절로 다시 실행되는 것을 막음)
@@ -784,12 +799,19 @@ class ChatRunner(
      * 전송 중·질문 카드가 떠 있는 세션, 브리지 작업에 다시 붙을 세션(되받기가 끝나면 이어 보냄), 답을 이어받는 중인 세션은 건너뜀
      */
     fun drainRestoredQueues() {
-        repo.sessions.forEach { s ->
-            if (queueOf(s.id).isEmpty() || state.sendingMap[s.id] == true || state.activeJobs.containsKey(s.id) || state.webQuestionMap[s.id] != null) return@forEach
-            if (s.pendingRequestId.isNotBlank() || s.messages.lastOrNull()?.let { InterruptedMessages.isChecking(it) } == true) return@forEach
-            val conn = env.enabledConnections().find { it.id == s.connectionId } ?: return@forEach
-            sendNextInQueue(s.id, conn)
-        }
+        repo.sessions.map { it.id }.forEach { sendQueuedIfSettled(it) }
+    }
+
+    /**
+     * '답 이어받는 중'이 전송 밖(새로고침·폴링)에서 확정된 뒤 부름. 그때까지 기다린 대기열을 이어 보냄.
+     * 아직 전송 중이거나 답을 기다리는 세션은 그대로 둠
+     */
+    fun sendQueuedIfSettled(sessionId: String) {
+        val s = repo.sessions.find { it.id == sessionId } ?: return
+        if (queueOf(s.id).isEmpty() || state.sendingMap[s.id] == true || state.activeJobs.containsKey(s.id) || state.webQuestionMap[s.id] != null) return
+        if (s.pendingRequestId.isNotBlank() || s.messages.lastOrNull()?.let { InterruptedMessages.isChecking(it) } == true) return
+        val conn = env.enabledConnections().find { it.id == s.connectionId } ?: return
+        sendNextInQueue(s.id, conn)
     }
 
     /** 실행 중인 전송·서브를 멈추고 중단 문구를 남김 (오케스트레이션 취소에도 씀) */
@@ -827,6 +849,8 @@ class ChatRunner(
             // 취소된 작업이 실제로 끝난 뒤 대기열 다음 항목 전송 (웹은 중지 클릭 직후 입력이 섞이지 않도록 잠시 대기)
             scope.launch {
                 cancelledJob?.join()
+                // CLI 중지(Ctrl+C·프로세스 종료)가 끝나기 전에 보내면 늦게 온 중지가 새 턴을 끊음
+                bridgeCancel?.join()
                 if (conn.usesHiddenWebBridge()) delay(env.webCancelDelayMs)
                 sendNextInQueue(session.id, conn)
             }
@@ -845,7 +869,7 @@ class ChatRunner(
         }
         val lock = state.sendNowLocks.getOrPut(session.id) { Mutex() }
         // 바로 보낼 항목을 이어서 보내므로 대기열 자동 처리는 하지 않음
-        scope.launch { lock.withLock { replaceAndSend(session.id, conn, msg) } }
+        scope.launch { lock.withLock { replaceAndSend(session.id, conn, msg, directMain = true) } }
     }
 
     /** 일반 세션 대화가 끝나면 세션 전체의 요청 흐름으로 짧은 역할명(예: UI 수정)을 정함 */

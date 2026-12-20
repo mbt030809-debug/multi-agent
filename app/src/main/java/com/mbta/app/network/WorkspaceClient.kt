@@ -336,4 +336,8 @@ object WorkspaceClient {
         return@withContext com.mbta.app.terminal.LocalWorkspaceOps.fetchGitDiffNames(cwd, baseRef)
     }
 
+    suspend fun fetchGitFileHashes(cwd: String, files: Collection<String>): Map<String, String> = withContext(Dispatchers.IO) {
+        return@withContext com.mbta.app.terminal.LocalWorkspaceOps.fetchGitFileHashes(cwd, files)
+    }
+
 }

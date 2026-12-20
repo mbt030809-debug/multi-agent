@@ -58,7 +58,7 @@ data class AgentSession(
     val connectionId: String? = null,
     val selectedModel: String = "",
     val selectedEffort: String = "",
-    /** 세션이 직접 소유하는 작업 폴더 경로 (같은 폴더를 쓰는 세션끼리 자동으로 묶임) */
+    /** 세션이 직접 소유하는 작업 폴더 경로 (같은 폴더를 써도 세션은 따로 보임) */
     val workDir: String = "",
     val worktreePath: String = "",
     val webConversationUrl: String = "",
@@ -118,7 +118,7 @@ fun folderDisplayName(path: String): String {
     return norm.substringAfterLast('/').ifBlank { norm }
 }
 
-/** 최상단 탭·사이드바 표시 단위: 단독 세션 또는 같은 폴더(2개 이상) 묶음 */
+/** 최상단 탭·사이드바 표시 단위: 세션 하나, 또는 오케 폴더의 메인창 카드([FolderGroup], sessions 는 늘 비어 있음) */
 sealed class SessionNavEntry {
     abstract val key: String
     data class Single(val session: AgentSession) : SessionNavEntry() {
@@ -156,10 +156,8 @@ fun orchFolderKeys(sessions: List<AgentSession>): Set<String> =
     sessions.filter { isOrchMain(it) }.map { it.groupFolderKey() }.filter { it.isNotBlank() }.toSet()
 
 /**
- * 같은 작업 폴더를 쓰는 세션이 2개 이상이면 하나의 폴더 그룹으로 묶고,
- * 1개이거나 폴더가 비어 있으면 최상단에 단독 세션 그대로 둔다.
- * 오케 폴더([orchFolders])는 보이는 서브가 1개 이하여도 폴더 그룹으로 둔다. 메인창은 폴더를 눌러서만 열리므로,
- * 단독 세션으로 풀리면 메인창에 갈 길이 없어짐(서브가 하나도 안 보이면 빈 폴더 그룹을 끝에 둠).
+ * 세션은 같은 작업 폴더를 써도 합치지 않고 하나씩 보인다. 오케 폴더([orchFolders])에는 메인창을 여는 카드를 따로 하나 두며,
+ * 위치는 그 폴더의 첫 세션 앞(보이는 세션이 없으면 끝). 카드는 세션을 담지 않는다.
  * 핀 고정된 항목은 항상 좌측에 유저가 고정한 순서대로 배치되며, 나머지는 [sortMode] 에 따라 정렬된다.
  */
 fun groupSessionsByFolder(
@@ -177,28 +175,15 @@ fun groupSessionsByFolder(
             if (ts > prev) mainRecentByFolder[fk] = ts
         }
     }
-    val visibleSessions = sessions.filterNot { it.isFolderMain }
-    val byFolder = LinkedHashMap<String, MutableList<AgentSession>>()
-    visibleSessions.forEach { s ->
-        val fk = s.groupFolderKey()
-        if (fk.isNotBlank()) byFolder.getOrPut(fk) { mutableListOf() }.add(s)
-    }
+    fun orchCard(fk: String) = SessionNavEntry.FolderGroup(fk, folderDisplayName(fk), emptyList())
     val emittedFolders = mutableSetOf<String>()
     val rawEntries = mutableListOf<SessionNavEntry>()
-    visibleSessions.forEach { s ->
+    sessions.filterNot { it.isFolderMain }.forEach { s ->
         val fk = s.groupFolderKey()
-        val group = if (fk.isNotBlank()) byFolder[fk] else null
-        if (group != null && fk in orchFolders) {
-            if (emittedFolders.add(fk)) {
-                rawEntries.add(SessionNavEntry.FolderGroup(fk, folderDisplayName(fk), sortSessions(group, sortMode)))
-            }
-        } else {
-            rawEntries.add(SessionNavEntry.Single(s))
-        }
+        if (fk.isNotBlank() && fk in orchFolders && emittedFolders.add(fk)) rawEntries.add(orchCard(fk))
+        rawEntries.add(SessionNavEntry.Single(s))
     }
-    orchFolders.filter { it.isNotBlank() && it !in emittedFolders }.forEach { fk ->
-        rawEntries.add(SessionNavEntry.FolderGroup(fk, folderDisplayName(fk), emptyList()))
-    }
+    orchFolders.filter { it.isNotBlank() && it !in emittedFolders }.forEach { rawEntries.add(orchCard(it)) }
     fun entryPinOrder(e: SessionNavEntry): Long = when (e) {
         is SessionNavEntry.Single -> if (e.session.isPinned) e.session.pinnedOrder else Long.MAX_VALUE
         is SessionNavEntry.FolderGroup -> e.sessions.filter { it.isPinned }.minOfOrNull { it.pinnedOrder } ?: Long.MAX_VALUE
@@ -226,7 +211,7 @@ fun groupSessionsByFolder(
 
 /**
  * 상단 탭/사이드바의 navEntry 키("s:<id>" 또는 "f:<folderKey>") 기준으로 드래그 순서 변경.
- * 폴더 그룹을 옮길 때는 같은 폴더에 속한 모든 세션을 함께 이동해 양방향 드래그가 자연스럽게 동작한다.
+ * 오케 메인창 카드는 위치를 따로 저장하지 않으므로, 카드를 옮기면 그 폴더의 세션들을 함께 옮긴다. 세션을 옮기면 그 세션만 옮긴다.
  */
 fun reorderSessionsByNavKey(sessions: List<AgentSession>, fromKey: String, toKey: String): List<AgentSession> {
     if (fromKey == toKey) return sessions
@@ -237,10 +222,13 @@ fun reorderSessionsByNavKey(sessions: List<AgentSession>, fromKey: String, toKey
     val mutable = entries.toMutableList()
     val moved = mutable.removeAt(fromIdx)
     mutable.add(toIdx, moved)
+    val movedFolder = (moved as? SessionNavEntry.FolderGroup)?.folderKey
     val reordered = mutable.flatMap { e ->
         when (e) {
-            is SessionNavEntry.Single -> listOf(e.session)
-            is SessionNavEntry.FolderGroup -> e.sessions
+            is SessionNavEntry.Single -> if (e.session.groupFolderKey() == movedFolder) emptyList() else listOf(e.session)
+            is SessionNavEntry.FolderGroup ->
+                if (e.folderKey != movedFolder) emptyList()
+                else sessions.filter { !it.isFolderMain && it.groupFolderKey() == movedFolder }
         }
     }
     // 목록 항목에 안 보이는 세션(폴더 메인 등)은 빠뜨리지 않고 뒤에 그대로 둠 (끌어 옮기면 폴더 메인이 지워지던 문제)

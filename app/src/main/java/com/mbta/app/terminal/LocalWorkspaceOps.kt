@@ -4,6 +4,7 @@ import android.content.Context
 import com.mbta.app.model.ChatMessage
 import com.mbta.app.model.ExternalSessionItem
 import com.mbta.app.model.MessageRole
+import com.mbta.app.model.NotGitRepositoryException
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -241,13 +242,52 @@ object LocalWorkspaceOps {
     fun fetchGitDiffNames(cwd: String, baseRef: String = "HEAD"): Result<List<String>> {
         val dir = resolvePath(cwd)
         if (!dir.isDirectory) return Result.failure(IllegalStateException("폴더를 찾을 수 없습니다"))
-        val (diffCode, diffOut) = runGit(dir, "diff", "--name-only", baseRef, timeoutSec = 30L)
+        // git 오류와 구분: 위쪽 어디에도 .git 이 없을 때만 저장소가 아닌 것으로 봄
+        if (generateSequence(dir.canonicalFile) { it.parentFile }.none { File(it, ".git").exists() }) {
+            return Result.failure(NotGitRepositoryException())
+        }
+        // 커밋이 아직 없는 저장소는 HEAD 가 없으므로 빈 트리를 기준으로 함
+        val base = if (baseRef == "HEAD" && runGit(dir, "rev-parse", "--verify", "-q", "HEAD", timeoutSec = 15L).first != 0) {
+            runGit(dir, "hash-object", "-t", "tree", "/dev/null", timeoutSec = 15L).second
+        } else baseRef
+        val (diffCode, diffOut) = runGit(dir, "-c", "core.quotePath=false", "diff", "--name-only", base, timeoutSec = 30L)
         if (diffCode != 0) return Result.failure(IllegalStateException(diffOut.ifBlank { "git diff 실패" }))
-        val (_, untrackedOut) = runGit(dir, "ls-files", "--others", "--exclude-standard", timeoutSec = 20L)
+        val (_, untrackedOut) = runGit(dir, "-c", "core.quotePath=false", "ls-files", "--others", "--exclude-standard", timeoutSec = 20L)
         val merged = linkedSetOf<String>()
         diffOut.lines().map { it.trim() }.filter { it.isNotBlank() }.forEach { merged.add(it) }
         untrackedOut.lines().map { it.trim() }.filter { it.isNotBlank() }.forEach { merged.add(it) }
         return Result.success(merged.toList())
+    }
+
+    /**
+     * 변경 파일의 내용 해시. diff 는 저장소 루트 기준, 미추적 목록은 [cwd] 기준 경로라 두 곳을 모두 봄.
+     * 폴더(서브모듈 등)나 읽지 못한 파일은 빈 값
+     */
+    fun fetchGitFileHashes(cwd: String, files: Collection<String>): Map<String, String> {
+        val dir = resolvePath(cwd)
+        val (code, top) = runGit(dir, "rev-parse", "--show-toplevel", timeoutSec = 15L)
+        val root = if (code == 0) File(top) else dir
+        fun hash(f: File): String? = when {
+            !f.exists() -> "-"
+            !f.isFile -> null
+            else -> runCatching {
+                val md = java.security.MessageDigest.getInstance("SHA-256")
+                f.inputStream().use { input ->
+                    val buf = ByteArray(65536)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        md.update(buf, 0, n)
+                    }
+                }
+                md.digest().joinToString("") { "%02x".format(it) } + if (f.canExecute()) "x" else ""
+            }.getOrNull()
+        }
+        return files.associateWith { path ->
+            val a = hash(File(root, path))
+            val b = hash(File(dir, path))
+            if (a == null || b == null) "" else "$a|$b"
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -544,6 +584,33 @@ object LocalWorkspaceOps {
         return items
     }
 
+    /** 대화 기록에 남은 작업 폴더. `--resume` 은 같은 폴더에서만 되므로 불러올 때 씀 */
+    fun fetchLocalSessionCwd(sessionId: String, home: File = homeDir()): String {
+        if (sessionId.isBlank()) return ""
+        val target = File(home, ".claude/projects").listFiles()
+            ?.map { File(it, "$sessionId.jsonl") }
+            ?.firstOrNull { it.isFile }
+            ?: return ""
+        return runCatching {
+            target.useLines(Charsets.UTF_8) { lines ->
+                lines.mapNotNull { runCatching { JSONObject(it) }.getOrNull()?.optString("cwd") }
+                    .firstOrNull { it.isNotBlank() }
+            }
+        }.getOrNull().orEmpty()
+    }
+
+    /** CLI 가 사용자 글 자리에 끼워 넣는 것 (명령·출력·알림) */
+    private val injectedUserText = Regex("^<(command-|local-command-|bash-|task-notification|system-reminder|user-memory)")
+
+    /** 기록 한 줄에서 화면에 보일 글. CLI 내부 글이면 빈 문자열 */
+    private fun visibleText(obj: JSONObject): String {
+        if (obj.optBoolean("isMeta") || obj.optBoolean("isSidechain")) return ""
+        val text = extractContentText(obj.optJSONObject("message")?.opt("content")).trim()
+        val injected = obj.optString("type") == "user" &&
+            (text.startsWith("[Request interrupted by user") || injectedUserText.containsMatchIn(text))
+        return if (injected) "" else text
+    }
+
     fun fetchLocalSessionMessages(kind: String, sessionId: String, agentName: String, home: File = homeDir()): LocalSessionHistory {
         if (!kind.equals("claude", ignoreCase = true) || sessionId.isBlank()) {
             return LocalSessionHistory(emptyList())
@@ -562,10 +629,15 @@ object LocalWorkspaceOps {
                     val obj = runCatching { JSONObject(trimmed) }.getOrNull() ?: return@forEach
                     val type = obj.optString("type")
                     if (type != "user" && type != "assistant") return@forEach
-                    val msgObj = obj.optJSONObject("message") ?: return@forEach
-                    val text = extractContentText(msgObj.opt("content")).trim()
+                    val text = visibleText(obj)
                     if (text.isBlank()) return@forEach
                     val role = if (type == "user") MessageRole.USER else MessageRole.ASSISTANT
+                    // 도구 사이에 나뉜 한 턴의 답은 말풍선 하나로 합침
+                    val last = messages.lastOrNull()
+                    if (role == MessageRole.ASSISTANT && last?.role == MessageRole.ASSISTANT) {
+                        messages[messages.lastIndex] = last.copy(content = last.content + "\n\n" + text)
+                        return@forEach
+                    }
                     messages.add(
                         ChatMessage(
                             id = "msg_${UUID.randomUUID()}",
@@ -583,12 +655,12 @@ object LocalWorkspaceOps {
     private fun extractFirstUserPrompt(file: File): String? {
         return runCatching {
             file.useLines(Charsets.UTF_8) { lines ->
-                for (line in lines.take(40)) {
+                for (line in lines.take(200)) {
                     val trimmed = line.trim()
                     if (!trimmed.startsWith("{")) continue
                     val obj = runCatching { JSONObject(trimmed) }.getOrNull() ?: continue
                     if (obj.optString("type") == "user") {
-                        val text = extractContentText(obj.optJSONObject("message")?.opt("content")).trim()
+                        val text = visibleText(obj)
                         if (text.isNotBlank()) return@useLines text.lines().first().trim()
                     }
                 }

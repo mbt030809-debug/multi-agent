@@ -57,8 +57,8 @@ private class GatewayWorkerPort(
             AgentRequest(
                 connection = conn,
                 prompt = prompt,
-                webKey = webSessionKey(conn.id, workerSessionId(taskId)),
-                sessionId = workerSessionId(taskId),
+                webKey = webSessionKey(conn.id, workerSessionId(folderId, taskId)),
+                sessionId = workerSessionId(folderId, taskId),
                 cwd = meta.cwd,
                 cliSessionId = meta.cliSessionId,
                 requestId = meta.requestId,
@@ -72,7 +72,7 @@ private class GatewayWorkerPort(
         return TurnResult(reply.text, reply.error, reply.inputTokens, reply.outputTokens, reply.cliSessionId)
     }
 
-    override suspend fun cancel(taskId: String) = cancelBridge(workerSessionId(taskId))
+    override suspend fun cancel(taskId: String) = cancelBridge(workerSessionId(folderId, taskId))
 }
 
 /**
@@ -89,8 +89,8 @@ private class GatewayApprovedRunner(
             AgentRequest(
                 connection = WORKER_CONNECTION,
                 prompt = "승인된 단계: $step (작업 $taskId)\n이 단계만 실행하라.",
-                webKey = webSessionKey(WORKER_CONNECTION.id, "approve-$taskId"),
-                sessionId = "orch2-approve-$taskId",
+                webKey = webSessionKey(WORKER_CONNECTION.id, "approve-$folderId-$taskId"),
+                sessionId = "orch2-approve-$folderId-$taskId",
                 cwd = host.session(folderId)?.effectiveWorkDir().orEmpty(),
                 newConversation = true,
                 noShip = false,
@@ -113,7 +113,9 @@ private class GatewayMainPort(
 ) : OrchMainPort {
     @Volatile var conn: AiConnection? = null
 
-    override suspend fun turn(prompt: String, cliSessionId: String): TurnResult {
+    override suspend fun turn(prompt: String, cliSessionId: String): TurnResult = turn(prompt, cliSessionId, false)
+
+    override suspend fun turn(prompt: String, cliSessionId: String, newConversation: Boolean): TurnResult {
         val c = conn ?: host.mainConnection(folderId)?.also { conn = it }
             ?: return TurnResult("", "메인 연결이 없음", 0L, 0L, cliSessionId)
         val session = host.session(folderId) ?: return TurnResult("", "폴더 메인 세션이 없음", 0L, 0L, cliSessionId)
@@ -125,6 +127,9 @@ private class GatewayMainPort(
                 conversationUrl = session.webConversationUrl,
                 sessionId = folderId,
                 cliSessionId = cliSessionId,
+                newConversation = newConversation,
+                // 새 대화는 저장된 작업 폴더도 지워지므로 폴더를 다시 넘김 (평소에는 빈 값 = 그 세션이 쓰던 폴더)
+                cwd = if (newConversation) session.effectiveWorkDir() else "",
                 systemPrompt = MAIN_SYSTEM_PROMPT,
                 noShip = false,
                 noShipTextRule = false,

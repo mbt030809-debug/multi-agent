@@ -93,6 +93,19 @@ object CliPtyBridge {
     private fun savedSession(sessionId: String): Pair<String, String>? =
         prefs()?.getString(sessionId, null)?.split('\n', limit = 2)?.takeIf { it.size == 2 }?.let { it[0] to it[1] }
 
+    /** 세션이 이어갈 (대화 ID, 작업 폴더) 저장값 */
+    internal fun sessionRecord(cliSessionId: String, workDir: String): String = "$cliSessionId\n$workDir"
+
+    /**
+     * 불러온 Claude 대화를 앱 세션에 묶어, 첫 글이 새 대화가 아니라 `--resume` 으로 이어지게 함.
+     * PTY 를 켜기 전(세션을 목록에 넣기 전)에 불러야 함
+     */
+    fun adoptSession(sessionId: String, cliSessionId: String, cwd: String) {
+        val ctx = appContext ?: return
+        if (sessionId.isBlank() || cliSessionId.isBlank()) return
+        prefs()?.edit()?.putString(sessionId, sessionRecord(cliSessionId, resolveWorkDir(ctx, cwd).absolutePath))?.apply()
+    }
+
     private fun transcriptFile(cliSessionId: String): File? {
         val ctx = appContext ?: return null
         if (cliSessionId.isBlank()) return null
@@ -117,12 +130,46 @@ object CliPtyBridge {
     private fun otherTranscriptChanged(file: File?, since: Long): Boolean =
         file?.parentFile?.listFiles()?.any { it != file && it.name.endsWith(".jsonl") && it.lastModified() > since } == true
 
+    /** 보내 둔 턴의 기록 위치. `turn:<세션>` 에 저장해 다시 붙을 때 씀 */
+    data class TurnMark(val cliSessionId: String, val offset: Long, val toolLog: Boolean) {
+        fun encode(): String = "$cliSessionId\n$offset\n$toolLog"
+
+        companion object {
+            /** 예전 저장값(두 줄)은 작업 로그를 붙이는 것으로 읽음 */
+            fun decode(value: String?): TurnMark? {
+                val parts = value?.split('\n') ?: return null
+                val offset = parts.getOrNull(1)?.toLongOrNull() ?: return null
+                return TurnMark(parts[0], offset, parts.getOrNull(2) != "false")
+            }
+        }
+    }
+
+    private fun turnMark(sessionId: String): TurnMark? = TurnMark.decode(prefs()?.getString("turn:$sessionId", null))
+
+    /** 다시 붙을 때, 끝날 때까지 기다려야 하는 상태인지 */
+    internal fun isUnfinished(watch: Watch): Boolean = watch is Watch.Running || watch is Watch.Waiting
+
+    /**
+     * 화면을 다시 만든 뒤에도 CLI 가 답하는 중이면, 글을 보내지 않고 끝날 때까지 지켜봄 (진행·질문·승인 창 포함).
+     * 지켜볼 턴이 없으면 null
+     */
+    suspend fun resumeTurn(sessionId: String): DirectCliClient.CliResult? {
+        if (!isUnfinished(watchTurn(sessionId))) return null
+        val mark = turnMark(sessionId) ?: return null
+        val managed = ptys[sessionId] ?: return null
+        return sendChatTurn(sessionId = sessionId, kind = managed.kind, prompt = "", toolLog = mark.toolLog, resume = mark)
+    }
+
+    /** 지시문이 붙는 내부 호출(오케)에만 대화 ID 를 돌려줌. 일반 대화에 채우면 새로고침이 CLI 기록으로 말풍선을 바꿈 */
+    internal fun reportedCliId(sessionId: String, toolLog: Boolean, cliSessionId: String): String =
+        if (!toolLog && !isOneOff(sessionId)) cliSessionId else ""
+
     /** 앱이 다시 시작된 뒤, 보내 둔 턴이 끝났으면 그 답. 다시 보내지 않음 */
     fun recoverTurn(sessionId: String): DirectCliClient.CliResult? {
-        val (id, offsetText) = prefs()?.getString("turn:$sessionId", null)?.split('\n', limit = 2)
-            ?.takeIf { it.size == 2 }?.let { it[0] to it[1] } ?: return null
-        val turn = ClaudeTranscript.parseTurn(linesAfter(transcriptFile(id), offsetText.toLongOrNull() ?: return null))
-        return if (turn.done && turn.text.isNotBlank()) resultOf(turn, toolLog = true) else null
+        val mark = turnMark(sessionId) ?: return null
+        val turn = ClaudeTranscript.parseTurn(linesAfter(transcriptFile(mark.cliSessionId), mark.offset))
+        val reportedId = reportedCliId(sessionId, mark.toolLog, mark.cliSessionId)
+        return if (turn.done && turn.text.isNotBlank()) resultOf(turn, mark.toolLog, reportedId) else null
     }
 
     private fun joinText(a: String, b: String): String = listOf(a, b).filter { it.isNotBlank() }.joinToString("\n\n")
@@ -141,16 +188,15 @@ object CliPtyBridge {
     /** 보낸 턴이 지금 어떤 상태인지. 대화 기록이 있는 CLI(Claude)만 알 수 있음 */
     fun watchTurn(sessionId: String): Watch {
         val managed = ptys[sessionId]?.takeIf { it.session.isRunning } ?: return Watch.Gone
-        val (id, offsetText) = prefs()?.getString("turn:$sessionId", null)?.split('\n', limit = 2)
-            ?.takeIf { it.size == 2 }?.let { it[0] to it[1] } ?: return Watch.Gone
-        val turn = ClaudeTranscript.parseTurn(linesAfter(transcriptFile(id), offsetText.toLongOrNull() ?: return Watch.Gone))
+        val mark = turnMark(sessionId) ?: return Watch.Gone
+        val turn = ClaudeTranscript.parseTurn(linesAfter(transcriptFile(mark.cliSessionId), mark.offset))
         if (turn.done) return Watch.Done(turn.text, turn.isError)
         if (turn.question != null) return Watch.Waiting("질문에 답해 주세요")
         val overlay = CliTuiParser.detectInteractiveOverlay(CliTuiParser.visibleScreenLines(managed.session.emulator))
         return if (overlay != null) Watch.Waiting(overlay.title) else Watch.Running
     }
 
-    private fun resultOf(turn: ClaudeTranscript.Turn, toolLog: Boolean): DirectCliClient.CliResult {
+    private fun resultOf(turn: ClaudeTranscript.Turn, toolLog: Boolean, cliSessionId: String = ""): DirectCliClient.CliResult {
         val body = if (toolLog && turn.log.isNotEmpty()) {
             turn.text + "\n\n⏳ 작업 진행 로그:\n" + turn.log.joinToString("\n")
         } else {
@@ -161,7 +207,8 @@ object CliPtyBridge {
             error = if (turn.isError) turn.text.ifBlank { "CLI 오류" } else null,
             inputTokens = turn.inputTokens,
             outputTokens = turn.outputTokens,
-            servedModel = turn.model
+            servedModel = turn.model,
+            cliSessionId = cliSessionId
         )
     }
 
@@ -212,6 +259,8 @@ object CliPtyBridge {
         permissionMode: String = "",
         noShip: Boolean = false
     ): Result<Unit> = bootLocks.getOrPut(sessionId) { Mutex() }.withLock {
+        // 화면을 다시 만든 직후에는 busy 가 풀려 있으므로, 답하는 중인 CLI 는 설정이 달라도 끊지 않음
+        if (isUnfinished(watchTurn(sessionId))) return@withLock Result.success(Unit)
         boot(sessionId, kind, cwd, model, effort, skipPermissions, permissionMode, noShip, allowResume = true)
     }
 
@@ -275,7 +324,7 @@ object CliPtyBridge {
             else -> listOf("--session-id", cliSessionId)
         }
         if (normKind == "claude" && !isOneOff(sessionId)) {
-            prefs()?.edit()?.putString(sessionId, cliSessionId + "\n" + workDir)?.apply()
+            prefs()?.edit()?.putString(sessionId, sessionRecord(cliSessionId, workDir))?.apply()
         }
         // --disallowedTools 는 뒤의 인자를 모두 삼키므로 맨 끝에 둠
         val blocked = if (noShip && normKind == "claude") listOf("--disallowedTools") + DirectCliClient.NO_SHIP_TOOLS else emptyList()
@@ -440,7 +489,8 @@ object CliPtyBridge {
         skipPermissions: Boolean = false,
         permissionMode: String = "",
         noShip: Boolean = false,
-        toolLog: Boolean = true
+        toolLog: Boolean = true,
+        resume: TurnMark? = null
     ): DirectCliClient.CliResult = withContext(Dispatchers.IO) {
         val trimmedPrompt = prompt.trim()
         if (trimmedPrompt == "/clear") {
@@ -448,11 +498,11 @@ object CliPtyBridge {
             return@withContext DirectCliClient.CliResult(text = "대화를 새로 시작합니다.")
         }
         // 실행 준비 중에 앱이 죽으면 앞 턴의 답이 이번 답으로 이어받아지므로 먼저 지움
-        prefs()?.edit()?.remove("turn:$sessionId")?.apply()
+        if (resume == null) prefs()?.edit()?.remove("turn:$sessionId")?.apply()
         // busy 를 실행 잠금 안에서 세워, 화면의 선행 실행이 그 사이 다른 설정(noShip 없음)으로 PTY 를 갈아치우지 않게 함
         var booted = Result.success(Unit)
         val started = bootLocks.getOrPut(sessionId) { Mutex() }.withLock {
-            booted = boot(sessionId, kind, cwd, model, effort, skipPermissions, permissionMode, noShip, allowResume = true)
+            if (resume == null) booted = boot(sessionId, kind, cwd, model, effort, skipPermissions, permissionMode, noShip, allowResume = true)
             ptys[sessionId]?.also { if (booted.isSuccess) it.busy = true }
         }
         if (booted.isFailure) {
@@ -471,7 +521,7 @@ object CliPtyBridge {
             managed.questionReply = null
             withContext(Dispatchers.Main) { statusMap[sessionId] = "응답 생성 중..." }
             try {
-                if (!clearDialogBeforeSend(sessionId, managed)) {
+                if (resume == null && !clearDialogBeforeSend(sessionId, managed)) {
                     return@withLock DirectCliClient.CliResult(
                         error = "CLI 가 선택을 기다리고 있어 글을 보내지 않았습니다. 선택 카드에서 고른 뒤 다시 보내 주세요. " +
                             "(권한 건너뛰기 동의 창이면 방패를 켠 CLI 세션에서 한 번 동의해야 합니다)"
@@ -479,20 +529,22 @@ object CliPtyBridge {
                 }
 
                 val beforeTranscript = CliTuiParser.transcriptText(managed.session.emulator)
-                var offset = transcriptFile(managed.cliSessionId)?.length() ?: 0L
-                if (managed.cliSessionId.isNotBlank() && !isOneOff(sessionId)) {
-                    prefs()?.edit()?.putString("turn:$sessionId", managed.cliSessionId + "\n" + offset)?.apply()
-                }
-                // 혹시 열려 있던 이전 `/` 임시 입력 지우기
-                managed.hasSyncedSlash = false
-                writeRaw(managed.session, "\u0015")
-                delay(40)
-
+                var offset = resume?.offset ?: transcriptFile(managed.cliSessionId)?.length() ?: 0L
                 val isSlash = trimmedPrompt.startsWith("/")
                 val sentAt = System.currentTimeMillis()
-                typePrompt(managed.session, trimmedPrompt)
+                if (resume == null) {
+                    if (managed.cliSessionId.isNotBlank() && !isOneOff(sessionId)) {
+                        val mark = TurnMark(managed.cliSessionId, offset, toolLog)
+                        prefs()?.edit()?.putString("turn:$sessionId", mark.encode())?.apply()
+                    }
+                    // 혹시 열려 있던 이전 `/` 임시 입력 지우기
+                    managed.hasSyncedSlash = false
+                    writeRaw(managed.session, "\u0015")
+                    delay(40)
+                    typePrompt(managed.session, trimmedPrompt)
+                }
                 // 대화 기록을 남기는 CLI 는 기록에 글이 생겨야 받은 것
-                val recorded = managed.cliSessionId.isNotBlank() && !isSlash
+                val recorded = resume == null && managed.cliSessionId.isNotBlank() && !isSlash
                 var enterRetries = 0
 
                 // 슬래시 명령(/config, /model 등)은 인터랙티브 메뉴가 바로 열릴 수 있으므로 3회 폴링해 감지
@@ -677,12 +729,17 @@ object CliPtyBridge {
                 }
                 withContext(Dispatchers.Main) { statusMap[sessionId] = "TUI 대기" }
                 if (skipped) turn = turn.copy(text = joinText(turn.text, "(질문을 건너뛰었습니다.)"), isError = false)
+                val reportedId = reportedCliId(sessionId, toolLog, managed.cliSessionId)
                 if (turn.text.isNotBlank()) {
-                    return@withLock resultOf(turn.copy(text = joinText(preface, turn.text), log = priorLog + turn.log), toolLog)
+                    return@withLock resultOf(turn.copy(text = joinText(preface, turn.text), log = priorLog + turn.log), toolLog, reportedId)
                 }
 
+                // 이어받기는 보낸 글을 모르므로 화면에서 답을 긁지 않음
+                if (resume != null) {
+                    return@withLock DirectCliClient.CliResult(error = com.mbta.app.model.InterruptedMessages.RESTARTED)
+                }
                 val reply = CliTuiParser.extractTurnReply(beforeTranscript, CliTuiParser.transcriptText(managed.session.emulator), trimmedPrompt)
-                DirectCliClient.CliResult(text = reply.ifBlank { "(TUI 응답을 확인했습니다.)" })
+                DirectCliClient.CliResult(text = reply.ifBlank { "(TUI 응답을 확인했습니다.)" }, cliSessionId = reportedId)
             } finally {
                 managed.busy = false
                 progressMap.remove(sessionId)

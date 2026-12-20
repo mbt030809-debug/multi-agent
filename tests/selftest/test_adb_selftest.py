@@ -60,9 +60,9 @@ class PureTest(unittest.TestCase):
         self.assertIsNone(st.parse_logcat_out("MbtADebug: OUT 1/2 abc"))
 
     def test_크래시_ANR_탐지는_앱만(self):
-        crash = "E AndroidRuntime: FATAL EXCEPTION: main\nE AndroidRuntime: Process: com.mbta.app, PID: 1\nE AndroidRuntime: Process: com.other, PID: 2"
+        crash = "E AndroidRuntime: FATAL EXCEPTION: main\nE AndroidRuntime: Process: com.termux, PID: 1\nE AndroidRuntime: Process: com.other, PID: 2"
         self.assertEqual(len(st.scan_crash(crash, "")), 1)
-        self.assertEqual(st.scan_crash("", "E ActivityManager: ANR in com.mbta.app (x)")[0][0], "ANR")
+        self.assertEqual(st.scan_crash("", "E ActivityManager: ANR in com.termux (x)")[0][0], "ANR")
         self.assertEqual(st.scan_crash("", "ANR in com.other"), [])
 
     def test_사건_파싱(self):

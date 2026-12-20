@@ -198,10 +198,9 @@ fun MainScreen(
     var sessionSortMode by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getSessionSortMode(context)) }
     /** 세로·가로에서 현재 펼쳐진 폴더 그룹 키 (null 이면 1줄 유지) */
     var expandedFolderKey by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
-    // 앱을 켠 직후 여는 창: 오케 폴더의 메인창(저장된 폴더 키, 또는 세션 화면에 보일 세션이 오케 폴더의 메인·서브일 때). 그 밖에는 세션 화면
+    // 앱을 켠 직후 여는 창: 마지막에 오케 메인창을 봤으면 그 메인창. 그 밖에는 세션 화면
     var activeFolderKey by remember {
-        val shown = sessionRepo.sessions.filter { s -> !s.isFolderMain && !s.archived && connections.any { c -> c.enabled && c.id == s.connectionId } }
-        mutableStateOf(startupFolderKey(store.loadActiveFolderKey(), store.loadActiveSessionId(), sessionRepo.sessions, shown))
+        mutableStateOf(startupFolderKey(store.loadActiveFolderKey(), store.loadActiveSessionId(), sessionRepo.sessions))
     }
     // 폴더 메인창을 보고 있는지 저장 (다음 실행에서 같은 창을 열기 위함)
     LaunchedEffect(activeFolderKey) { store.saveActiveFolderKey(activeFolderKey.orEmpty()) }
@@ -341,7 +340,7 @@ fun MainScreen(
         sess.connectionId != null &&
             enabledConnections.any { c -> c.id == sess.connectionId }
     }
-    // 오케 폴더는 보이는 서브가 1개 이하여도 폴더 묶음으로 보임 (메인창에 갈 길이 폴더 묶음뿐이라서)
+    // 오케 폴더에는 메인창을 여는 카드가 따로 있음. 같은 폴더의 세션은 합치지 않고 하나씩 보임
     val orchFolders = com.mbta.app.model.orchFolderKeys(sessions)
     // 폴더 메인창의 최근 활동 시각도 폴더 그룹 시간순 정렬에 반영
     val folderMainRecent = sessions.filter { it.isFolderMain }
@@ -939,6 +938,14 @@ fun MainScreen(
 
     fun clearSessionMessages(session: AgentSession) {
         val key = com.mbta.app.model.webSessionKey(session.connectionId.orEmpty(), session.id)
+        // 답을 받는 중이면 먼저 멈춤 (deleteSession 과 같은 순서). 대기열은 보내지 않음
+        val conn = connections.find { it.id == session.connectionId }
+        if (conn != null && (chatState.sendingMap[session.id] == true || chatState.activeJobs.containsKey(session.id))) {
+            chatRunner.cancelSessionTask(session, conn, drainQueue = false)
+        }
+        if (session.isFolderMain && (isV2Busy(session) || orchV2Engine.uiBoardSnapshot(session.id)?.lanes.orEmpty().isNotEmpty())) {
+            cancelV2OpenTasks(session.id)
+        }
         forgetWebApplied(key)
         // 웹 창을 남기면 다음 전송이 그 창의 예전 대화를 그대로 이어 씀. 닫고, 다음 전송은 웹·브리지 모두 새 대화로 시작
         com.mbta.app.terminal.CliPtyBridge.forgetSession(session.id)
@@ -984,6 +991,25 @@ fun MainScreen(
         }
     }
 
+    /** '답 이어받는 중'이 확정되면 기다리던 대기열을 이어 보냄. 일부만 읽힌 답일 수 있어 웹·CLI 작업이 끝날 때까지 기다림 */
+    fun continueQueueAfterSettled(sessionId: String) {
+        if (chatRunner.queueOf(sessionId).isEmpty()) return
+        val conn = sessions.find { it.id == sessionId }?.let { s -> connections.find { it.id == s.connectionId } } ?: return
+        scope.launch {
+            if (conn.usesHiddenWebBridge()) {
+                val key = com.mbta.app.model.webSessionKey(conn.id, sessionId)
+                while (kotlinx.coroutines.withTimeoutOrNull(2000L) {
+                        kotlinx.coroutines.suspendCancellableCoroutine<String?> { done ->
+                            headlessWebBridge.queries.readWebActivity(key) { if (done.isActive) done.resumeWith(Result.success(it)) }
+                        }
+                    } != null) kotlinx.coroutines.delay(1500L)
+            } else {
+                while (gateway.isBridgeRunning(sessionId)) kotlinx.coroutines.delay(1500L)
+            }
+            chatRunner.sendQueuedIfSettled(sessionId)
+        }
+    }
+
     /** 웹·CLI 에서 읽은 대화를 앱의 세션에 반영 */
     fun applyFetched(sessionId: String, raw: List<ChatMessage>) {
         // 중지·실패한 인수인계 요약의 요청과 답은 앱 대화에 가져오지 않음
@@ -1000,6 +1026,7 @@ fun MainScreen(
                 else it.copy(messages = merged, pendingRequestId = if (resolvedChecking) "" else it.pendingRequestId)
             }
         }
+        if (resolvedChecking) continueQueueAfterSettled(sessionId)
     }
 
     val lastRefreshAtMap = remember { mutableStateMapOf<String, Long>() }
@@ -1196,7 +1223,7 @@ fun MainScreen(
     /** 알림을 눌렀을 때: 그 세션을 열고, 알림 버튼 답이 있으면 바로 보냄 */
     fun applyNotificationAction(targetSid: String, action: NotificationReply?) {
         val targetSess = sessions.find { it.id == targetSid } ?: return
-        // 오케 폴더의 메인·서브 알림은 메인창을 엶 (버튼 답은 아래에서 그 세션으로 보냄)
+        // 오케 메인의 알림은 메인창을, 그 밖의 알림은 그 세션을 엶 (버튼 답은 아래에서 그 세션으로 보냄)
         val folder = notificationFolderKey(targetSess.id, sessions)
         if (folder != null) {
             activeFolderKey = folder
@@ -1351,6 +1378,7 @@ fun MainScreen(
                         )
                     }
                 }
+                continueQueueAfterSettled(sess.id)
             }
         } else if (sess.cliSessionId.isNotBlank() ||
             (conn.kind == ConnectionKind.REMOTE_CONTROL &&
@@ -1379,6 +1407,7 @@ fun MainScreen(
                                 )
                             }
                         }
+                        continueQueueAfterSettled(sess.id)
                     }
                 }
             }
@@ -1884,7 +1913,7 @@ fun MainScreen(
                                                 ) {
                                                     FolderKindIcon(isOrchFolder, isExpanded, 15.dp)
                                                     Text(
-                                                        text = "${entry.label} (${entry.sessions.size})",
+                                                        text = "${entry.label} 오케",
                                                         fontSize = 11.5.sp,
                                                         fontWeight = FontWeight.SemiBold,
                                                         color = if (containsSelected || isExpanded) MaterialTheme.colorScheme.onSurface
@@ -2128,7 +2157,6 @@ fun MainScreen(
             LandscapeSidebar(
                 sessions = validProjectSessions,
                 sortMode = sessionSortMode,
-                // 오케 폴더는 펼치지 않아 서브가 목록에 보이지 않음
                 expandedFolderKey = visibleExpandedFolder(expandedFolderKey) { isFolderOrch(findFolderMain(it)) },
                 activeFolderKey = activeFolderKey,
                 onToggleFolder = { fk -> expandedFolderKey = if (expandedFolderKey == fk) null else fk },
@@ -2176,7 +2204,7 @@ fun MainScreen(
                     .find { it.folderKey == fk }
             }
         }
-        // 오케 메인은 폴더 키로 바로 찾음 (보이는 서브가 1개 이하라 묶음이 없어도 메인창이 열리게)
+        // 오케 메인은 폴더 키로 바로 찾음
         val folderMainSess = orchFolderMain(activeFolderKey, sessionRepo.sessions)
         // 메인이 없는 폴더의 메인창: 입력을 막고, 누르면 메인 AI 를 골라 오케로 바꿈
         val pendingFolder = activeFolderGroup?.takeIf { folderMainSess == null }
@@ -2252,11 +2280,6 @@ fun MainScreen(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                         )
                     }
-                    // 오케 서브 화면: 탭이 없으므로 메인창으로 돌아가는 줄
-                    val subOfOrch = targetSess.takeIf { !it.isFolderMain }?.let { findFolderMain(it.groupFolderKey()) }?.takeIf { isFolderOrch(it) }
-                    if (subOfOrch != null) {
-                        SubBackBar(onBack = { openFolderMain(subOfOrch.groupFolderKey()) })
-                    }
                     Box(modifier = Modifier.weight(1f)) {
                 if (targetConn?.kind == ConnectionKind.TERMUX_CLI) {
                     TerminalScreen(
@@ -2282,6 +2305,9 @@ fun MainScreen(
                     },
                     onSendNow = { text ->
                         if (targetConn != null) chatRunner.sendNow(targetSess, targetConn, text)
+                    },
+                    onSendDirect = { text ->
+                        if (targetConn != null) chatRunner.sendDirect(targetSess, targetConn, text)
                     },
                     onRetryLast = {
                         if (targetConn != null) retryLastInSession(targetSess, targetConn)
@@ -2598,11 +2624,16 @@ fun MainScreen(
             role = MessageRole.SYSTEM,
             content = "이전 대화 기록 불러오는 중..."
         )
+        // 불러온 Claude 대화는 기록의 작업 폴더에서만 --resume 되므로 그 폴더의 세션으로 만듦
+        val resumeCwd = if (item.url.isBlank() && conn.kind == ConnectionKind.REMOTE_CONTROL && conn.bridgeKind() == "claude") {
+            com.mbta.app.terminal.LocalWorkspaceOps.fetchLocalSessionCwd(item.id).takeIf { java.io.File(it).isDirectory }
+        } else null
+        if (resumeCwd != null) com.mbta.app.terminal.CliPtyBridge.adoptSession(sessId, item.id, resumeCwd)
         val newSess = AgentSession(
             id = sessId,
             title = item.title.take(30),
             connectionId = conn.id,
-            workDir = normalizedFolderKey(newSessionDefaultFolder ?: activeWorkDir),
+            workDir = normalizedFolderKey(resumeCwd ?: newSessionDefaultFolder ?: activeWorkDir),
             webConversationUrl = item.url,
             cliSessionId = if (item.url.isBlank()) item.id else "",
             messages = listOf(loadingMsg)

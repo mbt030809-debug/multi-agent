@@ -340,6 +340,8 @@ fun SessionPane(
     isSending: Boolean,
     onSendMessage: (String) -> Unit,
     onSendNow: (String) -> Unit = onSendMessage,
+    /** 폴더 메인창의 '빠르게 보내기' (오케를 거치지 않음) */
+    onSendDirect: (String) -> Unit = onSendMessage,
     onRetryLast: () -> Unit,
     onClearSession: () -> Unit,
     onSelectModel: (String) -> Unit,
@@ -1901,7 +1903,7 @@ fun SessionPane(
                                                 modifier = Modifier.height(34.dp),
                                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                                                 enabled = canSubmitAnswer,
-                                                onClick = { submitAskAnswer(onSendMessage) }
+                                                onClick = { submitAskAnswer(onSendDirect) }
                                             ) {
                                                 Text("전송", fontSize = 12.sp)
                                             }
@@ -2116,13 +2118,26 @@ fun SessionPane(
                     }
                     val canSend = !trustPending && (inputText.isNotBlank() || attachments.isNotEmpty())
                     if (canSend) {
+                        if (session.isFolderMain) {
+                            IconButton(
+                                onClick = { submitInput(onSendMessage) },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.AccountTree,
+                                    contentDescription = "오케 보내기",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
                         IconButton(
-                            onClick = { submitInput(onSendMessage) },
+                            onClick = { submitInput(if (session.isFolderMain) onSendDirect else onSendMessage) },
                             modifier = Modifier.size(34.dp)
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Filled.Send,
-                                contentDescription = "전송",
+                                contentDescription = if (session.isFolderMain) "빠르게 보내기" else "전송",
                                 tint = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(20.dp)
                             )

@@ -1,7 +1,9 @@
 package com.mbta.app.terminal
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DirectCliClientTest {
@@ -34,4 +36,32 @@ class DirectCliClientTest {
         assertEquals("sonnet", env["CLAUDE_CODE_SUBAGENT_MODEL"])
     }
 
+    @Test
+    fun sessionRecord_keepsAdoptedIdAndWorkDirOnSeparateLines() {
+        assertEquals("abc\n/home/p", CliPtyBridge.sessionRecord("abc", "/home/p"))
+    }
+
+    @Test
+    fun reattach_waitsOnlyWhileTheTurnIsUnfinished() {
+        assertTrue(CliPtyBridge.isUnfinished(CliPtyBridge.Watch.Running))
+        assertTrue(CliPtyBridge.isUnfinished(CliPtyBridge.Watch.Waiting("q")))
+        assertFalse(CliPtyBridge.isUnfinished(CliPtyBridge.Watch.Done("a", false)))
+        assertFalse(CliPtyBridge.isUnfinished(CliPtyBridge.Watch.Gone))
+    }
+
+    @Test
+    fun turnMark_keepsToolLogFlagAndReadsOldValue() {
+        val worker = CliPtyBridge.TurnMark("abc", 12L, toolLog = false)
+        assertEquals(worker, CliPtyBridge.TurnMark.decode(worker.encode()))
+        assertEquals(CliPtyBridge.TurnMark("abc", 12L, toolLog = true), CliPtyBridge.TurnMark.decode("abc\n12"))
+        assertNull(CliPtyBridge.TurnMark.decode("abc"))
+        assertNull(CliPtyBridge.TurnMark.decode(null))
+    }
+
+    @Test
+    fun reportedCliId_isFilledOnlyForKeptOrchSessions() {
+        assertEquals("c1", CliPtyBridge.reportedCliId("orch2-f1-t1", false, "c1"))
+        assertEquals("", CliPtyBridge.reportedCliId("f1", true, "c1"))
+        assertEquals("", CliPtyBridge.reportedCliId("orch2-router-x", false, "c1"))
+    }
 }

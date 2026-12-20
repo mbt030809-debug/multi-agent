@@ -12,14 +12,14 @@ import org.junit.Test
 class TabScrollTest {
     private fun s(id: String, dir: String = "") = AgentSession(id = id, title = id, workDir = dir)
 
-    // 목록: 단독 a, 오케 폴더(f1: b·c), 단독 d  (정렬·묶기를 거친 순서)
+    // 목록: a, 오케 폴더(f1)의 메인창 카드, b, d, c  (같은 폴더의 세션은 합치지 않음)
     private val entries: List<SessionNavEntry> = groupSessionsByFolder(listOf(s("a"), s("b", "/f1"), s("d"), s("c", "/f1")), orchFolders = setOf("/f1"))
 
     @Test
-    fun `선택된 카드의 key 는 정렬과 폴더 묶기를 거친 목록 기준이다`() {
-        assertEquals(listOf("s:a", "f:/f1", "s:d"), entries.map { it.key })
+    fun `선택된 카드의 key 는 정렬을 거친 목록 기준이고 세션은 자기 카드다`() {
+        assertEquals(listOf("s:a", "f:/f1", "s:b", "s:d", "s:c"), entries.map { it.key })
         assertEquals("s:a", selectedNavKey(entries, null, "a"))
-        assertEquals("f:/f1", selectedNavKey(entries, null, "c"))
+        assertEquals("s:c", selectedNavKey(entries, null, "c"))
         assertEquals("s:d", selectedNavKey(entries, null, "d"))
         assertNull(selectedNavKey(entries, null, "없는 세션"))
         assertNull(selectedNavKey(entries, null, null))

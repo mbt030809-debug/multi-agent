@@ -17,8 +17,8 @@
 
 ## 명령 (adb 방송)
 ```
-adb shell am broadcast -a com.mbta.app.debug.CMD -p com.mbta.app --es cmd <명령> --es id <요청id> [--es a1 <인자>] [--es b64 <글의 base64>]
-adb exec-out cat /sdcard/Android/data/com.mbta.app/files/adbdiag/result.json
+adb shell am broadcast -a com.mbta.app.debug.CMD -p com.termux --es cmd <명령> --es id <요청id> [--es a1 <인자>] [--es b64 <글의 base64>]
+adb exec-out cat /sdcard/Android/data/com.termux/files/adbdiag/result.json
 ```
 보통은 `scripts/adb_selftest.py` 가 대신 합니다(`dump`, `cmd <이름> ...`).
 
@@ -61,7 +61,7 @@ python3 scripts/adb_selftest.py --device IP:포트
 후보: ① 켤 때 만든 임의 토큰을 앱 전용 폴더에 쓰고 adb 가 읽어 실음 ② 발신자가 shell uid 인지 확인 ③ 켜져 있을 때만 동적 등록 + 시스템 권한 요구.
 - **선택: ③ + `android.permission.DUMP` 권한 요구.** 수신기를 `registerReceiver(..., "android.permission.DUMP", ...)` 로 등록하면 그 권한을 가진 발신자(shell, 곧 adb)만 방송을 보낼 수 있고, 일반 앱은 이 권한을 받을 수 없습니다. 토큰 파일 방식은 파일을 읽을 수 있는 다른 도구에도 열리고 관리할 비밀이 늘어서 쓰지 않았습니다. ②(`getSentFromUid`)는 보내는 쪽이 신원 공개를 켜야 값이 와서(기본 -1) 쓸 수 없습니다.
 - 켜져 있는 동안만 등록되고, 끄면 해제됩니다.
-- 결과는 이 앱 전용 외부 폴더(`Android/data/com.mbta.app/files/adbdiag/`)에만 씁니다. 파일을 못 쓸 때만 logcat(`MbtADebug OUT n/m`)으로 조각을 냅니다.
+- 결과는 이 앱 전용 외부 폴더(`Android/data/com.termux/files/adbdiag/`)에만 씁니다. 파일을 못 쓸 때만 logcat(`MbtADebug OUT n/m`)으로 조각을 냅니다.
 - 출력 어디에도 토큰·키·쿠키·이메일을 넣지 않습니다(`DebugRedact`: 패턴 가림, 긴 암호 문자열 가림). 대화 글은 앞 6자와 길이, 제목은 24자까지. 사건 로그도 기록 전에 가립니다. 순수 함수라 Kotlin 단위 테스트(`DebugRedactTest`·`DebugDumpTest`·`DebugLogTest`)로 검사합니다.
 - 브리지·접근성 서버의 Origin 검사는 HTTP 용이라 여기에는 해당하지 않으며, 같은 목적(다른 앱·웹페이지 차단)을 권한 요구로 이룹니다.
 

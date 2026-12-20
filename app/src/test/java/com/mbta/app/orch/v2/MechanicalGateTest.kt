@@ -1,5 +1,6 @@
 package com.mbta.app.orch.v2
 
+import com.mbta.app.model.NotGitRepositoryException
 import com.mbta.app.model.orch2.ContractRegistry
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -151,5 +152,49 @@ class MechanicalGateTest {
         assertFalse(verdict.passed)
         assertFalse(verdict.scopeOk)
         assertEquals(listOf("app/build.gradle.kts"), verdict.outOfScopeFiles)
+    }
+
+    private fun request(baseline: Map<String, String>? = null, scope: List<String> = listOf("src/**")) =
+        GateRequest(taskId = "t1", cwd = "/work", scopeGlobs = scope, baseline = baseline)
+
+    private fun port(files: List<String>, hashes: Map<String, String>) = object : DiffNamesPort {
+        override suspend fun changedFiles(cwd: String, baseRef: String) = Result.success(files)
+        override suspend fun fileHashes(cwd: String, files: Collection<String>) = hashes.filterKeys { it in files }
+    }
+
+    @Test
+    fun passesOutsideGitButRejectsWhenRepositoryDisappeared() = runBlocking {
+        val gate = MechanicalGate(diffPort = { _, _ -> Result.failure(NotGitRepositoryException()) })
+        assertTrue(gate.evaluate(request(), ContractRegistry()).passed)
+        assertFalse(gate.evaluate(request(baseline = emptyMap()), ContractRegistry()).passed)
+    }
+
+    @Test
+    fun rejectsWhenGitDiffItselfFails() = runBlocking {
+        val gate = MechanicalGate(diffPort = { _, _ -> Result.failure(IllegalStateException("fatal")) })
+        assertFalse(gate.evaluate(request(), ContractRegistry()).scopeOk)
+    }
+
+    @Test
+    fun doesNotQueryDiffWithoutScope() = runBlocking {
+        var calls = 0
+        val gate = MechanicalGate(diffPort = { _, _ -> calls++; Result.failure(IllegalStateException("fatal")) })
+        assertTrue(gate.evaluate(request(scope = emptyList()), ContractRegistry()).passed)
+        assertEquals(0, calls)
+    }
+
+    @Test
+    fun ignoresChangesThatExistedBeforeTheTaskStarted() = runBlocking {
+        val gate = MechanicalGate(diffPort = port(listOf("docs/a.md", "src/b.kt"), mapOf("docs/a.md" to "h1")))
+        assertTrue(gate.evaluate(request(baseline = mapOf("docs/a.md" to "h1")), ContractRegistry()).passed)
+    }
+
+    @Test
+    fun rejectsPreexistingChangeThatWasEditedOrReverted() = runBlocking {
+        val base = mapOf("docs/a.md" to "h1")
+        val edited = MechanicalGate(diffPort = port(listOf("docs/a.md"), mapOf("docs/a.md" to "h2")))
+        assertEquals(listOf("docs/a.md"), edited.evaluate(request(base), ContractRegistry()).outOfScopeFiles)
+        val reverted = MechanicalGate(diffPort = port(emptyList(), mapOf("docs/a.md" to "h0")))
+        assertEquals(listOf("docs/a.md"), reverted.evaluate(request(base), ContractRegistry()).outOfScopeFiles)
     }
 }

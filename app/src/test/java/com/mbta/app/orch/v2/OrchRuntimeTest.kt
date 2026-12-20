@@ -4,6 +4,7 @@ import com.mbta.app.chat.v2.OrchV2Host
 import com.mbta.app.data.OrchStore
 import com.mbta.app.data.TaskMeta
 import com.mbta.app.model.AgentSession
+import com.mbta.app.model.NotGitRepositoryException
 import com.mbta.app.model.orch2.InboxAppended
 import com.mbta.app.model.orch2.OrchEvent
 import com.mbta.app.model.orch2.SlotGranted
@@ -84,7 +85,13 @@ private class FakeWorker(private val replies: ArrayDeque<TurnResult>) : OrchWork
 
 private class FakeMain(private val replies: ArrayDeque<TurnResult>) : OrchMainPort {
     val prompts = Collections.synchronizedList(ArrayList<String>())
+    val newFlags = Collections.synchronizedList(ArrayList<Boolean>())
     @Volatile var gate: CompletableDeferred<Unit>? = null
+
+    override suspend fun turn(prompt: String, cliSessionId: String, newConversation: Boolean): TurnResult {
+        newFlags.add(newConversation)
+        return turn(prompt, cliSessionId)
+    }
 
     override suspend fun turn(prompt: String, cliSessionId: String): TurnResult {
         prompts.add(prompt)
@@ -109,6 +116,7 @@ private class Rig(
     val mainRetryDelaysMs: LongArray = longArrayOf(1L, 1L, 1L),
     val delayWaitsMs: LongArray = longArrayOf(1L, 1L),
     val approved: ApprovedCommandRunner = DisabledApprovedCommandRunner,
+    val gate: MechanicalGate? = null,
 ) {
     val scope = CoroutineScope(Dispatchers.Default)
     fun runtime(): OrchRuntime = OrchRuntime(
@@ -126,6 +134,7 @@ private class Rig(
         mainRetryDelaysMs = mainRetryDelaysMs,
         delayWaitsMs = delayWaitsMs,
         approved = approved,
+        mechanicalGate = gate,
     )
 }
 
@@ -254,6 +263,85 @@ class OrchRuntimeTest {
         waitUntil { rt.dumpNow().any { it.startsWith("t1 failed") } }
         // 마지막 턴의 사용량으로 실패해도 메인이 알게 됨 (예전에는 보고가 거부돼 메인에 아무것도 가지 않음)
         waitUntil { rig.main.prompts.any { it.contains("[작업 실패] t1: 예산 상한에 닿음") } }
+        // 그 턴의 보고는 버리지 않음
+        waitUntil { rig.main.prompts.any { it.contains("[워커 보고] t1") && it.contains("많이 씀") } }
+    }
+
+    @Test
+    fun budgetOverrunOnFormatRetryKeepsReport(): Unit = runBlocking {
+        val huge = TurnResult("""{"status":"done","summary":"다시 쓴 보고","outputs":["out/a.md"]}""", null, 3_000_000L, 0L, "c1")
+        val rig = Rig(worker = FakeWorker(ArrayDeque(listOf(broken(), huge))))
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("/new 예산 시험")
+        waitUntil { rt.dumpNow().any { it.startsWith("t1 failed") } }
+        waitUntil { rig.main.prompts.any { it.contains("다시 쓴 보고") && it.contains("out/a.md") } }
+    }
+
+    @Test
+    fun doneReportIsAcceptedOutsideGitRepository(): Unit = runBlocking {
+        val gate = MechanicalGate(diffPort = { _, _ -> Result.failure(NotGitRepositoryException()) })
+        val main = FakeMain(ArrayDeque(listOf(
+            mainSay("맡겼어요", """{"action":"start_task","title":"정리","src_msg_ids":[1],"scope":["src/*"]}"""),
+        )))
+        val rig = Rig(main = main, gate = gate)
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("그냥 질문")
+        waitUntil { rt.dumpNow().any { it.startsWith("t1 done") } }
+    }
+
+    @Test
+    fun linesOfFailedTurnAreSentAgainOnRetry(): Unit = runBlocking {
+        val worker = FakeWorker(ArrayDeque(listOf(needUser("어느 파일?"), failure(), done())))
+        val rig = Rig(worker = worker)
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("/new 정리")
+        waitUntil { rt.dumpNow().any { it.startsWith("t1 waiting_user") } }
+        rt.onUserMessage("/t1 a.txt")
+        waitUntil { worker.prompts.size == 3 }
+        assertTrue(worker.prompts[2].startsWith("[새 메시지]"))
+        assertTrue(worker.prompts[2].contains("a.txt"))
+        assertEquals("c1", worker.metas[2].cliSessionId)
+    }
+
+    @Test
+    fun rotatedMainStartsNewConversationOnNextCall(): Unit = runBlocking {
+        val big = TurnResult("""{"say":"하나","actions":[]}""", null, 10_000_000L, 5L, "m1")
+        val main = FakeMain(ArrayDeque(listOf(big, mainSay("둘"), mainSay("셋"))))
+        val rig = Rig(main = main)
+        val rt = rig.runtime()
+        rt.start()
+        for ((i, say) in listOf("하나", "둘", "셋").withIndex()) {
+            rt.onUserMessage("그냥 질문 $i")
+            waitUntil { say in rig.host.assistant && !rt.isActive() }
+        }
+        assertEquals(listOf(false, false, true), main.newFlags.toList())
+        assertTrue(main.prompts[2].contains("[메모리]"))
+    }
+
+    @Test
+    fun firstRunRecordsExistingChangesSoGateIgnoresThem(): Unit = runBlocking {
+        val port = object : DiffNamesPort {
+            override suspend fun changedFiles(cwd: String, baseRef: String) = Result.success(listOf("docs/old.md"))
+            override suspend fun fileHashes(cwd: String, files: Collection<String>) = files.associateWith { "h1" }
+            override suspend fun snapshot(cwd: String) = mapOf("docs/old.md" to "h1")
+        }
+        val main = FakeMain(ArrayDeque(listOf(
+            mainSay("맡겼어요", """{"action":"start_task","title":"정리","src_msg_ids":[1],"scope":["src/*"]}"""),
+        )))
+        val rig = Rig(main = main, gate = MechanicalGate(diffPort = port))
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("그냥 질문")
+        waitUntil { rt.dumpNow().any { it.startsWith("t1 done") } }
+        assertEquals(mapOf("docs/old.md" to "h1"), rig.store.meta("t1")?.baseline)
+    }
+
+    @Test
+    fun workerSessionNameDiffersBetweenFolders() {
+        assertFalse(workerSessionId("f1", "t1") == workerSessionId("f2", "t1"))
     }
 
     @Test
@@ -533,7 +621,7 @@ class OrchRuntimeTest {
         waitUntil { worker.prompts.size == 1 }
         rt.onUserMessage("그냥 질문")
         waitUntil { worker.cancelled.contains("t1") }
-        assertEquals("orch2-t1", workerSessionId("t1"))
+        assertEquals("orch2-f1-t1", workerSessionId("f1", "t1"))
         worker.gateAll?.complete(Unit)
     }
 }

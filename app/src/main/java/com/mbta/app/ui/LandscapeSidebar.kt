@@ -120,7 +120,7 @@ internal fun LandscapeSidebar(
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
 
-        // 세션 목록 (같은 폴더 2개 이상 자동 묶음, 1개면 단독 세션)
+        // 세션 목록 (세션마다 한 줄. 오케 폴더는 메인창 줄이 따로 있음)
         val listState = rememberLazyListState()
         val reorder = rememberDragReorderState(
             listState = listState,
@@ -197,7 +197,7 @@ internal fun LandscapeSidebar(
                                     ) {
                                         FolderKindIcon(isFolderOrch(entry.folderKey), isExpanded, 16.dp)
                                         Text(
-                                            text = "${entry.label} (${entry.sessions.size})",
+                                            text = "${entry.label} 오케",
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = if (hasActive) MaterialTheme.colorScheme.onPrimaryContainer

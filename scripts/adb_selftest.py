@@ -25,7 +25,7 @@ import time
 import urllib.error
 import urllib.request
 
-PKG = "com.mbta.app"
+PKG = "com.termux"
 ACTION = "com.mbta.app.debug.CMD"
 RESULT = f"/sdcard/Android/data/{PKG}/files/adbdiag/result.json"
 ADB_CONNECT = os.path.expanduser("~/.claude/skills/adb-connect/adb_connect.py")

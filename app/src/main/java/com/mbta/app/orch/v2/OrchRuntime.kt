@@ -118,6 +118,7 @@ class OrchRuntime(
     private var mainCalls = 0
     private var mainLastInput = 0L
     private var mainCli = ""
+    private var mainNewConversation = false
     /** 아직 알리지 않은 메인의 마지막 답 (앱이 꺼져도 잃지 않게 메인 기록에 함께 저장) */
     private var pendingAnswer = ""
     /** 이미 알림에 반영한 대기·실패 작업 */
@@ -129,7 +130,7 @@ class OrchRuntime(
     private var mainPausedOnDelay = false
     private var reqSeq = 0L
 
-    private class Plan(val gen: Int, val meta: TaskMeta, val prompt: String)
+    private class Plan(val gen: Int, val meta: TaskMeta, val prompt: String, val sentLines: Int, val firstRun: Boolean)
 
     private sealed interface GateOutcome {
         object Skip : GateOutcome
@@ -160,6 +161,7 @@ class OrchRuntime(
             taskSeq = board.tasks.keys.maxOfOrNull { numOf(it) } ?: 0
             val mainMeta = store.meta(MAIN_META_KEY)
             mainCli = mainMeta?.cliSessionId.orEmpty()
+            mainNewConversation = mainMeta?.newConversation == true
             pendingAnswer = mainMeta?.pendingAnswer.orEmpty()
             recent.addAll(store.recentChat(20))
             // 앱이 꺼지기 전에 메인에게 가지 못했거나 답을 받지 못한 줄을 대기열로 되살린다
@@ -304,11 +306,18 @@ class OrchRuntime(
             val (trackName, role) = lock.withLock {
                 (board.tasks[taskId]?.track?.name ?: "FAST") to (taskRoles[taskId].orEmpty())
             }
-            var turn = worker.turnWithContext(taskId, plan.prompt, plan.meta, reattach, trackName, role)
-            var meta = plan.meta.copy(cliSessionId = turn.cliSessionId.ifBlank { plan.meta.cliSessionId })
+            // 첫 실행이면 이미 있던 변경을 기록해 둠 (게이트가 이 작업의 변경만 보게)
+            var startMeta = plan.meta
+            if (plan.firstRun && !reattach && mechanicalGate != null && startMeta.scopeGlobs.isNotEmpty() && startMeta.cwd.isNotBlank()) {
+                startMeta = startMeta.copy(baseline = mechanicalGate.snapshot(startMeta.cwd))
+                store.writeMeta(taskId, startMeta)
+            }
+            var turn = worker.turnWithContext(taskId, plan.prompt, startMeta, reattach, trackName, role)
+            var meta = startMeta.after(turn, plan.sentLines)
             store.writeMeta(taskId, meta)
-            // 이번 사용으로 예산 상한에 닿아 실패로 끝났으면 보고·실패 처리는 받아들여지지 않으므로 여기서 끝냄 (메인에는 알림)
-            if (spend(taskId, plan.gen, turn)) return
+            var report = if (turn.error == null) parseWorkerReport(turn.text) else null
+            // 이번 사용으로 예산 상한에 닿아 실패로 끝났으면 상태 전이는 받아들여지지 않으므로 여기서 끝냄 (읽은 보고는 메인에 전함)
+            if (spend(taskId, plan.gen, turn, report)) return
             if (turn.error != null) {
                 if (isTransientDelayError(turn.error)) {
                     // 응답 지연·일시 연결 끊김은 오류 사유로 처리하지 않고 간격을 늘려 가며 스스로 이어서 시도(없으면 앱을 다시 열 때 바로 시도)
@@ -325,16 +334,15 @@ class OrchRuntime(
                 return
             }
             delayWaitCount.set(0)
-            var report = parseWorkerReport(turn.text)
             if (report == null) {
                 // 보고 형식이 깨졌으면 같은 세션에 한 번 더 요청. 새 턴이므로 새 요청 id (같은 id 면 브리지가 중복으로 보고 첫 답을 돌려줌)
                 meta = lock.withLock { meta.copy(requestId = newRequestIdLocked(taskId, plan.gen)) }
                 store.writeMeta(taskId, meta)
                 turn = worker.turnWithContext(taskId, buildWorkerFormatRetryPrompt(diagnoseWorkerReport(turn.text)), meta, reattach = false, trackName = trackName, role = role)
-                meta = meta.copy(cliSessionId = turn.cliSessionId.ifBlank { meta.cliSessionId })
+                meta = meta.after(turn, plan.sentLines)
                 store.writeMeta(taskId, meta)
-                if (spend(taskId, plan.gen, turn)) return
                 if (turn.error == null) report = parseWorkerReport(turn.text)
+                if (spend(taskId, plan.gen, turn, report)) return
             }
             val rep = report
             if (rep == null) {
@@ -372,6 +380,7 @@ class OrchRuntime(
                         siblingScopeGlobs = siblingGlobs,
                         contractId = latest.contractId,
                         expectedContractHash = latest.contractHash,
+                        baseline = meta.baseline,
                     )
                     Pair<GateOutcome, GateRequest?>(GateOutcome.Skip, req)
                 } else {
@@ -417,7 +426,7 @@ class OrchRuntime(
                 GateOutcome.ReportNow -> reportToMain(taskId, rep)
                 GateOutcome.DrainMerge -> drainMergeQueue(plan.meta.cwd)
                 is GateOutcome.GateFailed -> {
-                    queueMainLine("[게이트 실패] $taskId: ${finalOutcome.detail}")
+                    queueMainLine("[게이트 실패] $taskId: ${finalOutcome.detail} / 워커 보고: ${rep.summary}")
                     scheduleRetry(taskId)
                     flushLater()
                 }
@@ -439,15 +448,21 @@ class OrchRuntime(
             return null
         }
         val lines = store.inbox(taskId).take(t.inboxLines)
-        val unread = lines.drop(t.cursor)
+        // 이어받기(reattach)는 글을 다시 보내지 않으므로 원래 턴이 읽은 줄까지만 전달한 것으로 봄
+        val sentLines = if (reattach) t.cursor else lines.size
         if (lines.size > t.cursor) applyLocked(InboxRead(nextSeq(), taskId, lines.size))
         val old = store.meta(taskId)
         val spec = workSpecs[taskId]
         val role = taskRoles[taskId].orEmpty()
+        val cwd = if (reattach && old != null) old.cwd else workDirOf(taskId)
+        // 작업 폴더가 바뀌면 CLI 가 예전 대화를 잇지 않으므로 전체 브리프부터 다시
+        val sameDir = old != null && old.cwd == cwd
         val meta = if (reattach && old != null) old else TaskMeta(
-            cliSessionId = old?.cliSessionId.orEmpty(),
+            cliSessionId = if (sameDir) old?.cliSessionId.orEmpty() else "",
             requestId = newRequestIdLocked(taskId, t.generation),
-            cwd = workDirOf(taskId),
+            cwd = cwd,
+            deliveredLines = old?.deliveredLines ?: 0,
+            baseline = if (sameDir) old?.baseline else null,
             scopeGlobs = spec?.scopeGlobs ?: old?.scopeGlobs.orEmpty(),
             sharedResources = spec?.sharedResources ?: old?.sharedResources.orEmpty(),
             role = role.ifBlank { old?.role.orEmpty() },
@@ -464,9 +479,21 @@ class OrchRuntime(
                 track = t.track.name,
             )
         } else {
-            buildWorkerResumePrompt(unread)
+            buildWorkerResumePrompt(lines.drop(meta.deliveredLines))
         }
-        return Plan(t.generation, meta, prompt)
+        return Plan(t.generation, meta, prompt, sentLines, firstRun = t.generation == 1)
+    }
+
+    /** 턴 뒤의 실행 정보. 실패한 턴은 글이 갔는지 알 수 없으므로 대화 ID·전달 줄 수를 바꾸지 않음 */
+    private fun TaskMeta.after(turn: TurnResult, sentLines: Int): TaskMeta {
+        if (turn.error != null) return this
+        // 보낸 ID 와 다르면 새 대화로 시작한 것이라 다음 턴에 전체 브리프를 다시 보냄
+        val id = when {
+            turn.cliSessionId.isBlank() -> cliSessionId
+            cliSessionId.isNotBlank() && turn.cliSessionId != cliSessionId -> ""
+            else -> turn.cliSessionId
+        }
+        return copy(cliSessionId = id, deliveredLines = sentLines)
     }
 
     /** 턴마다 새 요청 id (같은 밀리초에 두 턴이 나도 겹치지 않게 순번을 붙임) */
@@ -476,17 +503,18 @@ class OrchRuntime(
     }
 
     /** 사용량을 적음. 이번 사용으로 예산 상한에 닿아 작업이 실패로 끝났으면 메인에 알리고 true */
-    private suspend fun spend(taskId: String, gen: Int, turn: TurnResult): Boolean {
+    private suspend fun spend(taskId: String, gen: Int, turn: TurnResult, report: WorkerReport?): Boolean {
         val exhausted = lock.withLock {
             applyLocked(Spend(nextSeq(), taskId, gen, turn.inputTokens + turn.outputTokens)) is Move.Applied &&
                 board.tasks[taskId]?.state == TaskState.FAILED
         }
-        if (exhausted) notifyBudgetFailed(taskId)
+        if (exhausted) notifyBudgetFailed(taskId, report)
         return exhausted
     }
 
-    private suspend fun notifyBudgetFailed(taskId: String) {
+    private suspend fun notifyBudgetFailed(taskId: String, report: WorkerReport? = null) {
         queueMainLine("[작업 실패] $taskId: 예산 상한에 닿음")
+        if (report != null) queueMainLine(reportLine(taskId, report, "(예산 초과, 게이트·머지 검사 안 함)"))
         flushLater()
     }
 
@@ -566,13 +594,18 @@ class OrchRuntime(
     }
 
     private suspend fun reportToMain(taskId: String, r: WorkerReport) {
+        queueMainLine(reportLine(taskId, r))
+        flushLater()
+    }
+
+    private fun reportLine(taskId: String, r: WorkerReport, note: String = ""): String {
         val head = when (r.kind) {
             ReportKind.DONE -> "완료"
             ReportKind.NEED_USER -> "질문"
             ReportKind.NEED_APPROVAL -> "승인 필요(단계 ${r.step.orEmpty()})"
         }
-        val body = buildString {
-            append("[워커 보고] ").append(taskId).append(' ').append(head).append(": ").append(r.summary)
+        return buildString {
+            append("[워커 보고] ").append(taskId).append(' ').append(head).append(note).append(": ").append(r.summary)
             if (r.question.isNotEmpty()) append(" / 질문: ").append(r.question)
             if (r.outputs.isNotEmpty()) append(" / 결과 파일: ").append(r.outputs.joinToString(", "))
             if (r.memorySuggestions.isNotEmpty()) append(" / 메모 후보: ").append(r.memorySuggestions.joinToString(" | "))
@@ -580,13 +613,11 @@ class OrchRuntime(
                 append(" / [CHANGE_REQUEST ").append(cr.contractId).append("]: ").append(cr.reason)
             }
         }
-        queueMainLine(body)
-        flushLater()
     }
 
     // ------------------------------------------------------------ 답 알림
 
-    private fun writeMainMetaLocked() = store.writeMeta(MAIN_META_KEY, TaskMeta(cliSessionId = mainCli, pendingAnswer = pendingAnswer))
+    private fun writeMainMetaLocked() = store.writeMeta(MAIN_META_KEY, TaskMeta(cliSessionId = mainCli, pendingAnswer = pendingAnswer, newConversation = mainNewConversation))
 
     /**
      * 알리지 않은 답이 있으면 알림. 메인이 처리 중이거나 돌고 있거나 곧 돌 작업(게이트·머지 포함)이 있으면 모두 끝날 때까지 미룸.
@@ -669,10 +700,10 @@ class OrchRuntime(
         host.onStateChanged(folderId)
         val rotate = lock.withLock { shouldRotate(mainCalls, mainLastInput) }
         val lines = if (rotate) listOf("[교체 예고] 메모리에 남길 것이 있으면 memory_write 로 적으세요.") + batch else batch
-        val (prompt, cli) = lock.withLock {
-            buildMainPrompt(lines, store.memory(), board.tasks.values.toList(), recent.toList(), fresh = mainCli.isBlank()) to mainCli
+        val (prompt, cli, startNew) = lock.withLock {
+            Triple(buildMainPrompt(lines, store.memory(), board.tasks.values.toList(), recent.toList(), fresh = mainCli.isBlank()), mainCli, mainNewConversation)
         }
-        val first = main.turn(prompt, cli)
+        val first = main.turn(prompt, cli, startNew)
         if (first.error != null) {
             if (isTransientDelayError(first.error)) {
                 // 응답 지연은 오류 사유·알림으로 기록하지 않고 묶음을 보존한 채 앱을 열면(onAppResume) 다시 시도
@@ -718,8 +749,11 @@ class OrchRuntime(
             delayWaitCount.set(0)
             mainCalls += 1
             mainLastInput = res.inputTokens
-            if (res.cliSessionId.isNotBlank()) mainCli = res.cliSessionId
+            mainNewConversation = false
+            // 보낸 ID 와 다르면 CLI 가 이어 가지 못하고 새로 시작한 것: 다음 입력에 메모리·최근 대화를 다시 붙임
+            if (res.cliSessionId.isNotBlank()) mainCli = if (cli.isNotBlank() && res.cliSessionId != cli) "" else res.cliSessionId
             if (rotate) {
+                mainNewConversation = true
                 mainCalls = 0
                 mainLastInput = 0L
                 mainCli = ""

@@ -19,6 +19,12 @@ data class TaskMeta(
     val role: String = "",
     /** 메인 기록 전용: 말풍선은 붙었지만 작업이 남아 아직 알리지 않은 메인의 답 */
     val pendingAnswer: String = "",
+    /** 워커: 성공한 턴으로 CLI 대화에 전달한 inbox 줄 수. 재개 글은 이 뒤의 줄을 보냄 (실패한 턴의 줄은 다시 감) */
+    val deliveredLines: Int = 0,
+    /** 메인 기록 전용: 교체했으므로 다음 호출은 저장된 CLI 대화를 잊고 새로 시작 */
+    val newConversation: Boolean = false,
+    /** 워커: 작업 첫 실행 때 이미 있던 변경 파일 → 내용 해시. null 이면 기준 없음(git 저장소가 아니거나 조회 안 함) */
+    val baseline: Map<String, String>? = null,
 )
 
 /**

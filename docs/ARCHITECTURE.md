@@ -22,8 +22,8 @@
 | 세션 AI 바꾸기 (머리줄 마크) | 창 `ui/FolderMainPickerDialog.kt` 재사용, 적용 `MainScreen` `changeSessionAi`(폴더 메인 AI 선택도 같이 씀). 웹·CLI 로 바꾸면 `AgentSession.carryTranscript` → 다음 전송에 `chat/HandoffText.kt` `carryBlock` 원문(일반 `ChatRunner`), 답을 받으면 끔 | 유지 | - |
 | 상단 세션 목록 위치(선택된 카드 보이기·순서가 바뀌어도 자리 고정) | 순수 함수 `ui/TabScroll.kt`(`selectedNavKey`·`tabCardFullyVisible`·`scrollTargetForSelected`·`pinnedScrollAfterReorder`), 화면 연결 `MainScreen` 상단 줄(`LaunchedEffect`+`SideEffect`). 키에 세션 상태를 넣지 않음 | 유지 | - |
 | 취소를 삼키지 않는 비동기 호출 감싸기 | `chat/SafeSuspend.kt` `suspendRunCatching`(`runCatching` 과 같되 CancellationException 은 다시 던짐). 오케·채팅의 설정·규칙·위키 호출에 씀 | 유지 | - |
-| 앱을 켠 직후 여는 창(폴더 메인창 복원) | 순수 함수 `ui/FolderTabSync.kt` `startupFolderKey`(저장된 폴더 키가 오케면 그 메인창, 아니면 세션 화면에 실제로 보일 세션(저장된 선택, 없거나 안 보이면 첫 세션)이 오케 폴더의 메인·서브면 그 메인창). 저장 `data/WorkspaceStore.kt` `loadActiveFolderKey`·`saveActiveFolderKey`, 화면 `MainScreen` 의 `activeFolderKey` 초기값과 저장 효과 | 유지 | - |
-| 알림을 눌렀을 때 여는 창 | 순수 함수 `ui/FolderTabSync.kt` `notificationFolderKey`(폴더 메인·오케 서브 알림은 그 폴더 메인창, 버튼 답은 그 세션으로 보냄), 화면 `MainScreen.applyNotificationAction`. 다시 만들어진 화면은 예전 알림 인텐트를 다시 처리하지 않음(`MainActivity.onCreate`) | 유지 | - |
+| 앱을 켠 직후 여는 창(폴더 메인창 복원) | 순수 함수 `ui/FolderTabSync.kt` `startupFolderKey`(저장된 폴더 키나 저장된 선택(메인 자신)이 오케 메인이면 그 메인창, 아니면 세션 화면). 저장 `data/WorkspaceStore.kt` `loadActiveFolderKey`·`saveActiveFolderKey`, 화면 `MainScreen` 의 `activeFolderKey` 초기값과 저장 효과 | 유지 | - |
+| 알림을 눌렀을 때 여는 창 | 순수 함수 `ui/FolderTabSync.kt` `notificationFolderKey`(폴더 메인 알림만 그 폴더 메인창, 그 밖은 그 세션, 버튼 답은 그 세션으로 보냄), 화면 `MainScreen.applyNotificationAction`. 다시 만들어진 화면은 예전 알림 인텐트를 다시 처리하지 않음(`MainActivity.onCreate`) | 유지 | - |
 | 멈춤·중단 안내 문구 판정 | `model/InterruptedMessages.kt` `stoppedNotices`·`isStoppedNotice` | 유지 | - |
 | 작업 중 표시(폴더 묶음) | 폴더 묶음 마크 `ui/SessionBadgeKind.kt` `folderGroupKinds`(작업 중이 있으면 새 결과 초록 안 올림), 묶음 입력에 메인 포함 `MainScreen` `FolderStatusBadge(… + 메인이 작업 중이면)`. 오케 폴더 탭은 `SessionStatusBadge.kt` `OrchFolderStatusBadge`, 보드 표시는 `ui/OrchV2BoardPanel.kt` | 유지 | - |
 | 한도 초과 문구 판정·리셋 시각 | 판정 `model/FailureKind.kt`(`limitNoticeOf`·`LIMIT_WAIT`), 리셋 시각 해석 순수 함수 `model/LimitReset.kt` `limitResumeAt`(약어 시간대·요일·지난 시각 다음 날·여유 90초, 해석 못 하면 null). 자동 재개는 지금 없음 | 유지 | - |
@@ -31,7 +31,7 @@
 | 세션 마크 종류 판정 (진행·오류·질문·완료 새 결과·쉼) | 순수 함수 `ui/SessionBadgeKind.kt` `sessionBadgeKind` 를 세션 마크와 폴더 묶음 마크가 같이 씀. 끝난 답을 '새 결과'로 남길지는 `ChatEnv` 의 `isSessionInView`(그 세션을 보고 있고 앱이 켜져 있고 폴더 본문이 아님) | 유지 | - |
 | 실패 종류 판정 | `model/FailureKind.kt` `classifyFailure`(사용자 조치 필요가 우선, 애매하면 사용자 조치). | 유지 | - |
 | 폴더/오케 구분 (메인 있으면 오케) | 판정 `ui/FolderTabSync.kt` `isFolderOrch`, 아이콘·메인 없는 메인창 `ui/FolderMainPending.kt` | 유지 | - |
-| 폴더 탭 펼침 ↔ 본문 세션 맞추기 (오케 폴더는 펼치지 않음, 서브는 흐름도에서 엶) | `ui/FolderTabSync.kt`(`folderBodyTarget`, `syncedExpandedFolder`, `visibleExpandedFolder`), 서브 화면 '← 메인'·질문 바로가기 `ui/FolderMainPending.kt`, 화면 연결은 `ui/MainScreen.kt` 의 `showFolderBody`·`clickFolder` | 유지 | - |
+| 폴더 탭 펼침 ↔ 본문 세션 맞추기 (세션은 같은 폴더여도 합치지 않음. 오케 폴더는 메인창 카드만 따로 둠: `model/ProjectSession.kt` `groupSessionsByFolder`) | `ui/FolderTabSync.kt`(`folderBodyTarget`, `syncedExpandedFolder`, `visibleExpandedFolder`), 질문 바로가기 `ui/FolderMainPending.kt`, 화면 연결은 `ui/MainScreen.kt` 의 `showFolderBody`·`clickFolder` | 유지 | - |
 | 세션 삭제 정리 | `ui/MainScreen.kt` `deleteSession` 이 실행 중이면 `ChatRunner.cancelSessionTask` 후 `ChatRunState.forgetSession`(작업 취소·세션별 상태 비움). 폴더 메인이면 v2 열린 작업도 `cancelAll` | 유지 | - |
 | 예상 밖 예외 | `ChatRunner`(일반 전송) 실행 코루틴이 취소는 다시 던지고 그 밖의 예외는 잡아 전송 중 표시를 풀고 `internalErrorText`(예외 종류 이름만, 메시지 미포함) 오류를 남김 | 유지 | - |
 | 세션 전달 (요약 → 다른 세션에 전달, 원래 대화 유지) | `chat/HandoffRunner.kt`, `chat/HandoffText.kt`, 창은 새 세션 창 + `ui/TransferUi.kt` | 유지 | - |
