@@ -124,7 +124,6 @@ import java.util.UUID
 @Composable
 internal fun NewSessionDialog(
     enabledConnections: List<AiConnection>,
-    hasWorkDir: Boolean,
     defaultWorkDir: String = "",
     defaultIndex: Int,
     onDismiss: () -> Unit,
@@ -134,12 +133,11 @@ internal fun NewSessionDialog(
     onPickExisting: (AiConnection, com.mbta.app.model.ExternalSessionItem) -> Unit = { _, _ -> },
     /** 세션 전달로 열면 열린 세션 / 새 세션 탭과 전달 방식이 붙음 */
     transfer: TransferUi? = null,
-    onCreate: (title: String, connectionId: String, useWorktree: Boolean, customWorkDir: String, geminiTask: Boolean, isOrch: Boolean) -> Unit
+    onCreate: (title: String, connectionId: String, customWorkDir: String, geminiTask: Boolean, isOrch: Boolean) -> Unit
 ) {
     var title by remember { mutableStateOf("세션 $defaultIndex") }
     var selectedConnId by remember { mutableStateOf(enabledConnections.firstOrNull()?.id) }
     val mainConn = enabledConnections.find { it.id == selectedConnId }
-    var useWorktree by remember { mutableStateOf(false) }
     var isOrchMode by remember { mutableStateOf(false) }
     var pickerConn by remember { mutableStateOf<AiConnection?>(null) }
     var selectedExisting by remember { mutableStateOf<Pair<AiConnection, com.mbta.app.model.ExternalSessionItem>?>(null) }
@@ -350,19 +348,6 @@ internal fun NewSessionDialog(
                         )
                     }
 
-                    if (!isOrchMode && hasWorkDir) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("Git Worktree 분리", fontSize = 12.sp)
-                            androidx.compose.material3.Switch(
-                                checked = useWorktree,
-                                onCheckedChange = { useWorktree = it }
-                            )
-                        }
-                    }
                 }
             }
     }
@@ -376,7 +361,7 @@ internal fun NewSessionDialog(
     fun doCreate() {
         selectedConnId?.let { id ->
                 onCreate(
-                    title.trim().ifEmpty { "세션 $defaultIndex" }, id, !isOrchMode && useWorktree,
+                    title.trim().ifEmpty { "세션 $defaultIndex" }, id,
                     if (isOrchMode || offersBridgeDir) bridgeWorkDir else "",
                     !isOrchMode && offersGeminiTask && geminiTask,
                     transfer == null && isOrchMode

@@ -2755,7 +2755,6 @@ fun MainScreen(
             webDiagnostics = webDiagnostics,
             onPickExisting = handlePickExisting,
             enabledConnections = enabledConnections,
-            hasWorkDir = defaultDirForNew.isNotBlank(),
             defaultWorkDir = defaultDirForNew,
             defaultIndex = validProjectSessions.size + 1,
             transfer = pendingTransfer?.let { pending ->
@@ -2779,7 +2778,7 @@ fun MainScreen(
                 showNewSessionDialog = false
                 showSettings = true
             },
-            onCreate = { title, connId, useWorktree, customWorkDir, geminiTask, isOrch ->
+            onCreate = { title, connId, customWorkDir, geminiTask, isOrch ->
                 val conn = enabledConnections.find { it.id == connId } ?: return@NewSessionDialog
                 if (isOrch) {
                     val normDir = normalizedFolderKey(customWorkDir)
@@ -2798,15 +2797,11 @@ fun MainScreen(
                 showNewSessionDialog = false
                 scope.launch {
                     val baseDir = normalizedFolderKey(customWorkDir)
-                    val wtPath = if (useWorktree && baseDir.isNotBlank()) {
-                        WorkspaceClient.createWorktree(baseDir, title) ?: ""
-                    } else ""
                     val newSess = AgentSession(
                         id = "sess_${UUID.randomUUID()}",
                         title = title,
                         connectionId = conn.id,
-                        workDir = baseDir,
-                        worktreePath = wtPath
+                        workDir = baseDir
                     )
                     if (geminiTask) com.mbta.app.data.AppPrefs.setGeminiTaskSession(context, newSess.id, true)
                     if (conn.usesHiddenWebBridge()) {
