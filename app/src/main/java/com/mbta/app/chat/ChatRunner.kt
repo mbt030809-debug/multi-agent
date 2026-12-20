@@ -61,7 +61,8 @@ class ChatRunner(
     private suspend fun interrupt(sessionId: String, conn: AiConnection, textRaw: String, text: String) {
         val session = repo.sessions.find { it.id == sessionId } ?: return
         val run = state.liveWebRuns[sessionId]
-        if (state.sendingMap[sessionId] == true && run != null && !text.startsWith("@")) {
+        val switched = state.runningSends[sessionId]?.let { it.sessionConnId != session.connectionId } == true
+        if (state.sendingMap[sessionId] == true && run != null && !switched && !text.startsWith("@")) {
             // 질문 중에는 끼워넣지 않고 보관. 답은 질문창에서만
             if (state.webQuestionMap[sessionId] != null) {
                 hold(sessionId, textRaw)
@@ -96,13 +97,14 @@ class ChatRunner(
             return
         }
         val job = state.activeJobs[sessionId]
+        val running = runningConn(sessionId, job, conn)
         val bridgeCancel = cancelSessionTask(session, conn, drainQueue = false, replaced = true)
         // 중지가 끝나기 전에는 다른 전송이 끼어들지 않게 함 (늦게 도착한 중지가 새 글까지 끊지 않도록)
         state.sendingMap[sessionId] = true
         val waiter = scope.launch {
             job?.join()
             bridgeCancel?.join()
-            if (conn.usesHiddenWebBridge()) delay(env.webCancelDelayMs)
+            if (running.usesHiddenWebBridge()) delay(env.webCancelDelayMs)
         }
         state.pendingSendNow[sessionId] = waiter
         waiter.join()
@@ -119,8 +121,17 @@ class ChatRunner(
         }
         state.sendingMap[sessionId] = false
         val latest = repo.sessions.find { it.id == sessionId } ?: return
-        sendInternal(latest, conn, textRaw, afterQueue = false, directMain = directMain)
+        sendInternal(latest, selectedConn(sessionId, conn), textRaw, afterQueue = false, directMain = directMain)
     }
+
+    /** 세션에 지금 골라 둔 AI. 이어 보내는 글은 앞 전송이 쓰던 AI 가 아니라 이것으로 보냄 */
+    private fun selectedConn(sessionId: String, fallback: AiConnection): AiConnection =
+        repo.sessions.find { it.id == sessionId }
+            ?.let { s -> env.enabledConnections().find { it.id == s.connectionId } } ?: fallback
+
+    /** [job] 이 실제로 쓰고 있는 AI (답변 중에 AI 를 바꿨으면 [fallback] 과 다름) */
+    private fun runningConn(sessionId: String, job: Job?, fallback: AiConnection): AiConnection =
+        state.runningSends[sessionId]?.takeIf { it.job === job }?.conn ?: fallback
 
     /** 세션에 메시지 한 개를 보냄. 전송 중이면 대기열에 넣고, 쉬는 중이어도 대기열이 남아 있으면 그 뒤에 서고 맨 앞 글부터 보냄 */
     fun send(session: AgentSession, conn: AiConnection, textRaw: String) = sendInternal(session, conn, textRaw, afterQueue = true)
@@ -435,7 +446,7 @@ class ChatRunner(
             scope.launch {
                 val found = suspendRunCatching { env.wikiSearch(query) }.getOrDefault("")
                 // 조회 결과는 이번 턴의 이어짐이므로 대기열보다 먼저
-                repo.sessions.find { it.id == session.id }?.let { sendInternal(it, conn, WikiLookup.followUp(query, found), afterQueue = false) }
+                repo.sessions.find { it.id == session.id }?.let { sendInternal(it, selectedConn(it.id, conn), WikiLookup.followUp(query, found), afterQueue = false) }
             }
             return true
         }
@@ -447,23 +458,32 @@ class ChatRunner(
             val nextPrompt = queued.first()
             setQueue(session.id, queued.drop(1))
             val latestSess = repo.sessions.find { it.id == session.id }
-            if (latestSess != null) sendInternal(latestSess, conn, nextPrompt, afterQueue = false)
+            if (latestSess != null) sendInternal(latestSess, selectedConn(session.id, conn), nextPrompt, afterQueue = false)
         }
+
+        /** 답을 받는 사이 세션의 AI 를 바꿨는지. 바꿨으면 옛 AI 의 대화 주소·ID 를 저장하지 않고 다시 읽기도 하지 않음 */
+        fun aiChanged() = repo.sessions.find { it.id == session.id }?.let { it.connectionId != session.connectionId } == true
 
         fun finishWeb(reply: AgentReply) {
             val answer = afterSplit(reply.text)
             // 남은 한도 0% 에서 빈 답이 오면 한도 초과 안내(오류)로 표시
-            val error = reply.error ?: if (answer.isBlank() && isQuotaZero(targetConn, reply)) LIMIT_ZERO_NOTICE else null
+            val changed = aiChanged()
+            val error = reply.error ?: when {
+                answer.isNotBlank() -> null
+                isQuotaZero(targetConn, reply) -> LIMIT_ZERO_NOTICE
+                changed -> NO_REPLY_NOTICE
+                else -> null
+            }
             // 답을 못 받은 것(빈 답)은 완료가 아님: 오류 없이 비어 오면 '답 이어받는 중'으로 두고 다시 읽음
             val emptyAnswer = error == null && answer.isBlank()
-            val deferError = emptyAnswer || (error != null && classifyFailure(error) == FailureKind.AUTO_RETRY &&
-                (!env.isAppForeground() || env.currentActiveSessionId() != session.id))
+            val deferError = !changed && (emptyAnswer || (error != null && classifyFailure(error) == FailureKind.AUTO_RETRY &&
+                (!env.isAppForeground() || env.currentActiveSessionId() != session.id)))
             val content = reply.withWarnings(error ?: answer.ifBlank { "(응답 없음)" })
             repo.update { list ->
                 list.map { s ->
                     if (s.id == session.id) {
                         s.copy(
-                            webConversationUrl = reply.conversationUrl ?: s.webConversationUrl,
+                            webConversationUrl = if (s.connectionId == session.connectionId) reply.conversationUrl ?: s.webConversationUrl else s.webConversationUrl,
                             messages = if (s.messages.none { it.id == placeholderId }) {
                                 // 답 칸이 사라졌어도(복구·병합 등) 받은 답을 버리지 않고 대화 끝에 붙임
                                 s.messages + ChatMessage(
@@ -505,7 +525,7 @@ class ChatRunner(
         }
 
         fun finishDirect(reply: AgentReply) {
-            val rereadable = targetConn.kind == ConnectionKind.REMOTE_CONTROL
+            val rereadable = targetConn.kind == ConnectionKind.REMOTE_CONTROL && !aiChanged()
             // 답을 못 받은 것(빈 답)은 완료가 아님: 다시 읽을 수 있으면 '답 이어받는 중', 아니면 오류로 표시
             val emptyReply = reply.error == null && reply.text.isBlank()
             val limitZero = emptyReply && isQuotaZero(targetConn, reply)
@@ -542,7 +562,7 @@ class ChatRunner(
                         it.copy(
                             messages = updated,
                             pendingRequestId = if (deferError) it.pendingRequestId else "",
-                            cliSessionId = reply.cliSessionId.ifBlank { it.cliSessionId }
+                            cliSessionId = if (it.connectionId == session.connectionId) reply.cliSessionId.ifBlank { it.cliSessionId } else it.cliSessionId
                         )
                     } else it
                 }
@@ -631,7 +651,7 @@ class ChatRunner(
                         if (wikiHint.isNotEmpty() && (isWeb || isBridgeKind)) state.wikiHinted.add(session.id)
                         if (session.carryTranscript || fresh) {
                             repo.updateSession(session.id) {
-                                it.copy(
+                                if (it.connectionId != session.connectionId) it else it.copy(
                                     carryTranscript = if (session.carryTranscript) false else it.carryTranscript,
                                     freshConversation = if (fresh) false else it.freshConversation
                                 )
@@ -669,6 +689,7 @@ class ChatRunner(
                 }
             }
         }
+        state.activeJobs[session.id]?.let { state.runningSends[session.id] = RunningSend(it, targetConn, session.connectionId) }
     }
 
     /**
@@ -728,7 +749,8 @@ class ChatRunner(
             val error = reply.error
             // 브릿지에 닿지 못한 일시 실패만 답이 브릿지에 남아 있을 수 있으므로 요청 ID 를 남겨 다시 붙을 수 있게 함
             // (job not found·시간 초과·브릿지/CLI 실행 오류는 종료 처리해 CHECKING 영구 고착 방지)
-            val retryable = error != null && isTransientReattachError(error)
+            val changed = repo.sessions.find { it.id == session.id }?.let { it.connectionId != session.connectionId } == true
+            val retryable = !changed && error != null && isTransientReattachError(error)
             if (retryable) {
                 repo.update { list ->
                     list.map { s ->
@@ -764,7 +786,7 @@ class ChatRunner(
                 list.map { s ->
                     if (s.id != session.id) s else s.copy(
                         pendingRequestId = "",
-                        cliSessionId = reply.cliSessionId.ifBlank { s.cliSessionId },
+                        cliSessionId = if (s.connectionId == session.connectionId) reply.cliSessionId.ifBlank { s.cliSessionId } else s.cliSessionId,
                         messages = s.messages.map { m ->
                             if (m.id != placeholderId) m
                             else m.copy(content = shown, isError = error != null || emptyReply || limitNotice != null, inputTokens = reply.inputTokens, outputTokens = reply.outputTokens, timestamp = System.currentTimeMillis())
@@ -782,6 +804,7 @@ class ChatRunner(
             }
             sendNextInQueue(session.id, conn)
         }
+        state.activeJobs[session.id]?.let { state.runningSends[session.id] = RunningSend(it, conn, session.connectionId) }
     }
 
     /** 취소·세션 전달 뒤 대기열의 다음 항목을 이어서 보냄 (이미 다른 전송이 시작됐으면 그 전송이 끝날 때 처리) */
@@ -791,7 +814,7 @@ class ChatRunner(
         val next = q.firstOrNull() ?: return
         setQueue(sessionId, q.drop(1))
         val latest = repo.sessions.find { it.id == sessionId } ?: return
-        sendInternal(latest, conn, next, afterQueue = false)
+        sendInternal(latest, selectedConn(sessionId, conn), next, afterQueue = false)
     }
 
     /**
@@ -823,12 +846,13 @@ class ChatRunner(
         state.liveWebRuns.remove(session.id)
         var bridgeCancel: Job? = null
         val cancelledJob = state.activeJobs.remove(session.id)
+        val running = runningConn(session.id, cancelledJob, conn)
         cancelledJob?.cancel()
         state.sendingMap[session.id] = false
-        if (conn.usesHiddenWebBridge()) {
-            val cancelKey = webSessionKey(conn.id, session.id)
+        if (running.usesHiddenWebBridge()) {
+            val cancelKey = webSessionKey(running.id, session.id)
             env.cancelWebRequest(cancelKey)
-        } else if (conn.kind == ConnectionKind.REMOTE_CONTROL || conn.kind == ConnectionKind.TERMUX_CLI) {
+        } else if (running.kind == ConnectionKind.REMOTE_CONTROL || running.kind == ConnectionKind.TERMUX_CLI) {
             bridgeCancel = scope.launch { env.cancelBridgeSession(session.id) }
         }
         repo.update { list ->
@@ -851,7 +875,7 @@ class ChatRunner(
                 cancelledJob?.join()
                 // CLI 중지(Ctrl+C·프로세스 종료)가 끝나기 전에 보내면 늦게 온 중지가 새 턴을 끊음
                 bridgeCancel?.join()
-                if (conn.usesHiddenWebBridge()) delay(env.webCancelDelayMs)
+                if (running.usesHiddenWebBridge()) delay(env.webCancelDelayMs)
                 sendNextInQueue(session.id, conn)
             }
         }
@@ -864,7 +888,7 @@ class ChatRunner(
         val msg = cur.getOrNull(idx) ?: return
         setQueue(session.id, cur.filterIndexed { i, _ -> i != idx })
         if (state.sendingMap[session.id] != true) {
-            sendInternal(repo.sessions.find { it.id == session.id } ?: session, conn, msg, afterQueue = false)
+            sendInternal(repo.sessions.find { it.id == session.id } ?: session, selectedConn(session.id, conn), msg, afterQueue = false)
             return
         }
         val lock = state.sendNowLocks.getOrPut(session.id) { Mutex() }

@@ -11,6 +11,9 @@ internal class LiveWebRun(val webKey: String, val kind: ConnectionKind, val spli
 /**
  * 일반 대화 실행 상태 (화면이 살아 있는 동안 유지). 화면은 같은 인스턴스를 지역 이름으로 참조한다.
  */
+/** [job] 이 쓰는 연결 [conn] 과, 보낼 때 세션에 골라져 있던 연결 ID */
+internal class RunningSend(val job: Job, val conn: com.mbta.app.model.AiConnection, val sessionConnId: String)
+
 class ChatRunState {
     /** 질문 대기 서브 때문에 취합을 미룬 오케 라운드 (보관 id → 보관). 끝난 서브의 결과를 화면이 다시 그려도 잃지 않게 여기에 둠. 한 메인에 여러 라운드가 따로 보관될 수 있음 */
     val deferredRounds = mutableStateMapOf<String, DeferredRound>()
@@ -40,6 +43,8 @@ class ChatRunState {
 
     // ChatRunner 는 화면을 다시 그릴 때마다 새로 만들어지므로 전송 사이에 이어져야 하는 값은 여기에 둠
     internal val liveWebRuns = mutableMapOf<String, LiveWebRun>()
+    /** 실행 중인 전송이 쓰는 AI. 답변 중에 AI 를 바꿔도 정지·끼워넣기는 이 값을 기준으로 함 */
+    internal val runningSends = mutableMapOf<String, RunningSend>()
     /** 웹 세션에 전역 지침을 이미 주입한 세션 ID (첫 턴 1회만 주입) */
     internal val globalRulesSent = mutableSetOf<String>()
     /** 위키 표식 안내를 이미 보낸 세션 (웹·브릿지 세션은 대화가 이어지므로 앱을 켠 뒤 한 번이면 됨) */
@@ -78,6 +83,7 @@ class ChatRunState {
         webActivityMap.remove(id)
         unreadDoneSessions.remove(id)
         liveWebRuns.remove(id)
+        runningSends.remove(id)
         pendingSendNow.remove(id)?.cancel()
         compactingSince.remove(id)
         sendNowLocks.remove(id)

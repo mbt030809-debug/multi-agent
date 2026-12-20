@@ -65,8 +65,13 @@ const val MAX_WORKERS = 3
 /** 메인 세션의 메타 파일 키 (작업 id 와 겹치지 않는 이름) */
 const val MAIN_META_KEY = "_main"
 
+/** 기다려도 낫지 않는 설정 오류인지 판별 ("연결" 이 들어가도 일시 지연이 아님) */
+internal fun isConfigError(error: String): Boolean =
+    listOf("메인 연결이 없음", "지원하지 않는 연결", "Remote Control 오류 (405)").any { error.contains(it) }
+
 /** 네트워크 끊김·타임아웃 등 일시 응답 지연 오류인지 판별 (오류 사유 대신 앱 복귀 시 재시도) */
 internal fun isTransientDelayError(error: String): Boolean {
+    if (isConfigError(error)) return false
     val msg = error.lowercase()
     if (msg.contains("job not found")) return false
     return listOf(

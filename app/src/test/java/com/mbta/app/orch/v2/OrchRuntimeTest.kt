@@ -382,6 +382,98 @@ class OrchRuntimeTest {
     }
 
     @Test
+    fun mainLineIsKeptWhenFormatRetryHasTransportError(): Unit = runBlocking {
+        val main = FakeMain(ArrayDeque(listOf(
+            TurnResult("깨진 답", null, 1L, 1L, "m1"),
+            TurnResult("", "timeout", 0L, 0L, "m1"),
+            mainSay("다시 받았습니다"),
+        )))
+        val rig = Rig(main = main, delayWaitsMs = longArrayOf(200L))
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("그냥 안부 인사")
+        waitUntil { main.prompts.size == 2 }
+        waitUntil { rig.store.pending.any { it.contains("그냥 안부 인사") } }
+        waitUntil { "다시 받았습니다" in rig.host.assistant }
+        assertTrue(main.prompts[2].contains("그냥 안부 인사"))
+        rig.scope.cancel()
+    }
+
+    @Test
+    fun workerFormatRetryTransportErrorIsNotCountedAsFailure(): Unit = runBlocking {
+        val worker = FakeWorker(ArrayDeque(listOf(broken(), TurnResult("", "timeout", 0L, 0L, "c1"), done())))
+        val rig = Rig(worker = worker, delayWaitsMs = longArrayOf(200L))
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("/new 형식 재요청")
+        waitUntil { rt.dumpNow().any { it.startsWith("t1 done") } }
+        assertEquals(listOf(false, false, true), worker.reattachFlags.toList())
+        assertEquals(0, rt.boardSnapshot().tasks.getValue("t1").attempts)
+        rig.scope.cancel()
+    }
+
+    @Test
+    fun approvalLostByRestartIsReportedAndNotRunAgain(): Unit = runBlocking {
+        val ran = Collections.synchronizedList(ArrayList<String>())
+        val hang = object : ApprovedCommandRunner {
+            override suspend fun run(taskId: String, step: String): String {
+                ran.add(step)
+                return CompletableDeferred<String>().await()
+            }
+        }
+        val needApproval = TurnResult("""{"status":"need_approval","summary":"배포 전","step":"deploy"}""", null, 1L, 1L, "c1")
+        val first = Rig(
+            worker = FakeWorker(ArrayDeque(listOf(needApproval))),
+            main = FakeMain(ArrayDeque(listOf(mainSay("승인 필요"), mainSay("진행", """{"action":"approve","task_id":"t1","step_id":"deploy"}""")))),
+            approved = hang,
+        )
+        val rt = first.runtime()
+        rt.start()
+        rt.onUserMessage("/new 배포 시험")
+        waitUntil { first.main.prompts.any { it.contains("[워커 보고] t1 승인 필요") } }
+        rt.onUserMessage("승인해 줘")
+        waitUntil { ran.size == 1 }
+        first.scope.cancel()
+        // 같은 저장소로 새 런타임 (앱 재시작)
+        val again = Rig(store = first.store, approved = hang)
+        again.runtime().start()
+        waitUntil { again.worker.prompts.size == 1 }
+        assertTrue(again.worker.prompts[0].contains("결과 확인 불가"))
+        assertTrue(again.host.notices.any { it.contains("결과 확인 불가") })
+        assertEquals(listOf("deploy"), ran.toList())
+        again.scope.cancel()
+    }
+
+    @Test
+    fun missingMainConnectionIsNotDelayAndIsNoticedOnce(): Unit = runBlocking {
+        assertFalse(isTransientDelayError("메인 연결이 없음"))
+        assertTrue(isTransientDelayError("Remote Control 서버에 연결할 수 없습니다"))
+        val missing = TurnResult("", "메인 연결이 없음", 0L, 0L, "")
+        val rig = Rig(main = FakeMain(ArrayDeque(listOf(missing, missing, mainSay("연결됨")))))
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("그냥 안부 인사")
+        waitUntil { "연결됨" in rig.host.assistant }
+        assertEquals(1, rig.host.notices.count { it.contains("메인 설정 오류") })
+        rig.scope.cancel()
+    }
+
+    @Test
+    fun cancelAllDuringRetryWaitStopsRetry(): Unit = runBlocking {
+        val rig = Rig(main = FakeMain(ArrayDeque(listOf(failure()))), mainRetryDelaysMs = longArrayOf(200L))
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("그냥 안부 인사")
+        waitUntil { rig.main.prompts.size == 1 && !rt.uiBoardSnapshot().mainBusy && rt.isActive() }
+        rt.userCancelAll()
+        waitUntil { !rt.isActive() }
+        Thread.sleep(400)
+        assertEquals(1, rig.main.prompts.size)
+        assertTrue(rig.store.pending.isEmpty())
+        rig.scope.cancel()
+    }
+
+    @Test
     fun runningTaskIsReattachedAfterRestart(): Unit = runBlocking {
         val store = MemStore()
         store.appendInbox("t1", "작업 글")

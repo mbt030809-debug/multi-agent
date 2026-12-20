@@ -73,8 +73,10 @@ class ChatRunnerTest {
         var skills = mapOf<String, String>()
         override suspend fun fetchGlobalRules(): String = globalRules
         override suspend fun fetchSkillContent(name: String): String = skills[name].orEmpty()
-        override fun connectionList() = listOf(conn)
-        override fun enabledConnections() = listOf(conn)
+        /** 시험 중에 바꿔 고를 다른 AI */
+        var extra = emptyList<AiConnection>()
+        override fun connectionList() = listOf(conn) + extra
+        override fun enabledConnections() = listOf(conn) + extra
         override fun projectFor(session: AgentSession) = projects.getValue(session.projectId)
         override fun projectContextOn() = contextOn
         var activeId = "다른 세션"
@@ -1248,5 +1250,23 @@ class ChatRunnerTest {
         until { f.state.sendingMap["s"] == false }
         assertEquals(listOf("오케 지시"), v2Calls)
         assertEquals("둘째 답", f.session.messages.last().content)
+    }
+
+    @Test
+    fun aiChangedMidAnswerKeepsTheNewSettingAndQueueUsesIt() = runBlocking {
+        val other = bridge.copy(id = "b2", name = "다른 브릿지")
+        val f = Fixture(this, bridge)
+        f.env.extra = listOf(other)
+        f.runner.send(f.session, bridge, "첫 글")
+        until { f.direct.replies.size == 1 }
+        f.runner.send(f.session, bridge, "둘째 글")
+        f.repo.updateSession("s") { it.copy(connectionId = other.id, cliSessionId = "") }
+        f.direct.replies[0].complete(AgentReply("답", cliSessionId = "old-cli"))
+        until { f.direct.requests.size == 2 }
+        assertEquals("", f.session.cliSessionId)
+        assertEquals(other.id, f.direct.requests[1].connection.id)
+        f.direct.replies[1].complete(AgentReply("답2", cliSessionId = "new-cli"))
+        until { f.state.sendingMap["s"] == false }
+        assertEquals("new-cli", f.session.cliSessionId)
     }
 }

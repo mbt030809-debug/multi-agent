@@ -113,6 +113,8 @@ class OrchRuntime(
     /** 진단·테스트용 현재 보드 스냅샷 읽기 */
     fun boardSnapshot(): TaskBoard = board
     private var mainErrors = 0
+    /** 설정 오류를 이미 알렸음 (재시도마다 다시 알리지 않게) */
+    private var configErrorNoticed = false
     private val delayWaitCount = java.util.concurrent.atomic.AtomicInteger(0)
     @Volatile private var delayWaitJob: Job? = null
     private var mainCalls = 0
@@ -178,6 +180,7 @@ class OrchRuntime(
             }
         }
         if (events.isNotEmpty()) host.onStateChanged(folderId)
+        reportLostApprovals()
         val tasks = lock.withLock { board.tasks.values.sortedBy { numOf(it.id) } }
         for (t in tasks) {
             when (t.state) {
@@ -192,6 +195,25 @@ class OrchRuntime(
         startWorkers()
         if (lock.withLock { queueMain.isNotEmpty() }) flushLater()
         announceAnswer()
+    }
+
+    /**
+     * 승인 단계 실행 중에 앱이 꺼졌으면 결과 줄이 없음: 작업 inbox 와 알림에 남김. 단계는 다시 실행하지 않음.
+     * 결과를 기다리는 작업은 QUEUED 뿐이므로 다른 상태는 건드리지 않음 (끝난 작업을 되살리지 않게)
+     */
+    private suspend fun reportLostApprovals() {
+        val lost = lock.withLock {
+            board.tasks.values.filter { it.state == TaskState.QUEUED }.flatMap { t ->
+                val lines = store.inbox(t.id)
+                t.approvedSteps.mapNotNull { step ->
+                    val head = "승인됨(${t.id} $step)"
+                    if (lines.any { it.startsWith(head) }) return@mapNotNull null
+                    appendInboxLocked(t.id, "$head: 결과 확인 불가 — 실행 중에 앱이 꺼졌다. 이 단계를 다시 실행하지 말고 실행됐는지 확인하라. 확인할 수 없으면 need_user 로 물어라.")
+                    "$head: 결과 확인 불가 — 실행 중에 앱이 꺼졌습니다. 자동으로 다시 실행하지 않습니다"
+                }
+            }
+        }
+        for (text in lost) host.noticeError(folderId, text)
     }
 
     // ------------------------------------------------------------ 사용자 메시지 배분
@@ -320,14 +342,7 @@ class OrchRuntime(
             if (spend(taskId, plan.gen, turn, report)) return
             if (turn.error != null) {
                 if (isTransientDelayError(turn.error)) {
-                    // 응답 지연·일시 연결 끊김은 오류 사유로 처리하지 않고 간격을 늘려 가며 스스로 이어서 시도(없으면 앱을 다시 열 때 바로 시도)
-                    lock.withLock {
-                        if (board.tasks[taskId]?.state == TaskState.RUNNING) {
-                            pausedOnDelayTasks += taskId
-                        }
-                    }
-                    host.onStateChanged(folderId)
-                    scheduleDelayResume()
+                    pauseWorkerOnDelay(taskId)
                     return
                 }
                 failTask(taskId, plan.gen, "워커 실행 오류")
@@ -343,6 +358,12 @@ class OrchRuntime(
                 store.writeMeta(taskId, meta)
                 if (turn.error == null) report = parseWorkerReport(turn.text)
                 if (spend(taskId, plan.gen, turn, report)) return
+                // 재요청의 일시 오류는 첫 호출과 같이 보류 (실패로 세지 않음)
+                val retryError = turn.error
+                if (retryError != null && isTransientDelayError(retryError)) {
+                    pauseWorkerOnDelay(taskId)
+                    return
+                }
             }
             val rep = report
             if (rep == null) {
@@ -437,6 +458,15 @@ class OrchRuntime(
             startWorkers()
             announceAnswer()
         }
+    }
+
+    /** 응답 지연·일시 연결 끊김은 오류 사유로 처리하지 않고 간격을 늘려 가며 스스로 이어서 시도 (앱을 다시 열면 바로 시도) */
+    private suspend fun pauseWorkerOnDelay(taskId: String) {
+        lock.withLock {
+            if (board.tasks[taskId]?.state == TaskState.RUNNING) pausedOnDelayTasks += taskId
+        }
+        host.onStateChanged(folderId)
+        scheduleDelayResume()
     }
 
     /** 턴 준비: 상태 확인, 예산 확인, 안 읽은 줄 표시(cursor), 브리프 또는 재개 글 조립. 시작할 수 없으면 null */
@@ -704,36 +734,7 @@ class OrchRuntime(
             Triple(buildMainPrompt(lines, store.memory(), board.tasks.values.toList(), recent.toList(), fresh = mainCli.isBlank()), mainCli, mainNewConversation)
         }
         val first = main.turn(prompt, cli, startNew)
-        if (first.error != null) {
-            if (isTransientDelayError(first.error)) {
-                // 응답 지연은 오류 사유·알림으로 기록하지 않고 묶음을 보존한 채 앱을 열면(onAppResume) 다시 시도
-                lock.withLock {
-                    queueMain.addAll(0, batch)
-                    inflightMain = emptyList()
-                    mainPausedOnDelay = true
-                }
-                host.onStateChanged(folderId)
-                scheduleDelayResume()
-                return false
-            }
-            val errors = lock.withLock {
-                mainErrors += 1
-                queueMain.addAll(0, batch)
-                inflightMain = emptyList()
-                mainRetryScheduled = true
-                mainErrors
-            }
-            val d = mainRetryDelaysMs[(errors - 1).coerceIn(0, mainRetryDelaysMs.size - 1)]
-            mainRetryJob = scope.launch {
-                delay(d)
-                lock.withLock {
-                    mainRetryScheduled = false
-                    mainRetryJob = null
-                }
-                flushMain()
-            }
-            return false
-        }
+        first.error?.let { return holdMainBatch(batch, it) }
         var res = first
         var reply = parseMainReply(first.text)
         if (reply == null) {
@@ -742,10 +743,13 @@ class OrchRuntime(
                 buildMainPrompt(listOf("[형식 오류] ${diagnoseMainReply(first.text)}. JSON 객체 하나로만 다시 답하라.") + batch, store.memory(), board.tasks.values.toList(), recent.toList(), fresh = false) to mainCli
             }
             res = main.turn(again, c2)
+            // 재요청도 통신 오류면 첫 호출과 같이 묶음을 보류 (사용자 글을 버리지 않음)
+            res.error?.let { return holdMainBatch(batch, it) }
             reply = parseMainReply(res.text)
         }
         lock.withLock {
             mainErrors = 0
+            configErrorNoticed = false
             delayWaitCount.set(0)
             mainCalls += 1
             mainLastInput = res.inputTokens
@@ -795,6 +799,44 @@ class OrchRuntime(
                 true
             }
         }
+    }
+
+    /** 메인 호출 실패: 묶음을 되돌려 두고 나중에 다시. 설정 오류는 한 번 알림. 늘 false */
+    private suspend fun holdMainBatch(batch: List<String>, error: String): Boolean {
+        if (isTransientDelayError(error)) {
+            // 응답 지연은 오류 사유·알림으로 기록하지 않고 묶음을 보존한 채 앱을 열면(onAppResume) 다시 시도
+            lock.withLock {
+                queueMain.addAll(0, batch)
+                inflightMain = emptyList()
+                mainPausedOnDelay = true
+            }
+            host.onStateChanged(folderId)
+            scheduleDelayResume()
+            return false
+        }
+        var notify = false
+        val errors = lock.withLock {
+            mainErrors += 1
+            queueMain.addAll(0, batch)
+            inflightMain = emptyList()
+            mainRetryScheduled = true
+            if (isConfigError(error) && !configErrorNoticed) {
+                configErrorNoticed = true
+                notify = true
+            }
+            mainErrors
+        }
+        if (notify) host.noticeError(folderId, "메인 설정 오류: ${error.take(300)} — 설정을 확인해 주세요 (보낸 글은 보관됨)")
+        val d = mainRetryDelaysMs[(errors - 1).coerceIn(0, mainRetryDelaysMs.size - 1)]
+        mainRetryJob = scope.launch {
+            delay(d)
+            lock.withLock {
+                mainRetryScheduled = false
+                mainRetryJob = null
+            }
+            flushMain()
+        }
+        return false
     }
 
     /** 액션 검증과 실행을 한 번에 (잠금 안에서 접근 중간에 다른 배분이 끼지 않게) */
@@ -1030,6 +1072,7 @@ class OrchRuntime(
                 writeMainMetaLocked()
                 mainPausedOnDelay = false
                 mainRetryScheduled = false
+                configErrorNoticed = false
                 mainRetryJob?.cancel()
                 mainRetryJob = null
                 delayWaitJob?.cancel()

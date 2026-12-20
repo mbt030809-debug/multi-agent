@@ -915,7 +915,8 @@ fun MainScreen(
         if (conn != null && (chatState.sendingMap[session.id] == true || chatState.activeJobs.containsKey(session.id))) {
             chatRunner.cancelSessionTask(session, conn, drainQueue = false)
         }
-        if (session.isFolderMain && (isV2Busy(session) || orchV2Engine.uiBoardSnapshot(session.id)?.lanes.orEmpty().isNotEmpty())) {
+        // 재시도 대기만 남은 경우는 바쁨·작업 줄에 안 보이므로 폴더 메인은 늘 취소
+        if (session.isFolderMain) {
             cancelV2OpenTasks(session.id)
         }
         com.mbta.app.terminal.CliPtyBridge.forgetSession(session.id)
@@ -943,7 +944,8 @@ fun MainScreen(
         if (conn != null && (chatState.sendingMap[session.id] == true || chatState.activeJobs.containsKey(session.id))) {
             chatRunner.cancelSessionTask(session, conn, drainQueue = false)
         }
-        if (session.isFolderMain && (isV2Busy(session) || orchV2Engine.uiBoardSnapshot(session.id)?.lanes.orEmpty().isNotEmpty())) {
+        // 재시도 대기만 남은 경우는 바쁨·작업 줄에 안 보이므로 폴더 메인은 늘 취소
+        if (session.isFolderMain) {
             cancelV2OpenTasks(session.id)
         }
         forgetWebApplied(key)
@@ -2399,12 +2401,10 @@ fun MainScreen(
                         }
                     },
                     onChangeMainAi = {
-                        if (sendingMap[targetSess.id] == true || isV2Busy(targetSess)) showToast("답변이 끝난 뒤 바꿔 주세요", false)
-                        else mainPickerFolder = targetSess.groupFolderKey()
+                        mainPickerFolder = targetSess.groupFolderKey()
                     },
                     onChangeAi = {
-                        if (sendingMap[targetSess.id] == true || isV2Busy(targetSess)) showToast("답변이 끝난 뒤 바꿔 주세요", false)
-                        else aiPickerSessionId = targetSess.id
+                        aiPickerSessionId = targetSess.id
                     },
                     onCompactSession = { compactSession(targetSess.id) },
                     onCompactFolder = { compactFolderTeam(targetSess) },

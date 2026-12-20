@@ -10,9 +10,12 @@ import com.mbta.app.data.TaskMeta
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AiConnection
 import com.mbta.app.model.ConnectionKind
+import com.mbta.app.model.availableModelsFor
+import com.mbta.app.model.modelWithEffort
 import com.mbta.app.model.usesHiddenWebBridge
 import com.mbta.app.model.webSessionKey
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -36,6 +39,9 @@ private class GatewayWorkerPort(
     private val host: OrchV2Host,
     private val cancelBridge: suspend (String) -> Unit,
 ) : OrchWorkerPort {
+    /** 작업별로 지금 도는 워커가 실제로 쓴 연결: 취소할 때 웹 생성도 멈추려고 기억 */
+    private val running = ConcurrentHashMap<String, AiConnection>()
+
     override suspend fun turn(taskId: String, prompt: String, meta: TaskMeta, reattach: Boolean): TurnResult =
         turnWithContext(taskId, prompt, meta, reattach, trackName = "FAST", role = "")
 
@@ -53,6 +59,7 @@ private class GatewayWorkerPort(
             resolved.kind == ConnectionKind.REMOTE_CONTROL -> resolved.copy(permissionMode = "bypassPermissions")
             else -> resolved
         }
+        running[taskId] = conn
         val reply = gateway.ask(
             AgentRequest(
                 connection = conn,
@@ -72,7 +79,13 @@ private class GatewayWorkerPort(
         return TurnResult(reply.text, reply.error, reply.inputTokens, reply.outputTokens, reply.cliSessionId)
     }
 
-    override suspend fun cancel(taskId: String) = cancelBridge(workerSessionId(folderId, taskId))
+    override suspend fun cancel(taskId: String) {
+        val c = running[taskId]
+        if (c != null && c.usesHiddenWebBridge()) {
+            gateway.cancelWebRequest(webSessionKey(c.id, workerSessionId(folderId, taskId)))
+        }
+        cancelBridge(workerSessionId(folderId, taskId))
+    }
 }
 
 /**
@@ -104,7 +117,7 @@ private class GatewayApprovedRunner(
     }
 }
 
-/** 메인 창구: 폴더 메인이 쓰는 연결·모델 그대로 (새 연결 없음). [conn] 은 배분 때마다 최신 값으로 바뀐다 */
+/** 메인 창구: 매 턴 폴더 메인에 지금 골라 둔 연결·모델을 씀 (새 연결 없음). [conn] 은 그 값을 못 읽을 때만 씀 */
 private class GatewayMainPort(
     private val gateway: AgentGateway,
     private val folderId: String,
@@ -112,13 +125,18 @@ private class GatewayMainPort(
     private val cancelBridge: suspend (String) -> Unit,
 ) : OrchMainPort {
     @Volatile var conn: AiConnection? = null
+    /** 지금 도는 턴의 연결: 답변 중에 AI 를 바꿔도 정지는 이쪽을 멈춤 */
+    @Volatile private var running: AiConnection? = null
 
     override suspend fun turn(prompt: String, cliSessionId: String): TurnResult = turn(prompt, cliSessionId, false)
 
     override suspend fun turn(prompt: String, cliSessionId: String, newConversation: Boolean): TurnResult {
-        val c = conn ?: host.mainConnection(folderId)?.also { conn = it }
+        val base = host.mainConnection(folderId) ?: conn
             ?: return TurnResult("", "메인 연결이 없음", 0L, 0L, cliSessionId)
         val session = host.session(folderId) ?: return TurnResult("", "폴더 메인 세션이 없음", 0L, 0L, cliSessionId)
+        val c = if (session.selectedModel.isBlank()) base
+            else base.copy(model = modelWithEffort(session.selectedModel, session.selectedEffort, availableModelsFor(base)))
+        running = c
         val reply = gateway.ask(
             AgentRequest(
                 connection = c,
@@ -127,6 +145,9 @@ private class GatewayMainPort(
                 conversationUrl = session.webConversationUrl,
                 sessionId = folderId,
                 cliSessionId = cliSessionId,
+                webModel = session.selectedModel,
+                webEffort = session.selectedEffort,
+                effort = session.selectedEffort,
                 newConversation = newConversation,
                 // 새 대화는 저장된 작업 폴더도 지워지므로 폴더를 다시 넘김 (평소에는 빈 값 = 그 세션이 쓰던 폴더)
                 cwd = if (newConversation) session.effectiveWorkDir() else "",
@@ -142,12 +163,13 @@ private class GatewayMainPort(
             reply.inputTokens,
             reply.outputTokens,
             reply.cliSessionId,
-            reply.conversationUrl,
+            // 답을 받는 사이 AI 를 바꿨으면 옛 AI 의 대화 주소를 새 설정에 저장하지 않음
+            reply.conversationUrl.takeIf { host.mainConnection(folderId)?.id.let { id -> id == null || id == c.id } },
         )
     }
 
     override suspend fun cancel() {
-        val c = conn ?: host.mainConnection(folderId)
+        val c = running ?: conn ?: host.mainConnection(folderId)
         if (c != null && c.usesHiddenWebBridge()) {
             gateway.cancelWebRequest(webSessionKey(c.id, folderId))
         }

@@ -61,7 +61,6 @@ object CliPtyBridge {
         @Volatile var hasSyncedSlash: Boolean = false,
         /** 사용자가 `/` 명령으로 연 메뉴가 남아 있음 (다음 전송 전에 닫아도 되는 것) */
         @Volatile var menuFromSlash: Boolean = false,
-        @Volatile var cancelled: Boolean = false,
         /** 질문 패널에서 온 답. 완료 대기 루프가 가져가 CLI 에 전달 */
         @Volatile var questionReply: QuestionReply? = null
     )
@@ -75,6 +74,7 @@ object CliPtyBridge {
     private val ptys = ConcurrentHashMap<String, ManagedPty>()
     private val progressMap = ConcurrentHashMap<String, CopyOnWriteArrayList<String>>()
     private val bootLocks = ConcurrentHashMap<String, Mutex>()
+    private val cancels = TurnCancels()
 
     private const val PREFS = "mbta_cli_sessions"
     private const val DIALOG_WAIT_MS = 120_000L
@@ -497,6 +497,31 @@ object CliPtyBridge {
             forgetSession(sessionId)
             return@withContext DirectCliClient.CliResult(text = "대화를 새로 시작합니다.")
         }
+        // 취소 표는 boot 전에 받음: boot 중(PTY 가 없을 수 있음)에 누른 취소도 이 턴에 남음
+        val ticket = cancels.begin(sessionId)
+        try {
+            runTurn(ticket, sessionId, kind, trimmedPrompt, model, effort, cwd, skipPermissions, permissionMode, noShip, toolLog, resume)
+        } finally {
+            cancels.end(sessionId)
+        }
+    }
+
+    private suspend fun runTurn(
+        ticket: Long,
+        sessionId: String,
+        kind: String,
+        trimmedPrompt: String,
+        model: String,
+        effort: String,
+        cwd: String,
+        skipPermissions: Boolean,
+        permissionMode: String,
+        noShip: Boolean,
+        toolLog: Boolean,
+        resume: TurnMark?
+    ): DirectCliClient.CliResult = withContext(Dispatchers.IO) {
+        fun cancelled() = cancels.isCancelled(sessionId, ticket)
+        val cancelledResult = DirectCliClient.CliResult(error = com.mbta.app.model.InterruptedMessages.CANCELLED)
         // 실행 준비 중에 앱이 죽으면 앞 턴의 답이 이번 답으로 이어받아지므로 먼저 지움
         if (resume == null) prefs()?.edit()?.remove("turn:$sessionId")?.apply()
         // busy 를 실행 잠금 안에서 세워, 화면의 선행 실행이 그 사이 다른 설정(noShip 없음)으로 PTY 를 갈아치우지 않게 함
@@ -504,6 +529,10 @@ object CliPtyBridge {
         val started = bootLocks.getOrPut(sessionId) { Mutex() }.withLock {
             if (resume == null) booted = boot(sessionId, kind, cwd, model, effort, skipPermissions, permissionMode, noShip, allowResume = true)
             ptys[sessionId]?.also { if (booted.isSuccess) it.busy = true }
+        }
+        if (cancelled()) {
+            if (booted.isSuccess) started?.busy = false
+            return@withContext cancelledResult
         }
         if (booted.isFailure) {
             return@withContext DirectCliClient.CliResult(error = booted.exceptionOrNull()?.message ?: "TUI 실행 실패")
@@ -517,11 +546,17 @@ object CliPtyBridge {
 
         managed.mutex.withLock {
             managed.busy = true
-            managed.cancelled = false
+            // 앞 턴이 끝나기를 기다리던 중에 취소됨
+            if (cancelled()) {
+                managed.busy = false
+                progressMap.remove(sessionId)
+                return@withLock cancelledResult
+            }
             managed.questionReply = null
             withContext(Dispatchers.Main) { statusMap[sessionId] = "응답 생성 중..." }
             try {
-                if (resume == null && !clearDialogBeforeSend(sessionId, managed)) {
+                if (resume == null && !clearDialogBeforeSend(sessionId, managed, ::cancelled)) {
+                    if (cancelled()) return@withLock cancelledResult
                     return@withLock DirectCliClient.CliResult(
                         error = "CLI 가 선택을 기다리고 있어 글을 보내지 않았습니다. 선택 카드에서 고른 뒤 다시 보내 주세요. " +
                             "(권한 건너뛰기 동의 창이면 방패를 켠 CLI 세션에서 한 번 동의해야 합니다)"
@@ -541,6 +576,11 @@ object CliPtyBridge {
                     managed.hasSyncedSlash = false
                     writeRaw(managed.session, "\u0015")
                     delay(40)
+                    // 입력 직전 확인: 취소한 턴은 글을 넣지 않음
+                    if (cancelled()) {
+                        prefs()?.edit()?.remove("turn:$sessionId")?.apply()
+                        return@withLock cancelledResult
+                    }
                     typePrompt(managed.session, trimmedPrompt)
                 }
                 // 대화 기록을 남기는 CLI 는 기록에 글이 생겨야 받은 것
@@ -618,6 +658,7 @@ object CliPtyBridge {
                             hasRecords = false
                             doneSince = 0L
                             delay(300)
+                            if (cancelled()) break
                             typePrompt(managed.session, reply.text)
                         }
                         readLength = -1L
@@ -653,7 +694,7 @@ object CliPtyBridge {
                         progress.addAll(live)
                     }
 
-                    val question = turn.question?.takeIf { !managed.cancelled }
+                    val question = turn.question?.takeIf { !cancelled() }
                     if (question != null) {
                         withContext(Dispatchers.Main) {
                             questionMap[sessionId] = question
@@ -682,7 +723,7 @@ object CliPtyBridge {
                         withContext(Dispatchers.Main) { overlayMap.remove(sessionId) }
                     }
 
-                    if (managed.cancelled) {
+                    if (cancelled()) {
                         if (cancelledSince == 0L) cancelledSince = now
                         if (now - cancelledSince >= 1500L) break
                     }
@@ -694,7 +735,7 @@ object CliPtyBridge {
 
                     val ready = CliTuiParser.isPromptReady(screenLines)
                     // 엔터가 먹지 않아 글이 입력칸에 남았으면 엔터만 다시 누름
-                    if (recorded && !hasRecords && ready && enterRetries < 2 &&
+                    if (recorded && !hasRecords && ready && !cancelled() && enterRetries < 2 &&
                         now - sentAt >= RESEND_ENTER_MS * (enterRetries + 1) &&
                         CliTuiParser.isStillInInput(screenLines, trimmedPrompt)
                     ) {
@@ -723,7 +764,7 @@ object CliPtyBridge {
                 if (hasRecords) turn = ClaudeTranscript.parseTurn(finalLines)
                 // 받지 않은 글의 화면(시작 로고·이전 대화)을 답으로 저장하지 않음.
                 // 같은 폴더의 다른 기록이 그 사이 바뀌었으면 CLI 안에서 대화를 바꾼 것일 수 있어 화면을 읽음
-                if (recorded && !hasRecords && !managed.cancelled && !skipped && !otherTranscriptChanged(file, sentAt)) {
+                if (recorded && !hasRecords && !cancelled() && !skipped && !otherTranscriptChanged(file, sentAt)) {
                     writeRaw(managed.session, "\u0015")
                     return@withLock DirectCliClient.CliResult(error = "CLI 가 글을 받지 못했습니다. 다시 보내 주세요.")
                 }
@@ -752,7 +793,7 @@ object CliPtyBridge {
      * 글을 보내기 전에 화면에 남은 창을 정리. 폴더 신뢰 창은 통과, 사용자가 `/` 로 연 메뉴는 닫음.
      * 그 밖의 선택 창(권한 동의 등)은 앱이 대신 누르거나 닫지 않고 사용자를 기다림. 끝까지 남으면 false
      */
-    private suspend fun clearDialogBeforeSend(sessionId: String, managed: ManagedPty): Boolean {
+    private suspend fun clearDialogBeforeSend(sessionId: String, managed: ManagedPty, cancelled: () -> Boolean): Boolean {
         fun screenOverlay() = CliTuiParser.detectInteractiveOverlay(CliTuiParser.visibleScreenLines(managed.session.emulator))
         var overlay = screenOverlay()
         if (overlay != null && isFolderTrustOverlay(overlay) && autoTrusts(sessionId, managed.noShip) &&
@@ -771,7 +812,7 @@ object CliPtyBridge {
         }
         managed.menuFromSlash = false
         val waitStart = System.currentTimeMillis()
-        while (overlay != null && managed.session.isRunning && !managed.cancelled &&
+        while (overlay != null && managed.session.isRunning && !cancelled() &&
             System.currentTimeMillis() - waitStart < DIALOG_WAIT_MS
         ) {
             val shown = overlay
@@ -783,7 +824,7 @@ object CliPtyBridge {
             overlay = screenOverlay()
         }
         if (overlay == null) withContext(Dispatchers.Main) { overlayMap.remove(sessionId) }
-        return overlay == null && !managed.cancelled && managed.session.isRunning
+        return overlay == null && !cancelled() && managed.session.isRunning
     }
 
     /** 네이티브 오버레이 카드에서 방향키·Enter·Space·Esc 등을 누를 때 실제 TUI로 키를 전달하고 화면을 갱신한다. */
@@ -814,9 +855,10 @@ object CliPtyBridge {
     }
 
     fun cancelTurn(sessionId: String): Boolean {
-        val managed = ptys[sessionId] ?: return false
-        if (!managed.session.isRunning) return false
-        managed.cancelled = true
+        // PTY 가 아직 없어도(boot 중) 진행 중인 턴에는 취소를 남김
+        val pending = cancels.cancel(sessionId)
+        val managed = ptys[sessionId] ?: return pending
+        if (!managed.session.isRunning) return pending
         writeRaw(managed.session, TuiKey.CTRL_C.seq)
         return true
     }
@@ -968,4 +1010,40 @@ object CliPtyBridge {
         writeRaw(session, TuiKey.ENTER.seq)
         return true
     }
+}
+
+/**
+ * 세션별 CLI 턴 취소 표. 취소는 그때까지 시작한 턴에만 걸리고, 그 뒤에 시작한 턴에는 걸리지 않음.
+ * 턴마다 [begin] 으로 번호를 받고 끝나면 [end] 를 부름
+ */
+internal class TurnCancels {
+    private var seq = 0L
+    private val active = HashMap<String, Int>()
+    private val cancelledUpTo = HashMap<String, Long>()
+
+    @Synchronized
+    fun begin(sessionId: String): Long {
+        active[sessionId] = (active[sessionId] ?: 0) + 1
+        return ++seq
+    }
+
+    @Synchronized
+    fun end(sessionId: String) {
+        val left = (active[sessionId] ?: return) - 1
+        if (left > 0) active[sessionId] = left else {
+            active.remove(sessionId)
+            cancelledUpTo.remove(sessionId)
+        }
+    }
+
+    /** 취소할 턴이 있었으면 true */
+    @Synchronized
+    fun cancel(sessionId: String): Boolean {
+        if (sessionId !in active) return false
+        cancelledUpTo[sessionId] = seq
+        return true
+    }
+
+    @Synchronized
+    fun isCancelled(sessionId: String, ticket: Long): Boolean = ticket <= (cancelledUpTo[sessionId] ?: 0L)
 }
