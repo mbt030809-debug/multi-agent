@@ -79,6 +79,8 @@ object CliPtyBridge {
     private const val PREFS = "mbta_cli_sessions"
     private const val DIALOG_WAIT_MS = 120_000L
     private const val NO_RECORD_WAIT_MS = 10_000L
+    private const val BOOT_QUIET_MS = 800L
+    private const val RESEND_ENTER_MS = 3_000L
     private const val IDLE_LIMIT_MS = 900_000L
 
     /** 한 번 쓰고 버리는 내부 호출 (라우터 분류·압축·역할 요약). 대화를 저장하지 않고 끝나면 PTY 를 닫음 */
@@ -111,6 +113,9 @@ object CliPtyBridge {
             }
         }.getOrDefault(emptyList())
     }
+
+    private fun otherTranscriptChanged(file: File?, since: Long): Boolean =
+        file?.parentFile?.listFiles()?.any { it != file && it.name.endsWith(".jsonl") && it.lastModified() > since } == true
 
     /** 앱이 다시 시작된 뒤, 보내 둔 턴이 끝났으면 그 답. 다시 보내지 않음 */
     fun recoverTurn(sessionId: String): DirectCliClient.CliResult? {
@@ -364,7 +369,9 @@ object CliPtyBridge {
                 }
                 return@withContext Result.success(Unit)
             }
-            if (CliTuiParser.isPromptReady(lines)) {
+            // 이전 대화를 다시 그리는 중에도 입력 표시가 보이므로, 화면이 잠잠해진 뒤에 글을 보냄
+            val quiet = System.currentTimeMillis() - (managedRef?.lastUpdateMs ?: 0L) >= BOOT_QUIET_MS
+            if (quiet && CliTuiParser.isPromptReady(lines)) {
                 withContext(Dispatchers.Main) {
                     overlayMap.remove(sessionId)
                     statusMap[sessionId] = "TUI 대기"
@@ -482,7 +489,11 @@ object CliPtyBridge {
                 delay(40)
 
                 val isSlash = trimmedPrompt.startsWith("/")
+                val sentAt = System.currentTimeMillis()
                 typePrompt(managed.session, trimmedPrompt)
+                // 대화 기록을 남기는 CLI 는 기록에 글이 생겨야 받은 것
+                val recorded = managed.cliSessionId.isNotBlank() && !isSlash
+                var enterRetries = 0
 
                 // 슬래시 명령(/config, /model 등)은 인터랙티브 메뉴가 바로 열릴 수 있으므로 3회 폴링해 감지
                 if (isSlash) {
@@ -570,8 +581,10 @@ object CliPtyBridge {
                             readLength = length
                             idleSince = now
                             doneSince = 0L
-                            turn = ClaudeTranscript.parseTurn(linesAfter(file, offset))
-                            hasRecords = true
+                            val added = linesAfter(file, offset)
+                            turn = ClaudeTranscript.parseTurn(added)
+                            // 모드 같은 부가 기록만 생긴 것은 아직 받지 않은 것
+                            hasRecords = hasRecords || ClaudeTranscript.hasMessage(added)
                         }
                     }
 
@@ -628,6 +641,15 @@ object CliPtyBridge {
                     }
 
                     val ready = CliTuiParser.isPromptReady(screenLines)
+                    // 엔터가 먹지 않아 글이 입력칸에 남았으면 엔터만 다시 누름
+                    if (recorded && !hasRecords && ready && enterRetries < 2 &&
+                        now - sentAt >= RESEND_ENTER_MS * (enterRetries + 1) &&
+                        CliTuiParser.isStillInInput(screenLines, trimmedPrompt)
+                    ) {
+                        enterRetries++
+                        writeRaw(managed.session, "\r")
+                        continue
+                    }
                     if (ready && (sawActivity || now - startMs > 1200L)) {
                         if (stablePromptSince == 0L) stablePromptSince = now
                         // 기록이 있는 CLI 는 턴 종료를 기다림. 기록이 안 생기면(로컬 명령 등) 화면으로 끝냄
@@ -643,7 +665,16 @@ object CliPtyBridge {
                     if (now - idleSince >= IDLE_LIMIT_MS) break
                 }
 
-                if (hasRecords) turn = ClaudeTranscript.parseTurn(linesAfter(file, offset))
+                if (file == null && managed.cliSessionId.isNotBlank()) file = transcriptFile(managed.cliSessionId)
+                val finalLines = linesAfter(file, offset)
+                if (ClaudeTranscript.hasMessage(finalLines)) hasRecords = true
+                if (hasRecords) turn = ClaudeTranscript.parseTurn(finalLines)
+                // 받지 않은 글의 화면(시작 로고·이전 대화)을 답으로 저장하지 않음.
+                // 같은 폴더의 다른 기록이 그 사이 바뀌었으면 CLI 안에서 대화를 바꾼 것일 수 있어 화면을 읽음
+                if (recorded && !hasRecords && !managed.cancelled && !skipped && !otherTranscriptChanged(file, sentAt)) {
+                    writeRaw(managed.session, "\u0015")
+                    return@withLock DirectCliClient.CliResult(error = "CLI 가 글을 받지 못했습니다. 다시 보내 주세요.")
+                }
                 withContext(Dispatchers.Main) { statusMap[sessionId] = "TUI 대기" }
                 if (skipped) turn = turn.copy(text = joinText(turn.text, "(질문을 건너뛰었습니다.)"), isError = false)
                 if (turn.text.isNotBlank()) {

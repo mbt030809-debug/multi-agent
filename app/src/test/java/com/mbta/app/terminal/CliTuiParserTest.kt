@@ -49,6 +49,18 @@ class CliTuiParserTest {
     }
 
     @Test
+    fun isStillInInput_onlyLooksAtLastPromptLine() {
+        assertTrue(CliTuiParser.isStillInInput(listOf("❯ 연결 켰어, 시험해줘"), "연결 켰어, 시험해줘"))
+        assertFalse(CliTuiParser.isStillInInput(listOf("❯ 연결 켰어, 시험해줘", "● 답", "❯"), "연결 켰어, 시험해줘"))
+    }
+
+    @Test
+    fun hasMessage_ignoresStartupRecords() {
+        assertFalse(ClaudeTranscript.hasMessage(listOf("""{"type":"mode"}""", """{"type":"user","isMeta":true}""")))
+        assertTrue(ClaudeTranscript.hasMessage(listOf("""{"type":"user","message":{"content":"안녕"}}""")))
+    }
+
+    @Test
     fun extractTurnReply_stripsChromeAndPromptEcho() {
         val before = "╭──────╮\n│ ❯    │\n╰──────╯"
         val after = before + "\n❯ 안녕\n⠋ Thinking...\n⏺ 안녕하세요! 무엇을 도와드릴까요?\n? for shortcuts\n❯ "

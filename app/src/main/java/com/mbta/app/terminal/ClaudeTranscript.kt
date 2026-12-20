@@ -34,6 +34,17 @@ internal object ClaudeTranscript {
     private val localOutput = Regex("<local-command-stdout>([\\s\\S]*?)</local-command-stdout>")
     private val ansi = Regex("\u001b\\[[0-9;]*[A-Za-z]")
 
+    /** 사용자 글이나 답 기록이 있는지. CLI 를 켤 때 생기는 부가 기록(모드 등)은 세지 않음 */
+    fun hasMessage(lines: List<String>): Boolean = lines.any { line ->
+        val obj = runCatching { Json.parseToJsonElement(line) as? JsonObject }.getOrNull() ?: return@any false
+        if (obj.flag("isSidechain") || obj.flag("isMeta")) return@any false
+        when (obj.str("type")) {
+            "user", "assistant" -> true
+            "system" -> obj.str("subtype") == "local_command"
+            else -> false
+        }
+    }
+
     fun parseTurn(lines: List<String>): Turn {
         val log = mutableListOf<String>()
         val texts = mutableListOf<String>()

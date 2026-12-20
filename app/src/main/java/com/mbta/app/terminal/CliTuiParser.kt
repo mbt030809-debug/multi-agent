@@ -315,6 +315,14 @@ object CliTuiParser {
         }
     }
 
+    /** 화면의 마지막 입력 표시 줄에 보낸 글이 그대로 남아 있는지 (제출되지 않음) */
+    fun isStillInInput(lines: List<String>, prompt: String): Boolean {
+        val input = lines.map { stripBoxSides(it).trim() }.lastOrNull { it == "❯" || it.startsWith("❯ ") } ?: return false
+        val typed = input.removePrefix("❯").trim()
+        val head = prompt.trim().lineSequence().firstOrNull()?.trim().orEmpty().take(12)
+        return typed.startsWith("[Pasted text") || (head.isNotEmpty() && typed.startsWith(head))
+    }
+
     /** 실행 중 화면에서 스피너·도구 호출 진행 줄을 뽑아낸다. */
     fun extractLiveStatus(lines: List<String>): List<String> {
         return lines.map { stripBoxSides(it).trim() }
