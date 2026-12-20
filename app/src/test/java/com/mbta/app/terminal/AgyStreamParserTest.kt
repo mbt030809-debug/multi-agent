@@ -31,6 +31,23 @@ class AgyStreamParserTest {
     }
 
     @Test
+    fun buildArgs_auto모드는_위험플래그_대신_accept_edits를_쓴다() {
+        val args = AgyStreamParser.buildArgs(
+            binPath = "/bin/agy",
+            model = "gemini-4-neon-medium",
+            permissionMode = "auto"
+        )
+        assertEquals(
+            listOf(
+                "/bin/agy", "--output-format", "stream-json",
+                "--model", "gemini-4-neon-medium",
+                "--mode", "accept-edits"
+            ),
+            args
+        )
+    }
+
+    @Test
     fun buildArgs_모델에_effort가_없으면_별도_플래그를_붙인다() {
         val args = AgyStreamParser.buildArgs(
             binPath = "/bin/agy",

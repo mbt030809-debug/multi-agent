@@ -52,6 +52,30 @@ object TerminalManager {
     private const val MAX_UPLOAD_BYTES = 25L * 1024 * 1024
     private val UNSAFE_NAME_CHARS = Regex("[^A-Za-z0-9._가-힣-]")
 
+    /** 하단 보조 키(ESC/TAB/ENTER/방향키)와 CTRL·ALT·SHIFT 조합을 터미널 이스케이프 시퀀스로 변환한다. */
+    internal fun extraKeySequence(
+        key: String,
+        ctrl: Boolean = false,
+        alt: Boolean = false,
+        shift: Boolean = false
+    ): String {
+        val mod = 1 + (if (shift) 1 else 0) + (if (alt) 2 else 0) + (if (ctrl) 4 else 0)
+        return when (key) {
+            "ESC" -> "\u001B"
+            "TAB" -> if (shift) "\u001B[Z" else "\t"
+            "ENTER" -> when {
+                shift -> "\n"        // Ctrl+J (LF): Claude/Antigravity 줄바꿈, CSI u 미지원 에뮬레이터 안전
+                alt -> "\u001B\r"
+                else -> "\r"
+            }
+            "UP" -> if (mod > 1) "\u001B[1;${mod}A" else "\u001B[A"
+            "DOWN" -> if (mod > 1) "\u001B[1;${mod}B" else "\u001B[B"
+            "RIGHT" -> if (mod > 1) "\u001B[1;${mod}C" else "\u001B[C"
+            "LEFT" -> if (mod > 1) "\u001B[1;${mod}D" else "\u001B[D"
+            else -> ""
+        }
+    }
+
     /** 터미널 입력에 안전하게 넣을 업로드 파일명을 만든다 (공백·셸 메타문자 제거, 확장자 보정). */
     internal fun safeUploadName(displayName: String?, mimeType: String?): String {
         val raw = displayName?.trim().orEmpty()

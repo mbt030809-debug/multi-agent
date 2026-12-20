@@ -118,14 +118,14 @@ internal object AgyStreamParser {
             args.addAll(listOf("--conversation", conv))
         }
         when {
-            skipPermissions || permissionMode == "bypassPermissions" || permissionMode == "auto" -> {
-                // 안드로이드(Termux)에서는 --mode auto 의 사용자 네임스페이스 샌드박스가 실패하므로 직접 승인 생략만 넘김
+            skipPermissions || permissionMode == "bypassPermissions" -> {
                 args.add("--dangerously-skip-permissions")
             }
             permissionMode == "plan" -> {
                 args.addAll(listOf("--mode", "plan"))
             }
-            permissionMode == "acceptEdits" || permissionMode == "accept-edits" -> {
+            permissionMode == "auto" || permissionMode == "acceptEdits" || permissionMode == "accept-edits" -> {
+                // 안드로이드(Termux)에서는 --mode auto 샌드박스가 불가하므로 --mode accept-edits (+ 사용자 PreToolUse 가드)로 동작
                 args.addAll(listOf("--mode", "accept-edits"))
             }
         }

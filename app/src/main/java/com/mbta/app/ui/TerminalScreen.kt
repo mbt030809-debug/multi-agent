@@ -109,6 +109,7 @@ fun TerminalScreen(
     var fontSizeSp by remember { mutableFloatStateOf(13f) }
     var ctrlSticky by remember { mutableStateOf(false) }
     var altSticky by remember { mutableStateOf(false) }
+    var shiftSticky by remember { mutableStateOf(false) }
     var terminalViewRef by remember { mutableStateOf<TerminalView?>(null) }
     var uploadingFile by remember { mutableStateOf(false) }
 
@@ -512,7 +513,11 @@ fun TerminalScreen(
                                     return v
                                 }
 
-                                override fun readShiftKey(): Boolean = false
+                                override fun readShiftKey(): Boolean {
+                                    val v = shiftSticky
+                                    if (v) shiftSticky = false
+                                    return v
+                                }
                                 override fun readFnKey(): Boolean = false
 
                                 override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession): Boolean = false
@@ -568,14 +573,26 @@ fun TerminalScreen(
 
             HorizontalDivider(color = TerminalBorder)
 
-            // 하단 보조 키 바 (맨 왼쪽 고정 파일첨부 버튼 + ESC / TAB / CTRL / ALT / 방향키 / 붙여넣기)
+            // 하단 보조 키 바 (맨 왼쪽 고정 파일첨부 버튼 + ESC / TAB / CTRL / ALT / SHIFT / 방향키 / ENTER)
+            val sendExtra: (String) -> Unit = { key ->
+                val seq = TerminalManager.extraKeySequence(
+                    key = key,
+                    ctrl = ctrlSticky,
+                    alt = altSticky,
+                    shift = shiftSticky
+                )
+                if (ctrlSticky) ctrlSticky = false
+                if (altSticky) altSticky = false
+                if (shiftSticky) shiftSticky = false
+                if (seq.isNotEmpty()) TerminalManager.sendText(seq)
+            }
             CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(TerminalBarBg)
                     .padding(horizontal = 6.dp, vertical = 3.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Surface(
@@ -602,18 +619,19 @@ fun TerminalScreen(
                     modifier = Modifier
                         .weight(1f)
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    ExtraKey("ESC") { TerminalManager.sendText("\u001B") }
-                    ExtraKey("TAB") { TerminalManager.sendText("\t") }
+                    ExtraKey("ESC") { sendExtra("ESC") }
+                    ExtraKey("TAB") { sendExtra("TAB") }
                     ExtraKey("CTRL", active = ctrlSticky) { ctrlSticky = !ctrlSticky }
                     ExtraKey("ALT", active = altSticky) { altSticky = !altSticky }
-                    ExtraKey("←") { TerminalManager.sendText("\u001B[D") }
-                    ExtraKey("↓") { TerminalManager.sendText("\u001B[B") }
-                    ExtraKey("↑") { TerminalManager.sendText("\u001B[A") }
-                    ExtraKey("→") { TerminalManager.sendText("\u001B[C") }
-                    ExtraKey("붙여넣기") { TerminalManager.pasteFromClipboard(context) }
+                    ExtraKey("SHIFT", active = shiftSticky) { shiftSticky = !shiftSticky }
+                    ExtraKey("←") { sendExtra("LEFT") }
+                    ExtraKey("↓") { sendExtra("DOWN") }
+                    ExtraKey("↑") { sendExtra("UP") }
+                    ExtraKey("→") { sendExtra("RIGHT") }
+                    ExtraKey("ENTER") { sendExtra("ENTER") }
                 }
             }
             }
@@ -646,7 +664,7 @@ private fun ExtraKey(
         Box(
             modifier = Modifier
                 .height(28.dp)
-                .padding(horizontal = 9.dp),
+                .padding(horizontal = 8.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(

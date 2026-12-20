@@ -25,4 +25,22 @@ class TerminalManagerTest {
         assertFalse(out.contains('&'))
         assertEquals("rm_-rf__a_b.jpg", out)
     }
+
+    @Test
+    fun extraKeySequence_기본키와_SHIFT_ALT_CTRL_조합을_정확히_반환한다() {
+        assertEquals("\u001B", TerminalManager.extraKeySequence("ESC"))
+        assertEquals("\t", TerminalManager.extraKeySequence("TAB"))
+        assertEquals("\u001B[Z", TerminalManager.extraKeySequence("TAB", shift = true))
+        assertEquals("\r", TerminalManager.extraKeySequence("ENTER"))
+        assertEquals("\n", TerminalManager.extraKeySequence("ENTER", shift = true))
+        assertEquals("\u001B\r", TerminalManager.extraKeySequence("ENTER", alt = true))
+        assertEquals("\u001B[A", TerminalManager.extraKeySequence("UP"))
+        assertEquals("\u001B[B", TerminalManager.extraKeySequence("DOWN"))
+        assertEquals("\u001B[C", TerminalManager.extraKeySequence("RIGHT"))
+        assertEquals("\u001B[D", TerminalManager.extraKeySequence("LEFT"))
+        assertEquals("\u001B[1;2A", TerminalManager.extraKeySequence("UP", shift = true))
+        assertEquals("\u001B[1;2B", TerminalManager.extraKeySequence("DOWN", shift = true))
+        assertEquals("\u001B[1;5D", TerminalManager.extraKeySequence("LEFT", ctrl = true))
+        assertEquals("\u001B[1;6C", TerminalManager.extraKeySequence("RIGHT", ctrl = true, shift = true))
+    }
 }

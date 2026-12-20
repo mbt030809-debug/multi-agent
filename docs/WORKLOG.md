@@ -6,6 +6,18 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-21 (내장 터미널 하단 키 바에 SHIFT·ENTER 추가 및 붙여넣기 버튼 제거, 버전 그대로)
+
+- 변경(`TerminalScreen.kt`, `TerminalManager.kt`, `TerminalManagerTest.kt`): 하단 보조 키 바에서 `붙여넣기` 버튼을 제거(터미널 길게 누르기 붙여넣기는 유지)하고 `SHIFT`(토글)와 `ENTER` 버튼을 추가 (`[📎] | ESC | TAB | CTRL | ALT | SHIFT | ← | ↓ | ↑ | → | ENTER`)
+- 조합 키 지원(`extraKeySequence`, `readShiftKey`): `SHIFT+TAB`(`\u001B[Z`), `SHIFT+ENTER`(`\n` 줄바꿈), `ALT+ENTER`(`\u001B\r`), `SHIFT/ALT/CTRL+방향키`(`\u001B[1;mod[A-D]`), 소프트 키보드 1회성 `SHIFT` 입력 지원
+- 확인: JS·경계(131/131)·bridge(51/51) 로컬 시험 통과, Kotlin 컴파일(`TerminalManagerTest` 포함, CI 필요)·폰 확인 없음
+
+## 2026-12-21 (Antigravity `auto` 권한 모드에서 `--dangerously-skip-permissions` 제거 및 로컬 스마트 가드 적용, 버전 그대로)
+
+- 고침(`AgyStreamParser.kt`, `CliPtyBridge.kt`, `AgyStreamParserTest.kt`): Antigravity 연결의 `permissionMode == "auto"` 가 `--dangerously-skip-permissions` 를 자동으로 붙이던 것을 `--mode accept-edits` 로 변경 (`skipPermissions` 빨간 방패 또는 `bypassPermissions` 에서만 `--dangerously-skip-permissions` 유지)
+- 환경(저장소 밖): `~/.local/bin/ai_auto_guard.py` + `~/.gemini/config/hooks.json` + `~/.claude/settings.json` `PreToolUse` 가드(작업폴더 내부 무확인, 외부 쓰기만 확인, 파괴·비밀 차단) 및 `~/.local/bin/mbta-auto-trust.py` + `~/.bashrc`·`~/.profile` 폴더 신뢰 자동 등록 적용
+- 확인: 가드 단위 시험(`test_ai_auto_guard.py` 8/8)·JS/경계(131/131)·bridge(51/51) 통과, 실제 `claude -p` 및 `agy --output-format stream-json --mode accept-edits`에서 `$(ps -ef | wc -l)` 복합 명령이 `PreToolUse` 가드로 경고·팝업 없이 자동 실행됨 확인. Kotlin 컴파일(CI 필요)·앱 재설치 폰 확인 없음
+
 ## 2026-12-21 (내장 터미널 상단·하단 바 정리 및 채팅 입력창 여백 축소, 버전 그대로)
 
 - 삭제(`TerminalScreen.kt`): 터미널 상단 바의 `/sdcard` 바로가기·`A-`·`A+` 버튼(핀치 줌은 유지)과 하단 보조 키 바의 `Ctrl+C`·`/`·`-`·`|`·`~` 버튼 제거

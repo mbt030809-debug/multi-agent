@@ -991,10 +991,16 @@ object CliPtyBridge {
             "agy" -> {
                 val effModel = AgyStreamParser.normalizeModel(model)
                 if (effModel.isNotBlank()) args.addAll(listOf("--model", effModel))
-                if (skipPermissions || permissionMode == "auto") {
-                    args.addAll(listOf("--mode", "auto", "--dangerously-skip-permissions"))
-                } else if (permissionMode == "plan") {
-                    args.addAll(listOf("--mode", "plan"))
+                when {
+                    skipPermissions || permissionMode == "bypassPermissions" -> {
+                        args.addAll(listOf("--mode", "accept-edits", "--dangerously-skip-permissions"))
+                    }
+                    permissionMode == "plan" -> {
+                        args.addAll(listOf("--mode", "plan"))
+                    }
+                    permissionMode == "auto" || permissionMode == "acceptEdits" || permissionMode == "accept-edits" -> {
+                        args.addAll(listOf("--mode", "accept-edits"))
+                    }
                 }
             }
             "opencode" -> {
