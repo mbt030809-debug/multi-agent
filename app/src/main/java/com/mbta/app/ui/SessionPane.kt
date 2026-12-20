@@ -837,7 +837,7 @@ fun SessionPane(
                             } while (event.changes.any { it.pressed })
                         }
                     },
-                contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 3.dp, bottom = 6.dp + (if (sheetDragging) with(sheetDensity) { sheetStartPx[0].toDp() } else 0.dp)),
+                contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 3.dp, bottom = 2.dp + (if (sheetDragging) with(sheetDensity) { sheetStartPx[0].toDp() } else 0.dp)),
                 verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.Top)
             ) {
                 if (showStallInChat) {
@@ -2014,11 +2014,14 @@ fun SessionPane(
                 }
             }
             if (!questionPanelOpen) {
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.material3.LocalMinimumInteractiveComponentSize provides androidx.compose.ui.unit.Dp.Unspecified
+            ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surface)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -2076,7 +2079,7 @@ fun SessionPane(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
                                 contentAlignment = Alignment.CenterStart
                             ) {
                                 if (inputText.isEmpty()) {
@@ -2150,6 +2153,7 @@ fun SessionPane(
                         }
                     }
                 }
+            }
             }
             }
         }

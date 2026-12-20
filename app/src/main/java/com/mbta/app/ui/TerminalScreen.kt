@@ -34,7 +34,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.Button
@@ -42,11 +41,13 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -63,6 +64,7 @@ import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -201,17 +203,18 @@ fun TerminalScreen(
         Modifier.fillMaxSize().background(TerminalBg).statusBarsPadding().navigationBarsPadding().imePadding()
     }
     Column(modifier = rootMod) {
-        // 상단 바: 뒤로가기 · 탭 목록 · 새 탭 · 저장소 권한 / /sdcard · 글자 크기
+        // 상단 바: 뒤로가기 · 탭 목록 · 새 탭 · 저장소 권한 배지
+        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(TerminalBarBg)
-                .padding(horizontal = 6.dp, vertical = 4.dp),
+                .padding(horizontal = 6.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             if (!embedded) {
-                IconButton(onClick = onBack, modifier = Modifier.size(32.dp)) {
+                IconButton(onClick = onBack, modifier = Modifier.size(28.dp)) {
                     Icon(
                         Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "채팅으로 돌아가기",
@@ -245,7 +248,7 @@ fun TerminalScreen(
                             border = if (selected) BorderStroke(1.dp, TerminalBorder) else null
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
@@ -285,14 +288,14 @@ fun TerminalScreen(
                         onClick = { TerminalManager.createSession(context) },
                         shape = RoundedCornerShape(6.dp),
                         color = Color.Transparent,
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier.size(24.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 Icons.Default.Add,
                                 contentDescription = "새 터미널",
                                 tint = Color(0xFF8B949E),
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(15.dp)
                             )
                         }
                     }
@@ -307,7 +310,7 @@ fun TerminalScreen(
                 )
             }
 
-            // 저장소 권한 배지 또는 /sdcard 바로가기
+            // 저장소 권한 배지
             if (!hasStorage) {
                 Surface(
                     onClick = { TerminalBootstrap.openAllFilesAccessSettings(context) },
@@ -320,48 +323,11 @@ fun TerminalScreen(
                         color = Color(0xFFF2CC60),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                     )
                 }
-            } else if (installed) {
-                Surface(
-                    onClick = { TerminalManager.sendText("cd /sdcard && ls\n") },
-                    shape = RoundedCornerShape(6.dp),
-                    color = TerminalKeyBg,
-                    border = BorderStroke(1.dp, TerminalBorder)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.Folder,
-                            contentDescription = "/sdcard 이동",
-                            tint = Color(0xFF58A6FF),
-                            modifier = Modifier.size(12.dp)
-                        )
-                        Text(
-                            text = "/sdcard",
-                            color = Color(0xFFC9D1D9),
-                            fontSize = 10.sp,
-                            fontFamily = FontFamily.Monospace
-                        )
-                    }
-                }
             }
-
-            if (installed) {
-                // 폰트 크기 조절
-                SmallHeaderBtn("A-") {
-                    fontSizeSp = (fontSizeSp - 1f).coerceIn(9f, 24f)
-                    applyTextSize(terminalViewRef, fontSizeSp)
-                }
-                SmallHeaderBtn("A+") {
-                    fontSizeSp = (fontSizeSp + 1f).coerceIn(9f, 24f)
-                    applyTextSize(terminalViewRef, fontSizeSp)
-                }
-            }
+        }
         }
         HorizontalDivider(color = TerminalBorder)
 
@@ -602,12 +568,13 @@ fun TerminalScreen(
 
             HorizontalDivider(color = TerminalBorder)
 
-            // 하단 보조 키 바 (맨 왼쪽 고정 파일첨부 버튼 + ESC / TAB / CTRL / ALT / 기호 / 방향키 / 붙여넣기)
+            // 하단 보조 키 바 (맨 왼쪽 고정 파일첨부 버튼 + ESC / TAB / CTRL / ALT / 방향키 / 붙여넣기)
+            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(TerminalBarBg)
-                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -619,7 +586,7 @@ fun TerminalScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .height(30.dp)
+                            .height(28.dp)
                             .padding(horizontal = 8.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -642,17 +609,13 @@ fun TerminalScreen(
                     ExtraKey("TAB") { TerminalManager.sendText("\t") }
                     ExtraKey("CTRL", active = ctrlSticky) { ctrlSticky = !ctrlSticky }
                     ExtraKey("ALT", active = altSticky) { altSticky = !altSticky }
-                    ExtraKey("Ctrl+C") { TerminalManager.sendText("\u0003") }
-                    ExtraKey("/") { TerminalManager.sendText("/") }
-                    ExtraKey("-") { TerminalManager.sendText("-") }
-                    ExtraKey("|") { TerminalManager.sendText("|") }
-                    ExtraKey("~") { TerminalManager.sendText("~") }
                     ExtraKey("←") { TerminalManager.sendText("\u001B[D") }
                     ExtraKey("↓") { TerminalManager.sendText("\u001B[B") }
                     ExtraKey("↑") { TerminalManager.sendText("\u001B[A") }
                     ExtraKey("→") { TerminalManager.sendText("\u001B[C") }
                     ExtraKey("붙여넣기") { TerminalManager.pasteFromClipboard(context) }
                 }
+            }
             }
         }
     }
@@ -669,24 +632,6 @@ private fun applyTextSize(view: TerminalView?, sp: Float) {
 }
 
 @Composable
-private fun SmallHeaderBtn(label: String, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(5.dp),
-        color = TerminalKeyBg,
-        border = BorderStroke(1.dp, TerminalBorder)
-    ) {
-        Text(
-            text = label,
-            color = Color(0xFFC9D1D9),
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-        )
-    }
-}
-
-@Composable
 private fun ExtraKey(
     label: String,
     active: Boolean = false,
@@ -700,7 +645,7 @@ private fun ExtraKey(
     ) {
         Box(
             modifier = Modifier
-                .height(30.dp)
+                .height(28.dp)
                 .padding(horizontal = 9.dp),
             contentAlignment = Alignment.Center
         ) {
