@@ -40,9 +40,9 @@ class FolderGroupTest {
         val movedLeft = reorderSessionsByNavKey(movedRight, "s:4", "s:1")
         assertEquals(listOf("s:4", "s:1", "f:~/MbtA", "s:2", "s:3"), groupSessionsByFolder(movedLeft).map { it.key })
 
-        // 같은 폴더의 세션 하나만 옮기면 그 세션만 움직임
+        // 같은 폴더의 세션 하나만 옮기면 그 세션만 움직임 (메인창 카드는 그 폴더의 첫 세션 앞을 따라감)
         val movedOne = reorderSessionsByNavKey(movedLeft, "s:3", "s:4")
-        assertEquals(listOf("s:3", "s:4", "s:1", "f:~/MbtA", "s:2"), groupSessionsByFolder(movedOne).map { it.key })
+        assertEquals(listOf("f:~/MbtA", "s:3", "s:4", "s:1", "s:2"), groupSessionsByFolder(movedOne).map { it.key })
         assertEquals(list.map { it.id }.toSet(), movedOne.map { it.id }.toSet())
     }
 
