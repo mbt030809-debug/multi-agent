@@ -6,7 +6,14 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
-## 2026-12-20 (Antigravity CLI 구조화 전환·TUI 안전망·모델명/목록·WIKI+ 멀티라인 수정, 5fd0453, CI 성공 · 폰 확인함)
+## 2026-12-20 (오케 메인 Antigravity 전환 시 세션 ID 불일치·작업 폴더 폴백 수정, 버전 그대로)
+
+- 원인 1: Claude→Antigravity 로 전환한 폴더 메인(`mbta 메인창`)의 `tasks/_main.json` 에 예전 Claude 세션 ID(`3be64033-...`)가 남아 있을 때, `DirectCliClient.runAgyStream` 이 `agyBrainDir` 존재 여부를 확인하지 않고 그대로 `--conversation` 으로 넘겨 `conversation not found` 오류로 즉시 실패
+- 원인 2: `OrchV2Engine.turn` 이 `newConversation=false` 일 때 `cwd=""` 를 넘겨, 아직 `savedAgySession` 이 없는 폴더 메인에서 작업 폴더(`~/mbta`) 대신 홈(`~`)으로 실행됨
+- 고침: `AgyStreamParser.resolveResumeId` 를 추가해 `agyBrainDir` 에 실제로 존재하는 ID만 `--conversation` 으로 이어가도록 방어. `OrchV2Engine.turn` 이 항상 `session.effectiveWorkDir()` 를 넘기고 `DirectCliClient.runAgyStream` 도 `savedSession` 폴더 폴백을 지원
+- 확인: `AgyStreamParserTest.resolveResumeId_*` 추가. JS·경계·bridge 로컬 통과, CI 빌드 확인 예정, 폰 확인 없음
+
+## 2026-12-20 (Antigravity CLI 구조화 전환·TUI 안전망·모델명/목록·WIKI+ 멀티라인 수정, 5fd0453·3d3ff43, main 병합·CI 성공 · 폰 확인함)
 
 - 원인 1: `agy` 가 대화 기록 파일 대신 VT100 스크롤백(2000줄)의 0번 줄 단순 prefix 비교(`CliTuiParser.extractTurnReply`)에 의존해, 링 버퍼 밀림이나 TUI 리렌더링 시 과거 대화 전체가 답변으로 들어오고 120컬럼 강제 줄바꿈으로 A2UI·`[[WIKI+ ...]]` 가 깨짐
 - 원인 2: `agy` 는 `cliSessionId` 가 비어 650ms 완료 대기 + 미수신 차단 누락(`recorded == false`) 상태이고, `BRAILLE_SPINNERS`·`isActiveWorkingLine` 에 7점 스피너(`⣾⣽⣻⢿⡿⣟⣯⣷`)와 `esc to cancel` 이 빠져 대용량 붙여넣기·압축·장기 작업 중 조기 종료됨. 이때 `takeLast(60)` 폴백이 `Antigravity CLI` 시작 로고를 저장하거나 다음 턴에 이전 답이 합쳐짐

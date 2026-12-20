@@ -73,6 +73,55 @@ class AgyStreamParserTest {
     }
 
     @Test
+    fun resolveResumeId_다른_CLI_세션ID는_무시하고_유효한_agy_대화만_이어간다() {
+        val brainDirs = setOf("agy-valid-1", "agy-saved-2")
+        // Claude 세션 ID처럼 agy brain 디렉터리가 없는 ID는 무시하고 저장된 agy 대화로 폴백
+        assertEquals(
+            "agy-saved-2",
+            AgyStreamParser.resolveResumeId(
+                newConversation = false,
+                explicitCliSessionId = "claude-only-id",
+                savedAgy = "agy-saved-2" to "/home/mbta",
+                workDirPath = "/home/mbta",
+                hasBrainDir = { it in brainDirs }
+            )
+        )
+        // 저장된 agy 대화도 없으면 새 대화("")로 시작해 conversation not found 오류를 막음
+        assertEquals(
+            "",
+            AgyStreamParser.resolveResumeId(
+                newConversation = false,
+                explicitCliSessionId = "claude-only-id",
+                savedAgy = null,
+                workDirPath = "/home/mbta",
+                hasBrainDir = { it in brainDirs }
+            )
+        )
+        // 유효한 agy 대화 ID가 명시되면 그대로 이어감
+        assertEquals(
+            "agy-valid-1",
+            AgyStreamParser.resolveResumeId(
+                newConversation = false,
+                explicitCliSessionId = "agy-valid-1",
+                savedAgy = "agy-saved-2" to "/home/mbta",
+                workDirPath = "/home/mbta",
+                hasBrainDir = { it in brainDirs }
+            )
+        )
+        // newConversation 이면 항상 새 대화
+        assertEquals(
+            "",
+            AgyStreamParser.resolveResumeId(
+                newConversation = true,
+                explicitCliSessionId = "agy-valid-1",
+                savedAgy = "agy-saved-2" to "/home/mbta",
+                workDirPath = "/home/mbta",
+                hasBrainDir = { it in brainDirs }
+            )
+        )
+    }
+
+    @Test
     fun streamSession_도구로그와_최종답변과_턴별토큰을_분리해_파싱한다() {
         val session = AgyStreamParser.Session()
         val lines = listOf(

@@ -70,6 +70,27 @@ internal object AgyStreamParser {
         }
     }
 
+    /**
+     * `agy --conversation` 으로 이어갈 대화 ID를 결정한다.
+     * Claude→Antigravity 전환 등으로 다른 CLI의 세션 ID가 남아 있으면(`hasBrainDir == false`)
+     * 무시하고 저장된 agy 대화 또는 새 대화("")로 폴백해 `conversation not found` 오류를 막는다.
+     */
+    fun resolveResumeId(
+        newConversation: Boolean,
+        explicitCliSessionId: String,
+        savedAgy: Pair<String, String>?,
+        workDirPath: String,
+        hasBrainDir: (String) -> Boolean
+    ): String {
+        if (newConversation) return ""
+        val explicit = explicitCliSessionId.trim()
+        if (explicit.isNotBlank() && hasBrainDir(explicit)) return explicit
+        if (savedAgy != null && savedAgy.second == workDirPath && hasBrainDir(savedAgy.first)) {
+            return savedAgy.first
+        }
+        return ""
+    }
+
     /** `agy --output-format stream-json` 실행 인자 목록 (프롬프트는 stdin 으로 전달) */
     fun buildArgs(
         binPath: String,

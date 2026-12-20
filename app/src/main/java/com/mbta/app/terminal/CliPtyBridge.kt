@@ -90,7 +90,7 @@ object CliPtyBridge {
     private fun prefs() = appContext?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     /** 저장된 (대화 ID, 작업 폴더) */
-    private fun savedSession(sessionId: String): Pair<String, String>? =
+    internal fun savedSession(sessionId: String): Pair<String, String>? =
         prefs()?.getString(sessionId, null)?.split('\n', limit = 2)?.takeIf { it.size == 2 }?.let { it[0] to it[1] }
 
     /** 세션이 이어갈 (대화 ID, 작업 폴더) 저장값 */

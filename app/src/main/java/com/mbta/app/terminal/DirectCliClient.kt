@@ -343,18 +343,20 @@ object DirectCliClient {
                     activeStreamTurns[sessionId] = deferred
                     CliPtyBridge.clearTurnMark(sessionId)
                     val saved = CliPtyBridge.savedAgySession(sessionId)
-                    val workDir = if (cwd.isBlank() && saved != null && File(saved.second).isDirectory) {
-                        File(saved.second)
+                    val fallbackDir = (saved?.second ?: CliPtyBridge.savedSession(sessionId)?.second)
+                        ?.takeIf { it.isNotBlank() && File(it).isDirectory }
+                    val workDir = if (cwd.isBlank() && fallbackDir != null) {
+                        File(fallbackDir)
                     } else {
                         resolveWorkDir(ctx, cwd)
                     }
-                    val resumeId = when {
-                        newConversation -> ""
-                        cliSessionId.isNotBlank() -> cliSessionId.trim()
-                        saved != null && saved.second == workDir.absolutePath &&
-                            CliPtyBridge.agyBrainDir(ctx, saved.first).isDirectory -> saved.first
-                        else -> ""
-                    }
+                    val resumeId = AgyStreamParser.resolveResumeId(
+                        newConversation = newConversation,
+                        explicitCliSessionId = cliSessionId,
+                        savedAgy = saved,
+                        workDirPath = workDir.absolutePath,
+                        hasBrainDir = { id -> CliPtyBridge.agyBrainDir(ctx, id).isDirectory }
+                    )
                     val preOffset = if (resumeId.isNotBlank()) {
                         CliPtyBridge.agyTranscriptFile(resumeId)?.length() ?: 0L
                     } else 0L

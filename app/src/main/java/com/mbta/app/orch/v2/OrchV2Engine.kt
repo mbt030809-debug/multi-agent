@@ -153,8 +153,8 @@ private class GatewayMainPort(
                 webEffort = session.selectedEffort,
                 effort = session.selectedEffort,
                 newConversation = newConversation,
-                // 새 대화는 저장된 작업 폴더도 지워지므로 폴더를 다시 넘김 (평소에는 빈 값 = 그 세션이 쓰던 폴더)
-                cwd = if (newConversation) session.effectiveWorkDir() else "",
+                // 폴더 메인은 항상 해당 폴더 경로를 넘겨 다른 CLI(agy 등)로 전환한 첫 호출에서도 홈(~)으로 떨어지지 않게 함
+                cwd = session.effectiveWorkDir(),
                 systemPrompt = MAIN_SYSTEM_PROMPT,
                 noShip = false,
                 noShipTextRule = false,
