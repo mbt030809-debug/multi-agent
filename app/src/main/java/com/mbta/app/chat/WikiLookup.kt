@@ -17,7 +17,8 @@ object WikiLookup {
         "다른 페이지와 관계는 사실 안에 [[페이지]] 로 적는다."
     const val RESULT_TAG = "[위키 조회 결과"
     private val READ = Regex("""^\[\[WIKI:\s*(.{1,120}?)\s*]]$""", RegexOption.IGNORE_CASE)
-    private val WRITE = Regex("""^\[\[WIKI\+\s*(.+)]]$""", RegexOption.IGNORE_CASE)
+    private val WRITE_START = Regex("""(?:^|\n)[ \t`]*\[\[WIKI\+\s*""", RegexOption.IGNORE_CASE)
+    private val LINE_BREAK = Regex("""\s*\n\s*""")
     private val FACT_ID = Regex("""^f\d+$""", RegexOption.IGNORE_CASE)
 
     data class Record(val page: String, val fact: String, val source: String, val replaces: String = "")
@@ -30,16 +31,54 @@ object WikiLookup {
     fun query(answer: String): String? =
         READ.find(answer.trim().trim('`').trim())?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
 
-    /** 답 안의 기록 줄들. 페이지·사실·출처 중 하나라도 비면 뺌 */
-    fun records(answer: String): List<Record> = answer.lines().mapNotNull { line ->
-        val body = WRITE.find(line.trim().trim('`').trim())?.groupValues?.get(1) ?: return@mapNotNull null
-        val parts = splitOutsideLinks(body).map { it.trim() }.toMutableList()
-        val replaces = if (parts.size >= 4 && FACT_ID.matches(parts.last())) parts.removeAt(parts.size - 1) else ""
-        if (parts.size < 3) return@mapNotNull null
-        val page = parts.first()
-        val source = parts.last()
-        val fact = parts.subList(1, parts.size - 1).joinToString(" / ")
-        if (page.isBlank() || fact.isBlank() || source.isBlank()) null else Record(page, fact, source, replaces)
+    /** 답 안의 기록 줄들(여러 줄로 나뉜 블록 포함). 페이지·사실·출처 중 하나라도 비면 뺌 */
+    fun records(answer: String): List<Record> {
+        val text = answer.replace("\r\n", "\n")
+        val out = mutableListOf<Record>()
+        var searchFrom = 0
+        while (searchFrom < text.length) {
+            val m = WRITE_START.find(text, searchFrom) ?: break
+            val bodyStart = m.range.last + 1
+            var i = bodyStart
+            var depth = 1
+            var endIdx = -1
+            while (i < text.length) {
+                if (text.startsWith("\n\n", i)) break
+                when {
+                    text.startsWith("[[", i) -> { depth++; i += 2; continue }
+                    text.startsWith("]]", i) -> {
+                        depth--
+                        if (depth == 0) {
+                            endIdx = i
+                            break
+                        }
+                        i += 2
+                        continue
+                    }
+                }
+                i++
+            }
+            if (endIdx < 0) {
+                searchFrom = bodyStart
+                continue
+            }
+            val closeEnd = endIdx + 2
+            val lineEnd = text.indexOf('\n', closeEnd).let { if (it < 0) text.length else it }
+            val trailing = text.substring(closeEnd, lineEnd).trim().trim('`').trim()
+            searchFrom = lineEnd
+            if (trailing.isNotEmpty()) continue
+            val body = text.substring(bodyStart, endIdx).replace(LINE_BREAK, " ").trim()
+            val parts = splitOutsideLinks(body).map { it.trim() }.toMutableList()
+            val replaces = if (parts.size >= 4 && FACT_ID.matches(parts.last())) parts.removeAt(parts.size - 1) else ""
+            if (parts.size < 3) continue
+            val page = parts.first()
+            val source = parts.last()
+            val fact = parts.subList(1, parts.size - 1).joinToString(" / ")
+            if (page.isNotBlank() && fact.isNotBlank() && source.isNotBlank()) {
+                out += Record(page, fact, source, replaces)
+            }
+        }
+        return out
     }
 
     /** `|` 로 나누되 [[페이지|별칭]] 링크 안의 | 는 나누지 않음 */

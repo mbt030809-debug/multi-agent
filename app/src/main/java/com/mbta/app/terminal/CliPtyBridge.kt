@@ -114,6 +114,35 @@ object CliPtyBridge {
             ?.firstOrNull { it.isFile }
     }
 
+    internal fun agyBrainDir(ctx: Context, conversationId: String): File =
+        File(TerminalBootstrap.homeDir(ctx), ".gemini/antigravity-cli/brain/$conversationId")
+
+    internal fun agyTranscriptFile(conversationId: String): File? {
+        val ctx = appContext ?: return null
+        if (conversationId.isBlank()) return null
+        val file = File(agyBrainDir(ctx, conversationId), ".system_generated/logs/transcript.jsonl")
+        return file.takeIf { it.isFile }
+    }
+
+    /** 저장된 Antigravity (대화 ID, 작업 폴더) */
+    internal fun savedAgySession(sessionId: String): Pair<String, String>? =
+        prefs()?.getString("agy:$sessionId", null)?.split('\n', limit = 2)?.takeIf { it.size == 2 }?.let { it[0] to it[1] }
+
+    internal fun saveAgySession(sessionId: String, conversationId: String, workDir: String) {
+        if (sessionId.isBlank() || conversationId.isBlank() || isOneOff(sessionId)) return
+        prefs()?.edit()?.putString("agy:$sessionId", sessionRecord(conversationId, workDir))?.apply()
+    }
+
+    internal fun saveTurnMark(sessionId: String, mark: TurnMark) {
+        if (sessionId.isBlank() || isOneOff(sessionId)) return
+        prefs()?.edit()?.putString("turn:$sessionId", mark.encode())?.apply()
+    }
+
+    internal fun clearTurnMark(sessionId: String) {
+        if (sessionId.isBlank()) return
+        prefs()?.edit()?.remove("turn:$sessionId")?.apply()
+    }
+
     /** `offset` 바이트 뒤에 새로 쌓인 완성된 줄 */
     private fun linesAfter(file: File?, offset: Long): List<String> {
         if (file == null || file.length() <= offset) return emptyList()
@@ -167,9 +196,19 @@ object CliPtyBridge {
     /** 앱이 다시 시작된 뒤, 보내 둔 턴이 끝났으면 그 답. 다시 보내지 않음 */
     fun recoverTurn(sessionId: String): DirectCliClient.CliResult? {
         val mark = turnMark(sessionId) ?: return null
-        val turn = ClaudeTranscript.parseTurn(linesAfter(transcriptFile(mark.cliSessionId), mark.offset))
-        val reportedId = reportedCliId(sessionId, mark.toolLog, mark.cliSessionId)
+        val (turn, rawId) = parseMarkedTurn(mark)
+        val reportedId = reportedCliId(sessionId, mark.toolLog, rawId)
         return if (turn.done && turn.text.isNotBlank()) resultOf(turn, mark.toolLog, reportedId) else null
+    }
+
+    private fun parseMarkedTurn(mark: TurnMark): Pair<ClaudeTranscript.Turn, String> {
+        if (mark.cliSessionId.startsWith("agy:")) {
+            val convId = mark.cliSessionId.removePrefix("agy:")
+            val turn = AgyStreamParser.parseTranscriptTurn(linesAfter(agyTranscriptFile(convId), mark.offset))
+            return turn to convId
+        }
+        val turn = ClaudeTranscript.parseTurn(linesAfter(transcriptFile(mark.cliSessionId), mark.offset))
+        return turn to mark.cliSessionId
     }
 
     /** 답이 끝나기 전에 CLI 가 죽었을 때의 오류 글. [exitStatus] 가 음수면 그 번호의 신호로 죽은 것 */
@@ -184,7 +223,7 @@ object CliPtyBridge {
 
     /** 화면이 닫힌 뒤에도 답을 만드는 중인 세션 */
     fun unfinishedSessions(): List<String> =
-        ptys.keys.filter { !isOneOff(it) && watchTurn(it) is Watch.Running }
+        (ptys.keys.filter { !isOneOff(it) && watchTurn(it) is Watch.Running } + DirectCliClient.activeStreamSessions()).distinct()
 
     sealed class Watch {
         object Running : Watch()
@@ -193,10 +232,16 @@ object CliPtyBridge {
         data class Waiting(val question: String) : Watch()
     }
 
-    /** 보낸 턴이 지금 어떤 상태인지. 대화 기록이 있는 CLI(Claude)만 알 수 있음 */
+    /** 보낸 턴이 지금 어떤 상태인지. 대화 기록이 있는 CLI(Claude · Antigravity)에서 확인 */
     fun watchTurn(sessionId: String): Watch {
+        DirectCliClient.watchStreamTurn(sessionId)?.let { return it }
+        val mark = turnMark(sessionId)
+        if (mark != null && mark.cliSessionId.startsWith("agy:")) {
+            val (turn, _) = parseMarkedTurn(mark)
+            return if (turn.done) Watch.Done(turn.text, turn.isError) else Watch.Gone
+        }
         val managed = ptys[sessionId]?.takeIf { it.session.isRunning } ?: return Watch.Gone
-        val mark = turnMark(sessionId) ?: return Watch.Gone
+        if (mark == null) return Watch.Gone
         val turn = ClaudeTranscript.parseTurn(linesAfter(transcriptFile(mark.cliSessionId), mark.offset))
         if (turn.done) return Watch.Done(turn.text, turn.isError)
         if (turn.question != null) return Watch.Waiting("질문에 답해 주세요")
@@ -266,10 +311,14 @@ object CliPtyBridge {
         skipPermissions: Boolean = false,
         permissionMode: String = "",
         noShip: Boolean = false
-    ): Result<Unit> = bootLocks.getOrPut(sessionId) { Mutex() }.withLock {
-        // 화면을 다시 만든 직후에는 busy 가 풀려 있으므로, 답하는 중인 CLI 는 설정이 달라도 끊지 않음
-        if (isUnfinished(watchTurn(sessionId))) return@withLock Result.success(Unit)
-        boot(sessionId, kind, cwd, model, effort, skipPermissions, permissionMode, noShip, allowResume = true)
+    ): Result<Unit> {
+        // agy 는 DirectCliClient 가 구조화된 stream-json 으로 직접 실행하므로 유휴 PTY 를 미리 띄우지 않음
+        if (kind.equals("agy", ignoreCase = true)) return Result.success(Unit)
+        return bootLocks.getOrPut(sessionId) { Mutex() }.withLock {
+            // 화면을 다시 만든 직후에는 busy 가 풀려 있으므로, 답하는 중인 CLI 는 설정이 달라도 끊지 않음
+            if (isUnfinished(watchTurn(sessionId))) return@withLock Result.success(Unit)
+            boot(sessionId, kind, cwd, model, effort, skipPermissions, permissionMode, noShip, allowResume = true)
+        }
     }
 
     private suspend fun boot(
@@ -459,6 +508,7 @@ object CliPtyBridge {
         cwd: String,
         prefix: String
     ) = withContext(Dispatchers.IO) {
+        if (kind.equals("agy", ignoreCase = true)) return@withContext
         val managed = ptys[sessionId] ?: return@withContext
         if (!managed.session.isRunning || managed.busy || overlayMap.containsKey(sessionId)) return@withContext
         managed.mutex.withLock {
@@ -742,13 +792,14 @@ object CliPtyBridge {
                     }
 
                     val ready = CliTuiParser.isPromptReady(screenLines)
-                    // 엔터가 먹지 않아 글이 입력칸에 남았으면 엔터만 다시 누름
-                    if (recorded && !hasRecords && ready && !cancelled() && enterRetries < 2 &&
-                        now - sentAt >= RESEND_ENTER_MS * (enterRetries + 1) &&
-                        CliTuiParser.isStillInInput(screenLines, trimmedPrompt)
-                    ) {
-                        enterRetries++
-                        writeRaw(managed.session, "\r")
+                    val stillInInput = !cancelled() && !isSlash && CliTuiParser.isStillInInput(screenLines, trimmedPrompt)
+                    // 엔터가 먹지 않아 글이 입력칸에 남았으면 엔터만 다시 누름 (기록 없는 CLI 도 입력칸에 남아 있으면 완료로 오판하지 않음)
+                    if (((recorded && !hasRecords) || managed.cliSessionId.isBlank()) && ready && stillInInput) {
+                        stablePromptSince = 0L
+                        if (enterRetries < 2 && now - sentAt >= RESEND_ENTER_MS * (enterRetries + 1)) {
+                            enterRetries++
+                            writeRaw(managed.session, "\r")
+                        }
                         continue
                     }
                     if (ready && (sawActivity || now - startMs > 1200L)) {
@@ -797,6 +848,12 @@ object CliPtyBridge {
                     return@withLock DirectCliClient.CliResult(error = com.mbta.app.model.InterruptedMessages.RESTARTED)
                 }
                 val reply = CliTuiParser.extractTurnReply(beforeTranscript, CliTuiParser.transcriptText(managed.session.emulator), trimmedPrompt)
+                if (reply.isBlank() && !isSlash && !cancelled() &&
+                    (!sawActivity || CliTuiParser.isStillInInput(CliTuiParser.visibleScreenLines(managed.session.emulator), trimmedPrompt))
+                ) {
+                    writeRaw(managed.session, "\u0015")
+                    return@withLock DirectCliClient.CliResult(error = "CLI 가 글을 받지 못했습니다. 다시 보내 주세요.")
+                }
                 DirectCliClient.CliResult(text = reply.ifBlank { "(TUI 응답을 확인했습니다.)" }, cliSessionId = reportedId)
             } finally {
                 managed.busy = false
@@ -893,7 +950,7 @@ object CliPtyBridge {
     fun forgetSession(sessionId: String) {
         stopSession(sessionId)
         bootLocks.remove(sessionId)
-        prefs()?.edit()?.remove(sessionId)?.remove("turn:$sessionId")?.apply()
+        prefs()?.edit()?.remove(sessionId)?.remove("agy:$sessionId")?.remove("turn:$sessionId")?.apply()
     }
 
     private suspend fun refreshOverlay(sessionId: String, managed: ManagedPty) {
@@ -932,7 +989,7 @@ object CliPtyBridge {
                 }
             }
             "agy" -> {
-                val effModel = model.trim()
+                val effModel = AgyStreamParser.normalizeModel(model)
                 if (effModel.isNotBlank()) args.addAll(listOf("--model", effModel))
                 if (skipPermissions || permissionMode == "auto") {
                     args.addAll(listOf("--mode", "auto", "--dangerously-skip-permissions"))

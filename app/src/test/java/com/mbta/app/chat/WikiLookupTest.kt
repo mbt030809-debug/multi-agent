@@ -53,4 +53,26 @@ class WikiLookupTest {
         assertEquals("f1", recs[1].replaces)
         assertNull(WikiLookup.query("[[WIKI: 유휴 컴팩트]]\n[경로: WIKI_ONLY]"))
     }
+
+    @Test
+    fun parsesMultilineWriteMarkerAndIgnoresInlineExample() {
+        val answer = """
+            설명에 `[[WIKI+ 페이지 | 사실 | 출처]]` 줄을 쓴다고 적은 예시는 무시한다.
+
+            [[WIKI+ projects/MbtA | agy CLI가 링 버퍼 밀림과
+            [[concepts/TUI|TUI]] 줄바꿈 때문에 실패함
+            → stream-json 으로 전환 | debug-reports/bug.md | f3]]
+        """.trimIndent()
+        assertEquals(
+            listOf(
+                WikiLookup.Record(
+                    page = "projects/MbtA",
+                    fact = "agy CLI가 링 버퍼 밀림과 [[concepts/TUI|TUI]] 줄바꿈 때문에 실패함 → stream-json 으로 전환",
+                    source = "debug-reports/bug.md",
+                    replaces = "f3"
+                )
+            ),
+            WikiLookup.records(answer)
+        )
+    }
 }

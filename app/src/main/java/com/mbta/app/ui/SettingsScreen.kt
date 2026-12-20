@@ -1807,7 +1807,7 @@ private fun ConnectionEditorDialog(
                         TextButton(onClick = {
                             name = "Antigravity"
                             endpointUrl = "${com.mbta.app.model.LOCAL_BRIDGE_BASE}/agy"
-                            model = "Gemini 4 Neon (Medium)"
+                            model = "gemini-4-neon-medium"
                             remoteMode = RemoteMode.BRIDGE_API
                         }) { Text("Agy 로컬", fontSize = 11.sp) }
                         TextButton(onClick = {

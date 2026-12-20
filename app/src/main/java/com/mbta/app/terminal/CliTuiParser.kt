@@ -29,12 +29,16 @@ object CliTuiParser {
         val rawLines: List<String> = emptyList()
     )
 
-    private val BRAILLE_SPINNERS = setOf('⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏')
+    private val BRAILLE_SPINNERS = setOf(
+        '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏',
+        '⣾', '⣽', '⣻', '⢿', '⡿', '⣟', '⣯', '⣷'
+    )
     private val STAR_SPINNERS = setOf('✶', '✻', '✽', '✢', '✳')
     private val SPINNER_CHARS = BRAILLE_SPINNERS + STAR_SPINNERS
     private val COMPLETED_SUMMARY_REGEX = Regex("^[✶✻✽✢✳·•]\\s+\\S+\\s+for\\s+\\d+[smh].*", RegexOption.IGNORE_CASE)
     private val CURSOR_PREFIXES = listOf("❯ ", "▸ ", "› ", "▶ ", "◉ ", "→ ")
     private val BOX_BORDER_REGEX = Regex("^[\\s╭╮╰╯─━═│┃┌┐└┘├┤┬┴┼]+$")
+    private val BLOCK_ART_REGEX = Regex("^[\\s▀▄█▌▐░▒▓]+$")
     private val SLASH_ROW_REGEX = Regex("^[❯▸›▶•\\s]*(/[a-zA-Z0-9._:-]+)(?:\\s{2,}|\\s+[-–—:]\\s+|\\s+)(.*)$")
     private val SLASH_ONLY_REGEX = Regex("^[❯▸›▶•\\s]*(/[a-zA-Z0-9._:-]+)\\s*$")
     private val NUMBERED_OPTION_REGEX = Regex("^([❯▸›▶\\s]*)(\\d+)\\.\\s+(.+)$")
@@ -288,7 +292,9 @@ object CliTuiParser {
         val status = t.trimStart('·', '*', ' ').lowercase()
         val low = t.lowercase()
         if (status.startsWith("esc to interrupt") || "(esc to interrupt" in low ||
-            "· esc to interrupt" in low || low.endsWith("esc to interrupt)")
+            "· esc to interrupt" in low || low.endsWith("esc to interrupt)") ||
+            status.startsWith("esc to cancel") || "(esc to cancel" in low ||
+            "· esc to cancel" in low || low.endsWith("esc to cancel)")
         ) return true
         if (first in STAR_SPINNERS && (t.contains("…") || t.contains("...") || t.contains("ing", ignoreCase = true))) return true
         if (listOf("thinking…", "thinking...", "working…", "working...").any { status.startsWith(it) }) return true
@@ -317,11 +323,16 @@ object CliTuiParser {
 
     /** 화면의 마지막 입력 표시 줄에 보낸 글이 그대로 남아 있는지 (제출되지 않음) */
     fun isStillInInput(lines: List<String>, prompt: String): Boolean {
-        val input = lines.map { stripBoxSides(it).trim() }.lastOrNull { it == "❯" || it.startsWith("❯ ") } ?: return false
-        val typed = input.removePrefix("❯").trim()
+        val input = lines.map { stripBoxSides(it).trim() }.lastOrNull { isPromptLine(it) } ?: return false
+        val typed = input.drop(1).trim()
         val head = prompt.trim().lineSequence().firstOrNull()?.trim().orEmpty().take(12)
         return typed.startsWith("[Pasted text") || (head.isNotEmpty() && typed.startsWith(head))
     }
+
+    private fun isPromptLine(trimmed: String): Boolean =
+        trimmed == "❯" || trimmed.startsWith("❯ ") ||
+            trimmed == ">" || trimmed.startsWith("> ") ||
+            trimmed == "›" || trimmed.startsWith("› ")
 
     /** 실행 중 화면에서 스피너·도구 호출 진행 줄을 뽑아낸다. */
     fun extractLiveStatus(lines: List<String>): List<String> {
@@ -353,20 +364,11 @@ object CliTuiParser {
     fun extractTurnReply(beforeTranscript: String, afterTranscript: String, userPrompt: String): String {
         val beforeLines = beforeTranscript.replace("\r\n", "\n").lines()
         val afterLines = afterTranscript.replace("\r\n", "\n").lines()
-
-        // 공통 prefix 건너뛰기
-        var startIdx = 0
-        val maxCommon = minOf(beforeLines.size, afterLines.size)
-        while (startIdx < maxCommon && beforeLines[startIdx] == afterLines[startIdx]) {
-            startIdx++
-        }
-        var delta = afterLines.drop(startIdx)
-        if (delta.isEmpty()) {
-            delta = afterLines.takeLast(60)
-        }
-
         val promptLines = userPrompt.trim().lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         val promptFirstLine = userPrompt.trim().lineSequence().firstOrNull()?.trim().orEmpty()
+        val delta = findDeltaLines(beforeLines, afterLines, promptFirstLine)
+        if (delta.isEmpty()) return ""
+
         val cleaned = mutableListOf<String>()
         var skippedPromptEcho = false
 
@@ -382,12 +384,12 @@ object CliTuiParser {
             if (trimmed == "❯" || trimmed == ">" || trimmed == "›") continue
             if (trimmed.firstOrNull() in SPINNER_CHARS) continue
             // 사용자 입력 프롬프트 에코(`❯ ...` 또는 `> ...`)가 본문 시작 전에 나오면 건너뜀
-            if (cleaned.isEmpty() && (trimmed.startsWith("❯ ") || trimmed.startsWith("> "))) {
+            if (cleaned.isEmpty() && (trimmed.startsWith("❯ ") || trimmed.startsWith("> ") || trimmed.startsWith("› "))) {
                 skippedPromptEcho = true
                 continue
             }
             if (!skippedPromptEcho && promptFirstLine.isNotBlank() &&
-                (trimmed == promptFirstLine || trimmed == "❯ $promptFirstLine" || trimmed == "> $promptFirstLine")
+                (trimmed == promptFirstLine || trimmed == "❯ $promptFirstLine" || trimmed == "> $promptFirstLine" || trimmed == "› $promptFirstLine")
             ) {
                 skippedPromptEcho = true
                 continue
@@ -410,6 +412,82 @@ object CliTuiParser {
         return cleaned.joinToString("\n").trim()
     }
 
+    /**
+     * 전송 전/후 트랜스크립트 줄 목록에서 새로 추가된 구간만 찾는다.
+     * 링 버퍼(TRANSCRIPT_ROWS)가 차서 맨 윗줄이 밀려나도 이전 대화 끝부분을 앵커로 맞춰
+     * 전체 스크롤백이 답변으로 쏟아지는 것을 막고, 변화가 없으면 빈 목록을 돌려준다.
+     */
+    internal fun findDeltaLines(
+        beforeLines: List<String>,
+        afterLines: List<String>,
+        promptFirstLine: String = ""
+    ): List<String> {
+        if (afterLines.isEmpty()) return emptyList()
+        if (beforeLines.isEmpty()) return afterLines
+
+        var prefix = 0
+        val maxCommon = minOf(beforeLines.size, afterLines.size)
+        while (prefix < maxCommon && beforeLines[prefix] == afterLines[prefix]) {
+            prefix++
+        }
+        if (prefix == beforeLines.size) {
+            return afterLines.drop(prefix)
+        }
+
+        val beforeBody = trimTrailingInputChrome(beforeLines)
+        if (beforeBody.isNotEmpty()) {
+            val maxWindow = minOf(12, beforeBody.size)
+            val minWindow = minOf(3, beforeBody.size)
+            for (w in maxWindow downTo minWindow) {
+                val anchor = beforeBody.subList(beforeBody.size - w, beforeBody.size)
+                val hit = lastSublistIndex(afterLines, anchor)
+                if (hit >= 0) {
+                    return afterLines.drop(hit + w)
+                }
+            }
+            val lastDistinct = beforeBody.lastOrNull { it.trim().length >= 12 }
+            if (lastDistinct != null) {
+                val hit = afterLines.indexOfLast { it == lastDistinct }
+                if (hit >= 0) return afterLines.drop(hit + 1)
+            }
+        }
+
+        if (prefix > 0) return afterLines.drop(prefix)
+        if (promptFirstLine.isNotBlank()) {
+            val echoIdx = afterLines.indexOfLast { raw ->
+                val t = stripBoxSides(raw).trim()
+                t == promptFirstLine || t == "❯ $promptFirstLine" || t == "> $promptFirstLine" || t == "› $promptFirstLine"
+            }
+            if (echoIdx >= 0) return afterLines.drop(echoIdx + 1)
+        }
+        return afterLines
+    }
+
+    private fun trimTrailingInputChrome(lines: List<String>): List<String> {
+        var end = lines.size
+        while (end > 0) {
+            val t = stripBoxSides(lines[end - 1]).trim()
+            val skippable = t.isEmpty() ||
+                BOX_BORDER_REGEX.matches(t) ||
+                isChromeFooter(t) ||
+                t == "❯" || t == ">" || t == "›"
+            if (!skippable) break
+            end--
+        }
+        return lines.subList(0, end)
+    }
+
+    private fun lastSublistIndex(haystack: List<String>, needle: List<String>): Int {
+        if (needle.isEmpty() || needle.size > haystack.size) return -1
+        outer@ for (start in (haystack.size - needle.size) downTo 0) {
+            for (j in needle.indices) {
+                if (haystack[start + j] != needle[j]) continue@outer
+            }
+            return start
+        }
+        return -1
+    }
+
     private fun stripBoxSides(line: String): String {
         var s = line.trim()
         if (s.startsWith("│") || s.startsWith("┃")) s = s.drop(1)
@@ -423,7 +501,9 @@ object CliTuiParser {
             low.contains("/voice call") ||
             low.startsWith("tip:") ||
             low.startsWith("update available") ||
-            low.startsWith("claude code v")
+            low.startsWith("claude code v") ||
+            low.contains("antigravity cli") ||
+            (trimmed.any { it in "▀▄█▌▐░▒▓" } && BLOCK_ART_REGEX.matches(trimmed))
     }
 
     private fun isChromeFooter(trimmed: String): Boolean {
@@ -435,6 +515,7 @@ object CliTuiParser {
             low.contains("accept edits on") ||
             low.contains("plan mode on") ||
             low.startsWith("esc to interrupt") ||
+            low.startsWith("esc to cancel") ||
             low.matches(Regex("^\\d+%\\s+context.*")) ||
             low.matches(Regex("^cost:\\s*\\$.*"))
     }

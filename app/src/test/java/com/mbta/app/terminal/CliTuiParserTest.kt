@@ -201,4 +201,70 @@ class CliTuiParserTest {
         )
         assertFalse(CliTuiParser.isPromptReady(working))
     }
+
+    @Test
+    fun extractTurnReply_스크롤백_링버퍼가_밀려도_이번턴_답변만_추출한다() {
+        val before = buildString {
+            for (i in 1..40) appendLine("이전 대화 줄 $i — 충분히 긴 과거 기록")
+            appendLine("────────────────────────")
+            appendLine("> ")
+            appendLine("────────────────────────")
+        }
+        // 맨 위 5줄이 링 버퍼 밖으로 밀려나고 새 질문·답변이 뒤에 추가된 상황
+        val after = buildString {
+            for (i in 6..40) appendLine("이전 대화 줄 $i — 충분히 긴 과거 기록")
+            appendLine("> 내 마지막 요청사항은?")
+            appendLine("마지막 요청사항은 두 가지였습니다.")
+            appendLine("────────────────────────")
+            appendLine("> ")
+            appendLine("────────────────────────")
+        }
+        val reply = CliTuiParser.extractTurnReply(before, after, "내 마지막 요청사항은?")
+        assertEquals("마지막 요청사항은 두 가지였습니다.", reply)
+    }
+
+    @Test
+    fun extractTurnReply_화면변화가_없으면_시작로고를_답으로_긁지_않는다() {
+        val startup = listOf(
+            "▄▀▀▄        Antigravity CLI 1.5.32",
+            "▀▀▀▀▀▀       user@example.com",
+            "▀▀▀▀▀▀▀▀      ~/mbta",
+            "▄▀▀    ▀▀▄",
+            "▄▀▀      ▀▀▄",
+            "> "
+        ).joinToString("\n")
+        val reply = CliTuiParser.extractTurnReply(startup, startup, "요약해줘")
+        assertEquals("", reply)
+    }
+
+    @Test
+    fun isStillInInput_화살표와_꺽쇠_프롬프트를_모두_인식한다() {
+        assertTrue(CliTuiParser.isStillInInput(listOf("> 버그있다 확인해봐"), "버그있다 확인해봐"))
+        assertTrue(CliTuiParser.isStillInInput(listOf("› [Pasted text #1 +50 lines]"), "긴 글"))
+        assertFalse(CliTuiParser.isStillInInput(listOf("> 버그있다 확인해봐", "확인했습니다.", "> "), "버그있다 확인해봐"))
+    }
+
+    @Test
+    fun isPromptReady_agy_7점스피너와_esc_to_cancel_진행중에는_완료로_보지않는다() {
+        val working = listOf(
+            "⣽  0/4 steps · Inspect worklog and agy CLI behavior 24s",
+            "⎿  ● Inspect worklog and agy CLI behavior",
+            "○ Implement agy structured runner and TUI fixes",
+            "> ",
+            "esc to cancel                                              Gemini Neon · high"
+        )
+        assertFalse(CliTuiParser.isPromptReady(working))
+
+        val escCancelOnly = listOf(
+            "> ",
+            "esc to cancel                                              Gemini Neon · high"
+        )
+        assertFalse(CliTuiParser.isPromptReady(escCancelOnly))
+
+        val answeredMentioningPhrase = listOf(
+            "진행 중에 esc to cancel 이 보이면 아직 작업 중입니다.",
+            "> "
+        )
+        assertTrue(CliTuiParser.isPromptReady(answeredMentioningPhrase))
+    }
 }

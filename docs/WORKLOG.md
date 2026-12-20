@@ -6,19 +6,28 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
-## 2026-12-20 (CLI 가 signal 9 로 죽고 '완료'로 보이던 문제, 버전 그대로, Kotlin 컴파일 못 함)
+## 2026-12-20 (Antigravity CLI 구조화 전환·TUI 안전망·모델명/목록·WIKI+ 멀티라인 수정, 버전 그대로)
+
+- 원인 1: `agy` 가 대화 기록 파일 대신 VT100 스크롤백(2000줄)의 0번 줄 단순 prefix 비교(`CliTuiParser.extractTurnReply`)에 의존해, 링 버퍼 밀림이나 TUI 리렌더링 시 과거 대화 전체가 답변으로 들어오고 120컬럼 강제 줄바꿈으로 A2UI·`[[WIKI+ ...]]` 가 깨짐
+- 원인 2: `agy` 는 `cliSessionId` 가 비어 650ms 완료 대기 + 미수신 차단 누락(`recorded == false`) 상태이고, `BRAILLE_SPINNERS`·`isActiveWorkingLine` 에 7점 스피너(`⣾⣽⣻⢿⡿⣟⣯⣷`)와 `esc to cancel` 이 빠져 대용량 붙여넣기·압축·장기 작업 중 조기 종료됨. 이때 `takeLast(60)` 폴백이 `Antigravity CLI` 시작 로고를 저장하거나 다음 턴에 이전 답이 합쳐짐
+- 원인 3: "Agy 로컬" 프리셋(`SettingsScreen.kt`)이 잘못된 모델명 `"Gemini 4 Neon (Medium)"` 을 저장해 매 턴 경고 후 `Gemini Neon (High)` 로 폴백되고, `Connections.kt` 모델 목록에도 `gemini-helium-*`·`gemini-pro-orchestrator-neon` 등이 누락됨
+- 고침 (근본): `agy` 실행을 PTY 화면 긁기에서 `agy --output-format stream-json` + stdin + `--conversation` 기반으로 전환(`terminal/AgyStreamParser.kt`, `DirectCliClient.kt`). 유휴 `agy` PTY 선기동을 막고, 독립 실행 스코프 + `transcript.jsonl` 파싱으로 백그라운드 완료 알림(`watchTurn`)·이어받기(`reattach`/`recoverTurn`) 지원. `AgyStreamParser.normalizeModel` 로 기존 저장된 표시명/오타 모델명도 실제 CLI ID로 보정
+- 고침 (안전망·모델·위키): `CliTuiParser` 에 꼬리 앵커 탐색(`findDeltaLines`)·`takeLast(60)` 제거·`>`·`›`·7점 브라유 스피너·`esc to cancel`·Antigravity 배너 필터 추가. `SettingsScreen.kt` 프리셋 모델을 `gemini-4-neon-medium` 으로 고치고 `Connections.kt` 모델 목록 갱신. `WikiLookup.records` 가 여러 줄 `[[WIKI+ ...]]` 블록도 파싱하도록 개선
+- 확인: `AgyStreamParserTest`·`CliTuiParserTest`·`WikiLookupTest` 보강. JS·경계·selftest·bridge 로컬 통과. CI 빌드 확인 예정, 폰 확인 없음
+
+## 2026-12-20 (CLI 가 signal 9 로 죽고 '완료'로 보이던 문제, ec5eb67, CI 성공)
 
 - 원인 1: `gh` 를 실행할 때마다 `dbus-daemon` 이 1개씩 남음(폰에서 재현). 20개 넘게 쌓여 안드로이드 자식 프로세스 한도(32)를 넘고 `Trimming phantom processes` 로 CLI 가 죽음(logcat)
 - 원인 2: 답이 끝나기 전에 CLI 가 죽어도 남은 화면 글을 답으로 저장
 - 고침: 앱 터미널 환경에 `DBUS_SESSION_BUS_ADDRESS=disabled:`. 끝나기 전에 죽으면 오류와 '다시 시도'로 표시
 - 폰 설정(코드 아님): `settings put global settings_enable_monitor_phantom_procs false` (되돌리기: `settings delete global settings_enable_monitor_phantom_procs`), `~/.claude/settings.json` 의 env 에 같은 DBUS 값
-- 확인: Kotlin 컴파일·시험(CI 필요)·고친 빌드의 폰 확인 없음
+- 확인: ec5eb67 로 fix/orch-debug 에 푸시, CI(run 50627004323) 성공. main 미병합, 폰 확인 없음
 
-## 2026-12-20 (끝난 답에 '앱이 다시 시작되어 작업이 중단되었습니다'가 붙던 문제, 버전 그대로, Kotlin 컴파일 못 함)
+## 2026-12-20 (끝난 답에 '앱이 다시 시작되어 작업이 중단되었습니다'가 붙던 문제, ec5eb67, CI 성공)
 
 - 원인: 끝난 CLI 답에도 '⏳ 작업 진행 로그' 가 붙는데, 화면을 다시 만들 때 이 문구를 진행 중으로 봄. 경고를 붙이면서 작업 로그도 지움
 - 고침: 토큰 수가 있는(답을 다 받은) 글은 중단으로 바꾸지 않음. 이미 붙은 경고는 화면을 다시 만들 때 지움 (지워진 작업 로그는 되살리지 못함)
-- 확인: 폰에 저장된 대화에서 경고가 붙은 답 10개 모두 토큰 수가 있음. Kotlin 컴파일·시험(CI 필요)·고친 빌드의 폰 확인 없음
+- 확인: 폰에 저장된 대화에서 경고가 붙은 답 10개 모두 토큰 수가 있음. ec5eb67 로 fix/orch-debug 에 푸시, CI(run 50627004323) 성공. main 미병합, 폰 확인 없음
 
 ## 2026-12-20 (빨간 방패를 켜면 오케 승인 단계도 자동 승인, a86869b, CI 성공)
 

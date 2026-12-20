@@ -49,7 +49,7 @@
 | 연결·모델·effort 규칙 | `model/Connections.kt` | 유지 | - |
 | 모델·effort 선택 화면 | `ui/common/ModelPicker.kt` (`SessionPane`·`LandscapeSidebar` 공통화, `NewSessionDialog.kt` 분리) | 유지 | 5 일부 완료 |
 | 내장 네이티브 터미널 (`applicationId=com.termux`, `targetSdk=28`, 공식 bootstrap 자동 설치, 멀티 탭, `/sdcard` 접근) | `terminal/TerminalBootstrap.kt`, `terminal/TerminalManager.kt`, 화면 `ui/TerminalScreen.kt` (상단바·사이드바 `>_` 버튼) | 유지 | - |
-| 브릿지 없는 직접 CLI 실행 (Claude Code · OpenCode · Antigravity · Bash) | `terminal/DirectCliClient.kt`, 연결 `network/AiApiClient.kt`·`WorkspaceClient.kt`·`ui/TerminalScreen.kt` 원클릭 설치/실행 바 | 유지 | `DirectCliClientTest` |
+| 브릿지 없는 직접 CLI 실행 (Claude Code · OpenCode · Antigravity · Bash) | `terminal/DirectCliClient.kt`, `terminal/AgyStreamParser.kt`(`agy --output-format stream-json` + stdin·대화 이어가기·복구), 연결 `network/AiApiClient.kt`·`WorkspaceClient.kt`·`ui/TerminalScreen.kt` 원클릭 설치/실행 바 | 유지 | `DirectCliClientTest`, `AgyStreamParserTest` |
 | CLI 대화 PTY·이어가기, Claude 대화 기록(`.jsonl`) 읽기, 화면 메뉴 판독 | `terminal/CliPtyBridge.kt`, `ClaudeTranscript.kt`, `CliTuiParser.kt` | 유지 | `ClaudeTranscriptTest`, `CliTuiParserTest` |
 | 웹의 작업 중 상태 표시 | 읽기 `HeadlessWebBridge` 의 `ACTIVITY_JS`, 표시 `ui/WebActivityBar.kt`, 상태 `ChatRunState.webActivityMap` | 유지 | - |
 | 웹의 질문 카드 | 상태는 `ChatRunState.webQuestionMap` 하나 (대화 글에 저장하지 않음). 보내는 중에는 `agent/AgentGateway`, 그 밖에는 `ui/MainScreen.kt` 의 1초 확인이 읽음. 카드가 있으면 새 글은 `chat/ChatRunner` 가 대기열에 보관. 닫는 것은 사용자의 답·`건너뛰기`뿐 | 유지 | - |
