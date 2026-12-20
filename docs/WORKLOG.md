@@ -6,14 +6,15 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
-## 2026-12-20 (Antigravity CLI 구조화 전환·TUI 안전망·모델명/목록·WIKI+ 멀티라인 수정, 버전 그대로)
+## 2026-12-20 (Antigravity CLI 구조화 전환·TUI 안전망·모델명/목록·WIKI+ 멀티라인 수정, 5fd0453, CI 성공 · 폰 확인함)
 
 - 원인 1: `agy` 가 대화 기록 파일 대신 VT100 스크롤백(2000줄)의 0번 줄 단순 prefix 비교(`CliTuiParser.extractTurnReply`)에 의존해, 링 버퍼 밀림이나 TUI 리렌더링 시 과거 대화 전체가 답변으로 들어오고 120컬럼 강제 줄바꿈으로 A2UI·`[[WIKI+ ...]]` 가 깨짐
 - 원인 2: `agy` 는 `cliSessionId` 가 비어 650ms 완료 대기 + 미수신 차단 누락(`recorded == false`) 상태이고, `BRAILLE_SPINNERS`·`isActiveWorkingLine` 에 7점 스피너(`⣾⣽⣻⢿⡿⣟⣯⣷`)와 `esc to cancel` 이 빠져 대용량 붙여넣기·압축·장기 작업 중 조기 종료됨. 이때 `takeLast(60)` 폴백이 `Antigravity CLI` 시작 로고를 저장하거나 다음 턴에 이전 답이 합쳐짐
 - 원인 3: "Agy 로컬" 프리셋(`SettingsScreen.kt`)이 잘못된 모델명 `"Gemini 4 Neon (Medium)"` 을 저장해 매 턴 경고 후 `Gemini Neon (High)` 로 폴백되고, `Connections.kt` 모델 목록에도 `gemini-helium-*`·`gemini-pro-orchestrator-neon` 등이 누락됨
 - 고침 (근본): `agy` 실행을 PTY 화면 긁기에서 `agy --output-format stream-json` + stdin + `--conversation` 기반으로 전환(`terminal/AgyStreamParser.kt`, `DirectCliClient.kt`). 유휴 `agy` PTY 선기동을 막고, 독립 실행 스코프 + `transcript.jsonl` 파싱으로 백그라운드 완료 알림(`watchTurn`)·이어받기(`reattach`/`recoverTurn`) 지원. `AgyStreamParser.normalizeModel` 로 기존 저장된 표시명/오타 모델명도 실제 CLI ID로 보정
 - 고침 (안전망·모델·위키): `CliTuiParser` 에 꼬리 앵커 탐색(`findDeltaLines`)·`takeLast(60)` 제거·`>`·`›`·7점 브라유 스피너·`esc to cancel`·Antigravity 배너 필터 추가. `SettingsScreen.kt` 프리셋 모델을 `gemini-4-neon-medium` 으로 고치고 `Connections.kt` 모델 목록 갱신. `WikiLookup.records` 가 여러 줄 `[[WIKI+ ...]]` 블록도 파싱하도록 개선
-- 확인: `AgyStreamParserTest`·`CliTuiParserTest`·`WikiLookupTest` 보강. JS·경계·selftest·bridge 로컬 통과. CI 빌드 확인 예정, 폰 확인 없음
+- 확인함: `5fd0453` 으로 `fix/orch-debug` 푸시, CI(run `50636620415`) 성공(`AgyStreamParserTest`·`CliTuiParserTest`·`WikiLookupTest` 포함 전체 단위 시험·JS·APK 통과). 폰 설치(`MbtA-5fd0453.apk`, sha256 일치, 크래시·ANR 없음) 후 임시 Antigravity 세션에서 유휴 PTY 미기동, `"Gemini 4 Neon (Medium)"` → `gemini-4-neon-medium` 자동 정규화, `stream-json` 1·2차 턴 정상 응답·토큰 기록·````a2ui` 코드 펜스 원문 보존·`--conversation` 대화 이어가기·도구 실행 `⏳ 작업 진행 로그` 분리 저장, 24.7KB 대용량 프롬프트, 멀티라인 `[[WIKI+ projects/MbtA | ...]]` 위키 기록(`[f54]`), `/clear` 초기화, `gemini-helium-medium` 응답, 실제 `transcript.jsonl` ↔ `parseTranscriptTurn` 구조 일치 확인
+- 확인 못 함·남은 버그: 오케 메인창 실제 라운드(Claude→Antigravity 전환 시 `_main.json` 의 예전 Claude 세션 ID로 `--conversation` 호출 오류 및 `cwd=""` 홈 폴백 버그 2건 발견, 후속 수정 필요), `agy` 컨텍스트 압축 재현, 앱 재시작 중 `reattach`/`recoverTurn`
 
 ## 2026-12-20 (CLI 가 signal 9 로 죽고 '완료'로 보이던 문제, ec5eb67, CI 성공)
 
