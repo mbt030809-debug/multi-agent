@@ -1247,7 +1247,8 @@ fun MainScreen(
         val isPermChoice = replyText in setOf("허용", "허용 안 함", "항상 허용", "거부")
         if (isPermChoice && targetConn.usesHiddenWebBridge()) {
             gateway.clickWebActionButton(com.mbta.app.model.webSessionKey(targetConn.id, targetSess.id), replyText) { clicked ->
-                if (!clicked) chatRunner.send(targetSess, targetConn, replyText)
+                if (clicked) chatRunner.onWebQuestion(targetSess.id, null)
+                else chatRunner.send(targetSess, targetConn, replyText)
             }
         } else {
             chatRunner.send(targetSess, targetConn, replyText)
@@ -1318,6 +1319,18 @@ fun MainScreen(
         if (unanswered) refreshSessionFromRemote(sess)
     }
 
+    /** 웹의 질문 카드를 다시 읽어 ? 표시를 맞춤. 웹에서 직접 답했으면 ? 를 내림 */
+    suspend fun syncWebQuestion(sess: AgentSession) {
+        if (sendingMap[sess.id] == true) return
+        val conn = connections.find { it.id == sess.connectionId }?.takeIf { it.enabled && it.usesHiddenWebBridge() } ?: return
+        // Remote (계정) 은 새 카드도 읽고, 나머지 웹 연결은 이미 떠 있는 ? 만 다시 확인
+        if (conn.kind != ConnectionKind.REMOTE_WEB && sess.id !in webQuestionMap) return
+        val webKey = com.mbta.app.model.webSessionKey(conn.id, sess.id)
+        if (headlessWebBridge.queries.currentUrl(webKey) == null) return
+        val card = gateway.pendingQuestion(webKey)
+        if (sendingMap[sess.id] != true) chatRunner.onWebQuestion(sess.id, card)
+    }
+
     /** 보고 있는 세션의 대화를 새로고침 없이 한 번 확인 */
     suspend fun pollSession(sess: AgentSession) {
         // 웹의 작업 상태는 앱이 보낸 요청이 아니어도(앱 재시작, 다른 곳에서 시작) 보여줌
@@ -1332,13 +1345,7 @@ fun MainScreen(
         if (sendingMap[sess.id] == true) return // 보내는 동안의 질문·답은 전송 쪽이 읽음
         val conn = connections.find { it.id == sess.connectionId }?.takeIf { it.enabled } ?: return
         // 질문 카드는 앱을 다시 켰거나 다른 곳에서 시작한 답에서도 떠 있을 수 있어 보는 동안 계속 읽음
-        if (conn.kind == ConnectionKind.REMOTE_WEB) {
-            val webKey = com.mbta.app.model.webSessionKey(conn.id, sess.id)
-            if (headlessWebBridge.queries.currentUrl(webKey) != null) {
-                val card = gateway.pendingQuestion(webKey)
-                if (sendingMap[sess.id] != true) chatRunner.onWebQuestion(sess.id, card)
-            }
-        }
+        syncWebQuestion(sess)
         if (conn.usesHiddenWebBridge()) {
             if (sess.webConversationUrl.isBlank()) return
             val key = com.mbta.app.model.webSessionKey(conn.id, sess.id)
@@ -1452,6 +1459,8 @@ fun MainScreen(
             listOfNotNull(primarySession)
         } else emptyList()
         visible.forEach { pollSession(it) }
+        // 안 보고 있는 세션의 ? 도 웹에서 답하면 내려감
+        sessions.filter { s -> s.id in webQuestionMap && visible.none { it.id == s.id } }.forEach { syncWebQuestion(it) }
         val active = visible.any { sendingMap[it.id] == true || webActivityMap.containsKey(it.id) }
         if (active) 1500L else 4000L
     }

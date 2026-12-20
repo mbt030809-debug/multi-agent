@@ -1504,6 +1504,7 @@ fun SessionPane(
                         autoApprovedMsgId = questionKey
                         gateway.clickWebActionButton(com.mbta.app.model.webSessionKey(connection.id, session.id), "허용") { clicked ->
                             if (clicked) {
+                                if (detectedQuestion.webCard) onWebQuestionClosed()
                                 dismissedQuestionMsgId = questionKey
                                 expandedQuestionMsgId = null
                                 android.widget.Toast.makeText(context, "⚡ 권한 자동 승인됨", android.widget.Toast.LENGTH_SHORT).show()
@@ -1657,11 +1658,16 @@ fun SessionPane(
                                                 if ((isApprove || isDeny || detectedQuestion.webCard) && connection != null && connection.usesHiddenWebBridge()) {
                                                     gateway.clickWebActionButton(com.mbta.app.model.webSessionKey(connection.id, session.id), choice) { clicked ->
                                                         if (clicked) {
-                                                            android.widget.Toast.makeText(context, "'$choice' 버튼을 클릭했습니다.", android.widget.Toast.LENGTH_SHORT).show()
+                                                            if (detectedQuestion.webCard) onWebQuestionClosed()
                                                         } else if (!detectedQuestion.webCard) {
                                                             onSendMessage(choice)
                                                         } else {
-                                                            android.widget.Toast.makeText(context, "웹에서 '$choice' 버튼을 찾지 못했습니다.", android.widget.Toast.LENGTH_SHORT).show()
+                                                            sheetScope.launch {
+                                                                // 웹에서 이미 답한 카드면 조용히 닫고, 카드가 남아 있을 때만 알림
+                                                                val webKey = com.mbta.app.model.webSessionKey(connection.id, session.id)
+                                                                if (gateway.pendingQuestion(webKey) == null) onWebQuestionClosed()
+                                                                else android.widget.Toast.makeText(context, "웹에서 '$choice' 버튼을 찾지 못했습니다.", android.widget.Toast.LENGTH_SHORT).show()
+                                                            }
                                                         }
                                                     }
                                                 } else {
