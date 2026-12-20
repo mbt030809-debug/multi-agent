@@ -6,12 +6,19 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
-## 2026-12-20 (오케 메인 Antigravity 전환 시 세션 ID 불일치·작업 폴더 폴백 수정, 버전 그대로)
+## 2026-12-20 (내장 터미널 하단 키 바 맨 왼쪽 파일·사진 첨부 버튼 추가, 버전 그대로)
+
+- 기능: 내장 터미널(`TerminalScreen.kt`, `Termux 터미널` 세션 및 `>_` 화면 공통) 하단 보조 키 바 맨 왼쪽(`ESC` 앞 고정)에 파일첨부(`📎`) 버튼을 추가
+- 동작: 사진·파일을 하나 또는 여러 개 고르면 `~/.mbta-uploads` 에 안전한 파일명(공백·셸 메타문자 제거, MIME 확장자 보정)으로 복사하고 절대 경로를 현재 터미널 입력에 바로 넣음. 클립보드에 이미지 URI 가 있을 때 `붙여넣기` 도 같은 경로로 자동 저장·입력 지원 (`TerminalManager.kt`)
+- 확인: `TerminalManagerTest` 추가. JS·경계·bridge 로컬 통과, CI 빌드 확인 예정, 폰 확인 없음
+
+## 2026-12-20 (오케 메인 Antigravity 전환 시 세션 ID 불일치·작업 폴더 폴백 수정, 22e9b1e, CI 성공 · 폰 확인함)
 
 - 원인 1: Claude→Antigravity 로 전환한 폴더 메인(`mbta 메인창`)의 `tasks/_main.json` 에 예전 Claude 세션 ID(`3be64033-...`)가 남아 있을 때, `DirectCliClient.runAgyStream` 이 `agyBrainDir` 존재 여부를 확인하지 않고 그대로 `--conversation` 으로 넘겨 `conversation not found` 오류로 즉시 실패
 - 원인 2: `OrchV2Engine.turn` 이 `newConversation=false` 일 때 `cwd=""` 를 넘겨, 아직 `savedAgySession` 이 없는 폴더 메인에서 작업 폴더(`~/mbta`) 대신 홈(`~`)으로 실행됨
 - 고침: `AgyStreamParser.resolveResumeId` 를 추가해 `agyBrainDir` 에 실제로 존재하는 ID만 `--conversation` 으로 이어가도록 방어. `OrchV2Engine.turn` 이 항상 `session.effectiveWorkDir()` 를 넘기고 `DirectCliClient.runAgyStream` 도 `savedSession` 폴더 폴백을 지원
-- 확인: `AgyStreamParserTest.resolveResumeId_*` 추가. JS·경계·bridge 로컬 통과, CI 빌드 확인 예정, 폰 확인 없음
+- 확인함: `22e9b1e` 로 `fix/orch-debug` 푸시, CI(run `50641962014`) 성공(`AgyStreamParserTest.resolveResumeId_*` 포함 전체 단위 시험·JS·APK 통과). 폰 설치(`MbtA-22e9b1e.apk`, sha256 일치, 크래시·ANR 없음) 후 실제 `mbta 메인창`(옛 Claude ID `3be64033-...` 잔존 상태)에서 오류 없이 `~/mbta` 경로·`stream-json` 실행·`MainReply` 파싱·새 `agy` 대화 저장 확인
+- 확인 못 함: `main` 병합, 오케 워커 실행→게이트→머지 전체 라운드, `agy` 컨텍스트 압축 재현, 앱 재시작 중 `reattach`/`recoverTurn`
 
 ## 2026-12-20 (Antigravity CLI 구조화 전환·TUI 안전망·모델명/목록·WIKI+ 멀티라인 수정, 5fd0453·3d3ff43, main 병합·CI 성공 · 폰 확인함)
 

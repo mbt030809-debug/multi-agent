@@ -6,6 +6,9 @@ import android.util.TypedValue
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.inputmethod.InputMethodManager
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -29,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Refresh
@@ -104,6 +108,37 @@ fun TerminalScreen(
     var ctrlSticky by remember { mutableStateOf(false) }
     var altSticky by remember { mutableStateOf(false) }
     var terminalViewRef by remember { mutableStateOf<TerminalView?>(null) }
+    var uploadingFile by remember { mutableStateOf(false) }
+
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty() || uploadingFile) return@rememberLauncherForActivityResult
+        uploadingFile = true
+        scope.launch {
+            try {
+                val res = TerminalManager.saveUrisToUploads(context, uris)
+                if (res.paths.isNotEmpty()) {
+                    TerminalManager.sendText(res.paths.joinToString(" ") + " ")
+                    terminalViewRef?.requestFocus()
+                }
+                val notice = buildString {
+                    if (res.paths.isNotEmpty()) append("파일 ${res.paths.size}개 경로를 입력했습니다.")
+                    if (res.skippedLarge > 0) {
+                        if (isNotEmpty()) append(" ")
+                        append("25MB 초과 ${res.skippedLarge}개 제외")
+                    }
+                    if (res.failed > 0) {
+                        if (isNotEmpty()) append(" ")
+                        append("${res.failed}개 읽기 실패")
+                    }
+                }
+                if (notice.isNotBlank()) {
+                    Toast.makeText(context, notice, Toast.LENGTH_SHORT).show()
+                }
+            } finally {
+                uploadingFile = false
+            }
+        }
+    }
 
     // 설정 화면에서 '모든 파일 접근 허용' 후 돌아오면 즉시 반영
     DisposableEffect(lifecycleOwner) {
@@ -567,30 +602,57 @@ fun TerminalScreen(
 
             HorizontalDivider(color = TerminalBorder)
 
-            // 하단 보조 키 바 (ESC / TAB / CTRL / ALT / 기호 / 방향키 / 붙여넣기)
+            // 하단 보조 키 바 (맨 왼쪽 고정 파일첨부 버튼 + ESC / TAB / CTRL / ALT / 기호 / 방향키 / 붙여넣기)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(TerminalBarBg)
-                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 6.dp, vertical = 5.dp),
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                ExtraKey("ESC") { TerminalManager.sendText("\u001B") }
-                ExtraKey("TAB") { TerminalManager.sendText("\t") }
-                ExtraKey("CTRL", active = ctrlSticky) { ctrlSticky = !ctrlSticky }
-                ExtraKey("ALT", active = altSticky) { altSticky = !altSticky }
-                ExtraKey("Ctrl+C") { TerminalManager.sendText("\u0003") }
-                ExtraKey("/") { TerminalManager.sendText("/") }
-                ExtraKey("-") { TerminalManager.sendText("-") }
-                ExtraKey("|") { TerminalManager.sendText("|") }
-                ExtraKey("~") { TerminalManager.sendText("~") }
-                ExtraKey("←") { TerminalManager.sendText("\u001B[D") }
-                ExtraKey("↓") { TerminalManager.sendText("\u001B[B") }
-                ExtraKey("↑") { TerminalManager.sendText("\u001B[A") }
-                ExtraKey("→") { TerminalManager.sendText("\u001B[C") }
-                ExtraKey("붙여넣기") { TerminalManager.pasteFromClipboard(context) }
+                Surface(
+                    onClick = { if (!uploadingFile) filePicker.launch(arrayOf("*/*")) },
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (uploadingFile) TerminalKeyActiveBg else TerminalKeyBg,
+                    border = BorderStroke(1.dp, if (uploadingFile) Color(0xFF58A6FF) else TerminalBorder)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .height(30.dp)
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AttachFile,
+                            contentDescription = "파일 첨부",
+                            tint = if (uploadingFile) Color.White else Color(0xFF58A6FF),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ExtraKey("ESC") { TerminalManager.sendText("\u001B") }
+                    ExtraKey("TAB") { TerminalManager.sendText("\t") }
+                    ExtraKey("CTRL", active = ctrlSticky) { ctrlSticky = !ctrlSticky }
+                    ExtraKey("ALT", active = altSticky) { altSticky = !altSticky }
+                    ExtraKey("Ctrl+C") { TerminalManager.sendText("\u0003") }
+                    ExtraKey("/") { TerminalManager.sendText("/") }
+                    ExtraKey("-") { TerminalManager.sendText("-") }
+                    ExtraKey("|") { TerminalManager.sendText("|") }
+                    ExtraKey("~") { TerminalManager.sendText("~") }
+                    ExtraKey("←") { TerminalManager.sendText("\u001B[D") }
+                    ExtraKey("↓") { TerminalManager.sendText("\u001B[B") }
+                    ExtraKey("↑") { TerminalManager.sendText("\u001B[A") }
+                    ExtraKey("→") { TerminalManager.sendText("\u001B[C") }
+                    ExtraKey("붙여넣기") { TerminalManager.pasteFromClipboard(context) }
+                }
             }
         }
     }

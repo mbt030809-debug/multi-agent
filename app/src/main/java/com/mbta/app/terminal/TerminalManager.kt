@@ -3,6 +3,8 @@ package com.mbta.app.terminal
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Log
 import android.widget.Toast
 import androidx.compose.runtime.getValue
@@ -13,6 +15,12 @@ import com.termux.terminal.TerminalEmulator
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
 import com.termux.view.TerminalView
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * 앱 프로세스 수명으로 살아 있는 내장 터미널 세션 관리자.
@@ -33,6 +41,45 @@ object TerminalManager {
     @Volatile
     private var appContext: Context? = null
     private var attachedView: TerminalView? = null
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    data class UploadResult(
+        val paths: List<String>,
+        val skippedLarge: Int = 0,
+        val failed: Int = 0
+    )
+
+    private const val MAX_UPLOAD_BYTES = 25L * 1024 * 1024
+    private val UNSAFE_NAME_CHARS = Regex("[^A-Za-z0-9._가-힣-]")
+
+    /** 터미널 입력에 안전하게 넣을 업로드 파일명을 만든다 (공백·셸 메타문자 제거, 확장자 보정). */
+    internal fun safeUploadName(displayName: String?, mimeType: String?): String {
+        val raw = displayName?.trim().orEmpty()
+        val extFromMime = extensionForMime(mimeType)
+        val cleaned = raw.replace(UNSAFE_NAME_CHARS, "_").trim('_', '.')
+        val base = cleaned.ifBlank {
+            if (mimeType.orEmpty().lowercase().startsWith("image/")) "photo" else "file"
+        }
+        val dot = base.lastIndexOf('.')
+        val hasExt = dot > 0 && dot < base.lastIndex && base.length - dot - 1 <= 8
+        return if (hasExt) base else "$base.$extFromMime"
+    }
+
+    private fun extensionForMime(mimeType: String?): String = when (mimeType?.lowercase()?.substringBefore(';')?.trim()) {
+        "image/jpeg", "image/jpg" -> "jpg"
+        "image/png" -> "png"
+        "image/webp" -> "webp"
+        "image/gif" -> "gif"
+        "image/heic" -> "heic"
+        "image/heif" -> "heif"
+        "image/bmp" -> "bmp"
+        "image/svg+xml" -> "svg"
+        "application/pdf" -> "pdf"
+        "text/plain" -> "txt"
+        "text/markdown" -> "md"
+        "application/json" -> "json"
+        else -> "bin"
+    }
 
     private val sessionClient = object : TerminalSessionClient {
         override fun onTextChanged(changedSession: TerminalSession) {
@@ -62,13 +109,7 @@ object TerminalManager {
 
         override fun onPasteTextFromClipboard(session: TerminalSession?) {
             val ctx = appContext ?: return
-            val target = session ?: activeSession() ?: return
-            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val text = cm.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString() ?: return
-            if (text.isNotEmpty()) {
-                val bytes = text.toByteArray(Charsets.UTF_8)
-                target.write(bytes, 0, bytes.size)
-            }
+            pasteFromClipboard(ctx, session)
         }
 
         override fun onBell(session: TerminalSession) {}
@@ -221,13 +262,100 @@ object TerminalManager {
         session.write(bytes, 0, bytes.size)
     }
 
-    fun pasteFromClipboard(context: Context) {
-        val session = activeSession() ?: return
+    fun pasteFromClipboard(context: Context, sessionOverride: TerminalSession? = null) {
+        val target = sessionOverride ?: activeSession() ?: return
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val text = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString() ?: return
+        val clip = cm.primaryClip ?: return
+        if (clip.itemCount <= 0) return
+        val item = clip.getItemAt(0)
+        val uri = item.uri
+        val plain = item.text?.toString()
+        if (!plain.isNullOrEmpty()) {
+            val bytes = plain.toByteArray(Charsets.UTF_8)
+            target.write(bytes, 0, bytes.size)
+            return
+        }
+        if (uri != null) {
+            val app = context.applicationContext
+            ioScope.launch {
+                val res = saveUrisToUploads(app, listOf(uri))
+                withContext(Dispatchers.Main) {
+                    if (res.paths.isNotEmpty()) {
+                        val out = (res.paths.joinToString(" ") + " ").toByteArray(Charsets.UTF_8)
+                        target.write(out, 0, out.size)
+                        Toast.makeText(app, "클립보드 파일을 올렸습니다.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        val fallback = item.coerceToText(app)?.toString().orEmpty()
+                        if (fallback.isNotEmpty()) {
+                            val bytes = fallback.toByteArray(Charsets.UTF_8)
+                            target.write(bytes, 0, bytes.size)
+                        }
+                    }
+                }
+            }
+            return
+        }
+        val text = item.coerceToText(context)?.toString() ?: return
         if (text.isNotEmpty()) {
             val bytes = text.toByteArray(Charsets.UTF_8)
-            session.write(bytes, 0, bytes.size)
+            target.write(bytes, 0, bytes.size)
         }
+    }
+
+    /** 선택한 사진·파일 URI 들을 `~/.mbta-uploads` 에 복사하고 저장된 절대 경로 목록을 돌려준다. */
+    suspend fun saveUrisToUploads(
+        context: Context,
+        uris: List<Uri>,
+        maxBytes: Long = MAX_UPLOAD_BYTES
+    ): UploadResult = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        val dir = File(TerminalBootstrap.homeDir(app), ".mbta-uploads").apply { mkdirs() }
+        val saved = mutableListOf<String>()
+        var skippedLarge = 0
+        var failed = 0
+        val now = System.currentTimeMillis()
+        uris.forEachIndexed { idx, uri ->
+            val result = runCatching {
+                val mime = app.contentResolver.getType(uri)
+                var displayName: String? = null
+                app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0 && c.moveToFirst()) displayName = c.getString(nameIdx)
+                }
+                val safe = safeUploadName(displayName, mime)
+                val dest = File(dir, "${now}_${idx}_$safe")
+                val input = app.contentResolver.openInputStream(uri)
+                    ?: error("파일을 열 수 없습니다")
+                var total = 0L
+                var tooLarge = false
+                input.use { ins ->
+                    dest.outputStream().use { out ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val n = ins.read(buf)
+                            if (n < 0) break
+                            total += n
+                            if (total > maxBytes) {
+                                tooLarge = true
+                                break
+                            }
+                            out.write(buf, 0, n)
+                        }
+                    }
+                }
+                if (tooLarge) {
+                    dest.delete()
+                    "LARGE"
+                } else {
+                    dest.absolutePath
+                }
+            }
+            result.onSuccess { v ->
+                if (v == "LARGE") skippedLarge++ else saved.add(v)
+            }.onFailure {
+                failed++
+            }
+        }
+        UploadResult(paths = saved, skippedLarge = skippedLarge, failed = failed)
     }
 }
