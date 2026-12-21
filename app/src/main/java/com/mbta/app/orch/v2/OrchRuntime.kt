@@ -346,7 +346,8 @@ class OrchRuntime(
                     pauseWorkerOnDelay(taskId)
                     return
                 }
-                failTask(taskId, plan.gen, "워커 실행 오류")
+                val detail = turn.error.trim().take(240)
+                failTask(taskId, plan.gen, if (detail.isEmpty()) "워커 실행 오류" else "워커 실행 오류: $detail")
                 return
             }
             delayWaitCount.set(0)

@@ -53,6 +53,9 @@
         <receiver
             android:name=".service.IdleCompactReceiver"
             android:exported="false" />
+        <receiver
+            android:name=".service.TaskAlarmReceiver"
+            android:exported="false" />
         <service
             android:name=".service.MbtAAccessibilityService"
             android:exported="false"

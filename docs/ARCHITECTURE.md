@@ -39,6 +39,8 @@
 | 가벼운 위키 (주제별 md, 사실마다 출처·시작일, 바뀐 사실은 종료일로 남김, `[[페이지]]` 연결·역링크. Claude CLI 호출에 MCP 도구로 항상 붙음, 기록 뒤 git 커밋·푸시) | `scripts/mbta_wiki_cli.py` 의 `wiki_record`·`wiki_search`·`wiki_read`·`wiki_page`·`wiki_git_sync`·`--wiki-mcp`·`/wiki/*` 경로, 폴더 `MbtA-Vault/wiki/`(`MBTA_WIKI` 로 바꿈) | 유지 | - |
 | 도구 없는 AI 의 위키 읽기·쓰기 (`[[WIKI: 검색어]]`·`[[WIKI+ 페이지 \| 사실 \| 출처]]` 표식) | `chat/WikiLookup.kt`, `ChatRunner` 의 `handleWiki`·안내 글, `ChatEnv.wikiOn`·`wikiSearch`·`wikiRecord`, `WorkspaceClient.wiki*` | 유지 | `WikiLookupTest`, `ChatRunnerTest` |
 | 위키 화면 (읽기 전용: 검색·목록·페이지·연결 이동) | `ui/WikiDialog.kt`, 설정 데이터 · 사용량 칸 | 유지 | - |
+| 스케줄러 (예약 작업 저장·AlarmManager 알람·백그라운드 실행·관리 화면) | 모델 `model/ScheduledTask.kt`, 저장 `data/ScheduleStore.kt`, 실행 `service/TaskScheduler.kt`·`TaskAlarmReceiver.kt`·`AgentKeepAliveService.kt`, 화면 `ui/SchedulerDialog.kt`(설정 자주 쓰는 도구) | 유지 | `ScheduleCalculatorTest` |
+| 훅 관리 (Claude `settings.json`·Antigravity `hooks.json` 조회·편집·활성 전환) | 모델 `model/HookConfig.kt`, 입출력 `terminal/LocalHooksOps.kt`, 브리지 `network/WorkspaceClient.kt`, 화면 `ui/HooksDialog.kt`(설정 자주 쓰는 도구) | 유지 | `LocalHooksOpsTest` |
 | 세션 변경·저장 | `data/SessionRepository.kt` (화면은 이 저장소만 호출, 대입·저장 지점 이동 완료) | 유지 | 3-1 완료 |
 | 웹 창 생성·휴면·확인 간격 | `webview/HeadlessWebBridge.kt`, `webview/IdleWebViewPolicy.kt` | `web/pool` | 4 |
 | 웹 전송·답변 읽기 스크립트 | `webview/WebScripts.kt` (`buildAutomationJs`, `buildInsertJs`, 주입 상수) + `assets/web-sites.js` | 유지 | 4 일부 완료 |

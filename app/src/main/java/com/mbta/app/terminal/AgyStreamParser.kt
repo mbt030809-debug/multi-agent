@@ -40,6 +40,7 @@ internal object AgyStreamParser {
     private val VALID_EFFORTS = setOf("none", "low", "medium", "high", "xhigh", "max")
     private val whitespace = Regex("\\s+")
     private val USER_REQUEST_REGEX = Regex("<USER_REQUEST>\\s*([\\s\\S]*?)\\s*</USER_REQUEST>")
+    private val TRUNCATED_BYTES_REGEX = Regex("<truncated\\s+(\\d+)\\s+bytes>")
     private val WIKI_GUIDE_PREFIX = Regex("^\\[위키 안내\\][\\s\\S]*?\\]\\]\\s*로 적는다\\.\\s*")
     private val BG_TASK_STARTED_REGEX = Regex("Tool is running as a background task with task id:\\s*(\\S+)")
     private val BG_TASK_FINISHED_REGEX = Regex("Task id \"([^\"]+)\"\\s+(?:was\\s+)?(?:finished|killed|stopped|cancelled|canceled|terminated|failed|exited)", RegexOption.IGNORE_CASE)
@@ -175,6 +176,26 @@ internal object AgyStreamParser {
             val rawBody = USER_REQUEST_REGEX.find(content)?.groupValues?.get(1) ?: content
             val body = normalizePrompt(rawBody)
             if (body == target) return true
+            // compact transcript.jsonl 은 긴 USER_INPUT 중간을 `<truncated N bytes>` 로 생략한다.
+            // 앞·뒤 본문 경계와 복원 UTF-8 바이트 길이를 함께 대조해 정확히 일치하는 대화만 인정한다.
+            val truncMatch = TRUNCATED_BYTES_REGEX.find(body)
+            if (truncMatch != null && head.length >= 24) {
+                val truncBytes = truncMatch.groupValues[1].toIntOrNull() ?: 0
+                val pre = body.substring(0, truncMatch.range.first).trimEnd()
+                val suf = body.substring(truncMatch.range.last + 1).trimStart()
+                val preEdge = if (pre.length > 48) pre.takeLast(48) else ""
+                val sufEdge = if (suf.length > 48) suf.take(48) else ""
+                val tailProbe = if (target.length > 80) target.takeLast(80) else target
+                if (pre.contains(head) &&
+                    suf.contains(tailProbe) &&
+                    (preEdge.isEmpty() || target.contains(preEdge)) &&
+                    (sufEdge.isEmpty() || target.contains(sufEdge))
+                ) {
+                    val estUtf8 = pre.toByteArray(Charsets.UTF_8).size + truncBytes + suf.toByteArray(Charsets.UTF_8).size
+                    val targetUtf8 = target.toByteArray(Charsets.UTF_8).size
+                    if (kotlin.math.abs(estUtf8 - targetUtf8) <= maxOf(512, targetUtf8 / 5)) return true
+                }
+            }
             // 긴 프롬프트에 위키 안내 등이 앞뒤로 덧붙을 수 있으므로 앞·중간·뒤 3지점이 모두 맞을 때만 일치로 인정
             if (head.length >= 24 &&
                 body.contains(head) &&

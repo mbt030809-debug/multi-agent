@@ -242,6 +242,39 @@ class AgyStreamParserTest {
     }
 
     @Test
+    fun matchesUserPrompt_agy_compact_truncated_프롬프트도_정확히_식별한다() {
+        val head = "너는 폴더 메인(오케 v2 플래너)이다. 사용자에게 말하는 주체는 너 하나다. 도구를 쓰지 말고 파일을 읽거나 명령을 실행하지 마라. " +
+            "답은 JSON 객체 하나만 출력하라. 액션 종류는 start_task, send_to_task, approve, cancel_task, close_task, memory_write 이다."
+        val middle = "가나다라마바사아자차카타파하 ".repeat(180)
+        val tailA = "\n\n[새 이벤트]\n[사용자] #3: [A2UI 액션: security_build_debug_report.md의 버그 6건 상세 내용을 알려줘]\n\nJSON 객체 하나로 답하라."
+        val tailB = "\n\n[새 이벤트]\n[사용자] #4: 다른 폴더의 빌드 상태를 확인해 줘\n\nJSON 객체 하나로 답하라."
+        val fullPromptA = "$head\n$middle$tailA"
+        val fullPromptB = "$head\n$middle$tailB"
+        val middleBytes = middle.toByteArray(Charsets.UTF_8).size
+        val compactContent = "<USER_REQUEST>\n$head\n<truncated $middleBytes bytes>$tailA\n</USER_REQUEST>"
+        val compactLines = listOf(
+            """{"step_index":0,"type":"USER_INPUT","status":"DONE","content":${org.json.JSONObject.quote(compactContent)}}"""
+        )
+
+        assertTrue(AgyStreamParser.matchesUserPrompt(compactLines, fullPromptA))
+        assertFalse(AgyStreamParser.matchesUserPrompt(compactLines, fullPromptB))
+    }
+
+    @Test
+    fun agyTranscriptFileInDir_transcript_full을_우선_선택한다() {
+        val dir = java.nio.file.Files.createTempDirectory("mbta-agy-full-test").toFile()
+        try {
+            val logs = java.io.File(dir, ".system_generated/logs").apply { mkdirs() }
+            val compact = java.io.File(logs, "transcript.jsonl").apply { writeText("{}\n") }
+            assertEquals(compact, CliPtyBridge.agyTranscriptFileInDir(dir))
+            val full = java.io.File(logs, "transcript_full.jsonl").apply { writeText("{}\n") }
+            assertEquals(full, CliPtyBridge.agyTranscriptFileInDir(dir))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun shouldSleepPty_작업중과_활성탭은_보호하고_유휴또는_메모리압박_비활성탭만_슬립한다() {
         val fiveMin = CliPtyBridge.CLI_IDLE_SLEEP_MS
         assertFalse(CliPtyBridge.shouldSleepPty(isActiveSession = false, busy = true, hasOverlay = false, hasQuestion = false, idleMs = fiveMin * 2, force = true))

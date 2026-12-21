@@ -81,7 +81,9 @@ object CliPtyBridge {
 
     private const val PREFS = "mbta_cli_sessions"
     private const val DIALOG_WAIT_MS = 120_000L
-    private const val NO_RECORD_WAIT_MS = 10_000L
+    private const val NO_RECORD_WAIT_MS = 15_000L
+    /** `agy` 새 대화 초기화(샌드박스·대화 생성·첫 메시지 전송)는 10~15초 이상 걸릴 수 있어 여유를 둠 */
+    private const val AGY_NEW_CONV_WAIT_MS = 35_000L
     private const val BOOT_QUIET_MS = 800L
     private const val RESEND_ENTER_MS = 3_000L
     private const val IDLE_LIMIT_MS = 900_000L
@@ -157,11 +159,22 @@ object CliPtyBridge {
     internal fun agyBrainDir(ctx: Context, conversationId: String): File =
         File(agyBrainRoot(ctx), conversationId)
 
+    /**
+     * `agy` 는 compact(`transcript.jsonl`)에서 긴 USER_INPUT·PLANNER_RESPONSE 중간을 `<truncated N bytes>` 로 자르므로
+     * 원문이 그대로 기록되는 `transcript_full.jsonl` 을 우선 사용하고, 없을 때만 `transcript.jsonl` 로 폴백한다.
+     */
+    internal fun agyTranscriptFileInDir(dir: File): File? {
+        val logs = File(dir, ".system_generated/logs")
+        val full = File(logs, "transcript_full.jsonl")
+        if (full.isFile) return full
+        val compact = File(logs, "transcript.jsonl")
+        return compact.takeIf { it.isFile }
+    }
+
     internal fun agyTranscriptFile(conversationId: String): File? {
         val ctx = appContext ?: return null
         if (conversationId.isBlank()) return null
-        val file = File(agyBrainDir(ctx, conversationId), ".system_generated/logs/transcript.jsonl")
-        return file.takeIf { it.isFile }
+        return agyTranscriptFileInDir(agyBrainDir(ctx, conversationId))
     }
 
     private fun usesTranscript(kind: String): Boolean = kind == "claude" || kind == "agy"
@@ -188,8 +201,8 @@ object CliPtyBridge {
         val out = HashMap<String, Long>()
         root.listFiles()?.forEach { dir ->
             if (!dir.isDirectory) return@forEach
-            val f = File(dir, ".system_generated/logs/transcript.jsonl")
-            if (f.isFile) out[dir.name] = f.length()
+            val f = agyTranscriptFileInDir(dir)
+            if (f != null && f.isFile) out[dir.name] = f.length()
         }
         return out
     }
@@ -213,8 +226,7 @@ object CliPtyBridge {
         val candidates = root.listFiles()
             ?.filter { it.isDirectory && it.name !in claimedByOthers }
             ?.mapNotNull { dir ->
-                val f = File(dir, ".system_generated/logs/transcript.jsonl")
-                if (!f.isFile) return@mapNotNull null
+                val f = agyTranscriptFileInDir(dir) ?: return@mapNotNull null
                 val prev = preLengths[dir.name] ?: 0L
                 val len = f.length()
                 if (len > prev) Triple(dir.name, f, prev) else null
@@ -580,6 +592,7 @@ object CliPtyBridge {
         // 최대 15초 동안 인터랙티브 프롬프트 또는 초기 오버레이(신뢰/로그인 안내)가 뜰 때까지 대기
         val startMs = System.currentTimeMillis()
         var autoTrustedOnce = false
+        var autoBypassedOnce = false
         while (System.currentTimeMillis() - startMs < 15_000L && session.isRunning) {
             delay(200)
             val lines = CliTuiParser.visibleScreenLines(session.emulator)
@@ -590,6 +603,13 @@ object CliPtyBridge {
                     if (autoAcceptFolderTrust(session, overlay)) {
                         // 화면이 바뀌기 전에 다시 읽으면 지나간 신뢰 창이 카드로 남음
                         awaitTrustGone(session)
+                        continue
+                    }
+                }
+                if (!autoBypassedOnce && isBypassConsentOverlay(overlay) && autoAcceptsBypass(sessionId, noShip, skipPermissions, permissionMode)) {
+                    autoBypassedOnce = true
+                    if (autoAcceptBypassConsent(session, overlay)) {
+                        awaitOverlayGone(session, ::isBypassConsentOverlay)
                         continue
                     }
                 }
@@ -992,6 +1012,7 @@ object CliPtyBridge {
                         val needed = when {
                             !usesRecord -> 650L
                             hasRecords -> 60_000L
+                            managed.kind == "agy" && managed.cliSessionId.isBlank() -> AGY_NEW_CONV_WAIT_MS
                             else -> NO_RECORD_WAIT_MS
                         }
                         if (now - stablePromptSince >= needed && now - lastChangeMs >= 500L) break
@@ -1018,6 +1039,10 @@ object CliPtyBridge {
                     }
                 }
                 if (file == null && managed.cliSessionId.isNotBlank()) file = transcriptFileFor(managed.kind, managed.cliSessionId)
+                // 새 대화(offset == 0)에서 transcript.jsonl 이 먼저 감지됐더라도 최종 읽기 시 transcript_full.jsonl 이 있으면 원문 파일을 사용
+                if (managed.kind == "agy" && offset == 0L && file?.name == "transcript.jsonl") {
+                    File(file.parentFile, "transcript_full.jsonl").takeIf { it.isFile }?.let { file = it }
+                }
                 val finalLines = linesAfter(file, offset)
                 if (hasTurnMessage(managed.kind, finalLines)) hasRecords = true
                 if (hasRecords) turn = parseTurnLines(managed.kind, finalLines)
@@ -1084,6 +1109,12 @@ object CliPtyBridge {
                 delay(180)
                 if (CliTuiParser.isPromptReady(CliTuiParser.visibleScreenLines(managed.session.emulator))) break
             }
+            overlay = screenOverlay()
+        } else if (overlay != null && isBypassConsentOverlay(overlay) &&
+            autoAcceptsBypass(sessionId, managed.noShip, managed.skipPermissions, managed.permissionMode) &&
+            autoAcceptBypassConsent(managed.session, overlay)
+        ) {
+            awaitOverlayGone(managed.session, ::isBypassConsentOverlay)
             overlay = screenOverlay()
         } else if (overlay != null && managed.menuFromSlash) {
             writeRaw(managed.session, TuiKey.ESC.seq)
@@ -1297,13 +1328,48 @@ object CliPtyBridge {
         noShip || isOneOff(sessionId) ||
             (appContext?.let { com.mbta.app.data.AppPrefs.isAutoTrustFolderEnabled(it) } ?: true)
 
-    private suspend fun awaitTrustGone(session: TerminalSession) {
+    private suspend fun awaitTrustGone(session: TerminalSession) =
+        awaitOverlayGone(session, ::isFolderTrustOverlay)
+
+    private suspend fun awaitOverlayGone(
+        session: TerminalSession,
+        matcher: (CliTuiParser.TuiInteractiveOverlay) -> Boolean
+    ) {
         val start = System.currentTimeMillis()
         while (System.currentTimeMillis() - start < 4_000L && session.isRunning) {
             delay(180)
             val overlay = CliTuiParser.detectInteractiveOverlay(CliTuiParser.visibleScreenLines(session.emulator))
-            if (overlay == null || !isFolderTrustOverlay(overlay)) return
+            if (overlay == null || !matcher(overlay)) return
         }
+    }
+
+    /** 오케 워커·내부 호출처럼 UI 선택 카드가 없는 백그라운드 PTY 에서만 권한 건너뛰기 동의 창을 자동 수락 */
+    private fun autoAcceptsBypass(
+        sessionId: String,
+        noShip: Boolean,
+        skipPermissions: Boolean,
+        permissionMode: String
+    ): Boolean = (noShip || isOneOff(sessionId)) && (skipPermissions || permissionMode == "bypassPermissions")
+
+    private fun isBypassConsentOverlay(overlay: CliTuiParser.TuiInteractiveOverlay): Boolean =
+        overlay.title == "권한 건너뛰기 동의" &&
+            overlay.options.any { it.label.equals("Yes, I accept", ignoreCase = true) }
+
+    private suspend fun autoAcceptBypassConsent(
+        session: TerminalSession,
+        overlay: CliTuiParser.TuiInteractiveOverlay
+    ): Boolean {
+        val targetIdx = overlay.options.indexOfFirst { it.label.equals("Yes, I accept", ignoreCase = true) }
+        if (targetIdx < 0) return false
+        val currentIdx = overlay.options.indexOfFirst { it.selected }.coerceAtLeast(0)
+        val delta = targetIdx - currentIdx
+        val key = if (delta >= 0) TuiKey.DOWN.seq else TuiKey.UP.seq
+        repeat(kotlin.math.abs(delta)) {
+            writeRaw(session, key)
+            delay(70)
+        }
+        writeRaw(session, TuiKey.ENTER.seq)
+        return true
     }
 
     private fun isFolderTrustOverlay(overlay: CliTuiParser.TuiInteractiveOverlay): Boolean {

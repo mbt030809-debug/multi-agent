@@ -219,6 +219,22 @@ object WorkspaceClient {
         return@withContext com.mbta.app.terminal.LocalWorkspaceOps.deleteGlobalSkill(name)
     }
 
+    suspend fun fetchLocalHooks(): List<com.mbta.app.model.LocalHookEntry> = withContext(Dispatchers.IO) {
+        return@withContext com.mbta.app.terminal.LocalHooksOps.listHooks()
+    }
+
+    suspend fun saveLocalHook(entry: com.mbta.app.model.LocalHookEntry): Boolean = withContext(Dispatchers.IO) {
+        return@withContext com.mbta.app.terminal.LocalHooksOps.upsertHook(entry)
+    }
+
+    suspend fun toggleLocalHook(id: String, enabled: Boolean): Boolean = withContext(Dispatchers.IO) {
+        return@withContext com.mbta.app.terminal.LocalHooksOps.toggleHook(id, enabled)
+    }
+
+    suspend fun deleteLocalHook(id: String): Boolean = withContext(Dispatchers.IO) {
+        return@withContext com.mbta.app.terminal.LocalHooksOps.deleteHook(id)
+    }
+
     suspend fun fetchQuota(kind: String, force: Boolean = false): QuotaInfo = withContext(Dispatchers.IO) {
         val local = runCatching {
             com.mbta.app.terminal.LocalQuotaFetcher.fetchQuota(kind, force)

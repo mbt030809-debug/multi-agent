@@ -136,7 +136,19 @@ fun SettingsScreen(
     var editingLocalSkill by remember { mutableStateOf<WorkspaceClient.LocalSkill?>(null) }
     var deletingLocalSkill by remember { mutableStateOf<WorkspaceClient.LocalSkill?>(null) }
     var showAddSkill by remember { mutableStateOf(false) }
+    var showSchedulerDialog by remember { mutableStateOf(false) }
+    var showHooksDialog by remember { mutableStateOf(false) }
+    var scheduledTaskSummary by remember { mutableStateOf("") }
+    var hooksSummary by remember { mutableStateOf("") }
     val skillsScope = rememberCoroutineScope()
+    fun reloadQuickToolCounts() {
+        val tasks = com.mbta.app.data.ScheduleStore.load(context)
+        scheduledTaskSummary = if (tasks.isEmpty()) "없음" else "활성 ${tasks.count { it.enabled }}/${tasks.size}"
+        skillsScope.launch {
+            val hooks = WorkspaceClient.fetchLocalHooks()
+            hooksSummary = if (hooks.isEmpty()) "없음" else "활성 ${hooks.count { it.enabled }}/${hooks.size}"
+        }
+    }
     fun reloadLocalSkills() {
         skillsScope.launch {
             localSkillsLoading = true
@@ -163,7 +175,10 @@ fun SettingsScreen(
             localSkillsLoading = false
         }
     }
-    LaunchedEffect(Unit) { reloadLocalSkills() }
+    LaunchedEffect(Unit) {
+        reloadLocalSkills()
+        reloadQuickToolCounts()
+    }
 
     Scaffold(
         topBar = {
@@ -193,7 +208,7 @@ fun SettingsScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 1. 최상단: 자주 쓰는 도구 (위키 · 토큰 · 내장 터미널 · 55분 자동 컴팩트)
+            // 1. 최상단: 자주 쓰는 도구 (위키 · AI 사용량 · 55분 자동 컴팩트 · 스케줄러 · 훅)
             item {
                 val wikiIngestScope = rememberCoroutineScope()
                 var wikiIngestBusy by remember { mutableStateOf(false) }
@@ -471,6 +486,66 @@ fun SettingsScreen(
                                         if (!enabled) com.mbta.app.service.IdleCompactScheduler.cancel(context)
                                     }
                                 )
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("스케줄러", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                if (scheduledTaskSummary.isNotBlank()) {
+                                    Text(
+                                        scheduledTaskSummary,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { showSchedulerDialog = true },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(28.dp)
+                            ) {
+                                Text("열기", fontSize = 11.sp)
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("훅", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                if (hooksSummary.isNotBlank()) {
+                                    Text(
+                                        hooksSummary,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { showHooksDialog = true },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(28.dp)
+                            ) {
+                                Text("열기", fontSize = 11.sp)
                             }
                         }
                 }
@@ -1497,6 +1572,24 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { deletingLocalSkill = null }) { Text("취소") }
+            }
+        )
+    }
+    if (showSchedulerDialog) {
+        SchedulerDialog(
+            onChanged = { reloadQuickToolCounts() },
+            onDismiss = {
+                showSchedulerDialog = false
+                reloadQuickToolCounts()
+            }
+        )
+    }
+    if (showHooksDialog) {
+        HooksDialog(
+            onChanged = { reloadQuickToolCounts() },
+            onDismiss = {
+                showHooksDialog = false
+                reloadQuickToolCounts()
             }
         )
     }

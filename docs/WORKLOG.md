@@ -6,6 +6,20 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-22 (0.8.72-test385, versionCode 512 — agy 응답 유실·Claude 워커 동의 차단 해결 및 설정 스케줄러·훅 추가)
+
+- `agy` 응답 유실·무한 재시도 근본 수정(`AgyStreamParser.kt`, `CliPtyBridge.kt`, `LocalWorkspaceOps.kt`, `AgyStreamParserTest.kt`):
+  - 원인 1: `agy`의 `transcript.jsonl`(요약본)은 2.4KB를 넘는 긴 `USER_INPUT` 중간을 `<truncated N bytes>`로 자르며(실측 11,662B → 4,120B), `matchesUserPrompt`가 중간 본문 일치와 길이 비율을 검사해 오케 v2 메인 프롬프트 매칭이 100% 실패하고 답 완성 뒤에도 유실·무한 재시도됨. 긴 `PLANNER_RESPONSE.content`도 요약본에서 잘림(11건 확인)
+  - 원인 2: `agy` 새 대화 초기화 후 `USER_INPUT` 기록까지 실측 7.5~12.0초가 걸리는데 `NO_RECORD_WAIT_MS`(10초)가 짧아 기록 생성 전 조기 중단됨
+  - 고침: 원문이 유지되는 `transcript_full.jsonl`을 우선 읽고 없을 때만 `transcript.jsonl`로 폴백. 요약본만 있는 경우에도 `<truncated N bytes>` 앞·뒤 경계와 복원 UTF-8 바이트 길이를 대조하도록 보강. `NO_RECORD_WAIT_MS` 15초, `agy` 새 대화 대기 `AGY_NEW_CONV_WAIT_MS` 35초로 확대
+- 오케 v2 Claude 워커 실행 오류 수정(`CliPtyBridge.kt`, `OrchRuntime.kt`):
+  - 원인: `~/.claude.json`에 `bypassPermissionsModeAccepted`가 없으면 백그라운드 워커가 권한 건너뛰기 동의 창에서 멈춰 0토큰으로 실패했고, `OrchRuntime`이 `turn.error`를 버리고 `"워커 실행 오류"`만 보고함
+  - 고침: UI가 없는 백그라운드 워커·내부 호출(`noShip || isOneOff`)에서 권한 건너뛰기 동의 창이 뜨면 자동 수락(`Yes, I accept`)하고, 실패 시 실제 오류 사유(`turn.error`)를 함께 보고
+- 설정 자주 쓰는 도구에 스케줄러·훅 추가(`SettingsScreen.kt`, `SchedulerDialog.kt`, `HooksDialog.kt`, `ScheduledTask.kt`, `HookConfig.kt`, `ScheduleStore.kt`, `TaskScheduler.kt`, `TaskAlarmReceiver.kt`, `AgentKeepAliveService.kt`, `LocalHooksOps.kt`, `WorkspaceClient.kt`, `MainActivity.kt`, `AndroidManifest.xml`, `ARCHITECTURE.md`, `ScheduleCalculatorTest.kt`, `LocalHooksOpsTest.kt`):
+  - AlarmManager 기반 예약 작업(매일·매주·시간 간격·1회 / AI 프롬프트·셸 명령 / 즉시 실행·결과 보기) 추가
+  - Claude(`~/.claude/settings.json` + 비활성 분리 보관)와 Antigravity(`~/.gemini/config/hooks.json`) 통합 훅 관리 추가
+- 확인: 로컬 아키텍처·JS 시험 132/132 및 Python 셀프테스트 15/15 통과, CI 빌드 진행 중
+
 ## 2026-12-22 (0.8.72-test384, versionCode 511 — 키보드 열림 시 내장 터미널 재정렬 방지 및 UI 불필요 설명 정리, CI 대기)
 
 - 키보드 재정렬 방지(`TerminalScreen.kt`, `TerminalManager.kt`, `TerminalManagerTest.kt`, `build.gradle.kts`):

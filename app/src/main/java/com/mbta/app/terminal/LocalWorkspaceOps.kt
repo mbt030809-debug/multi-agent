@@ -616,7 +616,9 @@ object LocalWorkspaceOps {
             return LocalSessionHistory(emptyList())
         }
         if (kind.equals("agy", ignoreCase = true)) {
-            val file = File(home, ".gemini/antigravity-cli/brain/$sessionId/.system_generated/logs/transcript.jsonl")
+            val logsDir = File(home, ".gemini/antigravity-cli/brain/$sessionId/.system_generated/logs")
+            val file = File(logsDir, "transcript_full.jsonl").takeIf { it.isFile }
+                ?: File(logsDir, "transcript.jsonl")
             if (!file.isFile) return LocalSessionHistory(emptyList())
             val messages = runCatching {
                 file.useLines(Charsets.UTF_8) { seq -> AgyStreamParser.parseTranscriptMessages(seq, agentName) }

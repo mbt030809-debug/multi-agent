@@ -29,6 +29,7 @@ class AgentKeepAliveService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var headlessCompactJob: Job? = null
+    private var scheduledTaskJob: Job? = null
     private var watchJob: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -84,7 +85,7 @@ class AgentKeepAliveService : Service() {
         // 자동 압축이 돌고 있으면 끄지 않고, 켜 두라는 표시만 세우지 않음
         val stopRequested = stopAfterStart
         stopAfterStart = false
-        if (stopRequested && !headlessActive) {
+        if (stopRequested && !headlessActive && !scheduledActive) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -118,9 +119,27 @@ class AgentKeepAliveService : Service() {
                     } finally {
                         headlessActive = false
                         // 새 시작이 아직 도착하기 전이면 그 시작이 처리하게 둠
-                        if (!keepAliveRequested && !startPending) {
+                        if (!keepAliveRequested && !startPending && !scheduledActive) {
                             stopSelf()
                         }
+                    }
+                }
+            }
+            return START_NOT_STICKY
+        }
+
+        val isScheduledRun = intent.getBooleanExtra(EXTRA_SCHEDULED_TASK_RUN, false)
+        if (isScheduledRun) {
+            val singleTaskId = intent.getStringExtra(EXTRA_SCHEDULED_TASK_ID)
+            scheduledTaskJob = serviceScope.launch {
+                try {
+                    TaskScheduler.executeDueOrSingle(applicationContext, singleTaskId)
+                } catch (e: Throwable) {
+                    Log.e(TAG, "Scheduled task run failed", e)
+                } finally {
+                    scheduledActive = false
+                    if (!keepAliveRequested && !startPending && !headlessActive) {
+                        stopSelf()
                     }
                 }
             }
@@ -151,12 +170,13 @@ class AgentKeepAliveService : Service() {
         // 앱을 다시 열어 끝낸 경우는 stop() 이 처리함. 여기서 끄면 그 뒤에 새로 켠 요청을 덮음
         if (!watching) return
         keepAliveRequested = false
-        if (!headlessActive) stopSelf()
+        if (!headlessActive && !scheduledActive) stopSelf()
     }
 
     override fun onDestroy() {
         keepAliveRequested = false
         headlessActive = false
+        scheduledActive = false
         serviceScope.cancel()
         runCatching {
             if (wakeLock?.isHeld == true) {
@@ -175,6 +195,8 @@ class AgentKeepAliveService : Service() {
         private const val NOTIFICATION_ID = 8765
         private const val EXTRA_STATUS = "status"
         private const val EXTRA_HEADLESS_IDLE_COMPACT = "headless_idle_compact"
+        private const val EXTRA_SCHEDULED_TASK_RUN = "scheduled_task_run"
+        private const val EXTRA_SCHEDULED_TASK_ID = "scheduled_task_id"
 
         private val handoffLock = Any()
         private var handoffWakeLock: PowerManager.WakeLock? = null
@@ -211,6 +233,10 @@ class AgentKeepAliveService : Service() {
         /** 헤드리스 자동 압축을 요청했고 아직 끝나지 않음 */
         @Volatile
         private var headlessActive = false
+
+        /** 예약 작업(스케줄러)을 실행 중 */
+        @Volatile
+        private var scheduledActive = false
 
         /** startForegroundService 를 부르고 아직 startForeground 전 */
         @Volatile
@@ -278,9 +304,35 @@ class AgentKeepAliveService : Service() {
             }
         }
 
+        fun startScheduledTaskRun(context: Context, singleTaskId: String?): Boolean {
+            val appCtx = context.applicationContext
+            acquireHandoffWakeLock(appCtx)
+            return runCatching {
+                val intent = Intent(appCtx, AgentKeepAliveService::class.java)
+                    .putExtra(EXTRA_STATUS, "예약 작업 실행 중...")
+                    .putExtra(EXTRA_SCHEDULED_TASK_RUN, true)
+                    .apply {
+                        if (!singleTaskId.isNullOrBlank()) {
+                            putExtra(EXTRA_SCHEDULED_TASK_ID, singleTaskId)
+                        }
+                    }
+                stopAfterStart = false
+                startPending = true
+                scheduledActive = true
+                ContextCompat.startForegroundService(appCtx, intent)
+                true
+            }.getOrElse { err ->
+                startPending = false
+                scheduledActive = false
+                Log.e(TAG, "Failed to start scheduled task foreground service", err)
+                releaseHandoffWakeLock()
+                false
+            }
+        }
+
         fun stop(context: Context) {
             // 시작 전에 stopService 하면 ForegroundServiceDidNotStartInTimeException 으로 앱이 죽음
-            val action = keepAliveStopAction(startPending, headlessActive)
+            val action = keepAliveStopAction(startPending, headlessActive || scheduledActive)
             if (startPending) stopAfterStart = true
             when (action) {
                 StopAction.AFTER_START -> Unit
