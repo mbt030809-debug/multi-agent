@@ -699,12 +699,6 @@ private fun WikiGraphView(
                     }
                 }
             }
-        } else {
-            Text(
-                "노드를 터치하면 연결 문서가 강조됩니다 · 두 손가락 확대/축소 · 드래그 이동",
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
     }
 }

@@ -493,7 +493,7 @@ private fun OrchV2DetailDialog(
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     ) {
                         Text(
-                            text = "열린 작업이 없습니다.\n메시지를 보내면 자동으로 작업이 시작됩니다.",
+                            text = "열린 작업 없음",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(12.dp),

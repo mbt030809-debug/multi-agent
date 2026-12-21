@@ -172,7 +172,7 @@ internal fun NewSessionDialog(
                     )
 
                     run {
-                        Text("AI 또는 로컬 CLI 선택 (등록된 연결만 표시)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text("AI 선택", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         val brandGroups = remember(enabledConnections) { enabledConnections.groupedByBrand() }
                         brandGroups.forEach { (brand, conns) ->
                             val selectedInBrand = conns.find { it.id == selectedConnId }
@@ -400,7 +400,7 @@ internal fun NewSessionDialog(
             title = { Text("작업 폴더가 비어 있습니다", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
             text = {
                 Text(
-                    "작업 폴더를 선택하지 않으면 기본 경로(프로젝트 폴더 또는 홈 ~)에서 실행됩니다.\n그대로 생성할까요?",
+                    "작업 폴더가 비어 있습니다. 기본 경로로 생성할까요?",
                     fontSize = 13.sp
                 )
             },

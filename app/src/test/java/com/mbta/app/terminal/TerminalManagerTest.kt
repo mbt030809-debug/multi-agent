@@ -61,4 +61,29 @@ class TerminalManagerTest {
         assertEquals(TerminalManager.DEFAULT_FONT_SIZE_SP, TerminalManager.clampFontSizeSp(Float.NaN), 0.001f)
         assertEquals(TerminalManager.DEFAULT_FONT_SIZE_SP, TerminalManager.clampFontSizeSp(Float.POSITIVE_INFINITY), 0.001f)
     }
+
+    @Test
+    fun stableTerminalHeightPx_키보드_열림닫힘에도_측정_높이를_고정하고_회전시만_갱신한다() {
+        // 키보드 닫힘: 가시 높이 그대로
+        assertEquals(1500, TerminalManager.stableTerminalHeightPx(1500, 0, 1248, 1248, 1500))
+        // 키보드 열리는 중 / 다 열림: 가로 폭 같으면 기준 높이 1500 유지 (SIGWINCH 방지)
+        assertEquals(1500, TerminalManager.stableTerminalHeightPx(1200, 300, 1248, 1248, 1500))
+        assertEquals(1500, TerminalManager.stableTerminalHeightPx(800, 700, 1248, 1248, 1500))
+        // 키보드 열린 채 처음 진입 (기준 없음): vis + ime 사용
+        assertEquals(1500, TerminalManager.stableTerminalHeightPx(800, 700, 1248, 0, 0))
+        // 화면 회전으로 가로 폭 변경: 새 크기 반영
+        assertEquals(900, TerminalManager.stableTerminalHeightPx(400, 500, 1972, 1248, 1500))
+    }
+
+    @Test
+    fun imeShiftPx_커서가_위에_있으면_0이고_아래로_내려가면_키보드_위로_이동한다() {
+        // 키보드 닫힘
+        assertEquals(0, TerminalManager.imeShiftPx(1500, 1500, cursorRow = 35, totalRows = 40))
+        // 커서가 상단(row 1): 가시 높이 800 안이라 이동 불필요
+        assertEquals(0, TerminalManager.imeShiftPx(1500, 800, cursorRow = 1, totalRows = 40))
+        // 커서가 하단 근처(row 35, tailMargin=4 -> row 40까지 보임 -> 1500 - 800 = 700)
+        assertEquals(700, TerminalManager.imeShiftPx(1500, 800, cursorRow = 35, totalRows = 40))
+        // 커서가 중간(row 22, tailMargin=4 -> 27/40 * 1500 = 1012 -> 1012 - 800 = 212)
+        assertEquals(212, TerminalManager.imeShiftPx(1500, 800, cursorRow = 22, totalRows = 40))
+    }
 }

@@ -151,10 +151,10 @@ internal data class OrchRoleModelsSelection(
     val workerEffort: String = "",
 )
 
-private enum class OrchRoleTab(val label: String, val hint: String) {
-    MAIN("팀장·디버거", "플랜·대화 + 검증(verify) 워커가 이 모델을 공유합니다."),
-    ROUTER("라우터", "메시지 분류 전용 (미지정 시 기본 Haiku 라우터 사용)"),
-    WORKER("워커", "구현(impl)·탐색(research) 작업자 (미지정 시 팀장/기본 워커 사용)"),
+private enum class OrchRoleTab(val label: String) {
+    MAIN("팀장·디버거"),
+    ROUTER("라우터"),
+    WORKER("워커"),
 }
 
 /**
@@ -225,11 +225,6 @@ internal fun OrchRoleModelPickerDialog(
                         )
                     }
                 }
-                Text(
-                    text = activeTab.hint,
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
                 when (activeTab) {
                     OrchRoleTab.MAIN -> AiModelPickerBody(
                         sessionId = "$sessionId#main",
@@ -248,7 +243,7 @@ internal fun OrchRoleModelPickerDialog(
                                 onClick = { routerConn = null; routerModel = null; routerEffort = "" },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text("기본값 사용 (Haiku 라우터)", fontSize = 11.sp)
+                                Text("기본값 사용", fontSize = 11.sp)
                             }
                         }
                         AiModelPickerBody(
@@ -269,7 +264,7 @@ internal fun OrchRoleModelPickerDialog(
                                 onClick = { workerConn = null; workerModel = null; workerEffort = "" },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text("기본값 사용 (팀장/기본 워커)", fontSize = 11.sp)
+                                Text("기본값 사용", fontSize = 11.sp)
                             }
                         }
                         AiModelPickerBody(

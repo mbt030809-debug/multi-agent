@@ -6,6 +6,15 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-22 (0.8.72-test384, versionCode 511 — 키보드 열림 시 내장 터미널 재정렬 방지 및 UI 불필요 설명 정리, CI 대기)
+
+- 키보드 재정렬 방지(`TerminalScreen.kt`, `TerminalManager.kt`, `TerminalManagerTest.kt`, `build.gradle.kts`):
+  - 원인: `MainScreen.kt`의 `.imePadding()`이 키보드 열림·애니메이션 중 `TerminalView` 높이를 줄여 `onSizeChanged()` → PTY `rows` 변경(`SIGWINCH`)이 발생하고 셸·TUI가 화면을 다시 그림
+  - 고침: `TerminalScreen` 본문에 `Layout` + `clipToBounds`를 적용해 가로 폭이 같을 때는 키보드 열림·닫힘과 무관하게 `TerminalView` 측정 높이를 기준 전체 높이(`stableTerminalHeightPx`)로 고정해 `SIGWINCH`·재정렬 차단. 가시 높이가 줄어들면 커서 위치(`emulator.cursorRow` + 하단 4줄 여유)를 기준으로 `TerminalView.translationY`(`imeShiftPx`)만 이동
+- UI 불필요 설명 정리(`SettingsScreen.kt`, `FolderMainPickerDialog.kt`, `NewSessionDialog.kt`, `ExistingSessionDialog.kt`, `SessionPane.kt`, `WikiDialog.kt`, `OrchV2BoardPanel.kt`, `TerminalScreen.kt`):
+  - 설정 화면 섹션·스위치·오케 모델·스마트 추가의 중복 부가 설명과 다이얼로그·위키·오케 보드·터미널 설치 화면의 장황한 안내 문구 제거·단축
+- 확인: 로컬 시험 통과, CI 빌드·단위 시험 및 폰 설치 확인 진행 예정
+
 ## 2026-12-21 (0.8.72-test383, versionCode 510 — 내장 터미널 D2Coding 폰트·글자 크기 저장·탭 닫기 확인 팝업·mRenderer null 방어, `c636f2f`, CI 성공 · 폰 확인함)
 
 - 변경(`build.gradle.kts`, `TerminalScreen.kt`, `TerminalManager.kt`, `AppPrefs.kt`, `TerminalManagerTest.kt`, `MainScreen.kt`, `assets/fonts/D2Coding.ttf`):

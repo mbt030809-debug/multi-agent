@@ -54,6 +54,7 @@ object TerminalManager {
     @Volatile
     private var appContext: Context? = null
     private var attachedView: TerminalView? = null
+    private var visibleViewportHeightPx: Int = 0
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     data class UploadResult(
@@ -161,6 +162,67 @@ object TerminalManager {
         return (prevTopRow - shift).coerceIn(-maxUp, 0)
     }
 
+    /**
+     * 키보드가 열리고 닫힐 때 TerminalView의 측정 높이를 일정하게 유지한다.
+     * - 키보드가 닫혀 있으면(extraImePx == 0) 현재 가시 높이를 그대로 사용한다.
+     * - 키보드가 열려 있고 가로 폭이 그대로면 기준 높이를 유지해 onSizeChanged·SIGWINCH(재정렬)를 막는다.
+     * - 화면 회전 등으로 가로 폭이 바뀌었거나 기준 높이가 없으면 visibleHeight + extraImePx를 사용한다.
+     */
+    internal fun stableTerminalHeightPx(
+        visibleHeightPx: Int,
+        extraImePx: Int,
+        currentWidthPx: Int,
+        stableWidthPx: Int,
+        stableFullHeightPx: Int
+    ): Int {
+        val vis = visibleHeightPx.coerceAtLeast(0)
+        val ime = extraImePx.coerceAtLeast(0)
+        if (ime == 0) return vis
+        if (currentWidthPx == stableWidthPx && stableFullHeightPx >= vis) {
+            return stableFullHeightPx
+        }
+        return vis + ime
+    }
+
+    /**
+     * 키보드가 열려 가시 높이(visibleHeightPx)가 터미널 전체 높이(fullHeightPx)보다 작을 때,
+     * PTY 크기를 바꾸지 않고 뷰만 위로 밀어 올릴 픽셀(>= 0)을 계산한다.
+     */
+    internal fun imeShiftPx(
+        fullHeightPx: Int,
+        visibleHeightPx: Int,
+        cursorRow: Int,
+        totalRows: Int,
+        tailMarginRows: Int = 4
+    ): Int {
+        val maxShift = (fullHeightPx - visibleHeightPx).coerceAtLeast(0)
+        if (maxShift == 0 || fullHeightPx <= 0 || totalRows <= 0) return 0
+        val targetBottomRow = (cursorRow.coerceIn(0, totalRows - 1) + 1 + tailMarginRows.coerceAtLeast(0))
+            .coerceAtMost(totalRows)
+        val neededBottomPx = (targetBottomRow.toLong() * fullHeightPx / totalRows).toInt()
+        return (neededBottomPx - visibleHeightPx).coerceIn(0, maxShift)
+    }
+
+    fun updateViewportHeight(visibleHeightPx: Int) {
+        visibleViewportHeightPx = visibleHeightPx.coerceAtLeast(0)
+        attachedView?.let { applyImeShift(it) }
+    }
+
+    fun applyImeShift(view: TerminalView) {
+        val fullH = view.height
+        val visH = visibleViewportHeightPx
+        val emu = view.currentSession?.emulator
+        val shift = if (fullH > 0 && visH > 0 && emu != null) {
+            imeShiftPx(fullH, visH, emu.cursorRow, emu.mRows)
+        } else {
+            0
+        }
+        val targetY = -shift.toFloat()
+        if (view.translationY != targetY) {
+            view.translationY = targetY
+        }
+    }
+
     private fun updateViewPreservingScroll(view: TerminalView) {
         val prevTop = view.topRow
         val emu = view.currentSession?.emulator
@@ -173,6 +235,7 @@ object TerminalManager {
                 view.invalidate()
             }
         }
+        applyImeShift(view)
     }
 
     private val sessionClient = object : TerminalSessionClient {
@@ -257,6 +320,7 @@ object TerminalManager {
                 view.attachSession(cur)
             }
             view.onScreenUpdated()
+            applyImeShift(view)
         }
     }
 
@@ -297,6 +361,7 @@ object TerminalManager {
         attachedView?.let { v ->
             v.attachSession(session)
             v.onScreenUpdated()
+            applyImeShift(v)
         }
         uiTick++
         return session
@@ -309,6 +374,7 @@ object TerminalManager {
         attachedView?.let { v ->
             v.attachSession(cur)
             v.onScreenUpdated()
+            applyImeShift(v)
         }
         uiTick++
     }

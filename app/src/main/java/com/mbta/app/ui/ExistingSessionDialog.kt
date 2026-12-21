@@ -133,7 +133,7 @@ private fun ExistingSessionPreview(
                 }
                 else -> {
                     Text(
-                        "💬 대화 내역 (${messages.size}개) · 아래 '생성' 버튼으로 불러오기",
+                        "대화 내역 (${messages.size}개)",
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary,

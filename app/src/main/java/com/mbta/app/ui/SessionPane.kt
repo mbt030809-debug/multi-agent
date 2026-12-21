@@ -2167,7 +2167,7 @@ fun SessionPane(
                     text = if (compactingSince > 0L) {
                         "현재 컨텍스트 압축이 진행 중입니다."
                     } else {
-                        "현재 대화(약 ${formatTokens(estTokens)})를 요약해 컨텍스트를 압축할까요?\n원문은 저장되며 최근 대화를 유지한 채 이어집니다."
+                        "대화(약 ${formatTokens(estTokens)})를 압축할까요?"
                     },
                     fontSize = 13.sp
                 )
@@ -2299,15 +2299,10 @@ fun SessionPane(
                     OutlinedTextField(
                         value = roleInput,
                         onValueChange = { roleInput = it },
-                        label = { Text("역할 (예: UI 수정, 백엔드)") },
-                        placeholder = { Text("비우면 대화 중 자동 입력") },
+                        label = { Text("역할") },
+                        placeholder = { Text("비우면 자동 요약") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
-                    )
-                    Text(
-                        "직접 입력하면 자동 요약으로 덮어쓰지 않습니다. 비우고 저장하면 자동 입력으로 돌아갑니다.",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             },

@@ -17,8 +17,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -59,12 +62,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -367,7 +374,7 @@ fun TerminalScreen(
                             )
                         }
                         Text(
-                            text = "약 33MB의 리눅스 기본 환경(bash, pkg/apt, coreutils)을 앱 안에 한 번 설치하면 Termux 앱 없이 네이티브 속도로 git, node, python, claude CLI를 바로 실행할 수 있습니다.",
+                            text = "리눅스 환경(~33MB)을 설치합니다.",
                             color = Color(0xFF8B949E),
                             fontSize = 13.sp,
                             lineHeight = 19.sp
@@ -393,7 +400,7 @@ fun TerminalScreen(
                                         fontWeight = FontWeight.Medium
                                     )
                                     Text(
-                                        text = if (hasStorage) "허용됨 (/sdcard 바로 접근 가능)" else "허용하면 터미널에서 폰 파일을 직접 다룰 수 있습니다",
+                                        text = if (hasStorage) "허용됨" else "권한 필요",
                                         color = if (hasStorage) Color(0xFF3FB950) else Color(0xFF8B949E),
                                         fontSize = 11.sp
                                     )
@@ -442,144 +449,178 @@ fun TerminalScreen(
                 }
             }
         } else {
-            // 본문: 네이티브 TerminalView
+            // 본문: 네이티브 TerminalView (키보드가 열려도 PTY 높이를 고정해 재정렬·SIGWINCH를 막고 커서 위치에 맞춰 뷰만 이동)
             val activeSession = TerminalManager.activeSession()
+            val density = LocalDensity.current
+            val extraImePx = (WindowInsets.ime.getBottom(density) - WindowInsets.navigationBars.getBottom(density)).coerceAtLeast(0)
+            val stableBounds = remember { IntArray(2) } // [0]=widthPx, [1]=fullHeightPx
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .background(TerminalBg)
+                    .clipToBounds()
             ) {
-                AndroidView(
+                Layout(
                     modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        TerminalView(ctx, null).apply {
-                            setBackgroundColor(android.graphics.Color.parseColor("#0E1117"))
-                            keepScreenOn = true
-                            isFocusable = true
-                            isFocusableInTouchMode = true
-                            setOnTouchListener { v, event ->
-                                when (event.actionMasked) {
-                                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
-                                        v.parent?.requestDisallowInterceptTouchEvent(true)
-                                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
-                                        v.parent?.requestDisallowInterceptTouchEvent(false)
-                                }
-                                false
-                            }
-                            setTerminalViewClient(object : TerminalViewClient {
-                                override fun onScale(scale: Float): Float {
-                                    if (scale < 0.9f || scale > 1.1f) {
-                                        val next = TerminalManager.clampFontSizeSp(fontSizeSp * scale)
-                                        fontSizeSp = next
-                                        AppPrefs.setTerminalFontSizeSp(ctx, next)
-                                        applyTextSize(this@apply, next)
-                                        return 1.0f
+                    content = {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { ctx ->
+                                TerminalView(ctx, null).apply {
+                                    setBackgroundColor(android.graphics.Color.parseColor("#0E1117"))
+                                    keepScreenOn = true
+                                    isFocusable = true
+                                    isFocusableInTouchMode = true
+                                    addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                                        (v as? TerminalView)?.let { TerminalManager.applyImeShift(it) }
                                     }
-                                    return scale
-                                }
-
-                                override fun onSingleTapUp(e: MotionEvent) {
-                                    requestFocus()
-                                    val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-                                    imm.showSoftInput(this@apply, InputMethodManager.SHOW_IMPLICIT)
-                                }
-
-                                override fun shouldBackButtonBeMappedToEscape(): Boolean = false
-                                override fun shouldEnforceCharBasedInput(): Boolean = true
-                                override fun shouldUseCtrlSpaceWorkaround(): Boolean = false
-                                override fun isTerminalViewSelected(): Boolean = true
-                                override fun copyModeChanged(copyMode: Boolean) {}
-
-                                override fun onKeyDown(keyCode: Int, e: KeyEvent, session: TerminalSession): Boolean {
-                                    if (keyCode == KeyEvent.KEYCODE_ENTER && !session.isRunning) {
-                                        TerminalManager.closeSession(TerminalManager.activeIndex)
-                                        if (TerminalManager.sessions.isEmpty()) {
-                                            TerminalManager.createSession(ctx)
+                                    setOnTouchListener { v, event ->
+                                        when (event.actionMasked) {
+                                            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
+                                                v.parent?.requestDisallowInterceptTouchEvent(true)
+                                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                                                v.parent?.requestDisallowInterceptTouchEvent(false)
                                         }
-                                        return true
+                                        false
                                     }
-                                    if (topRow < 0 && keyCode in setOf(
-                                            KeyEvent.KEYCODE_ENTER,
-                                            KeyEvent.KEYCODE_DEL,
-                                            KeyEvent.KEYCODE_DPAD_UP,
-                                            KeyEvent.KEYCODE_DPAD_DOWN,
-                                            KeyEvent.KEYCODE_DPAD_LEFT,
-                                            KeyEvent.KEYCODE_DPAD_RIGHT
-                                        )
-                                    ) {
-                                        topRow = 0
-                                        invalidate()
+                                    setTerminalViewClient(object : TerminalViewClient {
+                                        override fun onScale(scale: Float): Float {
+                                            if (scale < 0.9f || scale > 1.1f) {
+                                                val next = TerminalManager.clampFontSizeSp(fontSizeSp * scale)
+                                                fontSizeSp = next
+                                                AppPrefs.setTerminalFontSizeSp(ctx, next)
+                                                applyTextSize(this@apply, next)
+                                                return 1.0f
+                                            }
+                                            return scale
+                                        }
+
+                                        override fun onSingleTapUp(e: MotionEvent) {
+                                            requestFocus()
+                                            val imm = ctx.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                                            imm.showSoftInput(this@apply, InputMethodManager.SHOW_IMPLICIT)
+                                        }
+
+                                        override fun shouldBackButtonBeMappedToEscape(): Boolean = false
+                                        override fun shouldEnforceCharBasedInput(): Boolean = true
+                                        override fun shouldUseCtrlSpaceWorkaround(): Boolean = false
+                                        override fun isTerminalViewSelected(): Boolean = true
+                                        override fun copyModeChanged(copyMode: Boolean) {}
+
+                                        override fun onKeyDown(keyCode: Int, e: KeyEvent, session: TerminalSession): Boolean {
+                                            if (keyCode == KeyEvent.KEYCODE_ENTER && !session.isRunning) {
+                                                TerminalManager.closeSession(TerminalManager.activeIndex)
+                                                if (TerminalManager.sessions.isEmpty()) {
+                                                    TerminalManager.createSession(ctx)
+                                                }
+                                                return true
+                                            }
+                                            if (topRow < 0 && keyCode in setOf(
+                                                    KeyEvent.KEYCODE_ENTER,
+                                                    KeyEvent.KEYCODE_DEL,
+                                                    KeyEvent.KEYCODE_DPAD_UP,
+                                                    KeyEvent.KEYCODE_DPAD_DOWN,
+                                                    KeyEvent.KEYCODE_DPAD_LEFT,
+                                                    KeyEvent.KEYCODE_DPAD_RIGHT
+                                                )
+                                            ) {
+                                                topRow = 0
+                                                invalidate()
+                                            }
+                                            return false
+                                        }
+
+                                        override fun onKeyUp(keyCode: Int, e: KeyEvent): Boolean = false
+
+                                        override fun onLongPress(event: MotionEvent): Boolean {
+                                            startTextSelectionMode(event)
+                                            return true
+                                        }
+
+                                        override fun readControlKey(): Boolean {
+                                            val v = ctrlSticky
+                                            if (v) ctrlSticky = false
+                                            return v
+                                        }
+
+                                        override fun readAltKey(): Boolean {
+                                            val v = altSticky
+                                            if (v) altSticky = false
+                                            return v
+                                        }
+
+                                        override fun readShiftKey(): Boolean {
+                                            val v = shiftSticky
+                                            if (v) shiftSticky = false
+                                            return v
+                                        }
+                                        override fun readFnKey(): Boolean = false
+
+                                        override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession): Boolean {
+                                            if (topRow < 0) {
+                                                topRow = 0
+                                                invalidate()
+                                            }
+                                            return false
+                                        }
+                                        override fun onEmulatorSet() {
+                                            TerminalManager.applyImeShift(this@apply)
+                                        }
+                                        override fun logError(tag: String?, message: String?) {}
+                                        override fun logWarn(tag: String?, message: String?) {}
+                                        override fun logInfo(tag: String?, message: String?) {}
+                                        override fun logDebug(tag: String?, message: String?) {}
+                                        override fun logVerbose(tag: String?, message: String?) {}
+                                        override fun logStackTraceWithMessage(tag: String?, message: String?, e: Exception?) {}
+                                        override fun logStackTrace(tag: String?, e: Exception?) {}
+                                    })
+                                    // TerminalView.setTypeface()는 mRenderer.mTextSize를 읽으므로 반드시 applyTextSize()로 mRenderer를 먼저 초기화해야 한다.
+                                    applyTextSize(this, fontSizeSp)
+                                    if (mRenderer != null) {
+                                        setTypeface(TerminalManager.loadTerminalTypeface(ctx))
                                     }
-                                    return false
+                                    terminalViewRef = this
+                                    TerminalManager.attachView(this)
+                                    requestFocus()
                                 }
-
-                                override fun onKeyUp(keyCode: Int, e: KeyEvent): Boolean = false
-
-                                override fun onLongPress(event: MotionEvent): Boolean {
-                                    startTextSelectionMode(event)
-                                    return true
-                                }
-
-                                override fun readControlKey(): Boolean {
-                                    val v = ctrlSticky
-                                    if (v) ctrlSticky = false
-                                    return v
-                                }
-
-                                override fun readAltKey(): Boolean {
-                                    val v = altSticky
-                                    if (v) altSticky = false
-                                    return v
-                                }
-
-                                override fun readShiftKey(): Boolean {
-                                    val v = shiftSticky
-                                    if (v) shiftSticky = false
-                                    return v
-                                }
-                                override fun readFnKey(): Boolean = false
-
-                                override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession): Boolean {
-                                    if (topRow < 0) {
-                                        topRow = 0
-                                        invalidate()
+                            },
+                            update = { view ->
+                                terminalViewRef = view
+                                if (view.mRenderer == null) {
+                                    applyTextSize(view, fontSizeSp)
+                                    if (view.mRenderer != null) {
+                                        view.setTypeface(TerminalManager.loadTerminalTypeface(context))
                                     }
-                                    return false
                                 }
-                                override fun onEmulatorSet() {}
-                                override fun logError(tag: String?, message: String?) {}
-                                override fun logWarn(tag: String?, message: String?) {}
-                                override fun logInfo(tag: String?, message: String?) {}
-                                override fun logDebug(tag: String?, message: String?) {}
-                                override fun logVerbose(tag: String?, message: String?) {}
-                                override fun logStackTraceWithMessage(tag: String?, message: String?, e: Exception?) {}
-                                override fun logStackTrace(tag: String?, e: Exception?) {}
-                            })
-                            // TerminalView.setTypeface()는 mRenderer.mTextSize를 읽으므로 반드시 applyTextSize()로 mRenderer를 먼저 초기화해야 한다.
-                            applyTextSize(this, fontSizeSp)
-                            if (mRenderer != null) {
-                                setTypeface(TerminalManager.loadTerminalTypeface(ctx))
+                                if (activeSession != null && view.currentSession !== activeSession) {
+                                    view.attachSession(activeSession)
+                                    view.onScreenUpdated()
+                                }
+                                TerminalManager.applyImeShift(view)
                             }
-                            terminalViewRef = this
-                            TerminalManager.attachView(this)
-                            requestFocus()
-                        }
-                    },
-                    update = { view ->
-                        terminalViewRef = view
-                        if (view.mRenderer == null) {
-                            applyTextSize(view, fontSizeSp)
-                            if (view.mRenderer != null) {
-                                view.setTypeface(TerminalManager.loadTerminalTypeface(context))
-                            }
-                        }
-                        if (activeSession != null && view.currentSession !== activeSession) {
-                            view.attachSession(activeSession)
-                            view.onScreenUpdated()
-                        }
+                        )
                     }
-                )
+                ) { measurables, constraints ->
+                    val w = if (constraints.hasBoundedWidth) constraints.maxWidth else constraints.minWidth
+                    val visH = if (constraints.hasBoundedHeight) constraints.maxHeight else constraints.minHeight
+                    val fullH = TerminalManager.stableTerminalHeightPx(
+                        visibleHeightPx = visH,
+                        extraImePx = extraImePx,
+                        currentWidthPx = w,
+                        stableWidthPx = stableBounds[0],
+                        stableFullHeightPx = stableBounds[1]
+                    )
+                    if (extraImePx == 0 || stableBounds[0] != w || fullH > stableBounds[1]) {
+                        stableBounds[0] = w
+                        stableBounds[1] = fullH
+                    }
+                    TerminalManager.updateViewportHeight(visH)
+                    val placeable = measurables.first().measure(Constraints.fixed(w, fullH))
+                    layout(w, visH) {
+                        placeable.place(0, 0)
+                    }
+                }
 
                 // 세션이 종료되었을 때 재시작 플로팅 버튼
                 if (activeSession != null && !activeSession.isRunning) {

@@ -246,7 +246,6 @@ fun SettingsScreen(
 
                 SettingsSectionCard(
                     title = "자주 쓰는 도구",
-                    subtitle = "위키 · AI 사용량 · 자동 컴팩트",
                     expanded = showQuickTools,
                     onToggle = { showQuickTools = !showQuickTools }
                 ) {
@@ -296,10 +295,7 @@ fun SettingsScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("웹 답 자동 저장", fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                                    Text("웹 AI 답에서 남길 사실만 Claude 가 저장 (기본 모델은 Haiku, 사용량이 듦)", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
+                                Text("웹 답 자동 저장", fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
                                 Switch(
                                     checked = wikiAutoSaveOn,
                                     onCheckedChange = { enabled ->
@@ -484,7 +480,7 @@ fun SettingsScreen(
             item {
                 SettingsSectionCard(
                     title = "AI 연결",
-                    subtitle = "등록됨 ${connections.size}개 · 웹 · 로컬 CLI · API",
+                    subtitle = "${connections.size}개",
                     expanded = showConnections,
                     onToggle = { showConnections = !showConnections }
                 ) {
@@ -798,10 +794,7 @@ fun SettingsScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("전역 지침 (모든 AI 공통)", fontWeight = FontWeight.Medium, fontSize = 12.5.sp)
-                                        Text("CLAUDE.md · GEMINI.md 통합 동기화", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
+                                    Text("전역 지침", fontWeight = FontWeight.Medium, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         OutlinedButton(
                                             onClick = {
@@ -851,12 +844,13 @@ fun SettingsScreen(
                                             fontWeight = FontWeight.Medium,
                                             fontSize = 12.5.sp
                                         )
-                                        Text(
-                                            if (localSkillsOffline) "로컬 스킬 미확인 (내장 터미널 초기화 후 조회)"
-                                            else "Claude · agy · API · 웹 AI 공통 적용",
-                                            fontSize = 10.5.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                        if (localSkillsOffline) {
+                                            Text(
+                                                "터미널 초기화 필요",
+                                                fontSize = 10.5.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                                         IconButton(
@@ -997,7 +991,7 @@ fun SettingsScreen(
 
                 SettingsSectionCard(
                     title = "화면 · 대화 표시",
-                    subtitle = "$themeLabel · $sortLabel · A2UI ${if (a2uiRenderOn) "켜짐" else "꺼짐"}",
+                    subtitle = "$themeLabel · $sortLabel",
                     expanded = showDisplaySettings,
                     onToggle = { showDisplaySettings = !showDisplaySettings }
                 ) {
@@ -1032,7 +1026,7 @@ fun SettingsScreen(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         listOf(
-                                            com.mbta.app.model.SessionSortMode.RECENT to "시간순 (최근 작업)",
+                                            com.mbta.app.model.SessionSortMode.RECENT to "최근순",
                                             com.mbta.app.model.SessionSortMode.NAME to "이름순",
                                             com.mbta.app.model.SessionSortMode.MANUAL to "유저 자유"
                                         ).forEach { (mode, label) ->
@@ -1043,11 +1037,6 @@ fun SettingsScreen(
                                             )
                                         }
                                     }
-                                    Text(
-                                        "핀(📌) 고정 세션은 항상 좌측 고정",
-                                        fontSize = 10.5.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
                                 }
 
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
@@ -1057,10 +1046,7 @@ fun SettingsScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("폴더 신뢰 자동 허용", fontWeight = FontWeight.Medium, fontSize = 12.sp)
-                                        Text("새 CLI 가 폴더를 믿을지 물으면 앱이 승인. 끄면 직접 승인해야 입력 가능", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
+                                    Text("폴더 신뢰 자동 허용", fontWeight = FontWeight.Medium, fontSize = 12.sp, modifier = Modifier.weight(1f))
                                     Switch(
                                         checked = autoTrustOn,
                                         onCheckedChange = { enabled ->
@@ -1074,10 +1060,7 @@ fun SettingsScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("A2UI 네이티브 UI 렌더링", fontWeight = FontWeight.Medium, fontSize = 12.sp)
-                                        Text("a2ui 블록을 카드·폼·차트로 표시", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
+                                    Text("A2UI 렌더링", fontWeight = FontWeight.Medium, fontSize = 12.sp, modifier = Modifier.weight(1f))
                                     Switch(
                                         checked = a2uiRenderOn,
                                         onCheckedChange = { enabled ->
@@ -1091,10 +1074,7 @@ fun SettingsScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("AI에게 A2UI 자동 안내", fontWeight = FontWeight.Medium, fontSize = 12.sp)
-                                        Text("폼·차트·카드 응답 시 A2UI 사용 권장", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
+                                    Text("A2UI 자동 안내", fontWeight = FontWeight.Medium, fontSize = 12.sp, modifier = Modifier.weight(1f))
                                     Switch(
                                         checked = a2uiAutoPromptOn,
                                         onCheckedChange = { enabled ->
@@ -1108,10 +1088,7 @@ fun SettingsScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("대화 원문(RAW) 보기", fontWeight = FontWeight.Medium, fontSize = 12.sp)
-                                        Text("말풍선에 가공 전 원문 확인 버튼 표시", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
+                                    Text("대화 원문(RAW) 보기", fontWeight = FontWeight.Medium, fontSize = 12.sp, modifier = Modifier.weight(1f))
                                     Switch(
                                         checked = rawViewOn,
                                         onCheckedChange = { enabled ->
@@ -1148,7 +1125,7 @@ fun SettingsScreen(
 
                 SettingsSectionCard(
                     title = "시스템 · 고급",
-                    subtitle = "v${AppUpdater.getCurrentVersionName(context)} · 기기 권한 · 진단 · 업데이트",
+                    subtitle = "v${AppUpdater.getCurrentVersionName(context)}",
                     headerExtra = {
                         SettingsStatusBadge(
                             text = if (okPermCount == 3) "권한 3/3" else "권한 ${okPermCount}/3",
@@ -1230,10 +1207,7 @@ fun SettingsScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("개발자 · adb 진단", fontWeight = FontWeight.Medium, fontSize = 12.sp)
-                                        Text("adb 상태 덤프·로그·시험 명령 수신", fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
+                                    Text("개발자 · adb 진단", fontWeight = FontWeight.Medium, fontSize = 12.sp, modifier = Modifier.weight(1f))
                                     Switch(
                                         checked = debugDiagOn,
                                         onCheckedChange = { enabled ->
@@ -1247,14 +1221,7 @@ fun SettingsScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Column(modifier = Modifier.fillMaxWidth()) {
-                                        Text("오케스트레이터 v2 엔진", fontWeight = FontWeight.Medium, fontSize = 12.sp)
-                                        Text(
-                                            "활성 · 폴더 메인 v2 단일 엔진",
-                                            fontSize = 10.5.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
+                                    Text("오케스트레이터 v2", fontWeight = FontWeight.Medium, fontSize = 12.sp)
                                     run {
                                         Surface(
                                             modifier = Modifier.fillMaxWidth(),
@@ -1262,7 +1229,7 @@ fun SettingsScreen(
                                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
                                         ) {
                                             Text(
-                                                text = orchV2StatusSummary ?: "대기 중 · 트랙(FAST/FULL) · 계약 · 머지 큐 준비됨",
+                                                text = orchV2StatusSummary ?: "대기 중",
                                                 fontSize = 10.5.sp,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
@@ -1307,9 +1274,9 @@ fun SettingsScreen(
                                                 verticalAlignment = Alignment.CenterVertically,
                                             ) {
                                                 Column(modifier = Modifier.weight(1f)) {
-                                                    Text("워커 모델·Effort 설정 (역할·트랙별)", fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                                                    Text("워커 모델 설정", fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
                                                     Text(
-                                                        if (customizedCount == 0) "기본값 · 모든 워커가 폴더 메인 연결·모델을 따름" else "사용자 지정 ${customizedCount}개 슬롯 · 미지정은 메인 따름",
+                                                        if (customizedCount == 0) "기본값" else "${customizedCount}개 지정",
                                                         fontSize = 10.sp,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     )
@@ -1323,7 +1290,7 @@ fun SettingsScreen(
                                             }
                                         }
                                         if (showWorkerModels) {
-                                            val (slot, slotLabel, slotDesc) = slotDefs[activeSlotIdx.coerceIn(slotDefs.indices)]
+                                            val (slot, _, _) = slotDefs[activeSlotIdx.coerceIn(slotDefs.indices)]
                                             val curConnId = remember(slot, workerPrefsTick) {
                                                 com.mbta.app.data.AppPrefs.getOrchV2WorkerConnectionId(context, slot)
                                             }
@@ -1354,11 +1321,6 @@ fun SettingsScreen(
                                                         )
                                                     }
                                                 }
-                                                Text(
-                                                    "$slotLabel · $slotDesc (미지정 시 메인 따름)",
-                                                    fontSize = 10.5.sp,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
                                                 if (curConn != null) {
                                                     OutlinedButton(
                                                         onClick = {
@@ -1369,7 +1331,7 @@ fun SettingsScreen(
                                                         },
                                                         modifier = Modifier.fillMaxWidth()
                                                     ) {
-                                                        Text("기본값 사용 (메인 따름)", fontSize = 11.sp)
+                                                        Text("기본값 사용", fontSize = 11.sp)
                                                     }
                                                 }
                                                 AiModelPickerBody(
@@ -1404,7 +1366,7 @@ fun SettingsScreen(
                                                             workerPrefsTick++
                                                         }
                                                     ) {
-                                                        Text("전체 기본값(메인 따름)으로 복원", fontSize = 11.sp)
+                                                        Text("전체 기본값", fontSize = 11.sp)
                                                     }
                                                 }
                                             }
@@ -1617,11 +1579,6 @@ private fun SmartAddConnectionDialog(
         title = { Text("스마트 연결 추가") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    "URL·API 키 붙여넣기 → 자동 분류",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
                 OutlinedTextField(
                     value = rawInput,
                     onValueChange = { rawInput = it },
@@ -1747,7 +1704,7 @@ private fun ConnectionEditorDialog(
                 OutlinedTextField(
                     value = accountName,
                     onValueChange = { accountName = it },
-                    label = { Text("계정명 (선택 · 계정이 여러 개일 때 구분)") },
+                    label = { Text("계정명 (선택)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
