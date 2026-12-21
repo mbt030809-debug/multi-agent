@@ -213,6 +213,18 @@ class AgyStreamParserTest {
         )
         assertEquals(3, completed.size)
         assertEquals("CI 통과했습니다!", completed[2].content)
+
+        val waitingBg = AgyStreamParser.parseTranscriptMessages(
+            lines = listOf(
+                """{"step_index":0,"type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\n빌드해줘\n</USER_REQUEST>"}""",
+                """{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command","args":{"toolSummary":"Watch CI build"}}]}""",
+                """{"step_index":2,"type":"GENERIC","status":"DONE","content":"Tool is running as a background task with task id: conv/task-303\n"}""",
+                """{"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","content":"CI 빌드 진행 중입니다."}"""
+            ),
+            agentName = "Antigravity"
+        )
+        assertEquals(3, waitingBg.size)
+        assertTrue(waitingBg[2].content.contains("🔄 백그라운드 실행 중: run_command(Watch CI build)"))
     }
 
     @Test

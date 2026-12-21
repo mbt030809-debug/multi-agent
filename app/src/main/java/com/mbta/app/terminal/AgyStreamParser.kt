@@ -41,6 +41,10 @@ internal object AgyStreamParser {
     private val whitespace = Regex("\\s+")
     private val USER_REQUEST_REGEX = Regex("<USER_REQUEST>\\s*([\\s\\S]*?)\\s*</USER_REQUEST>")
     private val WIKI_GUIDE_PREFIX = Regex("^\\[위키 안내\\][\\s\\S]*?\\]\\]\\s*로 적는다\\.\\s*")
+    private val BG_TASK_STARTED_REGEX = Regex("Tool is running as a background task with task id:\\s*(\\S+)")
+    private val BG_TASK_FINISHED_REGEX = Regex("Task id \"([^\"]+)\" finished")
+    private val SUBAGENT_STARTED_REGEX = Regex("\"conversationId\"\\s*:\\s*\"([^\"]+)\"")
+    private val SENDER_ID_REGEX = Regex("sender=([^\\s]+)")
     private val DISPLAY_MODEL_REGEX = Regex(
         "^(gemini(?:\\s+4)?|claude)\\s+(.+?)\\s*\\((low|medium|high|xhigh|max)\\)$",
         RegexOption.IGNORE_CASE
@@ -253,6 +257,8 @@ internal object AgyStreamParser {
     fun parseTranscriptMessages(lines: Sequence<String>, agentName: String): List<ChatMessage> {
         val messages = mutableListOf<ChatMessage>()
         val pendingLog = mutableListOf<String>()
+        val runningBgTasks = LinkedHashMap<String, String>()
+        var lastToolSummary = ""
 
         for (raw in lines) {
             val trimmed = raw.trim()
@@ -276,6 +282,28 @@ internal object AgyStreamParser {
                 "SYSTEM_MESSAGE" -> {
                     // 백그라운드 태스크·서브에이전트 완료로 깨어난 후속 턴: 사용자 말풍선은 추가하지 않고 진행 로그만 새로 시작
                     pendingLog.clear()
+                    val sysContent = obj.str("content")
+                    if (sysContent.contains("All your subagents and background tasks have been stopped")) {
+                        runningBgTasks.clear()
+                    } else {
+                        BG_TASK_FINISHED_REGEX.findAll(sysContent).forEach { m ->
+                            runningBgTasks.remove(m.groupValues[1])
+                        }
+                        SENDER_ID_REGEX.find(sysContent)?.groupValues?.getOrNull(1)?.let { sender ->
+                            runningBgTasks.remove(sender)
+                        }
+                    }
+                }
+                "GENERIC" -> {
+                    val genContent = obj.str("content")
+                    BG_TASK_STARTED_REGEX.find(genContent)?.groupValues?.getOrNull(1)?.let { tid ->
+                        runningBgTasks[tid] = lastToolSummary.ifBlank { tid.substringAfterLast('/') }
+                    }
+                    if (genContent.contains("Created the following subagent")) {
+                        SUBAGENT_STARTED_REGEX.find(genContent)?.groupValues?.getOrNull(1)?.let { cid ->
+                            runningBgTasks[cid] = lastToolSummary.ifBlank { "서브에이전트" }
+                        }
+                    }
                 }
                 "PLANNER_RESPONSE" -> {
                     val calls = (obj["tool_calls"] as? JsonArray)?.filterIsInstance<JsonObject>().orEmpty()
@@ -301,7 +329,9 @@ internal object AgyStreamParser {
                         for (call in calls) {
                             val name = call.str("name")
                             if (name.isNotBlank()) {
-                                pendingLog.add(formatToolLine(name, call["args"] as? JsonObject))
+                                val line = formatToolLine(name, call["args"] as? JsonObject)
+                                pendingLog.add(line)
+                                lastToolSummary = line
                             }
                         }
                     } else if (content.isNotEmpty()) {
@@ -318,13 +348,17 @@ internal object AgyStreamParser {
                 }
             }
         }
-        // 파일 끝 시점에 아직 진행 중인 백그라운드·도구 작업이 있으면 진행 로그 말풍선으로 표시
-        if (pendingLog.isNotEmpty()) {
+        // 파일 끝 시점에 진행 중인 도구 로그나 실행 중인 백그라운드 태스크·서브에이전트가 있으면 채팅에 표시
+        val activeLines = buildList {
+            runningBgTasks.values.forEach { add("🔄 백그라운드 실행 중: $it") }
+            addAll(pendingLog)
+        }
+        if (activeLines.isNotEmpty()) {
             messages.add(
                 ChatMessage(
                     id = "${FROM_LOG_ID_PREFIX}${UUID.randomUUID()}",
                     role = MessageRole.ASSISTANT,
-                    content = progressContent(pendingLog),
+                    content = progressContent(activeLines),
                     agentName = agentName
                 )
             )
