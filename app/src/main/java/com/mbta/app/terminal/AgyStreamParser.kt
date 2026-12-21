@@ -156,12 +156,15 @@ internal object AgyStreamParser {
 
     /**
      * 새로 추가된 `transcript.jsonl` 줄들에 [prompt] 와 일치하는 `USER_INPUT` 이 있는지 판정한다.
-     * 여러 `agy` 세션이 동시에 실행되거나 `/resume` 으로 대화가 전환돼도 이번 턴의 대화 ID 를 정확히 식별한다.
+     * 여러 `agy` 세션·오케 워커가 같은 시스템 프롬프트(앞부분)와 보고 형식(뒷부분)을 공유하며 동시에 실행돼도
+     * 중간 본문까지 검증해 이번 턴의 대화 ID 만 정확히 식별한다.
      */
     fun matchesUserPrompt(lines: List<String>, prompt: String): Boolean {
-        val target = prompt.replace("\r\n", "\n").trim()
+        val target = normalizePrompt(prompt)
         if (target.isEmpty()) return false
         val head = target.take(120)
+        val midStart = ((target.length - 120) / 2).coerceAtLeast(0)
+        val mid = if (target.length > 240) target.substring(midStart, (midStart + 120).coerceAtMost(target.length)) else ""
         val tail = if (target.length > 120) target.takeLast(80) else ""
         for (raw in lines) {
             val trimmed = raw.trim()
@@ -169,12 +172,24 @@ internal object AgyStreamParser {
             val obj = runCatching { Json.parseToJsonElement(trimmed) as? JsonObject }.getOrNull() ?: continue
             if (obj.str("type") != "USER_INPUT") continue
             val content = obj.str("content").replace("\r\n", "\n")
-            val body = USER_REQUEST_REGEX.find(content)?.groupValues?.get(1)?.trim() ?: content.trim()
+            val rawBody = USER_REQUEST_REGEX.find(content)?.groupValues?.get(1) ?: content
+            val body = normalizePrompt(rawBody)
             if (body == target) return true
-            if (head.length >= 24 && body.startsWith(head) && (tail.isEmpty() || body.contains(tail))) return true
+            // 긴 프롬프트에 위키 안내 등이 앞뒤로 덧붙을 수 있으므로 앞·중간·뒤 3지점이 모두 맞을 때만 일치로 인정
+            if (head.length >= 24 &&
+                body.contains(head) &&
+                (mid.isEmpty() || body.contains(mid)) &&
+                (tail.isEmpty() || body.contains(tail))
+            ) {
+                val ratioDiff = kotlin.math.abs(body.length - target.length)
+                if (ratioDiff <= maxOf(400, target.length / 4)) return true
+            }
         }
         return false
     }
+
+    private fun normalizePrompt(raw: String): String =
+        raw.replace("\r\n", "\n").trim().replace(Regex("[ \t]+"), " ")
 
     /**
      * `agy` 의 `transcript.jsonl` 에서 마지막 턴의 답변·도구 로그·토큰·완료 여부를 읽는다.

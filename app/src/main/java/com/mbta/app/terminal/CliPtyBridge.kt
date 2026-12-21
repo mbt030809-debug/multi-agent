@@ -74,6 +74,7 @@ object CliPtyBridge {
     private val ptys = ConcurrentHashMap<String, ManagedPty>()
     private val progressMap = ConcurrentHashMap<String, CopyOnWriteArrayList<String>>()
     private val bootLocks = ConcurrentHashMap<String, Mutex>()
+    private val agyClaimLock = Any()
     private val cancels = TurnCancels()
 
     private const val PREFS = "mbta_cli_sessions"
@@ -186,17 +187,22 @@ object CliPtyBridge {
 
     /**
      * 전송 직전 스냅샷 대비 새로 쓰인 `agy` `transcript.jsonl` 중 [prompt] 와 일치하는
-     * `USER_INPUT` 을 가진 대화를 찾는다. 새 대화·`/resume` 전환·동시 세션에서도 정확한 ID 를 잡는다.
+     * `USER_INPUT` 을 가진 대화를 찾는다. 다른 세션이 이미 점유한 대화 ID 는 제외한다.
      */
     private fun detectAgyConversationForPrompt(
+        sessionId: String,
         preLengths: Map<String, Long>,
         prompt: String
     ): Triple<String, File, Long>? {
         val ctx = appContext ?: DirectCliClient.contextOrNull() ?: return null
         val root = agyBrainRoot(ctx)
         if (!root.isDirectory) return null
+        val claimedByOthers = ptys.entries
+            .filter { it.key != sessionId }
+            .mapNotNull { it.value.cliSessionId.takeIf { id -> id.isNotBlank() } }
+            .toSet()
         val candidates = root.listFiles()
-            ?.filter { it.isDirectory }
+            ?.filter { it.isDirectory && it.name !in claimedByOthers }
             ?.mapNotNull { dir ->
                 val f = File(dir, ".system_generated/logs/transcript.jsonl")
                 if (!f.isFile) return@mapNotNull null
@@ -868,10 +874,13 @@ object CliPtyBridge {
                             }
                         }
                         if (!hasRecords && resume == null) {
-                            val detected = detectAgyConversationForPrompt(agyPreLengths, trimmedPrompt)
+                            val detected = synchronized(agyClaimLock) {
+                                detectAgyConversationForPrompt(sessionId, agyPreLengths, trimmedPrompt)?.also { (convId, _, _) ->
+                                    managed.cliSessionId = convId
+                                }
+                            }
                             if (detected != null) {
                                 val (convId, detectedFile, prevOffset) = detected
-                                managed.cliSessionId = convId
                                 file = detectedFile
                                 offset = prevOffset
                                 readLength = detectedFile.length()

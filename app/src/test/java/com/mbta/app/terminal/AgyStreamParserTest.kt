@@ -228,6 +228,20 @@ class AgyStreamParserTest {
     }
 
     @Test
+    fun matchesUserPrompt_같은_앞뒤_시스템문구를_공유하는_병렬_워커를_혼동하지_않는다() {
+        val prefix = "너는 오케 v2 워커다. 맡은 작업 폴더와 지정된 scope(허용 파일 범위) 안에서 맡은 일만 한다. 지정된 scope 밖의 파일을 수정하면 기계 검사 게이트에서 반려된다. 반드시 읽기 전용으로 점검하라."
+        val suffix = "보고는 반드시 JSON 객체 하나만 출력하라. 다른 텍스트나 코드 펜스를 붙이지 말고 status, summary, files 필드를 정확히 채워라."
+        val promptT1 = "$prefix\n[작업 t1] UI·세션·오케 v2 흐름 점검 (ui/, orch/, chat/)\n$suffix"
+        val promptT3 = "$prefix\n[작업 t3] 테스트·아키텍처·저장소 상태 점검 (tests/, app/src/test/)\n$suffix"
+        val t3Transcript = listOf(
+            """{"step_index":0,"type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\n${promptT3.replace("\n", "\\n")}\n</USER_REQUEST>"}"""
+        )
+
+        assertTrue(AgyStreamParser.matchesUserPrompt(t3Transcript, promptT3))
+        assertFalse(AgyStreamParser.matchesUserPrompt(t3Transcript, promptT1))
+    }
+
+    @Test
     fun shouldSleepPty_작업중과_활성탭은_보호하고_유휴또는_메모리압박_비활성탭만_슬립한다() {
         val fiveMin = CliPtyBridge.CLI_IDLE_SLEEP_MS
         assertFalse(CliPtyBridge.shouldSleepPty(isActiveSession = false, busy = true, hasOverlay = false, hasQuestion = false, idleMs = fiveMin * 2, force = true))
