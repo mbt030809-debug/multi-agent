@@ -743,7 +743,7 @@ object CliPtyBridge {
                         }
                     }
                     if (detectedOverlay != null) {
-                        var finalOverlay = detectedOverlay
+                        var finalOverlay: CliTuiParser.TuiInteractiveOverlay = detectedOverlay
                         if (CliTuiParser.isOverlayLoading(finalOverlay)) {
                             for (i in 0 until 8) {
                                 delay(500L)
@@ -754,13 +754,14 @@ object CliPtyBridge {
                                 }
                             }
                         }
+                        val shownOverlay = finalOverlay
                         managed.menuFromSlash = true
                         withContext(Dispatchers.Main) {
-                            overlayMap[sessionId] = finalOverlay
+                            overlayMap[sessionId] = shownOverlay
                             statusMap[sessionId] = "메뉴 열림"
                         }
                         return@withLock DirectCliClient.CliResult(
-                            text = "⚙️ **${finalOverlay.title}** 메뉴가 열렸습니다. 아래 카드에서 항목을 누르거나 방향키 버튼으로 선택하세요."
+                            text = "⚙️ **${shownOverlay.title}** 메뉴가 열렸습니다. 아래 카드에서 항목을 누르거나 방향키 버튼으로 선택하세요."
                         )
                     }
                 }
