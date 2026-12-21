@@ -1036,8 +1036,8 @@ fun MainScreen(
         val fetched = HandoffText.withoutSummaryExchange(raw)
         if (sendingMap[sessionId] == true) return
         val latest = sessions.find { it.id == sessionId } ?: return
-        // 오케를 실행 중이거나 오케 기록이 있는 세션은 CLI 내부 프롬프트·JSON 원문으로 말풍선을 덮어쓰지 않음
-        if (orchV2Engine.uiBoardSnapshot(sessionId) != null) return
+        // 오케가 현재 동작 중일 때만 CLI 로그 병합을 건너뜀 (오케 종료 후 일반 대화 백그라운드 동기화는 허용)
+        if (isV2Active(latest)) return
         if (!RemoteMerge.appliesTo(latest)) return
         val merged = RemoteMerge.merge(latest.messages, fetched) ?: return
         val resolvedChecking = latest.messages.lastOrNull()?.let { com.mbta.app.model.InterruptedMessages.isChecking(it) } == true &&
@@ -1370,7 +1370,7 @@ fun MainScreen(
                 continueQueueAfterSettled(sess.id)
             }
         } else if (conn.kind == ConnectionKind.REMOTE_CONTROL) {
-            if (orchV2Engine.uiBoardSnapshot(sess.id) != null) return
+            if (isV2Active(sess)) return
             val bridgeKind = conn.bridgeKind()
             val effectiveCliId = sess.cliSessionId.ifBlank {
                 com.mbta.app.terminal.CliPtyBridge.savedCliId(sess.id, bridgeKind)

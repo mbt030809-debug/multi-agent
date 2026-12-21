@@ -274,6 +274,7 @@ internal object AgyStreamParser {
         val pendingLog = mutableListOf<String>()
         val runningBgTasks = LinkedHashMap<String, String>()
         var lastToolSummary = ""
+        var skipOrchTurn = false
 
         for (raw in lines) {
             val trimmed = raw.trim()
@@ -283,6 +284,12 @@ internal object AgyStreamParser {
                 "USER_INPUT" -> {
                     pendingLog.clear()
                     val userText = extractUserDisplayText(obj.str("content"))
+                    // 오케 v2 내부 플래너 턴은 JSON 원문이므로 일반 채팅 로그 복원에서 제외
+                    if (userText.startsWith("너는 폴더 메인(오케 v2 플래너)이다.")) {
+                        skipOrchTurn = true
+                        continue
+                    }
+                    skipOrchTurn = false
                     // 앱 내부 위키 자동 조회 결과는 사용자 말풍선으로 노출하지 않음
                     if (userText.isNotBlank() && !userText.startsWith("[위키 조회 결과")) {
                         messages.add(
@@ -310,6 +317,7 @@ internal object AgyStreamParser {
                     }
                 }
                 "GENERIC" -> {
+                    if (skipOrchTurn) continue
                     val genContent = obj.str("content")
                     BG_TASK_STARTED_REGEX.find(genContent)?.groupValues?.getOrNull(1)?.let { tid ->
                         runningBgTasks[tid] = lastToolSummary.ifBlank { tid.substringAfterLast('/') }
@@ -321,6 +329,7 @@ internal object AgyStreamParser {
                     }
                 }
                 "PLANNER_RESPONSE" -> {
+                    if (skipOrchTurn) continue
                     val calls = (obj["tool_calls"] as? JsonArray)?.filterIsInstance<JsonObject>().orEmpty()
                     val content = obj.str("content").trim()
                     val status = obj.str("status")

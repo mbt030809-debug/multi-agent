@@ -989,10 +989,13 @@ object CliPtyBridge {
                 }
 
                 if (managed.kind == "agy" && !hasRecords && resume == null) {
-                    val detected = detectAgyConversationForPrompt(agyPreLengths, trimmedPrompt)
+                    val detected = synchronized(agyClaimLock) {
+                        detectAgyConversationForPrompt(sessionId, agyPreLengths, trimmedPrompt)?.also { (convId, _, _) ->
+                            managed.cliSessionId = convId
+                        }
+                    }
                     if (detected != null) {
                         val (convId, detectedFile, prevOffset) = detected
-                        managed.cliSessionId = convId
                         file = detectedFile
                         offset = prevOffset
                         if (!isOneOff(sessionId)) {
