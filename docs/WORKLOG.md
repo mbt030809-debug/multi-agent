@@ -6,6 +6,10 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-21 (0.8.72-test382, versionCode 509)
+
+- `ui/TerminalScreen.kt`: `TerminalView.setTypeface(Typeface.MONOSPACE)` 호출 시 `mRenderer == null`로 발생하던 `NullPointerException` 크래시 수정 (`setTextSize`가 이미 `Typeface.MONOSPACE`로 렌더러를 생성하므로 중복 `setTypeface` 호출 제거 + `update` 시 `mRenderer` null 방어).
+
 ## 2026-12-20 (Antigravity CLI 구조화 전환·TUI 안전망·모델명/목록·WIKI+ 멀티라인 수정, 5fd0453, CI 성공 · 폰 확인함)
 
 - 원인 1: `agy` 가 대화 기록 파일 대신 VT100 스크롤백(2000줄)의 0번 줄 단순 prefix 비교(`CliTuiParser.extractTurnReply`)에 의존해, 링 버퍼 밀림이나 TUI 리렌더링 시 과거 대화 전체가 답변으로 들어오고 120컬럼 강제 줄바꿈으로 A2UI·`[[WIKI+ ...]]` 가 깨짐

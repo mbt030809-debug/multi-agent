@@ -1,7 +1,6 @@
 package com.mbta.app.ui
 
 import android.content.Context
-import android.graphics.Typeface
 import android.util.TypedValue
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -525,7 +524,6 @@ fun TerminalScreen(
                                 override fun logStackTrace(tag: String?, e: Exception?) {}
                             })
                             applyTextSize(this, fontSizeSp)
-                            setTypeface(Typeface.MONOSPACE)
                             terminalViewRef = this
                             TerminalManager.attachView(this)
                             requestFocus()
@@ -533,6 +531,9 @@ fun TerminalScreen(
                     },
                     update = { view ->
                         terminalViewRef = view
+                        if (view.mRenderer == null) {
+                            applyTextSize(view, fontSizeSp)
+                        }
                         if (activeSession != null && view.currentSession !== activeSession) {
                             view.attachSession(activeSession)
                         }
