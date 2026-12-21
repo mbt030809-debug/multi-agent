@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AiConnection
+import com.mbta.app.model.ChatMessage
 import com.mbta.app.model.MessageRole
 import com.mbta.app.ui.common.AppStatusColors
 
@@ -98,9 +99,14 @@ private fun StatusIcon(description: String, color: Color, mark: Mark, rotation: 
     }
 }
 
+internal fun isBackgroundProgressMessage(msg: ChatMessage?): Boolean =
+    com.mbta.app.model.isBackgroundProgressMessage(msg)
+
 internal fun isSessionWorking(sess: AgentSession, sending: Boolean): Boolean {
     val last = sess.messages.lastOrNull()
-    return sending || (last != null && com.mbta.app.model.InterruptedMessages.isChecking(last))
+    return sending ||
+        (last != null && com.mbta.app.model.InterruptedMessages.isChecking(last)) ||
+        isBackgroundProgressMessage(last)
 }
 
 internal fun hasPendingQuestion(sess: AgentSession, isWorking: Boolean, webQuestion: Boolean): Boolean {

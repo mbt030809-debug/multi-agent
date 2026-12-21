@@ -99,8 +99,12 @@ private fun resolveS2Mode(board: OrchV2BoardUi): S2Mode {
     return if (!board.isFullTrack && board.lanes.size == 1) S2Mode.FAST else S2Mode.FULL
 }
 
+internal fun shouldShowOrchBoard(board: OrchV2BoardUi): Boolean =
+    board.lanes.isNotEmpty() || board.mainBusy
+
 /**
  * 오케스트레이터 상단 보드 (좌우 분할 컴팩트 스트립).
+ * 대기 중(열린 레인 없음 && 메인 비활성)일 때는 표시하지 않는다.
  * 앱 공통 MaterialTheme 색상과 SessionStatusBadge 상태 마크를 따른다.
  */
 @Composable
@@ -110,6 +114,7 @@ internal fun OrchV2BoardPanel(
     onCancelTask: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    if (!shouldShowOrchBoard(board)) return
     var showDetail by remember { mutableStateOf(false) }
     val mode = resolveS2Mode(board)
     val borderColor = when (mode) {

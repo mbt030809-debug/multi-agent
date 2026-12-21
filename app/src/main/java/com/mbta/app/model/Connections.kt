@@ -56,6 +56,10 @@ fun AiConnection.usesHiddenWebBridge(): Boolean =
     kind.isHiddenWebBridge() ||
         (kind == ConnectionKind.REMOTE_CONTROL && remoteMode == RemoteMode.WEB_EMBED)
 
+/** 오케스트레이션(오케 보내기·현황 보드) 지원 여부: 웹 연결과 내장 터미널을 제외한 모든 연결 */
+fun AiConnection.supportsOrch(): Boolean =
+    !usesHiddenWebBridge() && kind != ConnectionKind.TERMUX_CLI
+
 /** 앱의 대화 기록을 보내지 않는 연결(웹·CLI 브리지). 다른 AI 에서 바꿔 오면 새 대화가 앞 대화를 모름 */
 fun AiConnection.forgetsAppHistory(): Boolean =
     usesHiddenWebBridge() || kind == ConnectionKind.REMOTE_CONTROL

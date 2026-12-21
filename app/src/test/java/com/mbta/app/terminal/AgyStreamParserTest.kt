@@ -1,17 +1,15 @@
 package com.mbta.app.terminal
 
-import com.mbta.app.model.InterruptedMessages
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AgyStreamParserTest {
 
     @Test
-    fun buildArgs_모델과_대화이어가기_권한옵션을_정확히_구성한다() {
-        val args = AgyStreamParser.buildArgs(
+    fun buildInteractiveArgs_모델과_대화이어가기_권한옵션을_정확히_구성한다() {
+        val args = AgyStreamParser.buildInteractiveArgs(
             binPath = "/bin/agy",
             model = "gemini-4-neon-medium",
             effort = "medium",
@@ -21,9 +19,10 @@ class AgyStreamParserTest {
         )
         assertEquals(
             listOf(
-                "/bin/agy", "--output-format", "stream-json",
+                "/bin/agy",
                 "--model", "gemini-4-neon-medium",
                 "--conversation", "conv-123",
+                "--mode", "accept-edits",
                 "--dangerously-skip-permissions"
             ),
             args
@@ -31,8 +30,25 @@ class AgyStreamParserTest {
     }
 
     @Test
-    fun buildArgs_모델에_effort가_없으면_별도_플래그를_붙인다() {
-        val args = AgyStreamParser.buildArgs(
+    fun buildInteractiveArgs_auto모드는_위험플래그_대신_accept_edits를_쓴다() {
+        val args = AgyStreamParser.buildInteractiveArgs(
+            binPath = "/bin/agy",
+            model = "gemini-4-neon-medium",
+            permissionMode = "auto"
+        )
+        assertEquals(
+            listOf(
+                "/bin/agy",
+                "--model", "gemini-4-neon-medium",
+                "--mode", "accept-edits"
+            ),
+            args
+        )
+    }
+
+    @Test
+    fun buildInteractiveArgs_모델에_effort가_없으면_별도_플래그를_붙인다() {
+        val args = AgyStreamParser.buildInteractiveArgs(
             binPath = "/bin/agy",
             model = "gemini-pro",
             effort = "high",
@@ -40,7 +56,7 @@ class AgyStreamParserTest {
         )
         assertEquals(
             listOf(
-                "/bin/agy", "--output-format", "stream-json",
+                "/bin/agy",
                 "--model", "gemini-pro",
                 "--effort", "high",
                 "--mode", "plan"
@@ -61,74 +77,75 @@ class AgyStreamParserTest {
         assertEquals("claude-sonnet-5-5-high", AgyStreamParser.normalizeModel("Claude Sonnet 5.5 (High)"))
         assertEquals("my-custom-model", AgyStreamParser.normalizeModel("my-custom-model"))
 
-        val args = AgyStreamParser.buildArgs(
+        val args = AgyStreamParser.buildInteractiveArgs(
             binPath = "/bin/agy",
             model = "Gemini 4 Neon (Medium)",
             effort = "medium"
         )
         assertEquals(
-            listOf("/bin/agy", "--output-format", "stream-json", "--model", "gemini-4-neon-medium"),
+            listOf("/bin/agy", "--model", "gemini-4-neon-medium"),
             args
         )
     }
 
     @Test
-    fun streamSession_도구로그와_최종답변과_턴별토큰을_분리해_파싱한다() {
-        val session = AgyStreamParser.Session()
-        val lines = listOf(
-            "warning: non-json line ignored",
-            """{"event":"init","conversation_id":"c-1","init":{"model":"gemini-4-neon-low"}}""",
-            """{"event":"step_update","step_update":{"conversation_id":"c-1","step_index":5,"state":"DONE","step_type":"user_input"}}""",
-            """{"event":"step_update","step_update":{"conversation_id":"c-1","step_index":7,"state":"ACTIVE","step_type":"agent_response","text_delta":"먼저 확인합니다"}}""",
-            """{"event":"step_update","step_update":{"conversation_id":"c-1","step_index":7,"state":"DONE","step_type":"agent_response","usage":{"input_tokens":100,"cache_read_tokens":50,"output_tokens":20}}}""",
-            """{"event":"step_update","step_update":{"conversation_id":"c-1","step_index":8,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"pwd"}}}}""",
-            """{"event":"step_update","step_update":{"conversation_id":"c-1","step_index":8,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"pwd"},"output":"/home/mbta"}}}""",
-            """{"event":"step_update","step_update":{"conversation_id":"c-1","step_index":9,"state":"ACTIVE","step_type":"agent_response","text_delta":"/home/"}}""",
-            """{"event":"step_update","step_update":{"conversation_id":"c-1","step_index":9,"state":"DONE","step_type":"agent_response","text_delta":"mbta\n","usage":{"input_tokens":30,"cache_read_tokens":120,"output_tokens":10}}}""",
-            """{"event":"result","result":{"conversation_id":"c-1","status":"SUCCESS","response":"/home/mbta\n","usage":{"input_tokens":9999,"cache_read_tokens":0,"output_tokens":888}}}"""
+    fun resolveResumeId_다른_CLI_세션ID는_무시하고_유효한_agy_대화만_이어간다() {
+        val brainDirs = setOf("agy-valid-1", "agy-saved-2")
+        assertEquals(
+            "agy-saved-2",
+            AgyStreamParser.resolveResumeId(
+                newConversation = false,
+                explicitCliSessionId = "claude-only-id",
+                savedAgy = "agy-saved-2" to "/home/mbta",
+                workDirPath = "/home/mbta",
+                hasBrainDir = { it in brainDirs }
+            )
         )
-        lines.forEach { session.feed(it) }
-
-        assertTrue(session.done)
-        assertFalse(session.isError())
-        assertEquals("c-1", session.conversationId)
-        assertEquals("gemini-4-neon-low", session.servedModel)
-        // 누적 result.usage 대신 이번 턴 step_update 합계를 쓴다
-        assertEquals(300, session.inputTokens())
-        assertEquals(30, session.outputTokens())
-
-        val withLog = session.buildResult(toolLog = true, reportedCliId = "", exitCode = 0, stderr = "", cancelled = false)
-        assertNull(withLog.error)
-        assertTrue(withLog.text.startsWith("/home/mbta\n\n⏳ 작업 진행 로그:\n"))
-        assertTrue(withLog.text.contains("💬 먼저 확인합니다"))
-        assertTrue(withLog.text.contains("run_command(pwd)"))
-
-        val noLog = session.buildResult(toolLog = false, reportedCliId = "c-1", exitCode = 0, stderr = "", cancelled = false)
-        assertEquals("/home/mbta", noLog.text)
-        assertEquals("c-1", noLog.cliSessionId)
+        assertEquals(
+            "",
+            AgyStreamParser.resolveResumeId(
+                newConversation = false,
+                explicitCliSessionId = "claude-only-id",
+                savedAgy = null,
+                workDirPath = "/home/mbta",
+                hasBrainDir = { it in brainDirs }
+            )
+        )
+        assertEquals(
+            "agy-valid-1",
+            AgyStreamParser.resolveResumeId(
+                newConversation = false,
+                explicitCliSessionId = "agy-valid-1",
+                savedAgy = "agy-saved-2" to "/home/mbta",
+                workDirPath = "/home/mbta",
+                hasBrainDir = { it in brainDirs }
+            )
+        )
+        assertEquals(
+            "",
+            AgyStreamParser.resolveResumeId(
+                newConversation = true,
+                explicitCliSessionId = "agy-valid-1",
+                savedAgy = "agy-saved-2" to "/home/mbta",
+                workDirPath = "/home/mbta",
+                hasBrainDir = { it in brainDirs }
+            )
+        )
     }
 
     @Test
-    fun streamSession_오류결과와_시그널9_중단과_사용자취소를_구분한다() {
-        val errSession = AgyStreamParser.Session()
-        errSession.feed("""{"event":"result","result":{"conversation_id":"c-2","status":"ERROR","response":"","error":"quota exceeded"}}""")
-        val errRes = errSession.buildResult(toolLog = true, reportedCliId = "", exitCode = 1, stderr = "", cancelled = false)
-        assertEquals("quota exceeded", errRes.error)
-        assertEquals("", errRes.text)
-
-        val diedSession = AgyStreamParser.Session()
-        diedSession.feed("""{"event":"init","conversation_id":"c-3","init":{"model":"gemini-4-neon-medium"}}""")
-        diedSession.feed("""{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"tool","tool_name":"view_file","tool_info":{"parameters":{"Path":"/a/b.kt"}}}}""")
-        val diedRes = diedSession.buildResult(toolLog = true, reportedCliId = "", exitCode = 137, stderr = "", cancelled = false)
-        assertTrue(diedRes.error!!.contains("signal 9"))
-        assertTrue(diedRes.error!!.contains("view_file(/a/b.kt)"))
-
-        val cancelRes = diedSession.buildResult(toolLog = true, reportedCliId = "", exitCode = 137, stderr = "", cancelled = true)
-        assertEquals(InterruptedMessages.CANCELLED, cancelRes.error)
+    fun matchesUserPrompt_USER_REQUEST_본문으로_해당_agy_대화를_정확히_식별한다() {
+        val lines = listOf(
+            """{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\n줄1: 테스트\n줄2: OK2만 답해.\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-20T23:54:51Z.\n</ADDITIONAL_METADATA>"}"""
+        )
+        assertTrue(AgyStreamParser.hasMessage(lines))
+        assertTrue(AgyStreamParser.matchesUserPrompt(lines, "줄1: 테스트\n줄2: OK2만 답해."))
+        assertFalse(AgyStreamParser.matchesUserPrompt(lines, "다른 세션의 질문"))
+        assertFalse(AgyStreamParser.hasMessage(listOf("""{"step_index":0,"type":"SYSTEM_MESSAGE","content":"notice"}""")))
     }
 
     @Test
-    fun parseTranscriptTurn_완료된_마지막턴과_미완료턴을_정확히_구분한다() {
+    fun parseTranscriptTurn_완료된_마지막턴과_미완료턴과_오류를_정확히_구분한다() {
         val finished = AgyStreamParser.parseTranscriptTurn(
             listOf(
                 """{"step_index":0,"type":"USER_INPUT","status":"DONE","content":"이전 질문"}""",
@@ -140,6 +157,7 @@ class AgyStreamParserTest {
             )
         )
         assertTrue(finished.done)
+        assertFalse(finished.isError)
         assertEquals("최종 답변입니다.", finished.text)
         assertEquals(listOf("run_command(git status)"), finished.log)
         assertEquals(300, finished.inputTokens)
@@ -153,5 +171,132 @@ class AgyStreamParserTest {
         )
         assertFalse(unfinished.done)
         assertEquals("", unfinished.text)
+
+        val errored = AgyStreamParser.parseTranscriptTurn(
+            listOf(
+                """{"step_index":0,"type":"USER_INPUT","status":"DONE","content":"질문"}""",
+                """{"step_index":1,"type":"PLANNER_RESPONSE","status":"ERROR","error":"quota exceeded"}"""
+            )
+        )
+        assertTrue(errored.done)
+        assertTrue(errored.isError)
+        assertEquals("quota exceeded", errored.text)
+    }
+
+    @Test
+    fun parseTranscriptMessages_백그라운드_진행로그와_후속완료답을_채팅목록에_반영한다() {
+        val inProgress = AgyStreamParser.parseTranscriptMessages(
+            lines = listOf(
+                """{"step_index":0,"type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\n[위키 안내] 생략. 다른 페이지와 관계는 사실 안에 [[페이지]] 로 적는다.\n\nCI 돌려줘\n</USER_REQUEST>"}""",
+                """{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","content":"CI 시작했습니다. 끝나면 알려드릴게요."}""",
+                """{"step_index":2,"type":"SYSTEM_MESSAGE","status":"DONE","content":"Task finished"}""",
+                """{"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command","args":{"toolSummary":"Inspect failed CI logs"}}]}"""
+            ),
+            agentName = "Antigravity"
+        )
+        assertEquals(3, inProgress.size)
+        assertEquals("CI 돌려줘", inProgress[0].content)
+        assertEquals("CI 시작했습니다. 끝나면 알려드릴게요.", inProgress[1].content)
+        assertTrue(inProgress[2].content.contains("⏳ 작업 진행 로그:"))
+        assertTrue(inProgress[2].content.contains("run_command(Inspect failed CI logs)"))
+        assertTrue(inProgress.all { it.id.startsWith(com.mbta.app.model.FROM_LOG_ID_PREFIX) })
+
+        val completed = AgyStreamParser.parseTranscriptMessages(
+            lines = listOf(
+                """{"step_index":0,"type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\nCI 돌려줘\n</USER_REQUEST>"}""",
+                """{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","content":"CI 시작했습니다. 끝나면 알려드릴게요."}""",
+                """{"step_index":2,"type":"SYSTEM_MESSAGE","status":"DONE","content":"Task finished"}""",
+                """{"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command","args":{"toolSummary":"Inspect failed CI logs"}}]}""",
+                """{"step_index":4,"type":"PLANNER_RESPONSE","status":"DONE","content":"CI 통과했습니다!"}"""
+            ),
+            agentName = "Antigravity"
+        )
+        assertEquals(3, completed.size)
+        assertEquals("CI 통과했습니다!", completed[2].content)
+
+        val waitingBg = AgyStreamParser.parseTranscriptMessages(
+            lines = listOf(
+                """{"step_index":0,"type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\n빌드해줘\n</USER_REQUEST>"}""",
+                """{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command","args":{"toolSummary":"Watch CI build"}}]}""",
+                """{"step_index":2,"type":"GENERIC","status":"DONE","content":"Tool is running as a background task with task id: conv/task-303\n"}""",
+                """{"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","content":"CI 빌드 진행 중입니다."}"""
+            ),
+            agentName = "Antigravity"
+        )
+        assertEquals(3, waitingBg.size)
+        assertTrue(waitingBg[2].content.contains("🔄 백그라운드 실행 중: run_command(Watch CI build)"))
+    }
+
+    @Test
+    fun matchesUserPrompt_같은_앞뒤_시스템문구를_공유하는_병렬_워커를_혼동하지_않는다() {
+        val prefix = "너는 오케 v2 워커다. 맡은 작업 폴더와 지정된 scope(허용 파일 범위) 안에서 맡은 일만 한다. 지정된 scope 밖의 파일을 수정하면 기계 검사 게이트에서 반려된다. 반드시 읽기 전용으로 점검하라."
+        val suffix = "보고는 반드시 JSON 객체 하나만 출력하라. 다른 텍스트나 코드 펜스를 붙이지 말고 status, summary, files 필드를 정확히 채워라."
+        val promptT1 = "$prefix\n[작업 t1] UI·세션·오케 v2 흐름 점검 (ui/, orch/, chat/)\n$suffix"
+        val promptT3 = "$prefix\n[작업 t3] 테스트·아키텍처·저장소 상태 점검 (tests/, app/src/test/)\n$suffix"
+        val t3Transcript = listOf(
+            """{"step_index":0,"type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\n${promptT3.replace("\n", "\\n")}\n</USER_REQUEST>"}"""
+        )
+
+        assertTrue(AgyStreamParser.matchesUserPrompt(t3Transcript, promptT3))
+        assertFalse(AgyStreamParser.matchesUserPrompt(t3Transcript, promptT1))
+    }
+
+    @Test
+    fun shouldSleepPty_작업중과_활성탭은_보호하고_유휴또는_메모리압박_비활성탭만_슬립한다() {
+        val fiveMin = CliPtyBridge.CLI_IDLE_SLEEP_MS
+        assertFalse(CliPtyBridge.shouldSleepPty(isActiveSession = false, busy = true, hasOverlay = false, hasQuestion = false, idleMs = fiveMin * 2, force = true))
+        assertFalse(CliPtyBridge.shouldSleepPty(isActiveSession = false, busy = false, hasOverlay = true, hasQuestion = false, idleMs = fiveMin * 2, force = true))
+        assertFalse(CliPtyBridge.shouldSleepPty(isActiveSession = false, busy = false, hasOverlay = false, hasQuestion = true, idleMs = fiveMin * 2, force = true))
+        assertFalse(CliPtyBridge.shouldSleepPty(isActiveSession = true, busy = false, hasOverlay = false, hasQuestion = false, idleMs = fiveMin * 2, force = true))
+        assertFalse(CliPtyBridge.shouldSleepPty(isActiveSession = false, busy = false, hasOverlay = false, hasQuestion = false, idleMs = fiveMin - 1, force = false))
+        assertTrue(CliPtyBridge.shouldSleepPty(isActiveSession = false, busy = false, hasOverlay = false, hasQuestion = false, idleMs = fiveMin, force = false))
+        assertTrue(CliPtyBridge.shouldSleepPty(isActiveSession = false, busy = false, hasOverlay = false, hasQuestion = false, idleMs = 1_000L, force = true))
+        assertFalse(CliPtyBridge.shouldSleepPty(isActiveSession = false, busy = false, hasOverlay = false, hasQuestion = false, idleMs = fiveMin * 2, force = true, hasBackgroundWork = true))
+    }
+
+    @Test
+    fun parseTranscriptMessages_데몬과_수동종료된_백그라운드태스크는_진행중으로_남기지않는다() {
+        val daemonAndKilled = AgyStreamParser.parseTranscriptMessages(
+            lines = listOf(
+                """{"step_index":0,"type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\n서버 켜고 작업 정리해줘\n</USER_REQUEST>"}""",
+                """{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command","args":{"CommandLine":"npm run dev","IsDaemon":true}}]}""",
+                """{"step_index":2,"type":"GENERIC","status":"DONE","content":"Tool is running as a background task with task id: conv/daemon-1."}""",
+                """{"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command","args":{"toolSummary":"Run tests"}}]}""",
+                """{"step_index":4,"type":"GENERIC","status":"DONE","content":"Tool is running as a background task with task id: conv/task-2."}""",
+                """{"step_index":5,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"manage_task","args":{"Action":"kill","TaskId":"conv/task-2"}}]}""",
+                """{"step_index":6,"type":"GENERIC","status":"DONE","content":"Task id \"conv/task-2\" killed"}""",
+                """{"step_index":7,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"invoke_subagent","args":{"Role":"Checker"}}]}""",
+                """{"step_index":8,"type":"GENERIC","status":"DONE","content":"Created the following subagent: {\"conversationId\":\"sub-99\"}"}""",
+                """{"step_index":9,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"manage_subagents","args":{"Action":"kill","ConversationIds":["sub-99"]}}]}""",
+                """{"step_index":10,"type":"GENERIC","status":"DONE","content":"Killed sub-99"}""",
+                """{"step_index":11,"type":"PLANNER_RESPONSE","status":"DONE","content":"정리 완료했습니다."}"""
+            ),
+            agentName = "Antigravity"
+        )
+        assertEquals(2, daemonAndKilled.size)
+        assertEquals("정리 완료했습니다.", daemonAndKilled[1].content)
+        assertFalse(AgyStreamParser.hasRunningBackgroundTasks(sequenceOf(
+            """{"step_index":0,"type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\n끝\n</USER_REQUEST>"}""",
+            """{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","content":"완료"}"""
+        )))
+        assertTrue(AgyStreamParser.hasRunningBackgroundTasks(sequenceOf(
+            """{"step_index":0,"type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\n실행\n</USER_REQUEST>"}""",
+            """{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command","args":{"toolSummary":"Sleep"}}]}""",
+            """{"step_index":2,"type":"GENERIC","status":"RUNNING","content":"Tool is running as a background task with task id: conv/task-6\n"}""",
+            """{"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","content":"백그라운드 시작됨"}"""
+        )))
+        val betweenFinishAndReply = listOf(
+            """{"step_index":0,"type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\n실행\n</USER_REQUEST>"}""",
+            """{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command","args":{"toolSummary":"Sleep"}}]}""",
+            """{"step_index":2,"type":"GENERIC","status":"RUNNING","content":"Tool is running as a background task with task id: conv/task-6\n"}""",
+            """{"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","content":"백그라운드 시작됨"}""",
+            """{"step_index":4,"type":"SYSTEM_MESSAGE","status":"DONE","content":"sender=conv/task-6 content=Task id \"conv/task-6\" finished"}"""
+        )
+        assertTrue(AgyStreamParser.hasRunningBackgroundTasks(betweenFinishAndReply.asSequence()))
+        val midMsgs = AgyStreamParser.parseTranscriptMessages(betweenFinishAndReply, "Antigravity")
+        assertTrue(midMsgs.last().content.contains("🔄 백그라운드 결과 확인 중..."))
+        val afterReply = betweenFinishAndReply + """{"step_index":5,"type":"PLANNER_RESPONSE","status":"DONE","content":"BG-DONE-99 완료"}"""
+        assertFalse(AgyStreamParser.hasRunningBackgroundTasks(afterReply.asSequence()))
+        assertEquals("BG-DONE-99 완료", AgyStreamParser.parseTranscriptMessages(afterReply, "Antigravity").last().content)
     }
 }

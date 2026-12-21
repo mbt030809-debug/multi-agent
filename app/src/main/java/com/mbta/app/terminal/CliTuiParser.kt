@@ -36,12 +36,13 @@ object CliTuiParser {
     private val STAR_SPINNERS = setOf('✶', '✻', '✽', '✢', '✳')
     private val SPINNER_CHARS = BRAILLE_SPINNERS + STAR_SPINNERS
     private val COMPLETED_SUMMARY_REGEX = Regex("^[✶✻✽✢✳·•]\\s+\\S+\\s+for\\s+\\d+[smh].*", RegexOption.IGNORE_CASE)
-    private val CURSOR_PREFIXES = listOf("❯ ", "▸ ", "› ", "▶ ", "◉ ", "→ ")
+    private val CURSOR_PREFIXES = listOf("❯ ", "▸ ", "› ", "▶ ", "◉ ", "→ ", "> ")
     private val BOX_BORDER_REGEX = Regex("^[\\s╭╮╰╯─━═│┃┌┐└┘├┤┬┴┼]+$")
     private val BLOCK_ART_REGEX = Regex("^[\\s▀▄█▌▐░▒▓]+$")
-    private val SLASH_ROW_REGEX = Regex("^[❯▸›▶•\\s]*(/[a-zA-Z0-9._:-]+)(?:\\s{2,}|\\s+[-–—:]\\s+|\\s+)(.*)$")
-    private val SLASH_ONLY_REGEX = Regex("^[❯▸›▶•\\s]*(/[a-zA-Z0-9._:-]+)\\s*$")
-    private val NUMBERED_OPTION_REGEX = Regex("^([❯▸›▶\\s]*)(\\d+)\\.\\s+(.+)$")
+    private val SLASH_ROW_REGEX = Regex("^[❯▸›▶>•\\s]*(/[a-zA-Z0-9._:-]+)(?:\\s{2,}|\\s+[-–—:]\\s+|\\s+)(.*)$")
+    private val SLASH_ONLY_REGEX = Regex("^[❯▸›▶>•\\s]*(/[a-zA-Z0-9._:-]+)\\s*$")
+    private val NUMBERED_OPTION_REGEX = Regex("^([❯▸›▶>\\s]*)(\\d+)\\.\\s+(.+)$")
+    private val PAGINATION_REGEX = Regex("^\\[\\d+-\\d+\\s+of\\s+\\d+\\s+items\\]$", RegexOption.IGNORE_CASE)
 
     /** VT100 에뮬레이터의 현재 보이는 화면을 줄 목록으로 읽는다. */
     fun visibleScreenLines(emulator: TerminalEmulator?): List<String> {
@@ -110,7 +111,7 @@ object CliTuiParser {
             var blockStart = (footerRawIdx - 22).coerceAtLeast(0)
             for (k in (footerRawIdx - 1) downTo blockStart) {
                 val r = rawTrimmed[k]
-                if (r.startsWith("╭") || r.startsWith("┌") || ((r.contains('─') || r.contains('━') || r.contains('═')) && r.length >= 12 && BOX_BORDER_REGEX.matches(r))) {
+                if (r.startsWith("╭") || r.startsWith("┌") || ((r.contains('─') || r.contains('━') || r.contains('═')) && r.length >= 30 && BOX_BORDER_REGEX.matches(r))) {
                     // 박스 하단선(╰/└)은 무시하고 상단/구분선에서만 끊음
                     if (!r.startsWith("╰") && !r.startsWith("└")) {
                         blockStart = k
@@ -136,6 +137,8 @@ object CliTuiParser {
         if (nonBlank.isEmpty()) return null
 
         val footerHint = nonBlank.lastOrNull { isFooterHint(it) }.orEmpty()
+        // `/` 슬래시 자동완성 드롭다운의 하단 힌트는 모달 오버레이가 아님
+        if (footerHint.contains("tab complete", ignoreCase = true)) return null
 
         bypassConsentOverlay(nonBlank, footerHint)?.let { return it }
 
@@ -174,8 +177,21 @@ object CliTuiParser {
                     continue
                 }
             } else if (options.isNotEmpty()) {
+                // 목록 아래쪽 페이지 표시(`[1-10 of 16 items]`)나 Effort 슬라이더(`Effort ◂ ... ▸`)가 나오면 옵션 수집을 끝냄
+                if (PAGINATION_REGEX.matches(line) ||
+                    (line.contains('◂') && line.contains('▸')) ||
+                    line.startsWith("Effort ") ||
+                    line.startsWith("Keyboard:")
+                ) {
+                    break
+                }
                 // 이미 선택지가 시작된 뒤 이어지는 비선택 형제 행
-                if (!line.startsWith("?") && line.length <= 90 && !line.startsWith("Tip:")) {
+                if (!line.startsWith("?") &&
+                    !line.startsWith("Search:") &&
+                    !line.startsWith("Type to search") &&
+                    line.length <= 100 &&
+                    !line.startsWith("Tip:")
+                ) {
                     val (lbl, det) = splitLabelDetail(line)
                     options.add(TuiMenuOption(options.size, lbl, det, selected = false))
                     continue
@@ -188,7 +204,12 @@ object CliTuiParser {
             val firstOptLabel = options.first().label
             val firstIdx = nonBlank.indexOfFirst { it.contains(firstOptLabel) }.coerceAtLeast(0)
             val headerLines = nonBlank.take(firstIdx)
-                .filterNot { isChromeFooter(it) || isPromoBanner(it) || it.startsWith("❯") || it.startsWith(">") }
+                .filterNot {
+                    isChromeFooter(it) || isPromoBanner(it) ||
+                        it.startsWith("❯") || it.startsWith(">") ||
+                        it.startsWith("Search:") || it.startsWith("Type to search") ||
+                        it.startsWith("Keyboard:")
+                }
                 .takeLast(2)
             if (headerLines.size == 2 && headerLines[0].length > 40 && headerLines[1].length <= 32) {
                 title = headerLines[1]
@@ -224,6 +245,10 @@ object CliTuiParser {
         }
         return null
     }
+
+    /** 메뉴가 아직 목록을 불러오는 중인지 (`/resume` 의 `Loading conversations...` 등) */
+    fun isOverlayLoading(overlay: TuiInteractiveOverlay): Boolean =
+        overlay.options.isEmpty() && overlay.rawLines.any { it.contains("loading", ignoreCase = true) }
 
     /** 권한 건너뛰기 동의 창. 경고 글이 영어로 길어 무엇에 동의하는지 보이도록 제목을 따로 붙임 */
     private fun bypassConsentOverlay(lines: List<String>, footerHint: String): TuiInteractiveOverlay? {

@@ -612,7 +612,22 @@ object LocalWorkspaceOps {
     }
 
     fun fetchLocalSessionMessages(kind: String, sessionId: String, agentName: String, home: File = homeDir()): LocalSessionHistory {
-        if (!kind.equals("claude", ignoreCase = true) || sessionId.isBlank()) {
+        if (sessionId.isBlank()) {
+            return LocalSessionHistory(emptyList())
+        }
+        if (kind.equals("agy", ignoreCase = true)) {
+            val file = File(home, ".gemini/antigravity-cli/brain/$sessionId/.system_generated/logs/transcript.jsonl")
+            if (!file.isFile) return LocalSessionHistory(emptyList())
+            val messages = runCatching {
+                file.useLines(Charsets.UTF_8) { seq -> AgyStreamParser.parseTranscriptMessages(seq, agentName) }
+            }.getOrDefault(emptyList())
+            CliPtyBridge.updateBackgroundTaskState(
+                sessionId,
+                com.mbta.app.model.isBackgroundProgressMessage(messages.lastOrNull())
+            )
+            return LocalSessionHistory(messages = messages, cliSessionId = sessionId)
+        }
+        if (!kind.equals("claude", ignoreCase = true)) {
             return LocalSessionHistory(emptyList())
         }
         val projectsDir = File(home, ".claude/projects")
@@ -621,6 +636,8 @@ object LocalWorkspaceOps {
             .firstOrNull { it.isFile && it.name == "$sessionId.jsonl" }
             ?: return LocalSessionHistory(emptyList())
         val messages = mutableListOf<ChatMessage>()
+        val pendingTools = mutableListOf<String>()
+        var skipOrchTurn = false
         runCatching {
             target.useLines(Charsets.UTF_8) { lines ->
                 lines.forEach { line ->
@@ -630,24 +647,67 @@ object LocalWorkspaceOps {
                     val type = obj.optString("type")
                     if (type != "user" && type != "assistant") return@forEach
                     val text = visibleText(obj)
+                    if (type == "user") {
+                        pendingTools.clear()
+                        if (text.isBlank()) return@forEach
+                        // 오케 v2 내부 플래너 턴은 JSON 원문이므로 일반 채팅 로그 복원에서 제외
+                        if (text.startsWith("너는 폴더 메인(오케 v2 플래너)이다.")) {
+                            skipOrchTurn = true
+                            return@forEach
+                        }
+                        skipOrchTurn = false
+                        if (text.startsWith("[위키 조회 결과")) return@forEach
+                        messages.add(
+                            ChatMessage(
+                                id = "${com.mbta.app.model.FROM_LOG_ID_PREFIX}${UUID.randomUUID()}",
+                                role = MessageRole.USER,
+                                content = text,
+                                agentName = ""
+                            )
+                        )
+                        return@forEach
+                    }
+                    if (skipOrchTurn) return@forEach
+                    var hasToolUse = false
+                    val contentArr = obj.optJSONObject("message")?.optJSONArray("content")
+                    if (contentArr != null) {
+                        for (i in 0 until contentArr.length()) {
+                            val blk = contentArr.optJSONObject(i) ?: continue
+                            if (blk.optString("type") == "tool_use") {
+                                hasToolUse = true
+                                val toolName = blk.optString("name")
+                                if (toolName.isNotBlank()) pendingTools.add(toolName)
+                            }
+                        }
+                    }
                     if (text.isBlank()) return@forEach
-                    val role = if (type == "user") MessageRole.USER else MessageRole.ASSISTANT
+                    if (!hasToolUse) pendingTools.clear()
                     // 도구 사이에 나뉜 한 턴의 답은 말풍선 하나로 합침
                     val last = messages.lastOrNull()
-                    if (role == MessageRole.ASSISTANT && last?.role == MessageRole.ASSISTANT) {
+                    if (last?.role == MessageRole.ASSISTANT) {
                         messages[messages.lastIndex] = last.copy(content = last.content + "\n\n" + text)
                         return@forEach
                     }
                     messages.add(
                         ChatMessage(
-                            id = "msg_${UUID.randomUUID()}",
-                            role = role,
+                            id = "${com.mbta.app.model.FROM_LOG_ID_PREFIX}${UUID.randomUUID()}",
+                            role = MessageRole.ASSISTANT,
                             content = text,
-                            agentName = if (role == MessageRole.ASSISTANT) agentName else ""
+                            agentName = agentName
                         )
                     )
                 }
             }
+        }
+        if (pendingTools.isNotEmpty()) {
+            messages.add(
+                ChatMessage(
+                    id = "${com.mbta.app.model.FROM_LOG_ID_PREFIX}${UUID.randomUUID()}",
+                    role = MessageRole.ASSISTANT,
+                    content = com.mbta.app.model.progressContent(pendingTools),
+                    agentName = agentName
+                )
+            )
         }
         return LocalSessionHistory(messages = messages, cliSessionId = sessionId)
     }

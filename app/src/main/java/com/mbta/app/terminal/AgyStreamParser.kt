@@ -1,16 +1,21 @@
 package com.mbta.app.terminal
 
+import com.mbta.app.model.ChatMessage
+import com.mbta.app.model.FROM_LOG_ID_PREFIX
+import com.mbta.app.model.MessageRole
+import com.mbta.app.model.progressContent
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import java.util.UUID
 
 /**
- * Antigravity CLI(`agy --output-format stream-json`)의 구조화된 NDJSON 출력과
+ * Antigravity CLI(`agy`)의 인터랙티브 TUI 실행 인자 구성과
  * 대화 기록 파일(`~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl`)을
- * 해석하는 순수 파서. VT100 화면을 긁지 않으므로 스크롤백 밀림·배너 오염·조기 종료가 생기지 않는다.
+ * 해석하는 순수 파서. TUI 화면 긁기 대신 기록 파일에서 원문 답변·토큰·도구 로그를 읽는다.
  */
 internal object AgyStreamParser {
 
@@ -34,6 +39,12 @@ internal object AgyStreamParser {
     )
     private val VALID_EFFORTS = setOf("none", "low", "medium", "high", "xhigh", "max")
     private val whitespace = Regex("\\s+")
+    private val USER_REQUEST_REGEX = Regex("<USER_REQUEST>\\s*([\\s\\S]*?)\\s*</USER_REQUEST>")
+    private val WIKI_GUIDE_PREFIX = Regex("^\\[위키 안내\\][\\s\\S]*?\\]\\]\\s*로 적는다\\.\\s*")
+    private val BG_TASK_STARTED_REGEX = Regex("Tool is running as a background task with task id:\\s*(\\S+)")
+    private val BG_TASK_FINISHED_REGEX = Regex("Task id \"([^\"]+)\"\\s+(?:was\\s+)?(?:finished|killed|stopped|cancelled|canceled|terminated|failed|exited)", RegexOption.IGNORE_CASE)
+    private val SUBAGENT_STARTED_REGEX = Regex("\"conversationId\"\\s*:\\s*\"([^\"]+)\"")
+    private val SENDER_ID_REGEX = Regex("sender=([^\\s,;)\\]]+)")
     private val DISPLAY_MODEL_REGEX = Regex(
         "^(gemini(?:\\s+4)?|claude)\\s+(.+?)\\s*\\((low|medium|high|xhigh|max)\\)$",
         RegexOption.IGNORE_CASE
@@ -70,8 +81,29 @@ internal object AgyStreamParser {
         }
     }
 
-    /** `agy --output-format stream-json` 실행 인자 목록 (프롬프트는 stdin 으로 전달) */
-    fun buildArgs(
+    /**
+     * `agy --conversation` 으로 이어갈 대화 ID를 결정한다.
+     * Claude→Antigravity 전환 등으로 다른 CLI의 세션 ID가 남아 있으면(`hasBrainDir == false`)
+     * 무시하고 저장된 agy 대화 또는 새 대화("")로 폴백해 `conversation not found` 오류를 막는다.
+     */
+    fun resolveResumeId(
+        newConversation: Boolean,
+        explicitCliSessionId: String,
+        savedAgy: Pair<String, String>?,
+        workDirPath: String,
+        hasBrainDir: (String) -> Boolean
+    ): String {
+        if (newConversation) return ""
+        val explicit = explicitCliSessionId.trim()
+        if (explicit.isNotBlank() && hasBrainDir(explicit)) return explicit
+        if (savedAgy != null && savedAgy.second == workDirPath && hasBrainDir(savedAgy.first)) {
+            return savedAgy.first
+        }
+        return ""
+    }
+
+    /** 인터랙티브 TUI(`CliPtyBridge`)용 `agy` 실행 인자 목록 */
+    fun buildInteractiveArgs(
         binPath: String,
         model: String = "",
         effort: String = "",
@@ -79,7 +111,7 @@ internal object AgyStreamParser {
         skipPermissions: Boolean = false,
         permissionMode: String = ""
     ): List<String> {
-        val args = mutableListOf(binPath, "--output-format", "stream-json")
+        val args = mutableListOf(binPath)
         val effModel = normalizeModel(model)
         if (effModel.isNotBlank()) {
             args.addAll(listOf("--model", effModel))
@@ -97,202 +129,78 @@ internal object AgyStreamParser {
             args.addAll(listOf("--conversation", conv))
         }
         when {
-            skipPermissions || permissionMode == "bypassPermissions" || permissionMode == "auto" -> {
-                // 안드로이드(Termux)에서는 --mode auto 의 사용자 네임스페이스 샌드박스가 실패하므로 직접 승인 생략만 넘김
-                args.add("--dangerously-skip-permissions")
+            skipPermissions || permissionMode == "bypassPermissions" -> {
+                args.addAll(listOf("--mode", "accept-edits", "--dangerously-skip-permissions"))
             }
             permissionMode == "plan" -> {
                 args.addAll(listOf("--mode", "plan"))
             }
-            permissionMode == "acceptEdits" || permissionMode == "accept-edits" -> {
+            permissionMode == "auto" || permissionMode == "acceptEdits" || permissionMode == "accept-edits" -> {
+                // 안드로이드(Termux)에서는 --mode auto 샌드박스가 불가하므로 --mode accept-edits (+ 사용자 PreToolUse 가드)로 동작
                 args.addAll(listOf("--mode", "accept-edits"))
             }
         }
         return args
     }
 
-    /** 한 번의 `agy --output-format stream-json` 실행 동안 줄 단위로 상태를 누적한다. */
-    class Session {
-        var conversationId: String = ""
-            private set
-        var servedModel: String = ""
-            private set
-        var done: Boolean = false
-            private set
-        var status: String = ""
-            private set
-        var errorText: String = ""
-            private set
-        var finalResponse: String = ""
-            private set
-
-        private val logItems = mutableListOf<String>()
-        private val seenToolSteps = HashSet<Int>()
-        private val stepTexts = LinkedHashMap<Int, StringBuilder>()
-        private val stepUsage = LinkedHashMap<Int, Pair<Int, Int>>()
-        private var resultInputTokens: Int = 0
-        private var resultOutputTokens: Int = 0
-        private var activeTextStep: Int? = null
-        private var anonStepSeq: Int = -1
-
-        /** stdout 한 줄을 반영한다. JSON 이 아닌 경고 줄은 무시한다. */
-        fun feed(line: String) {
-            val trimmed = line.trim()
-            if (!trimmed.startsWith("{")) return
-            val obj = runCatching { Json.parseToJsonElement(trimmed) as? JsonObject }.getOrNull() ?: return
-            when (obj.str("event")) {
-                "init" -> {
-                    obj.str("conversation_id").takeIf { it.isNotBlank() }?.let { conversationId = it }
-                    (obj["init"] as? JsonObject)?.str("model")?.takeIf { it.isNotBlank() }?.let { servedModel = it }
-                }
-                "step_update" -> {
-                    val su = obj["step_update"] as? JsonObject ?: return
-                    su.str("conversation_id").takeIf { it.isNotBlank() }?.let { conversationId = it }
-                    val stepIdx = su.int("step_index", default = -1)
-                    when (su.str("step_type")) {
-                        "agent_response" -> {
-                            val delta = su.str("text_delta")
-                            if (delta.isNotEmpty()) {
-                                val key = if (stepIdx >= 0) stepIdx else (activeTextStep ?: (--anonStepSeq))
-                                activeTextStep = key
-                                stepTexts.getOrPut(key) { StringBuilder() }.append(delta)
-                            }
-                            (su["usage"] as? JsonObject)?.let { u ->
-                                val key = if (stepIdx >= 0) stepIdx else (--anonStepSeq)
-                                stepUsage[key] = (u.int("input_tokens") + u.int("cache_read_tokens")) to u.int("output_tokens")
-                            }
-                        }
-                        "tool" -> {
-                            if (stepIdx < 0 || seenToolSteps.add(stepIdx)) {
-                                flushTextsToLog()
-                                val toolInfo = su["tool_info"] as? JsonObject
-                                val name = su.str("tool_name").ifBlank { toolInfo?.str("name").orEmpty() }
-                                val params = toolInfo?.get("parameters") as? JsonObject
-                                if (name.isNotBlank()) {
-                                    logItems.add(formatToolLine(name, params))
-                                }
-                            }
-                        }
-                    }
-                }
-                "result" -> {
-                    val res = obj["result"] as? JsonObject ?: return
-                    res.str("conversation_id").takeIf { it.isNotBlank() }?.let { conversationId = it }
-                    status = res.str("status")
-                    finalResponse = res.str("response")
-                    errorText = res.str("error")
-                    (res["usage"] as? JsonObject)?.let { u ->
-                        resultInputTokens = u.int("input_tokens") + u.int("cache_read_tokens")
-                        resultOutputTokens = u.int("output_tokens")
-                    }
-                    done = true
-                }
-            }
-        }
-
-        private fun flushTextsToLog() {
-            if (stepTexts.isEmpty()) return
-            val pending = stepTexts.values.joinToString("") { it.toString() }.trim()
-            stepTexts.clear()
-            activeTextStep = null
-            if (pending.isNotBlank()) {
-                logItems.add("💬 " + oneLine(pending).take(200))
-            }
-        }
-
-        fun currentText(): String =
-            finalResponse.trim().ifBlank { stepTexts.values.joinToString("") { it.toString() }.trim() }
-
-        fun log(): List<String> = logItems.toList()
-
-        fun inputTokens(): Int =
-            if (stepUsage.isNotEmpty()) stepUsage.values.sumOf { it.first } else resultInputTokens
-
-        fun outputTokens(): Int =
-            if (stepUsage.isNotEmpty()) stepUsage.values.sumOf { it.second } else resultOutputTokens
-
-        fun isError(): Boolean =
-            done && (errorText.isNotBlank() || (status.isNotBlank() && !status.equals("SUCCESS", ignoreCase = true)))
-
-        /** 실행 중 UI 에 보여줄 실시간 진행 줄 */
-        fun liveProgress(): List<String> {
-            val streamed = stepTexts.values.joinToString("") { it.toString() }.trim()
-            val tail = if (streamed.isBlank()) emptyList()
-            else streamed.lines().filter { it.isNotBlank() }.takeLast(4).map { "💬 ${it.trim()}" }
-            return logItems.toList() + tail
-        }
-
-        fun buildResult(
-            toolLog: Boolean,
-            reportedCliId: String,
-            exitCode: Int,
-            stderr: String,
-            cancelled: Boolean
-        ): DirectCliClient.CliResult {
-            if (cancelled) {
-                return DirectCliClient.CliResult(error = com.mbta.app.model.InterruptedMessages.CANCELLED)
-            }
-            val inTok = inputTokens()
-            val outTok = outputTokens()
-            if (done) {
-                if (isError()) {
-                    val msg = errorText.trim()
-                        .ifBlank { stderr.trim().takeLast(600) }
-                        .ifBlank { "Antigravity CLI 오류 ($status)" }
-                    return DirectCliClient.CliResult(
-                        error = msg,
-                        inputTokens = inTok,
-                        outputTokens = outTok,
-                        servedModel = servedModel,
-                        cliSessionId = reportedCliId
-                    )
-                }
-                val text = currentText()
-                if (text.isBlank()) {
-                    val msg = stderr.trim().takeLast(600).ifBlank { "Antigravity CLI 가 빈 응답을 반환했습니다." }
-                    return DirectCliClient.CliResult(
-                        error = msg,
-                        inputTokens = inTok,
-                        outputTokens = outTok,
-                        servedModel = servedModel,
-                        cliSessionId = reportedCliId
-                    )
-                }
-                val body = if (toolLog && logItems.isNotEmpty()) {
-                    "$text\n\n⏳ 작업 진행 로그:\n${logItems.joinToString("\n")}"
-                } else {
-                    text
-                }
-                return DirectCliClient.CliResult(
-                    text = body,
-                    inputTokens = inTok,
-                    outputTokens = outTok,
-                    servedModel = servedModel,
-                    cliSessionId = reportedCliId
-                )
-            }
-            // result 이벤트 없이 프로세스가 종료됨 (signal 9 등 비정상 종료)
-            val exitStatus = if (exitCode > 128) -(exitCode - 128) else exitCode
-            val partial = currentText().ifBlank { stderr.trim().takeLast(600) }
-            return DirectCliClient.CliResult(
-                error = CliPtyBridge.diedNotice(exitStatus, partial, logItems),
-                inputTokens = inTok,
-                outputTokens = outTok,
-                servedModel = servedModel,
-                cliSessionId = reportedCliId
-            )
+    /** 새로 추가된 `transcript.jsonl` 줄들에 사용자 입력이나 모델 응답 기록이 있는지 */
+    fun hasMessage(lines: List<String>): Boolean = lines.any { raw ->
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("{")) return@any false
+        val obj = runCatching { Json.parseToJsonElement(trimmed) as? JsonObject }.getOrNull() ?: return@any false
+        when (obj.str("type")) {
+            "USER_INPUT", "PLANNER_RESPONSE" -> true
+            else -> false
         }
     }
 
     /**
-     * 앱이 다시 시작된 뒤 `agy` 의 `transcript.jsonl` 에서 마지막 턴이 끝났는지 읽는다.
-     * Claude 의 `ClaudeTranscript.parseTurn` 과 같은 반환 타입을 써서 복구 경로를 공유한다.
+     * 새로 추가된 `transcript.jsonl` 줄들에 [prompt] 와 일치하는 `USER_INPUT` 이 있는지 판정한다.
+     * 여러 `agy` 세션·오케 워커가 같은 시스템 프롬프트(앞부분)와 보고 형식(뒷부분)을 공유하며 동시에 실행돼도
+     * 중간 본문까지 검증해 이번 턴의 대화 ID 만 정확히 식별한다.
+     */
+    fun matchesUserPrompt(lines: List<String>, prompt: String): Boolean {
+        val target = normalizePrompt(prompt)
+        if (target.isEmpty()) return false
+        val head = target.take(120)
+        val midStart = ((target.length - 120) / 2).coerceAtLeast(0)
+        val mid = if (target.length > 240) target.substring(midStart, (midStart + 120).coerceAtMost(target.length)) else ""
+        val tail = if (target.length > 120) target.takeLast(80) else ""
+        for (raw in lines) {
+            val trimmed = raw.trim()
+            if (!trimmed.startsWith("{")) continue
+            val obj = runCatching { Json.parseToJsonElement(trimmed) as? JsonObject }.getOrNull() ?: continue
+            if (obj.str("type") != "USER_INPUT") continue
+            val content = obj.str("content").replace("\r\n", "\n")
+            val rawBody = USER_REQUEST_REGEX.find(content)?.groupValues?.get(1) ?: content
+            val body = normalizePrompt(rawBody)
+            if (body == target) return true
+            // 긴 프롬프트에 위키 안내 등이 앞뒤로 덧붙을 수 있으므로 앞·중간·뒤 3지점이 모두 맞을 때만 일치로 인정
+            if (head.length >= 24 &&
+                body.contains(head) &&
+                (mid.isEmpty() || body.contains(mid)) &&
+                (tail.isEmpty() || body.contains(tail))
+            ) {
+                val ratioDiff = kotlin.math.abs(body.length - target.length)
+                if (ratioDiff <= maxOf(400, target.length / 4)) return true
+            }
+        }
+        return false
+    }
+
+    private fun normalizePrompt(raw: String): String =
+        raw.replace("\r\n", "\n").trim().replace(Regex("[ \t]+"), " ")
+
+    /**
+     * `agy` 의 `transcript.jsonl` 에서 마지막 턴의 답변·도구 로그·토큰·완료 여부를 읽는다.
+     * Claude 의 `ClaudeTranscript.parseTurn` 과 같은 반환 타입을 써서 TUI 실행·복구 경로를 공유한다.
      */
     fun parseTranscriptTurn(lines: List<String>): ClaudeTranscript.Turn {
         val log = mutableListOf<String>()
         val texts = mutableListOf<String>()
         val usage = LinkedHashMap<Int, Pair<Int, Int>>()
         var done = false
+        var isError = false
         var model = ""
         var seq = 0
 
@@ -301,6 +209,7 @@ internal object AgyStreamParser {
             texts.clear()
             usage.clear()
             done = false
+            isError = false
         }
 
         for (raw in lines) {
@@ -317,7 +226,14 @@ internal object AgyStreamParser {
                     if (inTok > 0 || outTok > 0) usage[stepIdx] = inTok to outTok
                     val calls = (obj["tool_calls"] as? JsonArray)?.filterIsInstance<JsonObject>().orEmpty()
                     val content = obj.str("content").trim()
-                    if (calls.isNotEmpty()) {
+                    val status = obj.str("status")
+                    val err = obj.str("error").trim()
+                    if (status.equals("ERROR", ignoreCase = true) || err.isNotEmpty()) {
+                        isError = true
+                        if (err.isNotEmpty()) texts.add(err)
+                        else if (content.isNotEmpty()) texts.add(content)
+                        done = true
+                    } else if (calls.isNotEmpty()) {
                         if (content.isNotEmpty()) log.add("💬 " + oneLine(content).take(200))
                         for (call in calls) {
                             val name = call.str("name")
@@ -328,7 +244,7 @@ internal object AgyStreamParser {
                         done = false
                     } else if (content.isNotEmpty()) {
                         texts.add(content)
-                        if (obj.str("status").equals("DONE", ignoreCase = true)) done = true
+                        if (status.equals("DONE", ignoreCase = true)) done = true
                     }
                 }
                 "GENERIC" -> done = false
@@ -338,11 +254,191 @@ internal object AgyStreamParser {
             text = texts.joinToString("\n\n"),
             log = log,
             done = done,
-            isError = false,
+            isError = isError,
             model = model,
             inputTokens = usage.values.sumOf { it.first },
             outputTokens = usage.values.sumOf { it.second }
         )
+    }
+
+    /**
+     * `agy` 의 `transcript.jsonl` 전체에서 채팅 말풍선 목록을 복원한다.
+     * 백그라운드 작업 완료(`SYSTEM_MESSAGE`)로 AI 가 스스로 깨어나 진행 중인 도구 로그나
+     * 후속 완료 답을 쓴 경우에도 채팅에 자동으로 표시되도록 한다.
+     */
+    fun hasRunningBackgroundTasks(lines: Sequence<String>): Boolean =
+        com.mbta.app.model.isBackgroundProgressMessage(parseTranscriptMessages(lines, "").lastOrNull())
+
+    fun parseTranscriptMessages(lines: List<String>, agentName: String): List<ChatMessage> =
+        parseTranscriptMessages(lines.asSequence(), agentName)
+
+    fun parseTranscriptMessages(lines: Sequence<String>, agentName: String): List<ChatMessage> {
+        val messages = mutableListOf<ChatMessage>()
+        val pendingLog = mutableListOf<String>()
+        val runningBgTasks = LinkedHashMap<String, String>()
+        var lastToolSummary = ""
+        var lastToolWasDaemon = false
+        var awaitingBgWakeupReply = false
+        var skipOrchTurn = false
+
+        for (raw in lines) {
+            val trimmed = raw.trim()
+            if (!trimmed.startsWith("{")) continue
+            val obj = runCatching { Json.parseToJsonElement(trimmed) as? JsonObject }.getOrNull() ?: continue
+            when (obj.str("type")) {
+                "USER_INPUT" -> {
+                    pendingLog.clear()
+                    awaitingBgWakeupReply = false
+                    val userText = extractUserDisplayText(obj.str("content"))
+                    // 오케 v2 내부 플래너 턴은 JSON 원문이므로 일반 채팅 로그 복원에서 제외
+                    if (userText.startsWith("너는 폴더 메인(오케 v2 플래너)이다.")) {
+                        skipOrchTurn = true
+                        continue
+                    }
+                    skipOrchTurn = false
+                    // 앱 내부 위키 자동 조회 결과는 사용자 말풍선으로 노출하지 않음
+                    if (userText.isNotBlank() && !userText.startsWith("[위키 조회 결과")) {
+                        messages.add(
+                            ChatMessage(
+                                id = "${FROM_LOG_ID_PREFIX}${UUID.randomUUID()}",
+                                role = MessageRole.USER,
+                                content = userText
+                            )
+                        )
+                    }
+                }
+                "SYSTEM_MESSAGE" -> {
+                    // 백그라운드 태스크·서브에이전트 완료로 깨어난 후속 턴: 사용자 말풍선은 추가하지 않고 진행 로그만 새로 시작
+                    pendingLog.clear()
+                    val sysContent = obj.str("content")
+                    if (sysContent.contains("All your subagents and background tasks have been stopped")) {
+                        runningBgTasks.clear()
+                        awaitingBgWakeupReply = false
+                    } else {
+                        var matchedBgEvent = false
+                        BG_TASK_FINISHED_REGEX.findAll(sysContent).forEach { m ->
+                            runningBgTasks.remove(cleanTaskId(m.groupValues[1]))
+                            matchedBgEvent = true
+                        }
+                        SENDER_ID_REGEX.find(sysContent)?.groupValues?.getOrNull(1)?.let { rawSender ->
+                            val sender = cleanTaskId(rawSender)
+                            if (!sender.equals("system", ignoreCase = true)) {
+                                runningBgTasks.remove(sender)
+                                matchedBgEvent = true
+                            }
+                        }
+                        // 백그라운드 완료 알림 직후 AI가 후속 답을 쓰기 전 공백 동안 조기 완료 오판을 막음
+                        if (matchedBgEvent) awaitingBgWakeupReply = true
+                    }
+                }
+                "GENERIC" -> {
+                    if (skipOrchTurn) continue
+                    val genContent = obj.str("content")
+                    if (!lastToolWasDaemon) {
+                        BG_TASK_STARTED_REGEX.find(genContent)?.groupValues?.getOrNull(1)?.let { rawTid ->
+                            val tid = cleanTaskId(rawTid)
+                            if (tid.isNotBlank()) {
+                                runningBgTasks[tid] = lastToolSummary.ifBlank { tid.substringAfterLast('/') }
+                            }
+                        }
+                    }
+                    lastToolWasDaemon = false
+                    if (genContent.contains("Created the following subagent")) {
+                        SUBAGENT_STARTED_REGEX.find(genContent)?.groupValues?.getOrNull(1)?.let { rawCid ->
+                            val cid = cleanTaskId(rawCid)
+                            if (cid.isNotBlank()) {
+                                runningBgTasks[cid] = lastToolSummary.ifBlank { "서브에이전트" }
+                            }
+                        }
+                    }
+                    BG_TASK_FINISHED_REGEX.findAll(genContent).forEach { m ->
+                        runningBgTasks.remove(cleanTaskId(m.groupValues[1]))
+                    }
+                }
+                "PLANNER_RESPONSE" -> {
+                    if (skipOrchTurn) continue
+                    val calls = (obj["tool_calls"] as? JsonArray)?.filterIsInstance<JsonObject>().orEmpty()
+                    val content = obj.str("content").trim()
+                    val status = obj.str("status")
+                    val err = obj.str("error").trim()
+                    if (status.equals("ERROR", ignoreCase = true) || err.isNotEmpty()) {
+                        pendingLog.clear()
+                        awaitingBgWakeupReply = false
+                        val errText = err.ifBlank { content }
+                        if (errText.isNotBlank()) {
+                            messages.add(
+                                ChatMessage(
+                                    id = "${FROM_LOG_ID_PREFIX}${UUID.randomUUID()}",
+                                    role = MessageRole.ASSISTANT,
+                                    content = errText,
+                                    agentName = agentName,
+                                    isError = true
+                                )
+                            )
+                        }
+                    } else if (calls.isNotEmpty()) {
+                        awaitingBgWakeupReply = false
+                        if (content.isNotEmpty()) pendingLog.add("💬 " + oneLine(content).take(200))
+                        for (call in calls) {
+                            val name = call.str("name")
+                            val args = call["args"] as? JsonObject
+                            if (name.isNotBlank()) {
+                                val line = formatToolLine(name, args)
+                                pendingLog.add(line)
+                                lastToolSummary = line
+                                lastToolWasDaemon = args?.bool("IsDaemon") == true
+                                // 사용자가/AI가 직접 종료한 백그라운드 태스크·서브에이전트는 실행 목록에서 제거
+                                if (name == "manage_task" && args?.str("Action").equals("kill", ignoreCase = true)) {
+                                    args?.str("TaskId")?.let { runningBgTasks.remove(cleanTaskId(it)) }
+                                } else if (name == "manage_subagents") {
+                                    when (args?.str("Action")?.lowercase()) {
+                                        "kill_all" -> runningBgTasks.clear()
+                                        "kill" -> (args["ConversationIds"] as? JsonArray)
+                                            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                                            ?.forEach { runningBgTasks.remove(cleanTaskId(it)) }
+                                    }
+                                }
+                            }
+                        }
+                    } else if (content.isNotEmpty()) {
+                        pendingLog.clear()
+                        awaitingBgWakeupReply = false
+                        messages.add(
+                            ChatMessage(
+                                id = "${FROM_LOG_ID_PREFIX}${UUID.randomUUID()}",
+                                role = MessageRole.ASSISTANT,
+                                content = content,
+                                agentName = agentName
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        // 파일 끝 시점에 진행 중인 도구 로그·실행 중인 백그라운드 태스크·종료 알림 후 응답 대기 중이면 채팅에 표시
+        val activeLines = buildList {
+            runningBgTasks.values.forEach { add("🔄 백그라운드 실행 중: $it") }
+            addAll(pendingLog)
+            if (isEmpty() && awaitingBgWakeupReply) {
+                add("🔄 백그라운드 결과 확인 중...")
+            }
+        }
+        if (activeLines.isNotEmpty()) {
+            messages.add(
+                ChatMessage(
+                    id = "${FROM_LOG_ID_PREFIX}${UUID.randomUUID()}",
+                    role = MessageRole.ASSISTANT,
+                    content = progressContent(activeLines),
+                    agentName = agentName
+                )
+            )
+        }
+        return messages
+    }
+
+    private fun extractUserDisplayText(raw: String): String {
+        val inner = USER_REQUEST_REGEX.find(raw)?.groupValues?.getOrNull(1) ?: raw
+        return WIKI_GUIDE_PREFIX.replace(inner.trim(), "").trim()
     }
 
     private fun formatToolLine(name: String, params: JsonObject?): String {
@@ -354,6 +450,10 @@ internal object AgyStreamParser {
 
     private fun oneLine(text: String): String = text.replace(whitespace, " ").trim()
 
+    private fun cleanTaskId(raw: String): String =
+        raw.trim().trimEnd('.', ',', ';', ')', ']', '"', '\'')
+
     private fun JsonObject.str(key: String): String = (this[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
+    private fun JsonObject.bool(key: String): Boolean = (this[key] as? JsonPrimitive)?.contentOrNull.equals("true", ignoreCase = true)
     private fun JsonObject.int(key: String, default: Int = 0): Int = (this[key] as? JsonPrimitive)?.intOrNull ?: default
 }

@@ -14,25 +14,38 @@ st = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(st)
 
 
-def dump_with(tab_mark, s2="RUNNING", s1_tasks=2, s3_task=None, sub1_badge="IDLE", now=1000):
+def dump_with(tab_mark, sub1_badge="IDLE", active_id="sess_1da", include_fixture=True, clock_offset=0, now=1000):
+    sessions = [{"id": "sess_1da", "title": "일반 세션", "badge": "IDLE"}]
+    folders = []
+    if include_fixture:
+        sessions += [
+            {"id": "adbtest-", "title": "[ADB-TEST] 메인", "badge": "IDLE"},
+            {"id": "adbtest-", "title": "[ADB-TEST] 서브1", "badge": sub1_badge},
+            {"id": "adbtest-", "title": "[ADB-TEST] 서브2", "badge": "IDLE"},
+        ]
+        folders.append({
+            "key": st.FIXTURE_FOLDER,
+            "mainId": "adbtest-",
+            "orch": True,
+            "tabMark": tab_mark,
+        })
     return {
         "nowMs": now,
-        "sessions": [{"id": "adbtest-", "badge": sub1_badge}],
-        "folders": [{
-            "key": st.FIXTURE_FOLDER, "mainId": "adbtest-", "orch": True, "tabMark": tab_mark,
-            "flow": {"steps": [
-                {"id": "s1", "status": "DONE" if s1_tasks == 1 else "ATTENTION", "tasks": [{}] * s1_tasks},
-                {"id": "s2", "status": s2, "tasks": [{}]},
-                {"id": "s3", "status": "ATTENTION", "tasks": [s3_task or {"status": "running", "resumeAt": 0}]},
-            ]},
-        }],
+        "clockOffsetMs": clock_offset,
+        "window": {"kind": "session", "activeSessionId": active_id},
+        "sessions": sessions,
+        "folders": folders,
     }
 
 
 class FakeDev:
     """명령 응답과 덤프를 차례로 돌려주는 가짜 기기"""
-    def __init__(self, dumps, cmds=None, logs=None):
-        self.dumps, self.cmds, self.logs, self.sent = list(dumps), cmds or {}, logs or [], []
+    def __init__(self, dumps, cmds=None, logs=None, http_code=200):
+        self.dumps = list(dumps)
+        self.cmds = cmds or {}
+        self.logs = logs or []
+        self.http_code = http_code
+        self.sent = []
 
     def cmd(self, name, a1="", text="", timeout=10):
         self.sent.append((name, a1))
@@ -48,10 +61,15 @@ class FakeDev:
         return ""
 
     def http(self, port, path, headers=None):
-        return 401 if headers else 200
+        return self.http_code
 
 
 class PureTest(unittest.TestCase):
+    def test_adb_devices_목록에서_연결된_기기만_추출한다(self):
+        raw = "List of devices attached\n127.0.0.1:33113\tdevice\n192.168.0.2:5555\toffline\nemulator-5554\tunauthorized\n"
+        self.assertEqual(st.parse_adb_devices(raw), ["127.0.0.1:33113"])
+        self.assertEqual(st.parse_adb_devices("List of devices attached\n"), [])
+
     def test_logcat_조각을_모아_결과를_복원한다(self):
         payload = json.dumps({"id": "7", "ok": True, "message": "한글"}).encode("utf-8")
         b = base64.b64encode(payload).decode()
@@ -69,6 +87,12 @@ class PureTest(unittest.TestCase):
         ev = st.events_of(["10 limit-due main=a", "11 flow x", "12 limit-due main=b"], "limit-due")
         self.assertEqual([e[0] for e in ev], [10, 12])
 
+    def test_fixture_세션은_앞8자가_같아도_제목으로_구분한다(self):
+        d = dump_with(["WORKING"], sub1_badge="WORKING")
+        self.assertEqual(st.session_of(d, st.FIXTURE_MAIN)["badge"], "IDLE")
+        self.assertEqual(st.session_of(d, st.FIXTURE_SUB1)["badge"], "WORKING")
+        self.assertEqual(st.session_of(d, st.FIXTURE_SUB2)["badge"], "IDLE")
+
     def test_요약과_종료코드(self):
         line, code = st.summarize([st.ok("a"), st.fail("b"), st.skip("c")])
         self.assertIn("실패 1", line)
@@ -85,50 +109,57 @@ class ScenarioTest(unittest.TestCase):
         return [r.status for r in results]
 
     def test_작업_중_표시_통과(self):
-        dev = FakeDev([dump_with(["IDLE"]), dump_with(["WORKING"], sub1_badge="WORKING"), dump_with([])])
-        dev.dumps = [dump_with([]), dump_with(["WORKING"], sub1_badge="WORKING"), dump_with([])]
+        dev = FakeDev([dump_with([]), dump_with(["WORKING"], sub1_badge="WORKING"), dump_with([])])
         res = st.scenario_working_marks(dev)
         self.assertEqual(set(self.statuses(res)), {"PASS"}, [str(r) for r in res])
-        self.assertEqual(dev.sent[-1][0], "fixture-remove")  # 끝나면 시험 세션을 지움
+        self.assertEqual(dev.sent[-1][0], "fixture-remove")
 
     def test_작업_중_표시_탭_마크_누락이면_실패(self):
         dev = FakeDev([dump_with([]), dump_with([], sub1_badge="WORKING"), dump_with([])])
         res = st.scenario_working_marks(dev)
         self.assertIn("FAIL", self.statuses(res))
 
-    def test_한도_예약_통과(self):
-        task = {"status": "failed", "resumeAt": 5000}
-        dev = FakeDev([dump_with([], s3_task=task, now=1000)],
-                      cmds={"limit-inject": {"ok": True, "message": "resumeAt=5000", "payload": {"resumeAt": 5000}}},
-                      logs=["9 limit-due main=x"])
-        res = st.scenario_limit(dev, wait_s=2)
-        self.assertNotIn("FAIL", self.statuses(res), [str(r) for r in res])
-        names = [c[0] for c in dev.sent]
-        self.assertIn("clock-advance", names)
-        self.assertEqual(names[-2:], ["clock-reset", "fixture-remove"])
-
-    def test_한도_해석_실패면_바로_실패(self):
-        dev = FakeDev([dump_with([])], cmds={"limit-inject": {"ok": False, "message": "리셋 시각을 해석하지 못함", "payload": {"resumeAt": 0}}})
-        res = st.scenario_limit(dev, wait_s=1)
-        self.assertEqual(self.statuses(res)[0], "FAIL")
-        self.assertEqual(dev.sent[-1][0], "fixture-remove")
-
-    def test_낡은_실패_정리(self):
-        dev = FakeDev([dump_with([], s1_tasks=2), dump_with([], s1_tasks=1)],
-                      cmds={"tidy-run": {"ok": True, "message": "removed=1"}}, logs=["3 tidy-run removed=1"])
-        res = st.scenario_tidy(dev)
+    def test_세션_전환_정리_통과(self):
+        dev = FakeDev([
+            dump_with([], active_id="sess_1da", include_fixture=False),
+            dump_with([], active_id="adbtest-", include_fixture=True),
+            dump_with([], active_id="sess_1da", include_fixture=False),
+        ])
+        res = st.scenario_session_switch(dev)
         self.assertEqual(set(self.statuses(res)), {"PASS"}, [str(r) for r in res])
+        self.assertIn(("open-session", st.FIXTURE_SUB1), dev.sent)
+        self.assertEqual(dev.sent[-1], ("open-session", "sess_1da"))
+
+    def test_오케_v2_진단_명령_통과(self):
+        dev = FakeDev(
+            [dump_with([], clock_offset=5000), dump_with([], clock_offset=0)],
+            cmds={
+                "ping": {"ok": True, "message": "pong"},
+                "v2-status": {"ok": True, "message": "엔진 없음"},
+                "clock-advance": {"ok": True, "message": "offset=5000"},
+                "clock-reset": {"ok": True, "message": "offset=0"},
+            },
+        )
+        res = st.scenario_diag_v2(dev)
+        self.assertEqual(set(self.statuses(res)), {"PASS"}, [str(r) for r in res])
+        self.assertEqual(dev.sent[-1][0], "clock-reset")
 
     def test_시작_창_사건이_없으면_건너뜀(self):
         self.assertEqual(self.statuses(st.scenario_startup_window(FakeDev([dump_with([])]))), ["SKIP"])
+
+    def test_시작_창이_세션이면_통과(self):
+        dev = FakeDev([dump_with([])], logs=["1 startup-window kind=session session=sess_1da"])
+        self.assertEqual(self.statuses(st.scenario_startup_window(dev)), ["PASS"])
 
     def test_시작_창이_폴더_메인인데_오케_폴더가_없으면_실패(self):
         d = {"folders": []}
         dev = FakeDev([d], logs=["1 startup-window kind=folderMain session=abc"])
         self.assertEqual(self.statuses(st.scenario_startup_window(dev)), ["FAIL"])
 
-    def test_브리지_상태(self):
-        self.assertEqual(set(self.statuses(st.scenario_bridge(FakeDev([{}])))), {"PASS"})
+    def test_접근성_서버_상태(self):
+        self.assertEqual(self.statuses(st.scenario_accessibility(FakeDev([{}], http_code=200))), ["PASS"])
+        self.assertEqual(self.statuses(st.scenario_accessibility(FakeDev([{}], http_code=0))), ["SKIP"])
+        self.assertEqual(self.statuses(st.scenario_accessibility(FakeDev([{}], http_code=500))), ["FAIL"])
 
 
 if __name__ == "__main__":

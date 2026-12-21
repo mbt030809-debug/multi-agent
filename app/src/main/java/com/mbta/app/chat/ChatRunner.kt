@@ -24,6 +24,7 @@ import com.mbta.app.model.MessageRole
 import com.mbta.app.model.availableModelsFor
 import com.mbta.app.model.labelIn
 import com.mbta.app.model.modelWithEffort
+import com.mbta.app.model.supportsOrch
 import com.mbta.app.model.usesHiddenWebBridge
 import com.mbta.app.model.webSessionKey
 import kotlinx.coroutines.CoroutineScope
@@ -154,9 +155,9 @@ class ChatRunner(
         // 첨부 표시용 마커(<<ATT>>…)는 말풍선에만 남기고 AI로 보내는 프롬프트에서는 제외
         val text = stripAttMarker(textRaw)
         if (text.isBlank()) return
-        // 오케 v2 분기 (기능 플래그가 켜진 폴더 메인만). 응답 중이어도 기다리지 않고 런타임이 받는다
+        // 오케 v2 분기 (웹·터미널 제외 모든 세션에서 오케 보내기 시). 응답 중이어도 기다리지 않고 런타임이 받는다
         if (!directMain) {
-            env.orchV2()?.let { v2 -> if (session.isFolderMain && v2.accepts(session)) { v2.submit(session, conn, textRaw); return } }
+            env.orchV2()?.let { v2 -> if (conn.supportsOrch() && v2.accepts(session)) { v2.submit(session, conn, textRaw); return } }
         }
         // 응답 중이거나 질문 카드가 떠 있으면 대기열에 보관 (질문은 사용자가 질문창에서 답하거나 건너뜀)
         com.mbta.app.util.AppEvents.emit("chat-send") { "session=${session.id.take(8)} len=${text.length} busy=${state.sendingMap[session.id] == true} folderMain=${session.isFolderMain}" }

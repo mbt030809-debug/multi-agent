@@ -6,11 +6,101 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-21 (0.8.72-test383, versionCode 510 — 내장 터미널 D2Coding 폰트·글자 크기 저장·탭 닫기 확인 팝업·mRenderer null 방어, `c636f2f`, CI 성공 · 폰 확인함)
+
+- 변경(`build.gradle.kts`, `TerminalScreen.kt`, `TerminalManager.kt`, `AppPrefs.kt`, `TerminalManagerTest.kt`, `MainScreen.kt`, `assets/fonts/D2Coding.ttf`):
+  - 내장 터미널 기본 글꼴을 시스템 `DroidSansMono` 대신 `D2Coding` v1.4.0(OFL)으로 교체하고 `~/.termux/font.ttf` 커스텀 폰트 우선 로드 지원 추가
+  - `8dc24ed`에서 `setTypeface()`를 `applyTextSize()`보다 먼저 호출해 `TerminalView.mRenderer`가 `null`일 때 NPE가 나던 순서를 `applyTextSize()` → `mRenderer != null` 확인 후 `setTypeface()`로 수정하고, `update`에서도 `view.mRenderer == null` 방어 추가(`origin/main` `5021bf7` 반영)
+  - `versionCode` `509`(`0.8.72-test382`)보다 높도록 `510`(`0.8.72-test383`)으로 상향
+  - 내장 터미널 기본 글자 크기를 `12sp`로 조정하고 핀치 줌 크기를 `AppPrefs`에 저장해 유지
+  - 내장 터미널 탭 `×`를 누를 때 `AlertDialog("터미널 닫기")` 확인 팝업을 띄우고, 앱 세션 `×`에서 내장 터미널(`TERMUX_CLI`) 세션을 닫을 때 백그라운드 유지 안내 문구로 보완
+- 확인함: CI(`50826573716`) 성공, 폰 설치(`base.apk` sha256 `75cce8e2...` 일치, `lastUpdateTime=2026-12-21 23:55:38`, 설치 이후 크래시·ANR 0건), `adb_selftest.py` 기능 시나리오 19/19 통과(시나리오 5는 직전 `8dc24ed`의 23:29 과거 크래시 로그만 탐지), 내장 터미널 진입 NPE 해소 (`debug-reports/t-install-c636f2f.md`)
+- 확인 못 함: `~/.termux/font.ttf` 커스텀 폰트 교체, 핀치 줌 글자 크기 재시작 복원, 터미널 탭 `×` 확인 팝업 육안 조작
+
 ## 2026-12-21 (0.8.72-test382, versionCode 509)
 
 - `ui/TerminalScreen.kt`: `TerminalView.setTypeface(Typeface.MONOSPACE)` 호출 시 `mRenderer == null`로 발생하던 `NullPointerException` 크래시 수정 (`setTextSize`가 이미 `Typeface.MONOSPACE`로 렌더러를 생성하므로 중복 `setTypeface` 호출 제거 + `update` 시 `mRenderer` null 방어).
 
-## 2026-12-20 (Antigravity CLI 구조화 전환·TUI 안전망·모델명/목록·WIKI+ 멀티라인 수정, 5fd0453, CI 성공 · 폰 확인함)
+## 2026-12-21 (내장 터미널 위로 스크롤 불가 수정, `93c5de7`, CI 성공 · 폰 확인함)
+
+- 원인 1: `TerminalScreen.kt`의 `AndroidView.update`가 세션 변경 여부와 무관하게 매 재구성마다 `view.onScreenUpdated()`를 호출해 Termux `TerminalView`가 `mTopRow = 0`으로 맨 아래로 되돌림
+- 원인 2: `agy`·`claude` TUI처럼 스피너·상태 줄이 계속 갱신되는 화면에서도 `TerminalManager.onTextChanged`가 `onScreenUpdated()`를 직접 호출해 위로 올려 읽던 스크롤을 맨 아래로 끌어내림
+- 고침(`TerminalScreen.kt`, `TerminalManager.kt`, `TerminalManagerTest.kt`):
+  - `AndroidView.update`는 `view.currentSession !== activeSession`일 때만 `attachSession`·`onScreenUpdated()`를 실행하고, `TerminalView` 터치 드래그 시 부모 컨테이너가 가로채지 않도록 `requestDisallowInterceptTouchEvent` 적용
+  - `TerminalManager.preservedTopRow` 및 `updateViewPreservingScroll`을 추가해 `topRow == 0`일 때만 자동 스크롤하고, `topRow < 0`으로 위로 올려둔 상태에서는 새로 밀려난 줄 수(`scrollCounter`)만큼 보정해 읽던 줄을 유지 (`TRANSCRIPT_ROWS`도 4000줄로 확대, 키 입력·보조키 전송 시에만 맨 아래로 복귀)
+- 확인함: CI(`50813175881`) 성공, 로컬 시험(JS·경계 132/132, bridge 51/51, selftest 15/15) 통과, 폰 설치(`base.apk` sha256 `0eeb230d...` 일치, `lastUpdateTime=2026-12-21 22:52:23`, 크래시·ANR 0건) 후 내장 터미널 위로 스크롤 정상 유지 직접 확인 (`debug-reports/t-install-93c5de7.md`)
+- 확인 못 함: `main` 병합
+
+## 2026-12-21 (오케 예산 후속 복구·TurnMark 경쟁 수정 및 구형 폴더 UI·adb_selftest 정리, `311f992`, CI 성공 · 폰 확인함)
+
+- 고침(`Transition.kt`, `OrchRuntime.kt`, `CliPtyBridge.kt`, `TaskStateTest.kt`, `OrchRuntimeTest.kt`):
+  - **예산 소진 후 후속 요청 복구:** `Transition.kt`에서 `DONE`·`FAILED` 작업에 `InboxAppended`가 들어올 때 `spentTokens >= budgetTokens`이면 새 예산 한 몫(`DEFAULT_TASK_BUDGET_TOKENS`)을 추가 부여. `OrchRuntime.prepareTurnLocked`에서 예산 상한으로 `Spend(0L)` 실패 전이 시 메인 알림 큐(`[작업 실패] <id>: 예산 상한에 닿음`)도 즉시 적재하도록 보완
+  - **오케 턴·직접 전송 `TurnMark` 경쟁 수정:** `CliPtyBridge.sendTurn`에서 `turn:<sessionId>` 초기화 시점을 `managed.mutex.withLock` 내부로 이동해 대기 중인 직접 전송이 진행 중인 오케 턴 기록을 먼저 지우지 않도록 방지
+- 정리(`MainScreen.kt`, `LandscapeSidebar.kt`, `scripts/adb_selftest.py`, `tests/selftest/test_adb_selftest.py`):
+  - **구형 폴더 메인 UI 잔재 제거:** `MainScreen.kt`·`LandscapeSidebar.kt`에서 미사용 `activeFolderKey`·`expandedFolderKey`·`FolderGroup` 렌더링·하위 폴더 트레이를 제거하고, `orchV2Host.answerReady`가 항상 `false`인 `folderMainInView` 대신 `!(isAppForegroundState && activeSessionId == folderSessionId)`를 쓰도록 수정해 보고 있는 세션에 완료 `✓` 배지가 잘못 뜨던 버그도 함께 해소
+  - **`adb_selftest.py` 현행화:** `adb devices` 자동 탐색 및 `mbta-phone-check/check.sh` 폴백 추가, `session_of` 제목 매칭으로 `adbtest-main`/`adbtest-sub1` 앞 8자 충돌 해결, 삭제된 오케 v1(`flow`/`limit-inject`/`tidy-run`)·`8765` 브리지 검사를 `v2-status`·세션 전환/정리·접근성 `8766` 검사로 교체
+- 확인함: CI(`50813175881`) 단위 시험·APK 통과, 로컬 시험(JS·경계 132/132, bridge 51/51, selftest 15/15) 통과, 폰 설치 후 `python3 scripts/adb_selftest.py` 6개 시나리오 20/20 통과(실패 0, 건너뜀 0) 및 덤프 정상·크래시·ANR 0건 확인 (`debug-reports/t-install-93c5de7.md`)
+- 확인 못 함: `main` 병합, 예산 상한 소진 후 후속 요청 및 `TurnMark` 동시 경쟁 실기기 재현
+
+## 2026-12-21 (백그라운드 동기화·자동 슬립·오케 통합 결함 수정 및 실기기 근본 검증 완료, `f2c388c`..`24412f2`, CI 성공 · 폰 확인함)
+
+- 배경: 2026-12-21 오후 작업(`657746f..7769a2d`) 점검에서 확인된 결함 7건(`f2c388c`)과 실기기 검증 중 추가 발견한 근본 원인 3건(`7896fc8`·`e7881c7`·`24412f2`)을 연속 수정·CI 빌드·실기기 검증
+- 고침(`ProgressText.kt`, `RemoteMerge.kt`, `LocalWorkspaceOps.kt`, `CliPtyBridge.kt`, `AgyStreamParser.kt`, `MainActivity.kt`, `MainScreen.kt`, `SessionPane.kt`, `SessionStatusBadge.kt`):
+  - **완료 답 진행 중 오판 수정 (`f2c388c`):** `isBackgroundProgressMessage`를 `model/ProgressText.kt`로 공통화해 토큰이 없고 본문 없이 `⏳ 작업 진행 로그:`로 시작하는 진행 전용 말풍선만 작업 중으로 판정 (`SessionStatusBadge`·`SessionPane`·`MainScreen` 3곳 통일)
+  - **`RemoteMerge` 완료 메타 보존 (`f2c388c`):** 본문 비교 시 완료된 로컬 답 뒤의 `\n\n⏳ 작업 진행 로그:`를 제외하고, 교체 시에도 본문이 같은 완료 로컬 말풍선은 기존 `id`·작업 로그·토큰·모델명을 유지해 A2UI 잠금·질문 무시·작업 로그 증발 방지
+  - **Claude 오케 플래너 턴 필터 (`f2c388c`):** `LocalWorkspaceOps.fetchLocalSessionMessages`에서도 `너는 폴더 메인(오케 v2 플래너)이다.` 및 `[위키 조회 결과` 턴을 건너뛰어 오케 종료 후 로그 동기화 시 JSON 원문 오염 방지
+  - **백그라운드 작업 슬립 보호 (`f2c388c`·`7896fc8`):** `CliPtyBridge.ManagedPty.hasActiveBackgroundTasks`를 턴 종료 시점에 즉시 갱신하고 `sleepIdleSessions`·`onTrimMemory`가 백그라운드 실행 중·오케 활성 세션을 폴링 전에도 보호
+  - **비활성 탭 백그라운드 자동 폴링·완료 배지(`✓`)·공백 유지 (`e7881c7`·`24412f2`):** `MainScreen.pollViewed`가 백그라운드 작업 중인 비활성 CLI 탭도 1.5초 주기로 함께 폴링하고, `applyFetched`가 비활성 탭의 새 완료 답에 `unreadDoneSessions`(`DONE_NEW`)을 설정. `AgyStreamParser`에 `awaitingBgWakeupReply`를 추가해 `SYSTEM_MESSAGE`(태스크 완료)와 후속 `PLANNER_RESPONSE` 사이 2~5초 공백 동안 조기 완료·폴링 중단을 방지
+  - **세로 탭 오케 배지 & AI 전환 `savedCliId` 정리 (`f2c388c`):** 세로 상단 탭·폴더 서브 탭에 `isV2Busy`·`hasV2Question`·`hasActiveBackgroundTasks` 반영, `CliPtyBridge.savedCliId` `kind` 일치 확인 및 `changeSessionAi` 연결 변경 시 이전 브리지 저장 ID 정리
+  - **`runningBgTasks` 정리 보강 (`f2c388c`):** 데몬(`IsDaemon: true`) 제외, ID 끝 구두점 정리, `manage_task(kill)`·`manage_subagents(kill/kill_all)`·종료 메시지 해제 처리 및 `CliPtyBridge` 질문 닫힘 파서 통일
+- 확인함: CI 4회 연속 성공(`50791002994`·`50798569941`·`50802278862`·`50805727297`, 단위 시험·JS·경계·APK 전부 통과). 실기기 설치(`24412f2`, `base.apk` sha256 `1c6350e0...` 일치, `lastUpdateTime=2026-12-21 22:04:26`, 크래시·ANR 0건) 후 확인:
+  - Antigravity(`run_command(pwd)`)·Claude Code(`Bash(pwd)`) 완료 답 `badge=IDLE` 전이 및 12초 폴링·탭 전환 후 ID·토큰(`20992`/`83060`)·`⏳ 작업 진행 로그:` 100% 보존, 세션 키 격리 (`debug-reports/t-install-f2c388c.md`)
+  - 비활성 탭(`adbtest-sub1`) 백그라운드 태스크(`sleep 20 && echo BG-DONE-FINAL`) 자동 폴링(`badge=WORKING`, `🔄 백그라운드 실행 중:`) → `TRIM_MEMORY_RUNNING_LOW` 생존(`2→2`, `foreground=False` 폴링 전 포함) → `SYSTEM_MESSAGE` 공백 유지(`🔄 백그라운드 결과 확인 중...`, `badge=WORKING`) → 비활성 탭 `BG-DONE-FINAL 완료` 자동 동기화 및 `badge=DONE_NEW(✓)` → 탭 진입 시 `IDLE` 복귀 (`debug-reports/t-install-24412f2.md`)
+- 확인 못 함: `main` 병합, 세로 화면 오케 v2 실행 중 탭 배지 및 A2UI 카드 텍스트 길게 눌러 선택·복사 육안 조작
+
+## 2026-12-21 (Antigravity CLI 를 인터랙티브 TUI + `transcript.jsonl` 구조화 읽기 방식으로 전환, 버전 그대로)
+
+- 배경: `agy` 가 비대화형 `stream-json`(print 모드)으로 실행되면서 `/resume` 등 TUI 전용 슬래시 명령이 차단됨(`print mode has no conversation picker`)
+- 변경(`CliPtyBridge.kt`, `DirectCliClient.kt`, `AgyStreamParser.kt`, `CliTuiParser.kt`, `SessionPane.kt`, `AgyStreamParserTest.kt`, `CliTuiParserTest.kt`, `docs/ARCHITECTURE.md`):
+  - `agy` 를 다시 `CliPtyBridge` 백그라운드 인터랙티브 TUI(PTY)로 상주 실행(`ensureRunning`·`syncSlashPrefix` 복구, `DirectCliClient.runAgyStream` 제거)
+  - TUI 화면 긁기 대신 Claude 와 동일하게 `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl` 에서 원문 답변·토큰·도구 로그·완료 여부를 읽어 스크롤백 밀림·120컬럼 줄바꿈 깨짐 방지
+  - 새 `agy` 대화 시작·`/resume` 으로 다른 대화 전환·동시 세션에서도 `USER_INPUT`(`<USER_REQUEST>`) 매칭으로 활성 `conversationId` 를 자동 추적·저장(`savedAgySession`·`TurnMark("agy:<id>")`)
+  - `CliTuiParser` 에 `agy` 의 `> ` 커서·`/` 자동완성 드롭다운 분리·`/resume` 비동기 로딩 대기(`isOverlayLoading`)·페이지 표시/Effort 슬라이더 경계 처리 추가
+- 확인: JS·경계(131/131)·bridge(51/51) 로컬 시험 통과, 실기기 `agy` TUI(PTY) `/resume`·`/model`·`/`·`--conversation`·브래킷 페이스트·`transcript.jsonl` 실시간 기록 동작 검증 완료. Kotlin 컴파일(CI 필요)·앱 재설치 폰 확인 없음
+
+## 2026-12-21 (내장 터미널 하단 키 바에 SHIFT·ENTER 추가 및 붙여넣기 버튼 제거, 버전 그대로)
+
+- 변경(`TerminalScreen.kt`, `TerminalManager.kt`, `TerminalManagerTest.kt`): 하단 보조 키 바에서 `붙여넣기` 버튼을 제거(터미널 길게 누르기 붙여넣기는 유지)하고 `SHIFT`(토글)와 `ENTER` 버튼을 추가 (`[📎] | ESC | TAB | CTRL | ALT | SHIFT | ← | ↓ | ↑ | → | ENTER`)
+- 조합 키 지원(`extraKeySequence`, `readShiftKey`): `SHIFT+TAB`(`\u001B[Z`), `SHIFT+ENTER`(`\n` 줄바꿈), `ALT+ENTER`(`\u001B\r`), `SHIFT/ALT/CTRL+방향키`(`\u001B[1;mod[A-D]`), 소프트 키보드 1회성 `SHIFT` 입력 지원
+- 확인: JS·경계(131/131)·bridge(51/51) 로컬 시험 통과, Kotlin 컴파일(`TerminalManagerTest` 포함, CI 필요)·폰 확인 없음
+
+## 2026-12-21 (Antigravity `auto` 권한 모드에서 `--dangerously-skip-permissions` 제거 및 로컬 스마트 가드 적용, 버전 그대로)
+
+- 고침(`AgyStreamParser.kt`, `CliPtyBridge.kt`, `AgyStreamParserTest.kt`): Antigravity 연결의 `permissionMode == "auto"` 가 `--dangerously-skip-permissions` 를 자동으로 붙이던 것을 `--mode accept-edits` 로 변경 (`skipPermissions` 빨간 방패 또는 `bypassPermissions` 에서만 `--dangerously-skip-permissions` 유지)
+- 환경(저장소 밖): `~/.local/bin/ai_auto_guard.py` + `~/.gemini/config/hooks.json` + `~/.claude/settings.json` `PreToolUse` 가드(작업폴더 내부 무확인, 외부 쓰기만 확인, 파괴·비밀 차단) 및 `~/.local/bin/mbta-auto-trust.py` + `~/.bashrc`·`~/.profile` 폴더 신뢰 자동 등록 적용
+- 확인: 가드 단위 시험(`test_ai_auto_guard.py` 8/8)·JS/경계(131/131)·bridge(51/51) 통과, 실제 `claude -p` 및 `agy --output-format stream-json --mode accept-edits`에서 `$(ps -ef | wc -l)` 복합 명령이 `PreToolUse` 가드로 경고·팝업 없이 자동 실행됨 확인. Kotlin 컴파일(CI 필요)·앱 재설치 폰 확인 없음
+
+## 2026-12-21 (내장 터미널 상단·하단 바 정리 및 채팅 입력창 여백 축소, 버전 그대로)
+
+- 삭제(`TerminalScreen.kt`): 터미널 상단 바의 `/sdcard` 바로가기·`A-`·`A+` 버튼(핀치 줌은 유지)과 하단 보조 키 바의 `Ctrl+C`·`/`·`-`·`|`·`~` 버튼 제거
+- 여백 축소(`TerminalScreen.kt`, `SessionPane.kt`): Material3 기본 48dp 최소 터치 영역 확장(`LocalMinimumInteractiveComponentSize`)을 해제하고 상하 패딩을 줄여 터미널 상단 탭 바·하단 보조 키 바와 채팅 목록-입력창 사이 여백을 축소
+- 확인: JS·경계·bridge 로컬 시험 통과, Kotlin 컴파일(CI 필요)·폰 확인 없음
+
+## 2026-12-20 (내장 터미널 하단 키 바 맨 왼쪽 파일·사진 첨부 버튼 추가, 버전 그대로)
+
+- 기능: 내장 터미널(`TerminalScreen.kt`, `Termux 터미널` 세션 및 `>_` 화면 공통) 하단 보조 키 바 맨 왼쪽(`ESC` 앞 고정)에 파일첨부(`📎`) 버튼을 추가
+- 동작: 사진·파일을 하나 또는 여러 개 고르면 `~/.mbta-uploads` 에 안전한 파일명(공백·셸 메타문자 제거, MIME 확장자 보정)으로 복사하고 절대 경로를 현재 터미널 입력에 바로 넣음. 클립보드에 이미지 URI 가 있을 때 `붙여넣기` 도 같은 경로로 자동 저장·입력 지원 (`TerminalManager.kt`)
+- 확인: `TerminalManagerTest` 추가. JS·경계·bridge 로컬 통과, CI 빌드 확인 예정, 폰 확인 없음
+
+## 2026-12-20 (오케 메인 Antigravity 전환 시 세션 ID 불일치·작업 폴더 폴백 수정, 22e9b1e, CI 성공 · 폰 확인함)
+
+- 원인 1: Claude→Antigravity 로 전환한 폴더 메인(`mbta 메인창`)의 `tasks/_main.json` 에 예전 Claude 세션 ID(`3be64033-...`)가 남아 있을 때, `DirectCliClient.runAgyStream` 이 `agyBrainDir` 존재 여부를 확인하지 않고 그대로 `--conversation` 으로 넘겨 `conversation not found` 오류로 즉시 실패
+- 원인 2: `OrchV2Engine.turn` 이 `newConversation=false` 일 때 `cwd=""` 를 넘겨, 아직 `savedAgySession` 이 없는 폴더 메인에서 작업 폴더(`~/mbta`) 대신 홈(`~`)으로 실행됨
+- 고침: `AgyStreamParser.resolveResumeId` 를 추가해 `agyBrainDir` 에 실제로 존재하는 ID만 `--conversation` 으로 이어가도록 방어. `OrchV2Engine.turn` 이 항상 `session.effectiveWorkDir()` 를 넘기고 `DirectCliClient.runAgyStream` 도 `savedSession` 폴더 폴백을 지원
+- 확인함: `22e9b1e` 로 `fix/orch-debug` 푸시, CI(run `50641962014`) 성공(`AgyStreamParserTest.resolveResumeId_*` 포함 전체 단위 시험·JS·APK 통과). 폰 설치(`MbtA-22e9b1e.apk`, sha256 일치, 크래시·ANR 없음) 후 실제 `mbta 메인창`(옛 Claude ID `3be64033-...` 잔존 상태)에서 오류 없이 `~/mbta` 경로·`stream-json` 실행·`MainReply` 파싱·새 `agy` 대화 저장 확인
+- 확인 못 함: `main` 병합, 오케 워커 실행→게이트→머지 전체 라운드, `agy` 컨텍스트 압축 재현, 앱 재시작 중 `reattach`/`recoverTurn`
+
+## 2026-12-20 (Antigravity CLI 구조화 전환·TUI 안전망·모델명/목록·WIKI+ 멀티라인 수정, 5fd0453·3d3ff43, main 병합·CI 성공 · 폰 확인함)
 
 - 원인 1: `agy` 가 대화 기록 파일 대신 VT100 스크롤백(2000줄)의 0번 줄 단순 prefix 비교(`CliTuiParser.extractTurnReply`)에 의존해, 링 버퍼 밀림이나 TUI 리렌더링 시 과거 대화 전체가 답변으로 들어오고 120컬럼 강제 줄바꿈으로 A2UI·`[[WIKI+ ...]]` 가 깨짐
 - 원인 2: `agy` 는 `cliSessionId` 가 비어 650ms 완료 대기 + 미수신 차단 누락(`recorded == false`) 상태이고, `BRAILLE_SPINNERS`·`isActiveWorkingLine` 에 7점 스피너(`⣾⣽⣻⢿⡿⣟⣯⣷`)와 `esc to cancel` 이 빠져 대용량 붙여넣기·압축·장기 작업 중 조기 종료됨. 이때 `takeLast(60)` 폴백이 `Antigravity CLI` 시작 로고를 저장하거나 다음 턴에 이전 답이 합쳐짐

@@ -158,4 +158,20 @@ class LocalWorkspaceOpsTest {
         assertEquals(listOf("<b> 태그가 뭐야", "찾아볼게요\n\n굵게 표시"), messages.map { it.content })
         assertEquals("<b> 태그가 뭐야", LocalWorkspaceOps.fetchLocalSessions("claude", home).single().title)
     }
+
+    @Test
+    fun claudeHistorySkipsOrchV2PlannerTurns() {
+        val home = tmp.newFolder("home-orch-skip")
+        transcript(
+            home,
+            """{"type":"user","message":{"content":"일반 질문"}}""",
+            """{"type":"assistant","message":{"content":[{"type":"text","text":"일반 답변"}]}}""",
+            """{"type":"user","message":{"content":"너는 폴더 메인(오케 v2 플래너)이다. 사용자에게 말하는 주체는 너 하나다.\n\n[사용자] 버그 고쳐줘"}}""",
+            """{"type":"assistant","message":{"content":[{"type":"text","text":"{\"say\":\"진행하겠습니다\",\"actions\":[{\"action\":\"start_task\"}]}"}]}}""",
+            """{"type":"user","message":{"content":"후속 질문"}}""",
+            """{"type":"assistant","message":{"content":[{"type":"text","text":"후속 답변"}]}}"""
+        )
+        val messages = LocalWorkspaceOps.fetchLocalSessionMessages("claude", "s1", "Claude", home).messages
+        assertEquals(listOf("일반 질문", "일반 답변", "후속 질문", "후속 답변"), messages.map { it.content })
+    }
 }

@@ -150,6 +150,7 @@ import com.mbta.app.model.normalizedFolderKey
 import com.mbta.app.model.reorderSessionsByNavKey
 import com.mbta.app.model.shortLabel
 import com.mbta.app.model.forgetsAppHistory
+import com.mbta.app.model.supportsOrch
 import com.mbta.app.model.usesHiddenWebBridge
 import com.mbta.app.network.AiApiClient
 import com.mbta.app.network.WorkspaceClient
@@ -196,22 +197,11 @@ fun MainScreen(
     val sessions by sessionRepo.state
     var activeSessionId by remember { mutableStateOf(store.loadActiveSessionId()) }
     var sessionSortMode by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getSessionSortMode(context)) }
-    /** 세로·가로에서 현재 펼쳐진 폴더 그룹 키 (null 이면 1줄 유지) */
-    var expandedFolderKey by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
-    // 앱을 켠 직후 여는 창: 마지막에 오케 메인창을 봤으면 그 메인창. 그 밖에는 세션 화면
-    var activeFolderKey by remember {
-        mutableStateOf(startupFolderKey(store.loadActiveFolderKey(), store.loadActiveSessionId(), sessionRepo.sessions))
-    }
-    // 폴더 메인창을 보고 있는지 저장 (다음 실행에서 같은 창을 열기 위함)
-    LaunchedEffect(activeFolderKey) { store.saveActiveFolderKey(activeFolderKey.orEmpty()) }
     /** 앱이 화면에 켜져 있는지 (끝난 답을 '새 결과'로 남길지 정할 때도 씀) */
     var isAppForegroundState by remember { mutableStateOf(true) }
-    /** 폴더별로 마지막에 본 세션 (폴더 탭을 펼칠 때 본문을 그 폴더로 맞추는 데 씀) */
-    val lastSeenInFolder = remember { mutableStateMapOf<String, String>() }
-    var mainPickerFolder by remember { mutableStateOf<String?>(null) }
-    /** 머리줄 마크로 AI 를 바꿀 세션 */
+    /** 머리줄 마크로 AI·오케 역할 모델을 바꿀 세션 */
     var aiPickerSessionId by remember { mutableStateOf<String?>(null) }
-    /** 특정 폴더 그룹의 '+' 버튼으로 새 세션을 열 때 미리 채울 폴더 경로 */
+    /** 새 세션을 열 때 미리 채울 폴더 경로 */
     var newSessionDefaultFolder by remember { mutableStateOf<String?>(null) }
 
     var showSettings by remember { mutableStateOf(false) }
@@ -334,19 +324,26 @@ fun MainScreen(
             store.saveConnections(connections)
         }
     }
+    // 기존 오케 전용(isFolderMain=true) 세션을 일반 세션 목록으로 1회 통합 (대화·오케 런타임·세션 ID 보존)
+    LaunchedEffect(Unit) {
+        val savedFolderKey = store.loadActiveFolderKey()
+        val prevFolderMain = savedFolderKey.takeIf { it.isNotBlank() }?.let { fk ->
+            sessionRepo.sessions.firstOrNull { it.isFolderMain && it.groupFolderKey() == normalizedFolderKey(fk) }
+        }
+        if (sessionRepo.sessions.any { it.isFolderMain }) {
+            sessionRepo.update { list -> list.map { if (it.isFolderMain) it.copy(isFolderMain = false) else it } }
+        }
+        if (prevFolderMain != null) {
+            activeSessionId = prevFolderMain.id
+            store.saveActiveSessionId(prevFolderMain.id)
+        }
+        if (savedFolderKey.isNotBlank()) store.saveActiveFolderKey("")
+    }
     val validProjectSessions = sessions.filter { sess ->
-        !sess.isFolderMain &&
         !sess.archived &&
         sess.connectionId != null &&
             enabledConnections.any { c -> c.id == sess.connectionId }
     }
-    // 오케 폴더에는 메인창을 여는 카드가 따로 있음. 같은 폴더의 세션은 합치지 않고 하나씩 보임
-    val orchFolders = com.mbta.app.model.orchFolderKeys(sessions)
-    // 폴더 메인창의 최근 활동 시각도 폴더 그룹 시간순 정렬에 반영
-    val folderMainRecent = sessions.filter { it.isFolderMain }
-        .groupBy { it.groupFolderKey() }
-        .filterKeys { it.isNotBlank() }
-        .mapValues { (_, list) -> list.maxOfOrNull { it.lastActivityTimestamp() } ?: 0L }
     val primarySession: AgentSession? =
         validProjectSessions.find { it.id == activeSessionId } ?: validProjectSessions.firstOrNull()
     val activeWorkDir = primarySession?.effectiveWorkDir().orEmpty()
@@ -525,8 +522,6 @@ fun MainScreen(
 
     // 오케 v2: 화면이 채우는 창구와 진입점 한 개. 세션 변경은 화면 스레드에서만 일어난다
     var orchV2Tick by remember { mutableStateOf(0) }
-    /** 사용자가 지금 이 폴더 메인창을 보고 있는지 (앱이 켜져 있고 이 폴더의 메인창이 열려 있음) */
-    fun folderMainInView(main: AgentSession): Boolean = isAppForegroundState && activeFolderKey == main.groupFolderKey()
     val orchV2Host = remember {
         object : com.mbta.app.chat.v2.OrchV2Host {
             override fun session(folderSessionId: String): AgentSession? = sessionRepo.sessions.firstOrNull { it.id == folderSessionId }
@@ -544,7 +539,7 @@ fun MainScreen(
             override fun answerReady(folderSessionId: String, text: String) {
                 // 출구는 일반 대화와 같은 하나: 안 보고 있으면 새 결과 표시, 백그라운드면 알림 (완료 ✅ / 질문 ❓)
                 val s = session(folderSessionId) ?: return
-                if (!folderMainInView(s)) unreadDoneSessions[folderSessionId] = true
+                if (!(isAppForegroundState && activeSessionId == folderSessionId)) unreadDoneSessions[folderSessionId] = true
                 val conn = connections.firstOrNull { it.id == s.connectionId }
                 val n = com.mbta.app.chat.answerNotice(conn?.labelIn(connections) ?: "오케", text)
                 emitNotify(folderSessionId, n.title, n.body, n.urgent, n.actions)
@@ -655,7 +650,7 @@ fun MainScreen(
             override fun autoInferRoleOnReply(): Boolean = true
             override fun orchV2(): com.mbta.app.chat.v2.OrchV2Entry? = orchV2Engine
             override fun currentActiveSessionId(): String = activeSessionId
-            override fun isSessionInView(sessionId: String): Boolean = activeSessionId == sessionId && activeFolderKey == null && isAppForegroundState
+            override fun isSessionInView(sessionId: String): Boolean = activeSessionId == sessionId && isAppForegroundState
             override fun isAppForeground(): Boolean = isAppForegroundState
             override fun toast(message: String, long: Boolean) = showToast(message, long)
             override fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) =
@@ -698,9 +693,25 @@ fun MainScreen(
     var idleCompactMinTokensK by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getIdleCompactMinTokensK(context)) }
     fun isV2Busy(sess: AgentSession?): Boolean {
         orchV2Tick
-        if (sess == null || !sess.isFolderMain) return false
+        if (sess == null) return false
         val snap = orchV2Engine.uiBoardSnapshot(sess.id) ?: return false
         return snap.mainBusy || snap.mergeQueueTaskIds.isNotEmpty() || snap.lanes.any { it.stateName in V2_WORKING_STATES }
+    }
+    fun isV2Active(sess: AgentSession?): Boolean {
+        orchV2Tick
+        if (sess == null) return false
+        val snap = orchV2Engine.uiBoardSnapshot(sess.id) ?: return false
+        return snap.mainBusy || snap.lanes.isNotEmpty()
+    }
+    fun hasV2Question(sess: AgentSession?): Boolean {
+        orchV2Tick
+        if (sess == null) return false
+        val snap = orchV2Engine.uiBoardSnapshot(sess.id) ?: return false
+        return snap.lanes.any { laneBadgeKind(it.stateName) == SessionBadgeKind.QUESTION }
+    }
+    fun sendAuto(sess: AgentSession, conn: AiConnection, text: String) {
+        if (conn.supportsOrch() && isV2Active(sess)) chatRunner.send(sess, conn, text)
+        else chatRunner.sendDirect(sess, conn, text)
     }
     DisposableEffect(context) {
         val prefs = com.mbta.app.data.AppPrefs.uiPrefs(context)
@@ -845,7 +856,6 @@ fun MainScreen(
         override fun onDelivering(sourceId: String, targetId: String) {
             // 기다리는 동안 다른 세션으로 옮겼으면 화면은 그대로 둠
             if (activeSessionId == sourceId) {
-                activeFolderKey = null
                 activeSessionId = targetId
                 store.saveActiveSessionId(targetId)
             }
@@ -871,10 +881,6 @@ fun MainScreen(
             if (conn != null) { chatRunner.reattach(sess, conn); attached++ }
         }
         android.util.Log.i("MbtARefresh", "되받기: 대기 ${pending.size}개 중 ${attached}개 시도 (연결 ${connections.size}개, 복귀 $returnCount)")
-        // 폴더 메인은 일반 대기열 비우기 경로를 타지 않도록 정리
-        sessions.filter { it.isFolderMain && chatRunner.queueOf(it.id).isNotEmpty() }.forEach { v2Main ->
-            chatRunner.setQueue(v2Main.id, emptyList())
-        }
         // 되살린 대기열을 이어 보냄 (되받을 세션·전송 중인 세션은 건너뜀)
         chatRunner.drainRestoredQueues()
     }
@@ -903,7 +909,6 @@ fun MainScreen(
     /** 새로 만든 세션을 보여줌. 세션 전달이면 원래 화면에서 요약을 진행하고 전달할 때 옮겨 감 */
     fun openCreated(session: AgentSession, transfer: PendingTransfer?) {
         if (transfer == null) {
-            activeFolderKey = null
             activeSessionId = session.id
             store.saveActiveSessionId(session.id)
         } else deliverHandoff(transfer, session.id)
@@ -915,10 +920,8 @@ fun MainScreen(
         if (conn != null && (chatState.sendingMap[session.id] == true || chatState.activeJobs.containsKey(session.id))) {
             chatRunner.cancelSessionTask(session, conn, drainQueue = false)
         }
-        // 재시도 대기만 남은 경우는 바쁨·작업 줄에 안 보이므로 폴더 메인은 늘 취소
-        if (session.isFolderMain) {
-            cancelV2OpenTasks(session.id)
-        }
+        // 재시도 대기만 남은 경우는 바쁨·작업 줄에 안 보이므로 열려 있는 오케 작업도 늘 취소
+        cancelV2OpenTasks(session.id)
         com.mbta.app.terminal.CliPtyBridge.forgetSession(session.id)
         chatState.forgetSession(session.id)
         val releasedKey = com.mbta.app.model.webSessionKey(session.connectionId.orEmpty(), session.id)
@@ -927,9 +930,6 @@ fun MainScreen(
         com.mbta.app.data.AppPrefs.setGeminiTaskSession(context, session.id, false)
         val remainingInProject = validProjectSessions.filterNot { it.id == session.id }
         sessionRepo.updateUnsaved { list -> list.filterNot { it.id == session.id } }
-        if (session.isFolderMain && activeFolderKey == session.groupFolderKey()) {
-            activeFolderKey = null
-        }
         if (activeSessionId == session.id) {
             activeSessionId = remainingInProject.firstOrNull()?.id ?: ""
             store.saveActiveSessionId(activeSessionId)
@@ -944,10 +944,8 @@ fun MainScreen(
         if (conn != null && (chatState.sendingMap[session.id] == true || chatState.activeJobs.containsKey(session.id))) {
             chatRunner.cancelSessionTask(session, conn, drainQueue = false)
         }
-        // 재시도 대기만 남은 경우는 바쁨·작업 줄에 안 보이므로 폴더 메인은 늘 취소
-        if (session.isFolderMain) {
-            cancelV2OpenTasks(session.id)
-        }
+        // 재시도 대기만 남은 경우는 바쁨·작업 줄에 안 보이므로 열려 있는 오케 작업도 늘 취소
+        cancelV2OpenTasks(session.id)
         forgetWebApplied(key)
         // 웹 창을 남기면 다음 전송이 그 창의 예전 대화를 그대로 이어 씀. 닫고, 다음 전송은 웹·브리지 모두 새 대화로 시작
         com.mbta.app.terminal.CliPtyBridge.forgetSession(session.id)
@@ -991,7 +989,7 @@ fun MainScreen(
                 if (s.id == session.id) s.copy(skipPermissions = !s.skipPermissions) else s
             }
         }
-        if (!session.skipPermissions && session.isFolderMain) orchV2Engine.autoApproveEnabled(session.id)
+        if (!session.skipPermissions) orchV2Engine.autoApproveEnabled(session.id)
     }
 
     /** '답 이어받는 중'이 확정되면 기다리던 대기열을 이어 보냄. 일부만 읽힌 답일 수 있어 웹·CLI 작업이 끝날 때까지 기다림 */
@@ -1019,15 +1017,28 @@ fun MainScreen(
         val fetched = HandoffText.withoutSummaryExchange(raw)
         if (sendingMap[sessionId] == true) return
         val latest = sessions.find { it.id == sessionId } ?: return
+        // 오케가 현재 동작 중일 때만 CLI 로그 병합을 건너뜀 (오케 종료 후 일반 대화 백그라운드 동기화는 허용)
+        if (isV2Active(latest)) return
         if (!RemoteMerge.appliesTo(latest)) return
         val merged = RemoteMerge.merge(latest.messages, fetched) ?: return
-        val resolvedChecking = latest.messages.lastOrNull()?.let { com.mbta.app.model.InterruptedMessages.isChecking(it) } == true &&
-            merged.lastOrNull()?.let { com.mbta.app.model.InterruptedMessages.isChecking(it) } != true
+        val oldLast = latest.messages.lastOrNull()
+        val newLast = merged.lastOrNull()
+        val resolvedChecking = oldLast?.let { com.mbta.app.model.InterruptedMessages.isChecking(it) } == true &&
+            newLast?.let { com.mbta.app.model.InterruptedMessages.isChecking(it) } != true
+        val gotNewCompletedAnswer = newLast != null &&
+            newLast.role == MessageRole.ASSISTANT &&
+            !newLast.isError &&
+            !com.mbta.app.model.isBackgroundProgressMessage(newLast) &&
+            !com.mbta.app.model.InterruptedMessages.isChecking(newLast) &&
+            (oldLast == null || oldLast.id != newLast.id || oldLast.content != newLast.content)
         sessionRepo.update { list ->
             list.map {
                 if (it.id != sessionId) it
                 else it.copy(messages = merged, pendingRequestId = if (resolvedChecking) "" else it.pendingRequestId)
             }
+        }
+        if (gotNewCompletedAnswer && (sessionId != primarySession?.id || !isAppForegroundState)) {
+            unreadDoneSessions[sessionId] = true
         }
         if (resolvedChecking) continueQueueAfterSettled(sessionId)
     }
@@ -1063,28 +1074,29 @@ fun MainScreen(
                 )
             }
         } else if (!conn.usesHiddenWebBridge() && conn.kind == ConnectionKind.REMOTE_CONTROL) {
+            if (isV2Active(sess)) return skip("오케 동작 중")
             val bridgeKind = conn.bridgeKind()
+            val effectiveCliId = sess.cliSessionId.ifBlank {
+                com.mbta.app.terminal.CliPtyBridge.savedCliId(sess.id, bridgeKind)
+            }
+            if (effectiveCliId.isBlank()) return skip("CLI 세션 ID 없음")
             scope.launch {
                 val fetched = WorkspaceClient.fetchSessionMessagesWithId(
                     kind = bridgeKind,
-                    sessionId = sess.cliSessionId,
+                    sessionId = effectiveCliId,
                     agentName = conn.name,
                     mbtaSessionId = sess.id
                 )
                 if (sess.cliSessionId.isBlank() && fetched.cliSessionId.isNotBlank()) {
-                    sessionRepo.updateSession(sess.id) { it.copy(cliSessionId = fetched.cliSessionId) }
+                    sessionRepo.updateSession(sess.id) {
+                        if (it.connectionId == conn.id && it.cliSessionId.isBlank()) it.copy(cliSessionId = fetched.cliSessionId) else it
+                    }
                 }
                 mergeFetched(fetched.messages)
             }
         }
     }
 
-    fun findFolderMain(folderKey: String): AgentSession? {
-        val norm = normalizedFolderKey(folderKey)
-        return sessionRepo.sessions.firstOrNull { it.isFolderMain && it.groupFolderKey() == norm }
-    }
-
-    /** 고른 AI·모델로 폴더 메인창(세션 목록에는 안 보임)을 만들거나 바꿈 */
     /**
      * 세션의 AI(연결·모델)를 바꿈. 연결이 바뀌면 예전 AI 의 대화에 이어 붙지 않게 웹 대화 주소·CLI 세션·effort 를 비우고,
      * 새 AI 가 앱 기록을 받지 않는 연결(웹·CLI)이면 다음 전송에 앞 대화 원문을 붙이게 표시함 (API 는 기록을 늘 보내므로 안 붙임)
@@ -1096,8 +1108,10 @@ fun MainScreen(
         effort: String? = null,
         extra: (AgentSession) -> AgentSession = { it }
     ) {
+        var switchedConnection = false
         sessionRepo.updateSession(sessionId) {
             val changedAi = it.connectionId != conn.id
+            if (changedAi) switchedConnection = true
             val nextEffort = effort ?: if (changedAi) "" else it.selectedEffort
             extra(it.copy(
                 connectionId = conn.id,
@@ -1108,91 +1122,35 @@ fun MainScreen(
                 carryTranscript = if (changedAi) it.messages.isNotEmpty() && conn.forgetsAppHistory() else it.carryTranscript
             ))
         }
-    }
-
-    fun setFolderMain(
-        folderKey: String,
-        conn: AiConnection,
-        model: String,
-        effort: String = ""
-    ) {
-        val norm = normalizedFolderKey(folderKey)
-        if (norm.isBlank()) return
-        val existing = findFolderMain(norm)
-        if (existing != null) {
-            changeSessionAi(existing.id, conn, model, effort) {
-                it.copy(mainAiChosen = true)
+        if (switchedConnection) {
+            if (sendingMap[sessionId] == true || com.mbta.app.terminal.CliPtyBridge.isRunningTurn(sessionId)) {
+                com.mbta.app.terminal.CliPtyBridge.clearSavedSessionIds(sessionId)
+            } else {
+                com.mbta.app.terminal.CliPtyBridge.forgetSession(sessionId)
             }
-            return
-        }
-        val firstMember = sessionRepo.sessions.firstOrNull { it.groupFolderKey() == norm }
-        sessionRepo.update {
-            it + AgentSession(
-                id = java.util.UUID.randomUUID().toString(),
-                projectId = firstMember?.projectId ?: "default",
-                title = "${com.mbta.app.model.folderDisplayName(norm).ifBlank { "폴더" }} 메인창",
-                connectionId = conn.id,
-                selectedModel = model,
-                selectedEffort = effort,
-                workDir = norm,
-                isFolderMain = true,
-                mainAiChosen = true
-            )
         }
     }
 
-    /** 메인창을 엶. 메인이 없으면(그냥 폴더) 입력이 막힌 빈 메인창을 보이고, 입력창을 누르면 메인 AI 를 고름 */
-    fun openFolderMain(folderKey: String) {
-        activeFolderKey = folderKey
-        findFolderMain(folderKey)?.let { unreadDoneSessions.remove(it.id) }
-    }
-
-    /** 오케 버튼(상단·가로 사이드바·채팅 머리줄)의 공통 동작: 지금 폴더가 오케면 그 메인창을 열고, 아니면 메인 AI 선택창을 염 */
-    fun openOrchForFolder(folderKey: String) {
-        when {
-            folderKey.isBlank() -> showToast("폴더 안 세션만 오케로 만들 수 있습니다", true)
-            isFolderOrch(findFolderMain(folderKey)) -> openFolderMain(folderKey)
-            else -> mainPickerFolder = folderKey
-        }
-    }
-
-    /** 펼친 폴더 탭과 본문이 어긋나지 않게, 본문이 다른 폴더를 보이면 이 폴더의 세션으로 바꿈 (작업은 취소하지 않음) */
-    fun showFolderBody(entry: SessionNavEntry.FolderGroup) {
-        val id = folderBodyTarget(entry.folderKey, entry.sessions, activeFolderKey, primarySession?.id, lastSeenInFolder[entry.folderKey]) ?: return
-        unreadDoneSessions.remove(id)
-        activeFolderKey = null
-        activeSessionId = id
-        store.saveActiveSessionId(id)
-    }
-
-    /** 폴더를 누르면 전용 메인창을 띄우며 펼치고, 메인창을 보는 중에 다시 누르면 접음 */
-    fun clickFolder(entry: SessionNavEntry.FolderGroup) {
-        if (expandedFolderKey == entry.folderKey && activeFolderKey == entry.folderKey) {
-            expandedFolderKey = null
-            return
-        }
-        expandedFolderKey = entry.folderKey
-        openFolderMain(entry.folderKey)
-        // 메인창 AI 를 먼저 골라야 하면(선택창) 그동안 본문은 이 폴더의 세션을 보임
-        if (activeFolderKey != entry.folderKey) showFolderBody(entry)
-    }
-
-    // 본문이 바뀌면(검색·알림·세션 선택 등) 펼쳐 둔 폴더 탭을 본문이 속한 폴더로 맞추고, 폴더별 마지막 세션을 기억
     // 앱을 다시 켜서 그 세션 화면이 보이게 되면 '새 결과' 표시를 내림 (백그라운드에서 끝난 답)
-    LaunchedEffect(activeSessionId, activeFolderKey, isAppForegroundState) {
-        if (isAppForegroundState && activeFolderKey == null) unreadDoneSessions.remove(activeSessionId)
+    LaunchedEffect(activeSessionId, isAppForegroundState) {
+        if (isAppForegroundState) unreadDoneSessions.remove(activeSessionId)
     }
     // adb 진단: 화면이 읽을 값·동작을 내놓음 (진단이 꺼져 있으면 아무도 읽지 않음) / 시작 창과 창 전환을 사건 로그로 알림
     androidx.compose.runtime.SideEffect {
         AppProbe.bind(AppProbe.Handle(
             repo = sessionRepo, chatState = chatState,
-            activeSessionId = { activeSessionId }, activeFolderKey = { activeFolderKey }, foreground = { isAppForegroundState },
-            openSession = { id -> unreadDoneSessions.remove(id); activeFolderKey = null; activeSessionId = id; store.saveActiveSessionId(id) },
-            openFolder = { key -> openFolderMain(key) },
+            activeSessionId = { activeSessionId }, activeFolderKey = { null }, foreground = { isAppForegroundState },
+            openSession = { id ->
+                unreadDoneSessions.remove(id)
+                activeSessionId = id
+                store.saveActiveSessionId(id)
+                sessionRepo.sessions.find { it.id == id }?.let { refreshSessionFromRemote(it) }
+            },
+            openFolder = { _ -> },
             sendText = { sid, text ->
                 val sess = sessionRepo.sessions.find { it.id == sid }
                 val conn = sess?.let { s -> connections.filter { it.enabled }.find { it.id == s.connectionId } }
-                if (sess != null && conn != null) { chatRunner.send(sess, conn, text); true } else false
+                if (sess != null && conn != null) { sendAuto(sess, conn, text); true } else false
             },
             enabledConnections = { enabledConnections }
         ))
@@ -1200,17 +1158,11 @@ fun MainScreen(
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { AppProbe.unbind() } }
     LaunchedEffect(Unit) {
         com.mbta.app.util.AppEvents.emit("startup-window") {
-            "kind=${if (activeFolderKey != null) "folderMain" else "session"} session=${activeSessionId.take(8)} savedFolder=${store.loadActiveFolderKey().isNotBlank()}"
+            "kind=session session=${activeSessionId.take(8)} savedFolder=${store.loadActiveFolderKey().isNotBlank()}"
         }
     }
-    LaunchedEffect(activeSessionId, activeFolderKey) {
-        com.mbta.app.util.AppEvents.emit("window") { "kind=${if (activeFolderKey != null) "folderMain" else "session"} session=${activeSessionId.take(8)}" }
-    }
-    LaunchedEffect(primarySession?.id, activeFolderKey) {
-        val cur = primarySession
-        if (activeFolderKey == null && cur != null) lastSeenInFolder[cur.groupFolderKey()] = cur.id
-        val groups = groupSessionsByFolder(validProjectSessions, sessionSortMode, orchFolders).filterIsInstance<SessionNavEntry.FolderGroup>()
-        expandedFolderKey = syncedExpandedFolder(expandedFolderKey, activeFolderKey, cur?.id, groups)
+    LaunchedEffect(activeSessionId) {
+        com.mbta.app.util.AppEvents.emit("window") { "kind=session session=${activeSessionId.take(8)}" }
     }
 
     fun retryLastInSession(session: AgentSession, conn: AiConnection) {
@@ -1220,22 +1172,14 @@ fun MainScreen(
         val trimmed = session.messages.take(lastUserIdx)
         val cleaned = session.copy(messages = trimmed)
         sessionRepo.update { list -> list.map { if (it.id == session.id) cleaned else it } }
-        chatRunner.send(cleaned, conn, lastPrompt)
+        sendAuto(cleaned, conn, lastPrompt)
     }
 
     /** 알림을 눌렀을 때: 그 세션을 열고, 알림 버튼 답이 있으면 바로 보냄 */
     fun applyNotificationAction(targetSid: String, action: NotificationReply?) {
         val targetSess = sessions.find { it.id == targetSid } ?: return
-        // 오케 메인의 알림은 메인창을, 그 밖의 알림은 그 세션을 엶 (버튼 답은 아래에서 그 세션으로 보냄)
-        val folder = notificationFolderKey(targetSess.id, sessions)
-        if (folder != null) {
-            activeFolderKey = folder
-            sessions.firstOrNull { it.isFolderMain && it.groupFolderKey() == folder }?.let { unreadDoneSessions.remove(it.id) }
-        } else {
-            activeFolderKey = null
-            activeSessionId = targetSess.id
-            store.saveActiveSessionId(targetSess.id)
-        }
+        activeSessionId = targetSess.id
+        store.saveActiveSessionId(targetSess.id)
         unreadDoneSessions.remove(targetSess.id)
         val replyText = action?.reply ?: return
         val targetConn = connections.find { it.id == targetSess.connectionId } ?: return
@@ -1249,10 +1193,10 @@ fun MainScreen(
         if (isPermChoice && targetConn.usesHiddenWebBridge()) {
             gateway.clickWebActionButton(com.mbta.app.model.webSessionKey(targetConn.id, targetSess.id), replyText) { clicked ->
                 if (clicked) chatRunner.onWebQuestion(targetSess.id, null)
-                else chatRunner.send(targetSess, targetConn, replyText)
+                else sendAuto(targetSess, targetConn, replyText)
             }
         } else {
-            chatRunner.send(targetSess, targetConn, replyText)
+            sendAuto(targetSess, targetConn, replyText)
         }
     }
 
@@ -1296,7 +1240,7 @@ fun MainScreen(
     }
     LaunchedEffect(returnCount) {
         if (returnCount == 0) return@LaunchedEffect
-        orchV2Engine.restoreAll(sessions.filter { it.isFolderMain }.map { it.id })
+        orchV2Engine.restoreAll(sessions.map { it.id })
         orchV2Engine.onAppResume()
         // 화면과 숨은 웹 창을 붙인 뒤에, 보고 있는 세션 우선 + 종료되지 않은 다른 모든 세션 바로 리프레시
         kotlinx.coroutines.delay(500L)
@@ -1390,13 +1334,14 @@ fun MainScreen(
                 }
                 continueQueueAfterSettled(sess.id)
             }
-        } else if (sess.cliSessionId.isNotBlank() ||
-            (conn.kind == ConnectionKind.REMOTE_CONTROL &&
-                (sess.pendingRequestId.isNotBlank() || sess.messages.lastOrNull()?.let { com.mbta.app.model.InterruptedMessages.isChecking(it) } == true))
-        ) {
-            if (sess.cliSessionId.isNotBlank()) {
-                val bridgeKind = conn.bridgeKind()
-                applyFetched(sess.id, WorkspaceClient.fetchSessionMessages(bridgeKind, sess.cliSessionId, conn.name))
+        } else if (conn.kind == ConnectionKind.REMOTE_CONTROL) {
+            if (isV2Active(sess)) return
+            val bridgeKind = conn.bridgeKind()
+            val effectiveCliId = sess.cliSessionId.ifBlank {
+                com.mbta.app.terminal.CliPtyBridge.savedCliId(sess.id, bridgeKind)
+            }
+            if (effectiveCliId.isNotBlank()) {
+                applyFetched(sess.id, WorkspaceClient.fetchSessionMessages(bridgeKind, effectiveCliId, conn.name))
             }
             val afterCli = sessions.find { it.id == sess.id }
             val lastCli = afterCli?.messages?.lastOrNull()
@@ -1444,11 +1389,26 @@ fun MainScreen(
     }
 
     // 로컬 브릿지 연결의 한도는 시작할 때 한 번만 읽으면 그때 브릿지가 꺼져 있었을 때 영영 비므로, 보는 동안 주기적으로 읽음
+    // 동시에 5분 이상 유휴인 비활성 CLI PTY 를 슬립시켜 메모리 점유를 낮춤 (다시 열면 대화 ID로 자동 기상)
+    LaunchedEffect(primarySession?.id) {
+        com.mbta.app.MainActivity.currentActiveSessionId = primarySession?.id
+    }
+    LaunchedEffect(sessions, orchV2Tick) {
+        com.mbta.app.MainActivity.backgroundProtectedSessionIds = sessions
+            .filter { com.mbta.app.model.isBackgroundProgressMessage(it.messages.lastOrNull()) || isV2Active(it) }
+            .map { it.id }
+            .toSet()
+    }
     LaunchedEffect(lifecycleOwner, enabledConnections.size) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 enabledConnections.filter { it.kind == ConnectionKind.REMOTE_CONTROL }
                     .forEach { refreshQuotaForConnection(it, force = false) }
+                com.mbta.app.terminal.CliPtyBridge.sleepIdleSessions(
+                    activeSessionId = com.mbta.app.MainActivity.currentActiveSessionId,
+                    force = false,
+                    protectedSessionIds = com.mbta.app.MainActivity.backgroundProtectedSessionIds
+                )
                 kotlinx.coroutines.delay(60_000L)
             }
         }
@@ -1459,10 +1419,22 @@ fun MainScreen(
         val visible = if (!showSettings && !showTerminal && loginConnection == null) {
             listOfNotNull(primarySession)
         } else emptyList()
-        visible.forEach { pollSession(it) }
+        // 안 보고 있는 탭에서 실행 중인 CLI 백그라운드 태스크·서브에이전트도 함께 폴링해 배지·완료(✓)·슬립 해제를 즉시 반영
+        val bgCliSessions = sessions.filter { s ->
+            visible.none { it.id == s.id } &&
+                sendingMap[s.id] != true &&
+                (com.mbta.app.terminal.CliPtyBridge.hasActiveBackgroundTasks(s.id) ||
+                    com.mbta.app.model.isBackgroundProgressMessage(s.messages.lastOrNull()))
+        }
+        (visible + bgCliSessions).forEach { pollSession(it) }
         // 안 보고 있는 세션의 ? 도 웹에서 답하면 내려감
         sessions.filter { s -> s.id in webQuestionMap && visible.none { it.id == s.id } }.forEach { syncWebQuestion(it) }
-        val active = visible.any { sendingMap[it.id] == true || webActivityMap.containsKey(it.id) }
+        val active = bgCliSessions.isNotEmpty() || visible.any {
+            sendingMap[it.id] == true ||
+                webActivityMap.containsKey(it.id) ||
+                com.mbta.app.terminal.CliPtyBridge.hasActiveBackgroundTasks(it.id) ||
+                com.mbta.app.model.isBackgroundProgressMessage(it.messages.lastOrNull())
+        }
         if (active) 1500L else 4000L
     }
     LaunchedEffect(lifecycleOwner) {
@@ -1642,9 +1614,7 @@ fun MainScreen(
                             connectionId = termConn.id
                         )
                         sessionRepo.update { it + newSess }
-                        activeFolderKey = null
                         activeSessionId = newSess.id
-                        store.saveActiveFolderKey("")
                         store.saveActiveSessionId(newSess.id)
                     },
                     onRunTerminalCommand = { cmd ->
@@ -1676,9 +1646,7 @@ fun MainScreen(
                             connectionId = termConn.id
                         )
                         sessionRepo.update { it + newSess }
-                        activeFolderKey = null
                         activeSessionId = newSess.id
-                        store.saveActiveFolderKey("")
                         store.saveActiveSessionId(newSess.id)
                         com.mbta.app.terminal.TerminalManager.queueCommand(cmd)
                     },
@@ -1690,12 +1658,9 @@ fun MainScreen(
                 Scaffold(
         topBar = {
             if (!isLandscape) Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
-                val navEntries = remember(validProjectSessions, sessionSortMode, orchFolders, folderMainRecent) {
-                    groupSessionsByFolder(validProjectSessions, sessionSortMode, orchFolders, folderMainRecent)
+                val navEntries = remember(validProjectSessions, sessionSortMode) {
+                    groupSessionsByFolder(validProjectSessions, sessionSortMode, emptySet())
                 }
-                val shownExpandedKey = visibleExpandedFolder(expandedFolderKey) { isFolderOrch(findFolderMain(it)) }
-                val expandedGroup = navEntries.filterIsInstance<SessionNavEntry.FolderGroup>()
-                    .find { it.folderKey == shownExpandedKey }
                 val tabListState = rememberLazyListState()
                 val tabReorder = rememberDragReorderState(
                     listState = tabListState,
@@ -1707,7 +1672,7 @@ fun MainScreen(
                 // 상단 목록 위치: 앱으로 돌아오거나 화면 폭이 바뀌거나 앱을 켰을 때 선택된 카드가 보이게 함. 이미 보이면 움직이지 않음.
                 // 이 효과의 키에는 세션 상태(진행·완료·정렬)를 넣지 않아, 사용자가 밀어 보는 중에는 상태 변화로 저절로 움직이지 않음
                 val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
-                val selectedKeyNow = selectedNavKey(navEntries, activeFolderKey, primarySession?.id)
+                val selectedKeyNow = selectedNavKey(navEntries, null, primarySession?.id)
                 val latestEntries by androidx.compose.runtime.rememberUpdatedState(navEntries)
                 LaunchedEffect(selectedKeyNow, isAppForegroundState, screenWidthDp, navEntries.isNotEmpty()) {
                     if (!isAppForegroundState) return@LaunchedEffect
@@ -1733,20 +1698,15 @@ fun MainScreen(
                 }
                 fun selectSessionFromTab(sess: AgentSession) {
                     unreadDoneSessions.remove(sess.id)
-                    activeFolderKey = null
                     activeSessionId = sess.id
                     store.saveActiveSessionId(sess.id)
                     refreshSessionFromRemote(sess)
                 }
 
-                val folderTrayBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f)
-                val folderBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
                 val selectedCardBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.92f)
                 val selectedCardBorder = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
-                var expandedTabBounds by remember(expandedFolderKey) { mutableStateOf<Pair<Float, Float>?>(null) }
-                var trayLeftX by remember { mutableStateOf(0f) }
 
-                // 최상단 1줄: [단독 세션 / 📁 폴더 그룹 (N) / +] + 우측 액션 아이콘 (검색·설정) — 폴더 펼침 시 아래 트레이와 하나로 연결
+                // 최상단 1줄: [세션 탭들 / +] + 우측 액션 아이콘 (검색·설정)
                 androidx.compose.runtime.CompositionLocalProvider(
                     androidx.compose.material3.LocalMinimumInteractiveComponentSize provides androidx.compose.ui.unit.Dp.Unspecified
                 ) {
@@ -1754,7 +1714,7 @@ fun MainScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .statusBarsPadding()
-                            .padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = if (expandedGroup != null) 0.dp else 4.dp),
+                            .padding(start = 4.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.Bottom
                     ) {
                         LazyRow(
@@ -1766,201 +1726,64 @@ fun MainScreen(
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                             verticalAlignment = Alignment.Bottom
                         ) {
-                            items(navEntries, key = { it.key }) { entry ->
-                                when (entry) {
-                                    is SessionNavEntry.Single -> {
-                                        val sess = entry.session
-                                        val conn = enabledConnections.find { it.id == sess.connectionId }
-                                        val isSelected = activeFolderKey == null && sess.id == primarySession?.id
-                                        Surface(
-                                            modifier = Modifier
-                                                .padding(bottom = if (expandedGroup != null) 3.dp else 0.dp)
-                                                .reorderItem(tabReorder, entry.key, Orientation.Horizontal),
-                                            // 폴더와 같은 줄의 단독 세션을 고르면 펼친 폴더를 접음
-                                            onClick = {
-                                                expandedFolderKey = null
-                                                selectSessionFromTab(sess)
-                                            },
-                                            shape = RoundedCornerShape(9.dp),
-                                            color = if (isSelected) {
-                                                selectedCardBg
-                                            } else {
-                                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.20f)
-                                            },
-                                            border = BorderStroke(
-                                                1.dp,
-                                                if (isSelected) selectedCardBorder
-                                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)
-                                            )
+                            items(navEntries.filterIsInstance<SessionNavEntry.Single>(), key = { it.key }) { entry ->
+                                val sess = entry.session
+                                val conn = enabledConnections.find { it.id == sess.connectionId }
+                                val isSelected = sess.id == primarySession?.id
+                                Surface(
+                                    modifier = Modifier
+                                        .reorderItem(tabReorder, entry.key, Orientation.Horizontal),
+                                    onClick = { selectSessionFromTab(sess) },
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = if (isSelected) {
+                                        selectedCardBg
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.20f)
+                                    },
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isSelected) selectedCardBorder
+                                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)
+                                    )
+                                ) {
+                                    val contentAlpha = if (isSelected) 1f else 0.52f
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        // 상태 배지(?, !, 작업중, 완료)는 비선택 탭에서도 어두워지지 않게 100% 유지
+                                        SessionStatusBadge(
+                                            sess,
+                                            conn,
+                                            sendingMap[sess.id] == true || isV2Busy(sess) || com.mbta.app.terminal.CliPtyBridge.hasActiveBackgroundTasks(sess.id),
+                                            unreadDoneSessions[sess.id] == true,
+                                            sess.id in webQuestionMap || hasV2Question(sess)
+                                        )
+                                        Row(
+                                            modifier = Modifier.alpha(contentAlpha),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                                         ) {
-                                            val contentAlpha = if (isSelected) 1f else 0.52f
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                            ) {
-                                                // 상태 배지(?, !, 작업중, 완료)는 비선택 탭에서도 어두워지지 않게 100% 유지
-                                                SessionStatusBadge(sess, conn, sendingMap[sess.id] == true, unreadDoneSessions[sess.id] == true, sess.id in webQuestionMap)
-                                                Row(
-                                                    modifier = Modifier.alpha(contentAlpha),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                                ) {
-                                                    ProviderMarkIcon(connection = conn, size = 16.dp)
-                                                    Text(
-                                                        text = sess.title.trim().ifBlank { "세션" },
-                                                        fontSize = 11.5.sp,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = if (isSelected) MaterialTheme.colorScheme.onSurface
-                                                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        modifier = Modifier.widthIn(max = 100.dp)
-                                                    )
-                                                    Icon(
-                                                        Icons.Default.Close,
-                                                        contentDescription = "세션 삭제",
-                                                        modifier = Modifier
-                                                            .size(14.dp)
-                                                            .clickable { sessionPendingDelete = sess },
-                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                    is SessionNavEntry.FolderGroup -> {
-                                        val isExpanded = shownExpandedKey == entry.folderKey
-                                        val isOrchFolder = isFolderOrch(findFolderMain(entry.folderKey))
-                                        val isFolderSelected = activeFolderKey == entry.folderKey
-                                        val containsSelected = isFolderSelected || (activeFolderKey == null && entry.sessions.any { it.id == primarySession?.id })
-                                        val folderShape = if (isExpanded) {
-                                            RoundedCornerShape(topStart = 9.dp, topEnd = 9.dp, bottomStart = 0.dp, bottomEnd = 0.dp)
-                                        } else {
-                                            RoundedCornerShape(9.dp)
-                                        }
-                                        Surface(
-                                            modifier = Modifier
-                                                .padding(bottom = if (expandedGroup != null && !isExpanded) 3.dp else 0.dp)
-                                                .reorderItem(tabReorder, entry.key, Orientation.Horizontal)
-                                                .then(
-                                                    if (isExpanded) {
-                                                        Modifier
-                                                            .onGloballyPositioned { coords ->
-                                                                val x = coords.positionInWindow().x
-                                                                expandedTabBounds = x to (x + coords.size.width)
-                                                            }
-                                                            .drawBehind {
-                                                                val sw = 1.2.dp.toPx()
-                                                                val r = 9.dp.toPx()
-                                                                val half = sw / 2f
-                                                                val path = androidx.compose.ui.graphics.Path().apply {
-                                                                    moveTo(half, size.height)
-                                                                    lineTo(half, r)
-                                                                    arcTo(androidx.compose.ui.geometry.Rect(half, half, 2 * r - half, 2 * r - half), 180f, 90f, false)
-                                                                    lineTo(size.width - r, half)
-                                                                    arcTo(androidx.compose.ui.geometry.Rect(size.width - 2 * r + half, half, size.width - half, 2 * r - half), 270f, 90f, false)
-                                                                    lineTo(size.width - half, size.height)
-                                                                }
-                                                                drawPath(path, color = folderBorderColor, style = androidx.compose.ui.graphics.drawscope.Stroke(width = sw))
-                                                            }
-                                                    } else Modifier
-                                                ),
-                                            onClick = { clickFolder(entry) },
-                                            shape = folderShape,
-                                            color = when {
-                                                isExpanded -> folderTrayBg
-                                                containsSelected -> selectedCardBg
-                                                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.20f)
-                                            },
-                                            border = if (isExpanded) null else BorderStroke(
-                                                1.dp,
-                                                if (containsSelected) selectedCardBorder
-                                                else MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)
+                                            ProviderMarkIcon(connection = conn, size = 16.dp)
+                                            Text(
+                                                text = sess.title.trim().ifBlank { "세션" },
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (isSelected) MaterialTheme.colorScheme.onSurface
+                                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.widthIn(max = 100.dp)
                                             )
-                                        ) {
-                                            val folderContentAlpha = if (containsSelected || isExpanded) 1f else 0.52f
-                                            Row(
-                                                modifier = Modifier.padding(
-                                                    start = 8.dp,
-                                                    end = 8.dp,
-                                                    top = 4.dp,
-                                                    bottom = if (isExpanded) 7.dp else 4.dp
-                                                ),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                            ) {
-                                                val folderMain = findFolderMain(entry.folderKey)
-                                                if (isOrchFolder) {
-                                                    val v2Snap = remember(orchV2Tick, folderMain?.id) {
-                                                        folderMain?.let { orchV2Engine.uiBoardSnapshot(it.id) }
-                                                    }
-                                                    val laneKinds = v2Snap?.lanes.orEmpty().map { laneBadgeKind(it.stateName) }
-                                                    val v2Working = v2Snap != null && (v2Snap.mainBusy || v2Snap.mergeQueueTaskIds.isNotEmpty() || v2Snap.lanes.any { it.stateName in V2_WORKING_STATES })
-                                                    val v2Question = SessionBadgeKind.QUESTION in laneKinds
-                                                    OrchFolderStatusBadge(
-                                                        folderMain = folderMain,
-                                                        sending = folderMain != null && sendingMap[folderMain.id] == true,
-                                                        unreadDone = folderMain != null && unreadDoneSessions[folderMain.id] == true,
-                                                        webQuestion = folderMain != null && folderMain.id in webQuestionMap,
-                                                        v2Working = v2Working,
-                                                        v2Question = v2Question,
-                                                    )
-                                                } else {
-                                                    val folderMainBusy = folderMain != null && (sendingMap[folderMain.id] == true || isV2Busy(folderMain))
-                                                    val folderSendingMap = if (folderMain != null && folderMainBusy && sendingMap[folderMain.id] != true) {
-                                                        sendingMap + (folderMain.id to true)
-                                                    } else {
-                                                        sendingMap
-                                                    }
-                                                    FolderStatusBadge(
-                                                        entry.sessions + listOfNotNull(folderMain?.takeIf { folderMainBusy }),
-                                                        folderSendingMap, unreadDoneSessions, webQuestionMap
-                                                    )
-                                                }
-                                                Row(
-                                                    modifier = Modifier.alpha(folderContentAlpha),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                                ) {
-                                                    FolderKindIcon(isOrchFolder, isExpanded, 15.dp)
-                                                    Text(
-                                                        text = "${entry.label} 오케",
-                                                        fontSize = 11.5.sp,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = if (containsSelected || isExpanded) MaterialTheme.colorScheme.onSurface
-                                                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        modifier = Modifier.widthIn(max = 100.dp)
-                                                    )
-                                                    // 오케 폴더는 서브 탭을 펼치지 않고 X 삭제 버튼을 표시
-                                                    if (!isOrchFolder) {
-                                                        Icon(
-                                                            Icons.Default.ArrowDropDown,
-                                                            contentDescription = "폴더 세션 보기",
-                                                            modifier = Modifier
-                                                                .size(16.dp)
-                                                                .clickable {
-                                                                    if (isExpanded) expandedFolderKey = null
-                                                                    else {
-                                                                        expandedFolderKey = entry.folderKey
-                                                                        showFolderBody(entry)
-                                                                    }
-                                                                }
-                                                        )
-                                                    } else if (folderMain != null) {
-                                                        Icon(
-                                                            Icons.Default.Close,
-                                                            contentDescription = "오케 세션 삭제",
-                                                            modifier = Modifier
-                                                                .size(14.dp)
-                                                                .clickable { sessionPendingDelete = folderMain },
-                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
-                                                        )
-                                                    }
-                                                }
-                                            }
+                                            Icon(
+                                                Icons.Default.Close,
+                                                contentDescription = "세션 삭제",
+                                                modifier = Modifier
+                                                    .size(14.dp)
+                                                    .clickable { sessionPendingDelete = sess },
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
+                                            )
                                         }
                                     }
                                 }
@@ -1971,16 +1794,13 @@ fun MainScreen(
                                         newSessionDefaultFolder = null
                                         showNewSessionDialog = true
                                     },
-                                    modifier = Modifier
-                                        .padding(bottom = if (expandedGroup != null) 3.dp else 0.dp)
-                                        .size(26.dp)
+                                    modifier = Modifier.size(26.dp)
                                 ) {
                                     Icon(Icons.Default.Add, contentDescription = "새 세션", modifier = Modifier.size(16.dp))
                                 }
                             }
                         }
                         Row(
-                            modifier = Modifier.padding(bottom = if (expandedGroup != null) 3.dp else 0.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
@@ -2007,154 +1827,6 @@ fun MainScreen(
                         }
                     }
                 }
-
-                // 폴더 그룹을 눌렀을 때만 바로 아래에 같은 폴더의 세션들 표시 — 상단 폴더 탭과 하나로 이어지는 폴더 프레임
-                if (expandedGroup != null) {
-                    val subListState = rememberLazyListState()
-                    val subReorder = rememberDragReorderState(
-                        listState = subListState,
-                        canMove = { key -> expandedGroup.sessions.any { it.id == key } },
-                        onMove = { from, to -> sessionRepo.updateUnsaved { list -> list.moved(from, to) } }
-                    )
-                    val gapL = ((expandedTabBounds?.first ?: trayLeftX) - trayLeftX).coerceAtLeast(0f)
-                    val gapR = ((expandedTabBounds?.second ?: trayLeftX) - trayLeftX).coerceAtLeast(gapL)
-                    val trayShape = RoundedCornerShape(
-                        topStart = if (gapL > 8f) 9.dp else 0.dp,
-                        topEnd = 9.dp,
-                        bottomStart = 9.dp,
-                        bottomEnd = 9.dp
-                    )
-                    androidx.compose.runtime.CompositionLocalProvider(
-                        androidx.compose.material3.LocalMinimumInteractiveComponentSize provides androidx.compose.ui.unit.Dp.Unspecified
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 8.dp, end = 8.dp, bottom = 4.dp)
-                                .onGloballyPositioned { coords -> trayLeftX = coords.positionInWindow().x }
-                                .background(folderTrayBg, trayShape)
-                                .drawBehind {
-                                    val sw = 1.2.dp.toPx()
-                                    val r = 9.dp.toPx()
-                                    val half = sw / 2f
-                                    val openL = gapL.coerceIn(0f, size.width)
-                                    val openR = gapR.coerceIn(openL, size.width)
-                                    val stroke = androidx.compose.ui.graphics.drawscope.Stroke(width = sw)
-                                    val path = androidx.compose.ui.graphics.Path().apply {
-                                        // 상단 열린 구간 오른쪽 끝에서 시작해 시계 방향으로 전체 테두리를 그림
-                                        moveTo(openR.coerceAtMost(size.width - r), half)
-                                        lineTo(size.width - r, half)
-                                        arcTo(androidx.compose.ui.geometry.Rect(size.width - 2 * r + half, half, size.width - half, 2 * r - half), 270f, 90f, false)
-                                        lineTo(size.width - half, size.height - r)
-                                        arcTo(androidx.compose.ui.geometry.Rect(size.width - 2 * r + half, size.height - 2 * r + half, size.width - half, size.height - half), 0f, 90f, false)
-                                        lineTo(r, size.height - half)
-                                        arcTo(androidx.compose.ui.geometry.Rect(half, size.height - 2 * r + half, 2 * r - half, size.height - half), 90f, 90f, false)
-                                        if (openL > 8f) {
-                                            lineTo(half, r)
-                                            arcTo(androidx.compose.ui.geometry.Rect(half, half, 2 * r - half, 2 * r - half), 180f, 90f, false)
-                                            lineTo(openL, half)
-                                        } else {
-                                            lineTo(half, 0f)
-                                        }
-                                    }
-                                    drawPath(path, color = folderBorderColor, style = stroke)
-                                }
-                        ) {
-                            LazyRow(
-                                state = subListState,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp)
-                                    .reorderContainer(subReorder, Orientation.Horizontal) { sessionRepo.save() },
-                                contentPadding = PaddingValues(horizontal = 6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                            items(expandedGroup.sessions, key = { it.id }) { sess ->
-                                val conn = enabledConnections.find { it.id == sess.connectionId }
-                                val isSelected = activeFolderKey == null && sess.id == primarySession?.id
-                                Surface(
-                                    modifier = Modifier.reorderItem(subReorder, sess.id, Orientation.Horizontal),
-                                    onClick = { selectSessionFromTab(sess) },
-                                    shape = RoundedCornerShape(9.dp),
-                                    color = if (isSelected) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
-                                    else MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (isSelected) MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
-                                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)
-                                    )
-                                ) {
-                                    val subAlpha = if (isSelected) 1f else 0.52f
-                                    Column(
-                                        modifier = Modifier.padding(
-                                            start = 8.dp,
-                                            end = 8.dp,
-                                            top = 4.dp,
-                                            bottom = if (sess.role.isNotBlank()) 2.dp else 4.dp
-                                        ),
-                                        horizontalAlignment = Alignment.CenterHorizontally
-                                    ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                    ) {
-                                        SessionStatusBadge(sess, conn, sendingMap[sess.id] == true, unreadDoneSessions[sess.id] == true, sess.id in webQuestionMap)
-                                        Row(
-                                            modifier = Modifier.alpha(subAlpha),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                        ) {
-                                            ProviderMarkIcon(connection = conn, size = 16.dp)
-                                            Text(
-                                                text = sess.title.trim().ifBlank { "세션" },
-                                                fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = if (isSelected) MaterialTheme.colorScheme.onSurface
-                                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.widthIn(max = 100.dp)
-                                            )
-                                            Icon(
-                                                Icons.Default.Close,
-                                                contentDescription = "세션 삭제",
-                                                modifier = Modifier
-                                                    .size(14.dp)
-                                                    .clickable { sessionPendingDelete = sess },
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
-                                            )
-                                        }
-                                    }
-                                    if (sess.role.isNotBlank()) {
-                                        Text(
-                                            text = sess.role,
-                                            fontSize = 8.sp,
-                                            lineHeight = 10.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.widthIn(max = 150.dp).alpha(subAlpha)
-                                        )
-                                    }
-                                    }
-                                }
-                            }
-                            item {
-                                IconButton(
-                                    onClick = {
-                                        newSessionDefaultFolder = expandedGroup.folderKey
-                                        showNewSessionDialog = true
-                                    },
-                                    modifier = Modifier.size(26.dp)
-                                ) {
-                                    Icon(Icons.Default.Add, contentDescription = "이 폴더에 새 세션", modifier = Modifier.size(16.dp))
-                                }
-                            }
-                            }
-                        }
-                    }
-                }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
             }
         }
@@ -2169,39 +1841,34 @@ fun MainScreen(
             LandscapeSidebar(
                 sessions = validProjectSessions,
                 sortMode = sessionSortMode,
-                expandedFolderKey = visibleExpandedFolder(expandedFolderKey) { isFolderOrch(findFolderMain(it)) },
-                activeFolderKey = activeFolderKey,
-                onToggleFolder = { fk -> expandedFolderKey = if (expandedFolderKey == fk) null else fk },
-                onFolderClick = { clickFolder(it) },
-                isFolderOrch = { fk -> isFolderOrch(findFolderMain(fk)) },
-                orchFolders = orchFolders,
-                folderMain = { fk -> findFolderMain(fk) },
-                folderMainRecent = folderMainRecent,
                 onMoveSession = { from, to -> sessionRepo.updateUnsaved { list -> list.moved(from, to) } },
                 onMoveSessionEnd = { sessionRepo.save() },
                 enabledConnections = enabledConnections,
                 primarySession = primarySession,
                 sendingMap = remember(sendingMap.toMap(), orchV2Tick, sessions) {
-                    val v2BusyIds = sessions.filter { isV2Busy(it) }.map { it.id }
-                    if (v2BusyIds.isEmpty()) sendingMap
-                    else sendingMap + v2BusyIds.associateWith { true }
+                    val extraBusyIds = sessions.filter {
+                        isV2Busy(it) || com.mbta.app.terminal.CliPtyBridge.hasActiveBackgroundTasks(it.id)
+                    }.map { it.id }
+                    if (extraBusyIds.isEmpty()) sendingMap
+                    else sendingMap + extraBusyIds.associateWith { true }
                 },
                 unreadDoneSessions = unreadDoneSessions,
-                webQuestionMap = webQuestionMap,
+                webQuestionMap = remember(webQuestionMap.toMap(), orchV2Tick, sessions) {
+                    val v2QuestionIds = sessions.filter { hasV2Question(it) }.map { it.id }
+                    if (v2QuestionIds.isEmpty()) webQuestionMap
+                    else webQuestionMap + v2QuestionIds.associateWith { "오케 승인/확인 대기" }
+                },
                 onSearch = { showGlobalSearch = true },
-                onOrchestration = { openOrchForFolder(activeFolderKey ?: primarySession?.groupFolderKey().orEmpty()) },
                 onSettings = { showSettings = true },
                 onSelectSession = { sess ->
                     unreadDoneSessions.remove(sess.id)
-                    activeFolderKey = null
                     activeSessionId = sess.id
                     store.saveActiveSessionId(sess.id)
                     refreshSessionFromRemote(sess)
                 },
                 onDeleteSession = { sessionPendingDelete = it },
                 onNewSession = {
-                    // 폴더 메인을 보고 있으면 그 폴더의 서브로 (세로 화면 폴더 줄의 '+' 와 같음)
-                    newSessionDefaultFolder = activeFolderKey
+                    newSessionDefaultFolder = null
                     showNewSessionDialog = true
                 },
                 onSelectModel = { sess, conn, m -> selectModelForSession(sess, conn, m) },
@@ -2209,29 +1876,13 @@ fun MainScreen(
             )
             VerticalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
         }
-        val activeFolderGroup = remember(validProjectSessions, sessionSortMode, activeFolderKey, orchFolders, folderMainRecent) {
-            activeFolderKey?.let { fk ->
-                groupSessionsByFolder(validProjectSessions, sessionSortMode, orchFolders, folderMainRecent)
-                    .filterIsInstance<SessionNavEntry.FolderGroup>()
-                    .find { it.folderKey == fk }
-            }
-        }
-        // 오케 메인은 폴더 키로 바로 찾음
-        val folderMainSess = orchFolderMain(activeFolderKey, sessionRepo.sessions)
-        // 메인이 없는 폴더의 메인창: 입력을 막고, 누르면 메인 AI 를 골라 오케로 바꿈
-        val pendingFolder = activeFolderGroup?.takeIf { folderMainSess == null }
-        val displayedSession = folderMainSess ?: primarySession
+        val displayedSession = primarySession
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
         ) {
-            if (pendingFolder != null) {
-                FolderMainPendingPane(
-                    folderLabel = pendingFolder.label,
-                    onPickMain = { mainPickerFolder = pendingFolder.folderKey }
-                )
-            } else if (displayedSession == null) {
+            if (displayedSession == null) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -2280,17 +1931,19 @@ fun MainScreen(
                 val targetSess = displayedSession
                 val targetConn = enabledConnections.find { it.id == targetSess.connectionId }
                 Column(modifier = Modifier.fillMaxSize()) {
-                    // 오케 메인창: S2 파이프라인 보드 표시
-                    if (folderMainSess != null) {
-                        val v2Board = remember(orchV2Tick, folderMainSess.id) {
-                            orchV2Engine.uiBoardSnapshot(folderMainSess.id).toBoardUi()
+                    // 오케 현황 보드: 웹·터미널 제외 세션에서 오케가 동작 중(대기 중 제외)일 때만 표시
+                    if (targetConn != null && targetConn.supportsOrch()) {
+                        val v2Board = remember(orchV2Tick, targetSess.id) {
+                            orchV2Engine.uiBoardSnapshot(targetSess.id).toBoardUi()
                         }
-                        OrchV2BoardPanel(
-                            board = v2Board,
-                            onCloseTask = { tid -> orchV2Engine.closeTask(folderMainSess.id, tid) },
-                            onCancelTask = { tid -> orchV2Engine.cancelTask(folderMainSess.id, tid) },
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        )
+                        if (shouldShowOrchBoard(v2Board)) {
+                            OrchV2BoardPanel(
+                                board = v2Board,
+                                onCloseTask = { tid -> orchV2Engine.closeTask(targetSess.id, tid) },
+                                onCancelTask = { tid -> orchV2Engine.cancelTask(targetSess.id, tid) },
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
                     }
                     Box(modifier = Modifier.weight(1f)) {
                 if (targetConn?.kind == ConnectionKind.TERMUX_CLI) {
@@ -2303,8 +1956,7 @@ fun MainScreen(
                 SessionPane(
                     drafts = sessionDrafts,
                     projectWorkDir = projectOf(targetSess).workDir,
-                    // 폴더 메인창은 사이드바에 없어 가로 화면에서도 여기서 모델을 바꿈
-                    showModelControls = !isLandscape || targetSess.isFolderMain,
+                    showModelControls = !isLandscape,
                     session = targetSess,
                     connection = targetConn,
                     enabledConnections = enabledConnections,
@@ -2313,13 +1965,16 @@ fun MainScreen(
                     isLoggedIn = targetConn?.let { loginStatusMap[it.id] == true } ?: false,
                     isSending = sendingMap[targetSess.id] == true || isV2Busy(targetSess),
                     onSendMessage = { text ->
-                        if (targetConn != null) chatRunner.send(targetSess, targetConn, text)
+                        if (targetConn != null) sendAuto(targetSess, targetConn, text)
                     },
                     onSendNow = { text ->
                         if (targetConn != null) chatRunner.sendNow(targetSess, targetConn, text)
                     },
                     onSendDirect = { text ->
                         if (targetConn != null) chatRunner.sendDirect(targetSess, targetConn, text)
+                    },
+                    onSendOrch = { text ->
+                        if (targetConn != null) chatRunner.send(targetSess, targetConn, text)
                     },
                     onRetryLast = {
                         if (targetConn != null) retryLastInSession(targetSess, targetConn)
@@ -2345,14 +2000,10 @@ fun MainScreen(
                     onWebQuestionClosed = { chatRunner.onWebQuestion(targetSess.id, null) },
                     onWebUrlChanged = { url -> sessionRepo.update { list -> list.map { if (it.id == targetSess.id) it.copy(webConversationUrl = url) else it } } },
                     onCancelSending = {
-                        if (targetSess.isFolderMain) {
-                            if (targetConn != null) {
-                                chatRunner.cancelSessionTask(targetSess, targetConn, drainQueue = false)
-                            }
-                            cancelV2OpenTasks(targetSess.id)
-                        } else if (targetConn != null) {
-                            chatRunner.cancelSessionTask(targetSess, targetConn)
+                        if (targetConn != null) {
+                            chatRunner.cancelSessionTask(targetSess, targetConn, drainQueue = !isV2Active(targetSess))
                         }
+                        cancelV2OpenTasks(targetSess.id)
                     },
                     onRetryStalled = { if (targetConn != null) retryStalledSession(targetSess, targetConn) },
                     onRemoveQueued = { idx -> chatRunner.removeQueued(targetSess.id, idx) },
@@ -2384,34 +2035,11 @@ fun MainScreen(
                                 } else s
                             }
                         }
-                        // 변경 후 새 폴더가 2개 이상 묶였으면 펼치고, 1개 이하면 접음
-                        val newCount = if (norm.isBlank()) 0 else sessionRepo.sessions.count { !it.isFolderMain && it.groupFolderKey() == norm }
-                        expandedFolderKey = if (newCount >= 2) norm else null
                     },
                     onUpdateSessionRole = { newRole, pinnedByUser ->
                         sessionRepo.updateSession(targetSess.id) {
                             it.copy(role = newRole, rolePinnedByUser = pinnedByUser, autoRoleVersion = AUTO_ROLE_VERSION)
                         }
-                    },
-                    onMakeFolderOrch = { openOrchForFolder(targetSess.groupFolderKey()) },
-                    onConvertToSingleSession = {
-                        if (isV2Busy(targetSess)) {
-                            showToast("진행 중인 오케 작업을 끝내거나 취소한 뒤 전환해 주세요", false)
-                        } else {
-                            if (orchV2Engine.uiBoardSnapshot(targetSess.id)?.lanes.orEmpty().isNotEmpty()) {
-                                cancelV2OpenTasks(targetSess.id)
-                            }
-                            sessionRepo.updateSession(targetSess.id) {
-                                it.copy(isFolderMain = false, mainAiChosen = false)
-                            }
-                            activeFolderKey = null
-                            activeSessionId = targetSess.id
-                            store.saveActiveSessionId(targetSess.id)
-                            showToast("단일 세션으로 전환했습니다", false)
-                        }
-                    },
-                    onChangeMainAi = {
-                        mainPickerFolder = targetSess.groupFolderKey()
                     },
                     onChangeAi = {
                         aiPickerSessionId = targetSess.id
@@ -2540,10 +2168,9 @@ fun MainScreen(
 
     if (showGlobalSearch) {
         GlobalSearchDialog(
-            activeFolderKey = activeFolderKey ?: primarySession?.groupFolderKey().orEmpty(),
+            activeFolderKey = primarySession?.groupFolderKey().orEmpty(),
             sessions = validProjectSessions,
             onSelectHit = { sessId ->
-                activeFolderKey = null
                 activeSessionId = sessId
                 store.saveActiveSessionId(sessId)
                 unreadDoneSessions.remove(sessId)
@@ -2650,7 +2277,6 @@ fun MainScreen(
         )
         sessionRepo.update { list -> list + newSess }
         if (transfer == null) {
-            activeFolderKey = null
             activeSessionId = newSess.id
             store.saveActiveSessionId(newSess.id)
         } else showToast("기존 세션의 대화를 불러온 뒤 전달합니다", false)
@@ -2688,63 +2314,59 @@ fun MainScreen(
         }
     }
 
-    mainPickerFolder?.let { fk ->
-        val existingMain = findFolderMain(fk)
-        val initialMainConn = existingMain?.connectionId?.let { cid -> enabledConnections.find { it.id == cid } }
-        val initialMainModel = existingMain?.selectedModel
-        val initialMainEffort = existingMain?.selectedEffort.orEmpty()
-        val initRouterCid = com.mbta.app.data.AppPrefs.getOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER)
-        val initRouterModel = com.mbta.app.data.AppPrefs.getOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER)
-        val initRouterEffort = com.mbta.app.data.AppPrefs.getOrchV2WorkerEffort(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER)
-        val initWorkerCid = com.mbta.app.data.AppPrefs.getOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL)
-        val initWorkerModel = com.mbta.app.data.AppPrefs.getOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL)
-        val initWorkerEffort = com.mbta.app.data.AppPrefs.getOrchV2WorkerEffort(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL)
-        OrchRoleModelPickerDialog(
-            folderLabel = com.mbta.app.model.folderDisplayName(fk).ifBlank { "폴더" },
-            sessionId = existingMain?.id ?: "folder_main_$fk",
-            connections = enabledConnections,
-            initialMainConn = initialMainConn,
-            initialMainModel = initialMainModel,
-            initialMainEffort = initialMainEffort,
-            initialRouterConn = initRouterCid.takeIf { it.isNotBlank() }?.let { cid -> enabledConnections.find { it.id == cid } },
-            initialRouterModel = initRouterModel.takeIf { it.isNotBlank() },
-            initialRouterEffort = initRouterEffort,
-            initialWorkerConn = initWorkerCid.takeIf { it.isNotBlank() }?.let { cid -> enabledConnections.find { it.id == cid } },
-            initialWorkerModel = initWorkerModel.takeIf { it.isNotBlank() },
-            initialWorkerEffort = initWorkerEffort,
-            onConfirm = { sel ->
-                mainPickerFolder = null
-                setFolderMain(fk, sel.mainConn, sel.mainModel, sel.mainEffort)
-                com.mbta.app.data.AppPrefs.setOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER, sel.routerConnId)
-                com.mbta.app.data.AppPrefs.setOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER, sel.routerModel)
-                com.mbta.app.data.AppPrefs.setOrchV2WorkerEffort(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER, sel.routerEffort)
-                com.mbta.app.data.AppPrefs.setOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL, sel.workerConnId)
-                com.mbta.app.data.AppPrefs.setOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL, sel.workerModel)
-                com.mbta.app.data.AppPrefs.setOrchV2WorkerEffort(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL, sel.workerEffort)
-                activeFolderKey = fk
-            },
-            onDismiss = { mainPickerFolder = null }
-        )
-    }
-
     aiPickerSessionId?.let { sid ->
         val target = sessions.find { it.id == sid }
+        val targetConn = target?.connectionId?.let { cid -> enabledConnections.find { it.id == cid } }
         if (target == null) aiPickerSessionId = null
-        else FolderMainPickerDialog(
-            folderLabel = "",
-            sessionId = target.id,
-            connections = enabledConnections,
-            title = "${target.title.trim().ifBlank { "세션" }} AI 바꾸기",
-            initialConn = enabledConnections.find { it.id == target.connectionId },
-            initialModel = target.selectedModel,
-            initialEffort = target.selectedEffort,
-            confirmLabel = "바꾸기",
-            onConfirm = { conn, model, effort ->
-                aiPickerSessionId = null
-                changeSessionAi(target.id, conn, model, effort)
-            },
-            onDismiss = { aiPickerSessionId = null }
-        )
+        else if (targetConn == null || targetConn.supportsOrch()) {
+            val initRouterCid = com.mbta.app.data.AppPrefs.getOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER)
+            val initRouterModel = com.mbta.app.data.AppPrefs.getOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER)
+            val initRouterEffort = com.mbta.app.data.AppPrefs.getOrchV2WorkerEffort(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER)
+            val initWorkerCid = com.mbta.app.data.AppPrefs.getOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL)
+            val initWorkerModel = com.mbta.app.data.AppPrefs.getOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL)
+            val initWorkerEffort = com.mbta.app.data.AppPrefs.getOrchV2WorkerEffort(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL)
+            OrchRoleModelPickerDialog(
+                folderLabel = target.title.trim().ifBlank { "세션" },
+                sessionId = target.id,
+                connections = enabledConnections,
+                initialMainConn = targetConn,
+                initialMainModel = target.selectedModel,
+                initialMainEffort = target.selectedEffort,
+                initialRouterConn = initRouterCid.takeIf { it.isNotBlank() }?.let { cid -> enabledConnections.find { it.id == cid } },
+                initialRouterModel = initRouterModel.takeIf { it.isNotBlank() },
+                initialRouterEffort = initRouterEffort,
+                initialWorkerConn = initWorkerCid.takeIf { it.isNotBlank() }?.let { cid -> enabledConnections.find { it.id == cid } },
+                initialWorkerModel = initWorkerModel.takeIf { it.isNotBlank() },
+                initialWorkerEffort = initWorkerEffort,
+                onConfirm = { sel ->
+                    aiPickerSessionId = null
+                    changeSessionAi(target.id, sel.mainConn, sel.mainModel, sel.mainEffort)
+                    com.mbta.app.data.AppPrefs.setOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER, sel.routerConnId)
+                    com.mbta.app.data.AppPrefs.setOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER, sel.routerModel)
+                    com.mbta.app.data.AppPrefs.setOrchV2WorkerEffort(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER, sel.routerEffort)
+                    com.mbta.app.data.AppPrefs.setOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL, sel.workerConnId)
+                    com.mbta.app.data.AppPrefs.setOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL, sel.workerModel)
+                    com.mbta.app.data.AppPrefs.setOrchV2WorkerEffort(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL, sel.workerEffort)
+                },
+                onDismiss = { aiPickerSessionId = null }
+            )
+        } else {
+            FolderMainPickerDialog(
+                folderLabel = "",
+                sessionId = target.id,
+                connections = enabledConnections,
+                title = "${target.title.trim().ifBlank { "세션" }} AI 바꾸기",
+                initialConn = targetConn,
+                initialModel = target.selectedModel,
+                initialEffort = target.selectedEffort,
+                confirmLabel = "바꾸기",
+                onConfirm = { conn, model, effort ->
+                    aiPickerSessionId = null
+                    changeSessionAi(target.id, conn, model, effort)
+                },
+                onDismiss = { aiPickerSessionId = null }
+            )
+        }
     }
 
     if (showNewSessionDialog) {
@@ -2779,21 +2401,8 @@ fun MainScreen(
                 showNewSessionDialog = false
                 showSettings = true
             },
-            onCreate = { title, connId, customWorkDir, geminiTask, isOrch ->
+            onCreate = { title, connId, customWorkDir, geminiTask ->
                 val conn = enabledConnections.find { it.id == connId } ?: return@NewSessionDialog
-                if (isOrch) {
-                    val normDir = normalizedFolderKey(customWorkDir)
-                    if (normDir.isBlank()) return@NewSessionDialog
-                    showNewSessionDialog = false
-                    setFolderMain(normDir, conn, com.mbta.app.model.initialModelFor(conn))
-                    if (title.isNotBlank() && !title.startsWith("세션 ")) {
-                        findFolderMain(normDir)?.let { fm ->
-                            sessionRepo.updateSession(fm.id) { it.copy(title = title.trim()) }
-                        }
-                    }
-                    activeFolderKey = normDir
-                    return@NewSessionDialog
-                }
                 val transfer = pendingTransfer
                 showNewSessionDialog = false
                 scope.launch {
@@ -2817,10 +2426,16 @@ fun MainScreen(
 
     val delTarget = sessionPendingDelete
     if (delTarget != null) {
+        val isTermSession = connections.find { it.id == delTarget.connectionId }?.kind == ConnectionKind.TERMUX_CLI
+        val deleteMessage = if (isTermSession) {
+            "'${delTarget.title}' 세션을 닫으시겠습니까?\n실행 중인 내장 터미널은 백그라운드에 유지됩니다."
+        } else {
+            "'${delTarget.title}' 세션을 삭제하시겠습니까?\n대화 기록이 함께 삭제됩니다."
+        }
         AlertDialog(
             onDismissRequest = { sessionPendingDelete = null },
             title = { Text("세션 삭제") },
-            text = { Text("'${delTarget.title}' 세션을 삭제하시겠습니까?\n대화 기록이 함께 삭제됩니다.") },
+            text = { Text(deleteMessage) },
             confirmButton = {
                 TextButton(onClick = {
                     deleteSession(delTarget)

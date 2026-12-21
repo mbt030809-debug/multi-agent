@@ -122,4 +122,60 @@ class RemoteMergeTest {
 
         assertNull(RemoteMerge.merge(local, listOf(user("질문"), ai("답 굵게")).map(::logged)))
     }
+
+    @Test
+    fun completedReplyWithToolLogAndTokensIsNotOverwrittenByLogFetch() {
+        val localReply = ChatMessage(
+            id = "msg_keep_1",
+            role = MessageRole.ASSISTANT,
+            content = "버그를 수정했습니다.\n\n⏳ 작업 진행 로그:\nread_file(a.kt)\nedit_file(a.kt)",
+            timestamp = 1234L,
+            inputTokens = 1200L,
+            outputTokens = 300L,
+            agentName = "Antigravity"
+        )
+        val local = listOf(user("고쳐줘"), localReply)
+        val fetched = listOf(user("고쳐줘"), ai("버그를 수정했습니다.")).map(::logged)
+
+        assertNull(RemoteMerge.merge(local, fetched))
+    }
+
+    @Test
+    fun backgroundProgressAndCompletionPreserveEarlierReplyMeta() {
+        val initialReply = ChatMessage(
+            id = "msg_keep_2",
+            role = MessageRole.ASSISTANT,
+            content = "CI 시작했습니다.\n\n⏳ 작업 진행 로그:\nrun_command(gh workflow run)",
+            timestamp = 5000L,
+            inputTokens = 500L,
+            outputTokens = 100L,
+            agentName = "Antigravity"
+        )
+        val withBgProgress = RemoteMerge.merge(
+            local = listOf(user("CI 돌려줘"), initialReply),
+            fetched = listOf(
+                user("CI 돌려줘"),
+                ai("CI 시작했습니다."),
+                ai("⏳ 작업 진행 로그:\n🔄 백그라운드 실행 중: run_command(watch)")
+            ).map(::logged)
+        )
+        assertEquals(3, withBgProgress?.size)
+        assertEquals("msg_keep_2", withBgProgress?.get(1)?.id)
+        assertEquals(500L, withBgProgress?.get(1)?.inputTokens)
+        assertEquals(initialReply.content, withBgProgress?.get(1)?.content)
+        assertEquals("⏳ 작업 진행 로그:\n🔄 백그라운드 실행 중: run_command(watch)", withBgProgress?.get(2)?.content)
+
+        val completed = RemoteMerge.merge(
+            local = withBgProgress!!,
+            fetched = listOf(
+                user("CI 돌려줘"),
+                ai("CI 시작했습니다."),
+                ai("CI 통과했습니다!")
+            ).map(::logged)
+        )
+        assertEquals(3, completed?.size)
+        assertEquals("msg_keep_2", completed?.get(1)?.id)
+        assertEquals(initialReply.content, completed?.get(1)?.content)
+        assertEquals("CI 통과했습니다!", completed?.get(2)?.content)
+    }
 }

@@ -110,6 +110,7 @@ import com.mbta.app.chat.dismissKey
 import com.mbta.app.chat.toggleChoice
 import com.mbta.app.chat.parseAskMarker
 import com.mbta.app.chat.stripAttMarker
+import com.mbta.app.model.supportsOrch
 import com.mbta.app.R
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -325,7 +326,6 @@ private val builtInSkills = listOf(
     SlashSkill("/refactor", "리팩토링", "가독성·성능 개선", "다음 코드를 더 깔끔하고 효율적으로 리팩토링해줘:\n"),
     SlashSkill("/translate", "번역", "자연스러운 한/영 번역", "다음 내용을 자연스럽게 번역해줘:\n"),
     SlashSkill("/handoff", "세션 전달 요약", "다른 AI에게 넘길 컨텍스트 정리", "지금까지의 대화 핵심과 현재 상태를 다른 AI가 바로 이어서 작업할 수 있게 요약해줘."),
-    SlashSkill("/orchestrate", "멀티 AI 오케스트레이션", "여러 AI 파이프라인 실행 창 열기", isAction = true),
     SlashSkill("/clear", "대화 초기화", "현재 세션 메시지 비우기", isAction = true)
 )
 
@@ -340,13 +340,14 @@ fun SessionPane(
     isSending: Boolean,
     onSendMessage: (String) -> Unit,
     onSendNow: (String) -> Unit = onSendMessage,
-    /** 폴더 메인창의 '빠르게 보내기' (오케를 거치지 않음) */
+    /** '빠르게 보내기' (오케를 거치지 않음) */
     onSendDirect: (String) -> Unit = onSendMessage,
+    /** '오케 보내기' (웹·터미널 제외 모든 세션에서 오케 동작) */
+    onSendOrch: (String) -> Unit = onSendMessage,
     onRetryLast: () -> Unit,
     onClearSession: () -> Unit,
     onSelectModel: (String) -> Unit,
-    onChangeMainAi: () -> Unit = {},
-    /** 머리줄 회사 마크를 누르면: 이 세션의 AI(연결·모델)를 바꾸는 창을 엶 */
+    /** 머리줄 회사 마크를 누르면: 이 세션의 AI(오케 역할별 또는 단일)를 바꾸는 창을 엶 */
     onChangeAi: () -> Unit = {},
     onSelectEffort: (String) -> Unit = {},
     showModelControls: Boolean = true,
@@ -385,10 +386,6 @@ fun SessionPane(
     onOpenArchivedSubs: () -> Unit = {},
     /** AI 가 컨텍스트를 압축하는 중이면 시작 시각(ms), 아니면 0 */
     compactingSince: Long = 0L,
-    /** 오케 버튼·/orchestrate: 이 세션의 폴더를 오케로(이미 오케면 메인창 열기). 없으면 예전 서브 연결 창 */
-    onMakeFolderOrch: (() -> Unit)? = null,
-    /** 오케 세션에서 단일 세션으로 되돌리기 */
-    onConvertToSingleSession: (() -> Unit)? = null,
     onToggleSkipPermissions: () -> Unit = {},
     projectWorkDir: String = "",
     modifier: Modifier = Modifier
@@ -539,7 +536,7 @@ fun SessionPane(
                 // 정사각형 둥근 네모 버튼: 테두리·안쪽 배경색 통일, 가로세로 동일(22dp)
                 val modelBtnColor = MaterialTheme.colorScheme.surfaceVariant
                 Surface(
-                    onClick = { if (session.isFolderMain) onChangeMainAi() else onChangeAi() },
+                    onClick = { onChangeAi() },
                     shape = RoundedCornerShape(6.dp),
                     color = modelBtnColor,
                     border = BorderStroke(1.dp, modelBtnColor),
@@ -581,7 +578,7 @@ fun SessionPane(
                     modifier = Modifier.size(13.dp)
                 )
             }
-            if (!session.isFolderMain && !isTerminal) {
+            if (!isTerminal) {
                 Spacer(modifier = Modifier.size(4.dp))
                 Surface(
                     shape = RoundedCornerShape(4.dp),
@@ -709,32 +706,6 @@ fun SessionPane(
                     }
                 }
 
-                if (!isTerminal && enabledConnections.isNotEmpty()) {
-                    val isOrchSession = session.isFolderMain
-                    Surface(
-                        onClick = {
-                            if (isOrchSession) onConvertToSingleSession?.invoke()
-                            else onMakeFolderOrch?.invoke()
-                        },
-                        shape = RoundedCornerShape(6.dp),
-                        color = androidx.compose.ui.graphics.Color.Transparent,
-                        modifier = Modifier.size(26.dp)
-                    ) {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            if (isOrchSession) {
-                                OrchCancelIcon(tint = skyBlue, modifier = Modifier.size(17.dp))
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Default.AccountTree,
-                                    contentDescription = "이 폴더를 오케로",
-                                    tint = skyBlue,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
                 if (!isTerminal) Surface(
                     onClick = {
                         val nextOn = !session.skipPermissions
@@ -837,7 +808,7 @@ fun SessionPane(
                             } while (event.changes.any { it.pressed })
                         }
                     },
-                contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 3.dp, bottom = 6.dp + (if (sheetDragging) with(sheetDensity) { sheetStartPx[0].toDp() } else 0.dp)),
+                contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 3.dp, bottom = 2.dp + (if (sheetDragging) with(sheetDensity) { sheetStartPx[0].toDp() } else 0.dp)),
                 verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.Top)
             ) {
                 if (showStallInChat) {
@@ -906,13 +877,15 @@ fun SessionPane(
                 }
                 val lastMsgId = session.messages.lastOrNull()?.id
                 items(session.messages.asReversed(), key = { it.id }) { msg ->
+                    val isBgProgress = msg.id == lastMsgId &&
+                        com.mbta.app.model.isBackgroundProgressMessage(msg)
                     androidx.compose.runtime.CompositionLocalProvider(LocalA2UiMessageId provides msg.id) {
                     ChatBubble(
                         message = msg,
                         isCli = connection.kind == ConnectionKind.TERMUX_CLI,
                         fontScale = zoomScale,
                         liveStatusText = if (isSending && msg.id == lastMsgId) liveWebActivityText else null,
-                        isStreaming = isSending && msg.id == lastMsgId && msg.role == MessageRole.ASSISTANT,
+                        isStreaming = (isSending || isBgProgress) && msg.id == lastMsgId && msg.role == MessageRole.ASSISTANT,
                         isLastMessage = msg.id == lastMsgId,
                         onRetryLast = onRetryLast,
                         onQuoteToInput = { quoted ->
@@ -977,7 +950,7 @@ fun SessionPane(
 
             // 로컬 CLI 세션 진입 시 백그라운드 인터랙티브 TUI(PTY)를 즉시 기동해
             // / 자동완성·/config·/model 등 CLI 본체 기능을 앱 UI 위에 바로 덧씌운다
-            LaunchedEffect(session.id, connection?.id, effectiveSkillCwd, isLocalCliSession, session.selectedModel, session.selectedEffort, session.skipPermissions, connection?.permissionMode) {
+            LaunchedEffect(session.id, connection?.id, effectiveSkillCwd, isLocalCliSession, session.selectedModel, session.selectedEffort, session.skipPermissions, connection?.permissionMode, session.cliSessionId) {
                 if (isLocalCliSession && bridgeCliKind != null) {
                     val activeModel = session.selectedModel.ifBlank { connection?.model.orEmpty() }
                     com.mbta.app.terminal.CliPtyBridge.ensureRunning(
@@ -987,7 +960,8 @@ fun SessionPane(
                         model = activeModel,
                         effort = session.selectedEffort,
                         skipPermissions = session.skipPermissions,
-                        permissionMode = connection?.permissionMode.orEmpty()
+                        permissionMode = connection?.permissionMode.orEmpty(),
+                        cliSessionId = session.cliSessionId
                     )
                 }
             }
@@ -1260,7 +1234,6 @@ fun SessionPane(
                                             if (skill.isAction) {
                                                 inputText = ""
                                                 when (skill.command) {
-                                                    "/orchestrate" -> onMakeFolderOrch?.invoke()
                                                     "/clear" -> onClearSession()
                                                 }
                                             } else {
@@ -1839,7 +1812,8 @@ fun SessionPane(
                                         ) { Text("열기") }
                                     } else {
                                         val canSubmitAnswer = selectedOpts.isNotEmpty() || customAnswer.isNotBlank()
-                                        val showDualAskSend = session.isFolderMain && !detectedQuestion.webCard && !detectedQuestion.cliCard &&
+                                        val canOrch = connection?.supportsOrch() == true
+                                        val showDualAskSend = canOrch && !detectedQuestion.webCard && !detectedQuestion.cliCard &&
                                             detectedQuestion.step >= detectedQuestion.total - 1
                                         fun submitAskAnswer(deliver: (String) -> Unit) {
                                             val chosenText = selectedOpts.sorted().mapNotNull { detectedQuestion.options.getOrNull(it) }
@@ -1894,7 +1868,7 @@ fun SessionPane(
                                                 modifier = Modifier.height(34.dp),
                                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                                                 enabled = canSubmitAnswer,
-                                                onClick = { submitAskAnswer(onSendMessage) }
+                                                onClick = { submitAskAnswer(onSendOrch) }
                                             ) {
                                                 Icon(
                                                     Icons.Default.AccountTree,
@@ -2014,11 +1988,14 @@ fun SessionPane(
                 }
             }
             if (!questionPanelOpen) {
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.material3.LocalMinimumInteractiveComponentSize provides androidx.compose.ui.unit.Dp.Unspecified
+            ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surface)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -2076,7 +2053,7 @@ fun SessionPane(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
                                 contentAlignment = Alignment.CenterStart
                             ) {
                                 if (inputText.isEmpty()) {
@@ -2123,10 +2100,11 @@ fun SessionPane(
                         }
                     }
                     val canSend = !trustPending && (inputText.isNotBlank() || attachments.isNotEmpty())
+                    val canOrch = connection?.supportsOrch() == true
                     if (canSend) {
-                        if (session.isFolderMain) {
+                        if (canOrch) {
                             IconButton(
-                                onClick = { submitInput(onSendMessage) },
+                                onClick = { submitInput(onSendOrch) },
                                 modifier = Modifier.size(34.dp)
                             ) {
                                 Icon(
@@ -2138,18 +2116,19 @@ fun SessionPane(
                             }
                         }
                         IconButton(
-                            onClick = { submitInput(if (session.isFolderMain) onSendDirect else onSendMessage) },
+                            onClick = { submitInput(if (canOrch) onSendDirect else onSendMessage) },
                             modifier = Modifier.size(34.dp)
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Filled.Send,
-                                contentDescription = if (session.isFolderMain) "빠르게 보내기" else "전송",
+                                contentDescription = if (canOrch) "빠르게 보내기" else "전송",
                                 tint = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
                     }
                 }
+            }
             }
             }
         }
@@ -2936,9 +2915,11 @@ private fun ChatBubble(
                                     }
                                     if (askA2UiJson != null) {
                                         if (cleanBody.isNotEmpty()) Spacer(modifier = Modifier.height(6.dp))
-                                        A2UiBlock(askA2UiJson, fontScale = fontScale, onAction = { text ->
-                                            if (text.isNotBlank()) onA2UiAction(text)
-                                        })
+                                        SelectionContainer {
+                                            A2UiBlock(askA2UiJson, fontScale = fontScale, onAction = { text ->
+                                                if (text.isNotBlank()) onA2UiAction(text)
+                                            })
+                                        }
                                     }
                                 }
                             }
@@ -3122,62 +3103,4 @@ private fun UrlActionCards(urls: List<String>, clipboard: androidx.compose.ui.pl
     }
 }
 
-/**
- * 오케 해제(단일 세션 복귀) 아이콘: AccountTree 구조에서 왼쪽 메인 네모만 선명하게 남기고
- * 연결선과 오른쪽 두 서브 네모를 흐리게 표현한다.
- */
-@Composable
-private fun OrchCancelIcon(
-    tint: androidx.compose.ui.graphics.Color,
-    modifier: Modifier = Modifier,
-) {
-    val faded = tint.copy(alpha = 0.25f)
-    androidx.compose.foundation.Canvas(modifier = modifier) {
-        val sx = size.width / 24f
-        val sy = size.height / 24f
-        val stroke = 2f * ((sx + sy) / 2f)
-        val r = androidx.compose.ui.geometry.CornerRadius(1f * sx, 1f * sy)
 
-        // 연결선 (흐리게)
-        drawLine(
-            color = faded,
-            start = androidx.compose.ui.geometry.Offset(9f * sx, 7f * sy),
-            end = androidx.compose.ui.geometry.Offset(15f * sx, 7f * sy),
-            strokeWidth = stroke,
-        )
-        drawLine(
-            color = faded,
-            start = androidx.compose.ui.geometry.Offset(11f * sx, 7f * sy),
-            end = androidx.compose.ui.geometry.Offset(11f * sx, 17f * sy),
-            strokeWidth = stroke,
-        )
-        drawLine(
-            color = faded,
-            start = androidx.compose.ui.geometry.Offset(11f * sx, 17f * sy),
-            end = androidx.compose.ui.geometry.Offset(15f * sx, 17f * sy),
-            strokeWidth = stroke,
-        )
-
-        // 오른쪽 서브 네모 2개 (흐리게)
-        drawRoundRect(
-            color = faded,
-            topLeft = androidx.compose.ui.geometry.Offset(15f * sx, 3f * sy),
-            size = androidx.compose.ui.geometry.Size(7f * sx, 8f * sy),
-            cornerRadius = r,
-        )
-        drawRoundRect(
-            color = faded,
-            topLeft = androidx.compose.ui.geometry.Offset(15f * sx, 13f * sy),
-            size = androidx.compose.ui.geometry.Size(7f * sx, 8f * sy),
-            cornerRadius = r,
-        )
-
-        // 왼쪽 메인 네모 (선명하게 유지)
-        drawRoundRect(
-            color = tint,
-            topLeft = androidx.compose.ui.geometry.Offset(2f * sx, 3f * sy),
-            size = androidx.compose.ui.geometry.Size(7f * sx, 8f * sy),
-            cornerRadius = r,
-        )
-    }
-}

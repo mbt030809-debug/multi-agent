@@ -64,22 +64,11 @@ import com.mbta.app.model.availableModelsFor
 import com.mbta.app.model.defaultModelFor
 import com.mbta.app.model.labelIn
 
-/** 가로모드 좌측 패널: 도구 · 폴더 자동 묶음 세션 목록 · 모델/effort 선택 */
+/** 가로모드 좌측 패널: 도구 · 세션 목록 · 모델/effort 선택 */
 @Composable
 internal fun LandscapeSidebar(
     sessions: List<AgentSession>,
     sortMode: com.mbta.app.model.SessionSortMode = com.mbta.app.model.SessionSortMode.MANUAL,
-    expandedFolderKey: String?,
-    activeFolderKey: String? = null,
-    onToggleFolder: (String) -> Unit,
-    onFolderClick: (SessionNavEntry.FolderGroup) -> Unit,
-    isFolderOrch: (String) -> Boolean = { false },
-    /** 오케 폴더 키 (보이는 서브가 1개 이하여도 폴더 묶음으로 보임) */
-    orchFolders: Set<String> = emptySet(),
-    /** 폴더 키의 폴더 메인 (묶음 마크에 일하는 메인을 넣을 때) */
-    folderMain: (String) -> AgentSession? = { null },
-    /** 폴더 키별 폴더 메인 최근 활동 시각 (시간순 정렬 반영) */
-    folderMainRecent: Map<String, Long> = emptyMap(),
     onMoveSession: (String, String) -> Unit,
     onMoveSessionEnd: () -> Unit,
     enabledConnections: List<AiConnection>,
@@ -88,7 +77,6 @@ internal fun LandscapeSidebar(
     unreadDoneSessions: Map<String, Boolean>,
     webQuestionMap: Map<String, String>,
     onSearch: () -> Unit,
-    onOrchestration: () -> Unit = {},
     onSettings: () -> Unit,
     onSelectSession: (AgentSession) -> Unit,
     onDeleteSession: (AgentSession) -> Unit,
@@ -97,8 +85,8 @@ internal fun LandscapeSidebar(
     onSelectEffort: (AgentSession, AiConnection, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val navEntries = remember(sessions, sortMode, orchFolders, folderMainRecent) {
-        groupSessionsByFolder(sessions, sortMode, orchFolders, folderMainRecent)
+    val navEntries = remember(sessions, sortMode) {
+        groupSessionsByFolder(sessions, sortMode, emptySet())
     }
     Column(
         modifier = modifier
@@ -133,120 +121,20 @@ internal fun LandscapeSidebar(
             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            navEntries.forEach { entry ->
-                when (entry) {
-                    is SessionNavEntry.Single -> {
-                        val sess = entry.session
-                        item(key = sess.id) {
-                            SidebarSessionRow(
-                                sess = sess,
-                                enabledConnections = enabledConnections,
-                                isSelected = activeFolderKey == null && sess.id == primarySession?.id,
-                                sending = sendingMap[sess.id] == true,
-                                unreadDone = unreadDoneSessions[sess.id] == true,
-                                hasQuestion = sess.id in webQuestionMap,
-                                onSelect = {
-                                    expandedFolderKey?.let(onToggleFolder)
-                                    onSelectSession(sess)
-                                },
-                                onDelete = { onDeleteSession(sess) },
-                                modifier = Modifier.fillMaxWidth().reorderItem(reorder, sess.id, Orientation.Vertical)
-                            )
-                        }
-                    }
-                    is SessionNavEntry.FolderGroup -> {
-                        val isExpanded = expandedFolderKey == entry.folderKey
-                        val isFolderSelected = activeFolderKey == entry.folderKey
-                        val hasActive = isFolderSelected || (activeFolderKey == null && entry.sessions.any { it.id == primarySession?.id })
-                        item(key = entry.key) {
-                            Surface(
-                                onClick = { onFolderClick(entry) },
-                                shape = RoundedCornerShape(9.dp),
-                                color = if (hasActive) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
-                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.20f),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (hasActive) MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
-                                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)
-                                ),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    val fm = folderMain(entry.folderKey)
-                                    if (isFolderOrch(entry.folderKey)) {
-                                        OrchFolderStatusBadge(
-                                            folderMain = fm,
-                                            sending = fm != null && sendingMap[fm.id] == true,
-                                            unreadDone = fm != null && unreadDoneSessions[fm.id] == true,
-                                            webQuestion = fm != null && fm.id in webQuestionMap,
-                                        )
-                                    } else {
-                                        FolderStatusBadge(
-                                            entry.sessions + listOfNotNull(fm?.takeIf { sendingMap[it.id] == true }),
-                                            sendingMap, unreadDoneSessions, webQuestionMap
-                                        )
-                                    }
-                                    Row(
-                                        modifier = Modifier.weight(1f).alpha(if (hasActive) 1f else 0.52f),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                    ) {
-                                        FolderKindIcon(isFolderOrch(entry.folderKey), isExpanded, 16.dp)
-                                        Text(
-                                            text = "${entry.label} 오케",
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (hasActive) MaterialTheme.colorScheme.onPrimaryContainer
-                                            else MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        if (!isFolderOrch(entry.folderKey)) {
-                                            Icon(
-                                                Icons.Default.ArrowDropDown,
-                                                contentDescription = if (isExpanded) "폴더 접기" else "폴더 펼치기",
-                                                modifier = Modifier
-                                                    .size(18.dp)
-                                                    .clickable { onToggleFolder(entry.folderKey) }
-                                            )
-                                        } else if (fm != null) {
-                                            Icon(
-                                                Icons.Default.Close,
-                                                contentDescription = "오케 세션 삭제",
-                                                modifier = Modifier
-                                                    .size(15.dp)
-                                                    .clickable { onDeleteSession(fm) },
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if (isExpanded) {
-                            items(entry.sessions, key = { it.id }) { sess ->
-                                SidebarSessionRow(
-                                    sess = sess,
-                                    enabledConnections = enabledConnections,
-                                    isSelected = activeFolderKey == null && sess.id == primarySession?.id,
-                                    sending = sendingMap[sess.id] == true,
-                                    unreadDone = unreadDoneSessions[sess.id] == true,
-                                    hasQuestion = sess.id in webQuestionMap,
-                                    onSelect = { onSelectSession(sess) },
-                                    onDelete = { onDeleteSession(sess) },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(start = 10.dp)
-                                        .reorderItem(reorder, sess.id, Orientation.Vertical)
-                                )
-                            }
-                        }
-                    }
+            navEntries.filterIsInstance<SessionNavEntry.Single>().forEach { entry ->
+                val sess = entry.session
+                item(key = sess.id) {
+                    SidebarSessionRow(
+                        sess = sess,
+                        enabledConnections = enabledConnections,
+                        isSelected = sess.id == primarySession?.id,
+                        sending = sendingMap[sess.id] == true,
+                        unreadDone = unreadDoneSessions[sess.id] == true,
+                        hasQuestion = sess.id in webQuestionMap,
+                        onSelect = { onSelectSession(sess) },
+                        onDelete = { onDeleteSession(sess) },
+                        modifier = Modifier.fillMaxWidth().reorderItem(reorder, sess.id, Orientation.Vertical)
+                    )
                 }
             }
             item {

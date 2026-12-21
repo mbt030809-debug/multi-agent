@@ -11,7 +11,7 @@
   python3 scripts/adb_selftest.py dump             # 상태 덤프 JSON 출력
   python3 scripts/adb_selftest.py cmd log          # 사건 로그
   python3 scripts/adb_selftest.py cmd send <세션id앞4자> "보낼 글"
-  python3 scripts/adb_selftest.py --device 192.168.0.5:37709
+  python3 scripts/adb_selftest.py --device 127.0.0.1:37709
 """
 import argparse
 import base64
@@ -29,10 +29,16 @@ PKG = "com.termux"
 ACTION = "com.mbta.app.debug.CMD"
 RESULT = f"/sdcard/Android/data/{PKG}/files/adbdiag/result.json"
 ADB_CONNECT = os.path.expanduser("~/.claude/skills/adb-connect/adb_connect.py")
+MBTA_CHECK = os.path.expanduser("~/.claude/skills/mbta-phone-check/check.sh")
 FIXTURE_MAIN = "adbtest-main"
 FIXTURE_SUB1 = "adbtest-sub1"
 FIXTURE_SUB2 = "adbtest-sub2"
 FIXTURE_FOLDER = "adbdiag-fixture"  # 시험용 폴더 경로 /adbtest/adbdiag-fixture 의 표시 이름
+FIXTURE_TITLES = {
+    FIXTURE_MAIN: "[ADB-TEST] 메인",
+    FIXTURE_SUB1: "[ADB-TEST] 서브1",
+    FIXTURE_SUB2: "[ADB-TEST] 서브2",
+}
 
 
 class DiagOff(Exception):
@@ -57,6 +63,16 @@ def check(cond, name, detail_ok="", detail_bad=""):
 
 
 # ---------------------------------------------------------------- 순수 함수 (python 단위 시험 대상)
+
+def parse_adb_devices(text):
+    """`adb devices` 출력에서 연결 상태(`device`)인 기기 시리얼 목록을 추출한다."""
+    devices = []
+    for line in text.splitlines():
+        parts = line.strip().split()
+        if len(parts) >= 2 and parts[1] == "device":
+            devices.append(parts[0])
+    return devices
+
 
 def parse_logcat_out(text):
     """logcat 의 `OUT n/m <base64>` 조각을 모아 마지막 결과 JSON 을 돌려줌. 없으면 None"""
@@ -84,7 +100,7 @@ def scan_crash(crash_text, main_text, pkg=PKG):
         if f"Process: {pkg}" in line or f">>> {pkg} <<<" in line:
             found.append(("크래시", line.strip()[:160]))
     for line in main_text.splitlines():
-        if f"ANR in {pkg}" in line or f"am_anr" in line and pkg in line:
+        if f"ANR in {pkg}" in line or ("am_anr" in line and pkg in line):
             found.append(("ANR", line.strip()[:160]))
     return found
 
@@ -103,98 +119,22 @@ def folder_of(dump, display):
     return next((f for f in dump.get("folders", []) if f.get("key") == display), None)
 
 
-def step_of(folder, step_id):
-    return next((s for s in ((folder or {}).get("flow") or {}).get("steps", []) if s["id"] == step_id), None)
-
-
-def session_of(dump, sid8):
-    return next((s for s in dump.get("sessions", []) if s["id"] == sid8[:8]), None)
-
-
-def scenario_working_marks(dev):
-    """서브 응답 중에 폴더 탭 마크가 작업 중이고 흐름도 단계가 진행인지"""
-    name = "2 작업 중 표시"
-    out = []
-    dev.cmd("fixture-create")
-    try:
-        before = folder_of(dev.dump(), FIXTURE_FOLDER)
-        out.append(check(before is not None, f"{name}: 시험 폴더가 덤프에 있음", "", "fixture 폴더 없음"))
-        if before is None:
-            return out
-        # 쉬는 상태: s2(진행 기록) 은 RUNNING, 탭 마크에 WORKING 은 없어야 함 (응답 중인 서브가 없음)
-        out.append(check("WORKING" not in before["tabMark"], f"{name}: 쉴 때 탭 마크에 작업 중 없음", str(before["tabMark"]), str(before["tabMark"])))
-        dev.cmd("fixture-working", "on")
-        time.sleep(0.5)
-        d = dev.dump()
-        f = folder_of(d, FIXTURE_FOLDER)
-        out.append(check("WORKING" in f["tabMark"], f"{name}: 서브 응답 중 탭 마크 WORKING", str(f["tabMark"]), str(f["tabMark"])))
-        s2 = step_of(f, "s2")
-        out.append(check(s2 and s2["status"] == "RUNNING", f"{name}: 흐름도 s2 단계 진행", "RUNNING", str(s2 and s2["status"])))
-        sub = session_of(d, FIXTURE_SUB1)
-        out.append(check(sub and sub["badge"] == "WORKING", f"{name}: 서브1 마크 WORKING", "", str(sub and sub["badge"])))
-        dev.cmd("fixture-working", "off")
-        time.sleep(0.5)
-        f2 = folder_of(dev.dump(), FIXTURE_FOLDER)
-        out.append(check("WORKING" not in f2["tabMark"], f"{name}: 응답이 끝나면 작업 중 마크가 내려감", "", str(f2["tabMark"])))
-    finally:
-        dev.cmd("fixture-working", "off")
-        dev.cmd("fixture-remove")
-    return out
-
-
-def scenario_limit(dev, wait_s=14):
-    """한도 문구 주입 → resumeAt 예약 → 시계 앞당김 → 재개 시각 도달"""
-    name = "3 한도 자동 재개"
-    out = []
-    dev.cmd("fixture-create")
-    try:
-        dev.cmd("log-clear")
-        r = dev.cmd("limit-inject", FIXTURE_SUB2, "5-hour limit reached ∙ resets 8:10am (UTC)")
-        out.append(check(r.get("ok"), f"{name}: 한도 문구 해석·예약", r.get("message", ""), r.get("message", "")))
-        if not r.get("ok"):
-            return out
-        at = r["payload"]["resumeAt"]
-        d = dev.dump()
-        f = folder_of(d, FIXTURE_FOLDER)
-        s3 = step_of(f, "s3")
-        task = s3["tasks"][-1] if s3 else {}
-        out.append(check(task.get("status") == "failed" and task.get("resumeAt") == at, f"{name}: 단계 s3 실패 + resumeAt 예약", str(at), str(task)))
-        out.append(check(at > d["nowMs"], f"{name}: 예약 시각이 미래", "", f"resumeAt={at} now={d['nowMs']}"))
-        dev.cmd("clock-advance", str(at - d["nowMs"] + 1000))
-        due = []
-        end = time.time() + wait_s
-        while time.time() < end and not due:
-            time.sleep(1)
-            due = events_of(dev.log(), "limit-due")
-        out.append(check(bool(due), f"{name}: 시계 앞당긴 뒤 재개 시각 도달 사건", f"{len(due)}번", "limit-due 사건 없음(주기 점검 4초)"))
-        out.append(skip(f"{name}: 실제 재개 1회 전송", "시험 세션에는 실제 AI 연결이 없어 재전송하지 않음(limit-resume 사건은 실제 연결 세션에서만)"))
-    finally:
-        dev.cmd("clock-reset")
-        dev.cmd("fixture-remove")
-    return out
-
-
-def scenario_tidy(dev):
-    """낡은 실패 기록 정리"""
-    name = "4 낡은 실패 정리"
-    out = []
-    dev.cmd("fixture-create")
-    try:
-        f = folder_of(dev.dump(), FIXTURE_FOLDER)
-        s1 = step_of(f, "s1")
-        out.append(check(s1 and len(s1["tasks"]) == 2, f"{name}: 정리 전 s1 기록 2개(실패+완료)", "", str(s1 and len(s1["tasks"]))))
-        r = dev.cmd("tidy-run")
-        out.append(check(r.get("ok") and "removed=" in r.get("message", "") and int(r["message"].split("=")[1]) >= 1, f"{name}: 정리 실행", r.get("message", ""), r.get("message", "")))
-        s1 = step_of(folder_of(dev.dump(), FIXTURE_FOLDER), "s1")
-        out.append(check(s1 and len(s1["tasks"]) == 1 and s1["status"] == "DONE", f"{name}: 정리 뒤 s1 기록 1개·완료", "", str(s1)))
-        out.append(check(bool(events_of(dev.log(), "tidy-run")), f"{name}: tidy-run 사건", "", "사건 없음"))
-    finally:
-        dev.cmd("fixture-remove")
-    return out
+def session_of(dump, sid, title=None):
+    """덤프 세션 목록에서 세션을 찾는다. fixture 는 앞 8자(`adbtest-`)가 같으므로 제목으로 먼저 구분한다."""
+    sessions = dump.get("sessions", [])
+    want_title = title or FIXTURE_TITLES.get(sid)
+    if want_title:
+        by_title = next(
+            (s for s in sessions if s.get("title") == want_title and (not sid or s.get("id") == sid[:8])),
+            None,
+        )
+        if by_title is not None:
+            return by_title
+    return next((s for s in sessions if s.get("id") == sid[:8]), None)
 
 
 def scenario_startup_window(dev):
-    """앱 시작 창: 시작 사건이 folderMain 이면 덤프에 오케 폴더가 있어야 함"""
+    """앱 시작 창: 시작 사건이 기록되어 있으면 세션/폴더 시작 상태를 확인"""
     name = "1 시작 창"
     ev = events_of(dev.log(), "startup-window")
     d = dev.dump()
@@ -206,7 +146,89 @@ def scenario_startup_window(dev):
     orch = [f for f in d.get("folders", []) if f.get("orch") and not f["mainId"].startswith("adbtest")]
     if kind == "folderMain":
         return [check(bool(orch), f"{name}: 폴더 메인창으로 시작", detail, "folderMain 으로 시작했는데 오케 폴더가 없음")]
-    return [ok(f"{name}: 세션 화면으로 시작", detail + (" (오케 폴더가 있었다면 저장된 선택이 서브가 아니었음)" if orch else ""))]
+    return [ok(f"{name}: 세션 화면으로 시작", detail)]
+
+
+def scenario_working_marks(dev):
+    """서브 응답 중에 탭·세션 작업 중 표시가 켜지고, 끝나면 내려가는지"""
+    name = "2 작업 중 표시"
+    out = []
+    dev.cmd("fixture-create")
+    try:
+        before = folder_of(dev.dump(), FIXTURE_FOLDER)
+        out.append(check(before is not None, f"{name}: 시험 폴더가 덤프에 있음", "", "fixture 폴더 없음"))
+        if before is None:
+            return out
+        out.append(check("WORKING" not in before["tabMark"], f"{name}: 쉴 때 탭 마크에 작업 중 없음", str(before["tabMark"]), str(before["tabMark"])))
+        dev.cmd("fixture-working", "on")
+        time.sleep(0.5)
+        d = dev.dump()
+        f = folder_of(d, FIXTURE_FOLDER)
+        out.append(check(f is not None and "WORKING" in f["tabMark"], f"{name}: 서브 응답 중 탭 마크 WORKING", str(f and f["tabMark"]), str(f and f["tabMark"])))
+        sub = session_of(d, FIXTURE_SUB1)
+        out.append(check(sub is not None and sub.get("badge") == "WORKING", f"{name}: 서브1 마크 WORKING", "", str(sub and sub.get("badge"))))
+        dev.cmd("fixture-working", "off")
+        time.sleep(0.5)
+        d2 = dev.dump()
+        f2 = folder_of(d2, FIXTURE_FOLDER)
+        sub2 = session_of(d2, FIXTURE_SUB1)
+        out.append(check(f2 is not None and "WORKING" not in f2["tabMark"], f"{name}: 응답 종료 후 탭 마크 해제", "", str(f2 and f2["tabMark"])))
+        out.append(check(sub2 is not None and sub2.get("badge") != "WORKING", f"{name}: 응답 종료 후 서브1 마크 해제", str(sub2 and sub2.get("badge")), str(sub2 and sub2.get("badge"))))
+    finally:
+        dev.cmd("fixture-working", "off")
+        dev.cmd("fixture-remove")
+    return out
+
+
+def scenario_session_switch(dev):
+    """임시 세션 생성·전환·삭제 후 원래 활성 세션으로 복귀하는지"""
+    name = "3 세션 전환·정리"
+    out = []
+    before = dev.dump()
+    orig_id = (before.get("window") or {}).get("activeSessionId", "")
+    dev.cmd("fixture-create")
+    try:
+        r_open = dev.cmd("open-session", FIXTURE_SUB1)
+        out.append(check(r_open.get("ok"), f"{name}: 시험 세션 열기", r_open.get("message", ""), r_open.get("message", "")))
+        time.sleep(0.3)
+        opened = dev.dump()
+        cur_id = (opened.get("window") or {}).get("activeSessionId", "")
+        out.append(check(cur_id == FIXTURE_SUB1[:8], f"{name}: 활성 세션이 시험 세션으로 바뀜", cur_id, cur_id))
+        r_rm = dev.cmd("fixture-remove")
+        out.append(check(r_rm.get("ok"), f"{name}: 시험 세션 삭제", r_rm.get("message", ""), r_rm.get("message", "")))
+        time.sleep(0.3)
+        after = dev.dump()
+        left = [s for s in after.get("sessions", []) if s.get("id", "").startswith("adbtest")]
+        after_id = (after.get("window") or {}).get("activeSessionId", "")
+        out.append(check(not left, f"{name}: 삭제 뒤 시험 세션 잔존 없음", "0개", f"{len(left)}개 남음"))
+        out.append(check(not after_id.startswith("adbtest"), f"{name}: 삭제 뒤 활성 세션 복귀", after_id, after_id))
+    finally:
+        dev.cmd("fixture-remove")
+        if orig_id and len(orig_id) >= 4 and not orig_id.startswith("adbtest"):
+            dev.cmd("open-session", orig_id)
+    return out
+
+
+def scenario_diag_v2(dev):
+    """진단 명령(ping·v2-status·시계 오프셋)이 정상 응답하는지"""
+    name = "4 오케 v2·진단 명령"
+    out = []
+    r_ping = dev.cmd("ping")
+    out.append(check(r_ping.get("ok") and r_ping.get("message") == "pong", f"{name}: ping 응답", r_ping.get("message", ""), str(r_ping)))
+    r_v2 = dev.cmd("v2-status")
+    out.append(check(r_v2.get("ok"), f"{name}: v2-status 조회", r_v2.get("message", "")[:80], str(r_v2)))
+    try:
+        r_adv = dev.cmd("clock-advance", "5000")
+        out.append(check(r_adv.get("ok"), f"{name}: 시계 앞당기기", r_adv.get("message", ""), str(r_adv)))
+        d_adv = dev.dump()
+        out.append(check(d_adv.get("clockOffsetMs", 0) >= 5000, f"{name}: 덤프에 시계 오프셋 반영", str(d_adv.get("clockOffsetMs")), str(d_adv.get("clockOffsetMs"))))
+        r_rst = dev.cmd("clock-reset")
+        out.append(check(r_rst.get("ok"), f"{name}: 시계 초기화", r_rst.get("message", ""), str(r_rst)))
+        d_rst = dev.dump()
+        out.append(check(d_rst.get("clockOffsetMs", -1) == 0, f"{name}: 시계 오프셋 0 복귀", "0", str(d_rst.get("clockOffsetMs"))))
+    finally:
+        dev.cmd("clock-reset")
+    return out
 
 
 def scenario_crash(dev):
@@ -218,28 +240,32 @@ def scenario_crash(dev):
     return [check(not found, f"{name}: 앱 크래시·ANR 없음", "", "; ".join(f"{k}: {l}" for k, l in found[:3]))]
 
 
-def scenario_bridge(dev):
-    """브리지·접근성 서버 상태"""
-    name = "6 브리지·접근성"
-    out = []
-    for label, port, path in (("브리지 8765", 8765, "/health"), ("접근성 8766", 8766, "/")):
-        code = dev.http(port, path)
-        out.append(check(code == 200, f"{name}: {label}", str(code), str(code)))
-    bad = dev.http(8765, "/health", {"Origin": "http://evil.example"})
-    out.append(check(bad in (401, 403), f"{name}: 다른 Origin 요청 거부", str(bad), str(bad)))
-    return out
+def scenario_accessibility(dev):
+    """접근성 서버(127.0.0.1:8766) 상태 확인. 꺼져 있으면 건너뜀"""
+    name = "6 접근성 서버"
+    code = dev.http(8766, "/")
+    if code == 0:
+        return [skip(f"{name}: 접근성 8766", "접근성 서비스가 꺼져 있음")]
+    return [check(code == 200, f"{name}: 접근성 8766", str(code), str(code))]
 
 
 def scenario_screen(dev):
     """(--allow-screen) 현재 화면을 읽기만 함: 앱이 앞에 있는지. 입력 주입은 하지 않음"""
-    xml = dev.adb("exec-out", "uiautomator", "dump", "/dev/tty")
+    tmp = "/data/local/tmp/mbta_selftest_ui.xml"
+    dev.adb("shell", f"uiautomator dump {tmp} >/dev/null 2>&1")
+    xml = dev.adb("exec-out", "cat", tmp)
+    dev.adb("shell", f"rm -f {tmp}")
     front = f'package="{PKG}"' in xml
     return [ok("7 화면 읽기: 앱이 앞에 있음") if front else skip("7 화면 읽기", "앱이 앞에 없음(다른 앱이 보이는 중)")]
 
 
 SCENARIOS = {
-    "1": scenario_startup_window, "2": scenario_working_marks, "3": scenario_limit,
-    "4": scenario_tidy, "5": scenario_crash, "6": scenario_bridge,
+    "1": scenario_startup_window,
+    "2": scenario_working_marks,
+    "3": scenario_session_switch,
+    "4": scenario_diag_v2,
+    "5": scenario_crash,
+    "6": scenario_accessibility,
 }
 
 
@@ -305,15 +331,32 @@ class Device:
             return 0
 
 
+def _connected_devices():
+    try:
+        r = subprocess.run(["adb", "devices"], capture_output=True, text=True, timeout=10)
+    except OSError:
+        return []
+    return parse_adb_devices(r.stdout)
+
+
 def connect(serial):
     if serial:
         return serial
     if os.environ.get("ANDROID_SERIAL"):
         return os.environ["ANDROID_SERIAL"]
-    r = subprocess.run([sys.executable, "-I", ADB_CONNECT], capture_output=True, text=True, timeout=180)
-    if r.returncode != 0:
-        sys.exit(f"adb 연결 실패(종료코드 {r.returncode}): {r.stdout.strip() or r.stderr.strip()}")
-    return r.stdout.strip().splitlines()[-1]
+    devs = _connected_devices()
+    if devs:
+        return devs[0]
+    if os.path.exists(ADB_CONNECT):
+        r = subprocess.run([sys.executable, "-I", ADB_CONNECT], capture_output=True, text=True, timeout=180)
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip().splitlines()[-1]
+    if os.path.exists(MBTA_CHECK):
+        subprocess.run(["bash", MBTA_CHECK], capture_output=True, text=True, timeout=60)
+        devs = _connected_devices()
+        if devs:
+            return devs[0]
+    sys.exit("adb 연결된 기기가 없음. --device <시리얼> 또는 ANDROID_SERIAL 로 지정하세요")
 
 
 def main(argv=None):

@@ -5,6 +5,9 @@ import android.util.TypedValue
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.inputmethod.InputMethodManager
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -28,20 +31,24 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -58,11 +65,13 @@ import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.mbta.app.data.AppPrefs
 import com.mbta.app.terminal.TerminalBootstrap
 import com.mbta.app.terminal.TerminalManager
 import com.termux.terminal.TerminalSession
@@ -99,10 +108,43 @@ fun TerminalScreen(
     var installProgress by remember { mutableFloatStateOf(0f) }
     var installError by remember { mutableStateOf<String?>(null) }
 
-    var fontSizeSp by remember { mutableFloatStateOf(13f) }
+    var fontSizeSp by remember { mutableFloatStateOf(AppPrefs.getTerminalFontSizeSp(context)) }
     var ctrlSticky by remember { mutableStateOf(false) }
     var altSticky by remember { mutableStateOf(false) }
+    var shiftSticky by remember { mutableStateOf(false) }
     var terminalViewRef by remember { mutableStateOf<TerminalView?>(null) }
+    var uploadingFile by remember { mutableStateOf(false) }
+    var sessionPendingClose by remember { mutableStateOf<TerminalSession?>(null) }
+
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty() || uploadingFile) return@rememberLauncherForActivityResult
+        uploadingFile = true
+        scope.launch {
+            try {
+                val res = TerminalManager.saveUrisToUploads(context, uris)
+                if (res.paths.isNotEmpty()) {
+                    TerminalManager.sendText(res.paths.joinToString(" ") + " ")
+                    terminalViewRef?.requestFocus()
+                }
+                val notice = buildString {
+                    if (res.paths.isNotEmpty()) append("파일 ${res.paths.size}개 경로를 입력했습니다.")
+                    if (res.skippedLarge > 0) {
+                        if (isNotEmpty()) append(" ")
+                        append("25MB 초과 ${res.skippedLarge}개 제외")
+                    }
+                    if (res.failed > 0) {
+                        if (isNotEmpty()) append(" ")
+                        append("${res.failed}개 읽기 실패")
+                    }
+                }
+                if (notice.isNotBlank()) {
+                    Toast.makeText(context, notice, Toast.LENGTH_SHORT).show()
+                }
+            } finally {
+                uploadingFile = false
+            }
+        }
+    }
 
     // 설정 화면에서 '모든 파일 접근 허용' 후 돌아오면 즉시 반영
     DisposableEffect(lifecycleOwner) {
@@ -165,17 +207,18 @@ fun TerminalScreen(
         Modifier.fillMaxSize().background(TerminalBg).statusBarsPadding().navigationBarsPadding().imePadding()
     }
     Column(modifier = rootMod) {
-        // 상단 바: 뒤로가기 · 탭 목록 · 새 탭 · 저장소 권한 / /sdcard · 글자 크기
+        // 상단 바: 뒤로가기 · 탭 목록 · 새 탭 · 저장소 권한 배지
+        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(TerminalBarBg)
-                .padding(horizontal = 6.dp, vertical = 4.dp),
+                .padding(horizontal = 6.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             if (!embedded) {
-                IconButton(onClick = onBack, modifier = Modifier.size(32.dp)) {
+                IconButton(onClick = onBack, modifier = Modifier.size(28.dp)) {
                     Icon(
                         Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "채팅으로 돌아가기",
@@ -209,7 +252,7 @@ fun TerminalScreen(
                             border = if (selected) BorderStroke(1.dp, TerminalBorder) else null
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
@@ -222,12 +265,7 @@ fun TerminalScreen(
                                 )
                                 if (TerminalManager.sessions.size > 1 || !running) {
                                     Surface(
-                                        onClick = {
-                                            TerminalManager.closeSession(idx)
-                                            if (TerminalManager.sessions.isEmpty()) {
-                                                TerminalManager.createSession(context)
-                                            }
-                                        },
+                                        onClick = { sessionPendingClose = sess },
                                         color = Color.Transparent,
                                         modifier = Modifier.size(16.dp)
                                     ) {
@@ -249,14 +287,14 @@ fun TerminalScreen(
                         onClick = { TerminalManager.createSession(context) },
                         shape = RoundedCornerShape(6.dp),
                         color = Color.Transparent,
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier.size(24.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 Icons.Default.Add,
                                 contentDescription = "새 터미널",
                                 tint = Color(0xFF8B949E),
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(15.dp)
                             )
                         }
                     }
@@ -271,7 +309,7 @@ fun TerminalScreen(
                 )
             }
 
-            // 저장소 권한 배지 또는 /sdcard 바로가기
+            // 저장소 권한 배지
             if (!hasStorage) {
                 Surface(
                     onClick = { TerminalBootstrap.openAllFilesAccessSettings(context) },
@@ -284,48 +322,11 @@ fun TerminalScreen(
                         color = Color(0xFFF2CC60),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                     )
                 }
-            } else if (installed) {
-                Surface(
-                    onClick = { TerminalManager.sendText("cd /sdcard && ls\n") },
-                    shape = RoundedCornerShape(6.dp),
-                    color = TerminalKeyBg,
-                    border = BorderStroke(1.dp, TerminalBorder)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.Folder,
-                            contentDescription = "/sdcard 이동",
-                            tint = Color(0xFF58A6FF),
-                            modifier = Modifier.size(12.dp)
-                        )
-                        Text(
-                            text = "/sdcard",
-                            color = Color(0xFFC9D1D9),
-                            fontSize = 10.sp,
-                            fontFamily = FontFamily.Monospace
-                        )
-                    }
-                }
             }
-
-            if (installed) {
-                // 폰트 크기 조절
-                SmallHeaderBtn("A-") {
-                    fontSizeSp = (fontSizeSp - 1f).coerceIn(9f, 24f)
-                    applyTextSize(terminalViewRef, fontSizeSp)
-                }
-                SmallHeaderBtn("A+") {
-                    fontSizeSp = (fontSizeSp + 1f).coerceIn(9f, 24f)
-                    applyTextSize(terminalViewRef, fontSizeSp)
-                }
-            }
+        }
         }
         HorizontalDivider(color = TerminalBorder)
 
@@ -457,11 +458,21 @@ fun TerminalScreen(
                             keepScreenOn = true
                             isFocusable = true
                             isFocusableInTouchMode = true
+                            setOnTouchListener { v, event ->
+                                when (event.actionMasked) {
+                                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
+                                        v.parent?.requestDisallowInterceptTouchEvent(true)
+                                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                                        v.parent?.requestDisallowInterceptTouchEvent(false)
+                                }
+                                false
+                            }
                             setTerminalViewClient(object : TerminalViewClient {
                                 override fun onScale(scale: Float): Float {
                                     if (scale < 0.9f || scale > 1.1f) {
-                                        val next = (fontSizeSp * scale).coerceIn(9f, 24f)
+                                        val next = TerminalManager.clampFontSizeSp(fontSizeSp * scale)
                                         fontSizeSp = next
+                                        AppPrefs.setTerminalFontSizeSp(ctx, next)
                                         applyTextSize(this@apply, next)
                                         return 1.0f
                                     }
@@ -488,6 +499,18 @@ fun TerminalScreen(
                                         }
                                         return true
                                     }
+                                    if (topRow < 0 && keyCode in setOf(
+                                            KeyEvent.KEYCODE_ENTER,
+                                            KeyEvent.KEYCODE_DEL,
+                                            KeyEvent.KEYCODE_DPAD_UP,
+                                            KeyEvent.KEYCODE_DPAD_DOWN,
+                                            KeyEvent.KEYCODE_DPAD_LEFT,
+                                            KeyEvent.KEYCODE_DPAD_RIGHT
+                                        )
+                                    ) {
+                                        topRow = 0
+                                        invalidate()
+                                    }
                                     return false
                                 }
 
@@ -510,10 +533,20 @@ fun TerminalScreen(
                                     return v
                                 }
 
-                                override fun readShiftKey(): Boolean = false
+                                override fun readShiftKey(): Boolean {
+                                    val v = shiftSticky
+                                    if (v) shiftSticky = false
+                                    return v
+                                }
                                 override fun readFnKey(): Boolean = false
 
-                                override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession): Boolean = false
+                                override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession): Boolean {
+                                    if (topRow < 0) {
+                                        topRow = 0
+                                        invalidate()
+                                    }
+                                    return false
+                                }
                                 override fun onEmulatorSet() {}
                                 override fun logError(tag: String?, message: String?) {}
                                 override fun logWarn(tag: String?, message: String?) {}
@@ -523,7 +556,11 @@ fun TerminalScreen(
                                 override fun logStackTraceWithMessage(tag: String?, message: String?, e: Exception?) {}
                                 override fun logStackTrace(tag: String?, e: Exception?) {}
                             })
+                            // TerminalView.setTypeface()는 mRenderer.mTextSize를 읽으므로 반드시 applyTextSize()로 mRenderer를 먼저 초기화해야 한다.
                             applyTextSize(this, fontSizeSp)
+                            if (mRenderer != null) {
+                                setTypeface(TerminalManager.loadTerminalTypeface(ctx))
+                            }
                             terminalViewRef = this
                             TerminalManager.attachView(this)
                             requestFocus()
@@ -533,11 +570,14 @@ fun TerminalScreen(
                         terminalViewRef = view
                         if (view.mRenderer == null) {
                             applyTextSize(view, fontSizeSp)
+                            if (view.mRenderer != null) {
+                                view.setTypeface(TerminalManager.loadTerminalTypeface(context))
+                            }
                         }
                         if (activeSession != null && view.currentSession !== activeSession) {
                             view.attachSession(activeSession)
+                            view.onScreenUpdated()
                         }
-                        view.onScreenUpdated()
                     }
                 )
 
@@ -568,32 +608,107 @@ fun TerminalScreen(
 
             HorizontalDivider(color = TerminalBorder)
 
-            // 하단 보조 키 바 (ESC / TAB / CTRL / ALT / 기호 / 방향키 / 붙여넣기)
+            // 하단 보조 키 바 (맨 왼쪽 고정 파일첨부 버튼 + ESC / TAB / CTRL / ALT / SHIFT / 방향키 / ENTER)
+            val sendExtra: (String) -> Unit = { key ->
+                val seq = TerminalManager.extraKeySequence(
+                    key = key,
+                    ctrl = ctrlSticky,
+                    alt = altSticky,
+                    shift = shiftSticky
+                )
+                if (ctrlSticky) ctrlSticky = false
+                if (altSticky) altSticky = false
+                if (shiftSticky) shiftSticky = false
+                if (seq.isNotEmpty()) TerminalManager.sendText(seq)
+            }
+            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(TerminalBarBg)
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 6.dp, vertical = 5.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                ExtraKey("ESC") { TerminalManager.sendText("\u001B") }
-                ExtraKey("TAB") { TerminalManager.sendText("\t") }
-                ExtraKey("CTRL", active = ctrlSticky) { ctrlSticky = !ctrlSticky }
-                ExtraKey("ALT", active = altSticky) { altSticky = !altSticky }
-                ExtraKey("Ctrl+C") { TerminalManager.sendText("\u0003") }
-                ExtraKey("/") { TerminalManager.sendText("/") }
-                ExtraKey("-") { TerminalManager.sendText("-") }
-                ExtraKey("|") { TerminalManager.sendText("|") }
-                ExtraKey("~") { TerminalManager.sendText("~") }
-                ExtraKey("←") { TerminalManager.sendText("\u001B[D") }
-                ExtraKey("↓") { TerminalManager.sendText("\u001B[B") }
-                ExtraKey("↑") { TerminalManager.sendText("\u001B[A") }
-                ExtraKey("→") { TerminalManager.sendText("\u001B[C") }
-                ExtraKey("붙여넣기") { TerminalManager.pasteFromClipboard(context) }
+                Surface(
+                    onClick = { if (!uploadingFile) filePicker.launch(arrayOf("*/*")) },
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (uploadingFile) TerminalKeyActiveBg else TerminalKeyBg,
+                    border = BorderStroke(1.dp, if (uploadingFile) Color(0xFF58A6FF) else TerminalBorder)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .height(28.dp)
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AttachFile,
+                            contentDescription = "파일 첨부",
+                            tint = if (uploadingFile) Color.White else Color(0xFF58A6FF),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ExtraKey("ESC") { sendExtra("ESC") }
+                    ExtraKey("TAB") { sendExtra("TAB") }
+                    ExtraKey("CTRL", active = ctrlSticky) { ctrlSticky = !ctrlSticky }
+                    ExtraKey("ALT", active = altSticky) { altSticky = !altSticky }
+                    ExtraKey("SHIFT", active = shiftSticky) { shiftSticky = !shiftSticky }
+                    ExtraKey("←") { sendExtra("LEFT") }
+                    ExtraKey("↓") { sendExtra("DOWN") }
+                    ExtraKey("↑") { sendExtra("UP") }
+                    ExtraKey("→") { sendExtra("RIGHT") }
+                    ExtraKey("ENTER") { sendExtra("ENTER") }
+                }
+            }
             }
         }
+    }
+
+    val closeTarget = sessionPendingClose
+    if (closeTarget != null) {
+        val targetIdx = TerminalManager.sessions.indexOf(closeTarget)
+        val targetTitle = closeTarget.title?.takeIf { it.isNotBlank() }
+            ?: closeTarget.mSessionName?.takeIf { it.isNotBlank() }
+            ?: if (targetIdx >= 0) "터미널 ${targetIdx + 1}" else "터미널"
+        val targetRunning = closeTarget.isRunning
+        AlertDialog(
+            onDismissRequest = { sessionPendingClose = null },
+            title = { Text("터미널 닫기") },
+            text = {
+                Text(
+                    if (targetRunning) "'$targetTitle' 터미널을 닫으시겠습니까?\n실행 중인 작업이 종료됩니다."
+                    else "'$targetTitle' 터미널 탭을 닫으시겠습니까?"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val idx = TerminalManager.sessions.indexOf(closeTarget)
+                    if (idx >= 0) {
+                        TerminalManager.closeSession(idx)
+                        if (TerminalManager.sessions.isEmpty()) {
+                            TerminalManager.createSession(context)
+                        }
+                    }
+                    sessionPendingClose = null
+                }) {
+                    Text("닫기", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { sessionPendingClose = null }) {
+                    Text("취소")
+                }
+            }
+        )
     }
 }
 
@@ -605,24 +720,6 @@ private fun applyTextSize(view: TerminalView?, sp: Float) {
         view.resources.displayMetrics
     ).roundToInt().coerceAtLeast(16)
     view.setTextSize(px)
-}
-
-@Composable
-private fun SmallHeaderBtn(label: String, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(5.dp),
-        color = TerminalKeyBg,
-        border = BorderStroke(1.dp, TerminalBorder)
-    ) {
-        Text(
-            text = label,
-            color = Color(0xFFC9D1D9),
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-        )
-    }
 }
 
 @Composable
@@ -639,8 +736,8 @@ private fun ExtraKey(
     ) {
         Box(
             modifier = Modifier
-                .height(30.dp)
-                .padding(horizontal = 9.dp),
+                .height(28.dp)
+                .padding(horizontal = 8.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(

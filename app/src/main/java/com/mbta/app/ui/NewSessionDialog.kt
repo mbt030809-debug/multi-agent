@@ -133,12 +133,11 @@ internal fun NewSessionDialog(
     onPickExisting: (AiConnection, com.mbta.app.model.ExternalSessionItem) -> Unit = { _, _ -> },
     /** 세션 전달로 열면 열린 세션 / 새 세션 탭과 전달 방식이 붙음 */
     transfer: TransferUi? = null,
-    onCreate: (title: String, connectionId: String, customWorkDir: String, geminiTask: Boolean, isOrch: Boolean) -> Unit
+    onCreate: (title: String, connectionId: String, customWorkDir: String, geminiTask: Boolean) -> Unit
 ) {
     var title by remember { mutableStateOf("세션 $defaultIndex") }
     var selectedConnId by remember { mutableStateOf(enabledConnections.firstOrNull()?.id) }
     val mainConn = enabledConnections.find { it.id == selectedConnId }
-    var isOrchMode by remember { mutableStateOf(false) }
     var pickerConn by remember { mutableStateOf<AiConnection?>(null) }
     var selectedExisting by remember { mutableStateOf<Pair<AiConnection, com.mbta.app.model.ExternalSessionItem>?>(null) }
     var openTab by remember { mutableStateOf(transfer?.openTargets?.isNotEmpty() == true) }
@@ -164,40 +163,10 @@ internal fun NewSessionDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 } else {
-                    if (transfer == null) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            FilterChip(
-                                selected = !isOrchMode,
-                                onClick = { isOrchMode = false },
-                                label = { Text("단일 세션", fontSize = 12.sp) },
-                                modifier = Modifier.weight(1f)
-                            )
-                            FilterChip(
-                                selected = isOrchMode,
-                                onClick = {
-                                    isOrchMode = true
-                                    selectedExisting = null
-                                    pickerConn = null
-                                },
-                                label = { Text("오케 세션", fontSize = 12.sp) },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        if (isOrchMode) {
-                            Text(
-                                text = "선택한 폴더의 오케(팀장·워커·라우터) 메인 세션을 만듭니다.",
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
                     OutlinedTextField(
                         value = title,
                         onValueChange = { title = it },
-                        label = { Text(if (isOrchMode) "오케 세션 이름 (선택)" else "세션 이름") },
+                        label = { Text("세션 이름") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -334,17 +303,10 @@ internal fun NewSessionDialog(
                         }
                         if (geminiTask) Text("태스크 모드에서는 보내기·답 읽기가 안 맞을 수 있어요", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    if (isOrchMode || offersBridgeDir) {
+                    if (offersBridgeDir) {
                         WorkDirField(
                             value = bridgeWorkDir,
                             onValueChange = { bridgeWorkDir = it }
-                        )
-                    }
-                    if (isOrchMode && bridgeWorkDir.isBlank()) {
-                        Text(
-                            text = "오케 세션은 작업 폴더를 선택해야 생성할 수 있습니다.",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.error
                         )
                     }
 
@@ -362,9 +324,8 @@ internal fun NewSessionDialog(
         selectedConnId?.let { id ->
                 onCreate(
                     title.trim().ifEmpty { "세션 $defaultIndex" }, id,
-                    if (isOrchMode || offersBridgeDir) bridgeWorkDir else "",
-                    !isOrchMode && offersGeminiTask && geminiTask,
-                    transfer == null && isOrchMode
+                    if (offersBridgeDir) bridgeWorkDir else "",
+                    offersGeminiTask && geminiTask
                 )
         }
     }
@@ -381,16 +342,12 @@ internal fun NewSessionDialog(
                 }
             } else {
                 Button(
-                    enabled = if (isOrchMode) {
-                        selectedConnId != null && bridgeWorkDir.isNotBlank()
-                    } else {
-                        selectedExisting != null || selectedConnId != null
-                    },
+                    enabled = selectedExisting != null || selectedConnId != null,
                     onClick = {
                         val picked = selectedExisting
-                        if (!isOrchMode && picked != null) {
+                        if (picked != null) {
                             onPickExisting(picked.first, picked.second)
-                        } else if (!isOrchMode && offersBridgeDir && bridgeWorkDir.isBlank()) {
+                        } else if (offersBridgeDir && bridgeWorkDir.isBlank()) {
                             showEmptyDirWarning = true
                         } else {
                             doCreate()

@@ -255,7 +255,7 @@ class OrchRuntimePhase3Test {
             val regular = AgentSession(id = "s1", title = "일반", isFolderMain = false)
 
             assertTrue("폴더 메인 수락", engine.accepts(folderMain))
-            assertTrue("일반 세션은 v2 대상 아님", !engine.accepts(regular))
+            assertTrue("일반 세션도 v2 수락", engine.accepts(regular))
             assertEquals(null, engine.statusSummary("fm1"))
             assertEquals(null, engine.overallStatusSummary())
         } finally {

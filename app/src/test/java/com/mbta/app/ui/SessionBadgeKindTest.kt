@@ -1,6 +1,10 @@
 package com.mbta.app.ui
 
+import com.mbta.app.model.ChatMessage
+import com.mbta.app.model.MessageRole
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SessionBadgeKindTest {
@@ -35,5 +39,28 @@ class SessionBadgeKindTest {
         assertEquals(SessionBadgeKind.QUESTION, laneBadgeKind("WAITING_USER"))
         assertEquals(SessionBadgeKind.QUESTION, laneBadgeKind("WAITING_APPROVAL"))
         assertEquals(SessionBadgeKind.IDLE, laneBadgeKind("QUEUED"))
+    }
+
+    @Test
+    fun `완료된 CLI 답의 작업 진행 로그는 백그라운드 진행 중으로 오판하지 않는다`() {
+        val completedWithLog = ChatMessage(
+            id = "msg_1",
+            role = MessageRole.ASSISTANT,
+            content = "수정을 마쳤습니다.\n\n⏳ 작업 진행 로그:\nedit_file(MainScreen.kt)",
+            inputTokens = 1200L,
+            outputTokens = 300L
+        )
+        val completedNoTokens = completedWithLog.copy(inputTokens = 0L, outputTokens = 0L)
+        val pureBgProgress = ChatMessage(
+            id = "log_1",
+            role = MessageRole.ASSISTANT,
+            content = "⏳ 작업 진행 로그:\n🔄 백그라운드 실행 중: run_command(test)"
+        )
+        val errorProgress = pureBgProgress.copy(isError = true)
+
+        assertFalse(isBackgroundProgressMessage(completedWithLog))
+        assertFalse(isBackgroundProgressMessage(completedNoTokens))
+        assertTrue(isBackgroundProgressMessage(pureBgProgress))
+        assertFalse(isBackgroundProgressMessage(errorProgress))
     }
 }

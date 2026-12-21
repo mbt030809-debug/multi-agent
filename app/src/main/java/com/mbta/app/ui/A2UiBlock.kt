@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -125,8 +126,7 @@ internal fun A2UiBlock(
 ) {
     val surface = remember(rawJson) { A2UiParser.parse(rawJson) }
 
-    DisableSelection {
-        if (surface == null) {
+    if (surface == null) {
             var showErrorRaw by remember(rawJson) { mutableStateOf(false) }
             Surface(
                 shape = RoundedCornerShape(8.dp),
@@ -137,12 +137,14 @@ internal fun A2UiBlock(
                     .clickable { showErrorRaw = !showErrorRaw }
             ) {
                 Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = if (showErrorRaw) "A2UI (JSON 형식 오류 — 탭하여 접기)" else "A2UI (불러오는 중 또는 형식 오류 — 탭하여 원문 보기)",
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
-                    )
+                    DisableSelection {
+                        Text(
+                            text = if (showErrorRaw) "A2UI (JSON 형식 오류 — 탭하여 접기)" else "A2UI (불러오는 중 또는 형식 오류 — 탭하여 원문 보기)",
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                        )
+                    }
                     if (showErrorRaw) {
                         Text(
                             text = rawJson.take(400),
@@ -153,7 +155,7 @@ internal fun A2UiBlock(
                     }
                 }
             }
-            return@DisableSelection
+            return
         }
 
         val dataModel = remember(rawJson) {
@@ -206,24 +208,25 @@ internal fun A2UiBlock(
                 )
                 }
 
-                if (lastActionLabel != null) {
+                DisableSelection {
+                    if (lastActionLabel != null) {
+                        Text(
+                            text = "✓ 전송됨",
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
                     Text(
-                        text = "✓ 전송됨",
-                        fontSize = 10.sp,
-                        color = MaterialTheme.colorScheme.primary
+                        text = "A2UI",
+                        fontSize = 7.sp,
+                        lineHeight = 8.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+                        modifier = Modifier.align(Alignment.End)
                     )
                 }
-
-                Text(
-                    text = "A2UI",
-                    fontSize = 7.sp,
-                    lineHeight = 8.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
-                    modifier = Modifier.align(Alignment.End)
-                )
             }
-        }
     }
 
 /** 마지막으로 누른 질문 선택지를 데이터 모델에 두는 키. 경로(/...)로는 만들 수 없어 AI 값과 겹치지 않는다. */
@@ -368,22 +371,24 @@ private fun A2UiNode(
                 comp.action?.let(onFireAction)
                 Unit
             }
-            when (A2UiParser.buttonVariant(comp.action, comp.variant, dataModel[ASK_PICKED_KEY])) {
-                "borderless", "text" -> TextButton(
-                    onClick = onClick,
-                    enabled = usable,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                ) { Text(labelText, fontSize = (12f * fontScale).sp) }
-                "secondary", "outlined" -> OutlinedButton(
-                    onClick = onClick,
-                    enabled = usable,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                ) { Text(labelText, fontSize = (12f * fontScale).sp) }
-                else -> Button(
-                    onClick = onClick,
-                    enabled = usable,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-                ) { Text(labelText, fontSize = (12f * fontScale).sp) }
+            DisableSelection {
+                when (A2UiParser.buttonVariant(comp.action, comp.variant, dataModel[ASK_PICKED_KEY])) {
+                    "borderless", "text" -> TextButton(
+                        onClick = onClick,
+                        enabled = usable,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) { Text(labelText, fontSize = (12f * fontScale).sp) }
+                    "secondary", "outlined" -> OutlinedButton(
+                        onClick = onClick,
+                        enabled = usable,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) { Text(labelText, fontSize = (12f * fontScale).sp) }
+                    else -> Button(
+                        onClick = onClick,
+                        enabled = usable,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                    ) { Text(labelText, fontSize = (12f * fontScale).sp) }
+                }
             }
         }
 
@@ -393,16 +398,18 @@ private fun A2UiNode(
             val isPassword = comp.variant.equals("obscured", ignoreCase = true)
             val isNumber = comp.variant.equals("number", ignoreCase = true)
             val isMultiline = comp.variant.equals("longText", ignoreCase = true)
-            OutlinedTextField(
-                value = cur,
-                onValueChange = { onWrite(comp.value, it) },
-                label = if (lbl.isNotBlank()) ({ Text(lbl, fontSize = (11.5f * fontScale).sp) }) else null,
-                singleLine = !isMultiline,
-                maxLines = if (isMultiline) 4 else 1,
-                visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
-                keyboardOptions = if (isNumber) KeyboardOptions(keyboardType = KeyboardType.Number) else KeyboardOptions.Default,
-                modifier = Modifier.fillMaxWidth()
-            )
+            DisableSelection {
+                OutlinedTextField(
+                    value = cur,
+                    onValueChange = { onWrite(comp.value, it) },
+                    label = if (lbl.isNotBlank()) ({ Text(lbl, fontSize = (11.5f * fontScale).sp) }) else null,
+                    singleLine = !isMultiline,
+                    maxLines = if (isMultiline) 4 else 1,
+                    visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
+                    keyboardOptions = if (isNumber) KeyboardOptions(keyboardType = KeyboardType.Number) else KeyboardOptions.Default,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
 
         "CheckBox" -> {
@@ -462,25 +469,27 @@ private fun A2UiNode(
                 if (lbl.isNotBlank()) {
                     Text(lbl, fontSize = (11.5f * fontScale).sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    for (opt in comp.options) {
-                        val optLabel = A2UiParser.resolveString(opt.label, dataModel)
-                        val isSel = opt.value in selectedSet
-                        FilterChip(
-                            selected = isSel,
-                            onClick = {
-                                if (multi) {
-                                    val next = if (isSel) selectedSet - opt.value else selectedSet + opt.value
-                                    onWrite(comp.value, next.toList())
-                                } else {
-                                    onWrite(comp.value, listOf(opt.value))
-                                }
-                            },
-                            label = { Text(optLabel, fontSize = (11.5f * fontScale).sp) }
-                        )
+                DisableSelection {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        for (opt in comp.options) {
+                            val optLabel = A2UiParser.resolveString(opt.label, dataModel)
+                            val isSel = opt.value in selectedSet
+                            FilterChip(
+                                selected = isSel,
+                                onClick = {
+                                    if (multi) {
+                                        val next = if (isSel) selectedSet - opt.value else selectedSet + opt.value
+                                        onWrite(comp.value, next.toList())
+                                    } else {
+                                        onWrite(comp.value, listOf(opt.value))
+                                    }
+                                },
+                                label = { Text(optLabel, fontSize = (11.5f * fontScale).sp) }
+                            )
+                        }
                     }
                 }
             }
@@ -491,14 +500,16 @@ private fun A2UiNode(
                 var selectedIdx by remember(comp.id) { mutableIntStateOf(0) }
                 val safeIdx = selectedIdx.coerceIn(0, comp.tabs.lastIndex)
                 Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TabRow(selectedTabIndex = safeIdx) {
-                        comp.tabs.forEachIndexed { idx, tab ->
-                            val title = A2UiParser.resolveString(tab.title, dataModel)
-                            Tab(
-                                selected = safeIdx == idx,
-                                onClick = { selectedIdx = idx },
-                                text = { Text(title, fontSize = (11.5f * fontScale).sp) }
-                            )
+                    DisableSelection {
+                        TabRow(selectedTabIndex = safeIdx) {
+                            comp.tabs.forEachIndexed { idx, tab ->
+                                val title = A2UiParser.resolveString(tab.title, dataModel)
+                                Tab(
+                                    selected = safeIdx == idx,
+                                    onClick = { selectedIdx = idx },
+                                    text = { Text(title, fontSize = (11.5f * fontScale).sp) }
+                                )
+                            }
                         }
                     }
                     A2UiNode(surface, comp.tabs[safeIdx].child, dataModel, fontScale, depth + 1, onWrite, onFireAction)
@@ -546,25 +557,27 @@ private fun A2UiNode(
             val triggerId = comp.entryPointChild
             val bodyId = comp.contentChild ?: comp.child
             val triggerButton = triggerId?.let { surface.components[it] }?.takeIf { it.type == "Button" }
-            if (triggerButton != null) {
-                // 버튼이 누름을 가져가 창이 안 열리므로 같은 글의 버튼을 대신 그림
-                OutlinedButton(onClick = { open = true }) {
-                    Text(buttonLabel(surface, triggerButton, dataModel), fontSize = (12f * fontScale).sp)
-                }
-            } else if (triggerId != null) {
-                Box(modifier = Modifier.clickable { open = true }) {
-                    val triggerComp = surface.components[triggerId]
-                    if (triggerComp != null && triggerComp.type == "Text") {
-                        OutlinedButton(onClick = { open = true }) {
-                            Text(A2UiParser.resolveString(triggerComp.text, dataModel), fontSize = (12f * fontScale).sp)
-                        }
-                    } else {
-                        A2UiNode(surface, triggerId, dataModel, fontScale, depth + 1, onWrite, onFireAction)
+            DisableSelection {
+                if (triggerButton != null) {
+                    // 버튼이 누름을 가져가 창이 안 열리므로 같은 글의 버튼을 대신 그림
+                    OutlinedButton(onClick = { open = true }) {
+                        Text(buttonLabel(surface, triggerButton, dataModel), fontSize = (12f * fontScale).sp)
                     }
-                }
-            } else {
-                OutlinedButton(onClick = { open = true }) {
-                    Text(A2UiParser.resolveString(comp.label, dataModel).ifBlank { "상세 보기" }, fontSize = (12f * fontScale).sp)
+                } else if (triggerId != null) {
+                    Box(modifier = Modifier.clickable { open = true }) {
+                        val triggerComp = surface.components[triggerId]
+                        if (triggerComp != null && triggerComp.type == "Text") {
+                            OutlinedButton(onClick = { open = true }) {
+                                Text(A2UiParser.resolveString(triggerComp.text, dataModel), fontSize = (12f * fontScale).sp)
+                            }
+                        } else {
+                            A2UiNode(surface, triggerId, dataModel, fontScale, depth + 1, onWrite, onFireAction)
+                        }
+                    }
+                } else {
+                    OutlinedButton(onClick = { open = true }) {
+                        Text(A2UiParser.resolveString(comp.label, dataModel).ifBlank { "상세 보기" }, fontSize = (12f * fontScale).sp)
+                    }
                 }
             }
             if (open) {
@@ -572,7 +585,9 @@ private fun A2UiNode(
                     onDismissRequest = { open = false },
                     text = {
                         if (bodyId != null) {
-                            A2UiNode(surface, bodyId, dataModel, fontScale, depth + 1, onWrite, onFireAction)
+                            SelectionContainer {
+                                A2UiNode(surface, bodyId, dataModel, fontScale, depth + 1, onWrite, onFireAction)
+                            }
                         }
                     },
                     confirmButton = {

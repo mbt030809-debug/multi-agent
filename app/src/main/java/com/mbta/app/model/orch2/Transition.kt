@@ -70,8 +70,15 @@ fun transition(task: Task?, event: OrchEvent): Move {
             when (task.state) {
                 TaskState.QUEUED, TaskState.RUNNING, TaskState.RETRYING -> next(grown)
                 TaskState.WAITING_USER, TaskState.WAITING_APPROVAL -> next(grown.copy(state = TaskState.QUEUED, pendingStep = null))
-                // 끝난 뒤 사용자가 다시 요청하면 attempts 를 0 으로 되돌림
-                TaskState.DONE, TaskState.FAILED -> next(grown.copy(state = TaskState.QUEUED, attempts = 0))
+                // 끝난 뒤 사용자가 다시 요청하면 attempts 를 0 으로 되돌리고, 예산 소진으로 실패한 작업이면 새 예산 한 몫을 추가 부여
+                TaskState.DONE, TaskState.FAILED -> {
+                    val nextBudget = if (task.spentTokens >= task.budgetTokens) {
+                        task.spentTokens + DEFAULT_TASK_BUDGET_TOKENS
+                    } else {
+                        task.budgetTokens
+                    }
+                    next(grown.copy(state = TaskState.QUEUED, attempts = 0, budgetTokens = nextBudget))
+                }
                 TaskState.CLOSED, TaskState.CANCELLED -> no("끝난 작업에는 후속 메시지를 넣지 않음 (${task.state})")
             }
         }
