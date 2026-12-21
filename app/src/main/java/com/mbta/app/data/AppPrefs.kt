@@ -19,6 +19,7 @@ object AppPrefs {
     private const val KEY_IDLE_COMPACT_ENABLED = "idle_compact_enabled"
     private const val KEY_IDLE_COMPACT_MINUTES = "idle_compact_minutes"
     private const val KEY_IDLE_COMPACT_MIN_TOKENS_K = "idle_compact_min_tokens_k"
+    private const val KEY_TERMINAL_FONT_SIZE_SP = "terminal_font_size_sp"
     /** 개발자 · adb 진단 켜짐 키 (진단 장치가 값 변화를 바로 알아챔) */
     const val KEY_DEBUG_DIAG = "debug_adb_diag"
 
@@ -178,6 +179,17 @@ object AppPrefs {
         context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_DEBUG_DIAG, false)
     fun setDebugDiagEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_DEBUG_DIAG, enabled).apply()
+    }
+    /** 내장 터미널 글자 크기(sp). 핀치 줌으로 바꾸면 저장해 유지 */
+    fun getTerminalFontSizeSp(context: Context): Float =
+        com.mbta.app.terminal.TerminalManager.clampFontSizeSp(
+            context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
+                .getFloat(KEY_TERMINAL_FONT_SIZE_SP, com.mbta.app.terminal.TerminalManager.DEFAULT_FONT_SIZE_SP)
+        )
+    fun setTerminalFontSizeSp(context: Context, sp: Float) {
+        val clamped = com.mbta.app.terminal.TerminalManager.clampFontSizeSp(sp)
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit()
+            .putFloat(KEY_TERMINAL_FONT_SIZE_SP, clamped).apply()
     }
     /** 위 값이 바뀌는 것을 듣기 위한 설정 파일 */
     fun uiPrefs(context: Context): android.content.SharedPreferences =

@@ -6,16 +6,25 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
-## 2026-12-21 (내장 터미널 위로 스크롤 불가 수정, CI 대기)
+## 2026-12-21 (내장 터미널 D2Coding 폰트·글자 크기 저장 및 터미널 탭 닫기 확인 팝업 추가, CI 대기)
+
+- 변경(`TerminalScreen.kt`, `TerminalManager.kt`, `AppPrefs.kt`, `TerminalManagerTest.kt`, `MainScreen.kt`, `assets/fonts/D2Coding.ttf`):
+  - 내장 터미널 기본 글꼴을 시스템 `DroidSansMono` 대신 `D2Coding` v1.4.0(OFL)으로 교체하고 `~/.termux/font.ttf` 커스텀 폰트 우선 로드 지원 추가
+  - 내장 터미널 기본 글자 크기를 `12sp`로 조정하고 핀치 줌 크기를 `AppPrefs`에 저장해 유지
+  - 내장 터미널 탭 `×`를 누를 때 `AlertDialog("터미널 닫기")` 확인 팝업을 띄우고, 앱 세션 `×`에서 내장 터미널(`TERMUX_CLI`) 세션을 닫을 때 백그라운드 유지 안내 문구로 보완
+- 확인: 로컬 시험 통과, CI 빌드·단위 시험 및 폰 설치 확인 진행 예정
+
+## 2026-12-21 (내장 터미널 위로 스크롤 불가 수정, `93c5de7`, CI 성공 · 폰 확인함)
 
 - 원인 1: `TerminalScreen.kt`의 `AndroidView.update`가 세션 변경 여부와 무관하게 매 재구성마다 `view.onScreenUpdated()`를 호출해 Termux `TerminalView`가 `mTopRow = 0`으로 맨 아래로 되돌림
 - 원인 2: `agy`·`claude` TUI처럼 스피너·상태 줄이 계속 갱신되는 화면에서도 `TerminalManager.onTextChanged`가 `onScreenUpdated()`를 직접 호출해 위로 올려 읽던 스크롤을 맨 아래로 끌어내림
 - 고침(`TerminalScreen.kt`, `TerminalManager.kt`, `TerminalManagerTest.kt`):
   - `AndroidView.update`는 `view.currentSession !== activeSession`일 때만 `attachSession`·`onScreenUpdated()`를 실행하고, `TerminalView` 터치 드래그 시 부모 컨테이너가 가로채지 않도록 `requestDisallowInterceptTouchEvent` 적용
   - `TerminalManager.preservedTopRow` 및 `updateViewPreservingScroll`을 추가해 `topRow == 0`일 때만 자동 스크롤하고, `topRow < 0`으로 위로 올려둔 상태에서는 새로 밀려난 줄 수(`scrollCounter`)만큼 보정해 읽던 줄을 유지 (`TRANSCRIPT_ROWS`도 4000줄로 확대, 키 입력·보조키 전송 시에만 맨 아래로 복귀)
-- 확인: JS·경계·selftest·bridge 로컬 테스트 통과 예정, CI 빌드·단위 시험 및 실기기 검증 진행 예정
+- 확인함: CI(`50813175881`) 성공, 로컬 시험(JS·경계 132/132, bridge 51/51, selftest 15/15) 통과, 폰 설치(`base.apk` sha256 `0eeb230d...` 일치, `lastUpdateTime=2026-12-21 22:52:23`, 크래시·ANR 0건) 후 내장 터미널 위로 스크롤 정상 유지 직접 확인 (`debug-reports/t-install-93c5de7.md`)
+- 확인 못 함: `main` 병합
 
-## 2026-12-21 (오케 예산 후속 복구·TurnMark 경쟁 수정 및 구형 폴더 UI·adb_selftest 정리, `311f992`, CI 성공)
+## 2026-12-21 (오케 예산 후속 복구·TurnMark 경쟁 수정 및 구형 폴더 UI·adb_selftest 정리, `311f992`, CI 성공 · 폰 확인함)
 
 - 고침(`Transition.kt`, `OrchRuntime.kt`, `CliPtyBridge.kt`, `TaskStateTest.kt`, `OrchRuntimeTest.kt`):
   - **예산 소진 후 후속 요청 복구:** `Transition.kt`에서 `DONE`·`FAILED` 작업에 `InboxAppended`가 들어올 때 `spentTokens >= budgetTokens`이면 새 예산 한 몫(`DEFAULT_TASK_BUDGET_TOKENS`)을 추가 부여. `OrchRuntime.prepareTurnLocked`에서 예산 상한으로 `Spend(0L)` 실패 전이 시 메인 알림 큐(`[작업 실패] <id>: 예산 상한에 닿음`)도 즉시 적재하도록 보완
@@ -23,7 +32,8 @@
 - 정리(`MainScreen.kt`, `LandscapeSidebar.kt`, `scripts/adb_selftest.py`, `tests/selftest/test_adb_selftest.py`):
   - **구형 폴더 메인 UI 잔재 제거:** `MainScreen.kt`·`LandscapeSidebar.kt`에서 미사용 `activeFolderKey`·`expandedFolderKey`·`FolderGroup` 렌더링·하위 폴더 트레이를 제거하고, `orchV2Host.answerReady`가 항상 `false`인 `folderMainInView` 대신 `!(isAppForegroundState && activeSessionId == folderSessionId)`를 쓰도록 수정해 보고 있는 세션에 완료 `✓` 배지가 잘못 뜨던 버그도 함께 해소
   - **`adb_selftest.py` 현행화:** `adb devices` 자동 탐색 및 `mbta-phone-check/check.sh` 폴백 추가, `session_of` 제목 매칭으로 `adbtest-main`/`adbtest-sub1` 앞 8자 충돌 해결, 삭제된 오케 v1(`flow`/`limit-inject`/`tidy-run`)·`8765` 브리지 검사를 `v2-status`·세션 전환/정리·접근성 `8766` 검사로 교체
-- 확인: JS·경계·bridge·selftest 로컬 테스트 통과 예정. Kotlin 컴파일·단위 시험(CI) 및 폰 재설치 실기기 검증 진행 예정
+- 확인함: CI(`50813175881`) 단위 시험·APK 통과, 로컬 시험(JS·경계 132/132, bridge 51/51, selftest 15/15) 통과, 폰 설치 후 `python3 scripts/adb_selftest.py` 6개 시나리오 20/20 통과(실패 0, 건너뜀 0) 및 덤프 정상·크래시·ANR 0건 확인 (`debug-reports/t-install-93c5de7.md`)
+- 확인 못 함: `main` 병합, 예산 상한 소진 후 후속 요청 및 `TurnMark` 동시 경쟁 실기기 재현
 
 ## 2026-12-21 (백그라운드 동기화·자동 슬립·오케 통합 결함 수정 및 실기기 근본 검증 완료, `f2c388c`..`24412f2`, CI 성공 · 폰 확인함)
 

@@ -2426,10 +2426,16 @@ fun MainScreen(
 
     val delTarget = sessionPendingDelete
     if (delTarget != null) {
+        val isTermSession = connections.find { it.id == delTarget.connectionId }?.kind == ConnectionKind.TERMUX_CLI
+        val deleteMessage = if (isTermSession) {
+            "'${delTarget.title}' 세션을 닫으시겠습니까?\n실행 중인 내장 터미널은 백그라운드에 유지됩니다."
+        } else {
+            "'${delTarget.title}' 세션을 삭제하시겠습니까?\n대화 기록이 함께 삭제됩니다."
+        }
         AlertDialog(
             onDismissRequest = { sessionPendingDelete = null },
             title = { Text("세션 삭제") },
-            text = { Text("'${delTarget.title}' 세션을 삭제하시겠습니까?\n대화 기록이 함께 삭제됩니다.") },
+            text = { Text(deleteMessage) },
             confirmButton = {
                 TextButton(onClick = {
                     deleteSession(delTarget)

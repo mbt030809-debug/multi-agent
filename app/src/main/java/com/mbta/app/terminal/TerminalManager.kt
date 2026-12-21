@@ -3,6 +3,7 @@ package com.mbta.app.terminal
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Typeface
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Log
@@ -30,6 +31,18 @@ object TerminalManager {
 
     private const val TAG = "MbtATerminal"
     private const val TRANSCRIPT_ROWS = 4000
+    private const val BUNDLED_FONT_ASSET = "fonts/D2Coding.ttf"
+
+    const val MIN_FONT_SIZE_SP = 9f
+    const val MAX_FONT_SIZE_SP = 24f
+    const val DEFAULT_FONT_SIZE_SP = 12f
+
+    @Volatile
+    private var cachedCustomFontKey: String = ""
+    @Volatile
+    private var cachedCustomFont: Typeface? = null
+    @Volatile
+    private var cachedBundledFont: Typeface? = null
 
     val sessions = mutableStateListOf<TerminalSession>()
     var activeIndex by mutableIntStateOf(0)
@@ -103,6 +116,38 @@ object TerminalManager {
         "text/markdown" -> "md"
         "application/json" -> "json"
         else -> "bin"
+    }
+
+    internal fun clampFontSizeSp(sp: Float): Float =
+        if (sp.isNaN() || sp.isInfinite()) DEFAULT_FONT_SIZE_SP
+        else sp.coerceIn(MIN_FONT_SIZE_SP, MAX_FONT_SIZE_SP)
+
+    /**
+     * 내장 터미널 글꼴을 불러온다.
+     * 1순위: 사용자 커스텀 `~/.termux/font.ttf` (파일 수정 시각 기준 캐시)
+     * 2순위: 앱 내장 `assets/fonts/D2Coding.ttf`
+     * 3순위: 시스템 `Typeface.MONOSPACE`
+     */
+    fun loadTerminalTypeface(context: Context): Typeface {
+        val customFile = File(TerminalBootstrap.homeDir(context), ".termux/font.ttf")
+        if (customFile.isFile && customFile.canRead() && customFile.length() > 0L) {
+            val key = "${customFile.absolutePath}:${customFile.lastModified()}:${customFile.length()}"
+            val hit = cachedCustomFont
+            if (hit != null && cachedCustomFontKey == key) return hit
+            val loaded = runCatching { Typeface.createFromFile(customFile) }.getOrNull()
+            if (loaded != null) {
+                cachedCustomFontKey = key
+                cachedCustomFont = loaded
+                return loaded
+            }
+        }
+        cachedBundledFont?.let { return it }
+        val bundled = runCatching { Typeface.createFromAsset(context.assets, BUNDLED_FONT_ASSET) }.getOrNull()
+        if (bundled != null) {
+            cachedBundledFont = bundled
+            return bundled
+        }
+        return Typeface.MONOSPACE
     }
 
     /**

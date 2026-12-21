@@ -1,7 +1,6 @@
 package com.mbta.app.ui
 
 import android.content.Context
-import android.graphics.Typeface
 import android.util.TypedValue
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -36,6 +35,7 @@ import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -46,6 +46,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -70,6 +71,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.mbta.app.data.AppPrefs
 import com.mbta.app.terminal.TerminalBootstrap
 import com.mbta.app.terminal.TerminalManager
 import com.termux.terminal.TerminalSession
@@ -106,12 +108,13 @@ fun TerminalScreen(
     var installProgress by remember { mutableFloatStateOf(0f) }
     var installError by remember { mutableStateOf<String?>(null) }
 
-    var fontSizeSp by remember { mutableFloatStateOf(13f) }
+    var fontSizeSp by remember { mutableFloatStateOf(AppPrefs.getTerminalFontSizeSp(context)) }
     var ctrlSticky by remember { mutableStateOf(false) }
     var altSticky by remember { mutableStateOf(false) }
     var shiftSticky by remember { mutableStateOf(false) }
     var terminalViewRef by remember { mutableStateOf<TerminalView?>(null) }
     var uploadingFile by remember { mutableStateOf(false) }
+    var sessionPendingClose by remember { mutableStateOf<TerminalSession?>(null) }
 
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isEmpty() || uploadingFile) return@rememberLauncherForActivityResult
@@ -262,12 +265,7 @@ fun TerminalScreen(
                                 )
                                 if (TerminalManager.sessions.size > 1 || !running) {
                                     Surface(
-                                        onClick = {
-                                            TerminalManager.closeSession(idx)
-                                            if (TerminalManager.sessions.isEmpty()) {
-                                                TerminalManager.createSession(context)
-                                            }
-                                        },
+                                        onClick = { sessionPendingClose = sess },
                                         color = Color.Transparent,
                                         modifier = Modifier.size(16.dp)
                                     ) {
@@ -472,8 +470,9 @@ fun TerminalScreen(
                             setTerminalViewClient(object : TerminalViewClient {
                                 override fun onScale(scale: Float): Float {
                                     if (scale < 0.9f || scale > 1.1f) {
-                                        val next = (fontSizeSp * scale).coerceIn(9f, 24f)
+                                        val next = TerminalManager.clampFontSizeSp(fontSizeSp * scale)
                                         fontSizeSp = next
+                                        AppPrefs.setTerminalFontSizeSp(ctx, next)
                                         applyTextSize(this@apply, next)
                                         return 1.0f
                                     }
@@ -557,8 +556,8 @@ fun TerminalScreen(
                                 override fun logStackTraceWithMessage(tag: String?, message: String?, e: Exception?) {}
                                 override fun logStackTrace(tag: String?, e: Exception?) {}
                             })
+                            setTypeface(TerminalManager.loadTerminalTypeface(ctx))
                             applyTextSize(this, fontSizeSp)
-                            setTypeface(Typeface.MONOSPACE)
                             terminalViewRef = this
                             TerminalManager.attachView(this)
                             requestFocus()
@@ -663,6 +662,44 @@ fun TerminalScreen(
             }
             }
         }
+    }
+
+    val closeTarget = sessionPendingClose
+    if (closeTarget != null) {
+        val targetIdx = TerminalManager.sessions.indexOf(closeTarget)
+        val targetTitle = closeTarget.title?.takeIf { it.isNotBlank() }
+            ?: closeTarget.mSessionName?.takeIf { it.isNotBlank() }
+            ?: if (targetIdx >= 0) "터미널 ${targetIdx + 1}" else "터미널"
+        val targetRunning = closeTarget.isRunning
+        AlertDialog(
+            onDismissRequest = { sessionPendingClose = null },
+            title = { Text("터미널 닫기") },
+            text = {
+                Text(
+                    if (targetRunning) "'$targetTitle' 터미널을 닫으시겠습니까?\n실행 중인 작업이 종료됩니다."
+                    else "'$targetTitle' 터미널 탭을 닫으시겠습니까?"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val idx = TerminalManager.sessions.indexOf(closeTarget)
+                    if (idx >= 0) {
+                        TerminalManager.closeSession(idx)
+                        if (TerminalManager.sessions.isEmpty()) {
+                            TerminalManager.createSession(context)
+                        }
+                    }
+                    sessionPendingClose = null
+                }) {
+                    Text("닫기", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { sessionPendingClose = null }) {
+                    Text("취소")
+                }
+            }
+        )
     }
 }
 

@@ -52,4 +52,13 @@ class TerminalManagerTest {
         assertEquals(-200, TerminalManager.preservedTopRow(prevTopRow = -198, scrollShift = 5, activeTranscriptRows = 200))
         assertEquals(0, TerminalManager.preservedTopRow(prevTopRow = -10, scrollShift = 0, activeTranscriptRows = 0))
     }
+
+    @Test
+    fun clampFontSizeSp_범위와_비정상값을_안전하게_보정한다() {
+        assertEquals(TerminalManager.MIN_FONT_SIZE_SP, TerminalManager.clampFontSizeSp(5f), 0.001f)
+        assertEquals(TerminalManager.MAX_FONT_SIZE_SP, TerminalManager.clampFontSizeSp(40f), 0.001f)
+        assertEquals(13.5f, TerminalManager.clampFontSizeSp(13.5f), 0.001f)
+        assertEquals(TerminalManager.DEFAULT_FONT_SIZE_SP, TerminalManager.clampFontSizeSp(Float.NaN), 0.001f)
+        assertEquals(TerminalManager.DEFAULT_FONT_SIZE_SP, TerminalManager.clampFontSizeSp(Float.POSITIVE_INFINITY), 0.001f)
+    }
 }
