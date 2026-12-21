@@ -17,7 +17,8 @@
   - **세로 탭 오케 배지 복구:** 세로 상단 탭·폴더 서브 탭의 `SessionStatusBadge`에도 `isV2Busy`·`hasV2Question`을 반영하고, 가로 사이드바에도 오케 승인 대기(`?`) 전달
   - **AI 전환 `savedCliId` 정리:** `CliPtyBridge.savedCliId`에 `kind` 일치 확인 추가·`agy`의 Claude ID 폴백 제거, `changeSessionAi`에서 연결 변경 시 이전 브리지 저장 ID 정리(`clearSavedSessionIds`/`forgetSession`) 및 `refreshSessionFromRemote`의 `cliSessionId` 저장 시 연결 일치 검증
   - **`runningBgTasks` 정리 보강:** `AgyStreamParser`가 데몬(`IsDaemon: true`)을 진행 중 백그라운드 목록에 넣지 않고, 태스크 ID 끝 구두점 정리 및 `manage_task(kill)`·`manage_subagents(kill/kill_all)`·종료 메시지(`killed/stopped/failed` 등)에서 해제. `CliPtyBridge` 질문 닫힘 확인도 `parseTurnLines`로 통일
-- 확인: `RemoteMergeTest`·`SessionBadgeKindTest`·`LocalWorkspaceOpsTest`·`AgyStreamParserTest` 단위 시험 추가, JS·경계·bridge 로컬 시험 통과, CI(`build-apk.yml`) 검증 예정, 폰 확인 없음
+- 확인함: `f2c388c`로 `fix/orch-debug` 푸시, CI(run `50791002994`) 성공(`RemoteMergeTest`·`SessionBadgeKindTest`·`LocalWorkspaceOpsTest`·`AgyStreamParserTest` 포함 전체 단위 시험·JS·APK 통과). 폰 설치(`MbtA-f2c388c.apk`, `base.apk` sha256 `ace86056...` 일치, `lastUpdateTime=2026-12-21 20:53:50`, 크래시·ANR 0건) 후 임시 `adbtest-*` 세션에서 Antigravity(`run_command(pwd)`)·Claude Code(`Bash(pwd)`) 각 완료 답의 `badge=IDLE` 정상 전이 및 12초 폴링·탭 전환 후 ID·토큰(`20992`/`83060`)·`⏳ 작업 진행 로그:` 보존, `agy:`/Claude 세션 키 격리 확인 (`debug-reports/t-install-f2c388c.md`)
+- 확인 못 함·추가 발견: 포그라운드 백그라운드 진행 말풍선 및 세로 탭 오케 배지·A2UI 선택 복사는 화면 수동 확인 필요. Track 4에서 앱이 `foreground=false`라 `pollSession`이 돌기 전에 `TRIM_MEMORY_RUNNING_LOW`가 들어오면 백그라운드 태스크 직후 `agy` PTY가 슬립되는 경계 조건을 추가 발견(`ManagedPty` 자체 플래그 보강 필요). `main` 미병합
 
 ## 2026-12-21 (Antigravity CLI 를 인터랙티브 TUI + `transcript.jsonl` 구조화 읽기 방식으로 전환, 버전 그대로)
 

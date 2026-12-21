@@ -275,5 +275,15 @@ class AgyStreamParserTest {
         )
         assertEquals(2, daemonAndKilled.size)
         assertEquals("정리 완료했습니다.", daemonAndKilled[1].content)
+        assertFalse(AgyStreamParser.hasRunningBackgroundTasks(sequenceOf(
+            """{"step_index":0,"type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\n끝\n</USER_REQUEST>"}""",
+            """{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","content":"완료"}"""
+        )))
+        assertTrue(AgyStreamParser.hasRunningBackgroundTasks(sequenceOf(
+            """{"step_index":0,"type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\n실행\n</USER_REQUEST>"}""",
+            """{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command","args":{"toolSummary":"Sleep"}}]}""",
+            """{"step_index":2,"type":"GENERIC","status":"RUNNING","content":"Tool is running as a background task with task id: conv/task-6\n"}""",
+            """{"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","content":"백그라운드 시작됨"}"""
+        )))
     }
 }

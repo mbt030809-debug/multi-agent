@@ -266,6 +266,9 @@ internal object AgyStreamParser {
      * 백그라운드 작업 완료(`SYSTEM_MESSAGE`)로 AI 가 스스로 깨어나 진행 중인 도구 로그나
      * 후속 완료 답을 쓴 경우에도 채팅에 자동으로 표시되도록 한다.
      */
+    fun hasRunningBackgroundTasks(lines: Sequence<String>): Boolean =
+        com.mbta.app.model.isBackgroundProgressMessage(parseTranscriptMessages(lines, "").lastOrNull())
+
     fun parseTranscriptMessages(lines: List<String>, agentName: String): List<ChatMessage> =
         parseTranscriptMessages(lines.asSequence(), agentName)
 

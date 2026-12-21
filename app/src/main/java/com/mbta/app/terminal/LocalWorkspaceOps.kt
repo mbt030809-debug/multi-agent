@@ -621,6 +621,10 @@ object LocalWorkspaceOps {
             val messages = runCatching {
                 file.useLines(Charsets.UTF_8) { seq -> AgyStreamParser.parseTranscriptMessages(seq, agentName) }
             }.getOrDefault(emptyList())
+            CliPtyBridge.updateBackgroundTaskState(
+                sessionId,
+                com.mbta.app.model.isBackgroundProgressMessage(messages.lastOrNull())
+            )
             return LocalSessionHistory(messages = messages, cliSessionId = sessionId)
         }
         if (!kind.equals("claude", ignoreCase = true)) {

@@ -62,7 +62,9 @@ object CliPtyBridge {
         /** 사용자가 `/` 명령으로 연 메뉴가 남아 있음 (다음 전송 전에 닫아도 되는 것) */
         @Volatile var menuFromSlash: Boolean = false,
         /** 질문 패널에서 온 답. 완료 대기 루프가 가져가 CLI 에 전달 */
-        @Volatile var questionReply: QuestionReply? = null
+        @Volatile var questionReply: QuestionReply? = null,
+        /** 턴 종료 시점에 실행 중인 백그라운드 태스크·서브에이전트가 남아 있는지 (폴링 전 onTrimMemory 슬립 보호용) */
+        @Volatile var hasActiveBackgroundTasks: Boolean = false
     )
 
     /** [text] 가 null 이면 건너뜀 */
@@ -1015,6 +1017,11 @@ object CliPtyBridge {
                 val finalLines = linesAfter(file, offset)
                 if (hasTurnMessage(managed.kind, finalLines)) hasRecords = true
                 if (hasRecords) turn = parseTurnLines(managed.kind, finalLines)
+                if (managed.kind == "agy" && file != null && file.isFile) {
+                    managed.hasActiveBackgroundTasks = runCatching {
+                        file.useLines(Charsets.UTF_8) { seq -> AgyStreamParser.hasRunningBackgroundTasks(seq) }
+                    }.getOrDefault(false)
+                }
                 // 받지 않은 글의 화면(시작 로고·이전 대화)을 답으로 저장하지 않음.
                 // 같은 폴더의 다른 기록이 그 사이 바뀌었으면 CLI 안에서 대화를 바꾼 것일 수 있어 화면을 읽음
                 val otherChanged = managed.kind == "claude" && otherTranscriptChanged(file, sentAt)
@@ -1141,6 +1148,12 @@ object CliPtyBridge {
         questionMap.remove(sessionId)
     }
 
+    /** 기록 파일 폴링으로 백그라운드 태스크 완료를 감지했을 때 PTY 슬립 보호 플래그를 즉시 동기화 */
+    internal fun updateBackgroundTaskState(cliSessionId: String, active: Boolean) {
+        if (cliSessionId.isBlank()) return
+        ptys.values.forEach { if (it.cliSessionId == cliSessionId) it.hasActiveBackgroundTasks = active }
+    }
+
     /**
      * 비활성 유휴 CLI PTY 를 슬립시켜 RAM 을 반환한다.
      * `forgetSession` 과 달리 저장된 대화 ID(`--resume`/`--conversation`)는 유지하므로
@@ -1162,7 +1175,7 @@ object CliPtyBridge {
                 hasQuestion = questionMap.containsKey(sid),
                 idleMs = now - managed.lastUpdateMs,
                 force = force,
-                hasBackgroundWork = sid in protectedSessionIds
+                hasBackgroundWork = managed.hasActiveBackgroundTasks || sid in protectedSessionIds
             )
             if (sleep) {
                 stopSession(sid)
