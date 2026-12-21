@@ -110,6 +110,7 @@ import com.mbta.app.chat.dismissKey
 import com.mbta.app.chat.toggleChoice
 import com.mbta.app.chat.parseAskMarker
 import com.mbta.app.chat.stripAttMarker
+import com.mbta.app.model.supportsOrch
 import com.mbta.app.R
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -340,8 +341,10 @@ fun SessionPane(
     isSending: Boolean,
     onSendMessage: (String) -> Unit,
     onSendNow: (String) -> Unit = onSendMessage,
-    /** 폴더 메인창의 '빠르게 보내기' (오케를 거치지 않음) */
+    /** '빠르게 보내기' (오케를 거치지 않음) */
     onSendDirect: (String) -> Unit = onSendMessage,
+    /** '오케 보내기' (웹·터미널 제외 모든 세션에서 오케 동작) */
+    onSendOrch: (String) -> Unit = onSendMessage,
     onRetryLast: () -> Unit,
     onClearSession: () -> Unit,
     onSelectModel: (String) -> Unit,
@@ -539,7 +542,7 @@ fun SessionPane(
                 // 정사각형 둥근 네모 버튼: 테두리·안쪽 배경색 통일, 가로세로 동일(22dp)
                 val modelBtnColor = MaterialTheme.colorScheme.surfaceVariant
                 Surface(
-                    onClick = { if (session.isFolderMain) onChangeMainAi() else onChangeAi() },
+                    onClick = { onChangeAi() },
                     shape = RoundedCornerShape(6.dp),
                     color = modelBtnColor,
                     border = BorderStroke(1.dp, modelBtnColor),
@@ -581,7 +584,7 @@ fun SessionPane(
                     modifier = Modifier.size(13.dp)
                 )
             }
-            if (!session.isFolderMain && !isTerminal) {
+            if (!isTerminal) {
                 Spacer(modifier = Modifier.size(4.dp))
                 Surface(
                     shape = RoundedCornerShape(4.dp),
@@ -705,32 +708,6 @@ fun SessionPane(
                                 tint = skyBlue,
                                 modifier = Modifier.size(17.dp)
                             )
-                        }
-                    }
-                }
-
-                if (!isTerminal && enabledConnections.isNotEmpty()) {
-                    val isOrchSession = session.isFolderMain
-                    Surface(
-                        onClick = {
-                            if (isOrchSession) onConvertToSingleSession?.invoke()
-                            else onMakeFolderOrch?.invoke()
-                        },
-                        shape = RoundedCornerShape(6.dp),
-                        color = androidx.compose.ui.graphics.Color.Transparent,
-                        modifier = Modifier.size(26.dp)
-                    ) {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            if (isOrchSession) {
-                                OrchCancelIcon(tint = skyBlue, modifier = Modifier.size(17.dp))
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Default.AccountTree,
-                                    contentDescription = "이 폴더를 오케로",
-                                    tint = skyBlue,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                            }
                         }
                     }
                 }
@@ -1840,7 +1817,8 @@ fun SessionPane(
                                         ) { Text("열기") }
                                     } else {
                                         val canSubmitAnswer = selectedOpts.isNotEmpty() || customAnswer.isNotBlank()
-                                        val showDualAskSend = session.isFolderMain && !detectedQuestion.webCard && !detectedQuestion.cliCard &&
+                                        val canOrch = connection?.supportsOrch() == true
+                                        val showDualAskSend = canOrch && !detectedQuestion.webCard && !detectedQuestion.cliCard &&
                                             detectedQuestion.step >= detectedQuestion.total - 1
                                         fun submitAskAnswer(deliver: (String) -> Unit) {
                                             val chosenText = selectedOpts.sorted().mapNotNull { detectedQuestion.options.getOrNull(it) }
@@ -1895,7 +1873,7 @@ fun SessionPane(
                                                 modifier = Modifier.height(34.dp),
                                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                                                 enabled = canSubmitAnswer,
-                                                onClick = { submitAskAnswer(onSendMessage) }
+                                                onClick = { submitAskAnswer(onSendOrch) }
                                             ) {
                                                 Icon(
                                                     Icons.Default.AccountTree,
@@ -2127,10 +2105,11 @@ fun SessionPane(
                         }
                     }
                     val canSend = !trustPending && (inputText.isNotBlank() || attachments.isNotEmpty())
+                    val canOrch = connection?.supportsOrch() == true
                     if (canSend) {
-                        if (session.isFolderMain) {
+                        if (canOrch) {
                             IconButton(
-                                onClick = { submitInput(onSendMessage) },
+                                onClick = { submitInput(onSendOrch) },
                                 modifier = Modifier.size(34.dp)
                             ) {
                                 Icon(
@@ -2142,12 +2121,12 @@ fun SessionPane(
                             }
                         }
                         IconButton(
-                            onClick = { submitInput(if (session.isFolderMain) onSendDirect else onSendMessage) },
+                            onClick = { submitInput(if (canOrch) onSendDirect else onSendMessage) },
                             modifier = Modifier.size(34.dp)
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Filled.Send,
-                                contentDescription = if (session.isFolderMain) "빠르게 보내기" else "전송",
+                                contentDescription = if (canOrch) "빠르게 보내기" else "전송",
                                 tint = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(20.dp)
                             )

@@ -201,7 +201,7 @@ class OrchV2Engine(
         latest = this
     }
 
-    override fun accepts(session: AgentSession): Boolean = session.isFolderMain
+    override fun accepts(session: AgentSession): Boolean = true
 
     override fun submit(session: AgentSession, conn: AiConnection, textRaw: String) {
         val rt = synchronized(this) {

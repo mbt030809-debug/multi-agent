@@ -1233,11 +1233,11 @@ class ChatRunnerTest {
 
     @Test
     fun sendDirectOnFolderMainSkipsOrchestrationEvenWhenQueued() = runBlocking {
-        val folder = AgentSession(id = "s", projectId = "p", title = "메인", connectionId = api.id, isFolderMain = true)
+        val folder = AgentSession(id = "s", projectId = "p", title = "메인", connectionId = api.id, isFolderMain = false)
         val f = Fixture(this, api, initial = folder)
         val v2Calls = mutableListOf<String>()
         f.env.v2 = object : com.mbta.app.chat.v2.OrchV2Entry {
-            override fun accepts(session: AgentSession): Boolean = session.isFolderMain
+            override fun accepts(session: AgentSession): Boolean = true
             override fun submit(session: AgentSession, conn: AiConnection, textRaw: String) { v2Calls += textRaw }
         }
         f.runner.sendDirect(f.session, api, "첫 글")
@@ -1250,6 +1250,24 @@ class ChatRunnerTest {
         until { f.state.sendingMap["s"] == false }
         assertEquals(listOf("오케 지시"), v2Calls)
         assertEquals("둘째 답", f.session.messages.last().content)
+    }
+
+    @Test
+    fun webConnectionSkipsOrchestrationEvenOnSend() = runBlocking {
+        val webConn = AiConnection(id = "w", name = "Claude Web", kind = ConnectionKind.CLAUDE_WEB)
+        val web = ManualWeb()
+        val f = Fixture(this, webConn, web = web)
+        val v2Calls = mutableListOf<String>()
+        f.env.v2 = object : com.mbta.app.chat.v2.OrchV2Entry {
+            override fun accepts(session: AgentSession): Boolean = true
+            override fun submit(session: AgentSession, conn: AiConnection, textRaw: String) { v2Calls += textRaw }
+        }
+        f.runner.send(f.session, webConn, "웹 질문")
+        until { web.prompts.size == 1 }
+        web.reply.complete(AgentReply("웹 답"))
+        until { f.state.sendingMap["s"] == false }
+        assertEquals(emptyList<String>(), v2Calls)
+        assertEquals("웹 답", f.session.messages.last().content)
     }
 
     @Test

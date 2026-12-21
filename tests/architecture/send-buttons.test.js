@@ -1,4 +1,4 @@
-// Kotlin 시험을 Termux 에서 돌릴 수 없어, 폴더 메인창의 보내기 버튼 2개 연결을 소스에서 확인
+// Kotlin 시험을 Termux 에서 돌릴 수 없어, 웹·터미널 제외 오케 통합과 보내기 버튼 2개·대기 중 보드 숨김을 소스에서 확인
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -6,17 +6,31 @@ const path = require('node:path');
 
 const read = (file) => fs.readFileSync(path.join(__dirname, '../../app/src/main/java/com/mbta/app', file), 'utf8');
 
-test('폴더 메인 입력바는 오케 보내기와 빠르게 보내기를 함께 둔다', () => {
+test('웹·터미널 제외 모든 세션의 입력바는 오케 보내기와 빠르게 보내기를 함께 둔다', () => {
+  const conn = read('model/Connections.kt');
+  assert.match(conn, /fun AiConnection\.supportsOrch\(\):\s*Boolean\s*=\s*!usesHiddenWebBridge\(\)\s*&&\s*kind\s*!=\s*ConnectionKind\.TERMUX_CLI/);
   const pane = read('ui/SessionPane.kt');
+  assert.ok(pane.includes('val canOrch = connection?.supportsOrch() == true'));
   assert.ok(pane.includes('contentDescription = "오케 보내기"'));
   assert.ok(pane.includes('"빠르게 보내기"'));
-  assert.ok(pane.includes('submitInput(if (session.isFolderMain) onSendDirect else onSendMessage)'));
+  assert.ok(pane.includes('submitInput(if (canOrch) onSendDirect else onSendMessage)'));
+  assert.ok(pane.includes('submitAskAnswer(onSendOrch)'));
   assert.ok(pane.includes('submitAskAnswer(onSendDirect)'));
 });
 
-test('빠르게 보내기는 오케를 거치지 않는 sendDirect 로 이어진다', () => {
-  assert.ok(read('ui/MainScreen.kt').includes('chatRunner.sendDirect(targetSess, targetConn, text)'));
+test('빠르게 보내기는 오케를 거치지 않는 sendDirect 로, 오케 보내기는 supportsOrch 검사 후 v2 로 이어진다', () => {
+  const main = read('ui/MainScreen.kt');
+  assert.ok(main.includes('chatRunner.sendDirect(targetSess, targetConn, text)'));
+  assert.ok(main.includes('onSendOrch = { text ->'));
   const runner = read('chat/ChatRunner.kt');
   assert.ok(runner.includes('afterQueue = true, directMain = true'));
-  assert.match(runner, /if \(!directMain\) \{\s*env\.orchV2\(\)/);
+  assert.match(runner, /if \(!directMain\) \{\s*env\.orchV2\(\)\?\.let \{ v2 -> if \(conn\.supportsOrch\(\) && v2\.accepts\(session\)\)/);
+});
+
+test('오케 현황 보드는 대기 중(열린 레인 없음 && 메인 비활성)일 때 숨긴다', () => {
+  const board = read('ui/OrchV2BoardPanel.kt');
+  assert.match(board, /internal fun shouldShowOrchBoard\(board: OrchV2BoardUi\): Boolean =\s*board\.lanes\.isNotEmpty\(\) \|\| board\.mainBusy/);
+  assert.ok(board.includes('if (!shouldShowOrchBoard(board)) return'));
+  const main = read('ui/MainScreen.kt');
+  assert.ok(main.includes('if (shouldShowOrchBoard(v2Board))'));
 });
