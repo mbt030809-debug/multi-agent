@@ -460,6 +460,15 @@ fun TerminalScreen(
                             keepScreenOn = true
                             isFocusable = true
                             isFocusableInTouchMode = true
+                            setOnTouchListener { v, event ->
+                                when (event.actionMasked) {
+                                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
+                                        v.parent?.requestDisallowInterceptTouchEvent(true)
+                                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                                        v.parent?.requestDisallowInterceptTouchEvent(false)
+                                }
+                                false
+                            }
                             setTerminalViewClient(object : TerminalViewClient {
                                 override fun onScale(scale: Float): Float {
                                     if (scale < 0.9f || scale > 1.1f) {
@@ -491,6 +500,18 @@ fun TerminalScreen(
                                         }
                                         return true
                                     }
+                                    if (topRow < 0 && keyCode in setOf(
+                                            KeyEvent.KEYCODE_ENTER,
+                                            KeyEvent.KEYCODE_DEL,
+                                            KeyEvent.KEYCODE_DPAD_UP,
+                                            KeyEvent.KEYCODE_DPAD_DOWN,
+                                            KeyEvent.KEYCODE_DPAD_LEFT,
+                                            KeyEvent.KEYCODE_DPAD_RIGHT
+                                        )
+                                    ) {
+                                        topRow = 0
+                                        invalidate()
+                                    }
                                     return false
                                 }
 
@@ -520,7 +541,13 @@ fun TerminalScreen(
                                 }
                                 override fun readFnKey(): Boolean = false
 
-                                override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession): Boolean = false
+                                override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession): Boolean {
+                                    if (topRow < 0) {
+                                        topRow = 0
+                                        invalidate()
+                                    }
+                                    return false
+                                }
                                 override fun onEmulatorSet() {}
                                 override fun logError(tag: String?, message: String?) {}
                                 override fun logWarn(tag: String?, message: String?) {}
@@ -541,8 +568,8 @@ fun TerminalScreen(
                         terminalViewRef = view
                         if (activeSession != null && view.currentSession !== activeSession) {
                             view.attachSession(activeSession)
+                            view.onScreenUpdated()
                         }
-                        view.onScreenUpdated()
                     }
                 )
 

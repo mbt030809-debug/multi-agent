@@ -29,7 +29,7 @@ import java.io.File
 object TerminalManager {
 
     private const val TAG = "MbtATerminal"
-    private const val TRANSCRIPT_ROWS = 2000
+    private const val TRANSCRIPT_ROWS = 4000
 
     val sessions = mutableStateListOf<TerminalSession>()
     var activeIndex by mutableIntStateOf(0)
@@ -105,10 +105,35 @@ object TerminalManager {
         else -> "bin"
     }
 
+    /**
+     * 터미널 출력 갱신 시 사용자가 위로 올려 읽고 있던 위치(topRow < 0)를 유지한다.
+     * 맨 아래(0)에 있을 때만 자동 스크롤하고, 위로 올려둔 상태면 밀려난 줄 수만큼 보정해 읽던 줄을 고정한다.
+     */
+    internal fun preservedTopRow(prevTopRow: Int, scrollShift: Int, activeTranscriptRows: Int): Int {
+        if (prevTopRow >= 0) return 0
+        val maxUp = activeTranscriptRows.coerceAtLeast(0)
+        val shift = scrollShift.coerceAtLeast(0)
+        return (prevTopRow - shift).coerceIn(-maxUp, 0)
+    }
+
+    private fun updateViewPreservingScroll(view: TerminalView) {
+        val prevTop = view.topRow
+        val emu = view.currentSession?.emulator
+        val scrollShift = emu?.scrollCounter ?: 0
+        view.onScreenUpdated()
+        if (prevTop < 0 && emu != null) {
+            val target = preservedTopRow(prevTop, scrollShift, emu.screen.activeTranscriptRows)
+            if (target != view.topRow) {
+                view.topRow = target
+                view.invalidate()
+            }
+        }
+    }
+
     private val sessionClient = object : TerminalSessionClient {
         override fun onTextChanged(changedSession: TerminalSession) {
             if (activeSession() === changedSession) {
-                attachedView?.onScreenUpdated()
+                attachedView?.let { updateViewPreservingScroll(it) }
             }
         }
 
@@ -119,7 +144,7 @@ object TerminalManager {
         override fun onSessionFinished(finishedSession: TerminalSession) {
             uiTick++
             if (activeSession() === finishedSession) {
-                attachedView?.onScreenUpdated()
+                attachedView?.let { updateViewPreservingScroll(it) }
             }
         }
 
@@ -140,7 +165,7 @@ object TerminalManager {
 
         override fun onColorsChanged(session: TerminalSession) {
             if (activeSession() === session) {
-                attachedView?.onScreenUpdated()
+                attachedView?.let { updateViewPreservingScroll(it) }
             }
         }
 
@@ -282,6 +307,12 @@ object TerminalManager {
 
     fun sendText(text: String) {
         val session = activeSession() ?: return
+        attachedView?.let { v ->
+            if (v.topRow < 0) {
+                v.topRow = 0
+                v.invalidate()
+            }
+        }
         val bytes = text.toByteArray(Charsets.UTF_8)
         session.write(bytes, 0, bytes.size)
     }

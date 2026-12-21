@@ -6,7 +6,16 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
-## 2026-12-21 (오케 예산 후속 복구·TurnMark 경쟁 수정 및 구형 폴더 UI·adb_selftest 정리, CI 대기)
+## 2026-12-21 (내장 터미널 위로 스크롤 불가 수정, CI 대기)
+
+- 원인 1: `TerminalScreen.kt`의 `AndroidView.update`가 세션 변경 여부와 무관하게 매 재구성마다 `view.onScreenUpdated()`를 호출해 Termux `TerminalView`가 `mTopRow = 0`으로 맨 아래로 되돌림
+- 원인 2: `agy`·`claude` TUI처럼 스피너·상태 줄이 계속 갱신되는 화면에서도 `TerminalManager.onTextChanged`가 `onScreenUpdated()`를 직접 호출해 위로 올려 읽던 스크롤을 맨 아래로 끌어내림
+- 고침(`TerminalScreen.kt`, `TerminalManager.kt`, `TerminalManagerTest.kt`):
+  - `AndroidView.update`는 `view.currentSession !== activeSession`일 때만 `attachSession`·`onScreenUpdated()`를 실행하고, `TerminalView` 터치 드래그 시 부모 컨테이너가 가로채지 않도록 `requestDisallowInterceptTouchEvent` 적용
+  - `TerminalManager.preservedTopRow` 및 `updateViewPreservingScroll`을 추가해 `topRow == 0`일 때만 자동 스크롤하고, `topRow < 0`으로 위로 올려둔 상태에서는 새로 밀려난 줄 수(`scrollCounter`)만큼 보정해 읽던 줄을 유지 (`TRANSCRIPT_ROWS`도 4000줄로 확대, 키 입력·보조키 전송 시에만 맨 아래로 복귀)
+- 확인: JS·경계·selftest·bridge 로컬 테스트 통과 예정, CI 빌드·단위 시험 및 실기기 검증 진행 예정
+
+## 2026-12-21 (오케 예산 후속 복구·TurnMark 경쟁 수정 및 구형 폴더 UI·adb_selftest 정리, `311f992`, CI 성공)
 
 - 고침(`Transition.kt`, `OrchRuntime.kt`, `CliPtyBridge.kt`, `TaskStateTest.kt`, `OrchRuntimeTest.kt`):
   - **예산 소진 후 후속 요청 복구:** `Transition.kt`에서 `DONE`·`FAILED` 작업에 `InboxAppended`가 들어올 때 `spentTokens >= budgetTokens`이면 새 예산 한 몫(`DEFAULT_TASK_BUDGET_TOKENS`)을 추가 부여. `OrchRuntime.prepareTurnLocked`에서 예산 상한으로 `Spend(0L)` 실패 전이 시 메인 알림 큐(`[작업 실패] <id>: 예산 상한에 닿음`)도 즉시 적재하도록 보완

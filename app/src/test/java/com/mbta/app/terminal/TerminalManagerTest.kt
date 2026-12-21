@@ -43,4 +43,13 @@ class TerminalManagerTest {
         assertEquals("\u001B[1;5D", TerminalManager.extraKeySequence("LEFT", ctrl = true))
         assertEquals("\u001B[1;6C", TerminalManager.extraKeySequence("RIGHT", ctrl = true, shift = true))
     }
+
+    @Test
+    fun preservedTopRow_맨아래면_자동스크롤하고_위로_올린_상태면_읽던_위치를_유지한다() {
+        assertEquals(0, TerminalManager.preservedTopRow(prevTopRow = 0, scrollShift = 5, activeTranscriptRows = 100))
+        assertEquals(-30, TerminalManager.preservedTopRow(prevTopRow = -30, scrollShift = 0, activeTranscriptRows = 100))
+        assertEquals(-34, TerminalManager.preservedTopRow(prevTopRow = -30, scrollShift = 4, activeTranscriptRows = 104))
+        assertEquals(-200, TerminalManager.preservedTopRow(prevTopRow = -198, scrollShift = 5, activeTranscriptRows = 200))
+        assertEquals(0, TerminalManager.preservedTopRow(prevTopRow = -10, scrollShift = 0, activeTranscriptRows = 0))
+    }
 }
