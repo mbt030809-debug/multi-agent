@@ -556,8 +556,9 @@ fun TerminalScreen(
                                 override fun logStackTraceWithMessage(tag: String?, message: String?, e: Exception?) {}
                                 override fun logStackTrace(tag: String?, e: Exception?) {}
                             })
-                            setTypeface(TerminalManager.loadTerminalTypeface(ctx))
+                            // TerminalView.setTypeface()는 mRenderer.mTextSize를 읽으므로 반드시 applyTextSize()로 mRenderer를 먼저 초기화해야 한다.
                             applyTextSize(this, fontSizeSp)
+                            setTypeface(TerminalManager.loadTerminalTypeface(ctx))
                             terminalViewRef = this
                             TerminalManager.attachView(this)
                             requestFocus()
