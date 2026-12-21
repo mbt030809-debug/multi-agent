@@ -109,6 +109,17 @@ object CliPtyBridge {
     internal fun savedSession(sessionId: String): Pair<String, String>? =
         prefs()?.getString(sessionId, null)?.split('\n', limit = 2)?.takeIf { it.size == 2 }?.let { it[0] to it[1] }
 
+    /** 새로 만든 세션처럼 `AgentSession.cliSessionId` 가 비어 있을 때 저장된 CLI 대화 ID 를 조회 */
+    fun savedCliId(sessionId: String, kind: String): String {
+        val norm = kind.lowercase()
+        ptys[sessionId]?.cliSessionId?.takeIf { it.isNotBlank() }?.let { return it }
+        return if (norm == "agy") {
+            savedAgySession(sessionId)?.first ?: savedSession(sessionId)?.first.orEmpty()
+        } else {
+            savedSession(sessionId)?.first.orEmpty()
+        }
+    }
+
     /** 세션이 이어갈 (대화 ID, 작업 폴더) 저장값 */
     internal fun sessionRecord(cliSessionId: String, workDir: String): String = "$cliSessionId\n$workDir"
 
@@ -1115,15 +1126,15 @@ object CliPtyBridge {
      * 비활성 유휴 CLI PTY 를 슬립시켜 RAM 을 반환한다.
      * `forgetSession` 과 달리 저장된 대화 ID(`--resume`/`--conversation`)는 유지하므로
      * 사용자가 다시 탭을 열거나 전송하면 맥락을 이어서 자동 기상한다.
+     * Main 스레드(`onTrimMemory` 등)에서도 ANR 없이 안전하도록 메모리 내 상태만 확인한다.
      */
     fun sleepIdleSessions(activeSessionId: String? = null, force: Boolean = false): Int {
         val now = System.currentTimeMillis()
         var slept = 0
         ptys.entries.toList().forEach { (sid, managed) ->
-            val isUnfinishedTurn = isUnfinished(watchTurn(sid))
             val sleep = shouldSleepPty(
                 isActiveSession = sid == activeSessionId,
-                busy = managed.busy || isUnfinishedTurn || managed.mutex.isLocked,
+                busy = managed.busy || managed.mutex.isLocked,
                 hasOverlay = overlayMap.containsKey(sid),
                 hasQuestion = questionMap.containsKey(sid),
                 idleMs = now - managed.lastUpdateMs,

@@ -1037,6 +1037,8 @@ fun MainScreen(
         val fetched = HandoffText.withoutSummaryExchange(raw)
         if (sendingMap[sessionId] == true) return
         val latest = sessions.find { it.id == sessionId } ?: return
+        // 오케를 실행 중이거나 오케 기록이 있는 세션은 CLI 내부 프롬프트·JSON 원문으로 말풍선을 덮어쓰지 않음
+        if (orchV2Engine.uiBoardSnapshot(sessionId) != null) return
         if (!RemoteMerge.appliesTo(latest)) return
         val merged = RemoteMerge.merge(latest.messages, fetched) ?: return
         val resolvedChecking = latest.messages.lastOrNull()?.let { com.mbta.app.model.InterruptedMessages.isChecking(it) } == true &&
@@ -1210,7 +1212,7 @@ fun MainScreen(
             sendText = { sid, text ->
                 val sess = sessionRepo.sessions.find { it.id == sid }
                 val conn = sess?.let { s -> connections.filter { it.enabled }.find { it.id == s.connectionId } }
-                if (sess != null && conn != null) { chatRunner.send(sess, conn, text); true } else false
+                if (sess != null && conn != null) { sendAuto(sess, conn, text); true } else false
             },
             enabledConnections = { enabledConnections }
         ))
@@ -1408,13 +1410,14 @@ fun MainScreen(
                 }
                 continueQueueAfterSettled(sess.id)
             }
-        } else if (sess.cliSessionId.isNotBlank() ||
-            (conn.kind == ConnectionKind.REMOTE_CONTROL &&
-                (sess.pendingRequestId.isNotBlank() || sess.messages.lastOrNull()?.let { com.mbta.app.model.InterruptedMessages.isChecking(it) } == true))
-        ) {
-            if (sess.cliSessionId.isNotBlank()) {
-                val bridgeKind = conn.bridgeKind()
-                applyFetched(sess.id, WorkspaceClient.fetchSessionMessages(bridgeKind, sess.cliSessionId, conn.name))
+        } else if (conn.kind == ConnectionKind.REMOTE_CONTROL) {
+            if (orchV2Engine.uiBoardSnapshot(sess.id) != null) return
+            val bridgeKind = conn.bridgeKind()
+            val effectiveCliId = sess.cliSessionId.ifBlank {
+                com.mbta.app.terminal.CliPtyBridge.savedCliId(sess.id, bridgeKind)
+            }
+            if (effectiveCliId.isNotBlank()) {
+                applyFetched(sess.id, WorkspaceClient.fetchSessionMessages(bridgeKind, effectiveCliId, conn.name))
             }
             val afterCli = sessions.find { it.id == sess.id }
             val lastCli = afterCli?.messages?.lastOrNull()

@@ -247,7 +247,10 @@ internal object AgyStreamParser {
      * 백그라운드 작업 완료(`SYSTEM_MESSAGE`)로 AI 가 스스로 깨어나 진행 중인 도구 로그나
      * 후속 완료 답을 쓴 경우에도 채팅에 자동으로 표시되도록 한다.
      */
-    fun parseTranscriptMessages(lines: List<String>, agentName: String): List<ChatMessage> {
+    fun parseTranscriptMessages(lines: List<String>, agentName: String): List<ChatMessage> =
+        parseTranscriptMessages(lines.asSequence(), agentName)
+
+    fun parseTranscriptMessages(lines: Sequence<String>, agentName: String): List<ChatMessage> {
         val messages = mutableListOf<ChatMessage>()
         val pendingLog = mutableListOf<String>()
 
@@ -259,7 +262,8 @@ internal object AgyStreamParser {
                 "USER_INPUT" -> {
                     pendingLog.clear()
                     val userText = extractUserDisplayText(obj.str("content"))
-                    if (userText.isNotBlank()) {
+                    // 앱 내부 위키 자동 조회 결과는 사용자 말풍선으로 노출하지 않음
+                    if (userText.isNotBlank() && !userText.startsWith("[위키 조회 결과")) {
                         messages.add(
                             ChatMessage(
                                 id = "${FROM_LOG_ID_PREFIX}${UUID.randomUUID()}",

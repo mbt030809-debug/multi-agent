@@ -618,8 +618,9 @@ object LocalWorkspaceOps {
         if (kind.equals("agy", ignoreCase = true)) {
             val file = File(home, ".gemini/antigravity-cli/brain/$sessionId/.system_generated/logs/transcript.jsonl")
             if (!file.isFile) return LocalSessionHistory(emptyList())
-            val lines = runCatching { file.readLines(Charsets.UTF_8) }.getOrDefault(emptyList())
-            val messages = AgyStreamParser.parseTranscriptMessages(lines, agentName)
+            val messages = runCatching {
+                file.useLines(Charsets.UTF_8) { seq -> AgyStreamParser.parseTranscriptMessages(seq, agentName) }
+            }.getOrDefault(emptyList())
             return LocalSessionHistory(messages = messages, cliSessionId = sessionId)
         }
         if (!kind.equals("claude", ignoreCase = true)) {
@@ -640,12 +641,14 @@ object LocalWorkspaceOps {
                     val obj = runCatching { JSONObject(trimmed) }.getOrNull() ?: return@forEach
                     val type = obj.optString("type")
                     if (type != "user" && type != "assistant") return@forEach
+                    var hasToolUse = false
                     if (type == "assistant") {
                         val contentArr = obj.optJSONObject("message")?.optJSONArray("content")
                         if (contentArr != null) {
                             for (i in 0 until contentArr.length()) {
                                 val blk = contentArr.optJSONObject(i) ?: continue
                                 if (blk.optString("type") == "tool_use") {
+                                    hasToolUse = true
                                     val toolName = blk.optString("name")
                                     if (toolName.isNotBlank()) pendingTools.add(toolName)
                                 }
@@ -657,7 +660,7 @@ object LocalWorkspaceOps {
                     val text = visibleText(obj)
                     if (text.isBlank()) return@forEach
                     val role = if (type == "user") MessageRole.USER else MessageRole.ASSISTANT
-                    if (role == MessageRole.ASSISTANT) pendingTools.clear()
+                    if (role == MessageRole.ASSISTANT && !hasToolUse) pendingTools.clear()
                     // 도구 사이에 나뉜 한 턴의 답은 말풍선 하나로 합침
                     val last = messages.lastOrNull()
                     if (role == MessageRole.ASSISTANT && last?.role == MessageRole.ASSISTANT) {
