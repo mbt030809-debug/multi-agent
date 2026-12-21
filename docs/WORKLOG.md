@@ -6,19 +6,21 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
-## 2026-12-21 (백그라운드 동기화·자동 슬립·오케 통합 후속 버그 7건 수정, 버전 그대로)
+## 2026-12-21 (백그라운드 동기화·자동 슬립·오케 통합 결함 수정 및 실기기 근본 검증 완료, `f2c388c`..`24412f2`, CI 성공 · 폰 확인함)
 
-- 배경: 2026-12-21 오후 작업(`657746f..7769a2d`: 전 CLI 세션 오케 통합, 백그라운드 작업 채팅 자동 표시, 유휴 CLI·웹 탭 자동 슬립, A2UI 텍스트 선택·복사)을 점검하며 확인된 결함 7건 일괄 수정
+- 배경: 2026-12-21 오후 작업(`657746f..7769a2d`) 점검에서 확인된 결함 7건(`f2c388c`)과 실기기 검증 중 추가 발견한 근본 원인 3건(`7896fc8`·`e7881c7`·`24412f2`)을 연속 수정·CI 빌드·실기기 검증
 - 고침(`ProgressText.kt`, `RemoteMerge.kt`, `LocalWorkspaceOps.kt`, `CliPtyBridge.kt`, `AgyStreamParser.kt`, `MainActivity.kt`, `MainScreen.kt`, `SessionPane.kt`, `SessionStatusBadge.kt`):
-  - **완료 답 진행 중 오판 수정:** `isBackgroundProgressMessage`를 `model/ProgressText.kt`로 공통화해 토큰이 없고 본문 없이 `⏳ 작업 진행 로그:`로 시작하는 진행 전용 말풍선만 작업 중으로 판정 (`SessionStatusBadge`·`SessionPane`·`MainScreen` 3곳 통일)
-  - **`RemoteMerge` 완료 메타 보존:** 본문 비교 시 완료된 로컬 답 뒤의 `\n\n⏳ 작업 진행 로그:`를 제외하고, 교체 시에도 본문이 같은 완료 로컬 말풍선은 기존 `id`·작업 로그·토큰·모델명을 유지해 A2UI 잠금·질문 무시·작업 로그 증발 방지
-  - **Claude 오케 플래너 턴 필터:** `LocalWorkspaceOps.fetchLocalSessionMessages`에서도 `너는 폴더 메인(오케 v2 플래너)이다.` 및 `[위키 조회 결과` 턴을 건너뛰어 오케 종료 후 로그 동기화 시 JSON 원문 오염 방지
-  - **백그라운드 작업 슬립 보호:** `CliPtyBridge.shouldSleepPty`·`sleepIdleSessions`에 `protectedSessionIds`를 추가하고, `MainScreen`·`MainActivity.onTrimMemory`가 백그라운드 진행 중·오케 활성 세션을 슬립에서 보호
-  - **세로 탭 오케 배지 복구:** 세로 상단 탭·폴더 서브 탭의 `SessionStatusBadge`에도 `isV2Busy`·`hasV2Question`을 반영하고, 가로 사이드바에도 오케 승인 대기(`?`) 전달
-  - **AI 전환 `savedCliId` 정리:** `CliPtyBridge.savedCliId`에 `kind` 일치 확인 추가·`agy`의 Claude ID 폴백 제거, `changeSessionAi`에서 연결 변경 시 이전 브리지 저장 ID 정리(`clearSavedSessionIds`/`forgetSession`) 및 `refreshSessionFromRemote`의 `cliSessionId` 저장 시 연결 일치 검증
-  - **`runningBgTasks` 정리 보강:** `AgyStreamParser`가 데몬(`IsDaemon: true`)을 진행 중 백그라운드 목록에 넣지 않고, 태스크 ID 끝 구두점 정리 및 `manage_task(kill)`·`manage_subagents(kill/kill_all)`·종료 메시지(`killed/stopped/failed` 등)에서 해제. `CliPtyBridge` 질문 닫힘 확인도 `parseTurnLines`로 통일
-- 확인함: `f2c388c`로 `fix/orch-debug` 푸시, CI(run `50791002994`) 성공(`RemoteMergeTest`·`SessionBadgeKindTest`·`LocalWorkspaceOpsTest`·`AgyStreamParserTest` 포함 전체 단위 시험·JS·APK 통과). 폰 설치(`MbtA-f2c388c.apk`, `base.apk` sha256 `ace86056...` 일치, `lastUpdateTime=2026-12-21 20:53:50`, 크래시·ANR 0건) 후 임시 `adbtest-*` 세션에서 Antigravity(`run_command(pwd)`)·Claude Code(`Bash(pwd)`) 각 완료 답의 `badge=IDLE` 정상 전이 및 12초 폴링·탭 전환 후 ID·토큰(`20992`/`83060`)·`⏳ 작업 진행 로그:` 보존, `agy:`/Claude 세션 키 격리 확인 (`debug-reports/t-install-f2c388c.md`)
-- 확인 못 함·추가 발견: 포그라운드 백그라운드 진행 말풍선 및 세로 탭 오케 배지·A2UI 선택 복사는 화면 수동 확인 필요. Track 4에서 앱이 `foreground=false`라 `pollSession`이 돌기 전에 `TRIM_MEMORY_RUNNING_LOW`가 들어오면 백그라운드 태스크 직후 `agy` PTY가 슬립되는 경계 조건을 추가 발견(`ManagedPty` 자체 플래그 보강 필요). `main` 미병합
+  - **완료 답 진행 중 오판 수정 (`f2c388c`):** `isBackgroundProgressMessage`를 `model/ProgressText.kt`로 공통화해 토큰이 없고 본문 없이 `⏳ 작업 진행 로그:`로 시작하는 진행 전용 말풍선만 작업 중으로 판정 (`SessionStatusBadge`·`SessionPane`·`MainScreen` 3곳 통일)
+  - **`RemoteMerge` 완료 메타 보존 (`f2c388c`):** 본문 비교 시 완료된 로컬 답 뒤의 `\n\n⏳ 작업 진행 로그:`를 제외하고, 교체 시에도 본문이 같은 완료 로컬 말풍선은 기존 `id`·작업 로그·토큰·모델명을 유지해 A2UI 잠금·질문 무시·작업 로그 증발 방지
+  - **Claude 오케 플래너 턴 필터 (`f2c388c`):** `LocalWorkspaceOps.fetchLocalSessionMessages`에서도 `너는 폴더 메인(오케 v2 플래너)이다.` 및 `[위키 조회 결과` 턴을 건너뛰어 오케 종료 후 로그 동기화 시 JSON 원문 오염 방지
+  - **백그라운드 작업 슬립 보호 (`f2c388c`·`7896fc8`):** `CliPtyBridge.ManagedPty.hasActiveBackgroundTasks`를 턴 종료 시점에 즉시 갱신하고 `sleepIdleSessions`·`onTrimMemory`가 백그라운드 실행 중·오케 활성 세션을 폴링 전에도 보호
+  - **비활성 탭 백그라운드 자동 폴링·완료 배지(`✓`)·공백 유지 (`e7881c7`·`24412f2`):** `MainScreen.pollViewed`가 백그라운드 작업 중인 비활성 CLI 탭도 1.5초 주기로 함께 폴링하고, `applyFetched`가 비활성 탭의 새 완료 답에 `unreadDoneSessions`(`DONE_NEW`)을 설정. `AgyStreamParser`에 `awaitingBgWakeupReply`를 추가해 `SYSTEM_MESSAGE`(태스크 완료)와 후속 `PLANNER_RESPONSE` 사이 2~5초 공백 동안 조기 완료·폴링 중단을 방지
+  - **세로 탭 오케 배지 & AI 전환 `savedCliId` 정리 (`f2c388c`):** 세로 상단 탭·폴더 서브 탭에 `isV2Busy`·`hasV2Question`·`hasActiveBackgroundTasks` 반영, `CliPtyBridge.savedCliId` `kind` 일치 확인 및 `changeSessionAi` 연결 변경 시 이전 브리지 저장 ID 정리
+  - **`runningBgTasks` 정리 보강 (`f2c388c`):** 데몬(`IsDaemon: true`) 제외, ID 끝 구두점 정리, `manage_task(kill)`·`manage_subagents(kill/kill_all)`·종료 메시지 해제 처리 및 `CliPtyBridge` 질문 닫힘 파서 통일
+- 확인함: CI 4회 연속 성공(`50791002994`·`50798569941`·`50802278862`·`50805727297`, 단위 시험·JS·경계·APK 전부 통과). 실기기 설치(`24412f2`, `base.apk` sha256 `1c6350e0...` 일치, `lastUpdateTime=2026-12-21 22:04:26`, 크래시·ANR 0건) 후 확인:
+  - Antigravity(`run_command(pwd)`)·Claude Code(`Bash(pwd)`) 완료 답 `badge=IDLE` 전이 및 12초 폴링·탭 전환 후 ID·토큰(`20992`/`83060`)·`⏳ 작업 진행 로그:` 100% 보존, 세션 키 격리 (`debug-reports/t-install-f2c388c.md`)
+  - 비활성 탭(`adbtest-sub1`) 백그라운드 태스크(`sleep 20 && echo BG-DONE-FINAL`) 자동 폴링(`badge=WORKING`, `🔄 백그라운드 실행 중:`) → `TRIM_MEMORY_RUNNING_LOW` 생존(`2→2`, `foreground=False` 폴링 전 포함) → `SYSTEM_MESSAGE` 공백 유지(`🔄 백그라운드 결과 확인 중...`, `badge=WORKING`) → 비활성 탭 `BG-DONE-FINAL 완료` 자동 동기화 및 `badge=DONE_NEW(✓)` → 탭 진입 시 `IDLE` 복귀 (`debug-reports/t-install-24412f2.md`)
+- 확인 못 함: `main` 병합, 세로 화면 오케 v2 실행 중 탭 배지 및 A2UI 카드 텍스트 길게 눌러 선택·복사 육안 조작
 
 ## 2026-12-21 (Antigravity CLI 를 인터랙티브 TUI + `transcript.jsonl` 구조화 읽기 방식으로 전환, 버전 그대로)
 
