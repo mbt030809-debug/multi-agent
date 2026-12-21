@@ -2917,9 +2917,11 @@ private fun ChatBubble(
                                     }
                                     if (askA2UiJson != null) {
                                         if (cleanBody.isNotEmpty()) Spacer(modifier = Modifier.height(6.dp))
-                                        A2UiBlock(askA2UiJson, fontScale = fontScale, onAction = { text ->
-                                            if (text.isNotBlank()) onA2UiAction(text)
-                                        })
+                                        SelectionContainer {
+                                            A2UiBlock(askA2UiJson, fontScale = fontScale, onAction = { text ->
+                                                if (text.isNotBlank()) onA2UiAction(text)
+                                            })
+                                        }
                                     }
                                 }
                             }
