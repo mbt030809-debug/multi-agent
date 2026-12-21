@@ -88,6 +88,11 @@ class TaskStateTest {
         assertEquals(0, done.attempts)
         val failed = applied(transition(task(TaskState.FAILED, attempts = 3), InboxAppended(2, "t1")))
         assertEquals(0, failed.attempts)
+        assertEquals(1000L, failed.budgetTokens)
+        // 예산 소진으로 실패한 작업에 후속 요청이 오면 새 예산 한 몫을 추가해 바로 재실패하지 않음
+        val budgetFailed = applied(transition(task(TaskState.FAILED, spent = 1200L, budget = 1000L), InboxAppended(3, "t1")))
+        assertEquals(TaskState.QUEUED, budgetFailed.state)
+        assertEquals(1200L + DEFAULT_TASK_BUDGET_TOKENS, budgetFailed.budgetTokens)
     }
 
     @Test

@@ -6,6 +6,16 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-21 (오케 예산 후속 복구·TurnMark 경쟁 수정 및 구형 폴더 UI·adb_selftest 정리, CI 대기)
+
+- 고침(`Transition.kt`, `OrchRuntime.kt`, `CliPtyBridge.kt`, `TaskStateTest.kt`, `OrchRuntimeTest.kt`):
+  - **예산 소진 후 후속 요청 복구:** `Transition.kt`에서 `DONE`·`FAILED` 작업에 `InboxAppended`가 들어올 때 `spentTokens >= budgetTokens`이면 새 예산 한 몫(`DEFAULT_TASK_BUDGET_TOKENS`)을 추가 부여. `OrchRuntime.prepareTurnLocked`에서 예산 상한으로 `Spend(0L)` 실패 전이 시 메인 알림 큐(`[작업 실패] <id>: 예산 상한에 닿음`)도 즉시 적재하도록 보완
+  - **오케 턴·직접 전송 `TurnMark` 경쟁 수정:** `CliPtyBridge.sendTurn`에서 `turn:<sessionId>` 초기화 시점을 `managed.mutex.withLock` 내부로 이동해 대기 중인 직접 전송이 진행 중인 오케 턴 기록을 먼저 지우지 않도록 방지
+- 정리(`MainScreen.kt`, `LandscapeSidebar.kt`, `scripts/adb_selftest.py`, `tests/selftest/test_adb_selftest.py`):
+  - **구형 폴더 메인 UI 잔재 제거:** `MainScreen.kt`·`LandscapeSidebar.kt`에서 미사용 `activeFolderKey`·`expandedFolderKey`·`FolderGroup` 렌더링·하위 폴더 트레이를 제거하고, `orchV2Host.answerReady`가 항상 `false`인 `folderMainInView` 대신 `!(isAppForegroundState && activeSessionId == folderSessionId)`를 쓰도록 수정해 보고 있는 세션에 완료 `✓` 배지가 잘못 뜨던 버그도 함께 해소
+  - **`adb_selftest.py` 현행화:** `adb devices` 자동 탐색 및 `mbta-phone-check/check.sh` 폴백 추가, `session_of` 제목 매칭으로 `adbtest-main`/`adbtest-sub1` 앞 8자 충돌 해결, 삭제된 오케 v1(`flow`/`limit-inject`/`tidy-run`)·`8765` 브리지 검사를 `v2-status`·세션 전환/정리·접근성 `8766` 검사로 교체
+- 확인: JS·경계·bridge·selftest 로컬 테스트 통과 예정. Kotlin 컴파일·단위 시험(CI) 및 폰 재설치 실기기 검증 진행 예정
+
 ## 2026-12-21 (백그라운드 동기화·자동 슬립·오케 통합 결함 수정 및 실기기 근본 검증 완료, `f2c388c`..`24412f2`, CI 성공 · 폰 확인함)
 
 - 배경: 2026-12-21 오후 작업(`657746f..7769a2d`) 점검에서 확인된 결함 7건(`f2c388c`)과 실기기 검증 중 추가 발견한 근본 원인 3건(`7896fc8`·`e7881c7`·`24412f2`)을 연속 수정·CI 빌드·실기기 검증

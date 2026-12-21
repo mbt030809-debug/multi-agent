@@ -475,7 +475,13 @@ class OrchRuntime(
         val t = board.tasks[taskId] ?: return null
         if (t.state != TaskState.RUNNING) return null
         if (t.spentTokens >= t.budgetTokens) {
-            applyLocked(Spend(nextSeq(), taskId, t.generation, 0L))
+            if (applyLocked(Spend(nextSeq(), taskId, t.generation, 0L)) is Move.Applied) {
+                val line = "[작업 실패] $taskId: 예산 상한에 닿음"
+                queueMain += line
+                persistPendingLocked()
+                store.appendChat("알림: $line")
+                flushLater()
+            }
             return null
         }
         val lines = store.inbox(taskId).take(t.inboxLines)

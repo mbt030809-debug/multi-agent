@@ -705,8 +705,6 @@ object CliPtyBridge {
     ): DirectCliClient.CliResult = withContext(Dispatchers.IO) {
         fun cancelled() = cancels.isCancelled(sessionId, ticket)
         val cancelledResult = DirectCliClient.CliResult(error = com.mbta.app.model.InterruptedMessages.CANCELLED)
-        // 실행 준비 중에 앱이 죽으면 앞 턴의 답이 이번 답으로 이어받아지므로 먼저 지움
-        if (resume == null) prefs()?.edit()?.remove("turn:$sessionId")?.apply()
         // busy 를 실행 잠금 안에서 세워, 화면의 선행 실행이 그 사이 다른 설정(noShip 없음)으로 PTY 를 갈아치우지 않게 함
         var booted = Result.success(Unit)
         val started = bootLocks.getOrPut(sessionId) { Mutex() }.withLock {
@@ -738,6 +736,8 @@ object CliPtyBridge {
                 return@withLock cancelledResult
             }
             managed.questionReply = null
+            // 잠금 획득 뒤에만 이전 turn 기록을 지워, 같은 세션의 대기 전송이 진행 중인 오케 턴 기록을 먼저 지우지 않게 함
+            if (resume == null) prefs()?.edit()?.remove("turn:$sessionId")?.apply()
             withContext(Dispatchers.Main) { statusMap[sessionId] = "응답 생성 중..." }
             try {
                 if (resume == null && !clearDialogBeforeSend(sessionId, managed, ::cancelled)) {
