@@ -6,11 +6,12 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
-## 2026-12-21 (내장 터미널 D2Coding 폰트·글자 크기 저장 및 터미널 탭 닫기 확인 팝업 추가, CI 대기)
+## 2026-12-21 (0.8.72-test383, versionCode 510 — 내장 터미널 D2Coding 폰트·글자 크기 저장·탭 닫기 확인 팝업·mRenderer null 방어, CI 대기)
 
-- 변경(`TerminalScreen.kt`, `TerminalManager.kt`, `AppPrefs.kt`, `TerminalManagerTest.kt`, `MainScreen.kt`, `assets/fonts/D2Coding.ttf`):
+- 변경(`build.gradle.kts`, `TerminalScreen.kt`, `TerminalManager.kt`, `AppPrefs.kt`, `TerminalManagerTest.kt`, `MainScreen.kt`, `assets/fonts/D2Coding.ttf`):
   - 내장 터미널 기본 글꼴을 시스템 `DroidSansMono` 대신 `D2Coding` v1.4.0(OFL)으로 교체하고 `~/.termux/font.ttf` 커스텀 폰트 우선 로드 지원 추가
-  - `8dc24ed`에서 `setTypeface()`를 `applyTextSize()`보다 먼저 호출해 `TerminalView.mRenderer`가 `null`일 때 NPE가 나던 순서를 `applyTextSize()` → `setTypeface()`로 수정
+  - `8dc24ed`에서 `setTypeface()`를 `applyTextSize()`보다 먼저 호출해 `TerminalView.mRenderer`가 `null`일 때 NPE가 나던 순서를 `applyTextSize()` → `mRenderer != null` 확인 후 `setTypeface()`로 수정하고, `update`에서도 `view.mRenderer == null` 방어 추가(`origin/main` `5021bf7` 반영)
+  - `versionCode` `509`(`0.8.72-test382`)보다 높도록 `510`(`0.8.72-test383`)으로 상향
   - 내장 터미널 기본 글자 크기를 `12sp`로 조정하고 핀치 줌 크기를 `AppPrefs`에 저장해 유지
   - 내장 터미널 탭 `×`를 누를 때 `AlertDialog("터미널 닫기")` 확인 팝업을 띄우고, 앱 세션 `×`에서 내장 터미널(`TERMUX_CLI`) 세션을 닫을 때 백그라운드 유지 안내 문구로 보완
 - 확인: 로컬 시험 통과, CI 빌드·단위 시험 및 폰 설치 확인 진행 예정

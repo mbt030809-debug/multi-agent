@@ -558,7 +558,9 @@ fun TerminalScreen(
                             })
                             // TerminalView.setTypeface()는 mRenderer.mTextSize를 읽으므로 반드시 applyTextSize()로 mRenderer를 먼저 초기화해야 한다.
                             applyTextSize(this, fontSizeSp)
-                            setTypeface(TerminalManager.loadTerminalTypeface(ctx))
+                            if (mRenderer != null) {
+                                setTypeface(TerminalManager.loadTerminalTypeface(ctx))
+                            }
                             terminalViewRef = this
                             TerminalManager.attachView(this)
                             requestFocus()
@@ -566,6 +568,12 @@ fun TerminalScreen(
                     },
                     update = { view ->
                         terminalViewRef = view
+                        if (view.mRenderer == null) {
+                            applyTextSize(view, fontSizeSp)
+                            if (view.mRenderer != null) {
+                                view.setTypeface(TerminalManager.loadTerminalTypeface(context))
+                            }
+                        }
                         if (activeSession != null && view.currentSession !== activeSession) {
                             view.attachSession(activeSession)
                             view.onScreenUpdated()
