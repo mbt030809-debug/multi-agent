@@ -209,8 +209,7 @@ fun MainScreen(
     var isAppForegroundState by remember { mutableStateOf(true) }
     /** 폴더별로 마지막에 본 세션 (폴더 탭을 펼칠 때 본문을 그 폴더로 맞추는 데 씀) */
     val lastSeenInFolder = remember { mutableStateMapOf<String, String>() }
-    var mainPickerFolder by remember { mutableStateOf<String?>(null) }
-    /** 머리줄 마크로 AI 를 바꿀 세션 */
+    /** 머리줄 마크로 AI·오케 역할 모델을 바꿀 세션 */
     var aiPickerSessionId by remember { mutableStateOf<String?>(null) }
     /** 특정 폴더 그룹의 '+' 버튼으로 새 세션을 열 때 미리 채울 폴더 경로 */
     var newSessionDefaultFolder by remember { mutableStateOf<String?>(null) }
@@ -1130,50 +1129,10 @@ fun MainScreen(
         }
     }
 
-    fun setFolderMain(
-        folderKey: String,
-        conn: AiConnection,
-        model: String,
-        effort: String = ""
-    ) {
-        val norm = normalizedFolderKey(folderKey)
-        if (norm.isBlank()) return
-        val existing = findFolderMain(norm)
-        if (existing != null) {
-            changeSessionAi(existing.id, conn, model, effort) {
-                it.copy(mainAiChosen = true)
-            }
-            return
-        }
-        val firstMember = sessionRepo.sessions.firstOrNull { it.groupFolderKey() == norm }
-        sessionRepo.update {
-            it + AgentSession(
-                id = java.util.UUID.randomUUID().toString(),
-                projectId = firstMember?.projectId ?: "default",
-                title = "${com.mbta.app.model.folderDisplayName(norm).ifBlank { "폴더" }} 메인창",
-                connectionId = conn.id,
-                selectedModel = model,
-                selectedEffort = effort,
-                workDir = norm,
-                isFolderMain = true,
-                mainAiChosen = true
-            )
-        }
-    }
-
-    /** 메인창을 엶. 메인이 없으면(그냥 폴더) 입력이 막힌 빈 메인창을 보이고, 입력창을 누르면 메인 AI 를 고름 */
+    /** 메인창을 엶 (진단용 하위 호환) */
     fun openFolderMain(folderKey: String) {
         activeFolderKey = folderKey
         findFolderMain(folderKey)?.let { unreadDoneSessions.remove(it.id) }
-    }
-
-    /** 오케 버튼(상단·가로 사이드바·채팅 머리줄)의 공통 동작: 지금 폴더가 오케면 그 메인창을 열고, 아니면 메인 AI 선택창을 염 */
-    fun openOrchForFolder(folderKey: String) {
-        when {
-            folderKey.isBlank() -> showToast("폴더 안 세션만 오케로 만들 수 있습니다", true)
-            isFolderOrch(findFolderMain(folderKey)) -> openFolderMain(folderKey)
-            else -> mainPickerFolder = folderKey
-        }
     }
 
     /** 펼친 폴더 탭과 본문이 어긋나지 않게, 본문이 다른 폴더를 보이면 이 폴더의 세션으로 바꿈 (작업은 취소하지 않음) */
@@ -2222,7 +2181,6 @@ fun MainScreen(
                 unreadDoneSessions = unreadDoneSessions,
                 webQuestionMap = webQuestionMap,
                 onSearch = { showGlobalSearch = true },
-                onOrchestration = { openOrchForFolder(activeFolderKey ?: primarySession?.groupFolderKey().orEmpty()) },
                 onSettings = { showSettings = true },
                 onSelectSession = { sess ->
                     unreadDoneSessions.remove(sess.id)
@@ -2242,29 +2200,13 @@ fun MainScreen(
             )
             VerticalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
         }
-        val activeFolderGroup = remember(validProjectSessions, sessionSortMode, activeFolderKey, orchFolders, folderMainRecent) {
-            activeFolderKey?.let { fk ->
-                groupSessionsByFolder(validProjectSessions, sessionSortMode, orchFolders, folderMainRecent)
-                    .filterIsInstance<SessionNavEntry.FolderGroup>()
-                    .find { it.folderKey == fk }
-            }
-        }
-        // 오케 메인은 폴더 키로 바로 찾음
-        val folderMainSess = orchFolderMain(activeFolderKey, sessionRepo.sessions)
-        // 메인이 없는 폴더의 메인창: 입력을 막고, 누르면 메인 AI 를 골라 오케로 바꿈
-        val pendingFolder = activeFolderGroup?.takeIf { folderMainSess == null }
-        val displayedSession = folderMainSess ?: primarySession
+        val displayedSession = primarySession
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
         ) {
-            if (pendingFolder != null) {
-                FolderMainPendingPane(
-                    folderLabel = pendingFolder.label,
-                    onPickMain = { mainPickerFolder = pendingFolder.folderKey }
-                )
-            } else if (displayedSession == null) {
+            if (displayedSession == null) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -2426,28 +2368,6 @@ fun MainScreen(
                         sessionRepo.updateSession(targetSess.id) {
                             it.copy(role = newRole, rolePinnedByUser = pinnedByUser, autoRoleVersion = AUTO_ROLE_VERSION)
                         }
-                    },
-                    onMakeFolderOrch = {
-                        showToast("입력창의 오케 보내기 버튼으로 바로 오케를 실행할 수 있습니다", false)
-                    },
-                    onConvertToSingleSession = {
-                        if (isV2Busy(targetSess)) {
-                            showToast("진행 중인 오케 작업을 끝내거나 취소한 뒤 전환해 주세요", false)
-                        } else {
-                            if (orchV2Engine.uiBoardSnapshot(targetSess.id)?.lanes.orEmpty().isNotEmpty()) {
-                                cancelV2OpenTasks(targetSess.id)
-                            }
-                            sessionRepo.updateSession(targetSess.id) {
-                                it.copy(isFolderMain = false, mainAiChosen = false)
-                            }
-                            activeFolderKey = null
-                            activeSessionId = targetSess.id
-                            store.saveActiveSessionId(targetSess.id)
-                            showToast("단일 세션으로 전환했습니다", false)
-                        }
-                    },
-                    onChangeMainAi = {
-                        mainPickerFolder = targetSess.groupFolderKey()
                     },
                     onChangeAi = {
                         aiPickerSessionId = targetSess.id
@@ -2724,63 +2644,59 @@ fun MainScreen(
         }
     }
 
-    mainPickerFolder?.let { fk ->
-        val existingMain = findFolderMain(fk)
-        val initialMainConn = existingMain?.connectionId?.let { cid -> enabledConnections.find { it.id == cid } }
-        val initialMainModel = existingMain?.selectedModel
-        val initialMainEffort = existingMain?.selectedEffort.orEmpty()
-        val initRouterCid = com.mbta.app.data.AppPrefs.getOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER)
-        val initRouterModel = com.mbta.app.data.AppPrefs.getOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER)
-        val initRouterEffort = com.mbta.app.data.AppPrefs.getOrchV2WorkerEffort(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER)
-        val initWorkerCid = com.mbta.app.data.AppPrefs.getOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL)
-        val initWorkerModel = com.mbta.app.data.AppPrefs.getOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL)
-        val initWorkerEffort = com.mbta.app.data.AppPrefs.getOrchV2WorkerEffort(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL)
-        OrchRoleModelPickerDialog(
-            folderLabel = com.mbta.app.model.folderDisplayName(fk).ifBlank { "폴더" },
-            sessionId = existingMain?.id ?: "folder_main_$fk",
-            connections = enabledConnections,
-            initialMainConn = initialMainConn,
-            initialMainModel = initialMainModel,
-            initialMainEffort = initialMainEffort,
-            initialRouterConn = initRouterCid.takeIf { it.isNotBlank() }?.let { cid -> enabledConnections.find { it.id == cid } },
-            initialRouterModel = initRouterModel.takeIf { it.isNotBlank() },
-            initialRouterEffort = initRouterEffort,
-            initialWorkerConn = initWorkerCid.takeIf { it.isNotBlank() }?.let { cid -> enabledConnections.find { it.id == cid } },
-            initialWorkerModel = initWorkerModel.takeIf { it.isNotBlank() },
-            initialWorkerEffort = initWorkerEffort,
-            onConfirm = { sel ->
-                mainPickerFolder = null
-                setFolderMain(fk, sel.mainConn, sel.mainModel, sel.mainEffort)
-                com.mbta.app.data.AppPrefs.setOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER, sel.routerConnId)
-                com.mbta.app.data.AppPrefs.setOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER, sel.routerModel)
-                com.mbta.app.data.AppPrefs.setOrchV2WorkerEffort(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER, sel.routerEffort)
-                com.mbta.app.data.AppPrefs.setOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL, sel.workerConnId)
-                com.mbta.app.data.AppPrefs.setOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL, sel.workerModel)
-                com.mbta.app.data.AppPrefs.setOrchV2WorkerEffort(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL, sel.workerEffort)
-                activeFolderKey = fk
-            },
-            onDismiss = { mainPickerFolder = null }
-        )
-    }
-
     aiPickerSessionId?.let { sid ->
         val target = sessions.find { it.id == sid }
+        val targetConn = target?.connectionId?.let { cid -> enabledConnections.find { it.id == cid } }
         if (target == null) aiPickerSessionId = null
-        else FolderMainPickerDialog(
-            folderLabel = "",
-            sessionId = target.id,
-            connections = enabledConnections,
-            title = "${target.title.trim().ifBlank { "세션" }} AI 바꾸기",
-            initialConn = enabledConnections.find { it.id == target.connectionId },
-            initialModel = target.selectedModel,
-            initialEffort = target.selectedEffort,
-            confirmLabel = "바꾸기",
-            onConfirm = { conn, model, effort ->
-                aiPickerSessionId = null
-                changeSessionAi(target.id, conn, model, effort)
-            },
-            onDismiss = { aiPickerSessionId = null }
-        )
+        else if (targetConn == null || targetConn.supportsOrch()) {
+            val initRouterCid = com.mbta.app.data.AppPrefs.getOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER)
+            val initRouterModel = com.mbta.app.data.AppPrefs.getOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER)
+            val initRouterEffort = com.mbta.app.data.AppPrefs.getOrchV2WorkerEffort(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER)
+            val initWorkerCid = com.mbta.app.data.AppPrefs.getOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL)
+            val initWorkerModel = com.mbta.app.data.AppPrefs.getOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL)
+            val initWorkerEffort = com.mbta.app.data.AppPrefs.getOrchV2WorkerEffort(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL)
+            OrchRoleModelPickerDialog(
+                folderLabel = target.title.trim().ifBlank { "세션" },
+                sessionId = target.id,
+                connections = enabledConnections,
+                initialMainConn = targetConn,
+                initialMainModel = target.selectedModel,
+                initialMainEffort = target.selectedEffort,
+                initialRouterConn = initRouterCid.takeIf { it.isNotBlank() }?.let { cid -> enabledConnections.find { it.id == cid } },
+                initialRouterModel = initRouterModel.takeIf { it.isNotBlank() },
+                initialRouterEffort = initRouterEffort,
+                initialWorkerConn = initWorkerCid.takeIf { it.isNotBlank() }?.let { cid -> enabledConnections.find { it.id == cid } },
+                initialWorkerModel = initWorkerModel.takeIf { it.isNotBlank() },
+                initialWorkerEffort = initWorkerEffort,
+                onConfirm = { sel ->
+                    aiPickerSessionId = null
+                    changeSessionAi(target.id, sel.mainConn, sel.mainModel, sel.mainEffort)
+                    com.mbta.app.data.AppPrefs.setOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER, sel.routerConnId)
+                    com.mbta.app.data.AppPrefs.setOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER, sel.routerModel)
+                    com.mbta.app.data.AppPrefs.setOrchV2WorkerEffort(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER, sel.routerEffort)
+                    com.mbta.app.data.AppPrefs.setOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL, sel.workerConnId)
+                    com.mbta.app.data.AppPrefs.setOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL, sel.workerModel)
+                    com.mbta.app.data.AppPrefs.setOrchV2WorkerEffort(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL, sel.workerEffort)
+                },
+                onDismiss = { aiPickerSessionId = null }
+            )
+        } else {
+            FolderMainPickerDialog(
+                folderLabel = "",
+                sessionId = target.id,
+                connections = enabledConnections,
+                title = "${target.title.trim().ifBlank { "세션" }} AI 바꾸기",
+                initialConn = targetConn,
+                initialModel = target.selectedModel,
+                initialEffort = target.selectedEffort,
+                confirmLabel = "바꾸기",
+                onConfirm = { conn, model, effort ->
+                    aiPickerSessionId = null
+                    changeSessionAi(target.id, conn, model, effort)
+                },
+                onDismiss = { aiPickerSessionId = null }
+            )
+        }
     }
 
     if (showNewSessionDialog) {

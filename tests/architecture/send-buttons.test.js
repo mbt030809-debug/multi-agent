@@ -33,4 +33,6 @@ test('오케 현황 보드는 대기 중(열린 레인 없음 && 메인 비활�
   assert.ok(board.includes('if (!shouldShowOrchBoard(board)) return'));
   const main = read('ui/MainScreen.kt');
   assert.ok(main.includes('if (shouldShowOrchBoard(v2Board))'));
+  assert.ok(main.includes('else if (targetConn == null || targetConn.supportsOrch())'));
+  assert.ok(main.includes('OrchRoleModelPickerDialog('));
 });

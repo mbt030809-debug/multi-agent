@@ -88,7 +88,6 @@ internal fun LandscapeSidebar(
     unreadDoneSessions: Map<String, Boolean>,
     webQuestionMap: Map<String, String>,
     onSearch: () -> Unit,
-    onOrchestration: () -> Unit = {},
     onSettings: () -> Unit,
     onSelectSession: (AgentSession) -> Unit,
     onDeleteSession: (AgentSession) -> Unit,

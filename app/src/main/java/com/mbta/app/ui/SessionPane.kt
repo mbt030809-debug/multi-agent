@@ -326,7 +326,6 @@ private val builtInSkills = listOf(
     SlashSkill("/refactor", "리팩토링", "가독성·성능 개선", "다음 코드를 더 깔끔하고 효율적으로 리팩토링해줘:\n"),
     SlashSkill("/translate", "번역", "자연스러운 한/영 번역", "다음 내용을 자연스럽게 번역해줘:\n"),
     SlashSkill("/handoff", "세션 전달 요약", "다른 AI에게 넘길 컨텍스트 정리", "지금까지의 대화 핵심과 현재 상태를 다른 AI가 바로 이어서 작업할 수 있게 요약해줘."),
-    SlashSkill("/orchestrate", "멀티 AI 오케스트레이션", "여러 AI 파이프라인 실행 창 열기", isAction = true),
     SlashSkill("/clear", "대화 초기화", "현재 세션 메시지 비우기", isAction = true)
 )
 
@@ -348,8 +347,7 @@ fun SessionPane(
     onRetryLast: () -> Unit,
     onClearSession: () -> Unit,
     onSelectModel: (String) -> Unit,
-    onChangeMainAi: () -> Unit = {},
-    /** 머리줄 회사 마크를 누르면: 이 세션의 AI(연결·모델)를 바꾸는 창을 엶 */
+    /** 머리줄 회사 마크를 누르면: 이 세션의 AI(오케 역할별 또는 단일)를 바꾸는 창을 엶 */
     onChangeAi: () -> Unit = {},
     onSelectEffort: (String) -> Unit = {},
     showModelControls: Boolean = true,
@@ -388,10 +386,6 @@ fun SessionPane(
     onOpenArchivedSubs: () -> Unit = {},
     /** AI 가 컨텍스트를 압축하는 중이면 시작 시각(ms), 아니면 0 */
     compactingSince: Long = 0L,
-    /** 오케 버튼·/orchestrate: 이 세션의 폴더를 오케로(이미 오케면 메인창 열기). 없으면 예전 서브 연결 창 */
-    onMakeFolderOrch: (() -> Unit)? = null,
-    /** 오케 세션에서 단일 세션으로 되돌리기 */
-    onConvertToSingleSession: (() -> Unit)? = null,
     onToggleSkipPermissions: () -> Unit = {},
     projectWorkDir: String = "",
     modifier: Modifier = Modifier
@@ -1238,7 +1232,6 @@ fun SessionPane(
                                             if (skill.isAction) {
                                                 inputText = ""
                                                 when (skill.command) {
-                                                    "/orchestrate" -> onMakeFolderOrch?.invoke()
                                                     "/clear" -> onClearSession()
                                                 }
                                             } else {
@@ -3106,62 +3099,4 @@ private fun UrlActionCards(urls: List<String>, clipboard: androidx.compose.ui.pl
     }
 }
 
-/**
- * 오케 해제(단일 세션 복귀) 아이콘: AccountTree 구조에서 왼쪽 메인 네모만 선명하게 남기고
- * 연결선과 오른쪽 두 서브 네모를 흐리게 표현한다.
- */
-@Composable
-private fun OrchCancelIcon(
-    tint: androidx.compose.ui.graphics.Color,
-    modifier: Modifier = Modifier,
-) {
-    val faded = tint.copy(alpha = 0.25f)
-    androidx.compose.foundation.Canvas(modifier = modifier) {
-        val sx = size.width / 24f
-        val sy = size.height / 24f
-        val stroke = 2f * ((sx + sy) / 2f)
-        val r = androidx.compose.ui.geometry.CornerRadius(1f * sx, 1f * sy)
 
-        // 연결선 (흐리게)
-        drawLine(
-            color = faded,
-            start = androidx.compose.ui.geometry.Offset(9f * sx, 7f * sy),
-            end = androidx.compose.ui.geometry.Offset(15f * sx, 7f * sy),
-            strokeWidth = stroke,
-        )
-        drawLine(
-            color = faded,
-            start = androidx.compose.ui.geometry.Offset(11f * sx, 7f * sy),
-            end = androidx.compose.ui.geometry.Offset(11f * sx, 17f * sy),
-            strokeWidth = stroke,
-        )
-        drawLine(
-            color = faded,
-            start = androidx.compose.ui.geometry.Offset(11f * sx, 17f * sy),
-            end = androidx.compose.ui.geometry.Offset(15f * sx, 17f * sy),
-            strokeWidth = stroke,
-        )
-
-        // 오른쪽 서브 네모 2개 (흐리게)
-        drawRoundRect(
-            color = faded,
-            topLeft = androidx.compose.ui.geometry.Offset(15f * sx, 3f * sy),
-            size = androidx.compose.ui.geometry.Size(7f * sx, 8f * sy),
-            cornerRadius = r,
-        )
-        drawRoundRect(
-            color = faded,
-            topLeft = androidx.compose.ui.geometry.Offset(15f * sx, 13f * sy),
-            size = androidx.compose.ui.geometry.Size(7f * sx, 8f * sy),
-            cornerRadius = r,
-        )
-
-        // 왼쪽 메인 네모 (선명하게 유지)
-        drawRoundRect(
-            color = tint,
-            topLeft = androidx.compose.ui.geometry.Offset(2f * sx, 3f * sy),
-            size = androidx.compose.ui.geometry.Size(7f * sx, 8f * sy),
-            cornerRadius = r,
-        )
-    }
-}
