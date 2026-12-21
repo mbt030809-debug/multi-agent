@@ -878,9 +878,7 @@ fun SessionPane(
                 val lastMsgId = session.messages.lastOrNull()?.id
                 items(session.messages.asReversed(), key = { it.id }) { msg ->
                     val isBgProgress = msg.id == lastMsgId &&
-                        msg.role == MessageRole.ASSISTANT &&
-                        !msg.isError &&
-                        msg.content.contains("⏳ 작업 진행 로그:")
+                        com.mbta.app.model.isBackgroundProgressMessage(msg)
                     androidx.compose.runtime.CompositionLocalProvider(LocalA2UiMessageId provides msg.id) {
                     ChatBubble(
                         message = msg,

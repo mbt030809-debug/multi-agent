@@ -100,10 +100,7 @@ private fun StatusIcon(description: String, color: Color, mark: Mark, rotation: 
 }
 
 internal fun isBackgroundProgressMessage(msg: ChatMessage?): Boolean =
-    msg != null &&
-        msg.role == MessageRole.ASSISTANT &&
-        !msg.isError &&
-        msg.content.contains("⏳ 작업 진행 로그:")
+    com.mbta.app.model.isBackgroundProgressMessage(msg)
 
 internal fun isSessionWorking(sess: AgentSession, sending: Boolean): Boolean {
     val last = sess.messages.lastOrNull()

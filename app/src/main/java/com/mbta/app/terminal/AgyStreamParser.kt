@@ -42,9 +42,9 @@ internal object AgyStreamParser {
     private val USER_REQUEST_REGEX = Regex("<USER_REQUEST>\\s*([\\s\\S]*?)\\s*</USER_REQUEST>")
     private val WIKI_GUIDE_PREFIX = Regex("^\\[위키 안내\\][\\s\\S]*?\\]\\]\\s*로 적는다\\.\\s*")
     private val BG_TASK_STARTED_REGEX = Regex("Tool is running as a background task with task id:\\s*(\\S+)")
-    private val BG_TASK_FINISHED_REGEX = Regex("Task id \"([^\"]+)\" finished")
+    private val BG_TASK_FINISHED_REGEX = Regex("Task id \"([^\"]+)\"\\s+(?:was\\s+)?(?:finished|killed|stopped|cancelled|canceled|terminated|failed|exited)", RegexOption.IGNORE_CASE)
     private val SUBAGENT_STARTED_REGEX = Regex("\"conversationId\"\\s*:\\s*\"([^\"]+)\"")
-    private val SENDER_ID_REGEX = Regex("sender=([^\\s]+)")
+    private val SENDER_ID_REGEX = Regex("sender=([^\\s,;)\\]]+)")
     private val DISPLAY_MODEL_REGEX = Regex(
         "^(gemini(?:\\s+4)?|claude)\\s+(.+?)\\s*\\((low|medium|high|xhigh|max)\\)$",
         RegexOption.IGNORE_CASE
@@ -274,6 +274,7 @@ internal object AgyStreamParser {
         val pendingLog = mutableListOf<String>()
         val runningBgTasks = LinkedHashMap<String, String>()
         var lastToolSummary = ""
+        var lastToolWasDaemon = false
         var skipOrchTurn = false
 
         for (raw in lines) {
@@ -309,23 +310,35 @@ internal object AgyStreamParser {
                         runningBgTasks.clear()
                     } else {
                         BG_TASK_FINISHED_REGEX.findAll(sysContent).forEach { m ->
-                            runningBgTasks.remove(m.groupValues[1])
+                            runningBgTasks.remove(cleanTaskId(m.groupValues[1]))
                         }
                         SENDER_ID_REGEX.find(sysContent)?.groupValues?.getOrNull(1)?.let { sender ->
-                            runningBgTasks.remove(sender)
+                            runningBgTasks.remove(cleanTaskId(sender))
                         }
                     }
                 }
                 "GENERIC" -> {
                     if (skipOrchTurn) continue
                     val genContent = obj.str("content")
-                    BG_TASK_STARTED_REGEX.find(genContent)?.groupValues?.getOrNull(1)?.let { tid ->
-                        runningBgTasks[tid] = lastToolSummary.ifBlank { tid.substringAfterLast('/') }
-                    }
-                    if (genContent.contains("Created the following subagent")) {
-                        SUBAGENT_STARTED_REGEX.find(genContent)?.groupValues?.getOrNull(1)?.let { cid ->
-                            runningBgTasks[cid] = lastToolSummary.ifBlank { "서브에이전트" }
+                    if (!lastToolWasDaemon) {
+                        BG_TASK_STARTED_REGEX.find(genContent)?.groupValues?.getOrNull(1)?.let { rawTid ->
+                            val tid = cleanTaskId(rawTid)
+                            if (tid.isNotBlank()) {
+                                runningBgTasks[tid] = lastToolSummary.ifBlank { tid.substringAfterLast('/') }
+                            }
                         }
+                    }
+                    lastToolWasDaemon = false
+                    if (genContent.contains("Created the following subagent")) {
+                        SUBAGENT_STARTED_REGEX.find(genContent)?.groupValues?.getOrNull(1)?.let { rawCid ->
+                            val cid = cleanTaskId(rawCid)
+                            if (cid.isNotBlank()) {
+                                runningBgTasks[cid] = lastToolSummary.ifBlank { "서브에이전트" }
+                            }
+                        }
+                    }
+                    BG_TASK_FINISHED_REGEX.findAll(genContent).forEach { m ->
+                        runningBgTasks.remove(cleanTaskId(m.groupValues[1]))
                     }
                 }
                 "PLANNER_RESPONSE" -> {
@@ -352,10 +365,23 @@ internal object AgyStreamParser {
                         if (content.isNotEmpty()) pendingLog.add("💬 " + oneLine(content).take(200))
                         for (call in calls) {
                             val name = call.str("name")
+                            val args = call["args"] as? JsonObject
                             if (name.isNotBlank()) {
-                                val line = formatToolLine(name, call["args"] as? JsonObject)
+                                val line = formatToolLine(name, args)
                                 pendingLog.add(line)
                                 lastToolSummary = line
+                                lastToolWasDaemon = args?.bool("IsDaemon") == true
+                                // 사용자가/AI가 직접 종료한 백그라운드 태스크·서브에이전트는 실행 목록에서 제거
+                                if (name == "manage_task" && args?.str("Action").equals("kill", ignoreCase = true)) {
+                                    args?.str("TaskId")?.let { runningBgTasks.remove(cleanTaskId(it)) }
+                                } else if (name == "manage_subagents") {
+                                    when (args?.str("Action")?.lowercase()) {
+                                        "kill_all" -> runningBgTasks.clear()
+                                        "kill" -> (args["ConversationIds"] as? JsonArray)
+                                            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                                            ?.forEach { runningBgTasks.remove(cleanTaskId(it)) }
+                                    }
+                                }
                             }
                         }
                     } else if (content.isNotEmpty()) {
@@ -404,6 +430,10 @@ internal object AgyStreamParser {
 
     private fun oneLine(text: String): String = text.replace(whitespace, " ").trim()
 
+    private fun cleanTaskId(raw: String): String =
+        raw.trim().trimEnd('.', ',', ';', ')', ']', '"', '\'')
+
     private fun JsonObject.str(key: String): String = (this[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
+    private fun JsonObject.bool(key: String): Boolean = (this[key] as? JsonPrimitive)?.contentOrNull.equals("true", ignoreCase = true)
     private fun JsonObject.int(key: String, default: Int = 0): Int = (this[key] as? JsonPrimitive)?.intOrNull ?: default
 }

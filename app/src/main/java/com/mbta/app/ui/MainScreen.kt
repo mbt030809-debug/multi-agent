@@ -723,6 +723,12 @@ fun MainScreen(
         val snap = orchV2Engine.uiBoardSnapshot(sess.id) ?: return false
         return snap.mainBusy || snap.lanes.isNotEmpty()
     }
+    fun hasV2Question(sess: AgentSession?): Boolean {
+        orchV2Tick
+        if (sess == null) return false
+        val snap = orchV2Engine.uiBoardSnapshot(sess.id) ?: return false
+        return snap.lanes.any { laneBadgeKind(it.stateName) == SessionBadgeKind.QUESTION }
+    }
     fun sendAuto(sess: AgentSession, conn: AiConnection, text: String) {
         if (conn.supportsOrch() && isV2Active(sess)) chatRunner.send(sess, conn, text)
         else chatRunner.sendDirect(sess, conn, text)
@@ -1082,16 +1088,23 @@ fun MainScreen(
                 )
             }
         } else if (!conn.usesHiddenWebBridge() && conn.kind == ConnectionKind.REMOTE_CONTROL) {
+            if (isV2Active(sess)) return skip("오케 동작 중")
             val bridgeKind = conn.bridgeKind()
+            val effectiveCliId = sess.cliSessionId.ifBlank {
+                com.mbta.app.terminal.CliPtyBridge.savedCliId(sess.id, bridgeKind)
+            }
+            if (effectiveCliId.isBlank()) return skip("CLI 세션 ID 없음")
             scope.launch {
                 val fetched = WorkspaceClient.fetchSessionMessagesWithId(
                     kind = bridgeKind,
-                    sessionId = sess.cliSessionId,
+                    sessionId = effectiveCliId,
                     agentName = conn.name,
                     mbtaSessionId = sess.id
                 )
                 if (sess.cliSessionId.isBlank() && fetched.cliSessionId.isNotBlank()) {
-                    sessionRepo.updateSession(sess.id) { it.copy(cliSessionId = fetched.cliSessionId) }
+                    sessionRepo.updateSession(sess.id) {
+                        if (it.connectionId == conn.id && it.cliSessionId.isBlank()) it.copy(cliSessionId = fetched.cliSessionId) else it
+                    }
                 }
                 mergeFetched(fetched.messages)
             }
@@ -1115,8 +1128,10 @@ fun MainScreen(
         effort: String? = null,
         extra: (AgentSession) -> AgentSession = { it }
     ) {
+        var switchedConnection = false
         sessionRepo.updateSession(sessionId) {
             val changedAi = it.connectionId != conn.id
+            if (changedAi) switchedConnection = true
             val nextEffort = effort ?: if (changedAi) "" else it.selectedEffort
             extra(it.copy(
                 connectionId = conn.id,
@@ -1126,6 +1141,13 @@ fun MainScreen(
                 cliSessionId = if (changedAi) "" else it.cliSessionId,
                 carryTranscript = if (changedAi) it.messages.isNotEmpty() && conn.forgetsAppHistory() else it.carryTranscript
             ))
+        }
+        if (switchedConnection) {
+            if (sendingMap[sessionId] == true || com.mbta.app.terminal.CliPtyBridge.isRunningTurn(sessionId)) {
+                com.mbta.app.terminal.CliPtyBridge.clearSavedSessionIds(sessionId)
+            } else {
+                com.mbta.app.terminal.CliPtyBridge.forgetSession(sessionId)
+            }
         }
     }
 
@@ -1428,6 +1450,12 @@ fun MainScreen(
     LaunchedEffect(primarySession?.id) {
         com.mbta.app.MainActivity.currentActiveSessionId = primarySession?.id
     }
+    LaunchedEffect(sessions, orchV2Tick) {
+        com.mbta.app.MainActivity.backgroundProtectedSessionIds = sessions
+            .filter { com.mbta.app.model.isBackgroundProgressMessage(it.messages.lastOrNull()) || isV2Active(it) }
+            .map { it.id }
+            .toSet()
+    }
     LaunchedEffect(lifecycleOwner, enabledConnections.size) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
@@ -1435,7 +1463,8 @@ fun MainScreen(
                     .forEach { refreshQuotaForConnection(it, force = false) }
                 com.mbta.app.terminal.CliPtyBridge.sleepIdleSessions(
                     activeSessionId = com.mbta.app.MainActivity.currentActiveSessionId,
-                    force = false
+                    force = false,
+                    protectedSessionIds = com.mbta.app.MainActivity.backgroundProtectedSessionIds
                 )
                 kotlinx.coroutines.delay(60_000L)
             }
@@ -1453,7 +1482,7 @@ fun MainScreen(
         val active = visible.any {
             sendingMap[it.id] == true ||
                 webActivityMap.containsKey(it.id) ||
-                it.messages.lastOrNull()?.content?.contains("⏳ 작업 진행 로그:") == true
+                com.mbta.app.model.isBackgroundProgressMessage(it.messages.lastOrNull())
         }
         if (active) 1500L else 4000L
     }
@@ -1792,7 +1821,13 @@ fun MainScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                                             ) {
                                                 // 상태 배지(?, !, 작업중, 완료)는 비선택 탭에서도 어두워지지 않게 100% 유지
-                                                SessionStatusBadge(sess, conn, sendingMap[sess.id] == true, unreadDoneSessions[sess.id] == true, sess.id in webQuestionMap)
+                                                SessionStatusBadge(
+                                                    sess,
+                                                    conn,
+                                                    sendingMap[sess.id] == true || isV2Busy(sess),
+                                                    unreadDoneSessions[sess.id] == true,
+                                                    sess.id in webQuestionMap || hasV2Question(sess)
+                                                )
                                                 Row(
                                                     modifier = Modifier.alpha(contentAlpha),
                                                     verticalAlignment = Alignment.CenterVertically,
@@ -2091,7 +2126,13 @@ fun MainScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
-                                        SessionStatusBadge(sess, conn, sendingMap[sess.id] == true, unreadDoneSessions[sess.id] == true, sess.id in webQuestionMap)
+                                        SessionStatusBadge(
+                                            sess,
+                                            conn,
+                                            sendingMap[sess.id] == true || isV2Busy(sess),
+                                            unreadDoneSessions[sess.id] == true,
+                                            sess.id in webQuestionMap || hasV2Question(sess)
+                                        )
                                         Row(
                                             modifier = Modifier.alpha(subAlpha),
                                             verticalAlignment = Alignment.CenterVertically,
@@ -2179,7 +2220,11 @@ fun MainScreen(
                     else sendingMap + v2BusyIds.associateWith { true }
                 },
                 unreadDoneSessions = unreadDoneSessions,
-                webQuestionMap = webQuestionMap,
+                webQuestionMap = remember(webQuestionMap.toMap(), orchV2Tick, sessions) {
+                    val v2QuestionIds = sessions.filter { hasV2Question(it) }.map { it.id }
+                    if (v2QuestionIds.isEmpty()) webQuestionMap
+                    else webQuestionMap + v2QuestionIds.associateWith { "오케 승인/확인 대기" }
+                },
                 onSearch = { showGlobalSearch = true },
                 onSettings = { showSettings = true },
                 onSelectSession = { sess ->

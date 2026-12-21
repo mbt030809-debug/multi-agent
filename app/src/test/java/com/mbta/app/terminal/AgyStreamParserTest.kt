@@ -251,5 +251,29 @@ class AgyStreamParserTest {
         assertFalse(CliPtyBridge.shouldSleepPty(isActiveSession = false, busy = false, hasOverlay = false, hasQuestion = false, idleMs = fiveMin - 1, force = false))
         assertTrue(CliPtyBridge.shouldSleepPty(isActiveSession = false, busy = false, hasOverlay = false, hasQuestion = false, idleMs = fiveMin, force = false))
         assertTrue(CliPtyBridge.shouldSleepPty(isActiveSession = false, busy = false, hasOverlay = false, hasQuestion = false, idleMs = 1_000L, force = true))
+        assertFalse(CliPtyBridge.shouldSleepPty(isActiveSession = false, busy = false, hasOverlay = false, hasQuestion = false, idleMs = fiveMin * 2, force = true, hasBackgroundWork = true))
+    }
+
+    @Test
+    fun parseTranscriptMessages_데몬과_수동종료된_백그라운드태스크는_진행중으로_남기지않는다() {
+        val daemonAndKilled = AgyStreamParser.parseTranscriptMessages(
+            lines = listOf(
+                """{"step_index":0,"type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\n서버 켜고 작업 정리해줘\n</USER_REQUEST>"}""",
+                """{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command","args":{"CommandLine":"npm run dev","IsDaemon":true}}]}""",
+                """{"step_index":2,"type":"GENERIC","status":"DONE","content":"Tool is running as a background task with task id: conv/daemon-1."}""",
+                """{"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command","args":{"toolSummary":"Run tests"}}]}""",
+                """{"step_index":4,"type":"GENERIC","status":"DONE","content":"Tool is running as a background task with task id: conv/task-2."}""",
+                """{"step_index":5,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"manage_task","args":{"Action":"kill","TaskId":"conv/task-2"}}]}""",
+                """{"step_index":6,"type":"GENERIC","status":"DONE","content":"Task id \"conv/task-2\" killed"}""",
+                """{"step_index":7,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"invoke_subagent","args":{"Role":"Checker"}}]}""",
+                """{"step_index":8,"type":"GENERIC","status":"DONE","content":"Created the following subagent: {\"conversationId\":\"sub-99\"}"}""",
+                """{"step_index":9,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"manage_subagents","args":{"Action":"kill","ConversationIds":["sub-99"]}}]}""",
+                """{"step_index":10,"type":"GENERIC","status":"DONE","content":"Killed sub-99"}""",
+                """{"step_index":11,"type":"PLANNER_RESPONSE","status":"DONE","content":"정리 완료했습니다."}"""
+            ),
+            agentName = "Antigravity"
+        )
+        assertEquals(2, daemonAndKilled.size)
+        assertEquals("정리 완료했습니다.", daemonAndKilled[1].content)
     }
 }

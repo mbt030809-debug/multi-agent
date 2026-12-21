@@ -46,7 +46,7 @@ object RemoteMerge {
         val replace = remoteReply.isNotEmpty() && (localReply.isEmpty() || isInterrupted(localReply) ||
             (if (fromLog) differs(localReply, remoteReply) else isCutShort(localReply, remoteReply)))
         if (!replace && newTurns.isEmpty()) return null
-        val newTail = if (replace) tail.filter { it.role != MessageRole.ASSISTANT } + keepTime(localReply, remoteReply) else tail
+        val newTail = if (replace) tail.filter { it.role != MessageRole.ASSISTANT } + keepTimeAndMeta(localReply, remoteReply) else tail
         return head + newTail + newTurns
     }
 
@@ -76,9 +76,20 @@ object RemoteMerge {
         return best
     }
 
+    private const val PROGRESS_BLOCK_SEP = "\n\n${com.mbta.app.model.PROGRESS_LOG_HEADER}"
+
+    /**
+     * 완료된 로컬 답 뒤에 붙은 `\n\n⏳ 작업 진행 로그:...` 는 기록 파일 파서가 생략하므로
+     * 비교 시 본문만 꺼낸다. 진행 전용 말풍선(`⏳ 작업 진행 로그:` 로 시작)은 그대로 둔다.
+     */
+    private fun bodyForCompare(content: String): String {
+        val idx = content.indexOf(PROGRESS_BLOCK_SEP)
+        return if (idx > 0) content.substring(0, idx) else content
+    }
+
     /** 읽는 방식에 따라 기호·줄바꿈이 달라서 글자와 숫자만 비교 */
     private fun key(content: String): String {
-        val text = stripAttMarker(stripAskMarker(content)).lowercase()
+        val text = stripAttMarker(stripAskMarker(bodyForCompare(content))).lowercase()
         return text.filter { it.isLetterOrDigit() }.ifEmpty { text.filterNot { it.isWhitespace() } }
     }
 
@@ -111,7 +122,7 @@ object RemoteMerge {
             if (theirs.isNotEmpty() && differs(mineReply, theirs)) {
                 val keep = mine.map { local[it] }.filter { it.role != MessageRole.ASSISTANT }
                 for (k in mine.reversed()) out.removeAt(k)
-                out.addAll(mine.first, keep + keepTime(mineReply, theirs))
+                out.addAll(mine.first, keep + keepTimeAndMeta(mineReply, theirs))
                 changed = true
             }
             i--
@@ -120,10 +131,32 @@ object RemoteMerge {
         return if (changed) out else null
     }
 
-    /** 있던 답을 바꿀 때 시각은 그대로 둠. 열어 보기만 해도 시간순이 바뀌는 것을 막음 */
-    private fun keepTime(old: List<ChatMessage>, new: List<ChatMessage>): List<ChatMessage> {
-        val time = old.lastOrNull()?.timestamp ?: return new
-        return new.map { it.copy(timestamp = time) }
+    /**
+     * 있던 답을 바꿀 때 시각을 유지하고, 본문이 같은 완료 로컬 말풍선은 ID·작업 로그·토큰·모델 표시를 보존한다.
+     * (ID 가 바뀌면 A2UI 버튼 잠금·질문 무시가 풀리고, 작업 로그·토큰 수가 증발하는 것을 막음)
+     */
+    private fun keepTimeAndMeta(old: List<ChatMessage>, new: List<ChatMessage>): List<ChatMessage> {
+        val time = old.lastOrNull()?.timestamp
+        val usableOld = old.filter {
+            !it.isError &&
+                !InterruptedMessages.isChecking(it) &&
+                !com.mbta.app.model.isBackgroundProgressMessage(it)
+        }
+        val used = BooleanArray(usableOld.size)
+        return new.map { incoming ->
+            val incKey = key(incoming.content)
+            val matchIdx = if (incKey.isNotEmpty() && !incoming.isError && !com.mbta.app.model.isBackgroundProgressMessage(incoming)) {
+                usableOld.indices.firstOrNull { i -> !used[i] && key(usableOld[i].content) == incKey }
+            } else null
+            when {
+                matchIdx != null -> {
+                    used[matchIdx] = true
+                    usableOld[matchIdx]
+                }
+                time != null -> incoming.copy(timestamp = time)
+                else -> incoming
+            }
+        }
     }
 
     private fun differs(local: List<ChatMessage>, remote: List<ChatMessage>): Boolean =

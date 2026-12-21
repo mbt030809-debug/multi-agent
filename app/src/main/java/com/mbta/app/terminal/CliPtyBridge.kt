@@ -93,9 +93,10 @@ object CliPtyBridge {
         hasOverlay: Boolean,
         hasQuestion: Boolean,
         idleMs: Long,
-        force: Boolean = false
+        force: Boolean = false,
+        hasBackgroundWork: Boolean = false
     ): Boolean {
-        if (busy || hasOverlay || hasQuestion) return false
+        if (busy || hasOverlay || hasQuestion || hasBackgroundWork) return false
         if (isActiveSession) return false
         return force || idleMs >= CLI_IDLE_SLEEP_MS
     }
@@ -113,12 +114,18 @@ object CliPtyBridge {
     /** 새로 만든 세션처럼 `AgentSession.cliSessionId` 가 비어 있을 때 저장된 CLI 대화 ID 를 조회 */
     fun savedCliId(sessionId: String, kind: String): String {
         val norm = kind.lowercase()
-        ptys[sessionId]?.cliSessionId?.takeIf { it.isNotBlank() }?.let { return it }
-        return if (norm == "agy") {
-            savedAgySession(sessionId)?.first ?: savedSession(sessionId)?.first.orEmpty()
-        } else {
-            savedSession(sessionId)?.first.orEmpty()
+        ptys[sessionId]?.takeIf { it.kind == norm }?.cliSessionId?.takeIf { it.isNotBlank() }?.let { return it }
+        return when (norm) {
+            "agy" -> savedAgySession(sessionId)?.first.orEmpty()
+            "claude" -> savedSession(sessionId)?.first.orEmpty()
+            else -> ""
         }
+    }
+
+    /** AI 연결을 바꿀 때 예전 CLI 대화 ID 저장값만 비움 (실행 중인 이전 턴 PTY 는 끊지 않음) */
+    fun clearSavedSessionIds(sessionId: String) {
+        if (sessionId.isBlank()) return
+        prefs()?.edit()?.remove(sessionId)?.remove("agy:$sessionId")?.apply()
     }
 
     /** 세션이 이어갈 (대화 ID, 작업 폴더) 저장값 */
@@ -836,7 +843,7 @@ object CliPtyBridge {
                         var closed = false
                         while (!closed && managed.session.isRunning && System.currentTimeMillis() - rejectStart < 5_000L) {
                             delay(150)
-                            closed = ClaudeTranscript.parseTurn(linesAfter(file, offset)).done
+                            closed = parseTurnLines(managed.kind, linesAfter(file, offset)).done
                         }
                         // 창이 안 닫혔으면 글을 치지 않음 (질문은 다음 확인에서 다시 뜸)
                         if (closed) {
@@ -1140,7 +1147,11 @@ object CliPtyBridge {
      * 사용자가 다시 탭을 열거나 전송하면 맥락을 이어서 자동 기상한다.
      * Main 스레드(`onTrimMemory` 등)에서도 ANR 없이 안전하도록 메모리 내 상태만 확인한다.
      */
-    fun sleepIdleSessions(activeSessionId: String? = null, force: Boolean = false): Int {
+    fun sleepIdleSessions(
+        activeSessionId: String? = null,
+        force: Boolean = false,
+        protectedSessionIds: Set<String> = emptySet()
+    ): Int {
         val now = System.currentTimeMillis()
         var slept = 0
         ptys.entries.toList().forEach { (sid, managed) ->
@@ -1150,7 +1161,8 @@ object CliPtyBridge {
                 hasOverlay = overlayMap.containsKey(sid),
                 hasQuestion = questionMap.containsKey(sid),
                 idleMs = now - managed.lastUpdateMs,
-                force = force
+                force = force,
+                hasBackgroundWork = sid in protectedSessionIds
             )
             if (sleep) {
                 stopSession(sid)

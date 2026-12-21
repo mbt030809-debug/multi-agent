@@ -6,6 +6,19 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-21 (백그라운드 동기화·자동 슬립·오케 통합 후속 버그 7건 수정, 버전 그대로)
+
+- 배경: 2026-12-21 오후 작업(`657746f..7769a2d`: 전 CLI 세션 오케 통합, 백그라운드 작업 채팅 자동 표시, 유휴 CLI·웹 탭 자동 슬립, A2UI 텍스트 선택·복사)을 점검하며 확인된 결함 7건 일괄 수정
+- 고침(`ProgressText.kt`, `RemoteMerge.kt`, `LocalWorkspaceOps.kt`, `CliPtyBridge.kt`, `AgyStreamParser.kt`, `MainActivity.kt`, `MainScreen.kt`, `SessionPane.kt`, `SessionStatusBadge.kt`):
+  - **완료 답 진행 중 오판 수정:** `isBackgroundProgressMessage`를 `model/ProgressText.kt`로 공통화해 토큰이 없고 본문 없이 `⏳ 작업 진행 로그:`로 시작하는 진행 전용 말풍선만 작업 중으로 판정 (`SessionStatusBadge`·`SessionPane`·`MainScreen` 3곳 통일)
+  - **`RemoteMerge` 완료 메타 보존:** 본문 비교 시 완료된 로컬 답 뒤의 `\n\n⏳ 작업 진행 로그:`를 제외하고, 교체 시에도 본문이 같은 완료 로컬 말풍선은 기존 `id`·작업 로그·토큰·모델명을 유지해 A2UI 잠금·질문 무시·작업 로그 증발 방지
+  - **Claude 오케 플래너 턴 필터:** `LocalWorkspaceOps.fetchLocalSessionMessages`에서도 `너는 폴더 메인(오케 v2 플래너)이다.` 및 `[위키 조회 결과` 턴을 건너뛰어 오케 종료 후 로그 동기화 시 JSON 원문 오염 방지
+  - **백그라운드 작업 슬립 보호:** `CliPtyBridge.shouldSleepPty`·`sleepIdleSessions`에 `protectedSessionIds`를 추가하고, `MainScreen`·`MainActivity.onTrimMemory`가 백그라운드 진행 중·오케 활성 세션을 슬립에서 보호
+  - **세로 탭 오케 배지 복구:** 세로 상단 탭·폴더 서브 탭의 `SessionStatusBadge`에도 `isV2Busy`·`hasV2Question`을 반영하고, 가로 사이드바에도 오케 승인 대기(`?`) 전달
+  - **AI 전환 `savedCliId` 정리:** `CliPtyBridge.savedCliId`에 `kind` 일치 확인 추가·`agy`의 Claude ID 폴백 제거, `changeSessionAi`에서 연결 변경 시 이전 브리지 저장 ID 정리(`clearSavedSessionIds`/`forgetSession`) 및 `refreshSessionFromRemote`의 `cliSessionId` 저장 시 연결 일치 검증
+  - **`runningBgTasks` 정리 보강:** `AgyStreamParser`가 데몬(`IsDaemon: true`)을 진행 중 백그라운드 목록에 넣지 않고, 태스크 ID 끝 구두점 정리 및 `manage_task(kill)`·`manage_subagents(kill/kill_all)`·종료 메시지(`killed/stopped/failed` 등)에서 해제. `CliPtyBridge` 질문 닫힘 확인도 `parseTurnLines`로 통일
+- 확인: `RemoteMergeTest`·`SessionBadgeKindTest`·`LocalWorkspaceOpsTest`·`AgyStreamParserTest` 단위 시험 추가, JS·경계·bridge 로컬 시험 통과, CI(`build-apk.yml`) 검증 예정, 폰 확인 없음
+
 ## 2026-12-21 (Antigravity CLI 를 인터랙티브 TUI + `transcript.jsonl` 구조화 읽기 방식으로 전환, 버전 그대로)
 
 - 배경: `agy` 가 비대화형 `stream-json`(print 모드)으로 실행되면서 `/resume` 등 TUI 전용 슬래시 명령이 차단됨(`print mode has no conversation picker`)
