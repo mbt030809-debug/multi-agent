@@ -977,7 +977,7 @@ fun SessionPane(
 
             // 로컬 CLI 세션 진입 시 백그라운드 인터랙티브 TUI(PTY)를 즉시 기동해
             // / 자동완성·/config·/model 등 CLI 본체 기능을 앱 UI 위에 바로 덧씌운다
-            LaunchedEffect(session.id, connection?.id, effectiveSkillCwd, isLocalCliSession, session.selectedModel, session.selectedEffort, session.skipPermissions, connection?.permissionMode) {
+            LaunchedEffect(session.id, connection?.id, effectiveSkillCwd, isLocalCliSession, session.selectedModel, session.selectedEffort, session.skipPermissions, connection?.permissionMode, session.cliSessionId) {
                 if (isLocalCliSession && bridgeCliKind != null) {
                     val activeModel = session.selectedModel.ifBlank { connection?.model.orEmpty() }
                     com.mbta.app.terminal.CliPtyBridge.ensureRunning(
@@ -987,7 +987,8 @@ fun SessionPane(
                         model = activeModel,
                         effort = session.selectedEffort,
                         skipPermissions = session.skipPermissions,
-                        permissionMode = connection?.permissionMode.orEmpty()
+                        permissionMode = connection?.permissionMode.orEmpty(),
+                        cliSessionId = session.cliSessionId
                     )
                 }
             }

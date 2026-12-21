@@ -8,9 +8,9 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 
 /**
- * Antigravity CLI(`agy --output-format stream-json`)의 구조화된 NDJSON 출력과
+ * Antigravity CLI(`agy`)의 인터랙티브 TUI 실행 인자 구성과
  * 대화 기록 파일(`~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl`)을
- * 해석하는 순수 파서. VT100 화면을 긁지 않으므로 스크롤백 밀림·배너 오염·조기 종료가 생기지 않는다.
+ * 해석하는 순수 파서. TUI 화면 긁기 대신 기록 파일에서 원문 답변·토큰·도구 로그를 읽는다.
  */
 internal object AgyStreamParser {
 
@@ -34,6 +34,7 @@ internal object AgyStreamParser {
     )
     private val VALID_EFFORTS = setOf("none", "low", "medium", "high", "xhigh", "max")
     private val whitespace = Regex("\\s+")
+    private val USER_REQUEST_REGEX = Regex("<USER_REQUEST>\\s*([\\s\\S]*?)\\s*</USER_REQUEST>")
     private val DISPLAY_MODEL_REGEX = Regex(
         "^(gemini(?:\\s+4)?|claude)\\s+(.+?)\\s*\\((low|medium|high|xhigh|max)\\)$",
         RegexOption.IGNORE_CASE
@@ -91,8 +92,8 @@ internal object AgyStreamParser {
         return ""
     }
 
-    /** `agy --output-format stream-json` 실행 인자 목록 (프롬프트는 stdin 으로 전달) */
-    fun buildArgs(
+    /** 인터랙티브 TUI(`CliPtyBridge`)용 `agy` 실행 인자 목록 */
+    fun buildInteractiveArgs(
         binPath: String,
         model: String = "",
         effort: String = "",
@@ -100,7 +101,7 @@ internal object AgyStreamParser {
         skipPermissions: Boolean = false,
         permissionMode: String = ""
     ): List<String> {
-        val args = mutableListOf(binPath, "--output-format", "stream-json")
+        val args = mutableListOf(binPath)
         val effModel = normalizeModel(model)
         if (effModel.isNotBlank()) {
             args.addAll(listOf("--model", effModel))
@@ -119,7 +120,7 @@ internal object AgyStreamParser {
         }
         when {
             skipPermissions || permissionMode == "bypassPermissions" -> {
-                args.add("--dangerously-skip-permissions")
+                args.addAll(listOf("--mode", "accept-edits", "--dangerously-skip-permissions"))
             }
             permissionMode == "plan" -> {
                 args.addAll(listOf("--mode", "plan"))
@@ -132,188 +133,49 @@ internal object AgyStreamParser {
         return args
     }
 
-    /** 한 번의 `agy --output-format stream-json` 실행 동안 줄 단위로 상태를 누적한다. */
-    class Session {
-        var conversationId: String = ""
-            private set
-        var servedModel: String = ""
-            private set
-        var done: Boolean = false
-            private set
-        var status: String = ""
-            private set
-        var errorText: String = ""
-            private set
-        var finalResponse: String = ""
-            private set
-
-        private val logItems = mutableListOf<String>()
-        private val seenToolSteps = HashSet<Int>()
-        private val stepTexts = LinkedHashMap<Int, StringBuilder>()
-        private val stepUsage = LinkedHashMap<Int, Pair<Int, Int>>()
-        private var resultInputTokens: Int = 0
-        private var resultOutputTokens: Int = 0
-        private var activeTextStep: Int? = null
-        private var anonStepSeq: Int = -1
-
-        /** stdout 한 줄을 반영한다. JSON 이 아닌 경고 줄은 무시한다. */
-        fun feed(line: String) {
-            val trimmed = line.trim()
-            if (!trimmed.startsWith("{")) return
-            val obj = runCatching { Json.parseToJsonElement(trimmed) as? JsonObject }.getOrNull() ?: return
-            when (obj.str("event")) {
-                "init" -> {
-                    obj.str("conversation_id").takeIf { it.isNotBlank() }?.let { conversationId = it }
-                    (obj["init"] as? JsonObject)?.str("model")?.takeIf { it.isNotBlank() }?.let { servedModel = it }
-                }
-                "step_update" -> {
-                    val su = obj["step_update"] as? JsonObject ?: return
-                    su.str("conversation_id").takeIf { it.isNotBlank() }?.let { conversationId = it }
-                    val stepIdx = su.int("step_index", default = -1)
-                    when (su.str("step_type")) {
-                        "agent_response" -> {
-                            val delta = su.str("text_delta")
-                            if (delta.isNotEmpty()) {
-                                val key = if (stepIdx >= 0) stepIdx else (activeTextStep ?: (--anonStepSeq))
-                                activeTextStep = key
-                                stepTexts.getOrPut(key) { StringBuilder() }.append(delta)
-                            }
-                            (su["usage"] as? JsonObject)?.let { u ->
-                                val key = if (stepIdx >= 0) stepIdx else (--anonStepSeq)
-                                stepUsage[key] = (u.int("input_tokens") + u.int("cache_read_tokens")) to u.int("output_tokens")
-                            }
-                        }
-                        "tool" -> {
-                            if (stepIdx < 0 || seenToolSteps.add(stepIdx)) {
-                                flushTextsToLog()
-                                val toolInfo = su["tool_info"] as? JsonObject
-                                val name = su.str("tool_name").ifBlank { toolInfo?.str("name").orEmpty() }
-                                val params = toolInfo?.get("parameters") as? JsonObject
-                                if (name.isNotBlank()) {
-                                    logItems.add(formatToolLine(name, params))
-                                }
-                            }
-                        }
-                    }
-                }
-                "result" -> {
-                    val res = obj["result"] as? JsonObject ?: return
-                    res.str("conversation_id").takeIf { it.isNotBlank() }?.let { conversationId = it }
-                    status = res.str("status")
-                    finalResponse = res.str("response")
-                    errorText = res.str("error")
-                    (res["usage"] as? JsonObject)?.let { u ->
-                        resultInputTokens = u.int("input_tokens") + u.int("cache_read_tokens")
-                        resultOutputTokens = u.int("output_tokens")
-                    }
-                    done = true
-                }
-            }
-        }
-
-        private fun flushTextsToLog() {
-            if (stepTexts.isEmpty()) return
-            val pending = stepTexts.values.joinToString("") { it.toString() }.trim()
-            stepTexts.clear()
-            activeTextStep = null
-            if (pending.isNotBlank()) {
-                logItems.add("💬 " + oneLine(pending).take(200))
-            }
-        }
-
-        fun currentText(): String =
-            finalResponse.trim().ifBlank { stepTexts.values.joinToString("") { it.toString() }.trim() }
-
-        fun log(): List<String> = logItems.toList()
-
-        fun inputTokens(): Int =
-            if (stepUsage.isNotEmpty()) stepUsage.values.sumOf { it.first } else resultInputTokens
-
-        fun outputTokens(): Int =
-            if (stepUsage.isNotEmpty()) stepUsage.values.sumOf { it.second } else resultOutputTokens
-
-        fun isError(): Boolean =
-            done && (errorText.isNotBlank() || (status.isNotBlank() && !status.equals("SUCCESS", ignoreCase = true)))
-
-        /** 실행 중 UI 에 보여줄 실시간 진행 줄 */
-        fun liveProgress(): List<String> {
-            val streamed = stepTexts.values.joinToString("") { it.toString() }.trim()
-            val tail = if (streamed.isBlank()) emptyList()
-            else streamed.lines().filter { it.isNotBlank() }.takeLast(4).map { "💬 ${it.trim()}" }
-            return logItems.toList() + tail
-        }
-
-        fun buildResult(
-            toolLog: Boolean,
-            reportedCliId: String,
-            exitCode: Int,
-            stderr: String,
-            cancelled: Boolean
-        ): DirectCliClient.CliResult {
-            if (cancelled) {
-                return DirectCliClient.CliResult(error = com.mbta.app.model.InterruptedMessages.CANCELLED)
-            }
-            val inTok = inputTokens()
-            val outTok = outputTokens()
-            if (done) {
-                if (isError()) {
-                    val msg = errorText.trim()
-                        .ifBlank { stderr.trim().takeLast(600) }
-                        .ifBlank { "Antigravity CLI 오류 ($status)" }
-                    return DirectCliClient.CliResult(
-                        error = msg,
-                        inputTokens = inTok,
-                        outputTokens = outTok,
-                        servedModel = servedModel,
-                        cliSessionId = reportedCliId
-                    )
-                }
-                val text = currentText()
-                if (text.isBlank()) {
-                    val msg = stderr.trim().takeLast(600).ifBlank { "Antigravity CLI 가 빈 응답을 반환했습니다." }
-                    return DirectCliClient.CliResult(
-                        error = msg,
-                        inputTokens = inTok,
-                        outputTokens = outTok,
-                        servedModel = servedModel,
-                        cliSessionId = reportedCliId
-                    )
-                }
-                val body = if (toolLog && logItems.isNotEmpty()) {
-                    "$text\n\n⏳ 작업 진행 로그:\n${logItems.joinToString("\n")}"
-                } else {
-                    text
-                }
-                return DirectCliClient.CliResult(
-                    text = body,
-                    inputTokens = inTok,
-                    outputTokens = outTok,
-                    servedModel = servedModel,
-                    cliSessionId = reportedCliId
-                )
-            }
-            // result 이벤트 없이 프로세스가 종료됨 (signal 9 등 비정상 종료)
-            val exitStatus = if (exitCode > 128) -(exitCode - 128) else exitCode
-            val partial = currentText().ifBlank { stderr.trim().takeLast(600) }
-            return DirectCliClient.CliResult(
-                error = CliPtyBridge.diedNotice(exitStatus, partial, logItems),
-                inputTokens = inTok,
-                outputTokens = outTok,
-                servedModel = servedModel,
-                cliSessionId = reportedCliId
-            )
+    /** 새로 추가된 `transcript.jsonl` 줄들에 사용자 입력이나 모델 응답 기록이 있는지 */
+    fun hasMessage(lines: List<String>): Boolean = lines.any { raw ->
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("{")) return@any false
+        val obj = runCatching { Json.parseToJsonElement(trimmed) as? JsonObject }.getOrNull() ?: return@any false
+        when (obj.str("type")) {
+            "USER_INPUT", "PLANNER_RESPONSE" -> true
+            else -> false
         }
     }
 
     /**
-     * 앱이 다시 시작된 뒤 `agy` 의 `transcript.jsonl` 에서 마지막 턴이 끝났는지 읽는다.
-     * Claude 의 `ClaudeTranscript.parseTurn` 과 같은 반환 타입을 써서 복구 경로를 공유한다.
+     * 새로 추가된 `transcript.jsonl` 줄들에 [prompt] 와 일치하는 `USER_INPUT` 이 있는지 판정한다.
+     * 여러 `agy` 세션이 동시에 실행되거나 `/resume` 으로 대화가 전환돼도 이번 턴의 대화 ID 를 정확히 식별한다.
+     */
+    fun matchesUserPrompt(lines: List<String>, prompt: String): Boolean {
+        val target = prompt.replace("\r\n", "\n").trim()
+        if (target.isEmpty()) return false
+        val head = target.take(120)
+        val tail = if (target.length > 120) target.takeLast(80) else ""
+        for (raw in lines) {
+            val trimmed = raw.trim()
+            if (!trimmed.startsWith("{")) continue
+            val obj = runCatching { Json.parseToJsonElement(trimmed) as? JsonObject }.getOrNull() ?: continue
+            if (obj.str("type") != "USER_INPUT") continue
+            val content = obj.str("content").replace("\r\n", "\n")
+            val body = USER_REQUEST_REGEX.find(content)?.groupValues?.get(1)?.trim() ?: content.trim()
+            if (body == target) return true
+            if (head.length >= 24 && body.startsWith(head) && (tail.isEmpty() || body.contains(tail))) return true
+        }
+        return false
+    }
+
+    /**
+     * `agy` 의 `transcript.jsonl` 에서 마지막 턴의 답변·도구 로그·토큰·완료 여부를 읽는다.
+     * Claude 의 `ClaudeTranscript.parseTurn` 과 같은 반환 타입을 써서 TUI 실행·복구 경로를 공유한다.
      */
     fun parseTranscriptTurn(lines: List<String>): ClaudeTranscript.Turn {
         val log = mutableListOf<String>()
         val texts = mutableListOf<String>()
         val usage = LinkedHashMap<Int, Pair<Int, Int>>()
         var done = false
+        var isError = false
         var model = ""
         var seq = 0
 
@@ -322,6 +184,7 @@ internal object AgyStreamParser {
             texts.clear()
             usage.clear()
             done = false
+            isError = false
         }
 
         for (raw in lines) {
@@ -338,7 +201,14 @@ internal object AgyStreamParser {
                     if (inTok > 0 || outTok > 0) usage[stepIdx] = inTok to outTok
                     val calls = (obj["tool_calls"] as? JsonArray)?.filterIsInstance<JsonObject>().orEmpty()
                     val content = obj.str("content").trim()
-                    if (calls.isNotEmpty()) {
+                    val status = obj.str("status")
+                    val err = obj.str("error").trim()
+                    if (status.equals("ERROR", ignoreCase = true) || err.isNotEmpty()) {
+                        isError = true
+                        if (err.isNotEmpty()) texts.add(err)
+                        else if (content.isNotEmpty()) texts.add(content)
+                        done = true
+                    } else if (calls.isNotEmpty()) {
                         if (content.isNotEmpty()) log.add("💬 " + oneLine(content).take(200))
                         for (call in calls) {
                             val name = call.str("name")
@@ -349,7 +219,7 @@ internal object AgyStreamParser {
                         done = false
                     } else if (content.isNotEmpty()) {
                         texts.add(content)
-                        if (obj.str("status").equals("DONE", ignoreCase = true)) done = true
+                        if (status.equals("DONE", ignoreCase = true)) done = true
                     }
                 }
                 "GENERIC" -> done = false
@@ -359,7 +229,7 @@ internal object AgyStreamParser {
             text = texts.joinToString("\n\n"),
             log = log,
             done = done,
-            isError = false,
+            isError = isError,
             model = model,
             inputTokens = usage.values.sumOf { it.first },
             outputTokens = usage.values.sumOf { it.second }

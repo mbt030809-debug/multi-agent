@@ -267,4 +267,69 @@ class CliTuiParserTest {
         )
         assertTrue(CliTuiParser.isPromptReady(answeredMentioningPhrase))
     }
+
+    @Test
+    fun parseSlashSuggestions_agy의_꺽쇠커서_자동완성도_추출한다() {
+        val screen = listOf(
+            "────────────────────────────────────────",
+            "> /re",
+            "────────────────────────────────────────",
+            "> /resume          Browse and resume past conversations",
+            "  /rename          Rename the current conversation",
+            "  ↑/↓ Navigate · enter Select · tab Complete",
+            "? for shortcuts                                         accept-edits"
+        )
+        val items = CliTuiParser.parseSlashSuggestions(screen, "/re")
+        assertEquals(listOf("/resume", "/rename"), items.map { it.command })
+        // 자동완성 드롭다운은 모달 오버레이로 오인하지 않음
+        assertNull(CliTuiParser.detectInteractiveOverlay(screen))
+    }
+
+    @Test
+    fun detectInteractiveOverlay_agy의_resume과_model_메뉴를_정확히_파싱한다() {
+        val resumeLoading = listOf(
+            "   CLI    Other   (tab to cycle)",
+            "  Conversations",
+            "  Loading conversations...",
+            "Keyboard: ↑/↓ Navigate  ←/→ Page  enter Select  f2 Rename  f4 Delete  tab Switch Tab  esc Go back / Clear search"
+        )
+        val loadingOverlay = CliTuiParser.detectInteractiveOverlay(resumeLoading)
+        assertNotNull(loadingOverlay)
+        assertTrue(CliTuiParser.isOverlayLoading(loadingOverlay!!))
+
+        val resumeLoaded = listOf(
+            "   CLI    Other   (tab to cycle)",
+            "  Conversations",
+            "Type to search conversations...  (type title:<query> to filter by title)",
+            "> Termux Screenshot Error Troubleshooting    52 steps      just now",
+            "  Android Dangerous Permission Workaround   265 steps       15m ago",
+            "  [1-2 of 16 items]",
+            "Keyboard: ↑/↓ Navigate  ←/→ Page  enter Select  f2 Rename  f4 Delete  tab Switch Tab  esc Go back / Clear search"
+        )
+        val resumeOverlay = CliTuiParser.detectInteractiveOverlay(resumeLoaded)
+        assertNotNull(resumeOverlay)
+        assertFalse(CliTuiParser.isOverlayLoading(resumeOverlay!!))
+        assertEquals(2, resumeOverlay.options.size)
+        assertTrue(resumeOverlay.options[0].selected)
+        assertEquals("Termux Screenshot Error Troubleshooting", resumeOverlay.options[0].label)
+
+        val modelScreen = listOf(
+            "Switch Model",
+            "  Search:  ",
+            "────────────────────",
+            "> Gemini Neon       (current)",
+            "  Gemini Carbon",
+            "  Gemini Helium",
+            "  Effort  ◂      ●━━━━━━━━━━◉──────────○──────────○      ▸",
+            "    low      medium      high       xhigh",
+            "Balanced speed and reasoning quality for most tasks",
+            "Keyboard: ↑/↓ Navigate  ←/→ Effort  enter Select  esc Go Back"
+        )
+        val modelOverlay = CliTuiParser.detectInteractiveOverlay(modelScreen)
+        assertNotNull(modelOverlay)
+        assertEquals("Switch Model", modelOverlay!!.title)
+        assertEquals(listOf("Gemini Neon", "Gemini Carbon", "Gemini Helium"), modelOverlay.options.map { it.label })
+        assertTrue(modelOverlay.options[0].selected)
+        assertEquals("(current)", modelOverlay.options[0].detail)
+    }
 }

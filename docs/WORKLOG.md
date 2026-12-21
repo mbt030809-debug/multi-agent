@@ -6,6 +6,16 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-21 (Antigravity CLI 를 인터랙티브 TUI + `transcript.jsonl` 구조화 읽기 방식으로 전환, 버전 그대로)
+
+- 배경: `agy` 가 비대화형 `stream-json`(print 모드)으로 실행되면서 `/resume` 등 TUI 전용 슬래시 명령이 차단됨(`print mode has no conversation picker`)
+- 변경(`CliPtyBridge.kt`, `DirectCliClient.kt`, `AgyStreamParser.kt`, `CliTuiParser.kt`, `SessionPane.kt`, `AgyStreamParserTest.kt`, `CliTuiParserTest.kt`, `docs/ARCHITECTURE.md`):
+  - `agy` 를 다시 `CliPtyBridge` 백그라운드 인터랙티브 TUI(PTY)로 상주 실행(`ensureRunning`·`syncSlashPrefix` 복구, `DirectCliClient.runAgyStream` 제거)
+  - TUI 화면 긁기 대신 Claude 와 동일하게 `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl` 에서 원문 답변·토큰·도구 로그·완료 여부를 읽어 스크롤백 밀림·120컬럼 줄바꿈 깨짐 방지
+  - 새 `agy` 대화 시작·`/resume` 으로 다른 대화 전환·동시 세션에서도 `USER_INPUT`(`<USER_REQUEST>`) 매칭으로 활성 `conversationId` 를 자동 추적·저장(`savedAgySession`·`TurnMark("agy:<id>")`)
+  - `CliTuiParser` 에 `agy` 의 `> ` 커서·`/` 자동완성 드롭다운 분리·`/resume` 비동기 로딩 대기(`isOverlayLoading`)·페이지 표시/Effort 슬라이더 경계 처리 추가
+- 확인: JS·경계(131/131)·bridge(51/51) 로컬 시험 통과, 실기기 `agy` TUI(PTY) `/resume`·`/model`·`/`·`--conversation`·브래킷 페이스트·`transcript.jsonl` 실시간 기록 동작 검증 완료. Kotlin 컴파일(CI 필요)·앱 재설치 폰 확인 없음
+
 ## 2026-12-21 (내장 터미널 하단 키 바에 SHIFT·ENTER 추가 및 붙여넣기 버튼 제거, 버전 그대로)
 
 - 변경(`TerminalScreen.kt`, `TerminalManager.kt`, `TerminalManagerTest.kt`): 하단 보조 키 바에서 `붙여넣기` 버튼을 제거(터미널 길게 누르기 붙여넣기는 유지)하고 `SHIFT`(토글)와 `ENTER` 버튼을 추가 (`[📎] | ESC | TAB | CTRL | ALT | SHIFT | ← | ↓ | ↑ | → | ENTER`)

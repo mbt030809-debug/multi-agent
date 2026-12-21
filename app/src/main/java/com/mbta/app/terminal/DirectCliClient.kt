@@ -1,19 +1,10 @@
 package com.mbta.app.terminal
 
 import android.content.Context
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 
 /**
@@ -51,13 +42,6 @@ object DirectCliClient {
 
     @Volatile
     private var appContext: Context? = null
-
-    private val activeProcs = ConcurrentHashMap<String, Process>()
-    private val progressMap = ConcurrentHashMap<String, CopyOnWriteArrayList<String>>()
-    private val streamLocks = ConcurrentHashMap<String, Mutex>()
-    private val streamCancels = TurnCancels()
-    private val activeStreamTurns = ConcurrentHashMap<String, CompletableDeferred<CliResult>>()
-    private val streamScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun init(context: Context) {
         appContext = context.applicationContext
@@ -113,45 +97,23 @@ object DirectCliClient {
 
     private const val NO_SHIP_RULE = "커밋·푸시·태그·릴리즈·배포 빌드는 하지 마세요. 메인이 합니다."
 
-    /** 앱이 다시 시작된 뒤 이어받기: 같은 글을 다시 보내지 않고 실행 중인 스트림이나 대화 기록의 답만 가져옴 */
+    /** 앱이 다시 시작된 뒤 이어받기: 같은 글을 다시 보내지 않고 실행 중인 TUI나 대화 기록의 답만 가져옴 */
     suspend fun reattach(sessionId: String): CliResult =
-        activeStreamTurns[sessionId]?.await()
-            ?: CliPtyBridge.resumeTurn(sessionId)
+        CliPtyBridge.resumeTurn(sessionId)
             ?: CliPtyBridge.recoverTurn(sessionId)
             ?: CliResult(error = com.mbta.app.model.InterruptedMessages.RESTARTED)
 
     fun isRunning(sessionId: String): Boolean =
-        sessionId.isNotBlank() && (
-            CliPtyBridge.isRunningTurn(sessionId) ||
-                activeProcs.containsKey(sessionId) ||
-                activeStreamTurns.containsKey(sessionId)
-            )
-
-    internal fun activeStreamSessions(): List<String> =
-        activeStreamTurns.keys.filter { !CliPtyBridge.isOneOff(it) }
-
-    internal fun watchStreamTurn(sessionId: String): CliPtyBridge.Watch? {
-        val deferred = activeStreamTurns[sessionId] ?: return null
-        return if (!deferred.isCompleted) CliPtyBridge.Watch.Running else null
-    }
+        sessionId.isNotBlank() && CliPtyBridge.isRunningTurn(sessionId)
 
     fun getProgress(sessionId: String): List<String> {
         if (sessionId.isBlank()) return emptyList()
-        val ptyProg = CliPtyBridge.getProgress(sessionId)
-        return if (ptyProg.isNotEmpty()) ptyProg else progressMap[sessionId]?.toList().orEmpty()
+        return CliPtyBridge.getProgress(sessionId)
     }
 
     fun cancelSession(sessionId: String): Boolean {
         if (sessionId.isBlank()) return false
-        val cancelledStream = streamCancels.cancel(sessionId)
-        val cancelledPty = CliPtyBridge.cancelTurn(sessionId)
-        val proc = activeProcs.remove(sessionId)
-        if (proc != null) {
-            runCatching { proc.destroyForcibly() }
-            progressMap.remove(sessionId)
-            return true
-        }
-        return cancelledPty || cancelledStream
+        return CliPtyBridge.cancelTurn(sessionId)
     }
 
     /** 첨부 파일을 내장 홈의 .mbta-uploads 에 직접 저장 */
@@ -271,21 +233,7 @@ object DirectCliClient {
         val finalPrompt = if (noShip && normalizedKind != "claude") "$combinedPrompt\n\n$NO_SHIP_RULE" else combinedPrompt
         val toolLog = systemPrompt.isBlank() && !noShip && !CliPtyBridge.isOneOff(effectiveSessionId)
         when (normalizedKind) {
-            "agy" -> runAgyStream(
-                ctx = ctx,
-                bin = bin,
-                sessionId = effectiveSessionId,
-                prompt = finalPrompt,
-                model = model,
-                effort = effort,
-                cwd = cwd,
-                cliSessionId = cliSessionId,
-                skipPermissions = skipPermissions,
-                permissionMode = permissionMode,
-                toolLog = toolLog,
-                newConversation = newConversation
-            )
-            "claude", "opencode" -> try {
+            "claude", "opencode", "agy" -> try {
                 CliPtyBridge.sendChatTurn(
                     sessionId = effectiveSessionId,
                     kind = normalizedKind,
@@ -294,6 +242,7 @@ object DirectCliClient {
                     model = model,
                     effort = effort,
                     cwd = cwd,
+                    cliSessionId = cliSessionId,
                     skipPermissions = skipPermissions,
                     permissionMode = permissionMode,
                     noShip = noShip,
@@ -301,171 +250,12 @@ object DirectCliClient {
                     toolLog = toolLog
                 )
             } finally {
-                // 워커는 다음 호출에서 --resume 으로 이어지므로 끝나면 프로세스를 닫음
+                // 워커는 다음 호출에서 --resume / --conversation 으로 이어지므로 끝나면 프로세스를 닫음
                 if (noShip || CliPtyBridge.isOneOff(effectiveSessionId)) CliPtyBridge.stopSession(effectiveSessionId)
             }
             else -> CliResult(error = "지원하지 않는 CLI 종류입니다: $kind")
         }
     }
-
-    /**
-     * Antigravity CLI(`agy`)를 PTY 화면 긁기 대신 구조화된 `--output-format stream-json` + stdin 으로 실행한다.
-     * 화면이 닫혀도 백그라운드에서 끝까지 읽고 결과를 `transcript.jsonl` · `activeStreamTurns` 로 이어받을 수 있다.
-     */
-    private suspend fun runAgyStream(
-        ctx: Context,
-        bin: File,
-        sessionId: String,
-        prompt: String,
-        model: String,
-        effort: String,
-        cwd: String,
-        cliSessionId: String,
-        skipPermissions: Boolean,
-        permissionMode: String,
-        toolLog: Boolean,
-        newConversation: Boolean
-    ): CliResult {
-        val trimmed = prompt.trim()
-        if (trimmed == "/clear") {
-            CliPtyBridge.forgetSession(sessionId)
-            return CliResult(text = "대화를 새로 시작합니다.")
-        }
-        val deferred = CompletableDeferred<CliResult>()
-        val ticket = streamCancels.begin(sessionId)
-        // 호출 코루틴(Compose 화면)이 닫혀도 agy 프로세스는 끝까지 실행돼 완료 알림·이어받기가 되도록 독립 스코프에서 실행
-        streamScope.launch {
-            try {
-                val res = streamLocks.getOrPut(sessionId) { Mutex() }.withLock {
-                    if (streamCancels.isCancelled(sessionId, ticket)) {
-                        return@withLock CliResult(error = com.mbta.app.model.InterruptedMessages.CANCELLED)
-                    }
-                    activeStreamTurns[sessionId] = deferred
-                    CliPtyBridge.clearTurnMark(sessionId)
-                    val saved = CliPtyBridge.savedAgySession(sessionId)
-                    val fallbackDir = (saved?.second ?: CliPtyBridge.savedSession(sessionId)?.second)
-                        ?.takeIf { it.isNotBlank() && File(it).isDirectory }
-                    val workDir = if (cwd.isBlank() && fallbackDir != null) {
-                        File(fallbackDir)
-                    } else {
-                        resolveWorkDir(ctx, cwd)
-                    }
-                    val resumeId = AgyStreamParser.resolveResumeId(
-                        newConversation = newConversation,
-                        explicitCliSessionId = cliSessionId,
-                        savedAgy = saved,
-                        workDirPath = workDir.absolutePath,
-                        hasBrainDir = { id -> CliPtyBridge.agyBrainDir(ctx, id).isDirectory }
-                    )
-                    val preOffset = if (resumeId.isNotBlank()) {
-                        CliPtyBridge.agyTranscriptFile(resumeId)?.length() ?: 0L
-                    } else 0L
-                    val rawArgs = AgyStreamParser.buildArgs(
-                        binPath = bin.absolutePath,
-                        model = model,
-                        effort = effort,
-                        conversationId = resumeId,
-                        skipPermissions = skipPermissions,
-                        permissionMode = permissionMode
-                    )
-                    val pb = ProcessBuilder(wrapForTermuxExec(ctx, rawArgs)).directory(workDir)
-                    pb.environment().putAll(buildCliEnv(ctx))
-                    val proc = runCatching { pb.start() }.getOrElse {
-                        return@withLock CliResult(error = "Antigravity CLI 실행 실패: ${it.message}")
-                    }
-                    activeProcs[sessionId] = proc
-                    val progress = CopyOnWriteArrayList<String>()
-                    progress.add("AGY 응답 생성 중...")
-                    progressMap[sessionId] = progress
-                    val parser = AgyStreamParser.Session()
-                    var savedInitMark = false
-                    try {
-                        val stdinJob = async(Dispatchers.IO) {
-                            runCatching {
-                                proc.outputStream.use { out ->
-                                    out.write(trimmed.toByteArray(Charsets.UTF_8))
-                                    out.write('\n'.code)
-                                    out.flush()
-                                }
-                            }
-                        }
-                        val stderrJob = async(Dispatchers.IO) {
-                            runCatching {
-                                val sb = StringBuilder()
-                                proc.errorStream.bufferedReader(Charsets.UTF_8).use { errReader ->
-                                    val buf = CharArray(2048)
-                                    while (true) {
-                                        val n = errReader.read(buf)
-                                        if (n < 0) break
-                                        if (sb.length < 8192) sb.append(buf, 0, minOf(n, 8192 - sb.length))
-                                    }
-                                }
-                                sb.toString()
-                            }.getOrDefault("")
-                        }
-                        runCatching {
-                            proc.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
-                                while (true) {
-                                    val line = reader.readLine() ?: break
-                                    parser.feed(line)
-                                    val convId = parser.conversationId
-                                    if (!savedInitMark && convId.isNotBlank() && !CliPtyBridge.isOneOff(sessionId)) {
-                                        savedInitMark = true
-                                        CliPtyBridge.saveAgySession(sessionId, convId, workDir.absolutePath)
-                                        val markOffset = if (convId == resumeId) preOffset else 0L
-                                        CliPtyBridge.saveTurnMark(
-                                            sessionId,
-                                            CliPtyBridge.TurnMark("agy:$convId", markOffset, toolLog)
-                                        )
-                                    }
-                                    val live = parser.liveProgress()
-                                    if (live.isNotEmpty() && live != progress.toList()) {
-                                        progress.clear()
-                                        progress.addAll(live)
-                                    }
-                                }
-                            }
-                        }
-                        stdinJob.await()
-                        val stderrText = stderrJob.await()
-                        val exitCode = runCatching { proc.waitFor() }.getOrDefault(-1)
-                        val convId = parser.conversationId
-                        if (convId.isNotBlank() && !savedInitMark && !CliPtyBridge.isOneOff(sessionId)) {
-                            CliPtyBridge.saveAgySession(sessionId, convId, workDir.absolutePath)
-                        }
-                        val reportedId = CliPtyBridge.reportedCliId(sessionId, toolLog, convId)
-                        parser.buildResult(
-                            toolLog = toolLog,
-                            reportedCliId = reportedId,
-                            exitCode = exitCode,
-                            stderr = stderrText,
-                            cancelled = streamCancels.isCancelled(sessionId, ticket)
-                        )
-                    } finally {
-                        activeProcs.remove(sessionId, proc)
-                        progressMap.remove(sessionId)
-                    }
-                }
-                deferred.complete(res)
-            } catch (t: Throwable) {
-                deferred.complete(CliResult(error = "Antigravity CLI 오류: ${t.javaClass.simpleName}"))
-            } finally {
-                if (!deferred.isCompleted) {
-                    deferred.complete(CliResult(error = com.mbta.app.model.InterruptedMessages.CANCELLED))
-                }
-                activeStreamTurns.remove(sessionId, deferred)
-                streamCancels.end(sessionId)
-            }
-        }
-        return deferred.await()
-    }
-
-    private data class ExecOutput(
-        val stdout: String,
-        val stderr: String,
-        val exitCode: Int,
-        val cancelled: Boolean
-    )
 
     private fun resolveWorkDir(ctx: Context, cwd: String): File {
         val home = TerminalBootstrap.homeDir(ctx).apply { mkdirs() }
