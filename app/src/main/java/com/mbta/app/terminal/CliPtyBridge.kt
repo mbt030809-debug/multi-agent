@@ -396,6 +396,10 @@ object CliPtyBridge {
     fun isRunningTurn(sessionId: String): Boolean =
         ptys[sessionId]?.busy == true
 
+    /** 턴 종료 후에도 백그라운드 태스크·서브에이전트가 실행 중인 CLI 세션인지 (메모리 조회, I/O 없음) */
+    fun hasActiveBackgroundTasks(sessionId: String): Boolean =
+        ptys[sessionId]?.hasActiveBackgroundTasks == true
+
     fun getProgress(sessionId: String): List<String> =
         progressMap[sessionId]?.toList().orEmpty()
 

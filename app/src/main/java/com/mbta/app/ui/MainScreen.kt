@@ -1046,13 +1046,24 @@ fun MainScreen(
         if (isV2Active(latest)) return
         if (!RemoteMerge.appliesTo(latest)) return
         val merged = RemoteMerge.merge(latest.messages, fetched) ?: return
-        val resolvedChecking = latest.messages.lastOrNull()?.let { com.mbta.app.model.InterruptedMessages.isChecking(it) } == true &&
-            merged.lastOrNull()?.let { com.mbta.app.model.InterruptedMessages.isChecking(it) } != true
+        val oldLast = latest.messages.lastOrNull()
+        val newLast = merged.lastOrNull()
+        val resolvedChecking = oldLast?.let { com.mbta.app.model.InterruptedMessages.isChecking(it) } == true &&
+            newLast?.let { com.mbta.app.model.InterruptedMessages.isChecking(it) } != true
+        val gotNewCompletedAnswer = newLast != null &&
+            newLast.role == MessageRole.ASSISTANT &&
+            !newLast.isError &&
+            !com.mbta.app.model.isBackgroundProgressMessage(newLast) &&
+            !com.mbta.app.model.InterruptedMessages.isChecking(newLast) &&
+            (oldLast == null || oldLast.id != newLast.id || oldLast.content != newLast.content)
         sessionRepo.update { list ->
             list.map {
                 if (it.id != sessionId) it
                 else it.copy(messages = merged, pendingRequestId = if (resolvedChecking) "" else it.pendingRequestId)
             }
+        }
+        if (gotNewCompletedAnswer && (sessionId != primarySession?.id || !isAppForegroundState)) {
+            unreadDoneSessions[sessionId] = true
         }
         if (resolvedChecking) continueQueueAfterSettled(sessionId)
     }
@@ -1188,7 +1199,13 @@ fun MainScreen(
         AppProbe.bind(AppProbe.Handle(
             repo = sessionRepo, chatState = chatState,
             activeSessionId = { activeSessionId }, activeFolderKey = { activeFolderKey }, foreground = { isAppForegroundState },
-            openSession = { id -> unreadDoneSessions.remove(id); activeFolderKey = null; activeSessionId = id; store.saveActiveSessionId(id) },
+            openSession = { id ->
+                unreadDoneSessions.remove(id)
+                activeFolderKey = null
+                activeSessionId = id
+                store.saveActiveSessionId(id)
+                sessionRepo.sessions.find { it.id == id }?.let { refreshSessionFromRemote(it) }
+            },
             openFolder = { key -> openFolderMain(key) },
             sendText = { sid, text ->
                 val sess = sessionRepo.sessions.find { it.id == sid }
@@ -1476,12 +1493,20 @@ fun MainScreen(
         val visible = if (!showSettings && !showTerminal && loginConnection == null) {
             listOfNotNull(primarySession)
         } else emptyList()
-        visible.forEach { pollSession(it) }
+        // 안 보고 있는 탭에서 실행 중인 CLI 백그라운드 태스크·서브에이전트도 함께 폴링해 배지·완료(✓)·슬립 해제를 즉시 반영
+        val bgCliSessions = sessions.filter { s ->
+            visible.none { it.id == s.id } &&
+                sendingMap[s.id] != true &&
+                (com.mbta.app.terminal.CliPtyBridge.hasActiveBackgroundTasks(s.id) ||
+                    com.mbta.app.model.isBackgroundProgressMessage(s.messages.lastOrNull()))
+        }
+        (visible + bgCliSessions).forEach { pollSession(it) }
         // 안 보고 있는 세션의 ? 도 웹에서 답하면 내려감
         sessions.filter { s -> s.id in webQuestionMap && visible.none { it.id == s.id } }.forEach { syncWebQuestion(it) }
-        val active = visible.any {
+        val active = bgCliSessions.isNotEmpty() || visible.any {
             sendingMap[it.id] == true ||
                 webActivityMap.containsKey(it.id) ||
+                com.mbta.app.terminal.CliPtyBridge.hasActiveBackgroundTasks(it.id) ||
                 com.mbta.app.model.isBackgroundProgressMessage(it.messages.lastOrNull())
         }
         if (active) 1500L else 4000L
@@ -1824,7 +1849,7 @@ fun MainScreen(
                                                 SessionStatusBadge(
                                                     sess,
                                                     conn,
-                                                    sendingMap[sess.id] == true || isV2Busy(sess),
+                                                    sendingMap[sess.id] == true || isV2Busy(sess) || com.mbta.app.terminal.CliPtyBridge.hasActiveBackgroundTasks(sess.id),
                                                     unreadDoneSessions[sess.id] == true,
                                                     sess.id in webQuestionMap || hasV2Question(sess)
                                                 )
@@ -2129,7 +2154,7 @@ fun MainScreen(
                                         SessionStatusBadge(
                                             sess,
                                             conn,
-                                            sendingMap[sess.id] == true || isV2Busy(sess),
+                                            sendingMap[sess.id] == true || isV2Busy(sess) || com.mbta.app.terminal.CliPtyBridge.hasActiveBackgroundTasks(sess.id),
                                             unreadDoneSessions[sess.id] == true,
                                             sess.id in webQuestionMap || hasV2Question(sess)
                                         )
@@ -2215,9 +2240,11 @@ fun MainScreen(
                 enabledConnections = enabledConnections,
                 primarySession = primarySession,
                 sendingMap = remember(sendingMap.toMap(), orchV2Tick, sessions) {
-                    val v2BusyIds = sessions.filter { isV2Busy(it) }.map { it.id }
-                    if (v2BusyIds.isEmpty()) sendingMap
-                    else sendingMap + v2BusyIds.associateWith { true }
+                    val extraBusyIds = sessions.filter {
+                        isV2Busy(it) || com.mbta.app.terminal.CliPtyBridge.hasActiveBackgroundTasks(it.id)
+                    }.map { it.id }
+                    if (extraBusyIds.isEmpty()) sendingMap
+                    else sendingMap + extraBusyIds.associateWith { true }
                 },
                 unreadDoneSessions = unreadDoneSessions,
                 webQuestionMap = remember(webQuestionMap.toMap(), orchV2Tick, sessions) {
