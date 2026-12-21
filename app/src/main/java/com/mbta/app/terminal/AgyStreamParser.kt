@@ -1,11 +1,16 @@
 package com.mbta.app.terminal
 
+import com.mbta.app.model.ChatMessage
+import com.mbta.app.model.FROM_LOG_ID_PREFIX
+import com.mbta.app.model.MessageRole
+import com.mbta.app.model.progressContent
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import java.util.UUID
 
 /**
  * Antigravity CLI(`agy`)의 인터랙티브 TUI 실행 인자 구성과
@@ -35,6 +40,7 @@ internal object AgyStreamParser {
     private val VALID_EFFORTS = setOf("none", "low", "medium", "high", "xhigh", "max")
     private val whitespace = Regex("\\s+")
     private val USER_REQUEST_REGEX = Regex("<USER_REQUEST>\\s*([\\s\\S]*?)\\s*</USER_REQUEST>")
+    private val WIKI_GUIDE_PREFIX = Regex("^\\[위키 안내\\][\\s\\S]*?\\]\\]\\s*로 적는다\\.\\s*")
     private val DISPLAY_MODEL_REGEX = Regex(
         "^(gemini(?:\\s+4)?|claude)\\s+(.+?)\\s*\\((low|medium|high|xhigh|max)\\)$",
         RegexOption.IGNORE_CASE
@@ -234,6 +240,97 @@ internal object AgyStreamParser {
             inputTokens = usage.values.sumOf { it.first },
             outputTokens = usage.values.sumOf { it.second }
         )
+    }
+
+    /**
+     * `agy` 의 `transcript.jsonl` 전체에서 채팅 말풍선 목록을 복원한다.
+     * 백그라운드 작업 완료(`SYSTEM_MESSAGE`)로 AI 가 스스로 깨어나 진행 중인 도구 로그나
+     * 후속 완료 답을 쓴 경우에도 채팅에 자동으로 표시되도록 한다.
+     */
+    fun parseTranscriptMessages(lines: List<String>, agentName: String): List<ChatMessage> {
+        val messages = mutableListOf<ChatMessage>()
+        val pendingLog = mutableListOf<String>()
+
+        for (raw in lines) {
+            val trimmed = raw.trim()
+            if (!trimmed.startsWith("{")) continue
+            val obj = runCatching { Json.parseToJsonElement(trimmed) as? JsonObject }.getOrNull() ?: continue
+            when (obj.str("type")) {
+                "USER_INPUT" -> {
+                    pendingLog.clear()
+                    val userText = extractUserDisplayText(obj.str("content"))
+                    if (userText.isNotBlank()) {
+                        messages.add(
+                            ChatMessage(
+                                id = "${FROM_LOG_ID_PREFIX}${UUID.randomUUID()}",
+                                role = MessageRole.USER,
+                                content = userText
+                            )
+                        )
+                    }
+                }
+                "SYSTEM_MESSAGE" -> {
+                    // 백그라운드 태스크·서브에이전트 완료로 깨어난 후속 턴: 사용자 말풍선은 추가하지 않고 진행 로그만 새로 시작
+                    pendingLog.clear()
+                }
+                "PLANNER_RESPONSE" -> {
+                    val calls = (obj["tool_calls"] as? JsonArray)?.filterIsInstance<JsonObject>().orEmpty()
+                    val content = obj.str("content").trim()
+                    val status = obj.str("status")
+                    val err = obj.str("error").trim()
+                    if (status.equals("ERROR", ignoreCase = true) || err.isNotEmpty()) {
+                        pendingLog.clear()
+                        val errText = err.ifBlank { content }
+                        if (errText.isNotBlank()) {
+                            messages.add(
+                                ChatMessage(
+                                    id = "${FROM_LOG_ID_PREFIX}${UUID.randomUUID()}",
+                                    role = MessageRole.ASSISTANT,
+                                    content = errText,
+                                    agentName = agentName,
+                                    isError = true
+                                )
+                            )
+                        }
+                    } else if (calls.isNotEmpty()) {
+                        if (content.isNotEmpty()) pendingLog.add("💬 " + oneLine(content).take(200))
+                        for (call in calls) {
+                            val name = call.str("name")
+                            if (name.isNotBlank()) {
+                                pendingLog.add(formatToolLine(name, call["args"] as? JsonObject))
+                            }
+                        }
+                    } else if (content.isNotEmpty()) {
+                        pendingLog.clear()
+                        messages.add(
+                            ChatMessage(
+                                id = "${FROM_LOG_ID_PREFIX}${UUID.randomUUID()}",
+                                role = MessageRole.ASSISTANT,
+                                content = content,
+                                agentName = agentName
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        // 파일 끝 시점에 아직 진행 중인 백그라운드·도구 작업이 있으면 진행 로그 말풍선으로 표시
+        if (pendingLog.isNotEmpty()) {
+            messages.add(
+                ChatMessage(
+                    id = "${FROM_LOG_ID_PREFIX}${UUID.randomUUID()}",
+                    role = MessageRole.ASSISTANT,
+                    content = progressContent(pendingLog),
+                    agentName = agentName
+                )
+            )
+        }
+        return messages
+    }
+
+    private fun extractUserDisplayText(raw: String): String {
+        val inner = USER_REQUEST_REGEX.find(raw)?.groupValues?.getOrNull(1) ?: raw
+        return WIKI_GUIDE_PREFIX.replace(inner.trim(), "").trim()
     }
 
     private fun formatToolLine(name: String, params: JsonObject?): String {

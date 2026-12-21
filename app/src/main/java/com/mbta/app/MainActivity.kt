@@ -272,6 +272,24 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        val lowMem = level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW &&
+            level != android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+        if (lowMem) {
+            com.mbta.app.terminal.CliPtyBridge.sleepIdleSessions(
+                activeSessionId = currentActiveSessionId,
+                force = true
+            )
+            if (::headlessWebBridge.isInitialized) {
+                headlessWebBridge.sleepIdleOnMemoryPressure()
+            }
+        } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            com.mbta.app.terminal.CliPtyBridge.sleepIdleSessions(activeSessionId = null, force = false)
+        }
+    }
+
     override fun onDestroy() {
         if (isFinishing) {
             // 답을 만드는 중인 CLI 가 있으면 서비스를 끄지 않고 끝날 때까지 지켜보게 함
@@ -282,8 +300,11 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private companion object {
+    companion object {
+        /** 메모리 압박(onTrimMemory) 시 현재 보고 있는 탭은 슬립에서 제외하기 위한 활성 세션 ID */
+        @Volatile
+        var currentActiveSessionId: String? = null
         /** 오류 화면이 처리하지 않은 알림 인텐트가 남아 있음 ('다시 시작' 뒤 한 번 처리) */
-        const val KEY_NOTIF_INTENT_UNHANDLED = "mbta_notif_intent_unhandled"
+        private const val KEY_NOTIF_INTENT_UNHANDLED = "mbta_notif_intent_unhandled"
     }
 }

@@ -1462,11 +1462,19 @@ fun MainScreen(
     }
 
     // 로컬 브릿지 연결의 한도는 시작할 때 한 번만 읽으면 그때 브릿지가 꺼져 있었을 때 영영 비므로, 보는 동안 주기적으로 읽음
+    // 동시에 5분 이상 유휴인 비활성 CLI PTY 를 슬립시켜 메모리 점유를 낮춤 (다시 열면 대화 ID로 자동 기상)
+    LaunchedEffect(primarySession?.id) {
+        com.mbta.app.MainActivity.currentActiveSessionId = primarySession?.id
+    }
     LaunchedEffect(lifecycleOwner, enabledConnections.size) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
                 enabledConnections.filter { it.kind == ConnectionKind.REMOTE_CONTROL }
                     .forEach { refreshQuotaForConnection(it, force = false) }
+                com.mbta.app.terminal.CliPtyBridge.sleepIdleSessions(
+                    activeSessionId = com.mbta.app.MainActivity.currentActiveSessionId,
+                    force = false
+                )
                 kotlinx.coroutines.delay(60_000L)
             }
         }
@@ -1480,7 +1488,11 @@ fun MainScreen(
         visible.forEach { pollSession(it) }
         // 안 보고 있는 세션의 ? 도 웹에서 답하면 내려감
         sessions.filter { s -> s.id in webQuestionMap && visible.none { it.id == s.id } }.forEach { syncWebQuestion(it) }
-        val active = visible.any { sendingMap[it.id] == true || webActivityMap.containsKey(it.id) }
+        val active = visible.any {
+            sendingMap[it.id] == true ||
+                webActivityMap.containsKey(it.id) ||
+                it.messages.lastOrNull()?.content?.contains("⏳ 작업 진행 로그:") == true
+        }
         if (active) 1500L else 4000L
     }
     LaunchedEffect(lifecycleOwner) {

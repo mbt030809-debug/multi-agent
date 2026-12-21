@@ -779,13 +779,15 @@ class HeadlessWebBridge(
     }
 
     /** 작업이 끝나고 쓰지 않는 WebView 를 닫아 메모리·CPU 를 돌려줌 (대화 주소는 기억) */
-    private fun sleepIdleWebViews() {
+    private fun sleepIdleWebViews(force: Boolean = false) {
         val now = System.currentTimeMillis()
         pool.keys.toList()
             .filter {
-                IdleWebViewPolicy.shouldSleep(
+                val protectedView = it in keepAliveKeys || it in activeViews || (appForeground && it in viewedKeys)
+                if (force) !protectedView && !isAnswering(it)
+                else IdleWebViewPolicy.shouldSleep(
                     // 보고 있는 세션의 웹은 닫지 않음 (눈알·전송 때 처음부터 다시 불러오지 않게)
-                    it in keepAliveKeys || it in activeViews || (appForeground && it in viewedKeys),
+                    protectedView,
                     isAnswering(it),
                     now - (lastUsedAt[it] ?: now)
                 )
@@ -793,11 +795,16 @@ class HeadlessWebBridge(
             .forEach { key ->
                 val lastUrl = pool[key]?.url.orEmpty()
                 val loadOk = loadedUrls[key] == true
-                log("sleepWebView key=$key url=$lastUrl")
+                log("sleepWebView key=$key force=$force url=$lastUrl")
                 releaseWebView(key)
                 if (loadOk && lastUrl.startsWith("http")) sleptUrls[key] = lastUrl
                 onWebViewDropped?.invoke(key)
             }
+    }
+
+    /** 시스템 메모리 압박(onTrimMemory) 시 보고 있지 않고 작업 중이 아닌 모든 유휴 WebView 를 즉시 슬립 */
+    fun sleepIdleOnMemoryPressure() {
+        mainHandler.post { runCatching { sleepIdleWebViews(force = true) } }
     }
 
     private val idleSweep = object : Runnable {

@@ -182,4 +182,48 @@ class AgyStreamParserTest {
         assertTrue(errored.isError)
         assertEquals("quota exceeded", errored.text)
     }
+
+    @Test
+    fun parseTranscriptMessages_백그라운드_진행로그와_후속완료답을_채팅목록에_반영한다() {
+        val inProgress = AgyStreamParser.parseTranscriptMessages(
+            lines = listOf(
+                """{"step_index":0,"type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\n[위키 안내] 생략. 다른 페이지와 관계는 사실 안에 [[페이지]] 로 적는다.\n\nCI 돌려줘\n</USER_REQUEST>"}""",
+                """{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","content":"CI 시작했습니다. 끝나면 알려드릴게요."}""",
+                """{"step_index":2,"type":"SYSTEM_MESSAGE","status":"DONE","content":"Task finished"}""",
+                """{"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command","args":{"toolSummary":"Inspect failed CI logs"}}]}"""
+            ),
+            agentName = "Antigravity"
+        )
+        assertEquals(3, inProgress.size)
+        assertEquals("CI 돌려줘", inProgress[0].content)
+        assertEquals("CI 시작했습니다. 끝나면 알려드릴게요.", inProgress[1].content)
+        assertTrue(inProgress[2].content.contains("⏳ 작업 진행 로그:"))
+        assertTrue(inProgress[2].content.contains("run_command(Inspect failed CI logs)"))
+        assertTrue(inProgress.all { it.id.startsWith(com.mbta.app.model.FROM_LOG_ID_PREFIX) })
+
+        val completed = AgyStreamParser.parseTranscriptMessages(
+            lines = listOf(
+                """{"step_index":0,"type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\nCI 돌려줘\n</USER_REQUEST>"}""",
+                """{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","content":"CI 시작했습니다. 끝나면 알려드릴게요."}""",
+                """{"step_index":2,"type":"SYSTEM_MESSAGE","status":"DONE","content":"Task finished"}""",
+                """{"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command","args":{"toolSummary":"Inspect failed CI logs"}}]}""",
+                """{"step_index":4,"type":"PLANNER_RESPONSE","status":"DONE","content":"CI 통과했습니다!"}"""
+            ),
+            agentName = "Antigravity"
+        )
+        assertEquals(3, completed.size)
+        assertEquals("CI 통과했습니다!", completed[2].content)
+    }
+
+    @Test
+    fun shouldSleepPty_작업중과_활성탭은_보호하고_유휴또는_메모리압박_비활성탭만_슬립한다() {
+        val fiveMin = CliPtyBridge.CLI_IDLE_SLEEP_MS
+        assertFalse(CliPtyBridge.shouldSleepPty(isActiveSession = false, busy = true, hasOverlay = false, hasQuestion = false, idleMs = fiveMin * 2, force = true))
+        assertFalse(CliPtyBridge.shouldSleepPty(isActiveSession = false, busy = false, hasOverlay = true, hasQuestion = false, idleMs = fiveMin * 2, force = true))
+        assertFalse(CliPtyBridge.shouldSleepPty(isActiveSession = false, busy = false, hasOverlay = false, hasQuestion = true, idleMs = fiveMin * 2, force = true))
+        assertFalse(CliPtyBridge.shouldSleepPty(isActiveSession = true, busy = false, hasOverlay = false, hasQuestion = false, idleMs = fiveMin * 2, force = true))
+        assertFalse(CliPtyBridge.shouldSleepPty(isActiveSession = false, busy = false, hasOverlay = false, hasQuestion = false, idleMs = fiveMin - 1, force = false))
+        assertTrue(CliPtyBridge.shouldSleepPty(isActiveSession = false, busy = false, hasOverlay = false, hasQuestion = false, idleMs = fiveMin, force = false))
+        assertTrue(CliPtyBridge.shouldSleepPty(isActiveSession = false, busy = false, hasOverlay = false, hasQuestion = false, idleMs = 1_000L, force = true))
+    }
 }

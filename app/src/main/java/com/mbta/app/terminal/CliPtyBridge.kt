@@ -82,6 +82,22 @@ object CliPtyBridge {
     private const val BOOT_QUIET_MS = 800L
     private const val RESEND_ENTER_MS = 3_000L
     private const val IDLE_LIMIT_MS = 900_000L
+    /** 비활성 유휴 CLI PTY 자동 슬립 기준 (5분) */
+    internal const val CLI_IDLE_SLEEP_MS = 5 * 60_000L
+
+    /** 유휴 CLI PTY 를 슬립(프로세스 종료, 대화 ID 보존)시킬지 판정하는 순수 규칙 */
+    internal fun shouldSleepPty(
+        isActiveSession: Boolean,
+        busy: Boolean,
+        hasOverlay: Boolean,
+        hasQuestion: Boolean,
+        idleMs: Long,
+        force: Boolean = false
+    ): Boolean {
+        if (busy || hasOverlay || hasQuestion) return false
+        if (isActiveSession) return false
+        return force || idleMs >= CLI_IDLE_SLEEP_MS
+    }
 
     /** 한 번 쓰고 버리는 내부 호출 (라우터 분류·압축·역할 요약). 대화를 저장하지 않고 끝나면 PTY 를 닫음 */
     fun isOneOff(sessionId: String): Boolean =
@@ -1093,6 +1109,35 @@ object CliPtyBridge {
         statusMap.remove(sessionId)
         progressMap.remove(sessionId)
         questionMap.remove(sessionId)
+    }
+
+    /**
+     * 비활성 유휴 CLI PTY 를 슬립시켜 RAM 을 반환한다.
+     * `forgetSession` 과 달리 저장된 대화 ID(`--resume`/`--conversation`)는 유지하므로
+     * 사용자가 다시 탭을 열거나 전송하면 맥락을 이어서 자동 기상한다.
+     */
+    fun sleepIdleSessions(activeSessionId: String? = null, force: Boolean = false): Int {
+        val now = System.currentTimeMillis()
+        var slept = 0
+        ptys.entries.toList().forEach { (sid, managed) ->
+            val isUnfinishedTurn = isUnfinished(watchTurn(sid))
+            val sleep = shouldSleepPty(
+                isActiveSession = sid == activeSessionId,
+                busy = managed.busy || isUnfinishedTurn || managed.mutex.isLocked,
+                hasOverlay = overlayMap.containsKey(sid),
+                hasQuestion = questionMap.containsKey(sid),
+                idleMs = now - managed.lastUpdateMs,
+                force = force
+            )
+            if (sleep) {
+                stopSession(sid)
+                slept++
+            }
+        }
+        if (slept > 0) {
+            android.util.Log.i("CliPtyBridge", "sleepIdleSessions slept=$slept force=$force active=${activeSessionId?.take(8)}")
+        }
+        return slept
     }
 
     /** 세션 삭제·대화 비우기: PTY 를 닫고 이어갈 대화도 잊음 */
