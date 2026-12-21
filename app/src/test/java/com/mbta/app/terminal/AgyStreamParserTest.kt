@@ -285,5 +285,18 @@ class AgyStreamParserTest {
             """{"step_index":2,"type":"GENERIC","status":"RUNNING","content":"Tool is running as a background task with task id: conv/task-6\n"}""",
             """{"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","content":"백그라운드 시작됨"}"""
         )))
+        val betweenFinishAndReply = listOf(
+            """{"step_index":0,"type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\n실행\n</USER_REQUEST>"}""",
+            """{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"run_command","args":{"toolSummary":"Sleep"}}]}""",
+            """{"step_index":2,"type":"GENERIC","status":"RUNNING","content":"Tool is running as a background task with task id: conv/task-6\n"}""",
+            """{"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","content":"백그라운드 시작됨"}""",
+            """{"step_index":4,"type":"SYSTEM_MESSAGE","status":"DONE","content":"sender=conv/task-6 content=Task id \"conv/task-6\" finished"}"""
+        )
+        assertTrue(AgyStreamParser.hasRunningBackgroundTasks(betweenFinishAndReply.asSequence()))
+        val midMsgs = AgyStreamParser.parseTranscriptMessages(betweenFinishAndReply, "Antigravity")
+        assertTrue(midMsgs.last().content.contains("🔄 백그라운드 결과 확인 중..."))
+        val afterReply = betweenFinishAndReply + """{"step_index":5,"type":"PLANNER_RESPONSE","status":"DONE","content":"BG-DONE-99 완료"}"""
+        assertFalse(AgyStreamParser.hasRunningBackgroundTasks(afterReply.asSequence()))
+        assertEquals("BG-DONE-99 완료", AgyStreamParser.parseTranscriptMessages(afterReply, "Antigravity").last().content)
     }
 }

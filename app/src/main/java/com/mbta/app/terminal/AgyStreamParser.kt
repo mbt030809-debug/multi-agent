@@ -278,6 +278,7 @@ internal object AgyStreamParser {
         val runningBgTasks = LinkedHashMap<String, String>()
         var lastToolSummary = ""
         var lastToolWasDaemon = false
+        var awaitingBgWakeupReply = false
         var skipOrchTurn = false
 
         for (raw in lines) {
@@ -287,6 +288,7 @@ internal object AgyStreamParser {
             when (obj.str("type")) {
                 "USER_INPUT" -> {
                     pendingLog.clear()
+                    awaitingBgWakeupReply = false
                     val userText = extractUserDisplayText(obj.str("content"))
                     // 오케 v2 내부 플래너 턴은 JSON 원문이므로 일반 채팅 로그 복원에서 제외
                     if (userText.startsWith("너는 폴더 메인(오케 v2 플래너)이다.")) {
@@ -311,13 +313,22 @@ internal object AgyStreamParser {
                     val sysContent = obj.str("content")
                     if (sysContent.contains("All your subagents and background tasks have been stopped")) {
                         runningBgTasks.clear()
+                        awaitingBgWakeupReply = false
                     } else {
+                        var matchedBgEvent = false
                         BG_TASK_FINISHED_REGEX.findAll(sysContent).forEach { m ->
                             runningBgTasks.remove(cleanTaskId(m.groupValues[1]))
+                            matchedBgEvent = true
                         }
-                        SENDER_ID_REGEX.find(sysContent)?.groupValues?.getOrNull(1)?.let { sender ->
-                            runningBgTasks.remove(cleanTaskId(sender))
+                        SENDER_ID_REGEX.find(sysContent)?.groupValues?.getOrNull(1)?.let { rawSender ->
+                            val sender = cleanTaskId(rawSender)
+                            if (!sender.equals("system", ignoreCase = true)) {
+                                runningBgTasks.remove(sender)
+                                matchedBgEvent = true
+                            }
                         }
+                        // 백그라운드 완료 알림 직후 AI가 후속 답을 쓰기 전 공백 동안 조기 완료 오판을 막음
+                        if (matchedBgEvent) awaitingBgWakeupReply = true
                     }
                 }
                 "GENERIC" -> {
@@ -352,6 +363,7 @@ internal object AgyStreamParser {
                     val err = obj.str("error").trim()
                     if (status.equals("ERROR", ignoreCase = true) || err.isNotEmpty()) {
                         pendingLog.clear()
+                        awaitingBgWakeupReply = false
                         val errText = err.ifBlank { content }
                         if (errText.isNotBlank()) {
                             messages.add(
@@ -365,6 +377,7 @@ internal object AgyStreamParser {
                             )
                         }
                     } else if (calls.isNotEmpty()) {
+                        awaitingBgWakeupReply = false
                         if (content.isNotEmpty()) pendingLog.add("💬 " + oneLine(content).take(200))
                         for (call in calls) {
                             val name = call.str("name")
@@ -389,6 +402,7 @@ internal object AgyStreamParser {
                         }
                     } else if (content.isNotEmpty()) {
                         pendingLog.clear()
+                        awaitingBgWakeupReply = false
                         messages.add(
                             ChatMessage(
                                 id = "${FROM_LOG_ID_PREFIX}${UUID.randomUUID()}",
@@ -401,10 +415,13 @@ internal object AgyStreamParser {
                 }
             }
         }
-        // 파일 끝 시점에 진행 중인 도구 로그나 실행 중인 백그라운드 태스크·서브에이전트가 있으면 채팅에 표시
+        // 파일 끝 시점에 진행 중인 도구 로그·실행 중인 백그라운드 태스크·종료 알림 후 응답 대기 중이면 채팅에 표시
         val activeLines = buildList {
             runningBgTasks.values.forEach { add("🔄 백그라운드 실행 중: $it") }
             addAll(pendingLog)
+            if (isEmpty() && awaitingBgWakeupReply) {
+                add("🔄 백그라운드 결과 확인 중...")
+            }
         }
         if (activeLines.isNotEmpty()) {
             messages.add(
