@@ -174,7 +174,7 @@ object DirectCliClient {
 
     private val catalogJson = Json { ignoreUnknownKeys = true }
 
-    /** Claude Code 로컬 캐시(`~/.claude/cache/model-catalog/*-cc.json`)에서 사용 가능한 최신 모델 ID 목록을 파싱 */
+    /** Claude Code 로컬 캐시(`~/.claude/cache/model-catalog` 의 `*-cc.json`)에서 사용 가능한 최신 모델 ID 목록을 파싱 */
     internal fun parseClaudeCatalogJson(raw: String): List<String> = runCatching {
         val root = catalogJson.parseToJsonElement(raw).jsonObject
         val models = root["catalog"]?.jsonObject
