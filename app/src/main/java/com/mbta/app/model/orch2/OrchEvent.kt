@@ -79,6 +79,11 @@ data class InboxRead(override val seq: Long, override val taskId: String, val cu
 @SerialName("approve")
 data class Approve(override val seq: Long, override val taskId: String, val step: String) : OrchEvent()
 
+/** 승인 단계 실행 도중 앱이 꺼져 결과를 확인하지 못함: 재승인 가능하도록 승인 이력에서 해당 step 을 해제 */
+@Serializable
+@SerialName("approval_lost")
+data class ApprovalLost(override val seq: Long, override val taskId: String, val step: String) : OrchEvent()
+
 /** 완료 확정 (waiting_user·done·failed → closed) */
 @Serializable
 @SerialName("close")

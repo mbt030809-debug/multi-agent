@@ -35,4 +35,16 @@ class TurnCancelsTest {
         assertFalse(cancels.cancel("s"))
         assertFalse(cancels.isCancelled("s", cancels.begin("s")))
     }
+
+    @Test
+    fun `같은 세션에 겹친 턴이 있는지 hasOtherActive 로 구분한다`() {
+        val cancels = TurnCancels()
+        assertFalse(cancels.hasOtherActive("s"))
+        cancels.begin("s")
+        assertFalse(cancels.hasOtherActive("s"))
+        cancels.begin("s")
+        assertTrue(cancels.hasOtherActive("s"))
+        cancels.end("s")
+        assertFalse(cancels.hasOtherActive("s"))
+    }
 }

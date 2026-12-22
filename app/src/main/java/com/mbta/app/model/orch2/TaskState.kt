@@ -31,6 +31,8 @@ data class Task(
     /** waiting_approval 일 때 승인 대상 step_id */
     val pendingStep: String? = null,
     val approvedSteps: Set<String> = emptySet(),
+    /** 누적 승인 횟수 (재승인 해제 후에도 자동 승인 상한 MAX_AUTO_APPROVALS 를 지키기 위해 별도 유지) */
+    val approvalAttempts: Int = 0,
     /** 실행 트랙 (FAST / FULL) */
     val track: OrchTrack = OrchTrack.FAST,
     /** 연결된 계약 ID 및 동결 해시 (Full-Track) */

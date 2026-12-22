@@ -129,6 +129,22 @@ class TaskStateTest {
     }
 
     @Test
+    fun approvalLostUnlocksReapprovalWhileKeepingAttempts() {
+        val approved = applied(transition(task(TaskState.WAITING_APPROVAL, pending = "s1"), Approve(2, "t1", "s1")))
+        assertEquals(1, approved.approvalAttempts)
+        val unlocked = applied(transition(approved, ApprovalLost(3, "t1", "s1")))
+        assertEquals(emptySet<String>(), unlocked.approvedSteps)
+        assertEquals(1, unlocked.approvalAttempts)
+        val running = applied(transition(unlocked, SlotGranted(4, "t1")))
+        val reasking = applied(transition(running, Report(5, "t1", running.generation, ReportKind.NEED_APPROVAL, step = "s1")))
+        val reapproved = applied(transition(reasking, Approve(6, "t1", "s1")))
+        assertEquals(TaskState.QUEUED, reapproved.state)
+        assertEquals(setOf("s1"), reapproved.approvedSteps)
+        assertEquals(2, reapproved.approvalAttempts)
+        rejected(transition(unlocked, ApprovalLost(7, "t1", "s1")))
+    }
+
+    @Test
     fun closeOnlyFromWaitingUserDoneFailed() {
         for (s in listOf(TaskState.WAITING_USER, TaskState.DONE, TaskState.FAILED)) {
             assertEquals(TaskState.CLOSED, applied(transition(task(s), Close(2, "t1"))).state)
@@ -164,7 +180,7 @@ class TaskStateTest {
                 SlotGranted(9, "t1"), Report(9, "t1", 1, ReportKind.DONE), Report(9, "t1", 1, ReportKind.NEED_USER),
                 Report(9, "t1", 1, ReportKind.NEED_APPROVAL, step = "s2"), ProcessFailed(9, "t1", 1), RetryDue(9, "t1"),
                 Spend(9, "t1", 1, 5), InboxAppended(9, "t1"), InboxRead(9, "t1", 0), Approve(9, "t1", "s1"),
-                Close(9, "t1"), Cancel(9, "t1"),
+                ApprovalLost(9, "t1", "s1"), Close(9, "t1"), Cancel(9, "t1"),
             )
             events.forEach { e ->
                 val m = transition(t, e)

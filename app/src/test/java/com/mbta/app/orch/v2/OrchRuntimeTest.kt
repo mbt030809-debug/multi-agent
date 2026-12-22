@@ -836,4 +836,59 @@ class OrchRuntimeTest {
         assertEquals(2, main.prompts.size)
         rig.scope.cancel()
     }
+
+    @Test
+    fun lostApprovalCanBeReapprovedAfterWorkerConfirmsAndReasks(): Unit = runBlocking {
+        // 승인 실행 중 앱이 꺼져도 재시작 직후 자동 재실행하지 않되, 워커가 미실행 확인 후 다시 need_approval 하면 사용자가 재승인할 수 있음
+        val ran = Collections.synchronizedList(ArrayList<String>())
+        val hang = object : ApprovedCommandRunner {
+            override suspend fun run(taskId: String, step: String): String {
+                ran.add(step)
+                return CompletableDeferred<String>().await()
+            }
+        }
+        val needApproval = TurnResult("""{"status":"need_approval","summary":"커밋 필요","step":"git commit"}""", null, 1L, 1L, "c1")
+        val first = Rig(
+            worker = FakeWorker(ArrayDeque(listOf(needApproval))),
+            main = FakeMain(ArrayDeque(listOf(
+                mainSay("승인 필요"),
+                mainSay("승인함", """{"action":"approve","task_id":"t1","step_id":"git commit"}"""),
+            ))),
+            approved = hang,
+        )
+        val rt1 = first.runtime()
+        rt1.start()
+        rt1.onUserMessage("/new 커밋 시험")
+        waitUntil { first.main.prompts.any { it.contains("[워커 보고] t1 승인 필요") } }
+        rt1.onUserMessage("커밋 승인해")
+        waitUntil { ran.size == 1 }
+        first.scope.cancel()
+
+        // 앱 재시작: 자동 재실행 없이 워커가 미실행 확인 → need_approval 재요청 → 사용자가 다시 승인
+        val okRunner = object : ApprovedCommandRunner {
+            override suspend fun run(taskId: String, step: String): String {
+                ran.add("retry:$step")
+                return "승인됨($taskId $step): 실행 완료 — committed"
+            }
+        }
+        val again = Rig(
+            store = first.store,
+            worker = FakeWorker(ArrayDeque(listOf(needApproval, done("커밋 완료")))),
+            main = FakeMain(ArrayDeque(listOf(
+                mainSay("다시 승인할까요?"),
+                mainSay("다시 승인함", """{"action":"approve","task_id":"t1","step_id":"git commit"}"""),
+                mainSay("커밋 끝났습니다"),
+            ))),
+            approved = okRunner,
+        )
+        val rt2 = again.runtime()
+        rt2.start()
+        waitUntil { "다시 승인할까요?" in again.host.assistant }
+        assertEquals(listOf("git commit"), ran.toList())
+        rt2.onUserMessage("커밋 다시 승인해")
+        waitUntil { "커밋 끝났습니다" in again.host.assistant }
+        assertEquals(listOf("git commit", "retry:git commit"), ran.toList())
+        assertTrue(rt2.dumpNow().any { it.startsWith("t1 done") })
+        again.scope.cancel()
+    }
 }

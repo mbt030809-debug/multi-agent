@@ -46,4 +46,6 @@ test('오케 정지는 유휴 일반 PTY 를 취소하지 않고, sendNow 는 �
   const bridge = read('terminal/CliPtyBridge.kt');
   assert.ok(bridge.includes('if (!pending && !managed.busy) return false'));
   assert.match(bridge, /if \(cancelled\(\)\) \{\s*withContext\(Dispatchers\.Main\) \{ statusMap\[sessionId\] = "TUI 대기" \}/);
+  assert.ok(bridge.includes('if (!cancels.hasOtherActive(sessionId)) clearTurnMark(sessionId)'));
+  assert.ok(bridge.includes('if (ptys[sessionId]?.busy != true) clearTurnMark(sessionId)'));
 });

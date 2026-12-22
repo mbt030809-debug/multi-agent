@@ -89,8 +89,19 @@ fun transition(task: Task?, event: OrchEvent): Move {
 
         is Approve ->
             if (task.state == TaskState.WAITING_APPROVAL && task.pendingStep == event.step && event.step !in task.approvedSteps)
-                next(task.copy(state = TaskState.QUEUED, pendingStep = null, approvedSteps = task.approvedSteps + event.step, inboxLines = task.inboxLines + 1))
+                next(task.copy(
+                    state = TaskState.QUEUED,
+                    pendingStep = null,
+                    approvedSteps = task.approvedSteps + event.step,
+                    approvalAttempts = task.approvalAttempts + 1,
+                    inboxLines = task.inboxLines + 1,
+                ))
             else no("승인할 수 없는 상태 (${task.state}, 대상 ${task.pendingStep}, 요청 ${event.step})")
+
+        is ApprovalLost ->
+            if (task.isOpen && event.step in task.approvedSteps)
+                next(task.copy(approvedSteps = task.approvedSteps - event.step))
+            else no("유실 처리할 승인 기록이 없음 (${event.step})")
 
         is Close ->
             if (task.state == TaskState.WAITING_USER || task.state == TaskState.DONE || task.state == TaskState.FAILED) next(task.copy(state = TaskState.CLOSED))

@@ -316,7 +316,9 @@ object CliPtyBridge {
         val mark = turnMark(sessionId) ?: return null
         val (turn, rawId) = parseMarkedTurn(mark)
         val reportedId = reportedCliId(sessionId, mark.toolLog, rawId)
-        return if (turn.done && turn.text.isNotBlank()) resultOf(turn, mark.toolLog, reportedId) else null
+        if (!turn.done || turn.text.isBlank()) return null
+        clearTurnMark(sessionId)
+        return resultOf(turn, mark.toolLog, reportedId)
     }
 
     private fun parseMarkedTurn(mark: TurnMark): Pair<ClaudeTranscript.Turn, String> {
@@ -702,7 +704,10 @@ object CliPtyBridge {
         // 취소 표는 boot 전에 받음: boot 중(PTY 가 없을 수 있음)에 누른 취소도 이 턴에 남음
         val ticket = cancels.begin(sessionId)
         try {
-            runTurn(ticket, sessionId, kind, trimmedPrompt, model, effort, cwd, cliSessionId, skipPermissions, permissionMode, noShip, toolLog, resume)
+            val result = runTurn(ticket, sessionId, kind, trimmedPrompt, model, effort, cwd, cliSessionId, skipPermissions, permissionMode, noShip, toolLog, resume)
+            // 턴이 결과를 정상 반환했으면(앱 종료가 아님) 복구 마크를 지워 다음 턴 부팅 중 재시작돼도 구 턴을 재탕하지 않게 함
+            if (!cancels.hasOtherActive(sessionId)) clearTurnMark(sessionId)
+            result
         } finally {
             cancels.end(sessionId)
         }
@@ -729,6 +734,8 @@ object CliPtyBridge {
         var booted = Result.success(Unit)
         val started = bootLocks.getOrPut(sessionId) { Mutex() }.withLock {
             if (resume == null) {
+                // 이전 버전·예외로 남은 구 턴 마크가 있으면 boot 전에 지워 부팅 중 앱이 꺼져도 구 턴 보고를 재탕하지 않게 함
+                if (ptys[sessionId]?.busy != true) clearTurnMark(sessionId)
                 booted = boot(sessionId, kind, cwd, model, effort, skipPermissions, permissionMode, noShip, allowResume = true, explicitCliSessionId = explicitCliSessionId)
             }
             ptys[sessionId]?.also { if (booted.isSuccess) it.busy = true }
@@ -1024,7 +1031,7 @@ object CliPtyBridge {
 
                 if (cancelled()) {
                     withContext(Dispatchers.Main) { statusMap[sessionId] = "TUI 대기" }
-                    prefs()?.edit()?.remove("turn:$sessionId")?.apply()
+                    clearTurnMark(sessionId)
                     return@withLock cancelledResult
                 }
 
@@ -1447,6 +1454,9 @@ internal class TurnCancels {
         cancelledUpTo[sessionId] = seq
         return true
     }
+
+    @Synchronized
+    fun hasOtherActive(sessionId: String): Boolean = (active[sessionId] ?: 0) > 1
 
     @Synchronized
     fun isCancelled(sessionId: String, ticket: Long): Boolean = ticket <= (cancelledUpTo[sessionId] ?: 0L)

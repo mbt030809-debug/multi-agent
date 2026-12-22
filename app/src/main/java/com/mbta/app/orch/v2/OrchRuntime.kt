@@ -13,6 +13,7 @@ import com.mbta.app.chat.v2.classifyByRule
 import com.mbta.app.chat.v2.whenNeedModel
 import com.mbta.app.data.OrchStore
 import com.mbta.app.data.TaskMeta
+import com.mbta.app.model.orch2.ApprovalLost
 import com.mbta.app.model.orch2.Approve
 import com.mbta.app.model.orch2.Cancel
 import com.mbta.app.model.orch2.Close
@@ -202,20 +203,36 @@ class OrchRuntime(
     }
 
     /**
-     * 승인 단계 실행 중에 앱이 꺼졌으면 결과 줄이 없음: 작업 inbox 와 알림에 남김. 단계는 다시 실행하지 않음.
-     * 결과를 기다리는 작업은 QUEUED 뿐이므로 다른 상태는 건드리지 않음 (끝난 작업을 되살리지 않게)
+     * 승인 단계 실행 중에 앱이 꺼졌으면 결과 줄이 없음: 작업 inbox 와 알림에 남기고, 사용자가 재확인 뒤 다시 승인할 수 있게
+     * [ApprovalLost] 로 해당 단계의 승인 잠금을 푼다(자동 재실행은 하지 않음).
      */
     private suspend fun reportLostApprovals() {
         val lost = lock.withLock {
-            board.tasks.values.filter { it.state == TaskState.QUEUED }.flatMap { t ->
+            val notices = ArrayList<String>()
+            for (t in board.tasks.values.filter { it.state == TaskState.QUEUED }) {
                 val lines = store.inbox(t.id)
-                t.approvedSteps.mapNotNull { step ->
+                for (step in t.approvedSteps.toList()) {
                     val head = "승인됨(${t.id} $step)"
-                    if (lines.any { it.startsWith(head) }) return@mapNotNull null
-                    appendInboxLocked(t.id, "$head: 결과 확인 불가 — 실행 중에 앱이 꺼졌다. 이 단계를 다시 실행하지 말고 실행됐는지 확인하라. 확인할 수 없으면 need_user 로 물어라.")
-                    "$head: 결과 확인 불가 — 실행 중에 앱이 꺼졌습니다. 자동으로 다시 실행하지 않습니다"
+                    if (lines.any { it.startsWith(head) }) continue
+                    appendInboxLocked(t.id, "$head: 결과 확인 불가 — 실행 중에 앱이 꺼졌다. 이 단계를 다시 실행하지 말고 실행됐는지 확인하라. 실행되지 않았으면 need_approval 로 다시 승인을 요청하고, 확인할 수 없으면 need_user 로 물어라.")
+                    applyLocked(ApprovalLost(nextSeq(), t.id, step))
+                    notices += "$head: 결과 확인 불가 — 실행 중에 앱이 꺼졌습니다. 자동으로 다시 실행하지 않습니다"
                 }
             }
+            // 이전 버전에서 '결과 확인 불가'만 남고 approvedSteps 에 잠겨 있던 열린 작업도 자동 복구 (중복 안내 없음)
+            for (t in board.tasks.values.filter { it.isOpen }) {
+                if (t.approvedSteps.isEmpty()) continue
+                val lines = store.inbox(t.id)
+                for (step in t.approvedSteps.toList()) {
+                    val head = "승인됨(${t.id} $step)"
+                    val hasLost = lines.any { it.startsWith("$head: 결과 확인 불가") }
+                    val hasDone = lines.any { it.startsWith("$head: 실행 완료") }
+                    if (hasLost && !hasDone) {
+                        applyLocked(ApprovalLost(nextSeq(), t.id, step))
+                    }
+                }
+            }
+            notices
         }
         for (text in lost) host.noticeError(folderId, text)
     }
@@ -671,7 +688,7 @@ class OrchRuntime(
         val step = lock.withLock {
             val t = board.tasks[taskId] ?: return@withLock null
             val pending = t.pendingStep ?: return@withLock null
-            if (t.approvedSteps.size >= MAX_AUTO_APPROVALS) null else pending.takeIf { approveLocked(taskId, it) }
+            if (t.approvalAttempts >= MAX_AUTO_APPROVALS || t.approvedSteps.size >= MAX_AUTO_APPROVALS) null else pending.takeIf { approveLocked(taskId, it) }
         } ?: return false
         host.notice(folderId, "자동 승인($taskId $step): 빨간 방패가 켜져 있어 바로 실행합니다")
         scope.launch { runApprovedStep(taskId, step) }
