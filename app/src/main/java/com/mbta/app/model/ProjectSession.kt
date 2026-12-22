@@ -138,6 +138,15 @@ enum class SessionSortMode {
     MANUAL
 }
 
+enum class A2UiDensity {
+    /** 좁게 (조밀한 여백·작은 버튼 높이) */
+    COMPACT,
+    /** 보통 (기본 여백) */
+    NORMAL,
+    /** 넓게 (여유 있는 여백) */
+    RELAXED
+}
+
 /** 세션 목록을 핀 우선(고정한 순서) + 선택한 정렬 방식으로 정렬 */
 fun sortSessions(sessions: List<AgentSession>, sortMode: SessionSortMode): List<AgentSession> {
     val indexed = sessions.withIndex().toList()

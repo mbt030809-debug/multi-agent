@@ -1,6 +1,8 @@
 package com.mbta.app.data
 
 import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 
 /** UI·기능별 SharedPreferences 키와 기본값을 한곳에서 관리 */
 object AppPrefs {
@@ -14,6 +16,7 @@ object AppPrefs {
     private const val KEY_WIKI_AUTO_SAVE = "wiki_web_auto_save"
     private const val KEY_A2UI_RENDER = "a2ui_render_enabled"
     private const val KEY_A2UI_AUTO_PROMPT = "a2ui_auto_prompt"
+    private const val KEY_A2UI_DENSITY = "a2ui_density"
     private const val KEY_SESSION_SORT_MODE = "session_sort_mode"
     private const val KEY_RAW_VIEW = "raw_view_enabled"
     private const val KEY_IDLE_COMPACT_ENABLED = "idle_compact_enabled"
@@ -83,6 +86,23 @@ object AppPrefs {
         context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_A2UI_AUTO_PROMPT, true)
     fun setA2UiAutoPromptEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_A2UI_AUTO_PROMPT, enabled).apply()
+    }
+    private val _a2uiDensityFlow = MutableStateFlow<com.mbta.app.model.A2UiDensity?>(null)
+    val a2uiDensityFlow: StateFlow<com.mbta.app.model.A2UiDensity?> = _a2uiDensityFlow
+
+    /** A2UI 카드 내부 여백·간격 밀도 (COMPACT | NORMAL | RELAXED, 기본 보통) */
+    fun getA2UiDensity(context: Context): com.mbta.app.model.A2UiDensity {
+        val raw = context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_A2UI_DENSITY, com.mbta.app.model.A2UiDensity.NORMAL.name)
+            ?: com.mbta.app.model.A2UiDensity.NORMAL.name
+        val parsed = runCatching { com.mbta.app.model.A2UiDensity.valueOf(raw) }
+            .getOrDefault(com.mbta.app.model.A2UiDensity.NORMAL)
+        if (_a2uiDensityFlow.value == null) _a2uiDensityFlow.value = parsed
+        return parsed
+    }
+    fun setA2UiDensity(context: Context, density: com.mbta.app.model.A2UiDensity) {
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putString(KEY_A2UI_DENSITY, density.name).apply()
+        _a2uiDensityFlow.value = density
     }
     /** 세션 목록 정렬 방식 (RECENT | NAME | MANUAL) */
     fun getSessionSortMode(context: Context): com.mbta.app.model.SessionSortMode {

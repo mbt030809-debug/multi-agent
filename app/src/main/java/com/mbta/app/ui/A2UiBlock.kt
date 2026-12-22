@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -49,6 +50,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -62,6 +64,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -85,6 +88,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mbta.app.chat.A2UiChart
@@ -92,6 +96,7 @@ import com.mbta.app.chat.A2UiComponent
 import com.mbta.app.chat.A2UiParser
 import com.mbta.app.chat.A2UiSurface
 import com.mbta.app.chat.A2UiValue
+import com.mbta.app.model.A2UiDensity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -106,6 +111,73 @@ internal val LocalA2UiMessageId = androidx.compose.runtime.compositionLocalOf { 
 
 /** 이 카드의 보내기 버튼을 이미 눌렀는지 */
 private val LocalA2UiSent = androidx.compose.runtime.compositionLocalOf { false }
+
+/** A2UI 여백 밀도(좁게 / 보통 / 넓게)별 패딩·간격 토큰 */
+internal data class A2UiSpacing(
+    val outerH: Dp,
+    val outerV: Dp,
+    val outerGap: Dp,
+    val columnGap: Dp,
+    val rowGap: Dp,
+    val flowRowVGap: Dp,
+    val cardPad: Dp,
+    val cardGap: Dp,
+    val listGap: Dp,
+    val buttonPadH: Dp,
+    val buttonPadV: Dp,
+    val buttonMinHeight: Dp,
+    val minTouchSize: Dp
+)
+
+internal fun a2uiSpacingFor(density: A2UiDensity): A2UiSpacing = when (density) {
+    A2UiDensity.COMPACT -> A2UiSpacing(
+        outerH = 5.dp,
+        outerV = 4.dp,
+        outerGap = 2.dp,
+        columnGap = 4.dp,
+        rowGap = 4.dp,
+        flowRowVGap = 2.dp,
+        cardPad = 6.dp,
+        cardGap = 3.dp,
+        listGap = 3.dp,
+        buttonPadH = 9.dp,
+        buttonPadV = 3.dp,
+        buttonMinHeight = 30.dp,
+        minTouchSize = 30.dp
+    )
+    A2UiDensity.NORMAL -> A2UiSpacing(
+        outerH = 8.dp,
+        outerV = 6.dp,
+        outerGap = 4.dp,
+        columnGap = 8.dp,
+        rowGap = 8.dp,
+        flowRowVGap = 4.dp,
+        cardPad = 10.dp,
+        cardGap = 6.dp,
+        listGap = 6.dp,
+        buttonPadH = 12.dp,
+        buttonPadV = 6.dp,
+        buttonMinHeight = 38.dp,
+        minTouchSize = 40.dp
+    )
+    A2UiDensity.RELAXED -> A2UiSpacing(
+        outerH = 12.dp,
+        outerV = 10.dp,
+        outerGap = 6.dp,
+        columnGap = 12.dp,
+        rowGap = 12.dp,
+        flowRowVGap = 6.dp,
+        cardPad = 14.dp,
+        cardGap = 9.dp,
+        listGap = 9.dp,
+        buttonPadH = 16.dp,
+        buttonPadV = 9.dp,
+        buttonMinHeight = 44.dp,
+        minTouchSize = 48.dp
+    )
+}
+
+private val LocalA2UiSpacing = androidx.compose.runtime.compositionLocalOf { a2uiSpacingFor(A2UiDensity.NORMAL) }
 
 private const val SENT_PREFS = "mbta_a2ui_sent"
 private const val SENT_KEEP = 300
@@ -162,6 +234,9 @@ internal fun A2UiBlock(
             mutableStateMapOf<String, Any?>().apply { putAll(surface.initialData) }
         }
         val context = LocalContext.current
+        val liveDensity by com.mbta.app.data.AppPrefs.a2uiDensityFlow.collectAsState()
+        val density = liveDensity ?: remember(context) { com.mbta.app.data.AppPrefs.getA2UiDensity(context) }
+        val spacing = remember(density) { a2uiSpacingFor(density) }
         val sentKey = "${LocalA2UiMessageId.current}:${rawJson.hashCode()}"
         var lastActionLabel by remember(sentKey) {
             mutableStateOf<String?>(
@@ -180,10 +255,14 @@ internal fun A2UiBlock(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
                 .background(Color.Black.copy(alpha = 0.14f))
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+                .padding(horizontal = spacing.outerH, vertical = spacing.outerV),
+            verticalArrangement = Arrangement.spacedBy(spacing.outerGap)
         ) {
-                androidx.compose.runtime.CompositionLocalProvider(LocalA2UiSent provides (lastActionLabel != null)) {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    LocalA2UiSent provides (lastActionLabel != null),
+                    LocalA2UiSpacing provides spacing,
+                    LocalMinimumInteractiveComponentSize provides spacing.minTouchSize
+                ) {
                 A2UiNode(
                     surface = surface,
                     componentId = surface.rootId,
@@ -256,6 +335,7 @@ private fun A2UiNode(
 ) {
     if (depth > 20) return
     val comp = surface.components[componentId] ?: return
+    val spacing = LocalA2UiSpacing.current
 
     when (comp.type) {
         "Column" -> {
@@ -267,7 +347,7 @@ private fun A2UiNode(
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = hAlign,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(spacing.columnGap)
             ) {
                 for (cid in comp.children) {
                     A2UiNode(surface, cid, dataModel, fontScale, depth + 1, onWrite, onFireAction)
@@ -282,17 +362,17 @@ private fun A2UiNode(
                 else -> Alignment.CenterVertically
             }
             val hArr = when (comp.justify.lowercase()) {
-                "center" -> Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
-                "end" -> Arrangement.spacedBy(8.dp, Alignment.End)
+                "center" -> Arrangement.spacedBy(spacing.rowGap, Alignment.CenterHorizontally)
+                "end" -> Arrangement.spacedBy(spacing.rowGap, Alignment.End)
                 "spacebetween", "space_between" -> Arrangement.SpaceBetween
                 "spacearound", "space_around" -> Arrangement.SpaceAround
-                else -> Arrangement.spacedBy(8.dp)
+                else -> Arrangement.spacedBy(spacing.rowGap)
             }
             if (comp.children.all { surface.components[it]?.type == "Button" }) {
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = hArr,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(spacing.flowRowVGap)
                 ) {
                     for (cid in comp.children) {
                         A2UiNode(surface, cid, dataModel, fontScale, depth + 1, onWrite, onFireAction)
@@ -323,8 +403,8 @@ private fun A2UiNode(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    modifier = Modifier.padding(spacing.cardPad),
+                    verticalArrangement = Arrangement.spacedBy(spacing.cardGap)
                 ) {
                     comp.child?.let { A2UiNode(surface, it, dataModel, fontScale, depth + 1, onWrite, onFireAction) }
                     for (cid in comp.children) {
@@ -337,7 +417,7 @@ private fun A2UiNode(
         "List" -> {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(spacing.listGap)
             ) {
                 for (cid in comp.children) {
                     A2UiNode(surface, cid, dataModel, fontScale, depth + 1, onWrite, onFireAction)
@@ -371,22 +451,26 @@ private fun A2UiNode(
                 comp.action?.let(onFireAction)
                 Unit
             }
+            val btnMod = Modifier.defaultMinSize(minWidth = 1.dp, minHeight = spacing.buttonMinHeight)
             DisableSelection {
                 when (A2UiParser.buttonVariant(comp.action, comp.variant, dataModel[ASK_PICKED_KEY])) {
                     "borderless", "text" -> TextButton(
                         onClick = onClick,
                         enabled = usable,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        modifier = btnMod,
+                        contentPadding = PaddingValues(horizontal = spacing.buttonPadH, vertical = spacing.buttonPadV)
                     ) { Text(labelText, fontSize = (12f * fontScale).sp) }
                     "secondary", "outlined" -> OutlinedButton(
                         onClick = onClick,
                         enabled = usable,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        modifier = btnMod,
+                        contentPadding = PaddingValues(horizontal = spacing.buttonPadH, vertical = spacing.buttonPadV)
                     ) { Text(labelText, fontSize = (12f * fontScale).sp) }
                     else -> Button(
                         onClick = onClick,
                         enabled = usable,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                        modifier = btnMod,
+                        contentPadding = PaddingValues(horizontal = spacing.buttonPadH + 2.dp, vertical = spacing.buttonPadV)
                     ) { Text(labelText, fontSize = (12f * fontScale).sp) }
                 }
             }
@@ -465,14 +549,14 @@ private fun A2UiNode(
                 is String -> if (curVal.isBlank()) emptySet() else setOf(curVal)
                 else -> emptySet()
             }
-            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(spacing.outerGap)) {
                 if (lbl.isNotBlank()) {
                     Text(lbl, fontSize = (11.5f * fontScale).sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 DisableSelection {
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(spacing.cardGap),
+                        verticalArrangement = Arrangement.spacedBy(spacing.flowRowVGap)
                     ) {
                         for (opt in comp.options) {
                             val optLabel = A2UiParser.resolveString(opt.label, dataModel)
@@ -499,7 +583,7 @@ private fun A2UiNode(
             if (comp.tabs.isNotEmpty()) {
                 var selectedIdx by remember(comp.id) { mutableIntStateOf(0) }
                 val safeIdx = selectedIdx.coerceIn(0, comp.tabs.lastIndex)
-                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(spacing.columnGap)) {
                     DisableSelection {
                         TabRow(selectedTabIndex = safeIdx) {
                             comp.tabs.forEachIndexed { idx, tab ->

@@ -1148,6 +1148,7 @@ fun SettingsScreen(
                 var autoTrustOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isAutoTrustFolderEnabled(context)) }
                 var a2uiRenderOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isA2UiRenderEnabled(context)) }
                 var a2uiAutoPromptOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isA2UiAutoPromptEnabled(context)) }
+                var a2uiDensity by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getA2UiDensity(context)) }
                 var rawViewOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isRawViewEnabled(context)) }
                 val themeLabel = when (themeMode) {
                     AppThemeMode.DARK -> "다크"
@@ -1253,6 +1254,29 @@ fun SettingsScreen(
                                             com.mbta.app.data.AppPrefs.setA2UiAutoPromptEnabled(context, enabled)
                                         }
                                     )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("A2UI 여백", fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        listOf(
+                                            com.mbta.app.model.A2UiDensity.COMPACT to "좁게",
+                                            com.mbta.app.model.A2UiDensity.NORMAL to "보통",
+                                            com.mbta.app.model.A2UiDensity.RELAXED to "넓게"
+                                        ).forEach { (density, label) ->
+                                            FilterChip(
+                                                selected = a2uiDensity == density,
+                                                onClick = {
+                                                    a2uiDensity = density
+                                                    com.mbta.app.data.AppPrefs.setA2UiDensity(context, density)
+                                                },
+                                                label = { Text(label, fontSize = 11.sp) }
+                                            )
+                                        }
+                                    }
                                 }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
