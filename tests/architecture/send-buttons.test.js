@@ -36,3 +36,14 @@ test('오케 현황 보드는 대기 중(열린 레인 없음 && 메인 비활�
   assert.ok(main.includes('else if (targetConn == null || targetConn.supportsOrch())'));
   assert.ok(main.includes('OrchRoleModelPickerDialog('));
 });
+
+test('오케 정지는 유휴 일반 PTY 를 취소하지 않고, sendNow 는 비활성 오케로 오라우팅하지 않는다', () => {
+  const main = read('ui/MainScreen.kt');
+  assert.ok(main.includes('if (targetConn != null && directBusy)'));
+  assert.ok(main.includes('directMain = !(targetConn.supportsOrch() && isV2Active(targetSess))'));
+  const runner = read('chat/ChatRunner.kt');
+  assert.ok(runner.includes('fun sendNow(session: AgentSession, conn: AiConnection, textRaw: String, directMain: Boolean = true)'));
+  const bridge = read('terminal/CliPtyBridge.kt');
+  assert.ok(bridge.includes('if (!pending && !managed.busy) return false'));
+  assert.match(bridge, /if \(cancelled\(\)\) \{\s*withContext\(Dispatchers\.Main\) \{ statusMap\[sessionId\] = "TUI 대기" \}/);
+});

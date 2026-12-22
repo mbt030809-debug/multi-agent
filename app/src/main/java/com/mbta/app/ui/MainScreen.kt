@@ -2023,7 +2023,9 @@ fun MainScreen(
                         if (targetConn != null) sendAuto(targetSess, targetConn, text)
                     },
                     onSendNow = { text ->
-                        if (targetConn != null) chatRunner.sendNow(targetSess, targetConn, text)
+                        if (targetConn != null) {
+                            chatRunner.sendNow(targetSess, targetConn, text, directMain = !(targetConn.supportsOrch() && isV2Active(targetSess)))
+                        }
                     },
                     onSendDirect = { text ->
                         if (targetConn != null) chatRunner.sendDirect(targetSess, targetConn, text)
@@ -2057,8 +2059,22 @@ fun MainScreen(
                     onWebQuestionClosed = { chatRunner.onWebQuestion(targetSess.id, null) },
                     onWebUrlChanged = { url -> sessionRepo.update { list -> list.map { if (it.id == targetSess.id) it.copy(webConversationUrl = url) else it } } },
                     onCancelSending = {
-                        if (targetConn != null) {
-                            chatRunner.cancelSessionTask(targetSess, targetConn, drainQueue = !isV2Active(targetSess))
+                        val directBusy = sendingMap[targetSess.id] == true ||
+                            activeJobs.containsKey(targetSess.id) ||
+                            chatState.pendingSendNow.containsKey(targetSess.id)
+                        val v2Active = isV2Active(targetSess) || isV2Busy(targetSess)
+                        if (targetConn != null && directBusy) {
+                            chatRunner.cancelSessionTask(targetSess, targetConn, drainQueue = !v2Active)
+                        } else if (v2Active) {
+                            sessionRepo.updateSession(targetSess.id) { s ->
+                                s.copy(
+                                    messages = s.messages + com.mbta.app.model.ChatMessage(
+                                        id = "msg_${java.util.UUID.randomUUID()}",
+                                        role = MessageRole.SYSTEM,
+                                        content = com.mbta.app.model.InterruptedMessages.CANCELLED
+                                    )
+                                )
+                            }
                         }
                         cancelV2OpenTasks(targetSess.id)
                     },

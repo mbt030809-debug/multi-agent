@@ -48,18 +48,18 @@ class ChatRunner(
      * 대기열을 거치지 않고 지금 보냄.
      * 응답 중인 웹에는 작업을 멈추지 않고 끼워넣고, 받지 않는 웹과 API·CLI 는 멈춘 뒤 보냄.
      */
-    fun sendNow(session: AgentSession, conn: AiConnection, textRaw: String) {
+    fun sendNow(session: AgentSession, conn: AiConnection, textRaw: String, directMain: Boolean = true) {
         val text = stripAttMarker(textRaw)
         if (text.isBlank()) return
         if (state.sendingMap[session.id] != true) {
-            sendInternal(session, conn, textRaw, afterQueue = false, directMain = false)
+            sendInternal(session, conn, textRaw, afterQueue = false, directMain = directMain)
             return
         }
         val lock = state.sendNowLocks.getOrPut(session.id) { Mutex() }
-        scope.launch { lock.withLock { interrupt(session.id, conn, textRaw, text) } }
+        scope.launch { lock.withLock { interrupt(session.id, conn, textRaw, text, directMain = directMain) } }
     }
 
-    private suspend fun interrupt(sessionId: String, conn: AiConnection, textRaw: String, text: String) {
+    private suspend fun interrupt(sessionId: String, conn: AiConnection, textRaw: String, text: String, directMain: Boolean = true) {
         val session = repo.sessions.find { it.id == sessionId } ?: return
         val run = state.liveWebRuns[sessionId]
         val switched = state.runningSends[sessionId]?.let { it.sessionConnId != session.connectionId } == true
@@ -83,7 +83,7 @@ class ChatRunner(
             }
             if (state.sendingMap[sessionId] == true) env.toast("작업 중에는 받지 않아, 멈추고 보냅니다", false)
         }
-        replaceAndSend(sessionId, conn, textRaw, directMain = false)
+        replaceAndSend(sessionId, conn, textRaw, directMain = directMain)
     }
 
     /**

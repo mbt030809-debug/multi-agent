@@ -131,8 +131,11 @@ class OrchRuntime(
     /** 일시 응답 지연으로 앱 복귀(onAppResume)를 기다리며 보류 중인 메인 묶음이 있는지 */
     private var mainPausedOnDelay = false
     private var reqSeq = 0L
+    /** userCancelAll 호출마다 증가: 취소 전에 돌던 mainOnce가 늦게 돌아와 묶음을 재큐잉·적용하지 못하게 막음 */
+    private var mainCancelGen = 0L
 
     private class Plan(val gen: Int, val meta: TaskMeta, val prompt: String, val sentLines: Int, val firstRun: Boolean)
+    private class CancelPlan(val tasks: List<String>, val cancelMain: Boolean, val oldMainJob: Job?, val oldIntakeJob: Job?)
 
     private sealed interface GateOutcome {
         object Skip : GateOutcome
@@ -242,9 +245,15 @@ class OrchRuntime(
             val checked = checkBeforeDispatch(route, taskId, lock.withLock { openTasksLocked() })
             dispatch(checked, taskId, msgId, text)
         } finally {
-            if (intakeJob === myJob) intakeJob = null
-            intakeBusy = false
-            intakePhase = ""
+            withContext(NonCancellable) {
+                lock.withLock {
+                    if (intakeJob === myJob) {
+                        intakeJob = null
+                        intakeBusy = false
+                        intakePhase = ""
+                    }
+                }
+            }
             host.onStateChanged(folderId)
         }
     }
@@ -734,27 +743,34 @@ class OrchRuntime(
         host.onStateChanged(folderId)
         try {
             while (true) {
-                val batch = lock.withLock {
-                    if (queueMain.isEmpty()) null else ArrayList(queueMain).also {
-                        queueMain.clear()
-                        inflightMain = it
-                    }
+                val (batch, cancelGen) = lock.withLock {
+                    if (queueMain.isEmpty()) null else Pair(
+                        ArrayList(queueMain).also {
+                            queueMain.clear()
+                            inflightMain = it
+                        },
+                        mainCancelGen,
+                    )
                 } ?: break
-                val ok = mainOnce(batch, depth = 0)
+                val ok = mainOnce(batch, depth = 0, cancelGen = cancelGen)
                 if (ok) lock.withLock {
-                    inflightMain = emptyList()
-                    persistPendingLocked()
+                    if (mainCancelGen == cancelGen) {
+                        inflightMain = emptyList()
+                        persistPendingLocked()
+                    }
                 }
                 if (!ok) break
             }
         } finally {
             val again = withContext(NonCancellable) {
                 lock.withLock {
-                    if (mainJob === myJob) mainJob = null
-                    mainBusy = false
-                    mainPhase = ""
+                    if (mainJob === myJob) {
+                        mainJob = null
+                        mainBusy = false
+                        mainPhase = ""
+                    }
                     // 실패 뒤 늦춘 재시도나 앱 복귀 대기 중이면 여기서 곧바로 다시 부르지 않음
-                    queueMain.isNotEmpty() && !mainRetryScheduled && !mainPausedOnDelay
+                    !mainBusy && queueMain.isNotEmpty() && !mainRetryScheduled && !mainPausedOnDelay
                 }
             }
             host.onStateChanged(folderId)
@@ -765,8 +781,11 @@ class OrchRuntime(
         announceAnswer()
     }
 
+    private suspend fun isMainCancelled(cancelGen: Long): Boolean = lock.withLock { mainCancelGen != cancelGen }
+
     /** 메인 호출 한 번. true 면 다음 묶음을 계속, false 면 오류로 묶음을 되돌리고 나중에 다시 */
-    private suspend fun mainOnce(batch: List<String>, depth: Int): Boolean {
+    private suspend fun mainOnce(batch: List<String>, depth: Int, cancelGen: Long): Boolean {
+        if (isMainCancelled(cancelGen)) return false
         mainPhase = "브리지 전송·응답 대기 중…"
         host.onStateChanged(folderId)
         val rotate = lock.withLock { shouldRotate(mainCalls, mainLastInput) }
@@ -775,7 +794,8 @@ class OrchRuntime(
             Triple(buildMainPrompt(lines, store.memory(), board.tasks.values.toList(), recent.toList(), fresh = mainCli.isBlank()), mainCli, mainNewConversation)
         }
         val first = main.turn(prompt, cli, startNew)
-        first.error?.let { return holdMainBatch(batch, it) }
+        if (isMainCancelled(cancelGen)) return false
+        first.error?.let { return holdMainBatch(batch, it, cancelGen) }
         var res = first
         var reply = parseMainReply(first.text)
         if (reply == null) {
@@ -784,11 +804,13 @@ class OrchRuntime(
                 buildMainPrompt(listOf("[형식 오류] ${diagnoseMainReply(first.text)}. JSON 객체 하나로만 다시 답하라.") + batch, store.memory(), board.tasks.values.toList(), recent.toList(), fresh = false) to mainCli
             }
             res = main.turn(again, c2)
+            if (isMainCancelled(cancelGen)) return false
             // 재요청도 통신 오류면 첫 호출과 같이 묶음을 보류 (사용자 글을 버리지 않음)
-            res.error?.let { return holdMainBatch(batch, it) }
+            res.error?.let { return holdMainBatch(batch, it, cancelGen) }
             reply = parseMainReply(res.text)
         }
-        lock.withLock {
+        val stillValid = lock.withLock {
+            if (mainCancelGen != cancelGen) return@withLock false
             mainErrors = 0
             configErrorNoticed = false
             delayWaitCount.set(0)
@@ -804,7 +826,9 @@ class OrchRuntime(
                 mainCli = ""
             }
             writeMainMetaLocked()
+            true
         }
+        if (!stillValid) return false
         res.conversationUrl?.let { host.saveMainWebUrl(folderId, it) }
         val parsed = reply
         if (parsed == null) {
@@ -813,11 +837,13 @@ class OrchRuntime(
         }
         // 승인은 사용자 글이 든 묶음에서만 인정 (워커 보고 같은 앱 안 글만으로는 위험한 단계를 실행하지 않음)
         val userInBatch = batch.any { it.startsWith("[사용자]") }
-        val outcome = lock.withLock { executeMainReplyLocked(parsed, userInBatch) }
+        val outcome = lock.withLock {
+            if (mainCancelGen != cancelGen) null else executeMainReplyLocked(parsed, userInBatch)
+        } ?: return false
         return when (outcome) {
             is MainOutcome.Rejected -> {
                 // 거부된 액션이 있으면 말은 보이지 않고, 거부 알림으로 한 번만 다시 부른다
-                if (depth == 0) mainOnce(listOf(rejectionNotice(outcome.rejections)) + batch, depth = 1)
+                if (depth == 0) mainOnce(listOf(rejectionNotice(outcome.rejections)) + batch, depth = 1, cancelGen = cancelGen)
                 else {
                     host.noticeError(folderId, "메인 액션 거부 — 이 묶음은 건너뜀")
                     true
@@ -843,20 +869,24 @@ class OrchRuntime(
     }
 
     /** 메인 호출 실패: 묶음을 되돌려 두고 나중에 다시. 설정 오류는 한 번 알림. 늘 false */
-    private suspend fun holdMainBatch(batch: List<String>, error: String): Boolean {
+    private suspend fun holdMainBatch(batch: List<String>, error: String, cancelGen: Long): Boolean {
         if (isTransientDelayError(error)) {
             // 응답 지연은 오류 사유·알림으로 기록하지 않고 묶음을 보존한 채 앱을 열면(onAppResume) 다시 시도
-            lock.withLock {
+            val held = lock.withLock {
+                if (mainCancelGen != cancelGen) return@withLock false
                 queueMain.addAll(0, batch)
                 inflightMain = emptyList()
                 mainPausedOnDelay = true
+                true
             }
+            if (!held) return false
             host.onStateChanged(folderId)
             scheduleDelayResume()
             return false
         }
         var notify = false
         val errors = lock.withLock {
+            if (mainCancelGen != cancelGen) return@withLock -1
             mainErrors += 1
             queueMain.addAll(0, batch)
             inflightMain = emptyList()
@@ -867,6 +897,7 @@ class OrchRuntime(
             }
             mainErrors
         }
+        if (errors < 0) return false
         if (notify) host.noticeError(folderId, "메인 설정 오류: ${error.take(300)} — 설정을 확인해 주세요 (보낸 글은 보관됨)")
         val d = mainRetryDelaysMs[(errors - 1).coerceIn(0, mainRetryDelaysMs.size - 1)]
         mainRetryJob = scope.launch {
@@ -1094,7 +1125,7 @@ class OrchRuntime(
     /** 진행 중인 메인·라우터 대기와 모든 열린 워커 작업을 한꺼번에 취소 */
     fun userCancelAll() {
         scope.launch {
-            val (cancelledTasks, shouldCancelMain) = lock.withLock {
+            val plan = lock.withLock {
                 val cancelled = ArrayList<String>()
                 for (id in board.open.map { it.id }) {
                     if (applyLocked(Cancel(nextSeq(), id)) is Move.Applied) {
@@ -1105,7 +1136,9 @@ class OrchRuntime(
                         cancelled += id
                     }
                 }
-                val wasBusy = mainBusy || intakeBusy || mainRetryScheduled || mainPausedOnDelay || queueMain.isNotEmpty()
+                val wasBusy = mainBusy || intakeBusy || mainRetryScheduled || mainPausedOnDelay ||
+                    queueMain.isNotEmpty() || inflightMain.isNotEmpty()
+                mainCancelGen += 1
                 queueMain.clear()
                 inflightMain = emptyList()
                 persistPendingLocked()
@@ -1118,19 +1151,22 @@ class OrchRuntime(
                 mainRetryJob = null
                 delayWaitJob?.cancel()
                 delayWaitJob = null
-                mainJob?.cancel()
+                val oldMain = mainJob
                 mainJob = null
-                intakeJob?.cancel()
+                val oldIntake = intakeJob
                 intakeJob = null
                 mainBusy = false
                 mainPhase = ""
                 intakeBusy = false
                 intakePhase = ""
-                cancelled to wasBusy
+                CancelPlan(cancelled, wasBusy, oldMain, oldIntake)
             }
             host.onStateChanged(folderId)
-            for (id in cancelledTasks) runCatching { worker.cancel(id) }
-            if (shouldCancelMain) runCatching { main.cancel() }
+            // 코루틴 취소로 PTY 잠금이 먼저 풀리기 전에 브리지 취소(TurnCancels + Ctrl+C)를 먼저 전달한다
+            for (id in plan.tasks) runCatching { worker.cancel(id) }
+            if (plan.cancelMain) runCatching { main.cancel() }
+            plan.oldMainJob?.cancel()
+            plan.oldIntakeJob?.cancel()
         }
     }
 

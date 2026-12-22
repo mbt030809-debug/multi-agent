@@ -1287,4 +1287,25 @@ class ChatRunnerTest {
         until { f.state.sendingMap["s"] == false }
         assertEquals("new-cli", f.session.cliSessionId)
     }
+
+    @Test
+    fun sendNowDefaultsToDirectMainEvenWhenOrchV2Accepts() = runBlocking {
+        val f = Fixture(this, api)
+        val v2Calls = mutableListOf<String>()
+        f.env.v2 = object : com.mbta.app.chat.v2.OrchV2Entry {
+            override fun accepts(session: AgentSession): Boolean = true
+            override fun submit(session: AgentSession, conn: AiConnection, textRaw: String) { v2Calls += textRaw }
+        }
+        // 기본 sendNow(Keep going)는 오케 정지 뒤·일반 채팅에서 오케로 오라우팅되지 않고 메인 직접 전송
+        f.runner.sendNow(f.session, api, "Keep going")
+        until { f.direct.replies.size == 1 }
+        assertEquals(emptyList<String>(), v2Calls)
+        assertEquals("Keep going", f.direct.requests[0].prompt)
+        f.direct.replies[0].complete(AgentReply("메인 답"))
+        until { f.state.sendingMap["s"] == false }
+
+        // 오케가 활성 상태일 때 directMain=false 로 명시하면 오케로 전달
+        f.runner.sendNow(f.session, api, "오케 이어가", directMain = false)
+        assertEquals(listOf("오케 이어가"), v2Calls)
+    }
 }

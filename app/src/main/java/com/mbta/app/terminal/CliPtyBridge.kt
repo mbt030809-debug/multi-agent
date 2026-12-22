@@ -1022,6 +1022,12 @@ object CliPtyBridge {
                     if (now - idleSince >= IDLE_LIMIT_MS) break
                 }
 
+                if (cancelled()) {
+                    withContext(Dispatchers.Main) { statusMap[sessionId] = "TUI 대기" }
+                    prefs()?.edit()?.remove("turn:$sessionId")?.apply()
+                    return@withLock cancelledResult
+                }
+
                 if (managed.kind == "agy" && !hasRecords && resume == null) {
                     val detected = synchronized(agyClaimLock) {
                         detectAgyConversationForPrompt(sessionId, agyPreLengths, trimmedPrompt)?.also { (convId, _, _) ->
@@ -1170,6 +1176,8 @@ object CliPtyBridge {
         val pending = cancels.cancel(sessionId)
         val managed = ptys[sessionId] ?: return pending
         if (!managed.session.isRunning) return pending
+        // 진행 중인 턴이 없는 유휴 PTY 에는 Ctrl+C 를 보내지 않음 (오케 정지 시 일반 PTY 오입력 방지)
+        if (!pending && !managed.busy) return false
         writeRaw(managed.session, TuiKey.CTRL_C.seq)
         return true
     }

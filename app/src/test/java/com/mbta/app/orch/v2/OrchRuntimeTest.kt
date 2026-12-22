@@ -88,7 +88,9 @@ private class FakeWorker(private val replies: ArrayDeque<TurnResult>) : OrchWork
 private class FakeMain(private val replies: ArrayDeque<TurnResult>) : OrchMainPort {
     val prompts = Collections.synchronizedList(ArrayList<String>())
     val newFlags = Collections.synchronizedList(ArrayList<Boolean>())
+    val cancelCalls = Collections.synchronizedList(ArrayList<Long>())
     @Volatile var gate: CompletableDeferred<Unit>? = null
+    @Volatile var onCancel: (() -> Unit)? = null
 
     override suspend fun turn(prompt: String, cliSessionId: String, newConversation: Boolean): TurnResult {
         newFlags.add(newConversation)
@@ -99,6 +101,11 @@ private class FakeMain(private val replies: ArrayDeque<TurnResult>) : OrchMainPo
         prompts.add(prompt)
         gate?.await()
         return synchronized(replies) { replies.removeFirstOrNull() } ?: mainSay("")
+    }
+
+    override suspend fun cancel() {
+        cancelCalls.add(System.currentTimeMillis())
+        onCancel?.invoke()
     }
 }
 
@@ -791,5 +798,33 @@ class OrchRuntimeTest {
         waitUntil { worker.cancelled.contains("t1") }
         assertEquals("orch2-f1-t1", workerSessionId("f1", "t1"))
         worker.gateAll?.complete(Unit)
+    }
+
+    @Test
+    fun cancelAllDropsLateMainErrorAndAllowsFreshQuestion(): Unit = runBlocking {
+        // userCancelAll 이 브리지 취소를 먼저 보낼 때 turn() 이 취소 오류로 돌아와도 재시도 큐에 되돌리지 않고, 이후 새 질문도 정상 처리
+        val gate = CompletableDeferred<Unit>()
+        val main = FakeMain(ArrayDeque(listOf(
+            TurnResult("", "⛔ 작업이 취소되었습니다.", 0L, 0L, "m1"),
+            mainSay("새 질문 답"),
+        )))
+        main.gate = gate
+        main.onCancel = { gate.complete(Unit) }
+        val rig = Rig(main = main, mainRetryDelaysMs = longArrayOf(50L))
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("취소될 오케 질문")
+        waitUntil { main.prompts.size == 1 && rt.uiBoardSnapshot().mainBusy }
+        rt.userCancelAll()
+        waitUntil { main.cancelCalls.size == 1 && !rt.isActive() }
+        Thread.sleep(120)
+        assertEquals(1, main.prompts.size)
+        assertTrue(rig.store.pending.isEmpty())
+
+        main.gate = null
+        rt.onUserMessage("다음 질문")
+        waitUntil { "새 질문 답" in rig.host.assistant }
+        assertEquals(2, main.prompts.size)
+        rig.scope.cancel()
     }
 }
