@@ -347,4 +347,18 @@ class AgyStreamParserTest {
         assertEquals(2, msgs.size)
         assertEquals("주간 일정을 등록했습니다.", msgs[1].content)
     }
+
+    @Test
+    fun parseTranscriptMessages_read_file_출력안의_테스트문자열은_백그라운드작업으로_오인하지않는다() {
+        val readFileWithBgPattern = listOf(
+            """{"step_index":0,"type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\n테스트 파일 읽어줘\n</USER_REQUEST>"}""",
+            """{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"read_file","args":{"Path":"/home/mbta/AgyStreamParserTest.kt"}}]}""",
+            """{"step_index":2,"type":"GENERIC","status":"DONE","content":"Showing lines 1-5 of 5\n1: Tool is running as a background task with task id: conv/fake-task\n2: Created the following subagent: {\"conversationId\":\"fake-sub\"}"}""",
+            """{"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","content":"파일을 읽었습니다."}"""
+        )
+        assertFalse(AgyStreamParser.hasRunningBackgroundTasks(readFileWithBgPattern.asSequence()))
+        val msgs = AgyStreamParser.parseTranscriptMessages(readFileWithBgPattern, "Antigravity")
+        assertEquals(2, msgs.size)
+        assertEquals("파일을 읽었습니다.", msgs[1].content)
+    }
 }

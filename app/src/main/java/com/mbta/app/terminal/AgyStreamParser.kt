@@ -42,7 +42,8 @@ internal object AgyStreamParser {
     private val USER_REQUEST_REGEX = Regex("<USER_REQUEST>\\s*([\\s\\S]*?)\\s*</USER_REQUEST>")
     private val TRUNCATED_BYTES_REGEX = Regex("<truncated\\s+(\\d+)\\s+bytes>")
     private val WIKI_GUIDE_PREFIX = Regex("^\\[위키 안내\\][\\s\\S]*?\\]\\]\\s*로 적는다\\.\\s*")
-    private val BG_TASK_STARTED_REGEX = Regex("Tool is running as a background task with task id:\\s*(\\S+)")
+    private val BG_TASK_SPAWN_TOOLS = setOf("run_command", "schedule", "run_workflow")
+    private val BG_TASK_STARTED_REGEX = Regex("(?m)^Tool is running as a background task with task id:\\s*(\\S+)")
     private val BG_TASK_FINISHED_REGEX = Regex("Task id \"([^\"]+)\"\\s+(?:was\\s+)?(?:finished|killed|stopped|cancelled|canceled|terminated|failed|exited)", RegexOption.IGNORE_CASE)
     private val SUBAGENT_STARTED_REGEX = Regex("\"conversationId\"\\s*:\\s*\"([^\"]+)\"")
     private val SENDER_ID_REGEX = Regex("sender=([^\\s,;)\\]]+)")
@@ -297,8 +298,8 @@ internal object AgyStreamParser {
         val messages = mutableListOf<ChatMessage>()
         val pendingLog = mutableListOf<String>()
         val runningBgTasks = LinkedHashMap<String, String>()
-        // 병렬 도구 호출 시 각 GENERIC 결과가 어떤 도구 호출(데몬 여부 포함)에 대응하는지 FIFO 로 1:1 매칭
-        val pendingToolCalls = ArrayDeque<Pair<String, Boolean>>()
+        // 병렬 도구 호출 시 각 GENERIC 결과가 어떤 도구 호출(도구명·요약·데몬 여부)에 대응하는지 FIFO 로 1:1 매칭
+        val pendingToolCalls = ArrayDeque<Triple<String, String, Boolean>>()
         var awaitingBgWakeupReply = false
         var skipOrchTurn = false
 
@@ -356,8 +357,9 @@ internal object AgyStreamParser {
                 "GENERIC" -> {
                     if (skipOrchTurn) continue
                     val genContent = obj.str("content")
-                    val (callSummary, callWasDaemon) = pendingToolCalls.removeFirstOrNull() ?: ("" to false)
-                    if (!callWasDaemon) {
+                    val (callName, callSummary, callWasDaemon) = pendingToolCalls.removeFirstOrNull() ?: Triple("", "", false)
+                    val canSpawnBg = callName.isEmpty() || callName in BG_TASK_SPAWN_TOOLS
+                    if (!callWasDaemon && canSpawnBg && !genContent.contains("Command exited with code")) {
                         BG_TASK_STARTED_REGEX.find(genContent)?.groupValues?.getOrNull(1)?.let { rawTid ->
                             val tid = cleanTaskId(rawTid)
                             if (tid.isNotBlank()) {
@@ -365,7 +367,9 @@ internal object AgyStreamParser {
                             }
                         }
                     }
-                    if (genContent.contains("Created the following subagent")) {
+                    if ((callName.isEmpty() || callName == "invoke_subagent") &&
+                        genContent.contains("Created the following subagent")
+                    ) {
                         SUBAGENT_STARTED_REGEX.find(genContent)?.groupValues?.getOrNull(1)?.let { rawCid ->
                             val cid = cleanTaskId(rawCid)
                             if (cid.isNotBlank()) {
@@ -373,8 +377,10 @@ internal object AgyStreamParser {
                             }
                         }
                     }
-                    BG_TASK_FINISHED_REGEX.findAll(genContent).forEach { m ->
-                        runningBgTasks.remove(cleanTaskId(m.groupValues[1]))
+                    if (callName.isEmpty() || callName == "manage_task" || canSpawnBg) {
+                        BG_TASK_FINISHED_REGEX.findAll(genContent).forEach { m ->
+                            runningBgTasks.remove(cleanTaskId(m.groupValues[1]))
+                        }
                     }
                 }
                 "PLANNER_RESPONSE" -> {
@@ -408,7 +414,7 @@ internal object AgyStreamParser {
                                 val line = formatToolLine(name, args)
                                 pendingLog.add(line)
                                 val isDaemon = args?.bool("IsDaemon") == true
-                                pendingToolCalls.addLast(line to isDaemon)
+                                pendingToolCalls.addLast(Triple(name, line, isDaemon))
                                 // 사용자가/AI가 직접 종료한 백그라운드 태스크·서브에이전트는 실행 목록에서 제거
                                 if (name == "manage_task" && args?.str("Action").equals("kill", ignoreCase = true)) {
                                     args?.str("TaskId")?.let { runningBgTasks.remove(cleanTaskId(it)) }

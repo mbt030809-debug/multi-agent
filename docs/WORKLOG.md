@@ -6,6 +6,13 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-22 (0.8.72-test387, versionCode 514 — AgyStreamParser 일반 도구 출력 백그라운드 오탐 수정)
+
+- `AgyStreamParser.kt`, `AgyStreamParserTest.kt`:
+  - 원인: `read_file` 같은 일반 도구 출력 본문 안에 테스트 문자열(`Tool is running as a background task with task id: ...`)이 있으면 백그라운드 실행 작업으로 오인해 끝난 탭이 계속 돌고 `🔄 백그라운드 실행 중: read_file(...)`이 남음
+  - 고침: `pendingToolCalls`에 도구명을 함께 기록해 `run_command`·`schedule`·`run_workflow`(동기 종료 `Command exited with code` 제외)의 줄 시작(`(?m)^`)에서만 백그라운드 작업을 감지하고, 서브에이전트 감지는 `invoke_subagent`로 한정
+- 확인: 로컬 시험 통과, CI 빌드 진행 중
+
 ## 2026-12-22 (0.8.72-test386, versionCode 513 — 오케 완료 후 실행 중 표시·채팅 갱신·병렬 데몬 크론 스피닝 수정)
 
 - 오케 상단 보드 조기 완료 표시 수정(`OrchV2BoardPanel.kt`, `OrchBoardView.kt`, `OrchV2BoardPanelTest.kt`):
