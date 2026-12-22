@@ -5,6 +5,7 @@ import com.mbta.app.data.OrchStore
 import com.mbta.app.data.TaskMeta
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.NotGitRepositoryException
+import com.mbta.app.model.orch2.DEFAULT_TASK_BUDGET_TOKENS
 import com.mbta.app.model.orch2.InboxAppended
 import com.mbta.app.model.orch2.OrchEvent
 import com.mbta.app.model.orch2.SlotGranted
