@@ -105,9 +105,10 @@ object CliPtyBridge {
         return force || idleMs >= CLI_IDLE_SLEEP_MS
     }
 
-    /** 한 번 쓰고 버리는 내부 호출 (라우터 분류·압축·역할 요약). 대화를 저장하지 않고 끝나면 PTY 를 닫음 */
+    /** 한 번 쓰고 버리는 내부 호출 (라우터 분류·압축·역할 요약·승인 단계 실행). 대화를 저장하지 않고 끝나면 PTY 를 닫음 */
     fun isOneOff(sessionId: String): Boolean =
-        sessionId.startsWith("role_") || sessionId.startsWith("compact_") || sessionId.startsWith("orch2-router-")
+        sessionId.startsWith("role_") || sessionId.startsWith("compact_") ||
+            sessionId.startsWith("orch2-router-") || sessionId.startsWith("orch2-approve-")
 
     private fun prefs() = appContext?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 

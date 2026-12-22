@@ -63,6 +63,17 @@ class DirectCliClientTest {
         assertEquals("c1", CliPtyBridge.reportedCliId("orch2-f1-t1", false, "c1"))
         assertEquals("", CliPtyBridge.reportedCliId("f1", true, "c1"))
         assertEquals("", CliPtyBridge.reportedCliId("orch2-router-x", false, "c1"))
+        assertEquals("", CliPtyBridge.reportedCliId("orch2-approve-f1-t1", false, "c1"))
+    }
+
+    @Test
+    fun noShipAllowsLocalCommitAndApproveSessionIsOneOff() {
+        assertTrue(DirectCliClient.NO_SHIP_TOOLS.none { it.contains("commit") })
+        assertTrue(DirectCliClient.NO_SHIP_TOOLS.any { it.contains("git push") })
+        assertTrue(DirectCliClient.NO_SHIP_TOOLS.any { it.contains("git tag") })
+        assertTrue(DirectCliClient.NO_SHIP_TOOLS.any { it.contains("gh release") })
+        assertTrue(CliPtyBridge.isOneOff("orch2-approve-f1-t1"))
+        assertFalse(CliPtyBridge.isOneOff("orch2-f1-t1"))
     }
 
     @Test
