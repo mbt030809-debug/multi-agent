@@ -15,6 +15,7 @@ object WebMedia {
     private const val REF = "(?:https?://|file://|data:image/|/)[^)\\s]+"
     private val image = Regex("\\[!\\[([^\\]\\n]*)]\\(($REF)\\)]\\((https?://[^)\\s]+)\\)|!\\[([^\\]\\n]*)]\\(($REF)\\)")
     private val card = Regex("^\\s*\\[(▶|🧩|⚠️)\\s*([^\\]\\n]*)]\\((https?://[^)\\s]+)\\)\\s*$")
+    private val bareCard = Regex("^\\s*\\[(🧩|⚠️)\\s*([^\\]\\n]*)]\\s*$")
     private val audioUrl = Regex("\\.(mp3|m4a|wav|ogg|oga|flac|aac|opus)(\\?|#|$)", RegexOption.IGNORE_CASE)
     private val dataRef = Regex("\\((data:[^)\\s]+)\\)")
     private val pendingImage = Regex("!\\[[^\\]\\n]*]\\(mbta-media:[^)\\s]*\\)")
@@ -32,16 +33,26 @@ object WebMedia {
         }.toList()
     }
 
-    /** 한 줄이 통째로 미디어 카드 표식이면 카드 */
-    fun card(line: String): Card? {
-        val m = card.matchEntire(line) ?: return null
-        val (mark, title, url) = m.destructured
-        val kind = when (mark) {
-            "▶" -> if (audioUrl.containsMatchIn(url)) CardKind.AUDIO else CardKind.VIDEO
-            "🧩" -> CardKind.WIDGET
-            else -> CardKind.UNSUPPORTED
+    /** 한 줄이 통째로 미디어 카드 표식이면 카드. 주소가 빠진 안내 줄도 fallbackUrl 이 있으면 열기 버튼 카드로 복구 */
+    fun card(line: String, fallbackUrl: String = ""): Card? {
+        val m = card.matchEntire(line)
+        if (m != null) {
+            val (mark, title, url) = m.destructured
+            val kind = when (mark) {
+                "▶" -> if (audioUrl.containsMatchIn(url)) CardKind.AUDIO else CardKind.VIDEO
+                "🧩" -> CardKind.WIDGET
+                else -> CardKind.UNSUPPORTED
+            }
+            return Card(kind, title.trim(), url)
         }
-        return Card(kind, title.trim(), url)
+        val fb = fallbackUrl.trim()
+        if (fb.startsWith("http://", ignoreCase = true) || fb.startsWith("https://", ignoreCase = true)) {
+            val bm = bareCard.matchEntire(line) ?: return null
+            val (mark, title) = bm.destructured
+            val kind = if (mark == "🧩") CardKind.WIDGET else CardKind.UNSUPPORTED
+            return Card(kind, title.trim(), fb)
+        }
+        return null
     }
 
     /** 카드를 A2UI 메시지로. 화면에서 그릴 때만 만들고 저장하는 본문은 마크다운 그대로 둠 */
@@ -64,7 +75,7 @@ object WebMedia {
                 """{"id":"root","component":"Card","child":"col"},""" +
                     """{"id":"col","component":"Column","children":["t","b"]},""" +
                     """{"id":"t","component":"Text","text":${quote(mark + title)}},""" +
-                    """{"id":"b","component":"Button","label":"열기","variant":"secondary",""" +
+                    """{"id":"b","component":"Button","label":"웹에서 보기","variant":"secondary",""" +
                     """"action":{"functionCall":{"call":"openUrl","args":{"url":${quote(card.url)}}}}}"""
             }
         }
@@ -92,14 +103,18 @@ object WebMedia {
      * 완성된 글의 data: 주소를 save 가 돌려준 기기 파일 주소로 바꿈 (본문·저장소에 큰 data 를 두지 않음).
      * 저장하지 못했거나 끝내 받지 못한 미디어는 조용히 빼지 않고 안내 글로 남김
      */
-    fun persist(text: String, save: (String) -> String?): String {
+    fun persist(text: String, pageUrl: String = "", save: (String) -> String?): String {
         var out = text
         if (out.contains("(data:")) {
             out = dataRef.replace(out) { m -> "(" + (save(m.groupValues[1]) ?: "mbta-media:failed") + ")" }
         }
         if (!out.contains("mbta-media:")) return out
-        val failed = "[⚠️ 표시하지 못한 이미지 — 웹에서 보기]"
-        return pendingLink.replace(pendingImage.replace(out, failed), "[⚠️ 표시하지 못한 파일 — 웹에서 보기]")
+        val urlSuffix = pageUrl.trim().takeIf {
+            it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+        }?.let { "($it)" }.orEmpty()
+        val failedImg = "[⚠️ 표시하지 못한 이미지 — 웹에서 보기]$urlSuffix"
+        val failedFile = "[⚠️ 표시하지 못한 파일 — 웹에서 보기]$urlSuffix"
+        return pendingLink.replace(pendingImage.replace(out, failedImg), failedFile)
     }
 
     /** 같은 답인지 비교할 때: 이미지 주소(서명 URL·저장 경로)는 빼고 alt 만 남김 */

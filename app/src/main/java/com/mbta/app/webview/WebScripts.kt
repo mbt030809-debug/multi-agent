@@ -1077,7 +1077,7 @@ internal const val ROW_TEXT_JS = """
     // ── 이미지·미디어: 글로 읽히지 않는 것도 마크다운 표시로 남김 (web-media-v1) ──
     var MEDIA_SELECTOR = 'img, video, audio, canvas, svg, iframe, object, embed';
     var MEDIA_MAX_ITEMS = 20, MEDIA_MAX_BYTES = 25000000;
-    function mediaStore() { return window.__mbtaMedia || (window.__mbtaMedia = { byKey: {}, bySrc: {}, data: {}, loading: {}, n: 0 }); }
+    function mediaStore() { return window.__mbtaMedia || (window.__mbtaMedia = { byKey: {}, bySrc: {}, byImg: {}, data: {}, loading: {}, n: 0 }); }
     // 기기에 옮겨야 하는 것(data:, blob:, canvas, svg)은 답이 끝날 때까지 짧은 이름으로 둠. 같은 것은 늘 같은 이름
     function mediaKey(source) {
         var store = mediaStore();
@@ -1149,6 +1149,9 @@ internal const val ROW_TEXT_JS = """
             src = mediaSrc(node);
             if (!src) return alt ? webNotice('⚠️', '표시하지 못한 이미지: ' + alt) : '';
             ref = mediaRef(src);
+            if (ref && ref.indexOf('mbta-media:') === 0) {
+                mediaStore().byImg[ref.slice(11)] = node;
+            }
             return ref ? '\u0001![' + alt + '](' + ref + ')\u0001' : webNotice('⚠️', '표시하지 못한 이미지');
         }
         if (tag === 'video' || tag === 'audio') {
@@ -1186,9 +1189,30 @@ internal const val ROW_TEXT_JS = """
         return mediaText(node, tag) || '';
     }
     function hasMedia(node) { return !!(node.querySelector && node.querySelector('img, video, audio, canvas, iframe')); }
-    function toDataUrl(source, done) {
+    function toDataUrl(source, done, imgNode) {
         var finished = false;
         function finish(value) { if (finished) return; finished = true; done(value && value.length <= MEDIA_MAX_BYTES * 4 / 3 + 100 ? value : null); }
+        // blob 주소가 이미 해제됐더라도 화면에 그려진 <img> 가 남아 있으면 오프스크린 캔버스로 복구
+        function captureImg(node) {
+            try {
+                if (!node || !node.complete || !node.naturalWidth || !node.naturalHeight || typeof document === 'undefined' || !document.createElement) return null;
+                var w = node.naturalWidth, h = node.naturalHeight, maxSide = 1600;
+                if (w > maxSide || h > maxSide) {
+                    var s = maxSide / Math.max(w, h);
+                    w = Math.max(1, Math.round(w * s));
+                    h = Math.max(1, Math.round(h * s));
+                }
+                var canvas = document.createElement('canvas');
+                canvas.width = w;
+                canvas.height = h;
+                var ctx = canvas.getContext && canvas.getContext('2d');
+                if (!ctx) return null;
+                ctx.drawImage(node, 0, 0, w, h);
+                var png = canvas.toDataURL('image/png');
+                if (png && png.length <= 1200000) return png;
+                return canvas.toDataURL('image/jpeg', 0.9);
+            } catch (e) { return null; }
+        }
         // 앱은 SVG 를 그리지 못하므로 PNG 로 바꿈
         function raster(url, width, height) {
             try {
@@ -1216,17 +1240,20 @@ internal const val ROW_TEXT_JS = """
             }
             if (/^data:image\/svg/i.test(source)) { raster(source); return; }
             if (/^data:[^,]*;base64,/i.test(source)) { finish(source); return; }
-            fetch(source).then(function(r) { return r.blob(); }).then(function(blob) {
-                if (blob.size > MEDIA_MAX_BYTES) { finish(null); return; }
+            fetch(source).then(function(r) {
+                if (r && r.ok === false) throw new Error('http ' + r.status);
+                return r.blob();
+            }).then(function(blob) {
+                if (blob.size > MEDIA_MAX_BYTES) { finish(captureImg(imgNode)); return; }
                 var reader = new FileReader();
                 reader.onload = function() {
                     var url = String(reader.result);
                     if (/^data:image\/svg/i.test(url)) raster(url); else finish(url);
                 };
-                reader.onerror = function() { finish(null); };
+                reader.onerror = function() { finish(captureImg(imgNode)); };
                 reader.readAsDataURL(blob);
-            }).catch(function() { finish(null); });
-        } catch (e) { finish(null); }
+            }).catch(function() { finish(captureImg(imgNode)); });
+        } catch (e) { finish(captureImg(imgNode)); }
     }
     function mediaKeys(text) {
         var keys = [], re = /mbta-media:(m\d+)/g, m;
@@ -1243,7 +1270,7 @@ internal const val ROW_TEXT_JS = """
             var waiting = store.loading[key];
             delete store.loading[key];
             waiting.forEach(function(f) { f(); });
-        });
+        }, store.byImg && store.byImg[key]);
     }
     // 받아 둔 것을 글에 넣음. 실패한 것은 failed 로 바꿔 앱이 안내 글로 남기게 함
     function fillMedia(text) {

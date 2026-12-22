@@ -884,7 +884,13 @@ fun SessionPane(
                 items(session.messages.asReversed(), key = { it.id }) { msg ->
                     val isBgProgress = msg.id == lastMsgId &&
                         com.mbta.app.model.isBackgroundProgressMessage(msg)
-                    androidx.compose.runtime.CompositionLocalProvider(LocalA2UiMessageId provides msg.id) {
+                    val webFallbackUrl = session.webConversationUrl.ifBlank {
+                        connection.endpointUrl.takeIf { it.startsWith("http://") || it.startsWith("https://") }.orEmpty()
+                    }
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        LocalA2UiMessageId provides msg.id,
+                        LocalWebFallbackUrl provides webFallbackUrl
+                    ) {
                     ChatBubble(
                         message = msg,
                         isCli = connection.kind == ConnectionKind.TERMUX_CLI,

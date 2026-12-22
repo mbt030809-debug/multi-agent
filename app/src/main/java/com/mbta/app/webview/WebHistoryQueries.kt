@@ -200,7 +200,7 @@ internal fun HeadlessWebBridge.fetchWebSessionMessagesImpl(
                 for (i in 0 until arr.length()) {
                     val obj = arr.getJSONObject(i)
                     val roleStr = obj.optString("role")
-                    val content = persistWebMedia(obj.optString("content")).trim()
+                    val content = persistWebMedia(obj.optString("content"), curWvUrl).trim()
                     if (content.isBlank()) continue
                     val role = if (roleStr == "user") com.mbta.app.model.MessageRole.USER else com.mbta.app.model.MessageRole.ASSISTANT
                     list.add(

@@ -102,6 +102,25 @@ test('blob 이미지를 받지 못하면 실패 표시를 남김', async () => {
   assert.strictEqual(done, '![](mbta-media:failed)');
 });
 
+test('해제된 blob 이미지라도 그려진 img 요소가 있으면 캔버스로 복구함', async () => {
+  const fakeCanvas = {
+    width: 0, height: 0,
+    getContext: () => ({ drawImage: () => {} }),
+    toDataURL: () => PNG,
+  };
+  const context = load({
+    fetch: () => Promise.reject(new Error('revoked')),
+    document: { createElement: () => fakeCanvas },
+  });
+  const img = el('img', { src: 'blob:https://gemini.google.com/revoked', alt: '시안' });
+  img.complete = true;
+  img.naturalWidth = 800;
+  img.naturalHeight = 600;
+  const text = read(img, context);
+  const done = await new Promise(resolve => context.inlineMedia(text, resolve));
+  assert.strictEqual(done, `![시안](${PNG})`);
+});
+
 test('페이지 안 첨부(blob 링크)는 파일 표시로 남김', () => {
   const text = read(el('p', {}, el('a', { href: 'blob:https://chatgpt.com/2', download: 'r.csv' }, '내려받기')));
   assert.strictEqual(text, '[📎 r.csv](mbta-media:m1)');

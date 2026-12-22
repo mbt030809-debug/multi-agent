@@ -37,7 +37,7 @@ object Markdown {
     private val quoteLine = Regex("^\\s*>\\s?(.*)$")
     private val inline = Regex("`([^`\\n]+)`|\\*\\*(?=\\S)(.+?)(?<=\\S)\\*\\*|\\[([^\\]\\n]+)]\\(((?:https?|file)://[^)\\s]+)\\)|\\\\\\((.+?)\\\\\\)")
 
-    fun blocks(text: String): List<MdBlock> {
+    fun blocks(text: String, fallbackUrl: String = ""): List<MdBlock> {
         val lines = text.replace("\r", "").split('\n')
         val out = mutableListOf<MdBlock>()
         val paragraph = mutableListOf<String>()
@@ -57,7 +57,7 @@ object Markdown {
             val item = listLine.matchEntire(line)
             val quote = quoteLine.matchEntire(line)
             val formula = formulaAt(lines, i)
-            val card = WebMedia.card(line)
+            val card = WebMedia.card(line, fallbackUrl)
             val images = WebMedia.images(line)
             when {
                 formula != null -> {

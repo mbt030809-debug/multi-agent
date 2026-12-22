@@ -71,10 +71,14 @@ private val lightMarkdownColors = MarkdownColors(
     tableHeader = Color(0xFF0B6E69)
 )
 
+/** 웹 대화에서 주소가 빠진 [⚠️ …] 안내 줄에 폴백으로 붙일 웹 대화 주소 */
+internal val LocalWebFallbackUrl = androidx.compose.runtime.compositionLocalOf { "" }
+
 /** 답변 본문을 제목·목록·인용·표의 모양으로 그림 */
 @Composable
 internal fun MarkdownText(text: String, fontScale: Float) {
-    val blocks = remember(text) { Markdown.blocks(text) }
+    val fallbackUrl = LocalWebFallbackUrl.current
+    val blocks = remember(text, fallbackUrl) { Markdown.blocks(text, fallbackUrl) }
     val color = MaterialTheme.colorScheme.onSurface
     val colors = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) darkMarkdownColors else lightMarkdownColors
     val codeBackground = MaterialTheme.colorScheme.surface

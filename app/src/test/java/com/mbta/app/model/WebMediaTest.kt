@@ -30,6 +30,14 @@ class WebMediaTest {
             "![그림](file:///w/1.png) [⚠️ 표시하지 못한 이미지 — 웹에서 보기]",
             WebMedia.persist(text) { "file:///w/1.png" }
         )
+        assertEquals(
+            "![그림](file:///w/1.png) [⚠️ 표시하지 못한 이미지 — 웹에서 보기](https://gemini.google.com/app/1)",
+            WebMedia.persist(text, "https://gemini.google.com/app/1") { "file:///w/1.png" }
+        )
+        val bare = WebMedia.card("[⚠️ 표시하지 못한 이미지 — 웹에서 보기]", "https://gemini.google.com/app/1")!!
+        assertEquals(WebMedia.CardKind.UNSUPPORTED, bare.kind)
+        assertEquals("https://gemini.google.com/app/1", bare.url)
+        assertTrue(WebMedia.a2ui(bare).contains("웹에서 보기"))
         assertFalse(WebMedia.persist("![그림](data:image/png;base64,AAAA)") { null }.contains("data:"))
         assertEquals("[이미지 받는 중] [파일 받는 중]", WebMedia.pending("![a](mbta-media:m1) [📎 f](mbta-media:m2)"))
     }

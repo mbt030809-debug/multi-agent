@@ -61,6 +61,7 @@ class HeadlessWebBridge(
 
     internal val pool = mutableMapOf<String, WebView>()
     internal val loadedUrls = mutableMapOf<String, Boolean>()
+    internal val lastPageUrls = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val loadedAtMs = mutableMapOf<String, Long>()
     /** 마지막으로 사용한 시각 — 유휴 WebView 휴면 판정용 */
     private val lastUsedAt = mutableMapOf<String, Long>()
@@ -219,8 +220,8 @@ class HeadlessWebBridge(
     }
 
     /** 답 글의 data: 이미지·첨부를 앱 저장소로 옮김 */
-    internal fun persistWebMedia(text: String): String =
-        WebMedia.persist(text) { FileDownloader.webMedia(context).saveDataUrl(it) }
+    internal fun persistWebMedia(text: String, pageUrl: String = ""): String =
+        WebMedia.persist(text, pageUrl) { FileDownloader.webMedia(context).saveDataUrl(it) }
 
     private inner class JsBridge {
         @JavascriptInterface
@@ -237,7 +238,9 @@ class HeadlessWebBridge(
         @JavascriptInterface
         fun onDone(requestId: String, rawText: String) {
             // data: 로 받은 이미지·첨부는 파일로 옮기고 글에는 경로만 남김 (화면 스레드 밖에서 저장)
-            val finalText = if (requestId.startsWith("__")) rawText else persistWebMedia(rawText)
+            val key = activeReqByKey.entries.firstOrNull { it.value == requestId }?.key
+            val pageUrl = key?.let { lastPageUrls[it] ?: sleptUrls[it] }.orEmpty()
+            val finalText = if (requestId.startsWith("__")) rawText else persistWebMedia(rawText, pageUrl)
             mainHandler.post {
                 log("onDone req=$requestId len=${finalText.length}")
                 lastProgressAt.remove(requestId)
@@ -365,6 +368,7 @@ class HeadlessWebBridge(
                     if (key !in loadFailedKeys) {
                         if (loadedUrls[key] != true) loadedAtMs[key] = System.currentTimeMillis()
                         loadedUrls[key] = true
+                        if (!loadedUrl.isNullOrBlank() && loadedUrl.startsWith("http")) lastPageUrls[key] = loadedUrl
                     }
                     log("onPageFinished key=$key url=$loadedUrl failed=${key in loadFailedKeys}")
                     refreshStartedAt.remove(key)?.let {
