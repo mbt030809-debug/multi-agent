@@ -138,6 +138,7 @@ fun SettingsScreen(
     var showAddSkill by remember { mutableStateOf(false) }
     var showSchedulerDialog by remember { mutableStateOf(false) }
     var showHooksDialog by remember { mutableStateOf(false) }
+    var showSessionDebugDialog by remember { mutableStateOf(false) }
     var scheduledTaskSummary by remember { mutableStateOf("") }
     var hooksSummary by remember { mutableStateOf("") }
     val skillsScope = rememberCoroutineScope()
@@ -542,6 +543,34 @@ fun SettingsScreen(
                             }
                             OutlinedButton(
                                 onClick = { showHooksDialog = true },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.height(28.dp)
+                            ) {
+                                Text("열기", fontSize = 11.sp)
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("세션 진단", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                Text(
+                                    "무-adb 보고 · mbta-ctl",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = { showSessionDebugDialog = true },
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                 modifier = Modifier.height(28.dp)
                             ) {
@@ -1591,6 +1620,16 @@ fun SettingsScreen(
                 showHooksDialog = false
                 reloadQuickToolCounts()
             }
+        )
+    }
+    if (showSessionDebugDialog) {
+        SessionDebugDialog(
+            onOpenSessionAndClose = { sid ->
+                showSessionDebugDialog = false
+                AppProbe.handle?.openSession?.invoke(sid)
+                onBack()
+            },
+            onDismiss = { showSessionDebugDialog = false }
         )
     }
 }

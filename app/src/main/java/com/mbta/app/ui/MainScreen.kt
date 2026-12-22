@@ -533,7 +533,7 @@ fun MainScreen(
             }
             override fun appendAssistant(folderSessionId: String, text: String) {
                 sessionRepo.updateSession(folderSessionId) { s ->
-                    s.copy(messages = s.messages + com.mbta.app.model.ChatMessage(id = "msg_${java.util.UUID.randomUUID()}", role = com.mbta.app.model.MessageRole.ASSISTANT, content = text))
+                    s.copy(messages = s.messages + com.mbta.app.model.ChatMessage(id = "orch_msg_${java.util.UUID.randomUUID()}", role = com.mbta.app.model.MessageRole.ASSISTANT, content = text))
                 }
                 scope.launch { orchV2Tick += 1 }
             }
@@ -1153,7 +1153,49 @@ fun MainScreen(
                 val conn = sess?.let { s -> connections.filter { it.enabled }.find { it.id == s.connectionId } }
                 if (sess != null && conn != null) { sendAuto(sess, conn, text); true } else false
             },
-            enabledConnections = { enabledConnections }
+            enabledConnections = { enabledConnections },
+            reportToSession = { sid, sender, body ->
+                val target = sessionRepo.sessions.find { it.id == sid }
+                if (target == null || body.isBlank()) {
+                    false
+                } else {
+                    val label = sender.ifBlank { "세션 보고" }
+                    sessionRepo.updateSession(sid) { s ->
+                        s.copy(
+                            messages = s.messages + ChatMessage(
+                                id = "report_${UUID.randomUUID()}",
+                                role = MessageRole.ASSISTANT,
+                                content = body,
+                                agentName = label
+                            )
+                        )
+                    }
+                    if (!(isAppForegroundState && activeSessionId == sid)) {
+                        unreadDoneSessions[sid] = true
+                    }
+                    emitNotify(sid, "📨 ${target.title.ifBlank { "세션" }} ($label)", body.take(160), false, emptyList())
+                    com.mbta.app.util.AppEvents.emit("session-report") { "to=${sid.take(8)} len=${body.length}" }
+                    true
+                }
+            },
+            ptySnapshots = {
+                val ids = (
+                    com.mbta.app.terminal.CliPtyBridge.statusMap.keys +
+                        com.mbta.app.terminal.CliPtyBridge.overlayMap.keys +
+                        com.mbta.app.terminal.CliPtyBridge.questionMap.keys
+                    ).toSortedSet()
+                ids.map { id ->
+                    AppProbe.PtySnapshot(
+                        sessionId = id,
+                        status = com.mbta.app.terminal.CliPtyBridge.statusMap[id].orEmpty(),
+                        hasOverlay = com.mbta.app.terminal.CliPtyBridge.overlayMap.containsKey(id),
+                        hasQuestion = com.mbta.app.terminal.CliPtyBridge.questionMap.containsKey(id),
+                        hasBgTasks = com.mbta.app.terminal.CliPtyBridge.hasActiveBackgroundTasks(id),
+                        progressTail = com.mbta.app.terminal.CliPtyBridge.getProgress(id).takeLast(5)
+                    )
+                }
+            },
+            webLogsText = { webDiagnostics.getLogsText() }
         ))
     }
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { AppProbe.unbind() } }
@@ -2011,6 +2053,7 @@ fun MainScreen(
                     webQuestion = webQuestionMap[targetSess.id],
                     webActivity = webActivityMap[targetSess.id],
                     liveOrchStatusText = orchLiveStatus,
+                    hasOrchHistory = targetConn?.supportsOrch() == true && orchV2Engine.hasOrchHistory(targetSess.id),
                     onWebQuestionClosed = { chatRunner.onWebQuestion(targetSess.id, null) },
                     onWebUrlChanged = { url -> sessionRepo.update { list -> list.map { if (it.id == targetSess.id) it.copy(webConversationUrl = url) else it } } },
                     onCancelSending = {

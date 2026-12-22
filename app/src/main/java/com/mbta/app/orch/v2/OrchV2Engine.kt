@@ -122,6 +122,8 @@ private class GatewayApprovedRunner(
 }
 
 /** 메인 창구: 매 턴 폴더 메인에 지금 골라 둔 연결·모델을 씀 (새 연결 없음). [conn] 은 그 값을 못 읽을 때만 씀 */
+internal fun mainOrchSessionId(folderId: String): String = "orch2-main-$folderId"
+
 private class GatewayMainPort(
     private val gateway: AgentGateway,
     private val folderId: String,
@@ -141,13 +143,15 @@ private class GatewayMainPort(
         val c = if (session.selectedModel.isBlank()) base
             else base.copy(model = modelWithEffort(session.selectedModel, session.selectedEffort, availableModelsFor(base)))
         running = c
+        val mainPtyId = mainOrchSessionId(folderId)
         val reply = gateway.ask(
             AgentRequest(
                 connection = c,
                 prompt = prompt,
                 webKey = webSessionKey(c.id, folderId),
                 conversationUrl = session.webConversationUrl,
-                sessionId = folderId,
+                // 일반 빠른 채팅(folderId)과 CLI 대화·PTY를 분리해 플래너 JSON 모드가 일반 채팅을 오염시키지 않게 함
+                sessionId = mainPtyId,
                 cliSessionId = cliSessionId,
                 webModel = session.selectedModel,
                 webEffort = session.selectedEffort,
@@ -177,7 +181,7 @@ private class GatewayMainPort(
         if (c != null && c.usesHiddenWebBridge()) {
             gateway.cancelWebRequest(webSessionKey(c.id, folderId))
         }
-        cancelBridge(folderId)
+        cancelBridge(mainOrchSessionId(folderId))
     }
 }
 
@@ -221,6 +225,12 @@ class OrchV2Engine(
 
     override fun uiBoardSnapshot(folderSessionId: String): OrchV2BoardSnapshot? =
         ensureRestored(folderSessionId)?.uiBoardSnapshot()
+
+    fun hasOrchHistory(folderSessionId: String): Boolean {
+        if (synchronized(this) { folderSessionId in runtimes }) return true
+        val dir = File(baseDir, "orch/$folderSessionId")
+        return File(dir, "events.jsonl").isFile || File(dir, "chat.jsonl").isFile
+    }
 
     override fun isActive(): Boolean = synchronized(this) { runtimes.values.toList() }.any { it.isActive() }
 

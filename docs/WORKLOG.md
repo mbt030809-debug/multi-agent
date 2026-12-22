@@ -6,6 +6,17 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-22 (0.8.72-test388, versionCode 515 — 번역 오케 A2UI 우회·세션 오염 수정 및 무-adb 세션 간 보고·디버깅 추가)
+
+- `번역` 세션 기록 버그 수정(`OrchV2Engine.kt`, `MainScreen.kt`, `SessionPane.kt`):
+  - 오케 작업이 모두 닫힌 뒤(`isV2Active == false`) 오케가 만든 A2UI 카드 버튼을 누르면 `sendAuto`가 `sendDirect`로 보내 플래너를 건너뛰고 `start_task` JSON이 채팅 원문으로 노출되던 문제 수정 (오케 메시지 ID `orch_msg_` 표식 및 기존 이력 카드 판별을 통해 오케 A2UI 카드는 항상 `onSendOrch`로 전달)
+  - 오케 메인(`GatewayMainPort`)의 CLI PTY 세션 ID를 `folderId`에서 `orch2-main-$folderId`로 분리해 일반 빠른 채팅(`sendDirect`)이 플래너 JSON 모드에 오염되지 않도록 격리
+- 무-adb 앱 내 세션 간 보고·디버깅 추가(`LocalIpcServer.kt`, `DebugHook.kt`, `DebugCommands.kt`, `AppProbe.kt`, `AppEvents.kt`, `scripts/mbta_ctl.py`, `SessionDebugDialog.kt`, `SettingsScreen.kt`, `build.gradle.kts`, `DebugCommandsTest.kt`):
+  - 앱 시작 시 `127.0.0.1` 임의 포트 로컬 IPC 서버 자동 가동(`~/.mbta/ipc.json` 0600, 32바이트 Bearer 토큰, `Origin` 차단) 및 `~/.local/bin/mbta-ctl` 자동 설치
+  - `sessions`, `read`, `report`, `send`, `pty-status`, `v2-board`, `web-logs`, `log`, `crash-log`, `open` 명령으로 adb 없이 세션 간 자유로운 조회·보고·디버깅 지원
+  - 설정 `자주 쓰는 도구`에 `세션 진단` 대화상자(`SessionDebugDialog`) 추가
+- 확인: 로컬 시험 및 `mbta_ctl.py` 구문 검사 통과, CI 빌드 진행 중
+
 ## 2026-12-22 (0.8.72-test387, versionCode 514 — AgyStreamParser 일반 도구 출력 백그라운드 오탐 수정)
 
 - `AgyStreamParser.kt`, `AgyStreamParserTest.kt`:
@@ -24,6 +35,7 @@
 - 병렬 데몬 크론 영구 스피닝 수정(`AgyStreamParser.kt`, `AgyStreamParserTest.kt`):
   - `lastToolWasDaemon` 단일 변수를 FIFO 큐(`pendingToolCalls`)로 교체해 병렬 `schedule(IsDaemon=true)` + `run_command` 호출 시 데몬 크론이 `runningBgTasks`에 남지 않도록 수정
 - 확인: 로컬 아키텍처·JS 시험 132/132 및 Python 셀프테스트 15/15 통과, CI 빌드 진행 중
+- 폰 확인(13:0x, 설치본 versionCode 513): taobao 오케 워커 t1·t2(08:08~08:19, test385 이전)는 모든 실행이 토큰 0 `process_failed`. 지금 taobao 폴더에서 `claude --dangerously-skip-permissions` 직접 실행 시 동의 창 없이 시작함(확인함). 새 버전에서 오케 워커 실제 재실행은 못 함
 
 ## 2026-12-22 (0.8.72-test385, versionCode 512 — agy 응답 유실·Claude 워커 동의 차단 해결 및 설정 스케줄러·훅 추가)
 

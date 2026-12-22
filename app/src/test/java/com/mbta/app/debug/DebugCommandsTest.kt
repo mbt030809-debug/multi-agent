@@ -1,0 +1,112 @@
+package com.mbta.app.debug
+
+import com.mbta.app.chat.ChatRunState
+import com.mbta.app.data.SessionRepository
+import com.mbta.app.data.SessionStorage
+import com.mbta.app.model.AgentSession
+import com.mbta.app.model.ChatMessage
+import com.mbta.app.model.MessageRole
+import com.mbta.app.ui.AppProbe
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DebugCommandsTest {
+
+    private class FakeStorage(initial: List<AgentSession>) : SessionStorage {
+        private var data = initial
+        override fun loadSessions(): List<AgentSession> = data
+        override fun saveSessions(sessions: List<AgentSession>) { data = sessions }
+    }
+
+    @After
+    fun tearDown() {
+        AppProbe.unbind()
+    }
+
+    @Test
+    fun 세션이름으로_조회_읽기_보고_PTY상태를_adb없이_수행한다() {
+        val sessA = AgentSession(
+            id = "sess_1111aaaa",
+            title = "번역",
+            workDir = "/home/taobao",
+            messages = listOf(
+                ChatMessage("m1", MessageRole.USER, "점검해"),
+                ChatMessage("m2", MessageRole.ASSISTANT, "점검 완료", agentName = "Claude")
+            )
+        )
+        val sessB = AgentSession(
+            id = "sess_2222bbbb",
+            title = "mbta",
+            workDir = "/home/mbta",
+            messages = listOf(ChatMessage("m3", MessageRole.ASSISTANT, "대기 중"))
+        )
+        val repo = SessionRepository(FakeStorage(listOf(sessA, sessB)), restoreInterrupted = false)
+        val chatState = ChatRunState()
+        val reported = mutableListOf<Triple<String, String, String>>()
+        AppProbe.bind(
+            AppProbe.Handle(
+                repo = repo,
+                chatState = chatState,
+                activeSessionId = { sessB.id },
+                activeFolderKey = { null },
+                foreground = { true },
+                openSession = {},
+                openFolder = {},
+                sendText = { _, _ -> true },
+                reportToSession = { sid, sender, body ->
+                    reported.add(Triple(sid, sender, body))
+                    true
+                },
+                ptySnapshots = {
+                    listOf(
+                        AppProbe.PtySnapshot(
+                            sessionId = sessA.id,
+                            status = "TUI 대기",
+                            hasOverlay = false,
+                            hasQuestion = false,
+                            hasBgTasks = false,
+                            progressTail = listOf("run_command(git status)")
+                        )
+                    )
+                },
+                webLogsText = { "line1\nline2" }
+            )
+        )
+
+        val cmds = DebugCommands(DebugLog(clock = { 100L }, out = {})) { DebugResult(true, "ok") }
+
+        val listRes = cmds.run("sessions", "", "")
+        assertTrue(listRes.ok)
+        assertEquals(2, listRes.payload.jsonArray.size)
+
+        val readRes = cmds.run("read", "번역", "5")
+        assertTrue(readRes.ok)
+        assertEquals(2, readRes.payload.jsonObject["messages"]!!.jsonArray.size)
+        assertEquals("점검 완료", readRes.payload.jsonObject["messages"]!!.jsonArray[1].jsonObject["content"]!!.jsonPrimitive.content)
+
+        val reportRes = cmds.run("report", "mbta", "번역 세션에서 버그 1건 보고합니다.")
+        assertTrue(reportRes.ok)
+        assertEquals(1, reported.size)
+        assertEquals(sessB.id, reported[0].first)
+        assertEquals("번역 세션에서 버그 1건 보고합니다.", reported[0].third)
+
+        val ptyRes = cmds.run("pty-status", "", "")
+        assertTrue(ptyRes.ok)
+        assertEquals(1, ptyRes.payload.jsonArray.size)
+        assertEquals("TUI 대기", ptyRes.payload.jsonArray[0].jsonObject["status"]!!.jsonPrimitive.content)
+
+        val webLogsRes = cmds.run("web-logs", "10", "")
+        assertTrue(webLogsRes.ok)
+        assertEquals(2, webLogsRes.payload.jsonArray.size)
+
+        assertTrue(LocalIpcServer.constantTimeEquals("abc123", "abc123"))
+        assertFalse(LocalIpcServer.constantTimeEquals("abc123", "abc124"))
+        assertFalse(LocalIpcServer.constantTimeEquals("", ""))
+    }
+}

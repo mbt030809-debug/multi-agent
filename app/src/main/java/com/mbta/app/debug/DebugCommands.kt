@@ -8,22 +8,24 @@ import com.mbta.app.model.MessageRole
 import com.mbta.app.model.findConnectionByName
 import com.mbta.app.model.initialModelFor
 import com.mbta.app.model.labelIn
+import com.mbta.app.orch.v2.OrchV2Engine
 import com.mbta.app.ui.AppProbe
 import com.mbta.app.util.AppClock
 import kotlinx.serialization.json.JsonElement
-import com.mbta.app.orch.v2.OrchV2Engine
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.put
+import java.io.File
 import java.util.UUID
 
 /** 명령 하나의 결과 */
 class DebugResult(val ok: Boolean, val message: String, val payload: JsonElement = JsonNull)
 
 /**
- * adb 명령: 화면을 만지지 않고 앱 내부 기능을 부른다. 사용자의 기존 세션은 고치거나 지우지 않는다(시험용 임시 세션 `adbtest-*` 만 만들고 지움).
+ * 앱 내부 로컬 IPC(무-adb 세션 간 보고·디버깅) 및 adb 명령 처리기.
+ * 사용자의 기존 세션은 삭제하지 않고 조회·보고·전송·진단 기능을 제공한다.
  * 모든 명령은 화면 스레드에서 실행된다.
  */
 class DebugCommands(
@@ -34,9 +36,14 @@ class DebugCommands(
         val h = AppProbe.handle
         return when (cmd) {
             "dump" -> dumper()
-            "log" -> DebugResult(true, "ok", buildJsonArray { log.snapshot().forEach { add(JsonPrimitive(it)) } })
+            "log" -> {
+                val limit = a1.toIntOrNull()?.coerceIn(1, DebugLog.CAPACITY) ?: DebugLog.CAPACITY
+                val lines = log.snapshot().takeLast(limit)
+                DebugResult(true, "ok (${lines.size})", buildJsonArray { lines.forEach { add(JsonPrimitive(it)) } })
+            }
             "log-clear" -> { log.clear(); DebugResult(true, "cleared") }
             "ping" -> DebugResult(true, "pong")
+            "crash-log" -> readCrashLog()
             "clock-advance" -> {
                 val ms = a1.toLongOrNull() ?: return DebugResult(false, "clock-advance <ms> 필요")
                 AppClock.offsetMs += ms
@@ -48,16 +55,31 @@ class DebugCommands(
         }
     }
 
-    private fun resolve(repo: SessionRepository, idOrPrefix: String): AgentSession? {
-        if (idOrPrefix.length < 4) return null
-        val hits = repo.sessions.filter { it.id.startsWith(idOrPrefix) }
-        return hits.singleOrNull()
+    /** ID 정확/접두사(4자+) 또는 세션 제목(정확/부분 일치)으로 세션을 찾는다 */
+    internal fun resolve(repo: SessionRepository, idOrTitle: String): AgentSession? {
+        val q = idOrTitle.trim()
+        if (q.isEmpty()) return null
+        repo.sessions.firstOrNull { it.id == q }?.let { return it }
+        if (q.length >= 4) {
+            val byPrefix = repo.sessions.filter { it.id.startsWith(q) }
+            if (byPrefix.size == 1) return byPrefix.single()
+        }
+        val exactTitle = repo.sessions.filter { it.title.trim().equals(q, ignoreCase = true) }
+        if (exactTitle.size == 1) return exactTitle.single()
+        val partialTitle = repo.sessions.filter { it.title.contains(q, ignoreCase = true) }
+        return partialTitle.singleOrNull()
     }
 
     private fun runWithScreen(h: AppProbe.Handle, cmd: String, a1: String, text: String): DebugResult = when (cmd) {
+        "sessions" -> listSessions(h)
+        "read" -> readSessionMessages(h, a1, text)
+        "report" -> reportToSession(h, a1, text)
+        "pty-status" -> listPtyStatus(h)
+        "web-logs" -> readWebLogs(h, a1)
         "v2-status" -> DebugResult(true, (OrchV2Engine.latest?.dumpNow() ?: listOf("엔진 없음")).joinToString(" | "))
-        "open-session" -> resolve(h.repo, a1)?.let { h.openSession(it.id); log.add("open-session", it.id.take(8)); DebugResult(true, "opened ${it.id.take(8)}") }
-            ?: DebugResult(false, "세션 id 앞 4자 이상(하나만 맞아야 함) 필요")
+        "v2-board" -> readV2Board(h, a1)
+        "open-session" -> resolve(h.repo, a1)?.let { h.openSession(it.id); log.add("open-session", it.id.take(8)); DebugResult(true, "opened ${it.id.take(8)} (${it.title})") }
+            ?: DebugResult(false, "세션 id 앞 4자 이상 또는 고유한 세션 이름 필요")
         "open-folder" -> {
             val key = h.repo.sessions.firstOrNull { it.isFolderMain && (it.id.startsWith(a1) && a1.length >= 4 || it.groupFolderKey() == a1) }?.groupFolderKey()
             if (key.isNullOrBlank()) DebugResult(false, "폴더 메인 id 앞 4자 또는 폴더 경로 필요")
@@ -67,11 +89,12 @@ class DebugCommands(
         "send" -> {
             val s = resolve(h.repo, a1)
             when {
-                s == null -> DebugResult(false, "세션 id 앞 4자 이상 필요")
+                s == null -> DebugResult(false, "세션 id 앞 4자 이상 또는 고유한 세션 이름 필요")
                 text.isBlank() -> DebugResult(false, "보낼 글 없음")
                 else -> {
                     log.add("send", "session=${s.id.take(8)} len=${text.length}")
-                    if (h.sendText(s.id, text)) DebugResult(true, "sent len=${text.length}") else DebugResult(false, "보낼 수 없음(연결 없음)")
+                    if (h.sendText(s.id, text)) DebugResult(true, "sent to ${s.title.ifBlank { s.id.take(8) }} len=${text.length}")
+                    else DebugResult(false, "보낼 수 없음(연결 없음)")
                 }
             }
         }
@@ -91,6 +114,161 @@ class DebugCommands(
             DebugResult(true, "sub1 sending=$on")
         }
         else -> DebugResult(false, "알 수 없는 명령: $cmd")
+    }
+
+    private fun listSessions(h: AppProbe.Handle): DebugResult {
+        val activeId = h.activeSessionId()
+        val sending = h.chatState.sendingMap.filterValues { it }.keys
+        val arr = buildJsonArray {
+            h.repo.sessions.forEach { s ->
+                val last = s.messages.lastOrNull()
+                val v2 = OrchV2Engine.latest?.uiBoardSnapshot(s.id)
+                add(buildJsonObject {
+                    put("id", s.id)
+                    put("title", s.title)
+                    put("active", s.id == activeId)
+                    put("workDir", s.workDir)
+                    put("connectionId", s.connectionId.orEmpty())
+                    put("model", s.selectedModel)
+                    put("cliSessionId", s.cliSessionId)
+                    put("sending", s.id in sending || v2?.mainBusy == true)
+                    put("messages", s.messages.size)
+                    put("lastRole", last?.role?.name ?: "")
+                    put("lastIsError", last?.isError == true)
+                    put("lastTimestamp", last?.timestamp ?: 0L)
+                    put("lastPreview", last?.content?.take(160).orEmpty())
+                    put("orchLanes", v2?.lanes?.size ?: 0)
+                    put("orchMainBusy", v2?.mainBusy == true)
+                })
+            }
+        }
+        return DebugResult(true, "sessions=${h.repo.sessions.size}", arr)
+    }
+
+    private fun readSessionMessages(h: AppProbe.Handle, target: String, limitRaw: String): DebugResult {
+        val s = resolve(h.repo, target)
+            ?: return DebugResult(false, "세션을 찾지 못했습니다: $target")
+        val limit = limitRaw.trim().toIntOrNull()?.coerceIn(1, 50) ?: 10
+        val slice = s.messages.takeLast(limit)
+        val payload = buildJsonObject {
+            put("id", s.id)
+            put("title", s.title)
+            put("workDir", s.workDir)
+            put("totalMessages", s.messages.size)
+            put("messages", buildJsonArray {
+                slice.forEach { m ->
+                    add(buildJsonObject {
+                        put("id", m.id)
+                        put("role", m.role.name)
+                        put("agentName", m.agentName)
+                        put("isError", m.isError)
+                        put("timestamp", m.timestamp)
+                        put("content", m.content.take(8000))
+                    })
+                }
+            })
+        }
+        return DebugResult(true, "${s.title} (${slice.size}/${s.messages.size})", payload)
+    }
+
+    private fun reportToSession(h: AppProbe.Handle, target: String, body: String): DebugResult {
+        val s = resolve(h.repo, target)
+            ?: return DebugResult(false, "보고 대상 세션을 찾지 못했습니다: $target")
+        val clean = body.trim()
+        if (clean.isEmpty()) return DebugResult(false, "보고 내용이 비어 있습니다")
+        val ok = h.reportToSession(s.id, "세션 보고", clean)
+        return if (ok) {
+            log.add("report", "to=${s.id.take(8)} len=${clean.length}")
+            DebugResult(true, "reported to ${s.title.ifBlank { s.id.take(8) }} (${clean.length}자)")
+        } else {
+            DebugResult(false, "보고 기록에 실패했습니다")
+        }
+    }
+
+    private fun listPtyStatus(h: AppProbe.Handle): DebugResult {
+        val snaps = h.ptySnapshots()
+        val arr = buildJsonArray {
+            snaps.forEach { p ->
+                add(buildJsonObject {
+                    put("sessionId", p.sessionId)
+                    put("status", p.status)
+                    put("hasOverlay", p.hasOverlay)
+                    put("hasQuestion", p.hasQuestion)
+                    put("hasBgTasks", p.hasBgTasks)
+                    put("progressTail", buildJsonArray { p.progressTail.forEach { add(JsonPrimitive(it)) } })
+                })
+            }
+        }
+        return DebugResult(true, "ptys=${snaps.size}", arr)
+    }
+
+    private fun readWebLogs(h: AppProbe.Handle, tailArg: String): DebugResult {
+        val tail = tailArg.trim().toIntOrNull()?.coerceIn(10, 500) ?: 100
+        val lines = h.webLogsText().lines().takeLast(tail)
+        return DebugResult(true, "lines=${lines.size}", buildJsonArray { lines.forEach { add(JsonPrimitive(it)) } })
+    }
+
+    private fun readV2Board(h: AppProbe.Handle, target: String): DebugResult {
+        val engine = OrchV2Engine.latest ?: return DebugResult(false, "오케 v2 엔진 없음")
+        val targets = if (target.isBlank()) {
+            h.repo.sessions
+        } else {
+            listOfNotNull(resolve(h.repo, target))
+        }
+        if (target.isNotBlank() && targets.isEmpty()) {
+            return DebugResult(false, "세션을 찾지 못했습니다: $target")
+        }
+        val arr = buildJsonArray {
+            targets.forEach { s ->
+                val snap = engine.uiBoardSnapshot(s.id) ?: return@forEach
+                if (target.isBlank() && snap.lanes.isEmpty() && !snap.mainBusy && snap.mainCalls == 0) return@forEach
+                add(buildJsonObject {
+                    put("sessionId", s.id)
+                    put("title", s.title)
+                    put("isFullTrack", snap.isFullTrack)
+                    put("mainBusy", snap.mainBusy)
+                    put("mainPhase", snap.mainPhase)
+                    put("mainCalls", snap.mainCalls)
+                    put("mainErrors", snap.mainErrors)
+                    put("activeMergeTaskId", snap.activeMergeTaskId ?: "")
+                    put("lanes", buildJsonArray {
+                        snap.lanes.forEach { l ->
+                            add(buildJsonObject {
+                                put("id", l.id)
+                                put("title", l.title)
+                                put("state", l.stateName)
+                                put("track", l.trackName)
+                                put("generation", l.generation)
+                                put("attempts", l.attempts)
+                                put("spentTokens", l.spentTokens)
+                                put("isMerging", l.isMerging)
+                            })
+                        }
+                    })
+                })
+            }
+        }
+        return DebugResult(true, "boards=${arr.size}", arr)
+    }
+
+    private fun readCrashLog(): DebugResult {
+        val candidates = listOf(
+            File("/sdcard/Download/mbta-crash.txt"),
+            File("/data/data/com.termux/files/last_crash.txt")
+        )
+        val found = candidates.firstOrNull { it.isFile && it.length() > 0L }
+            ?: return DebugResult(true, "크래시 로그 없음", buildJsonObject { put("exists", false) })
+        val content = runCatching { found.readText(Charsets.UTF_8).takeLast(8000) }.getOrDefault("")
+        return DebugResult(
+            true,
+            "crash log (${found.name})",
+            buildJsonObject {
+                put("exists", true)
+                put("path", found.absolutePath)
+                put("modifiedMs", found.lastModified())
+                put("content", content)
+            }
+        )
     }
 
     /** 폴더 메인의 폴더에 지정한 AI 로 임시 서브(`adbtest-*`)를 만들어 바로 엶. [ai] 가 비면 메인 연결 */

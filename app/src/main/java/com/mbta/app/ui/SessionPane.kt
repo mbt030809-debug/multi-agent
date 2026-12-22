@@ -365,6 +365,8 @@ fun SessionPane(
     webQuestion: String? = null,
     /** 오케 v2 진행 중일 때 채팅 하단에 표시할 현재 단계 문구. 없으면 null */
     liveOrchStatusText: String? = null,
+    /** 이 세션에 오케 v2 이력이 있는지 (오케 카드의 A2UI 버튼을 오케 플래너로 라우팅) */
+    hasOrchHistory: Boolean = false,
     /** 웹이 작업 중일 때의 상태(JSON). 아니면 null */
     webActivity: String? = null,
     onWebQuestionClosed: () -> Unit = {},
@@ -893,7 +895,14 @@ fun SessionPane(
                         onQuoteToInput = { quoted ->
                             restoreMessageToInput(quoted)
                         },
-                        onA2UiAction = { text -> if (text.isNotBlank()) onSendMessage(text) },
+                        onA2UiAction = { text ->
+                            if (text.isNotBlank()) {
+                                val fromOrchCard = msg.id.startsWith("orch_msg_") ||
+                                    (hasOrchHistory && msg.role == MessageRole.ASSISTANT && msg.agentName.isBlank())
+                                if (fromOrchCard && connection.supportsOrch()) onSendOrch(text)
+                                else onSendMessage(text)
+                            }
+                        },
                         onStopSending = onCancelSending
                     )
                     }
