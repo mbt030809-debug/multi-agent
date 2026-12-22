@@ -160,7 +160,8 @@ class SessionCompactor(
         val sessionId = sess.id
         // 세션의 모델·effort 는 세션의 AI 로 요약할 때만 맞춤 (다른 AI 면 그 AI 의 설정 그대로)
         val ownConn = conn.id == sess.connectionId
-        val modelFinal = if (ownConn) modelWithEffort(sess.selectedModel, sess.selectedEffort, availableModelsFor(conn)) else ""
+        val baseModel = sess.selectedModel.ifBlank { conn.model }
+        val modelFinal = if (ownConn && baseModel.isNotBlank()) modelWithEffort(baseModel, sess.selectedEffort, availableModelsFor(conn)) else ""
         val effort = if (ownConn) sess.selectedEffort else ""
         val effectiveConn = if (modelFinal.isNotBlank()) conn.copy(model = modelFinal) else conn
 

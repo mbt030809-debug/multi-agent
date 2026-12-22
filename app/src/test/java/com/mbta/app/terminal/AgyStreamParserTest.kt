@@ -66,6 +66,19 @@ class AgyStreamParserTest {
     }
 
     @Test
+    fun buildInteractiveArgs_모델에_이미_effort접미사가_있으면_충돌하는_effort플래그를_붙이지_않는다() {
+        val args = AgyStreamParser.buildInteractiveArgs(
+            binPath = "/bin/agy",
+            model = "gemini-4-carbon-high",
+            effort = "xhigh"
+        )
+        assertEquals(
+            listOf("/bin/agy", "--model", "gemini-4-carbon-high"),
+            args
+        )
+    }
+
+    @Test
     fun normalizeModel_예전표시명과_오타모델명을_실제_agy_ID로_정규화한다() {
         assertEquals("gemini-4-neon-medium", AgyStreamParser.normalizeModel("Gemini 4 Neon (Medium)"))
         assertEquals("gemini-4-neon-high", AgyStreamParser.normalizeModel("Gemini Neon (High)"))

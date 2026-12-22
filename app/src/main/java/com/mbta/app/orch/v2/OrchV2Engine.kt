@@ -145,8 +145,15 @@ private class GatewayMainPort(
         } else {
             base
         }
-        val c = if (session.selectedModel.isBlank()) baseWithPerm
-            else baseWithPerm.copy(model = modelWithEffort(session.selectedModel, session.selectedEffort, availableModelsFor(baseWithPerm)))
+        val c = if (session.selectedModel.isBlank()) {
+            if (baseWithPerm.model.isNotBlank() && session.selectedEffort.isNotBlank()) {
+                baseWithPerm.copy(model = modelWithEffort(baseWithPerm.model, session.selectedEffort, availableModelsFor(baseWithPerm)))
+            } else {
+                baseWithPerm
+            }
+        } else {
+            baseWithPerm.copy(model = modelWithEffort(session.selectedModel, session.selectedEffort, availableModelsFor(baseWithPerm)))
+        }
         running = c
         val mainPtyId = mainOrchSessionId(folderId)
         val reply = gateway.ask(

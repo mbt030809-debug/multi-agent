@@ -173,6 +173,22 @@ object DirectCliClient {
     }
 
     private val catalogJson = Json { ignoreUnknownKeys = true }
+    @Volatile
+    private var cachedAgyModels: List<String> = emptyList()
+
+    /**
+     * Antigravity(`agy`) 베이스 모델 + 별도 effort 조합을 `agy models`가 요구하는 실제 모델 ID
+     * (예: `gemini-4-neon` + `high` → `gemini-4-neon-high`)로 해석한다.
+     * 동적 조회 캐시가 있으면 우선 쓰고, 없으면 정적 목록으로 폴백한다.
+     */
+    internal fun resolveAgyModel(model: String, effort: String, knownModels: List<String> = cachedAgyModels): String {
+        val trimmed = model.trim()
+        if (trimmed.isBlank()) return model
+        val pool = knownModels.ifEmpty {
+            com.mbta.app.model.availableModelsFor(com.mbta.app.model.ConnectionKind.REMOTE_CONTROL)
+        }
+        return com.mbta.app.model.modelWithEffort(trimmed, effort, pool)
+    }
 
     /** Claude Code 로컬 캐시(`~/.claude/cache/model-catalog` 의 `*-cc.json`)에서 사용 가능한 최신 모델 ID 목록을 파싱 */
     internal fun parseClaudeCatalogJson(raw: String): List<String> = runCatching {
@@ -195,12 +211,8 @@ object DirectCliClient {
         (mainIds + overflowIds).distinct()
     }.getOrDefault(emptyList())
 
-    internal fun buildClaudeModelListFromCatalog(catalogIds: List<String>): List<String> {
-        if (catalogIds.isEmpty()) return emptyList()
-        val aliases = listOf("sonnet", "opus", "haiku", "fable")
-            .filter { fam -> catalogIds.any { it.startsWith("claude-$fam-", ignoreCase = true) } }
-        return (aliases + catalogIds).distinct()
-    }
+    internal fun buildClaudeModelListFromCatalog(catalogIds: List<String>): List<String> =
+        catalogIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
 
     internal fun readClaudeModelCatalog(homeDir: File): List<String> {
         val dir = File(homeDir, ".claude/cache/model-catalog")
@@ -246,12 +258,14 @@ object DirectCliClient {
                     .filter { it.isNotBlank() && !it.startsWith("INFO") && !it.startsWith("WARN") && it.contains("/") }
                     .distinct()
             } else {
-                out.lines()
+                val agyModels = out.lines()
                     .map { it.trim() }
                     .filter { it.isNotBlank() && !it.startsWith("ERROR") && !it.startsWith("WARN") && !it.startsWith("INFO") }
                     .map { it.split('\t', ' ').firstOrNull().orEmpty().trim() }
                     .filter { it.isNotBlank() && it.matches(Regex("[a-z0-9][a-z0-9._-]+")) }
                     .distinct()
+                if (agyModels.isNotEmpty()) cachedAgyModels = agyModels
+                agyModels
             }
         }.getOrDefault(emptyList())
     }

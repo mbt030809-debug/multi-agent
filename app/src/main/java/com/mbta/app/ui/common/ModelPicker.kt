@@ -36,10 +36,11 @@ import com.mbta.app.model.AiConnection
 import com.mbta.app.model.ConnectionKind
 import com.mbta.app.model.availableEffortsFor
 import com.mbta.app.model.availableModelsFor
+import com.mbta.app.model.collapseEffortVariantModels
 import com.mbta.app.model.defaultModelFor
-import com.mbta.app.model.extractParenEffort
+import com.mbta.app.model.extractEffortSuffix
 import com.mbta.app.model.readsWebEffort
-import com.mbta.app.model.stripParenEffort
+import com.mbta.app.model.stripEffortSuffix
 import com.mbta.app.model.usesHiddenWebBridge
 import com.mbta.app.model.webSessionKey
 import com.mbta.app.network.AiApiClient
@@ -149,8 +150,12 @@ internal fun ModelDropdownMenu(
         } else if (connection.kind == ConnectionKind.REMOTE_CONTROL && loading) {
             DropdownMenuItem(text = { Text("모델 목록 갱신 중…", fontSize = 11.sp) }, enabled = false, onClick = {})
         }
-        models.forEach { m ->
-            val selected = m == activeModel || m == activeBadgeLabel
+        val displayModels = collapseEffortVariantModels(models)
+        val hasCollapsedVariants = displayModels.size < models.size
+        displayModels.forEach { m ->
+            val selected = m.equals(activeModel, ignoreCase = true) ||
+                m.equals(activeBadgeLabel, ignoreCase = true) ||
+                ((efforts.isNotEmpty() || hasCollapsedVariants) && m.equals(stripEffortSuffix(activeModel), ignoreCase = true))
             DropdownMenuItem(
                 text = {
                     Text(
@@ -319,17 +324,19 @@ internal fun SessionModelChip(
         connection.model.ifBlank { defaultModelFor(connection) }
     }
     val efforts = availableEffortsFor(connection, activeModel, models)
-    val parenEffort = extractParenEffort(activeModel)
+    val embeddedEffort = if (efforts.isNotEmpty()) extractEffortSuffix(activeModel) else ""
     val modelBadgeLabel = when {
         session.selectedModel.isBlank() && isWeb -> "웹 기본"
-        parenEffort.isNotBlank() && efforts.isNotEmpty() -> stripParenEffort(activeModel)
+        embeddedEffort.isNotBlank() && efforts.isNotEmpty() -> stripEffortSuffix(activeModel)
         resolveBadgeLabel != null -> resolveBadgeLabel(activeModel)
         else -> activeModel
     }
     val activeEffort = when {
         connection.readsWebEffort() -> session.selectedEffort
-        parenEffort.isNotBlank() -> parenEffort
-        session.selectedEffort.isNotBlank() && efforts.any { it.equals(session.selectedEffort, ignoreCase = true) } -> session.selectedEffort
+        session.selectedEffort.isNotBlank() && efforts.any { it.equals(session.selectedEffort, ignoreCase = true) } ->
+            efforts.first { it.equals(session.selectedEffort, ignoreCase = true) }
+        embeddedEffort.isNotBlank() && efforts.any { it.equals(embeddedEffort, ignoreCase = true) } ->
+            efforts.first { it.equals(embeddedEffort, ignoreCase = true) }
         session.selectedEffort.isBlank() -> ""
         efforts.any { it.equals("medium", ignoreCase = true) } -> efforts.first { it.equals("medium", ignoreCase = true) }
         else -> efforts.firstOrNull().orEmpty()

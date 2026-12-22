@@ -3,6 +3,7 @@ package com.mbta.app.terminal
 import com.mbta.app.model.ChatMessage
 import com.mbta.app.model.FROM_LOG_ID_PREFIX
 import com.mbta.app.model.MessageRole
+import com.mbta.app.model.extractEffortSuffix
 import com.mbta.app.model.progressContent
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -121,6 +122,7 @@ internal object AgyStreamParser {
         val normEff = effort.trim().lowercase()
         val lowModel = effModel.lowercase()
         if (normEff in VALID_EFFORTS &&
+            extractEffortSuffix(effModel).isBlank() &&
             !lowModel.endsWith("-$normEff") &&
             !lowModel.contains("($normEff)")
         ) {

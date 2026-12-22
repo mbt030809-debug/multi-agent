@@ -243,8 +243,9 @@ class HandoffRunner(
         val project = chatEnv.projectFor(session)
         val tempId = "summary-${session.id}"
         val webKey = webSessionKey(conn.id, if (useOldConversation) session.id else tempId)
-        val effective = if (useOldConversation && !isWeb && session.selectedModel.isNotBlank()) {
-            conn.copy(model = modelWithEffort(session.selectedModel, session.selectedEffort, availableModelsFor(conn)))
+        val baseModel = session.selectedModel.ifBlank { conn.model }
+        val effective = if (useOldConversation && !isWeb && baseModel.isNotBlank()) {
+            conn.copy(model = modelWithEffort(baseModel, session.selectedEffort, availableModelsFor(conn)))
         } else conn
         val rawTranscript = if (needsTranscript) HandoffText.transcript(messages) else ""
         val isBridgeSummarizer = !isWeb && conn.kind == ConnectionKind.REMOTE_CONTROL

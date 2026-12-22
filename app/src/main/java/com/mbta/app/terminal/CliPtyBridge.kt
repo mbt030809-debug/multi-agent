@@ -471,6 +471,7 @@ object CliPtyBridge {
             return@withContext Result.failure(IllegalStateException("내장 리눅스 환경이 아직 설치되지 않았습니다."))
         }
         val normKind = kind.lowercase()
+        val effectiveModel = if (normKind == "agy") DirectCliClient.resolveAgyModel(model, effort) else model
         val bin = DirectCliClient.findBinary(normKind)
             ?: return@withContext Result.failure(IllegalStateException("$normKind CLI가 설치되지 않았습니다. 설정 → AI 연결에서 먼저 설치해 주세요."))
 
@@ -488,7 +489,7 @@ object CliPtyBridge {
         if (existing != null && existing.session.isRunning &&
             // 답을 만드는 중에는 설정이 달라도 끊지 않음 (다음 전송 때 적용)
             (existing.busy || (existing.kind == normKind && existing.cwd == workDir &&
-                existing.model == model &&
+                existing.model == effectiveModel &&
                 existing.effort == effort &&
                 existing.skipPermissions == skipPermissions &&
                 existing.permissionMode == permissionMode &&
@@ -540,12 +541,12 @@ object CliPtyBridge {
             listOfNotNull(QUESTION_SYSTEM_PROMPT, A2UI_SYSTEM_PROMPT.takeIf { com.mbta.app.data.AppPrefs.isA2UiAutoPromptEnabled(ctx) })
         } else emptyList()
         val guideArgs = if (guides.isEmpty()) emptyList() else listOf("--append-system-prompt", guides.joinToString("\n\n"))
-        val cliArgs = buildInteractiveArgs(normKind, bin.absolutePath, model, effort, skipPermissions, permissionMode, agyResumeId.orEmpty()) +
+        val cliArgs = buildInteractiveArgs(normKind, bin.absolutePath, effectiveModel, effort, skipPermissions, permissionMode, agyResumeId.orEmpty()) +
             guideArgs + wiki + sessionArgs + blocked
         val launchCmd = DirectCliClient.wrapForTermuxExec(ctx, cliArgs)
         val baseEnv = DirectCliClient.buildCliEnvPublic(ctx)
         val envMap = if (normKind == "claude") {
-            val pinned = DirectCliClient.buildClaudePinnedModelEnv(baseEnv, model).toMutableMap()
+            val pinned = DirectCliClient.buildClaudePinnedModelEnv(baseEnv, effectiveModel).toMutableMap()
             val normEff = effort.trim().lowercase().let { if (it == "extra") "xhigh" else it }
             if (normEff in setOf("low", "medium", "high", "xhigh", "max")) {
                 pinned["CLAUDE_CODE_EFFORT_LEVEL"] = normEff
@@ -594,7 +595,7 @@ object CliPtyBridge {
                 TRANSCRIPT_ROWS,
                 client
             )
-            val managed = ManagedPty(sessionId, normKind, workDir, model, effort, skipPermissions, permissionMode, noShip, cliSessionId, s)
+            val managed = ManagedPty(sessionId, normKind, workDir, effectiveModel, effort, skipPermissions, permissionMode, noShip, cliSessionId, s)
             managedRef = managed
             ptys[sessionId] = managed
             s.updateSize(COLS, ROWS)

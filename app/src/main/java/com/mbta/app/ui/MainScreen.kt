@@ -1001,10 +1001,14 @@ fun MainScreen(
     fun selectEffortForSession(session: AgentSession, conn: AiConnection, effort: String) {
         val curModel = session.selectedModel.ifBlank { conn.model.ifBlank { com.mbta.app.model.defaultModelFor(conn) } }
         val hasParen = com.mbta.app.model.extractParenEffort(curModel).isNotBlank()
-        val updatedModel = if (hasParen) {
-            "${com.mbta.app.model.stripParenEffort(curModel)} ($effort)"
-        } else {
-            session.selectedModel
+        val hasHyphen = !hasParen &&
+            conn.kind == ConnectionKind.REMOTE_CONTROL &&
+            conn.bridgeKind() == "agy" &&
+            com.mbta.app.model.extractHyphenEffort(curModel).isNotBlank()
+        val updatedModel = when {
+            hasParen -> "${com.mbta.app.model.stripParenEffort(curModel)} ($effort)"
+            hasHyphen -> com.mbta.app.model.stripEffortSuffix(curModel)
+            else -> session.selectedModel
         }
         sessionRepo.update { list ->
             list.map {

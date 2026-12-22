@@ -63,9 +63,17 @@ class DirectCliClientTest {
         )
         val fullList = DirectCliClient.buildClaudeModelListFromCatalog(parsed)
         assertEquals(
-            listOf("sonnet", "opus", "haiku", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-opus-4-8"),
+            listOf("claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-opus-4-8"),
             fullList
         )
+    }
+
+    @Test
+    fun resolveAgyModel_usesCachedOrStaticVariants() {
+        val live = listOf("gemini-5-nova-low", "gemini-5-nova-medium", "gemini-5-nova-high")
+        assertEquals("gemini-5-nova-high", DirectCliClient.resolveAgyModel("gemini-5-nova", "high", live))
+        assertEquals("gemini-5-nova-medium", DirectCliClient.resolveAgyModel("gemini-5-nova", "", live))
+        assertEquals("gemini-4-neon-xhigh", DirectCliClient.resolveAgyModel("gemini-4-neon", "xhigh", emptyList()))
     }
 
     @Test

@@ -250,9 +250,10 @@ class ChatRunner(
         } else null
 
         val targetConn = mentionedConn ?: conn
-        val effectiveConn = if (mentionedConn == null && session.selectedModel.isNotBlank()) {
-            // effort가 모델 이름 변형("(High)")으로 표현되는 연결은 고른 effort를 모델에 반영
-            targetConn.copy(model = modelWithEffort(session.selectedModel, session.selectedEffort, availableModelsFor(targetConn)))
+        val baseModel = session.selectedModel.ifBlank { targetConn.model }
+        val effectiveConn = if (mentionedConn == null && baseModel.isNotBlank()) {
+            // effort가 모델 이름 변형("(High)" 또는 "-high")으로 표현되는 연결은 고른 effort를 모델에 반영
+            targetConn.copy(model = modelWithEffort(baseModel, session.selectedEffort, availableModelsFor(targetConn)))
         } else {
             targetConn
         }

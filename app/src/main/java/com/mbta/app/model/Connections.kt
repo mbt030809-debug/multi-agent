@@ -227,7 +227,6 @@ fun availableModelsFor(connection: AiConnection): List<String> {
         (lower.contains("/claude") || lower.contains("claude.ai"))
     ) {
         return listOf(
-            "sonnet", "opus", "haiku", "fable",
             "claude-opus-5-6", "claude-sonnet-5-6",
             "claude-opus-5-5", "claude-sonnet-5-5",
             "claude-haiku-5-5", "claude-fable-5-2"
@@ -237,27 +236,118 @@ fun availableModelsFor(connection: AiConnection): List<String> {
 }
 
 private val parenEffortRegex = Regex("\\s*\\((Low|Medium|High|XHigh|Max)\\)\\s*$", RegexOption.IGNORE_CASE)
+private val hyphenEffortRegex = Regex("-(low|medium|high|xhigh|max)$", RegexOption.IGNORE_CASE)
+private val EFFORT_ORDER = listOf("low", "medium", "high", "xhigh", "max")
 
 fun stripParenEffort(model: String): String = model.replace(parenEffortRegex, "").trim()
 
 fun extractParenEffort(model: String): String =
     parenEffortRegex.find(model)?.groupValues?.getOrNull(1)?.trim().orEmpty()
 
+fun extractHyphenEffort(model: String): String =
+    hyphenEffortRegex.find(model.trim())?.groupValues?.getOrNull(1)?.trim().orEmpty()
+
+fun stripEffortSuffix(model: String): String {
+    val trimmed = model.trim()
+    if (parenEffortRegex.containsMatchIn(trimmed)) return trimmed.replace(parenEffortRegex, "").trim()
+    if (hyphenEffortRegex.containsMatchIn(trimmed)) return trimmed.replace(hyphenEffortRegex, "").trim()
+    return trimmed
+}
+
+fun extractEffortSuffix(model: String): String =
+    extractParenEffort(model).ifBlank { extractHyphenEffort(model) }
+
+/**
+ * 같은 베이스 모델에 effort 접미사(`(Low/Medium/High/XHigh/Max)` 또는 `-low/-medium/-high/-xhigh/-max`)가
+ * 2개 이상 붙어 있는 변형군만 베이스 이름으로 합쳐 중복 없는 모델 목록을 만든다.
+ * 단일 모델(예: `gemini-pro-orchestrator`, `o3-mini`)은 그대로 유지한다.
+ */
+fun collapseEffortVariantModels(models: List<String>): List<String> {
+    if (models.isEmpty()) return emptyList()
+    val effortCounts = LinkedHashMap<String, MutableSet<String>>()
+    for (m in models) {
+        val eff = extractEffortSuffix(m)
+        if (eff.isNotBlank()) {
+            val key = stripEffortSuffix(m).lowercase()
+            effortCounts.getOrPut(key) { mutableSetOf() }.add(eff.lowercase())
+        }
+    }
+    val seen = LinkedHashSet<String>()
+    val out = ArrayList<String>(models.size)
+    for (m in models) {
+        val eff = extractEffortSuffix(m)
+        val base = stripEffortSuffix(m)
+        val candidate = if (eff.isNotBlank() && (effortCounts[base.lowercase()]?.size ?: 0) >= 2) {
+            base
+        } else {
+            m
+        }
+        if (seen.add(candidate.lowercase())) {
+            out.add(candidate)
+        }
+    }
+    return out
+}
+
 /** 새 설정의 기본 모델. 웹 연결은 비워서 웹 화면에 설정된 모델을 그대로 사용 (앱의 모델 이름은 웹과 다를 수 있음) */
 fun initialModelFor(connection: AiConnection): String =
     if (connection.usesHiddenWebBridge()) "" else connection.model.ifBlank { defaultModelFor(connection) }
 
 /**
- * effort가 모델 이름의 "(Low/Medium/High)" 변형으로 표현되는 연결(Antigravity 등)에서,
- * 별도로 고른 effort를 모델 이름에 반영한다. 변형이 없으면 모델을 그대로 돌려준다.
+ * effort가 모델 이름의 `(Low/Medium/High)` 또는 `-low/-medium/-high/-xhigh/-max` 변형으로
+ * 표현되는 연결(Antigravity 등)에서 별도로 고른 effort를 실제 모델 ID에 반영한다.
+ * 변형군이 없으면 모델을 그대로 돌려준다.
  */
 fun modelWithEffort(model: String, effort: String, available: List<String>): String {
-    if (model.isBlank() || effort.isBlank()) return model
-    if (extractParenEffort(model).isNotBlank()) return model
-    val base = stripParenEffort(model)
-    return available.firstOrNull {
-        stripParenEffort(it).equals(base, ignoreCase = true) && extractParenEffort(it).equals(effort, ignoreCase = true)
-    } ?: model
+    val trimmedModel = model.trim()
+    if (trimmedModel.isBlank()) return model
+    val trimmedEffort = effort.trim()
+
+    // 1. "(Low/Medium/High/XHigh/Max)" 괄호 변형 처리 (기존 동작 유지)
+    if (extractParenEffort(trimmedModel).isNotBlank()) return trimmedModel
+    val parenBase = stripParenEffort(trimmedModel)
+    if (trimmedEffort.isNotBlank()) {
+        val parenHit = available.firstOrNull {
+            stripParenEffort(it).equals(parenBase, ignoreCase = true) &&
+                extractParenEffort(it).equals(trimmedEffort, ignoreCase = true)
+        }
+        if (parenHit != null) return parenHit
+    }
+
+    // 2. "-low/-medium/-high/-xhigh/-max" 하이픈 변형군 처리 (Antigravity CLI 등)
+    val base = stripEffortSuffix(trimmedModel)
+    val hyphenVariants = available.filter {
+        extractHyphenEffort(it).isNotBlank() && stripEffortSuffix(it).equals(base, ignoreCase = true)
+    }
+    if (hyphenVariants.size >= 2) {
+        if (trimmedEffort.isNotBlank()) {
+            val exact = hyphenVariants.firstOrNull {
+                extractHyphenEffort(it).equals(trimmedEffort, ignoreCase = true)
+            }
+            if (exact != null) return exact
+            val lowerEff = trimmedEffort.lowercase()
+            if (lowerEff == "xhigh" || lowerEff == "max") {
+                hyphenVariants.firstOrNull { extractHyphenEffort(it).equals("high", ignoreCase = true) }?.let { return it }
+            }
+            if (extractHyphenEffort(trimmedModel).isNotBlank() &&
+                hyphenVariants.any { it.equals(trimmedModel, ignoreCase = true) }
+            ) {
+                return trimmedModel
+            }
+            return hyphenVariants.firstOrNull { extractHyphenEffort(it).equals("medium", ignoreCase = true) }
+                ?: hyphenVariants.first()
+        }
+        if (extractHyphenEffort(trimmedModel).isNotBlank() &&
+            hyphenVariants.any { it.equals(trimmedModel, ignoreCase = true) }
+        ) {
+            return trimmedModel
+        }
+        if (available.none { it.equals(trimmedModel, ignoreCase = true) }) {
+            return hyphenVariants.firstOrNull { extractHyphenEffort(it).equals("medium", ignoreCase = true) }
+                ?: hyphenVariants.first()
+        }
+    }
+    return trimmedModel
 }
 
 fun availableEffortsFor(
@@ -266,15 +356,17 @@ fun availableEffortsFor(
     availableModels: List<String> = emptyList()
 ): List<String> {
     val mLower = activeModel.lowercase()
-    // 1. Models with explicit "(Low/Medium/High/Max)" variants (e.g. Antigravity / Remote Control)
-    val base = stripParenEffort(activeModel)
-    val variantEfforts = availableModels
-        .filter { stripParenEffort(it).equals(base, ignoreCase = true) }
-        .mapNotNull { extractParenEffort(it).ifBlank { null } }
-        .distinct()
+    // 1. Models with explicit "(Low/Medium/High/XHigh/Max)" or "-low/-medium/-high/-xhigh/-max" variants (e.g. Antigravity)
+    val candidates = availableModels.ifEmpty { availableModelsFor(connection) }
+    val base = stripEffortSuffix(activeModel)
+    val variantEfforts = candidates
+        .filter { stripEffortSuffix(it).equals(base, ignoreCase = true) }
+        .mapNotNull { extractEffortSuffix(it).ifBlank { null } }
+        .distinctBy { it.lowercase() }
     if (variantEfforts.size >= 2) {
-        val order = listOf("Low", "Medium", "High", "XHigh", "Max")
-        return variantEfforts.sortedBy { e -> order.indexOfFirst { it.equals(e, ignoreCase = true) }.let { if (it < 0) 99 else it } }
+        return variantEfforts.sortedBy { e ->
+            EFFORT_ORDER.indexOfFirst { it.equals(e, ignoreCase = true) }.let { if (it < 0) 99 else it }
+        }
     }
     val urlLower = connection.endpointUrl.lowercase()
     if (connection.kind == ConnectionKind.REMOTE_CONTROL && urlLower.contains("/opencode")) {

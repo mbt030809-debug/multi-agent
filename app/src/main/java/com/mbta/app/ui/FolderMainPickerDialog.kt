@@ -30,8 +30,10 @@ import com.mbta.app.model.AiConnection
 import com.mbta.app.model.availableEffortsFor
 import com.mbta.app.model.availableModelsFor
 import com.mbta.app.model.defaultModelFor
+import com.mbta.app.model.extractEffortSuffix
 import com.mbta.app.model.initialModelFor
 import com.mbta.app.model.labelIn
+import com.mbta.app.model.stripEffortSuffix
 import com.mbta.app.model.usesHiddenWebBridge
 import com.mbta.app.ui.common.ModelDropdownMenu
 import com.mbta.app.ui.common.rememberDynamicModels
@@ -62,6 +64,22 @@ internal fun AiModelPickerBody(
     } else {
         emptyList()
     }
+    val modelVariantsEfforts = if (selectedConn != null) {
+        availableEffortsFor(selectedConn, effectiveModel, models)
+    } else {
+        emptyList()
+    }
+    val embeddedEffort = if (modelVariantsEfforts.isNotEmpty()) extractEffortSuffix(selectedModel.orEmpty()) else ""
+    val activeEffort = when {
+        selectedEffort.isNotBlank() -> selectedEffort
+        embeddedEffort.isNotBlank() -> embeddedEffort
+        else -> ""
+    }
+    val displayModelLabel = when (selectedModel) {
+        null -> "모델 선택 (필수)"
+        "" -> "웹 기본"
+        else -> if (embeddedEffort.isNotBlank()) stripEffortSuffix(selectedModel) else selectedModel
+    }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         // AI 목록만 스크롤. 모델·Effort 선택은 목록 밖에 두어 항상 보임
         Column(
@@ -81,12 +99,7 @@ internal fun AiModelPickerBody(
         if (selectedConn != null && needsModel) {
             Box {
                 OutlinedButton(onClick = { menuOpen = true }, modifier = Modifier.fillMaxWidth()) {
-                    val label = when (selectedModel) {
-                        null -> "모델 선택 (필수)"
-                        "" -> "웹 기본"
-                        else -> selectedModel
-                    }
-                    Text("$label ▾", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("$displayModelLabel ▾", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 ModelDropdownMenu(
                     expanded = menuOpen,
@@ -95,6 +108,7 @@ internal fun AiModelPickerBody(
                     sessionId = sessionId,
                     models = models,
                     activeModel = selectedModel.orEmpty(),
+                    activeBadgeLabel = if (selectedModel.isNullOrBlank()) "" else displayModelLabel,
                     loading = dyn?.loading == true,
                     stale = dyn?.stale == true,
                     onSelectModel = onSelectModel
@@ -115,14 +129,24 @@ internal fun AiModelPickerBody(
                     verticalArrangement = Arrangement.spacedBy(0.dp)
                 ) {
                     FilterChip(
-                        selected = selectedEffort.isBlank(),
-                        onClick = { onSelectEffort("") },
+                        selected = activeEffort.isBlank(),
+                        onClick = {
+                            if (embeddedEffort.isNotBlank() && !selectedModel.isNullOrBlank()) {
+                                onSelectModel(stripEffortSuffix(selectedModel))
+                            }
+                            onSelectEffort("")
+                        },
                         label = { Text("기본", fontSize = 11.sp, maxLines = 1) }
                     )
                     efforts.forEach { ef ->
                         FilterChip(
-                            selected = selectedEffort.equals(ef, ignoreCase = true),
-                            onClick = { onSelectEffort(ef) },
+                            selected = activeEffort.equals(ef, ignoreCase = true),
+                            onClick = {
+                                if (embeddedEffort.isNotBlank() && !selectedModel.isNullOrBlank()) {
+                                    onSelectModel(stripEffortSuffix(selectedModel))
+                                }
+                                onSelectEffort(ef)
+                            },
                             label = { Text(ef, fontSize = 11.sp, maxLines = 1) }
                         )
                     }
