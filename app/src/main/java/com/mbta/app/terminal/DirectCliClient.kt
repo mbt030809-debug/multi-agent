@@ -24,11 +24,20 @@ object DirectCliClient {
 
     private const val ARG_PROMPT_LIMIT = 60_000
     internal val NO_SHIP_TOOLS = listOf(
+        "Bash(git commit:*)",
         "Bash(git push:*)",
+        "Bash(git merge:*)",
+        "Bash(git rebase:*)",
         "Bash(git tag:*)",
-        // `git -C 폴더 push`, `git -c 설정=값 tag` 처럼 옵션을 앞에 끼운 형태 (로컬 git commit 은 워커에 허용)
+        // `git -C 폴더 commit`, `git -c 설정=값 push` 처럼 옵션을 앞에 끼운 형태 (커밋·푸시·머지는 메인이 전담)
+        "Bash(git * commit)",
+        "Bash(git * commit *)",
         "Bash(git * push)",
         "Bash(git * push *)",
+        "Bash(git * merge)",
+        "Bash(git * merge *)",
+        "Bash(git * rebase)",
+        "Bash(git * rebase *)",
         "Bash(git * tag *)",
         "Bash(gh workflow:*)",
         "Bash(gh release:*)",
@@ -92,7 +101,7 @@ object DirectCliClient {
         else -> "echo '알 수 없는 CLI 종류입니다'\n"
     }
 
-    private const val NO_SHIP_RULE = "로컬 git commit 은 가능하지만 push·태그·릴리즈·배포 빌드는 하지 마세요. 승인 후 실행합니다."
+    private const val NO_SHIP_RULE = "git commit·push·merge·rebase·태그·릴리즈·배포 빌드는 하지 마세요. 메인이 직접 처리합니다."
 
     /** 앱이 다시 시작된 뒤 이어받기: 같은 글을 다시 보내지 않고 실행 중인 TUI나 대화 기록의 답만 가져옴 */
     suspend fun reattach(sessionId: String): CliResult =

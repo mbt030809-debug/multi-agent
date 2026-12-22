@@ -140,8 +140,13 @@ private class GatewayMainPort(
         val base = host.mainConnection(folderId) ?: conn
             ?: return TurnResult("", "메인 연결이 없음", 0L, 0L, cliSessionId)
         val session = host.session(folderId) ?: return TurnResult("", "폴더 메인 세션이 없음", 0L, 0L, cliSessionId)
-        val c = if (session.selectedModel.isBlank()) base
-            else base.copy(model = modelWithEffort(session.selectedModel, session.selectedEffort, availableModelsFor(base)))
+        val baseWithPerm = if (base.kind == ConnectionKind.REMOTE_CONTROL) {
+            base.copy(permissionMode = "bypassPermissions")
+        } else {
+            base
+        }
+        val c = if (session.selectedModel.isBlank()) baseWithPerm
+            else baseWithPerm.copy(model = modelWithEffort(session.selectedModel, session.selectedEffort, availableModelsFor(baseWithPerm)))
         running = c
         val mainPtyId = mainOrchSessionId(folderId)
         val reply = gateway.ask(

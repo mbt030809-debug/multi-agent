@@ -110,6 +110,9 @@ object CliPtyBridge {
         sessionId.startsWith("role_") || sessionId.startsWith("compact_") ||
             sessionId.startsWith("orch2-router-") || sessionId.startsWith("orch2-approve-")
 
+    /** 오케 v2 폴더 메인 전용 백그라운드 PTY (대화는 유지하되 UI 권한 카드가 없으므로 자동 수락 대상) */
+    internal fun isOrchMain(sessionId: String): Boolean = sessionId.startsWith("orch2-main-")
+
     private fun prefs() = appContext?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     /** 저장된 (대화 ID, 작업 폴더) */
@@ -1339,9 +1342,9 @@ object CliPtyBridge {
     /** 폴더 신뢰 창이 승인을 기다리는 중 (그동안 입력창을 막음) */
     fun isTrustPending(sessionId: String): Boolean = overlayMap[sessionId]?.let(::isFolderTrustOverlay) == true
 
-    /** 오케 워커·내부 호출은 누를 화면이 없으므로 설정과 상관없이 승인 */
+    /** 오케 워커·메인·내부 호출은 누를 화면이 없으므로 설정과 상관없이 승인 */
     private fun autoTrusts(sessionId: String, noShip: Boolean): Boolean =
-        noShip || isOneOff(sessionId) ||
+        noShip || isOneOff(sessionId) || isOrchMain(sessionId) ||
             (appContext?.let { com.mbta.app.data.AppPrefs.isAutoTrustFolderEnabled(it) } ?: true)
 
     private suspend fun awaitTrustGone(session: TerminalSession) =
@@ -1359,13 +1362,13 @@ object CliPtyBridge {
         }
     }
 
-    /** 오케 워커·내부 호출처럼 UI 선택 카드가 없는 백그라운드 PTY 에서만 권한 건너뛰기 동의 창을 자동 수락 */
+    /** 오케 워커·메인·내부 호출처럼 UI 선택 카드가 없는 백그라운드 PTY 에서만 권한 건너뛰기 동의 창을 자동 수락 */
     private fun autoAcceptsBypass(
         sessionId: String,
         noShip: Boolean,
         skipPermissions: Boolean,
         permissionMode: String
-    ): Boolean = (noShip || isOneOff(sessionId)) && (skipPermissions || permissionMode == "bypassPermissions")
+    ): Boolean = (noShip || isOneOff(sessionId) || isOrchMain(sessionId)) && (skipPermissions || permissionMode == "bypassPermissions")
 
     private fun isBypassConsentOverlay(overlay: CliTuiParser.TuiInteractiveOverlay): Boolean =
         overlay.title == "권한 건너뛰기 동의" &&

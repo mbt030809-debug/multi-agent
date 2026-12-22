@@ -67,13 +67,18 @@ class DirectCliClientTest {
     }
 
     @Test
-    fun noShipAllowsLocalCommitAndApproveSessionIsOneOff() {
-        assertTrue(DirectCliClient.NO_SHIP_TOOLS.none { it.contains("commit") })
+    fun noShipBlocksWorkerGitShipOpsAndRecognizesOrchMainAndApprove() {
+        assertTrue(DirectCliClient.NO_SHIP_TOOLS.any { it.contains("git commit") })
         assertTrue(DirectCliClient.NO_SHIP_TOOLS.any { it.contains("git push") })
+        assertTrue(DirectCliClient.NO_SHIP_TOOLS.any { it.contains("git merge") })
+        assertTrue(DirectCliClient.NO_SHIP_TOOLS.any { it.contains("git rebase") })
         assertTrue(DirectCliClient.NO_SHIP_TOOLS.any { it.contains("git tag") })
         assertTrue(DirectCliClient.NO_SHIP_TOOLS.any { it.contains("gh release") })
         assertTrue(CliPtyBridge.isOneOff("orch2-approve-f1-t1"))
         assertFalse(CliPtyBridge.isOneOff("orch2-f1-t1"))
+        assertFalse(CliPtyBridge.isOneOff("orch2-main-f1"))
+        assertTrue(CliPtyBridge.isOrchMain("orch2-main-f1"))
+        assertFalse(CliPtyBridge.isOrchMain("f1"))
     }
 
     @Test
