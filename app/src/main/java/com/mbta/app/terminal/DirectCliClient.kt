@@ -4,6 +4,12 @@ import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -166,11 +172,63 @@ object DirectCliClient {
         }
     }
 
-    /** OpenCode · Antigravity(agy) 설치 모델 목록을 직접 조회 (`opencode models` / `agy models`) */
+    private val catalogJson = Json { ignoreUnknownKeys = true }
+
+    /** Claude Code 로컬 캐시(`~/.claude/cache/model-catalog/*-cc.json`)에서 사용 가능한 최신 모델 ID 목록을 파싱 */
+    internal fun parseClaudeCatalogJson(raw: String): List<String> = runCatching {
+        val root = catalogJson.parseToJsonElement(raw).jsonObject
+        val models = root["catalog"]?.jsonObject
+            ?.get("config")?.jsonObject
+            ?.get("models")?.jsonArray
+            ?: return@runCatching emptyList()
+        val mainIds = mutableListOf<String>()
+        val overflowIds = mutableListOf<String>()
+        for (el in models) {
+            val obj = el.jsonObject
+            val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (id.isBlank()) continue
+            val disabled = obj["disabled"]?.jsonPrimitive?.booleanOrNull == true
+            val section = obj["section"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
+            if (disabled || section == "deprecated") continue
+            if (section == "main" || section.isBlank()) mainIds += id else overflowIds += id
+        }
+        (mainIds + overflowIds).distinct()
+    }.getOrDefault(emptyList())
+
+    internal fun buildClaudeModelListFromCatalog(catalogIds: List<String>): List<String> {
+        if (catalogIds.isEmpty()) return emptyList()
+        val aliases = listOf("sonnet", "opus", "haiku", "fable")
+            .filter { fam -> catalogIds.any { it.startsWith("claude-$fam-", ignoreCase = true) } }
+        return (aliases + catalogIds).distinct()
+    }
+
+    internal fun readClaudeModelCatalog(homeDir: File): List<String> {
+        val dir = File(homeDir, ".claude/cache/model-catalog")
+        if (!dir.isDirectory) return emptyList()
+        val files = dir.listFiles()
+            ?.filter { it.isFile && (it.name.endsWith("-cc.json") || it.name.endsWith("-cc.badges.json")) }
+            ?.sortedWith(compareBy<File> { if (it.name.endsWith("-cc.json")) 0 else 1 }.thenByDescending { it.lastModified() })
+            .orEmpty()
+        for (f in files) {
+            val parsed = runCatching { parseClaudeCatalogJson(f.readText(Charsets.UTF_8)) }.getOrDefault(emptyList())
+            if (parsed.isNotEmpty()) return parsed
+        }
+        return emptyList()
+    }
+
+    private fun currentClaudeCatalogIds(): List<String> {
+        val ctx = appContext ?: return emptyList()
+        return readClaudeModelCatalog(TerminalBootstrap.homeDir(ctx))
+    }
+
+    /** Claude Code(`model-catalog` 캐시) · OpenCode · Antigravity(agy) 설치 모델 목록을 직접 조회 */
     suspend fun fetchModels(kind: String): List<String> = withContext(Dispatchers.IO) {
         val norm = kind.lowercase()
-        if (norm != "opencode" && norm != "agy") return@withContext emptyList()
         val ctx = appContext ?: return@withContext emptyList()
+        if (norm == "claude") {
+            return@withContext buildClaudeModelListFromCatalog(readClaudeModelCatalog(TerminalBootstrap.homeDir(ctx)))
+        }
+        if (norm != "opencode" && norm != "agy") return@withContext emptyList()
         val bin = findBinary(norm) ?: return@withContext emptyList()
         runCatching {
             val pb = ProcessBuilder(wrapForTermuxExec(ctx, listOf(bin.absolutePath, "models")))
@@ -338,20 +396,35 @@ object DirectCliClient {
 
     /**
      * 사용자가 지정한 모델만 사용하도록 Claude Code의 메인·보조(Haiku)·서브에이전트 슬롯을 모두 고정한다.
-     * (`ANTHROPIC_DEFAULT_HAIKU_MODEL` / `ANTHROPIC_SMALL_FAST_MODEL`은 실제 모델 ID가 필요하므로 별칭을 구체 ID로 변환)
+     * (`ANTHROPIC_DEFAULT_HAIKU_MODEL` / `ANTHROPIC_SMALL_FAST_MODEL`은 실제 모델 ID가 필요하므로
+     * 최신 `model-catalog` 캐시에서 해당 패밀리의 최상위 ID 를 우선 조회하고, 없을 때만 기본값으로 폴백)
      */
-    internal fun resolveConcreteClaudeModelId(model: String): String = when (model.trim().lowercase()) {
-        "sonnet" -> "claude-sonnet-5-5"
-        "opus" -> "claude-opus-5-5"
-        "haiku" -> "claude-haiku-5-5"
-        "fable" -> "claude-fable-5-2"
-        else -> model.trim()
+    internal fun resolveConcreteClaudeModelId(
+        model: String,
+        catalogIds: List<String> = emptyList()
+    ): String {
+        val lower = model.trim().lowercase()
+        if (lower in setOf("sonnet", "opus", "haiku", "fable")) {
+            val dynamic = catalogIds.firstOrNull { it.startsWith("claude-$lower-", ignoreCase = true) }
+            if (!dynamic.isNullOrBlank()) return dynamic
+        }
+        return when (lower) {
+            "sonnet" -> "claude-sonnet-5-6"
+            "opus" -> "claude-opus-5-6"
+            "haiku" -> "claude-haiku-5-5"
+            "fable" -> "claude-fable-5-2"
+            else -> model.trim()
+        }
     }
 
-    internal fun buildClaudePinnedModelEnv(baseEnv: Map<String, String>, model: String): Map<String, String> {
+    internal fun buildClaudePinnedModelEnv(
+        baseEnv: Map<String, String>,
+        model: String,
+        catalogIds: List<String> = currentClaudeCatalogIds()
+    ): Map<String, String> {
         val m = model.trim()
         if (m.isBlank()) return baseEnv
-        val concrete = resolveConcreteClaudeModelId(m)
+        val concrete = resolveConcreteClaudeModelId(m, catalogIds)
         val out = baseEnv.toMutableMap()
         out["ANTHROPIC_MODEL"] = m
         out["ANTHROPIC_DEFAULT_HAIKU_MODEL"] = concrete

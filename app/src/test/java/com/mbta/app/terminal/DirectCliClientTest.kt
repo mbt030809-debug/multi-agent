@@ -29,11 +29,43 @@ class DirectCliClientTest {
 
     @Test
     fun buildClaudePinnedModelEnv_pinsMainHelperAndSubagentSlots() {
-        val env = DirectCliClient.buildClaudePinnedModelEnv(mapOf("HOME" to "/tmp"), "sonnet")
+        val env = DirectCliClient.buildClaudePinnedModelEnv(mapOf("HOME" to "/tmp"), "sonnet", emptyList())
         assertEquals("sonnet", env["ANTHROPIC_MODEL"])
-        assertEquals("claude-sonnet-5-5", env["ANTHROPIC_DEFAULT_HAIKU_MODEL"])
-        assertEquals("claude-sonnet-5-5", env["ANTHROPIC_SMALL_FAST_MODEL"])
+        assertEquals("claude-sonnet-5-6", env["ANTHROPIC_DEFAULT_HAIKU_MODEL"])
+        assertEquals("claude-sonnet-5-6", env["ANTHROPIC_SMALL_FAST_MODEL"])
         assertEquals("sonnet", env["CLAUDE_CODE_SUBAGENT_MODEL"])
+
+        // 라이브 model-catalog 에 더 새 버전이 있으면 별칭이 자동으로 최신 ID 를 가리킨다
+        val futureEnv = DirectCliClient.buildClaudePinnedModelEnv(
+            mapOf("HOME" to "/tmp"),
+            "opus",
+            listOf("claude-opus-5-7", "claude-opus-5-6", "claude-sonnet-5-7")
+        )
+        assertEquals("claude-opus-5-7", futureEnv["ANTHROPIC_DEFAULT_HAIKU_MODEL"])
+        assertEquals("claude-opus-5-7", futureEnv["ANTHROPIC_SMALL_FAST_MODEL"])
+    }
+
+    @Test
+    fun parseClaudeCatalogJson_extractsMainBeforeOverflowAndSkipsDeprecated() {
+        val sample = """
+            {"version":2,"catalog":{"surface":"cc","config":{"id":"cc","models":[
+              {"id":"claude-opus-5-6","section":"main"},
+              {"id":"claude-sonnet-5-6","section":"main"},
+              {"id":"claude-haiku-5-5","section":"main"},
+              {"id":"claude-opus-4-8","section":"overflow"},
+              {"id":"claude-sonnet-4-6","section":"deprecated","disabled":true}
+            ]}}}
+        """.trimIndent()
+        val parsed = DirectCliClient.parseClaudeCatalogJson(sample)
+        assertEquals(
+            listOf("claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-opus-4-8"),
+            parsed
+        )
+        val fullList = DirectCliClient.buildClaudeModelListFromCatalog(parsed)
+        assertEquals(
+            listOf("sonnet", "opus", "haiku", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-opus-4-8"),
+            fullList
+        )
     }
 
     @Test

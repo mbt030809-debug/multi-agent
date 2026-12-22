@@ -546,8 +546,8 @@ object CliPtyBridge {
         val baseEnv = DirectCliClient.buildCliEnvPublic(ctx)
         val envMap = if (normKind == "claude") {
             val pinned = DirectCliClient.buildClaudePinnedModelEnv(baseEnv, model).toMutableMap()
-            val normEff = effort.trim().lowercase()
-            if (normEff in setOf("low", "medium", "high", "max")) {
+            val normEff = effort.trim().lowercase().let { if (it == "extra") "xhigh" else it }
+            if (normEff in setOf("low", "medium", "high", "xhigh", "max")) {
                 pinned["CLAUDE_CODE_EFFORT_LEVEL"] = normEff
             }
             pinned
@@ -1286,11 +1286,11 @@ object CliPtyBridge {
         conversationId: String = ""
     ): List<String> {
         val args = mutableListOf(binPath)
-        val normEff = effort.trim().lowercase()
+        val normEff = effort.trim().lowercase().let { if (it == "extra") "xhigh" else it }
         when (kind) {
             "claude" -> {
                 if (model.isNotBlank()) args.addAll(listOf("--model", model.trim()))
-                if (normEff in setOf("low", "medium", "high", "max")) {
+                if (normEff in setOf("low", "medium", "high", "xhigh", "max")) {
                     args.addAll(listOf("--effort", normEff))
                 }
                 if (skipPermissions) {

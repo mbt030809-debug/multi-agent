@@ -151,7 +151,7 @@ fun ConnectionKind.shortLabel(): String =
     displayLabel().replace(Regex("\\s*\\((?:계정|웹)\\)"), "").trim()
 
 fun defaultModelFor(kind: ConnectionKind): String = when (kind) {
-    ConnectionKind.CLAUDE_API -> "claude-sonnet-5-5"
+    ConnectionKind.CLAUDE_API -> "claude-sonnet-5-6"
     ConnectionKind.OPENAI_API -> "gpt-4o"
     ConnectionKind.GEMINI_API -> "gemini-2.5-flash"
     ConnectionKind.REMOTE_CONTROL -> "gemini-4-neon-medium"
@@ -160,6 +160,8 @@ fun defaultModelFor(kind: ConnectionKind): String = when (kind) {
 
 fun availableModelsFor(kind: ConnectionKind): List<String> = when (kind) {
     ConnectionKind.CLAUDE_API -> listOf(
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
         "claude-opus-5-5",
         "claude-sonnet-5-5",
         "claude-haiku-5-5",
@@ -224,7 +226,12 @@ fun availableModelsFor(connection: AiConnection): List<String> {
     if (connection.kind == ConnectionKind.REMOTE_CONTROL &&
         (lower.contains("/claude") || lower.contains("claude.ai"))
     ) {
-        return listOf("sonnet", "opus", "haiku", "fable", "claude-sonnet-5-5", "claude-opus-5-5", "claude-haiku-5-5", "claude-fable-5-2")
+        return listOf(
+            "sonnet", "opus", "haiku", "fable",
+            "claude-opus-5-6", "claude-sonnet-5-6",
+            "claude-opus-5-5", "claude-sonnet-5-5",
+            "claude-haiku-5-5", "claude-fable-5-2"
+        )
     }
     return availableModelsFor(connection.kind)
 }
@@ -280,7 +287,7 @@ fun availableEffortsFor(
     return when (connection.kind) {
         ConnectionKind.REMOTE_CONTROL -> {
             if (urlLower.contains("/claude") || urlLower.contains("claude.ai")) {
-                listOf("low", "medium", "high", "max")
+                if (mLower.contains("haiku")) emptyList() else listOf("low", "medium", "high", "xhigh", "max")
             } else {
                 emptyList()
             }
