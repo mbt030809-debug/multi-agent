@@ -20,6 +20,10 @@ object AppPrefs {
     private const val KEY_IDLE_COMPACT_MINUTES = "idle_compact_minutes"
     private const val KEY_IDLE_COMPACT_MIN_TOKENS_K = "idle_compact_min_tokens_k"
     private const val KEY_TERMINAL_FONT_SIZE_SP = "terminal_font_size_sp"
+    private const val KEY_CLI_AUTO_UPDATE = "cli_auto_update_enabled"
+    private const val KEY_CLI_AUTO_UPDATE_LAST_MS = "cli_auto_update_last_ms"
+    private const val KEY_CLI_AUTO_UPDATE_STATUS = "cli_auto_update_status"
+    private const val KEY_AUTO_SKILL_ENABLED = "auto_skill_weekly_enabled"
     /** 개발자 · adb 진단 켜짐 키 (진단 장치가 값 변화를 바로 알아챔) */
     const val KEY_DEBUG_DIAG = "debug_adb_diag"
 
@@ -240,6 +244,27 @@ object AppPrefs {
             ed.remove("orch_v2_worker_effort_$slot")
         }
         ed.apply()
+    }
+
+    fun isCliAutoUpdateEnabled(context: Context): Boolean =
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_CLI_AUTO_UPDATE, false)
+    fun setCliAutoUpdateEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_CLI_AUTO_UPDATE, enabled).apply()
+    }
+    fun getCliAutoUpdateLastMs(context: Context): Long =
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getLong(KEY_CLI_AUTO_UPDATE_LAST_MS, 0L)
+    fun setCliAutoUpdateLastMs(context: Context, ts: Long) {
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putLong(KEY_CLI_AUTO_UPDATE_LAST_MS, ts).apply()
+    }
+    fun getCliAutoUpdateStatus(context: Context): String =
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getString(KEY_CLI_AUTO_UPDATE_STATUS, "").orEmpty()
+    fun setCliAutoUpdateStatus(context: Context, status: String) {
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putString(KEY_CLI_AUTO_UPDATE_STATUS, status).apply()
+    }
+    fun isAutoSkillEnabled(context: Context): Boolean =
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).getBoolean(KEY_AUTO_SKILL_ENABLED, false)
+    fun setAutoSkillEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_AUTO_SKILL_ENABLED, enabled).apply()
     }
 
     /** 개발자 · adb 진단 (기본 꺼짐). 켜면 debug 패키지의 수신기·로그 버퍼가 만들어짐 */

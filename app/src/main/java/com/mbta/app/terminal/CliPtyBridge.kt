@@ -414,6 +414,12 @@ object CliPtyBridge {
     fun isRunningTurn(sessionId: String): Boolean =
         ptys[sessionId]?.busy == true
 
+    /** 지정 CLI 종류(claude·agy) 중 지금 실행 중인 PTY 가 있는지 */
+    fun hasBusyPtyForKind(kind: String): Boolean {
+        val norm = kind.lowercase()
+        return ptys.values.any { it.kind == norm && it.session.isRunning && (it.busy || it.mutex.isLocked) }
+    }
+
     /** 턴 종료 후에도 백그라운드 태스크·서브에이전트가 실행 중인 CLI 세션인지 (메모리 조회, I/O 없음) */
     fun hasActiveBackgroundTasks(sessionId: String): Boolean =
         ptys[sessionId]?.hasActiveBackgroundTasks == true

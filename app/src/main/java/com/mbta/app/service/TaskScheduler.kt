@@ -24,6 +24,33 @@ object TaskScheduler {
     private const val TAG = "TaskScheduler"
     internal const val ACTION_SCHEDULED_TASK = "com.mbta.app.ACTION_SCHEDULED_TASK"
     private const val REQUEST_CODE = 8767
+    const val AUTO_SKILL_TASK_ID = "builtin_auto_skills_weekly"
+
+    internal fun buildAutoSkillWeeklyTask(enabled: Boolean = true): ScheduledTask = ScheduledTask(
+        id = AUTO_SKILL_TASK_ID,
+        title = "주간 자동 스킬 점검",
+        enabled = enabled,
+        repeat = ScheduleRepeat.WEEKLY,
+        dayOfWeek = 1,
+        hour = 9,
+        minute = 0,
+        actionKind = ScheduleActionKind.AI_PROMPT,
+        cliKind = "agy",
+        cwd = "",
+        payload = "python3 ~/.local/bin/mbta-auto-skills.py list-hot --json 을 실행해서 지난주 핫한 GitHub AI 스킬·플러그인 저장소 10개(중복 기능은 상위 우선)와 7일 경과·순위 밖 삭제 후보를 확인해 정리하고, 사용자 허가를 받는 A2UI 선택 카드를 띄워라. 순위에 남아 있는 기존 설치 스킬은 삭제 질문에서 제외하라."
+    )
+
+    /** 설정의 '자동 스킬' ON/OFF 토글에 맞춰 매주 월요일 09:00 예약 작업을 등록하거나 해제한다. */
+    fun setAutoSkillWeeklyEnabled(context: Context, enabled: Boolean) {
+        val appCtx = context.applicationContext
+        if (enabled) {
+            ScheduleStore.upsert(appCtx, buildAutoSkillWeeklyTask(enabled = true))
+        } else {
+            ScheduleStore.delete(appCtx, AUTO_SKILL_TASK_ID)
+        }
+        syncAlarms(appCtx)
+        notifyChanged()
+    }
 
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
 

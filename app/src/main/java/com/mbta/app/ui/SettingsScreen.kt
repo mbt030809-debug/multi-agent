@@ -259,6 +259,9 @@ fun SettingsScreen(
                 var idleCompactOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isIdleCompactEnabled(context)) }
                 var idleCompactMinK by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getIdleCompactMinTokensK(context)) }
                 var idleCompactMinKText by remember { mutableStateOf(idleCompactMinK.toString()) }
+                var cliAutoUpdateOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isCliAutoUpdateEnabled(context)) }
+                var cliAutoUpdateStatus by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getCliAutoUpdateStatus(context)) }
+                var autoSkillOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isAutoSkillEnabled(context)) }
 
                 SettingsSectionCard(
                     title = "자주 쓰는 도구",
@@ -488,6 +491,70 @@ fun SettingsScreen(
                                     }
                                 )
                             }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("CLI 자동 업데이트", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                Text(
+                                    text = cliAutoUpdateStatus.ifBlank { "Claude · Antigravity (24시간마다 자동 확인)" },
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Switch(
+                                checked = cliAutoUpdateOn,
+                                onCheckedChange = { enabled ->
+                                    cliAutoUpdateOn = enabled
+                                    com.mbta.app.data.AppPrefs.setCliAutoUpdateEnabled(context, enabled)
+                                    if (enabled) {
+                                        bridgeScope.launch {
+                                            val summary = com.mbta.app.terminal.CliAutoUpdater.runIfDue(context)
+                                            if (summary != null) {
+                                                cliAutoUpdateStatus = summary.message
+                                                if (summary.updatedAny) {
+                                                    android.widget.Toast.makeText(context, summary.message, android.widget.Toast.LENGTH_LONG).show()
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            )
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("자동 스킬", fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                                Text(
+                                    text = if (autoSkillOn) "매주 월 09:00 핫한 스킬·삭제 점검 활성" else "Claude · Antigravity 주간 스킬 점검 (꺼짐)",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Switch(
+                                checked = autoSkillOn,
+                                onCheckedChange = { enabled ->
+                                    autoSkillOn = enabled
+                                    com.mbta.app.data.AppPrefs.setAutoSkillEnabled(context, enabled)
+                                    com.mbta.app.service.TaskScheduler.setAutoSkillWeeklyEnabled(context, enabled)
+                                }
+                            )
                         }
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))

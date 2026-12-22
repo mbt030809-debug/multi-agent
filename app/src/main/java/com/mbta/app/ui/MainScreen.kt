@@ -830,6 +830,17 @@ fun MainScreen(
     val idleActivityKey = sessions.map {
         "${it.id}:${it.archived}:${it.pendingRequestId.isNotBlank()}:${it.messages.size}:${com.mbta.app.chat.ContextCompaction.estimateTokens(it.messages)}:${it.lastActivityTimestamp()}"
     }
+    LaunchedEffect(isAppForegroundState) {
+        if (!isAppForegroundState) return@LaunchedEffect
+        val summary = com.mbta.app.terminal.CliAutoUpdater.runIfDue(
+            context = context,
+            isBusy = { sendingMap.values.any { it } || orchV2Engine.isActive() },
+        )
+        if (summary?.updatedAny == true) {
+            showToast(summary.message, true)
+        }
+    }
+
     LaunchedEffect(idleCompactEnabled, idleCompactMinutes, idleCompactMinTokensK, idleBusyKey, idleActivityKey, isAppForegroundState) {
         if (!idleCompactEnabled) {
             com.mbta.app.service.IdleCompactScheduler.cancel(context)
