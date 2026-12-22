@@ -332,4 +332,19 @@ class AgyStreamParserTest {
         assertFalse(AgyStreamParser.hasRunningBackgroundTasks(afterReply.asSequence()))
         assertEquals("BG-DONE-99 완료", AgyStreamParser.parseTranscriptMessages(afterReply, "Antigravity").last().content)
     }
+
+    @Test
+    fun parseTranscriptMessages_병렬_데몬크론과_일반명령이_함께있어도_진행중으로_남지않는다() {
+        val parallelDaemon = listOf(
+            """{"step_index":0,"type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\n매주 일정 등록해\n</USER_REQUEST>"}""",
+            """{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"schedule","args":{"CronExpression":"0 9 * * 2","IsDaemon":true,"Prompt":"주간 점검"}},{"name":"run_command","args":{"toolSummary":"Quick grep"}}]}""",
+            """{"step_index":2,"type":"GENERIC","status":"DONE","content":"Tool is running as a background task with task id: conv/task-23"}""",
+            """{"step_index":3,"type":"GENERIC","status":"DONE","content":"Command exited with code 0."}""",
+            """{"step_index":4,"type":"PLANNER_RESPONSE","status":"DONE","content":"주간 일정을 등록했습니다."}"""
+        )
+        assertFalse(AgyStreamParser.hasRunningBackgroundTasks(parallelDaemon.asSequence()))
+        val msgs = AgyStreamParser.parseTranscriptMessages(parallelDaemon, "Antigravity")
+        assertEquals(2, msgs.size)
+        assertEquals("주간 일정을 등록했습니다.", msgs[1].content)
+    }
 }

@@ -6,6 +6,18 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-22 (0.8.72-test386, versionCode 513 — 오케 완료 후 실행 중 표시·채팅 갱신·병렬 데몬 크론 스피닝 수정)
+
+- 오케 상단 보드 조기 완료 표시 수정(`OrchV2BoardPanel.kt`, `OrchBoardView.kt`, `OrchV2BoardPanelTest.kt`):
+  - 원인: 모든 워커 레인이 `DONE`이 된 뒤 메인이 최종 요약을 작성 중(`mainBusy=true`)인데도 `resolveS2Mode`가 `ALL_DONE`(`✓ 완료`)을 반환함
+  - 고침: `S2Mode.SUMMARIZING`(`답변 정리 중` · `최종 답변 작성 중…`)을 분리해 `mainBusy=false`일 때만 `✓ 완료`로 전환
+- 채팅창 실시간 상태·스크롤 갱신(`MainScreen.kt`, `SessionPane.kt`):
+  - 오케 동작 중 `lastIsAssistant=true`여도 채팅 하단에 현재 단계 스피너(`워커 실행 중`·`머지 진행 중`·`최종 답변 작성 중`)를 표시하고 옛 완료 말풍선의 점 3개(`• • •`) 제거
+  - `appendAssistant` 직후 `orchV2Tick` 갱신 및 `SessionPane` 자동 스크롤 키에 `messages.lastOrNull()?.id` 추가
+- 병렬 데몬 크론 영구 스피닝 수정(`AgyStreamParser.kt`, `AgyStreamParserTest.kt`):
+  - `lastToolWasDaemon` 단일 변수를 FIFO 큐(`pendingToolCalls`)로 교체해 병렬 `schedule(IsDaemon=true)` + `run_command` 호출 시 데몬 크론이 `runningBgTasks`에 남지 않도록 수정
+- 확인: 로컬 아키텍처·JS 시험 132/132 및 Python 셀프테스트 15/15 통과, CI 빌드 진행 중
+
 ## 2026-12-22 (0.8.72-test385, versionCode 512 — agy 응답 유실·Claude 워커 동의 차단 해결 및 설정 스케줄러·훅 추가)
 
 - `agy` 응답 유실·무한 재시도 근본 수정(`AgyStreamParser.kt`, `CliPtyBridge.kt`, `LocalWorkspaceOps.kt`, `AgyStreamParserTest.kt`):

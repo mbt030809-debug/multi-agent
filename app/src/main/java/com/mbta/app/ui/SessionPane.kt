@@ -363,6 +363,8 @@ fun SessionPane(
     queuedMessages: List<String> = emptyList(),
     /** 웹에 지금 떠 있는 AI 질문 카드(JSON). 없으면 null */
     webQuestion: String? = null,
+    /** 오케 v2 진행 중일 때 채팅 하단에 표시할 현재 단계 문구. 없으면 null */
+    liveOrchStatusText: String? = null,
     /** 웹이 작업 중일 때의 상태(JSON). 아니면 null */
     webActivity: String? = null,
     onWebQuestionClosed: () -> Unit = {},
@@ -511,7 +513,7 @@ fun SessionPane(
         }
     }
 
-    LaunchedEffect(session.id, session.messages.size) {
+    LaunchedEffect(session.id, session.messages.size, session.messages.lastOrNull()?.id) {
         if (session.messages.isNotEmpty()) {
             listState.scrollToItem(0)
         }
@@ -850,7 +852,7 @@ fun SessionPane(
                     }
                 }
                 val lastIsAssistant = session.messages.lastOrNull()?.role == MessageRole.ASSISTANT
-                val showChatWorkingBubble = (isSending && !isSummarizing && !lastIsAssistant) ||
+                val showChatWorkingBubble = (isSending && !isSummarizing && (!lastIsAssistant || liveOrchStatusText != null)) ||
                     (liveWebActivityText != null && !isSending)
                 if (showChatWorkingBubble) {
                     item(key = "waiting_spinner") {
@@ -866,7 +868,7 @@ fun SessionPane(
                                 ) {
                                     CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                                     Text(
-                                        text = liveWebActivityText ?: "응답 대기 중...",
+                                        text = liveOrchStatusText ?: liveWebActivityText ?: "응답 대기 중...",
                                         fontSize = (10.5f * zoomScale).sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -884,8 +886,8 @@ fun SessionPane(
                         message = msg,
                         isCli = connection.kind == ConnectionKind.TERMUX_CLI,
                         fontScale = zoomScale,
-                        liveStatusText = if (isSending && msg.id == lastMsgId) liveWebActivityText else null,
-                        isStreaming = (isSending || isBgProgress) && msg.id == lastMsgId && msg.role == MessageRole.ASSISTANT,
+                        liveStatusText = if (isSending && msg.id == lastMsgId && liveOrchStatusText == null) liveWebActivityText else null,
+                        isStreaming = ((isSending && liveOrchStatusText == null) || isBgProgress) && msg.id == lastMsgId && msg.role == MessageRole.ASSISTANT,
                         isLastMessage = msg.id == lastMsgId,
                         onRetryLast = onRetryLast,
                         onQuoteToInput = { quoted ->

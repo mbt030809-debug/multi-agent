@@ -84,9 +84,9 @@ private val StatusAmber = AppStatusColors.Warning
 private val StatusRed = AppStatusColors.Error
 private val StatusIdle = AppStatusColors.Idle
 
-private enum class S2Mode { IDLE, FAST, FULL, WAITING, ALERT, ALL_DONE }
+internal enum class S2Mode { IDLE, FAST, FULL, WAITING, ALERT, SUMMARIZING, ALL_DONE }
 
-private fun resolveS2Mode(board: OrchV2BoardUi): S2Mode {
+internal fun resolveS2Mode(board: OrchV2BoardUi): S2Mode {
     if (board.lanes.isEmpty()) return S2Mode.IDLE
     val hasAlert = board.lanes.any { laneBadgeKind(it.stateName) == SessionBadgeKind.ERROR }
     if (hasAlert) return S2Mode.ALERT
@@ -95,7 +95,7 @@ private fun resolveS2Mode(board: OrchV2BoardUi): S2Mode {
     val allDone = board.lanes.all { it.stateName == "DONE" } &&
         board.activeMergeTaskId == null &&
         board.mergeQueueTaskIds.isEmpty()
-    if (allDone) return S2Mode.ALL_DONE
+    if (allDone) return if (board.mainBusy) S2Mode.SUMMARIZING else S2Mode.ALL_DONE
     return if (!board.isFullTrack && board.lanes.size == 1) S2Mode.FAST else S2Mode.FULL
 }
 
@@ -119,7 +119,7 @@ internal fun OrchV2BoardPanel(
     val mode = resolveS2Mode(board)
     val borderColor = when (mode) {
         S2Mode.IDLE -> if (board.mainBusy) StatusBlue.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant
-        S2Mode.FAST, S2Mode.FULL -> StatusBlue.copy(alpha = 0.45f)
+        S2Mode.FAST, S2Mode.FULL, S2Mode.SUMMARIZING -> StatusBlue.copy(alpha = 0.50f)
         S2Mode.WAITING -> StatusAmber.copy(alpha = 0.65f)
         S2Mode.ALERT -> StatusRed.copy(alpha = 0.65f)
         S2Mode.ALL_DONE -> StatusGreen.copy(alpha = 0.55f)
@@ -135,6 +135,7 @@ internal fun OrchV2BoardPanel(
     ) {
         when (mode) {
             S2Mode.IDLE -> S2IdleStrip(board)
+            S2Mode.SUMMARIZING -> S2SummarizingStrip(board)
             S2Mode.ALL_DONE -> S2AllDoneStrip(board)
             S2Mode.FAST, S2Mode.FULL, S2Mode.WAITING, S2Mode.ALERT -> S2ActiveStrip(board, mode)
         }
@@ -175,6 +176,78 @@ private fun S2IdleStrip(board: OrchV2BoardUi) {
             fontSize = 10.5.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+    }
+}
+
+@Composable
+private fun S2SummarizingStrip(board: OrchV2BoardUi) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Surface(
+            modifier = Modifier.width(126.dp),
+            shape = RoundedCornerShape(8.dp),
+            color = StatusBlue.copy(alpha = 0.10f),
+            border = BorderStroke(1.dp, StatusBlue.copy(alpha = 0.40f)),
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    SessionBadgeIcon(SessionBadgeKind.WORKING)
+                    StatusChip(
+                        text = "답변 정리 중",
+                        fg = StatusBlue,
+                        bg = StatusBlue.copy(alpha = 0.14f),
+                    )
+                }
+                Text(
+                    text = board.mainPhase.ifBlank { "최종 답변 작성 중…" },
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            board.lanes.forEach { lane ->
+                Surface(
+                    shape = RoundedCornerShape(99.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        SessionBadgeIcon(SessionBadgeKind.DONE_NEW)
+                        Text(
+                            text = lane.title.ifBlank { lane.id },
+                            fontSize = 10.5.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

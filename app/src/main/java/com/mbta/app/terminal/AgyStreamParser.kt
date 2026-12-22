@@ -297,8 +297,8 @@ internal object AgyStreamParser {
         val messages = mutableListOf<ChatMessage>()
         val pendingLog = mutableListOf<String>()
         val runningBgTasks = LinkedHashMap<String, String>()
-        var lastToolSummary = ""
-        var lastToolWasDaemon = false
+        // 병렬 도구 호출 시 각 GENERIC 결과가 어떤 도구 호출(데몬 여부 포함)에 대응하는지 FIFO 로 1:1 매칭
+        val pendingToolCalls = ArrayDeque<Pair<String, Boolean>>()
         var awaitingBgWakeupReply = false
         var skipOrchTurn = false
 
@@ -309,6 +309,7 @@ internal object AgyStreamParser {
             when (obj.str("type")) {
                 "USER_INPUT" -> {
                     pendingLog.clear()
+                    pendingToolCalls.clear()
                     awaitingBgWakeupReply = false
                     val userText = extractUserDisplayText(obj.str("content"))
                     // 오케 v2 내부 플래너 턴은 JSON 원문이므로 일반 채팅 로그 복원에서 제외
@@ -355,20 +356,20 @@ internal object AgyStreamParser {
                 "GENERIC" -> {
                     if (skipOrchTurn) continue
                     val genContent = obj.str("content")
-                    if (!lastToolWasDaemon) {
+                    val (callSummary, callWasDaemon) = pendingToolCalls.removeFirstOrNull() ?: ("" to false)
+                    if (!callWasDaemon) {
                         BG_TASK_STARTED_REGEX.find(genContent)?.groupValues?.getOrNull(1)?.let { rawTid ->
                             val tid = cleanTaskId(rawTid)
                             if (tid.isNotBlank()) {
-                                runningBgTasks[tid] = lastToolSummary.ifBlank { tid.substringAfterLast('/') }
+                                runningBgTasks[tid] = callSummary.ifBlank { tid.substringAfterLast('/') }
                             }
                         }
                     }
-                    lastToolWasDaemon = false
                     if (genContent.contains("Created the following subagent")) {
                         SUBAGENT_STARTED_REGEX.find(genContent)?.groupValues?.getOrNull(1)?.let { rawCid ->
                             val cid = cleanTaskId(rawCid)
                             if (cid.isNotBlank()) {
-                                runningBgTasks[cid] = lastToolSummary.ifBlank { "서브에이전트" }
+                                runningBgTasks[cid] = callSummary.ifBlank { "서브에이전트" }
                             }
                         }
                     }
@@ -406,8 +407,8 @@ internal object AgyStreamParser {
                             if (name.isNotBlank()) {
                                 val line = formatToolLine(name, args)
                                 pendingLog.add(line)
-                                lastToolSummary = line
-                                lastToolWasDaemon = args?.bool("IsDaemon") == true
+                                val isDaemon = args?.bool("IsDaemon") == true
+                                pendingToolCalls.addLast(line to isDaemon)
                                 // 사용자가/AI가 직접 종료한 백그라운드 태스크·서브에이전트는 실행 목록에서 제거
                                 if (name == "manage_task" && args?.str("Action").equals("kill", ignoreCase = true)) {
                                     args?.str("TaskId")?.let { runningBgTasks.remove(cleanTaskId(it)) }

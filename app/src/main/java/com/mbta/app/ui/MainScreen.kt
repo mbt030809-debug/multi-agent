@@ -535,6 +535,7 @@ fun MainScreen(
                 sessionRepo.updateSession(folderSessionId) { s ->
                     s.copy(messages = s.messages + com.mbta.app.model.ChatMessage(id = "msg_${java.util.UUID.randomUUID()}", role = com.mbta.app.model.MessageRole.ASSISTANT, content = text))
                 }
+                scope.launch { orchV2Tick += 1 }
             }
             override fun answerReady(folderSessionId: String, text: String) {
                 // 출구는 일반 대화와 같은 하나: 안 보고 있으면 새 결과 표시, 백그라운드면 알림 (완료 ✅ / 질문 ❓)
@@ -1930,12 +1931,24 @@ fun MainScreen(
             } else {
                 val targetSess = displayedSession
                 val targetConn = enabledConnections.find { it.id == targetSess.connectionId }
+                val v2Board = if (targetConn != null && targetConn.supportsOrch()) {
+                    remember(orchV2Tick, targetSess.id) {
+                        orchV2Engine.uiBoardSnapshot(targetSess.id).toBoardUi()
+                    }
+                } else null
+                val orchLiveStatus = if (v2Board != null && isV2Busy(targetSess)) {
+                    val merging = v2Board.lanes.firstOrNull { it.isMerging }
+                    val working = v2Board.lanes.filter { it.stateName in V2_WORKING_STATES }
+                    when {
+                        merging != null -> "머지 진행 중: ${merging.title.ifBlank { merging.id }}"
+                        working.isNotEmpty() -> "워커 실행 중: ${working.joinToString(", ") { it.title.ifBlank { it.id } }}"
+                        v2Board.mainBusy -> v2Board.mainPhase.ifBlank { "최종 답변 작성 중…" }
+                        else -> "오케 처리 중…"
+                    }
+                } else null
                 Column(modifier = Modifier.fillMaxSize()) {
                     // 오케 현황 보드: 웹·터미널 제외 세션에서 오케가 동작 중(대기 중 제외)일 때만 표시
-                    if (targetConn != null && targetConn.supportsOrch()) {
-                        val v2Board = remember(orchV2Tick, targetSess.id) {
-                            orchV2Engine.uiBoardSnapshot(targetSess.id).toBoardUi()
-                        }
+                    if (v2Board != null) {
                         if (shouldShowOrchBoard(v2Board)) {
                             OrchV2BoardPanel(
                                 board = v2Board,
@@ -1997,6 +2010,7 @@ fun MainScreen(
                     queuedMessages = queuedPromptsMap[targetSess.id].orEmpty(),
                     webQuestion = webQuestionMap[targetSess.id],
                     webActivity = webActivityMap[targetSess.id],
+                    liveOrchStatusText = orchLiveStatus,
                     onWebQuestionClosed = { chatRunner.onWebQuestion(targetSess.id, null) },
                     onWebUrlChanged = { url -> sessionRepo.update { list -> list.map { if (it.id == targetSess.id) it.copy(webConversationUrl = url) else it } } },
                     onCancelSending = {

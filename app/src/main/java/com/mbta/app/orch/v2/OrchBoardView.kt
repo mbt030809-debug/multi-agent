@@ -56,9 +56,12 @@ internal fun buildUiBoardSnapshot(
             changeRequestCount = c.changeRequestCount,
         )
     }
+    val allOpenDone = open.isNotEmpty() && open.all { it.state == TaskState.DONE } &&
+        activeMerge == null && snap.mergeQueue.entries.isEmpty()
     val busy = mainBusy || intakeBusy
     val phase = when {
         intakeBusy && intakePhase.isNotBlank() -> intakePhase
+        mainBusy && allOpenDone -> "최종 답변 작성 중…"
         mainBusy && mainPhase.isNotBlank() -> mainPhase
         intakeBusy -> "분류 중…"
         mainBusy -> "브리지 전송·응답 대기 중…"
