@@ -36,7 +36,54 @@ object FileDownloader {
 
     private fun localFile(path: String): File? {
         val ctx = com.mbta.app.terminal.DirectCliClient.contextOrNull() ?: return null
-        return LocalFileRules.resolve(path, com.mbta.app.terminal.TerminalBootstrap.homeDir(ctx))
+        return webMedia(ctx).resolve(path)
+            ?: LocalFileRules.resolve(path, com.mbta.app.terminal.TerminalBootstrap.homeDir(ctx))
+    }
+
+    internal fun webMedia(context: Context): WebMediaStore =
+        WebMediaStore(File(context.applicationContext.filesDir, WebMediaStore.DIR_NAME))
+
+    /**
+     * 본문에 그릴 이미지의 바이트. data:, 기기 파일(file:// 또는 절대 경로), 원격 주소를 받음. 실패하면 null.
+     * 원격 이미지는 사본을 남기고, 쿠키는 AI 사이트에만 보내며 리다이렉트마다 다시 계산함. 내부망 주소는 받지 않음
+     */
+    suspend fun imageBytes(ref: String, maxBytes: Long = 25_000_000L): ByteArray? {
+        if (ref.startsWith("data:", ignoreCase = true)) return withContext(Dispatchers.IO) { WebMediaStore.decodeDataUrl(ref, maxBytes) }
+        if (ref.startsWith("file://") || ref.startsWith("/")) {
+            val raw = ref.removePrefix("file://")
+            val path = runCatching { java.net.URLDecoder.decode(raw.replace("+", "%2B"), "UTF-8") }.getOrDefault(raw)
+            return fetchBytes(localUrl(path), useWebCookies = false, maxBytes = maxBytes)
+        }
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val store = com.mbta.app.terminal.DirectCliClient.contextOrNull()?.let { webMedia(it) }
+                store?.cached(ref) ?: remoteImage(ref, maxBytes)?.also { store?.cache(ref, it) }
+            }.getOrNull()
+        }
+    }
+
+    private val noRedirect by lazy { client.newBuilder().followRedirects(false).followSslRedirects(false).build() }
+
+    private fun remoteImage(start: String, maxBytes: Long): ByteArray? {
+        var url = start
+        repeat(5) {
+            if (com.mbta.app.model.WebMedia.isPrivateHost(url)) return null
+            val request = Request.Builder().url(url).header("User-Agent", UA)
+            if (com.mbta.app.model.WebMedia.sendsCookie(url)) {
+                CookieManager.getInstance().getCookie(url)?.let { request.header("Cookie", it) }
+            }
+            noRedirect.newCall(request.build()).execute().use { resp ->
+                if (resp.isRedirect) {
+                    url = resp.header("Location")?.let { resp.request.url.resolve(it)?.toString() } ?: return null
+                } else {
+                    val body = resp.body?.takeIf { resp.isSuccessful && it.contentLength() <= maxBytes } ?: return null
+                    // 로그인 화면 같은 HTML 을 이미지 사본으로 남기지 않음
+                    if (resp.header("Content-Type").orEmpty().startsWith("text/html")) return null
+                    return body.byteStream().use { readAtMost(it, maxBytes) }
+                }
+            }
+        }
+        return null
     }
 
     fun guessMime(name: String): String {

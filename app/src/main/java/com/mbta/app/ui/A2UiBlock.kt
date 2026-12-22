@@ -1,11 +1,7 @@
 package com.mbta.app.ui
 
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.media.MediaPlayer
-import android.net.Uri
-import android.util.Base64
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -23,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -78,7 +75,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -97,10 +93,6 @@ import com.mbta.app.chat.A2UiParser
 import com.mbta.app.chat.A2UiSurface
 import com.mbta.app.chat.A2UiValue
 import com.mbta.app.model.A2UiDensity
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import java.io.File
-import java.net.URL
 
 /**
  * A2UI (Agent-to-User Interface) v1.0 / v0.9 선언형 UI 블록의 네이티브 Jetpack Compose 렌더러.
@@ -713,82 +705,16 @@ private fun A2UiNode(
 
 @Composable
 private fun A2UiImageView(url: String, alt: String, fit: String, variant: String, fontScale: Float) {
-    var bitmap by remember(url) { mutableStateOf<Bitmap?>(null) }
-    var failed by remember(url) { mutableStateOf(false) }
-
-    LaunchedEffect(url) {
-        bitmap = null
-        failed = false
-        if (url.isBlank()) {
-            failed = true
-            return@LaunchedEffect
-        }
-        val loaded = withContext(Dispatchers.IO) {
-            runCatching {
-                when {
-                    url.startsWith("data:image", ignoreCase = true) && url.contains(",") -> {
-                        val bytes = Base64.decode(url.substringAfter(","), Base64.DEFAULT)
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                    }
-                    url.startsWith("file://") -> {
-                        BitmapFactory.decodeFile(Uri.parse(url).path)
-                    }
-                    url.startsWith("/") && File(url).exists() -> {
-                        BitmapFactory.decodeFile(url)
-                    }
-                    url.startsWith("http://") || url.startsWith("https://") -> {
-                        URL(url).openStream().use { BitmapFactory.decodeStream(it) }
-                    }
-                    else -> null
-                }
-            }.getOrNull()
-        }
-        bitmap = loaded
-        failed = loaded == null
-    }
-
-    val isAvatar = variant.equals("avatar", ignoreCase = true)
     val contentScale = when (fit.lowercase()) {
         "cover" -> ContentScale.Crop
         "fill" -> ContentScale.FillBounds
         else -> ContentScale.Fit
     }
-    val bmp = bitmap
-    when {
-        bmp != null -> {
-            val imgMod = if (isAvatar) {
-                Modifier.size(48.dp).clip(CircleShape)
-            } else {
-                Modifier.fillMaxWidth().height(180.dp).clip(RoundedCornerShape(8.dp))
-            }
-            Image(
-                bitmap = bmp.asImageBitmap(),
-                contentDescription = alt.ifBlank { "A2UI 이미지" },
-                contentScale = contentScale,
-                modifier = imgMod
-            )
-        }
-        failed -> {
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = if (alt.isNotBlank()) "🖼 $alt" else "🖼 이미지 불러오기 실패",
-                    fontSize = (11f * fontScale).sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(10.dp)
-                )
-            }
-        }
-        else -> {
-            Text(
-                text = "이미지 불러오는 중...",
-                fontSize = (11f * fontScale).sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+    // 불러오기·쿠키·축소·확대·실패 표시는 본문 이미지와 같은 규칙
+    if (variant.equals("avatar", ignoreCase = true)) {
+        InlineImage(url, alt, modifier = Modifier.size(48.dp).clip(CircleShape), contentScale = contentScale, fontScale = fontScale)
+    } else {
+        InlineImage(url, alt, modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp).clip(RoundedCornerShape(8.dp)), contentScale = contentScale, fontScale = fontScale)
     }
 }
 

@@ -1,5 +1,6 @@
 package com.mbta.app.chat
 
+import com.mbta.app.model.WebMedia
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -62,5 +63,18 @@ class MarkdownTest {
             Markdown.spans("앞 **굵게 `a_b`** [링크](https://a.com/x) [파일](file:///sdcard/a.txt)")
         )
         assertEquals(listOf(MdSpan("2 ** 3 ** 4")), Markdown.spans("2 ** 3 ** 4"))
+    }
+
+    @Test
+    fun imagesAndMediaBecomeBlocks() {
+        assertEquals(
+            listOf(
+                MdBlock.Paragraph("앞"),
+                MdBlock.Image("a", "https://x.test/a.png", null),
+                MdBlock.Paragraph("뒤"),
+                MdBlock.Media(WebMedia.Card(WebMedia.CardKind.WIDGET, "지도", "https://x.test/c"))
+            ),
+            Markdown.blocks("앞 ![a](https://x.test/a.png) 뒤\n\n[🧩 지도](https://x.test/c)")
+        )
     }
 }

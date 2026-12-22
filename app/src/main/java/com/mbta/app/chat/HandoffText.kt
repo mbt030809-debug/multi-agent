@@ -1,5 +1,6 @@
 package com.mbta.app.chat
 
+import com.mbta.app.model.WebMedia
 import com.mbta.app.agent.stripAskMarker
 import com.mbta.app.model.ChatMessage
 import com.mbta.app.model.HANDOFF_PROGRESS_PREFIX
@@ -48,7 +49,7 @@ object HandoffText {
         }
     }
 
-    private fun plain(content: String) = stripAttMarker(stripAskMarker(content))
+    private fun plain(content: String) = WebMedia.forPrompt(stripAttMarker(stripAskMarker(content)))
 
     /**
      * 이미 이전 대화 복사본(imp_)이 들어 있는 세션에서 다시 전달할 때,

@@ -1,5 +1,7 @@
 package com.mbta.app.chat
 
+import com.mbta.app.model.WebMedia
+
 /** 답변 본문(마크다운)의 블록. 코드 블록(```)은 화면에서 먼저 떼어낸 뒤 나머지를 해석 */
 sealed class MdBlock {
     data class Paragraph(val text: String) : MdBlock()
@@ -9,6 +11,10 @@ sealed class MdBlock {
     data class Quote(val text: String) : MdBlock()
     data class Table(val rows: List<List<String>>) : MdBlock()
     object Rule : MdBlock()
+    /** 본문 위치에 그리는 이미지. link 는 이미지를 감싼 원본 링크 */
+    data class Image(val alt: String, val ref: String, val link: String? = null) : MdBlock()
+    /** 영상·음성·위젯처럼 카드로 그리는 웹 요소 */
+    data class Media(val card: WebMedia.Card) : MdBlock()
     /** 따로 한 줄을 차지하는 수식 (LaTeX 원문) */
     data class Formula(val tex: String) : MdBlock()
 }
@@ -39,6 +45,9 @@ object Markdown {
             if (paragraph.isNotEmpty()) out.add(MdBlock.Paragraph(paragraph.joinToString("\n")))
             paragraph.clear()
         }
+        fun addImage(image: WebMedia.Image) {
+            out.add(MdBlock.Image(image.alt, image.ref, image.link))
+        }
         var i = 0
         // 바로 앞 줄이 목록 항목이면 들여쓴 다음 줄은 그 항목에 이어 붙임
         var afterItem = false
@@ -48,6 +57,8 @@ object Markdown {
             val item = listLine.matchEntire(line)
             val quote = quoteLine.matchEntire(line)
             val formula = formulaAt(lines, i)
+            val card = WebMedia.card(line)
+            val images = WebMedia.images(line)
             when {
                 formula != null -> {
                     flush()
@@ -79,9 +90,46 @@ object Markdown {
                         rows.add(cells(lines[i]))
                         i++
                     }
-                    out.add(MdBlock.Table(rows))
+                    // 칸 안의 이미지는 칸에 이름만 두고 표 아래에 그림
+                    val inCells = mutableListOf<WebMedia.Image>()
+                    val named = rows.map { row ->
+                        row.map { cell ->
+                            val found = WebMedia.images(cell)
+                            inCells.addAll(found)
+                            replaceImages(cell, found)
+                        }
+                    }
+                    out.add(MdBlock.Table(named))
+                    inCells.forEach(::addImage)
                     afterItem = false
                     continue
+                }
+                card != null -> {
+                    flush()
+                    out.add(MdBlock.Media(card))
+                    afterItem = false
+                }
+                // 목록·인용·제목 줄의 이미지는 글에는 이름만 두고 바로 아래에 그림
+                images.isNotEmpty() && (item != null || quote != null || head != null) -> {
+                    flush()
+                    val named = replaceImages(line, images)
+                    val inner = blocks(named)
+                    out.addAll(inner)
+                    images.forEach(::addImage)
+                    afterItem = inner.lastOrNull() is MdBlock.ListItem
+                }
+                images.isNotEmpty() -> {
+                    var last = 0
+                    for (image in images) {
+                        val before = line.substring(last, image.range.first)
+                        if (before.isNotBlank()) paragraph.add(before.trim())
+                        flush()
+                        addImage(image)
+                        last = image.range.last + 1
+                    }
+                    val rest = line.substring(last)
+                    if (rest.isNotBlank()) paragraph.add(rest.trim())
+                    afterItem = false
                 }
                 item != null -> {
                     flush()
@@ -101,7 +149,7 @@ object Markdown {
                     }
                     afterItem = false
                 }
-                afterItem && line.startsWith("  ") -> {
+                afterItem && line.startsWith("  ") && out.lastOrNull() is MdBlock.ListItem -> {
                     val last = out.last() as MdBlock.ListItem
                     out[out.lastIndex] = last.copy(text = last.text + "\n" + line.trim())
                 }
@@ -132,6 +180,12 @@ object Markdown {
             .removePrefix("\\[").removeSuffix("\\]").trim()
         // 한 줄에 수식이 여러 개면 문장으로 봄
         return if (tex.isEmpty() || tex.contains("\\]")) null else tex to end + 1
+    }
+
+    private fun replaceImages(text: String, images: List<WebMedia.Image>): String {
+        var out = text
+        for (image in images.asReversed()) out = out.replaceRange(image.range, "🖼 ${image.alt}".trim())
+        return out
     }
 
     private fun cells(line: String): List<String> =

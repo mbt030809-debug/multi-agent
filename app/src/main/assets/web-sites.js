@@ -162,7 +162,8 @@ function mbtaSite(kind) {
                     var body = bodies.length ? bodies[bodies.length - 1] : null;
                     if (body && needsRowText(body)) return rowText(body) || text;
                 }
-                return text;
+                // 이미지·미디어가 있으면 innerText 로는 사라짐
+                return el.querySelector && el.querySelector('img, video, audio, canvas, iframe') ? (rowText(el) || text) : text;
             },
             stopButton: function() {
                 return document.querySelector('button[aria-label*="Stop"], button[aria-label*="중지"], button[data-testid="stop-button"]');

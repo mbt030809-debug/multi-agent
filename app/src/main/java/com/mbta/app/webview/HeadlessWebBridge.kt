@@ -23,6 +23,8 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import com.mbta.app.model.ConnectionKind
+import com.mbta.app.model.WebMedia
+import com.mbta.app.network.FileDownloader
 import java.util.UUID
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CompletableDeferred
@@ -216,9 +218,15 @@ class HeadlessWebBridge(
         return WebTextCleaner.clean(raw)
     }
 
+    /** 답 글의 data: 이미지·첨부를 앱 저장소로 옮김 */
+    internal fun persistWebMedia(text: String): String =
+        WebMedia.persist(text) { FileDownloader.webMedia(context).saveDataUrl(it) }
+
     private inner class JsBridge {
         @JavascriptInterface
-        fun onChunk(requestId: String, text: String) {
+        fun onChunk(requestId: String, rawText: String) {
+            // 아직 기기에 옮기지 않은 이미지·첨부는 받는 중 표시
+            val text = if (requestId.startsWith("__")) rawText else WebMedia.pending(rawText)
             mainHandler.post {
                 // "__" 로 시작하는 내부 조회(사용량 등)는 호출마다 ID 가 달라 진행 시각을 남기지 않음 (쌓이지 않게)
                 if (!requestId.startsWith("__")) lastProgressAt[requestId] = System.currentTimeMillis()
@@ -227,7 +235,9 @@ class HeadlessWebBridge(
         }
 
         @JavascriptInterface
-        fun onDone(requestId: String, finalText: String) {
+        fun onDone(requestId: String, rawText: String) {
+            // data: 로 받은 이미지·첨부는 파일로 옮기고 글에는 경로만 남김 (화면 스레드 밖에서 저장)
+            val finalText = if (requestId.startsWith("__")) rawText else persistWebMedia(rawText)
             mainHandler.post {
                 log("onDone req=$requestId len=${finalText.length}")
                 lastProgressAt.remove(requestId)

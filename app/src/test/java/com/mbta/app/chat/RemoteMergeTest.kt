@@ -178,4 +178,12 @@ class RemoteMergeTest {
         assertEquals(initialReply.content, completed?.get(1)?.content)
         assertEquals("CI 통과했습니다!", completed?.get(2)?.content)
     }
+
+    @Test
+    fun imageAddressChangeIsStillTheSameReply() {
+        val local = listOf(user("하나"), ai("그림 ![a](file:///w/1.png)"))
+        val merged = RemoteMerge.merge(local, listOf(user("하나"), ai("그림 ![a](https://x.test/1.png?sig=2)")).map { logged(it) })
+
+        assertNull(merged)
+    }
 }

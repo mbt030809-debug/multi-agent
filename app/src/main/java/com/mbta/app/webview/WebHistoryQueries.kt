@@ -88,7 +88,7 @@ internal fun HeadlessWebBridge.parseFetchedMessages(json: String, agentName: Str
         val arr = org.json.JSONArray(json)
         for (i in 0 until arr.length()) {
             val obj = arr.getJSONObject(i)
-            val content = obj.optString("content").trim()
+            val content = persistWebMedia(obj.optString("content")).trim()
             if (content.isBlank()) continue
             val role = if (obj.optString("role") == "user") com.mbta.app.model.MessageRole.USER else com.mbta.app.model.MessageRole.ASSISTANT
             list.add(
@@ -152,7 +152,10 @@ internal fun HeadlessWebBridge.fetchWebSessionMessagesImpl(
                 $ROW_TEXT_JS
                 $siteJs
                 var out = mbtaSite('${kind.name}').messages();
-                return JSON.stringify(out.slice(-40));
+                var json = inlineCachedMedia(JSON.stringify(out.slice(-40)));
+                // 이미지를 받는 중이면 화면이 그대로여도 다음 확인에서 다시 읽음
+                if (mediaKeys(json).length) window.__mbtaPollSize = -1;
+                return json;
             } catch(e) { return '[]'; }
         })();
     """.trimIndent()
@@ -197,7 +200,7 @@ internal fun HeadlessWebBridge.fetchWebSessionMessagesImpl(
                 for (i in 0 until arr.length()) {
                     val obj = arr.getJSONObject(i)
                     val roleStr = obj.optString("role")
-                    val content = obj.optString("content").trim()
+                    val content = persistWebMedia(obj.optString("content")).trim()
                     if (content.isBlank()) continue
                     val role = if (roleStr == "user") com.mbta.app.model.MessageRole.USER else com.mbta.app.model.MessageRole.ASSISTANT
                     list.add(
@@ -210,8 +213,15 @@ internal fun HeadlessWebBridge.fetchWebSessionMessagesImpl(
                     )
                 }
             } catch (_: Exception) {}
+            // 아직 기기로 옮기는 중인 이미지가 있으면 조금 더 기다림
+            val loadingMedia = raw.orEmpty().contains("(mbta-media:")
+            if (loadingMedia && !passive && attempt < 16) {
+                mainHandler.postDelayed({ attemptFetch(attempt + 1) }, 700L)
+                return@evaluateJavascript
+            }
+            // 보는 중 확인은 다 받은 다음 번에 반영
             if (passive) {
-                onResult(list)
+                onResult(if (loadingMedia) emptyList() else list)
                 return@evaluateJavascript
             }
             val tailSig = list.lastOrNull()?.content.orEmpty()

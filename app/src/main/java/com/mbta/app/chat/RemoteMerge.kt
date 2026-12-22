@@ -1,5 +1,6 @@
 package com.mbta.app.chat
 
+import com.mbta.app.model.WebMedia
 import com.mbta.app.model.InterruptedMessages
 import com.mbta.app.agent.stripAskMarker
 import com.mbta.app.model.ChatMessage
@@ -89,7 +90,7 @@ object RemoteMerge {
 
     /** 읽는 방식에 따라 기호·줄바꿈이 달라서 글자와 숫자만 비교 */
     private fun key(content: String): String {
-        val text = stripAttMarker(stripAskMarker(bodyForCompare(content))).lowercase()
+        val text = WebMedia.compareKey(stripAttMarker(stripAskMarker(bodyForCompare(content)))).lowercase()
         return text.filter { it.isLetterOrDigit() }.ifEmpty { text.filterNot { it.isWhitespace() } }
     }
 

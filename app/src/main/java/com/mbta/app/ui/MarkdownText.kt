@@ -36,6 +36,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mbta.app.chat.Markdown
 import com.mbta.app.chat.MdBlock
+import com.mbta.app.model.WebMedia
+import com.mbta.app.data.AppPrefs
+import androidx.compose.ui.platform.LocalContext
 
 /** 답변 요소별 글자색 (일반 글은 테마의 기본 글씨색) */
 private data class MarkdownColors(
@@ -193,6 +196,14 @@ internal fun MarkdownText(text: String, fontScale: Float) {
                     }
                 }
                 MdBlock.Rule -> HorizontalDivider(color = line)
+                is MdBlock.Image -> InlineImage(block.ref, block.alt, block.link)
+                is MdBlock.Media -> {
+                    if (AppPrefs.isA2UiRenderEnabled(LocalContext.current)) {
+                        A2UiBlock(WebMedia.a2ui(block.card), fontScale = fontScale, onAction = {})
+                    } else {
+                        Line("${block.card.title} ${block.card.url}".trim(), size, colors.link)
+                    }
+                }
             }
         }
     }

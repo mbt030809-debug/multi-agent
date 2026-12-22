@@ -1,5 +1,6 @@
 package com.mbta.app.chat
 
+import com.mbta.app.model.WebMedia
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.ChatMessage
 import com.mbta.app.model.IMPORTED_ID_PREFIX
@@ -134,7 +135,7 @@ object ContextCompaction {
         val transcript = buildString {
             for (m in older) {
                 val tag = if (m.role == MessageRole.USER) "User" else (m.agentName.ifBlank { "Assistant" })
-                val chunk = "[$tag]: ${m.content.trim()}\n\n"
+                val chunk = "[$tag]: ${WebMedia.forPrompt(m.content.trim())}\n\n"
                 if (length + chunk.length > maxInputChars) {
                     append("...(이하 생략)\n")
                     break

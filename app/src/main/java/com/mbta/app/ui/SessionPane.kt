@@ -217,7 +217,8 @@ internal fun extractFileRefs(text: String): List<FileRef> {
     val out = LinkedHashMap<String, FileRef>()
     val localFileNames = mutableSetOf<String>()
     val localhostUrlNames = mutableSetOf<String>()
-    val noCode = text.replace(codeFenceRegex, " ")
+    // 본문에 이미 이미지로 그린 주소는 파일 카드를 만들지 않음
+    val noCode = com.mbta.app.model.WebMedia.withoutImages(text.replace(codeFenceRegex, " "))
 
     fun addLocal(path: String) {
         val canon = canonicalLocalPath(path)
@@ -2409,7 +2410,8 @@ private fun FileRefCard(ref: FileRef, fromWeb: Boolean, ctx: android.content.Con
             }
             if (!exists) return
             val scope = androidx.compose.runtime.rememberCoroutineScope()
-            val isImage = Regex("\\.(png|jpe?g|gif|webp)$", RegexOption.IGNORE_CASE).containsMatchIn(ref.name)
+            val isImage = Regex("\\.(png|jpe?g|gif|webp)$", RegexOption.IGNORE_CASE).containsMatchIn(ref.name) ||
+                Regex("\\.(png|jpe?g|gif|webp)$", RegexOption.IGNORE_CASE).containsMatchIn((ref.url ?: ref.path).orEmpty().substringBefore('?'))
             var previewBytes by remember(ref.url, ref.path) { mutableStateOf<ByteArray?>(null) }
             var showZoom by remember(ref.url, ref.path) { mutableStateOf(false) }
             if (isImage) {
@@ -3010,6 +3012,8 @@ private fun FormattedMessageContent(text: String, isCli: Boolean, fontScale: Flo
                     fontFamily = FontFamily.Monospace,
                     color = MaterialTheme.colorScheme.onSurface
                 )
+                // 글은 그대로 두고, 적힌 이미지만 아래에 그림
+                body.lines().flatMap { com.mbta.app.model.WebMedia.images(it) }.forEach { InlineImage(it.ref, it.alt, it.link) }
             } else if (!isCode) {
                 MarkdownText(body, fontScale)
             } else if (com.mbta.app.chat.A2UiParser.isA2UiBlock(lang, body) && com.mbta.app.data.AppPrefs.isA2UiRenderEnabled(LocalContext.current)) {

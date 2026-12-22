@@ -288,7 +288,7 @@ internal fun buildAutomationJs(siteJs: String, reqId: String, kindName: String, 
                     var a = assts[ai];
                     if (lastUser && !(lastUser.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
                     // 화면 낭독용 숨은 머리말("Claude 응답:") 제거, 똑같은 블록은 한 번만
-                    var t = (a.innerText || '').trim().replace(/^Claude\s*(응답|said|responded)\s*[:：]\s*/i, '');
+                    var t = (hasMedia(a) ? rowText(a) : (a.innerText || '').trim()).replace(/^Claude\s*(응답|said|responded)\s*[:：]\s*/i, '');
                     if (t && parts.indexOf(t) < 0) parts.push(t);
                     // 파일 카드/다운로드 링크는 글자만으로는 안 보이므로 [📎 이름](주소) 줄로 덧붙임 (앱이 다운로드 버튼으로 표시)
                     var ls = a.querySelectorAll('a[href]');
@@ -612,7 +612,7 @@ internal fun buildAutomationJs(siteJs: String, reqId: String, kindName: String, 
                         function send(t) {
                             if (sent) return;
                             sent = true;
-                            if (window.MbtABridge) window.MbtABridge.onDone(reqId, t || screenText);
+                            inlineMedia(t || screenText, function(full) { if (window.MbtABridge) window.MbtABridge.onDone(reqId, full); });
                         }
                         var sm = /\/code\/(session_[A-Za-z0-9]+)/.exec(location.pathname || '');
                         if (!isCodeWeb || !sm) { send(''); return; }
@@ -670,7 +670,7 @@ internal fun buildAutomationJs(siteJs: String, reqId: String, kindName: String, 
                             stopWatch();
                             if (lastText) {
                                 var doneText = isCodeWeb ? lastText + '\n\n(⚠️ 응답 대기 시간 초과 — 일부만 수신되었을 수 있음)' : lastText;
-                                window.MbtABridge.onDone(reqId, doneText);
+                                inlineMedia(doneText, function(full) { window.MbtABridge.onDone(reqId, full); });
                             } else {
                                 window.MbtABridge.onError(reqId, 'TIMEOUT', '응답 시간이 초과되었습니다. [전송 진단 ' + sendDiag() + ']');
                             }
@@ -884,6 +884,15 @@ internal const val CODE_LOG_JS = """
         for (var i = 0; i < blocks.length; i++) {
             if (blocks[i] && blocks[i].type === 'tool_result') return null;
             if (blocks[i] && blocks[i].type === 'text' && blocks[i].text) texts.push(blocks[i].text);
+            // 답에 든 이미지·문서 블록 (도구 결과는 답이 아니라 뺌)
+            if (blocks[i] && e.type === 'assistant' && (blocks[i].type === 'image' || blocks[i].type === 'document')) {
+                var src = blocks[i].source || {};
+                var ref = src.type === 'base64' && src.data ? 'data:' + src.media_type + ';base64,' + src.data
+                    : (/^https?:\/\/[^\s()]+$/.test(src.url || '') ? src.url : '');
+                if (!ref) texts.push('[⚠️ 표시하지 못한 요소: ' + blocks[i].type + ' — 웹에서 보기]');
+                else if (blocks[i].type === 'image') texts.push('![이미지](' + ref + ')');
+                else texts.push('[📎 ' + String(blocks[i].title || '문서').replace(/[\[\]\n]+/g, ' ') + '](' + ref + ')');
+            }
         }
         var text = texts.join('\n').trim();
         if (!text) return null;
@@ -1065,10 +1074,202 @@ internal const val ROW_TEXT_JS = """
     function hasClass(node, name) {
         return !!(node.classList && node.classList.contains(name));
     }
+    // ── 이미지·미디어: 글로 읽히지 않는 것도 마크다운 표시로 남김 (web-media-v1) ──
+    var MEDIA_SELECTOR = 'img, video, audio, canvas, svg, iframe, object, embed';
+    var MEDIA_MAX_ITEMS = 20, MEDIA_MAX_BYTES = 25000000;
+    function mediaStore() { return window.__mbtaMedia || (window.__mbtaMedia = { byKey: {}, bySrc: {}, data: {}, loading: {}, n: 0 }); }
+    // 기기에 옮겨야 하는 것(data:, blob:, canvas, svg)은 답이 끝날 때까지 짧은 이름으로 둠. 같은 것은 늘 같은 이름
+    function mediaKey(source) {
+        var store = mediaStore();
+        var key = typeof source === 'string' ? store.bySrc[source] : source.__mbtaKey;
+        if (!key) {
+            key = 'm' + (++store.n);
+            if (typeof source === 'string') store.bySrc[source] = key; else source.__mbtaKey = key;
+        }
+        store.byKey[key] = source;
+        return 'mbta-media:' + key;
+    }
+    function encodeRef(url) {
+        return String(url).replace(/[\s()<>|\[\]]/g, function(c) {
+            return c === '(' ? '%28' : (c === ')' ? '%29' : encodeURIComponent(c));
+        });
+    }
+    function mediaLabel(text) { return String(text || '').replace(/[\[\]\n\r|\u0001\u0002\u0003]+/g, ' ').trim().slice(0, 200); }
+    function mediaAttr(node, name) { return (node.getAttribute && node.getAttribute(name)) || ''; }
+    function mediaRef(src) {
+        if (/^(data|blob):/i.test(src)) return mediaKey(src);
+        if (!/^https?:/i.test(src)) {
+            try { src = new URL(src, location.href).href; } catch (e) { return null; }
+        }
+        return /^https?:\/\//i.test(src) ? encodeRef(src) : null;
+    }
+    function mediaSrc(node) {
+        var src = node.currentSrc || node.src || mediaAttr(node, 'src');
+        var lazy = mediaAttr(node, 'data-src');
+        // 지연 로딩: 진짜 주소는 data-src 에 있고 src 는 작은 자리 그림
+        if (lazy && (!src || (/^data:/i.test(src) && src.length < 200))) return lazy;
+        return src ? String(src) : '';
+    }
+    // 화면에 보이는 긴 변. 알 수 없으면 0
+    function mediaSide(node) {
+        var declared = Math.max(parseInt(mediaAttr(node, 'width'), 10) || 0, parseInt(mediaAttr(node, 'height'), 10) || 0);
+        // 아직 로드되지 않은 이미지의 자리 크기는 믿지 않음
+        if (node.complete === false || node.naturalWidth === 0) return declared;
+        var rect = null;
+        try { rect = node.getBoundingClientRect(); } catch (e) {}
+        var shown = rect ? Math.max(rect.width || 0, rect.height || 0) : 0;
+        return shown || declared || node.naturalWidth || 0;
+    }
+    // 아이콘·아바타·파비콘
+    function isDecoration(node) {
+        if (mediaAttr(node, 'role') === 'presentation') return true;
+        for (var p = node, i = 0; p && i < 4; p = p.parentElement, i++) {
+            if (mediaAttr(p, 'aria-hidden') === 'true') return true;
+        }
+        return /avatar|favicon/i.test(mediaAttr(node, 'class') + ' ' + mediaAttr(node, 'src') + ' ' + mediaAttr(node, 'data-testid'));
+    }
+    function pageLink() {
+        try { return /^https?:/.test(location.href) ? encodeRef(location.href) : ''; } catch (e) { return ''; }
+    }
+    function webNotice(mark, title) {
+        var url = pageLink();
+        return '\u0001[' + mark + ' ' + title + ' — 웹에서 보기]' + (url ? '(' + url + ')' : '') + '\u0001';
+    }
+    // 미디어 요소면 앱에 넘길 글(뺄 것이면 ''), 아니면 null
+    function mediaText(node, tag) {
+        var side, ref, src, label;
+        if (tag === 'img') {
+            if (isDecoration(node)) return '';
+            var alt = mediaLabel(mediaAttr(node, 'alt'));
+            side = mediaSide(node);
+            if (side && side < 48) {
+                if (!alt) return '';
+                if (alt.length <= 8) return alt; // 그림 문자
+            }
+            src = mediaSrc(node);
+            if (!src) return alt ? webNotice('⚠️', '표시하지 못한 이미지: ' + alt) : '';
+            ref = mediaRef(src);
+            return ref ? '\u0001![' + alt + '](' + ref + ')\u0001' : webNotice('⚠️', '표시하지 못한 이미지');
+        }
+        if (tag === 'video' || tag === 'audio') {
+            var kind = tag === 'video' ? '동영상' : '음성';
+            src = mediaSrc(node);
+            if (!src && node.querySelector) { var source = node.querySelector('source'); if (source) src = mediaSrc(source); }
+            label = mediaLabel(mediaAttr(node, 'aria-label') || mediaAttr(node, 'title')) || kind;
+            if (/^https?:\/\//i.test(src)) return '\u0001[▶ ' + label + '](' + encodeRef(src) + ')\u0001';
+            var poster = mediaAttr(node, 'poster');
+            return (/^https?:\/\//i.test(poster) ? '\u0001![' + label + '](' + encodeRef(poster) + ')\u0001' : '') + webNotice('⚠️', '표시하지 못한 요소: ' + kind);
+        }
+        if (tag === 'canvas') {
+            side = mediaSide(node);
+            if (isDecoration(node) || (side && side < 96)) return '';
+            return '\u0001![' + (mediaLabel(mediaAttr(node, 'aria-label')) || '차트') + '](' + mediaKey(node) + ')\u0001';
+        }
+        if (tag === 'svg') {
+            // 크기를 모르는 svg 는 아이콘으로 봄
+            if (isDecoration(node) || mediaSide(node) < 96) return '';
+            return '\u0001![' + (mediaLabel(mediaAttr(node, 'aria-label')) || '도표') + '](' + mediaKey(node) + ')\u0001';
+        }
+        if (tag === 'iframe' || tag === 'object' || tag === 'embed') {
+            side = mediaSide(node);
+            if (side && side < 48) return '';
+            label = mediaLabel(mediaAttr(node, 'title') || mediaAttr(node, 'aria-label'));
+            return tag === 'iframe' ? webNotice('🧩', label || '위젯') : webNotice('⚠️', '표시하지 못한 요소: ' + (label || '삽입 객체'));
+        }
+        return null;
+    }
+    // 버튼·본문 밖에서는 아이콘일 수 있어 큰 것(또는 크기를 모르는 것)만 꺼냄
+    function bigMedia(node) {
+        var tag = (node.tagName || '').toLowerCase();
+        var side = mediaSide(node);
+        if (side && side < 96) return '';
+        return mediaText(node, tag) || '';
+    }
+    function hasMedia(node) { return !!(node.querySelector && node.querySelector('img, video, audio, canvas, iframe')); }
+    function toDataUrl(source, done) {
+        var finished = false;
+        function finish(value) { if (finished) return; finished = true; done(value && value.length <= MEDIA_MAX_BYTES * 4 / 3 + 100 ? value : null); }
+        // 앱은 SVG 를 그리지 못하므로 PNG 로 바꿈
+        function raster(url, width, height) {
+            try {
+                var img = new Image();
+                img.onload = function() {
+                    try {
+                        var canvas = document.createElement('canvas');
+                        canvas.width = (width || img.width || 600) * 2;
+                        canvas.height = (height || img.height || 400) * 2;
+                        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+                        finish(canvas.toDataURL('image/png'));
+                    } catch (e) { finish(null); }
+                };
+                img.onerror = function() { finish(null); };
+                img.src = url;
+            } catch (e) { finish(null); }
+        }
+        try {
+            if (!source) { finish(null); return; }
+            if (typeof source !== 'string') {
+                if ((source.tagName || '').toLowerCase() === 'canvas') { finish(source.toDataURL('image/png')); return; }
+                var rect = source.getBoundingClientRect();
+                raster('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(new XMLSerializer().serializeToString(source)), rect.width, rect.height);
+                return;
+            }
+            if (/^data:image\/svg/i.test(source)) { raster(source); return; }
+            if (/^data:[^,]*;base64,/i.test(source)) { finish(source); return; }
+            fetch(source).then(function(r) { return r.blob(); }).then(function(blob) {
+                if (blob.size > MEDIA_MAX_BYTES) { finish(null); return; }
+                var reader = new FileReader();
+                reader.onload = function() {
+                    var url = String(reader.result);
+                    if (/^data:image\/svg/i.test(url)) raster(url); else finish(url);
+                };
+                reader.onerror = function() { finish(null); };
+                reader.readAsDataURL(blob);
+            }).catch(function() { finish(null); });
+        } catch (e) { finish(null); }
+    }
+    function mediaKeys(text) {
+        var keys = [], re = /mbta-media:(m\d+)/g, m;
+        while ((m = re.exec(text))) if (keys.indexOf(m[1]) < 0) keys.push(m[1]);
+        return keys.slice(0, MEDIA_MAX_ITEMS);
+    }
+    function loadMedia(key, done) {
+        var store = mediaStore();
+        if (key in store.data) { done(); return; }
+        (store.loading[key] || (store.loading[key] = [])).push(done);
+        if (store.loading[key].length > 1) return;
+        toDataUrl(store.byKey[key], function(data) {
+            store.data[key] = data || false;
+            var waiting = store.loading[key];
+            delete store.loading[key];
+            waiting.forEach(function(f) { f(); });
+        });
+    }
+    // 받아 둔 것을 글에 넣음. 실패한 것은 failed 로 바꿔 앱이 안내 글로 남기게 함
+    function fillMedia(text) {
+        var data = mediaStore().data;
+        mediaKeys(text).forEach(function(key) {
+            if (key in data) text = text.split('(mbta-media:' + key + ')').join('(' + (data[key] || 'mbta-media:failed') + ')');
+        });
+        return text;
+    }
+    // 답이 끝났을 때: 옮길 것을 data 주소로 바꾼 글을 done 에 넘김. 옮길 것이 없으면 바로 넘김
+    function inlineMedia(text, done) {
+        var keys = mediaKeys(text), left = keys.length, finished = false;
+        function finish() { if (finished) return; finished = true; done(fillMedia(text)); }
+        if (!left) { done(text); return; }
+        setTimeout(finish, 15000);
+        keys.forEach(function(key) { loadMedia(key, function() { if (--left === 0) finish(); }); });
+    }
+    // 화면 다시 읽기(기다릴 수 없음): 받아 둔 것은 넣고, 나머지는 받기 시작해 다음 읽기에서 넣음
+    function inlineCachedMedia(text) {
+        mediaKeys(text).forEach(function(key) { loadMedia(key, function() {}); });
+        return fillMedia(text);
+    }
     // innerText 로는 빠지거나 깨지는 것이 있는 답
     function needsRowText(node) {
         // pre: 코드 블록(특히 a2ui)을 ``` 로 감싸 읽어야 앱이 코드·A2UI 로 그림
-        return !!(node.querySelector && node.querySelector('ol, ul, h1, h2, h3, h4, table, blockquote, strong, b, a[href], .katex, math, [data-math], pre'));
+        return !!(node.querySelector && node.querySelector('ol, ul, h1, h2, h3, h4, table, blockquote, strong, b, a[href], .katex, math, [data-math], pre, ' + MEDIA_SELECTOR));
     }
     function rowWalk(node, out, inPre) {
         if (node.nodeType === 3) {
@@ -1087,7 +1288,7 @@ internal const val ROW_TEXT_JS = """
                 for (var ci = 0; ci < cells.length; ci++) {
                     var cell = cells[ci];
                     // 수식·링크가 있는 칸은 본문처럼 읽음
-                    var cellText = cell.querySelector && cell.querySelector('a[href], .katex, math, [data-math]')
+                    var cellText = cell.querySelector && cell.querySelector('a[href], .katex, math, [data-math], ' + MEDIA_SELECTOR)
                         ? innerOf(cell, false).replace(/[\u0001\u0002\u0003\n]+/g, ' ') : (cell.textContent || '');
                     // 수식의 | 는 표 칸 구분과 겹치지 않게 같은 뜻의 명령으로 바꿈
                     cellText = asInlineFormula(cellText).replace(/\\\([\s\S]*?\\\)/g, function(m) { return m.replace(/\\\|/g, '\\Vert ').replace(/\|/g, '\\vert '); });
@@ -1099,12 +1300,11 @@ internal const val ROW_TEXT_JS = """
             out.push('\u0002' + lines.join('\n') + '\u0002');
             return;
         }
-        if (tag === 'script' || tag === 'style' || tag === 'svg' || tag === 'button' || tag === 'noscript') return;
+        if (tag === 'script' || tag === 'style' || tag === 'noscript') return;
         var tid = node.getAttribute ? node.getAttribute('data-testid') : null;
         if (tid && ROW_SKIP_TESTIDS[tid]) return;
         // 질문 카드는 답변 글이 아님
         if (node.getAttribute && node.getAttribute('data-question-card-slot') !== null) return;
-        if (node.getAttribute && node.getAttribute('role') === 'button') return;
         // Claude Code 웹: 진행 중인 단계 표시(TurnStatus, 이름·반짝이 복제본·경과 시간)는 답이 아님. 끝난 단계는 이름을 남김
         if (node.getAttribute && node.getAttribute('data-cds') === 'TurnStatus' && node.getAttribute('data-state') !== 'done') return;
         // 반짝이 효과용 복제 글과 단계 표시의 낭독용 알림은 같은 글이 두 번 읽힘
@@ -1115,6 +1315,14 @@ internal const val ROW_TEXT_JS = """
         try { st = window.getComputedStyle(node); } catch (e) {}
         if (st && (st.display === 'none' || st.visibility === 'hidden')) return;
         if (tag === 'br') { out.push('\n'); return; }
+        // 버튼 글자는 답이 아니지만 그 안의 큰 이미지(생성 이미지 등)는 답임
+        if (tag === 'button' || (node.getAttribute && node.getAttribute('role') === 'button')) {
+            var inner = node.querySelectorAll ? node.querySelectorAll('img, video, canvas') : [];
+            for (var bi = 0; bi < inner.length; bi++) out.push(bigMedia(inner[bi]));
+            return;
+        }
+        var media = mediaText(node, tag);
+        if (media !== null) { out.push(media); return; }
         var formula = formulaText(node, tag);
         if (formula !== null) {
             out.push(formula);
@@ -1152,9 +1360,25 @@ internal const val ROW_TEXT_JS = """
             }
             var wrap = (tag === 'strong' || tag === 'b') ? '**' : (tag === 'code' ? '`' : '');
             var href = tag === 'a' ? String(node.getAttribute('href') || '') : '';
+            // 페이지 안에서만 열리는 첨부는 기기로 옮김
+            if (tag === 'a' && (/^(blob|sandbox):/i.test(href) || (/^data:/i.test(href) && node.getAttribute('download') !== null))) {
+                var fileName = mediaLabel(node.getAttribute('download') || trimBreaks(innerOf(node, false)).split(/[\u0001\u0002\n]/)[0]) || '파일';
+                out.push(/^sandbox:/i.test(href) ? webNotice('⚠️', '표시하지 못한 첨부: ' + fileName) : '\u0001[📎 ' + fileName + '](' + mediaKey(href) + ')\u0001');
+                return;
+            }
             if (wrap || /^https?:\/\/[^)\s]+$/.test(href)) {
                 var raw = innerOf(node, false);
                 var word = raw.trim();
+                // 이미지를 감싼 링크: 이미지와 링크를 함께 남김
+                if (href && /!\[[^\]]*\]\(/.test(raw)) {
+                    var target = encodeRef(href), only = trimBreaks(raw);
+                    if (/^!\[[^\]]*\]\([^)]*\)$/.test(only)) {
+                        out.push(only.indexOf('](' + target + ')') >= 0 ? raw : '\u0001[' + only + '](' + target + ')\u0001');
+                    } else {
+                        out.push(raw, '\u0001[원본](' + target + ')\u0001');
+                    }
+                    return;
+                }
                 // 여러 줄이거나 안에 코드 블록이 있으면 기호를 붙이지 않음
                 if (word && !/[\u0001\u0002\n]/.test(word) && !(wrap === '`' && word.indexOf('`') >= 0)) {
                     if (wrap) out.push(raw.replace(word, function() { return wrap + word + wrap; }));
@@ -1266,7 +1490,18 @@ internal const val ROW_TEXT_JS = """
         if (!blocks.length) {
             return message.getAttribute('data-is-streaming') === 'true' ? '' : rowText(message);
         }
-        return blocks.map(rowText).filter(function(t) { return t; }).join('\n\n');
+        var texts = blocks.map(rowText);
+        // 본문 영역 밖에 붙는 생성 이미지·파일 미리보기
+        var outside = Array.prototype.slice.call(message.querySelectorAll(MEDIA_SELECTOR));
+        for (var i = 0; i < outside.length; i++) {
+            var skip = false;
+            for (var q = outside[i]; q && q !== message; q = q.parentElement) {
+                var testId = mediaAttr(q, 'data-testid');
+                if (blocks.indexOf(q) >= 0 || (testId && ROW_SKIP_TESTIDS[testId])) { skip = true; break; }
+            }
+            if (!skip) texts.push(finishText(bigMedia(outside[i])));
+        }
+        return texts.filter(function(t) { return t; }).join('\n\n');
     }
 """
 
