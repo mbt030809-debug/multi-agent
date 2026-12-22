@@ -273,12 +273,10 @@ class ChatRunner(
             return
         }
         state.webQuestionMap.remove(sessionId)
-        val queued = queueOf(sessionId)
         val session = repo.sessions.find { it.id == sessionId } ?: return
         val conn = env.enabledConnections().find { it.id == session.connectionId } ?: return
-        if (queued.isEmpty() || state.sendingMap[sessionId] == true) return
-        setQueue(sessionId, queued.drop(1))
-        sendInternal(session, conn, queued.first(), afterQueue = false)
+        if (queueOf(sessionId).isEmpty() || state.sendingMap[sessionId] == true || env.isOrchBusy(sessionId)) return
+        sendNextInQueue(sessionId, conn)
     }
 
     private fun sendGeneral(caller: AgentSession, conn: AiConnection, textRaw: String, text: String) {
@@ -498,13 +496,9 @@ class ChatRunner(
         }
 
         fun sendNextQueued() {
-            val queued = queueOf(session.id)
             // 질문이 떠 있으면 보관한 순서 그대로 두고 질문이 끝난 뒤에 보냄
-            if (queued.isEmpty() || state.webQuestionMap[session.id] != null) return
-            val nextPrompt = queued.first()
-            setQueue(session.id, queued.drop(1))
-            val latestSess = repo.sessions.find { it.id == session.id }
-            if (latestSess != null) sendInternal(latestSess, selectedConn(session.id, conn), nextPrompt, afterQueue = false)
+            if (state.webQuestionMap[session.id] != null) return
+            sendNextInQueue(session.id, conn)
         }
 
         /** 답을 받는 사이 세션의 AI 를 바꿨는지. 바꿨으면 옛 AI 의 대화 주소·ID 를 저장하지 않고 다시 읽기도 하지 않음 */
@@ -716,7 +710,7 @@ class ChatRunner(
                 // 보내지 않았으므로 방금 넣은 말풍선을 빼고 글은 대기열 맨 앞에 둠
                 val added = setOf(userMsg.id, placeholderId)
                 repo.update { list -> list.map { s -> if (s.id != session.id) s else s.copy(messages = s.messages.filterNot { it.id in added }) } }
-                setQueue(session.id, listOf(textRaw.trim()) + queueOf(session.id))
+                prependQueue(session.id, textRaw, forOrch = false)
                 state.sendingMap[session.id] = false
                 state.activeJobs.remove(session.id)
                 return@launch
@@ -936,14 +930,17 @@ class ChatRunner(
     fun sendQueuedNow(session: AgentSession, conn: AiConnection, idx: Int) {
         val cur = queueOf(session.id)
         val msg = cur.getOrNull(idx) ?: return
+        val flags = queueFlagsOf(session.id, cur.size)
+        val forOrch = flags.getOrNull(idx) == true
+        state.queuedOrchFlags[session.id] = flags.filterIndexed { i, _ -> i != idx }
         setQueue(session.id, cur.filterIndexed { i, _ -> i != idx })
         if (state.sendingMap[session.id] != true) {
-            sendInternal(repo.sessions.find { it.id == session.id } ?: session, selectedConn(session.id, conn), msg, afterQueue = false)
+            sendInternal(repo.sessions.find { it.id == session.id } ?: session, selectedConn(session.id, conn), msg, afterQueue = false, directMain = !forOrch)
             return
         }
         val lock = state.sendNowLocks.getOrPut(session.id) { Mutex() }
         // 바로 보낼 항목을 이어서 보내므로 대기열 자동 처리는 하지 않음
-        scope.launch { lock.withLock { replaceAndSend(session.id, conn, msg, directMain = true) } }
+        scope.launch { lock.withLock { replaceAndSend(session.id, conn, msg, directMain = !forOrch) } }
     }
 
     /** 일반 세션 대화가 끝나면 세션 전체의 요청 흐름으로 짧은 역할명(예: UI 수정)을 정함 */
