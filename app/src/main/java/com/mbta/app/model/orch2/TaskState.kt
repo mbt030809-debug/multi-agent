@@ -10,8 +10,8 @@ enum class TaskState { QUEUED, RUNNING, WAITING_USER, WAITING_APPROVAL, RETRYING
 /** 재시도 가능한 최대 attempts. retrying 에 들어갈 때마다 +1, 이 값을 넘으면 failed */
 const val MAX_ATTEMPTS = 2
 
-/** 작업 하나의 토큰 예산 기본값 (설정으로 바뀔 수 있음) */
-const val DEFAULT_TASK_BUDGET_TOKENS = 2_000_000L
+/** 작업 하나의 토큰 예산 기본값 (프롬프트 캐시 읽기 포함 다회 도구 호출을 수용하도록 1,000만 토큰) */
+const val DEFAULT_TASK_BUDGET_TOKENS = 10_000_000L
 
 /** 작업 상태 한 칸. 모든 값은 이벤트 재생으로만 바뀐다 */
 @Serializable

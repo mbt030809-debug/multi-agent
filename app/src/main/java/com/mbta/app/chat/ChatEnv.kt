@@ -67,4 +67,6 @@ interface ChatEnv {
     suspend fun wikiRecord(record: WikiLookup.Record): String = ""
     /** 오케 v2 진입점. null 이면 기존 경로만 쓴다 (기본) */
     fun orchV2(): com.mbta.app.chat.v2.OrchV2Entry? = null
+    /** 해당 세션에서 오케 v2(메인·머지·워커)가 현재 실행 중인지. 일반 전송과의 상호 대기열 판정에 씀 */
+    fun isOrchBusy(sessionId: String): Boolean = false
 }

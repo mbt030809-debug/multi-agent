@@ -62,6 +62,8 @@ class ChatRunState {
     val compactingSince = mutableStateMapOf<String, Long>()
     /** 세션별 대기열 (전송 중에 들어온 메시지) */
     val queuedPromptsMap = mutableStateMapOf<String, List<String>>()
+    /** 대기열 각 항목이 오케 보내기(true)인지 일반 보내기(false)인지 */
+    internal val queuedOrchFlags = mutableMapOf<String, List<Boolean>>()
     /** 세션별 진행 중인 전송 작업 */
     val activeJobs = mutableStateMapOf<String, Job>()
     /** 서브 실행 작업 (실행 id 별) */
@@ -79,6 +81,7 @@ class ChatRunState {
         activeJobs.remove(id)?.cancel()
         sendingMap.remove(id)
         queuedPromptsMap.remove(id)
+        queuedOrchFlags.remove(id)
         webQuestionMap.remove(id)
         webActivityMap.remove(id)
         unreadDoneSessions.remove(id)

@@ -66,6 +66,8 @@ class ChatRunnerTest {
         /** 오케 v2 진입점 (기본 없음 = 기존 경로만) */
         var v2: com.mbta.app.chat.v2.OrchV2Entry? = null
         override fun orchV2(): com.mbta.app.chat.v2.OrchV2Entry? = v2
+        var orchBusy = false
+        override fun isOrchBusy(sessionId: String): Boolean = orchBusy
         val usage = mutableListOf<AgentReply>()
         var projects = mapOf("p" to Project(id = "p", name = "내 프로젝트", memoryText = "세션 프로젝트 지침"))
         var contextOn = false
@@ -211,7 +213,7 @@ class ChatRunnerTest {
     }
 
     @Test
-    fun acceptingFolderMainGoesToEntryEvenWhileBusy() = runBlocking {
+    fun orchSendQueuesWhileDirectIsRunningAndDispatchesToOrchAfterFinish() = runBlocking {
         val folder = AgentSession(id = "s", projectId = "p", title = "t", connectionId = api.id, isFolderMain = true)
         val f = Fixture(this, api, initial = folder)
         val got = mutableListOf<String>()
@@ -219,10 +221,45 @@ class ChatRunnerTest {
             override fun accepts(session: AgentSession): Boolean = session.isFolderMain
             override fun submit(session: AgentSession, conn: AiConnection, textRaw: String) { got += textRaw }
         }
-        f.state.sendingMap["s"] = true // 응답 중이어도 v2 는 기다리지 않음
-        f.runner.send(f.session, api, "새 지시")
-        assertEquals(listOf("새 지시"), got)
+        // 일반 보내기가 실행 중일 때 오케 보내기는 대기열에 줄 섬
+        f.runner.sendDirect(f.session, api, "일반 질문")
+        until { f.direct.replies.size == 1 }
+        f.runner.send(f.session, api, "새 오케 지시")
+        assertTrue(got.isEmpty())
+        assertEquals(listOf("새 오케 지시"), f.runner.queueOf("s"))
+
+        // 일반 보내기가 끝나면 대기 중이던 오케 지시가 자동으로 오케로 전달됨
+        f.direct.replies[0].complete(AgentReply("일반 답"))
+        until { got == listOf("새 오케 지시") }
+        assertTrue(f.runner.queueOf("s").isEmpty())
+        assertEquals(1, f.direct.replies.size)
+    }
+
+    @Test
+    fun directSendQueuesWhileOrchIsBusyAndDrainsWhenOrchFinishes() = runBlocking {
+        val folder = AgentSession(id = "s", projectId = "p", title = "t", connectionId = api.id, isFolderMain = true)
+        val f = Fixture(this, api, initial = folder)
+        val got = mutableListOf<String>()
+        f.env.v2 = object : com.mbta.app.chat.v2.OrchV2Entry {
+            override fun accepts(session: AgentSession): Boolean = session.isFolderMain
+            override fun submit(session: AgentSession, conn: AiConnection, textRaw: String) { got += textRaw }
+        }
+        // 오케 실행 중: 오케 후속 지시는 바로 들어가고, 일반 보내기는 대기열에 줄 섬
+        f.env.orchBusy = true
+        f.runner.send(f.session, api, "오케 후속")
+        assertEquals(listOf("오케 후속"), got)
+
+        f.runner.sendDirect(f.session, api, "일반 질문")
         assertTrue(f.direct.replies.isEmpty())
+        assertEquals(listOf("일반 질문"), f.runner.queueOf("s"))
+
+        // 오케가 끝나면 대기 중이던 일반 질문이 자동으로 실행됨
+        f.env.orchBusy = false
+        f.runner.sendQueuedIfSettled("s")
+        until { f.direct.replies.size == 1 }
+        assertEquals("일반 질문", f.direct.requests[0].prompt)
+        f.direct.replies[0].complete(AgentReply("일반 답"))
+        until { f.state.sendingMap["s"] == false }
     }
 
     @Test

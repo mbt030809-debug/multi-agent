@@ -112,12 +112,12 @@ class ChatRunner(
         if (state.pendingSendNow[sessionId] === waiter) state.pendingSendNow.remove(sessionId)
         if (waiter.isCancelled || repo.sessions.none { it.id == sessionId }) {
             // 기다리는 사이 사용자가 정지: 보내지 않고 대기열 맨 앞에 남김 (전송 중 표시는 정지가 이미 내림)
-            if (repo.sessions.any { it.id == sessionId }) setQueue(sessionId, listOf(textRaw.trim()) + queueOf(sessionId))
+            if (repo.sessions.any { it.id == sessionId }) prependQueue(sessionId, textRaw, forOrch = !directMain)
             return
         }
         if (state.activeJobs[sessionId] != null) {
             // 멈춘 작업이 스스로 전송 중을 내린 사이 다른 전송이 시작됨: 그 전송은 그대로 두고 이 글은 대기열 맨 앞에서 기다림
-            setQueue(sessionId, listOf(textRaw.trim()) + queueOf(sessionId))
+            prependQueue(sessionId, textRaw, forOrch = !directMain)
             return
         }
         state.sendingMap[sessionId] = false
@@ -155,24 +155,39 @@ class ChatRunner(
         // 첨부 표시용 마커(<<ATT>>…)는 말풍선에만 남기고 AI로 보내는 프롬프트에서는 제외
         val text = stripAttMarker(textRaw)
         if (text.isBlank()) return
-        // 오케 v2 분기 (웹·터미널 제외 모든 세션에서 오케 보내기 시). 응답 중이어도 기다리지 않고 런타임이 받는다
+        // 오케 v2 분기 (웹·터미널 제외 모든 세션에서 오케 보내기 시).
+        // 일반 전송이 실행 중이거나 앞선 대기열이 있으면 서로 겹치지 않게 대기열에 줄 세우고, 끝나면 오케로 이어 보낸다.
         if (!directMain) {
-            env.orchV2()?.let { v2 -> if (conn.supportsOrch() && v2.accepts(session)) { v2.submit(session, conn, textRaw); return } }
+            env.orchV2()?.let { v2 -> if (conn.supportsOrch() && v2.accepts(session)) {
+                if (afterQueue && (state.sendingMap[session.id] == true || state.webQuestionMap[session.id] != null || queueOf(session.id).isNotEmpty())) {
+                    if (isRepeatedCardAction(session.id, textRaw)) {
+                        env.toast("이미 보낸 버튼입니다", false)
+                        return
+                    }
+                    hold(session.id, textRaw, forOrch = true)
+                    if (state.sendingMap[session.id] != true && state.webQuestionMap[session.id] == null && !env.isOrchBusy(session.id)) {
+                        sendNextInQueue(session.id, conn)
+                    }
+                    return
+                }
+                v2.submit(session, conn, textRaw)
+                return
+            } }
         }
-        // 응답 중이거나 질문 카드가 떠 있으면 대기열에 보관 (질문은 사용자가 질문창에서 답하거나 건너뜀)
-        com.mbta.app.util.AppEvents.emit("chat-send") { "session=${session.id.take(8)} len=${text.length} busy=${state.sendingMap[session.id] == true} folderMain=${session.isFolderMain}" }
+        // 응답 중(일반 전송 또는 오케 실행 중)이거나 질문 카드가 떠 있으면 대기열에 보관 (질문은 사용자가 질문창에서 답하거나 건너뜀)
+        com.mbta.app.util.AppEvents.emit("chat-send") { "session=${session.id.take(8)} len=${text.length} busy=${state.sendingMap[session.id] == true} orchBusy=${env.isOrchBusy(session.id)} folderMain=${session.isFolderMain}" }
         // 카드 버튼 글은 같은 것이 기다리는 중이거나 지금 처리 중이면 한 번 더 넣지 않음 (나중에 저절로 다시 실행되는 것을 막음)
         if (afterQueue && isRepeatedCardAction(session.id, textRaw)) {
             env.toast("이미 보낸 버튼입니다", false)
             return
         }
-        if (state.sendingMap[session.id] == true || state.webQuestionMap[session.id] != null) {
-            hold(session.id, textRaw)
+        if (state.sendingMap[session.id] == true || env.isOrchBusy(session.id) || state.webQuestionMap[session.id] != null) {
+            hold(session.id, textRaw, forOrch = false)
             return
         }
         if (afterQueue && queueOf(session.id).isNotEmpty()) {
             // 오류·재시작 등으로 남은 대기열이 있으면 새 글이 앞지르지 않고 뒤에 섬. 맨 앞 글부터 이어서 보냄
-            hold(session.id, textRaw)
+            hold(session.id, textRaw, forOrch = false)
             sendNextInQueue(session.id, conn)
             return
         }
@@ -182,14 +197,33 @@ class ChatRunner(
     fun queueOf(sessionId: String): List<String> =
         state.queuedPromptsMap[sessionId] ?: repo.sessions.find { it.id == sessionId }?.queuedPrompts.orEmpty()
 
+    private fun queueFlagsOf(sessionId: String, size: Int): List<Boolean> {
+        val raw = state.queuedOrchFlags[sessionId].orEmpty()
+        return when {
+            raw.size == size -> raw
+            raw.size > size -> raw.take(size)
+            else -> raw + List(size - raw.size) { false }
+        }
+    }
+
     fun setQueue(sessionId: String, items: List<String>) {
-        if (items.isEmpty()) state.queuedPromptsMap.remove(sessionId) else state.queuedPromptsMap[sessionId] = items
+        if (items.isEmpty()) {
+            state.queuedPromptsMap.remove(sessionId)
+            state.queuedOrchFlags.remove(sessionId)
+        } else {
+            state.queuedPromptsMap[sessionId] = items
+            if (state.queuedOrchFlags[sessionId]?.size != items.size) {
+                state.queuedOrchFlags[sessionId] = queueFlagsOf(sessionId, items.size)
+            }
+        }
         repo.updateSession(sessionId) { if (it.queuedPrompts == items) it else it.copy(queuedPrompts = items) }
     }
 
     fun removeQueued(sessionId: String, idx: Int) {
         val cur = queueOf(sessionId)
         if (idx !in cur.indices) return
+        val flags = queueFlagsOf(sessionId, cur.size)
+        state.queuedOrchFlags[sessionId] = flags.filterIndexed { i, _ -> i != idx }
         setQueue(sessionId, cur.filterIndexed { i, _ -> i != idx })
     }
 
@@ -205,8 +239,18 @@ class ChatRunner(
         return state.sendingMap[sessionId] == true && lastUser == text
     }
 
-    private fun hold(sessionId: String, textRaw: String) {
-        setQueue(sessionId, queueOf(sessionId) + textRaw.trim())
+    private fun hold(sessionId: String, textRaw: String, forOrch: Boolean = false) {
+        val cur = queueOf(sessionId)
+        val flags = queueFlagsOf(sessionId, cur.size)
+        state.queuedOrchFlags[sessionId] = flags + forOrch
+        setQueue(sessionId, cur + textRaw.trim())
+    }
+
+    private fun prependQueue(sessionId: String, textRaw: String, forOrch: Boolean = false) {
+        val cur = queueOf(sessionId)
+        val flags = queueFlagsOf(sessionId, cur.size)
+        state.queuedOrchFlags[sessionId] = listOf(forOrch) + flags
+        setQueue(sessionId, listOf(textRaw.trim()) + cur)
     }
 
     private fun notify(sessionId: String, n: AnswerNotice) =
@@ -810,14 +854,17 @@ class ChatRunner(
         state.activeJobs[session.id]?.let { state.runningSends[session.id] = RunningSend(it, conn, session.connectionId) }
     }
 
-    /** 취소·세션 전달 뒤 대기열의 다음 항목을 이어서 보냄 (이미 다른 전송이 시작됐으면 그 전송이 끝날 때 처리) */
+    /** 취소·세션 전달 뒤 대기열의 다음 항목을 이어서 보냄 (이미 다른 전송·오케가 실행 중이면 그 작업이 끝날 때 처리) */
     fun sendNextInQueue(sessionId: String, conn: AiConnection) {
-        if (state.sendingMap[sessionId] == true) return
+        if (state.sendingMap[sessionId] == true || env.isOrchBusy(sessionId)) return
         val q = queueOf(sessionId)
         val next = q.firstOrNull() ?: return
+        val flags = queueFlagsOf(sessionId, q.size)
+        val nextForOrch = flags.firstOrNull() == true
+        state.queuedOrchFlags[sessionId] = flags.drop(1)
         setQueue(sessionId, q.drop(1))
         val latest = repo.sessions.find { it.id == sessionId } ?: return
-        sendInternal(latest, selectedConn(sessionId, conn), next, afterQueue = false)
+        sendInternal(latest, selectedConn(sessionId, conn), next, afterQueue = false, directMain = !nextForOrch)
     }
 
     /**
@@ -829,12 +876,12 @@ class ChatRunner(
     }
 
     /**
-     * '답 이어받는 중'이 전송 밖(새로고침·폴링)에서 확정된 뒤 부름. 그때까지 기다린 대기열을 이어 보냄.
-     * 아직 전송 중이거나 답을 기다리는 세션은 그대로 둠
+     * '답 이어받는 중' 또는 오케 v2 실행이 끝난 뒤 부름. 그때까지 기다린 대기열을 이어 보냄.
+     * 아직 전송 중·오케 실행 중이거나 답을 기다리는 세션은 그대로 둠
      */
     fun sendQueuedIfSettled(sessionId: String) {
         val s = repo.sessions.find { it.id == sessionId } ?: return
-        if (queueOf(s.id).isEmpty() || state.sendingMap[s.id] == true || state.activeJobs.containsKey(s.id) || state.webQuestionMap[s.id] != null) return
+        if (queueOf(s.id).isEmpty() || state.sendingMap[s.id] == true || env.isOrchBusy(s.id) || state.activeJobs.containsKey(s.id) || state.webQuestionMap[s.id] != null) return
         if (s.pendingRequestId.isNotBlank() || s.messages.lastOrNull()?.let { InterruptedMessages.isChecking(it) } == true) return
         val conn = env.enabledConnections().find { it.id == s.connectionId } ?: return
         sendNextInQueue(s.id, conn)

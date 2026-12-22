@@ -562,7 +562,10 @@ fun MainScreen(
                 sessionRepo.updateSession(folderSessionId) { s -> s.copy(webConversationUrl = url) }
             }
             override fun onStateChanged(folderSessionId: String) {
-                scope.launch { orchV2Tick += 1 }
+                scope.launch {
+                    orchV2Tick += 1
+                    chatRunnerRef[0]?.sendQueuedIfSettled(folderSessionId)
+                }
             }
             override fun mainConnection(folderSessionId: String): AiConnection? =
                 session(folderSessionId)?.let { s -> connections.firstOrNull { it.id == s.connectionId } }
@@ -673,6 +676,10 @@ fun MainScreen(
             override fun a2uiAutoPromptOn(): Boolean = com.mbta.app.data.AppPrefs.isA2UiAutoPromptEnabled(context)
             override fun autoInferRoleOnReply(): Boolean = true
             override fun orchV2(): com.mbta.app.chat.v2.OrchV2Entry? = orchV2Engine
+            override fun isOrchBusy(sessionId: String): Boolean {
+                val snap = orchV2Engine.uiBoardSnapshot(sessionId) ?: return false
+                return snap.mainBusy || snap.mergeQueueTaskIds.isNotEmpty() || snap.lanes.any { it.stateName in V2_WORKING_STATES }
+            }
             override fun currentActiveSessionId(): String = activeSessionId
             override fun isSessionInView(sessionId: String): Boolean = activeSessionId == sessionId && isAppForegroundState
             override fun isAppForeground(): Boolean = isAppForegroundState

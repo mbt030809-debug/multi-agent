@@ -267,7 +267,7 @@ class OrchRuntimeTest {
 
     @Test
     fun budgetOverrunFailsTask(): Unit = runBlocking {
-        val huge = TurnResult("""{"status":"done","summary":"많이 씀"}""", null, 3_000_000L, 0L, "c1")
+        val huge = TurnResult("""{"status":"done","summary":"많이 씀"}""", null, DEFAULT_TASK_BUDGET_TOKENS + 1_000_000L, 0L, "c1")
         val rig = Rig(worker = FakeWorker(ArrayDeque(listOf(huge))))
         val rt = rig.runtime()
         rt.start()
@@ -281,7 +281,7 @@ class OrchRuntimeTest {
 
     @Test
     fun followUpAfterBudgetOverrunGetsFreshBudgetAndSucceeds(): Unit = runBlocking {
-        val huge = TurnResult("""{"status":"done","summary":"1차 예산 초과"}""", null, 3_000_000L, 0L, "c1")
+        val huge = TurnResult("""{"status":"done","summary":"1차 예산 초과"}""", null, DEFAULT_TASK_BUDGET_TOKENS + 1_000_000L, 0L, "c1")
         val okTurn = TurnResult("""{"status":"done","summary":"후속 작업 완료"}""", null, 500L, 200L, "c1")
         val rig = Rig(
             main = FakeMain(ArrayDeque(listOf(
@@ -303,7 +303,7 @@ class OrchRuntimeTest {
 
     @Test
     fun budgetOverrunOnFormatRetryKeepsReport(): Unit = runBlocking {
-        val huge = TurnResult("""{"status":"done","summary":"다시 쓴 보고","outputs":["out/a.md"]}""", null, 3_000_000L, 0L, "c1")
+        val huge = TurnResult("""{"status":"done","summary":"다시 쓴 보고","outputs":["out/a.md"]}""", null, DEFAULT_TASK_BUDGET_TOKENS + 1_000_000L, 0L, "c1")
         val rig = Rig(worker = FakeWorker(ArrayDeque(listOf(broken(), huge))))
         val rt = rig.runtime()
         rt.start()
