@@ -164,6 +164,74 @@ object AppPrefs {
             .putString("orch_v2_worker_effort_$slot", effort.trim()).apply()
     }
 
+    /** 오케 v2 역할/트랙 슬롯 설정값 (연결 ID·모델·effort) */
+    data class OrchSlotConfig(
+        val connectionId: String = "",
+        val model: String = "",
+        val effort: String = "",
+    )
+
+    internal fun resolveOrchSlotConfig(
+        hasSessionOverride: Boolean,
+        session: OrchSlotConfig,
+        global: OrchSlotConfig,
+    ): OrchSlotConfig = if (hasSessionOverride) session else global
+
+    private fun sessionSlotKey(sessionId: String, field: String, slot: String): String =
+        "orch_v2_sess_${sessionId}_${field}_$slot"
+
+    fun hasSessionOrchV2Slot(context: Context, sessionId: String, slot: String): Boolean {
+        if (sessionId.isBlank()) return false
+        return context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
+            .getBoolean(sessionSlotKey(sessionId, "set", slot), false)
+    }
+
+    fun setSessionOrchV2Slot(
+        context: Context,
+        sessionId: String,
+        slot: String,
+        connectionId: String,
+        model: String,
+        effort: String,
+    ) {
+        if (sessionId.isBlank()) return
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(sessionSlotKey(sessionId, "set", slot), true)
+            .putString(sessionSlotKey(sessionId, "conn", slot), connectionId.trim())
+            .putString(sessionSlotKey(sessionId, "model", slot), model.trim())
+            .putString(sessionSlotKey(sessionId, "effort", slot), effort.trim())
+            .apply()
+    }
+
+    fun getEffectiveOrchV2Slot(context: Context, sessionId: String, slot: String): OrchSlotConfig {
+        val prefs = context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
+        val global = OrchSlotConfig(
+            connectionId = prefs.getString("orch_v2_worker_conn_$slot", "").orEmpty(),
+            model = prefs.getString("orch_v2_worker_model_$slot", "").orEmpty(),
+            effort = prefs.getString("orch_v2_worker_effort_$slot", "").orEmpty(),
+        )
+        if (sessionId.isBlank()) return global
+        val hasOverride = prefs.getBoolean(sessionSlotKey(sessionId, "set", slot), false)
+        val session = OrchSlotConfig(
+            connectionId = prefs.getString(sessionSlotKey(sessionId, "conn", slot), "").orEmpty(),
+            model = prefs.getString(sessionSlotKey(sessionId, "model", slot), "").orEmpty(),
+            effort = prefs.getString(sessionSlotKey(sessionId, "effort", slot), "").orEmpty(),
+        )
+        return resolveOrchSlotConfig(hasOverride, session, global)
+    }
+
+    fun clearSessionOrchV2Overrides(context: Context, sessionId: String) {
+        if (sessionId.isBlank()) return
+        val ed = context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit()
+        ORCH_V2_ALL_SLOTS.forEach { slot ->
+            ed.remove(sessionSlotKey(sessionId, "set", slot))
+            ed.remove(sessionSlotKey(sessionId, "conn", slot))
+            ed.remove(sessionSlotKey(sessionId, "model", slot))
+            ed.remove(sessionSlotKey(sessionId, "effort", slot))
+        }
+        ed.apply()
+    }
+
     fun clearOrchV2WorkerOverrides(context: Context) {
         val ed = context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit()
         ORCH_V2_ALL_SLOTS.forEach { slot ->

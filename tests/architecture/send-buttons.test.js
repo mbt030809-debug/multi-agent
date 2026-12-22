@@ -49,3 +49,12 @@ test('오케 정지는 유휴 일반 PTY 를 취소하지 않고, sendNow 는 �
   assert.ok(bridge.includes('if (!cancels.hasOtherActive(sessionId)) clearTurnMark(sessionId)'));
   assert.ok(bridge.includes('if (ptys[sessionId]?.busy != true) clearTurnMark(sessionId)'));
 });
+
+test('오케 라우터·워커 모델 설정은 세션별로 저장·조회한다', () => {
+  const main = read('ui/MainScreen.kt');
+  assert.ok(main.includes('AppPrefs.getEffectiveOrchV2Slot(context, target.id, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER)'));
+  assert.ok(main.includes('AppPrefs.getEffectiveOrchV2Slot(context, target.id, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL)'));
+  assert.ok(main.includes('AppPrefs.setSessionOrchV2Slot('));
+  assert.ok(main.includes('AppPrefs.clearSessionOrchV2Overrides(context, session.id)'));
+  assert.ok(main.includes('AppPrefs.getEffectiveOrchV2Slot(\n                    context,\n                    folderSessionId,\n                    com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER'));
+});

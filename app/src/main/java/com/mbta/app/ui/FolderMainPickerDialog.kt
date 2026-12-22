@@ -178,16 +178,16 @@ internal fun OrchRoleModelPickerDialog(
     onConfirm: (OrchRoleModelsSelection) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var activeTab by remember { mutableStateOf(OrchRoleTab.MAIN) }
-    var mainConn by remember { mutableStateOf(initialMainConn) }
-    var mainModel by remember { mutableStateOf(initialMainModel) }
-    var mainEffort by remember { mutableStateOf(initialMainEffort) }
-    var routerConn by remember { mutableStateOf(initialRouterConn) }
-    var routerModel by remember { mutableStateOf(initialRouterModel) }
-    var routerEffort by remember { mutableStateOf(initialRouterEffort) }
-    var workerConn by remember { mutableStateOf(initialWorkerConn) }
-    var workerModel by remember { mutableStateOf(initialWorkerModel) }
-    var workerEffort by remember { mutableStateOf(initialWorkerEffort) }
+    var activeTab by remember(sessionId) { mutableStateOf(OrchRoleTab.MAIN) }
+    var mainConn by remember(sessionId) { mutableStateOf(initialMainConn) }
+    var mainModel by remember(sessionId) { mutableStateOf(initialMainModel) }
+    var mainEffort by remember(sessionId) { mutableStateOf(initialMainEffort) }
+    var routerConn by remember(sessionId) { mutableStateOf(initialRouterConn) }
+    var routerModel by remember(sessionId) { mutableStateOf(initialRouterModel) }
+    var routerEffort by remember(sessionId) { mutableStateOf(initialRouterEffort) }
+    var workerConn by remember(sessionId) { mutableStateOf(initialWorkerConn) }
+    var workerModel by remember(sessionId) { mutableStateOf(initialWorkerModel) }
+    var workerEffort by remember(sessionId) { mutableStateOf(initialWorkerEffort) }
 
     val mainReady = isPickerSelectionReady(mainConn, mainModel)
     val routerReady = routerConn == null || isPickerSelectionReady(routerConn, routerModel)

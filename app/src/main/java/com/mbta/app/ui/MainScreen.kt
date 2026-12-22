@@ -138,6 +138,7 @@ import com.mbta.app.model.Project
 import com.mbta.app.model.SessionNavEntry
 import com.mbta.app.model.availableEffortsFor
 import com.mbta.app.model.availableModelsFor
+import com.mbta.app.model.modelWithEffort
 import com.mbta.app.model.bridgeKind
 import com.mbta.app.model.groupedByBrand
 import com.mbta.app.model.defaultModelFor
@@ -566,43 +567,63 @@ fun MainScreen(
             override fun mainConnection(folderSessionId: String): AiConnection? =
                 session(folderSessionId)?.let { s -> connections.firstOrNull { it.id == s.connectionId } }
             override fun resolveRouterConnection(folderSessionId: String): AiConnection? {
-                val cid = com.mbta.app.data.AppPrefs.getOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER)
-                val model = com.mbta.app.data.AppPrefs.getOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER)
+                val routerSlot = com.mbta.app.data.AppPrefs.getEffectiveOrchV2Slot(
+                    context,
+                    folderSessionId,
+                    com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER,
+                )
+                val cid = routerSlot.connectionId
+                val model = routerSlot.model
                 if (cid.isBlank() && model.isBlank()) return null
                 val baseConn = if (cid.isNotBlank()) {
                     connections.firstOrNull { it.id == cid } ?: return null
                 } else {
                     com.mbta.app.orch.v2.BridgeRouterBackend.ROUTER_CONNECTION
                 }
-                return if (model.isNotBlank()) baseConn.copy(model = model) else baseConn
+                val effModel = if (model.isNotBlank()) {
+                    modelWithEffort(model, routerSlot.effort, availableModelsFor(baseConn))
+                } else ""
+                return if (effModel.isNotBlank()) baseConn.copy(model = effModel) else baseConn
             }
             override fun resolveWorkerConnection(folderSessionId: String, trackName: String, role: String): AiConnection? {
                 val mainSess = session(folderSessionId)
                 val mainConn = mainConnection(folderSessionId)
                 val mainModel = mainSess?.selectedModel.orEmpty()
-                val implConnId = com.mbta.app.data.AppPrefs.getOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL)
-                val implConn = implConnId.takeIf { it.isNotBlank() }?.let { id -> connections.firstOrNull { it.id == id } }
+                val implSlot = com.mbta.app.data.AppPrefs.getEffectiveOrchV2Slot(
+                    context,
+                    folderSessionId,
+                    com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL,
+                )
+                val implConn = implSlot.connectionId.takeIf { it.isNotBlank() }?.let { id -> connections.firstOrNull { it.id == id } }
 
                 // 디버거(verify)는 팀장(메인) 모델을 공유하되, 팀장이 파일 편집 불가한 웹/API면 브리지 CLI로 안전 폴백
                 if (role.equals("verify", ignoreCase = true)) {
-                    val verifySlotConnId = com.mbta.app.data.AppPrefs.getOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_VERIFY)
-                    val verifySlotModel = com.mbta.app.data.AppPrefs.getOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_VERIFY)
-                    if (verifySlotConnId.isNotBlank()) {
-                        val explicit = connections.firstOrNull { it.id == verifySlotConnId }
+                    val verifySlot = com.mbta.app.data.AppPrefs.getEffectiveOrchV2Slot(
+                        context,
+                        folderSessionId,
+                        com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_VERIFY,
+                    )
+                    if (verifySlot.connectionId.isNotBlank()) {
+                        val explicit = connections.firstOrNull { it.id == verifySlot.connectionId }
                         if (explicit != null && explicit.kind == ConnectionKind.REMOTE_CONTROL) {
-                            return if (verifySlotModel.isNotBlank()) explicit.copy(model = verifySlotModel) else explicit
+                            val m = if (verifySlot.model.isNotBlank()) modelWithEffort(verifySlot.model, verifySlot.effort, availableModelsFor(explicit)) else ""
+                            return if (m.isNotBlank()) explicit.copy(model = m) else explicit
                         }
                     }
                     if (mainConn != null && mainConn.kind == ConnectionKind.REMOTE_CONTROL) {
-                        val m = verifySlotModel.ifBlank { mainModel }
-                        return if (m.isNotBlank()) mainConn.copy(model = m) else mainConn
+                        val m = verifySlot.model.ifBlank { mainModel }
+                        val ef = if (verifySlot.model.isNotBlank()) verifySlot.effort else mainSess?.selectedEffort.orEmpty()
+                        val effModel = if (m.isNotBlank()) modelWithEffort(m, ef, availableModelsFor(mainConn)) else ""
+                        return if (effModel.isNotBlank()) mainConn.copy(model = effModel) else mainConn
                     }
                     // 팀장이 웹/API이면 워커 슬롯의 브리지 CLI 또는 기본 WORKER_CONNECTION(null)으로 폴백
                     val fallbackCli = implConn?.takeIf { it.kind == ConnectionKind.REMOTE_CONTROL }
                         ?: connections.firstOrNull { it.enabled && it.kind == ConnectionKind.REMOTE_CONTROL }
                         ?: return null
-                    val m = verifySlotModel.ifBlank { com.mbta.app.data.AppPrefs.getOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL) }
-                    return if (m.isNotBlank()) fallbackCli.copy(model = m) else fallbackCli
+                    val m = verifySlot.model.ifBlank { implSlot.model }
+                    val ef = if (verifySlot.model.isNotBlank()) verifySlot.effort else implSlot.effort
+                    val effModel = if (m.isNotBlank()) modelWithEffort(m, ef, availableModelsFor(fallbackCli)) else ""
+                    return if (effModel.isNotBlank()) fallbackCli.copy(model = effModel) else fallbackCli
                 }
 
                 val roleSlot = when (role.lowercase()) {
@@ -618,14 +639,13 @@ fun MainScreen(
                 val slotsToTry = listOf(roleSlot, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL, trackSlot).distinct()
                 var chosenConnId = ""
                 var chosenModel = ""
+                var chosenEffort = ""
                 for (slot in slotsToTry) {
-                    if (chosenConnId.isBlank()) {
-                        val cid = com.mbta.app.data.AppPrefs.getOrchV2WorkerConnectionId(context, slot)
-                        if (cid.isNotBlank()) chosenConnId = cid
-                    }
-                    if (chosenModel.isBlank()) {
-                        val m = com.mbta.app.data.AppPrefs.getOrchV2WorkerModel(context, slot)
-                        if (m.isNotBlank()) chosenModel = m
+                    val cfg = com.mbta.app.data.AppPrefs.getEffectiveOrchV2Slot(context, folderSessionId, slot)
+                    if (chosenConnId.isBlank() && cfg.connectionId.isNotBlank()) chosenConnId = cfg.connectionId
+                    if (chosenModel.isBlank() && cfg.model.isNotBlank()) {
+                        chosenModel = cfg.model
+                        chosenEffort = cfg.effort
                     }
                 }
                 val baseConn = if (chosenConnId.isNotBlank()) {
@@ -633,7 +653,10 @@ fun MainScreen(
                 } else {
                     mainConn
                 } ?: return null
-                return if (chosenModel.isNotBlank()) baseConn.copy(model = chosenModel) else baseConn
+                val effModel = if (chosenModel.isNotBlank()) {
+                    modelWithEffort(chosenModel, chosenEffort, availableModelsFor(baseConn))
+                } else ""
+                return if (effModel.isNotBlank()) baseConn.copy(model = effModel) else baseConn
             }
         }
     }
@@ -929,6 +952,7 @@ fun MainScreen(
         webHost.releaseWebView(releasedKey)
         forgetWebApplied(releasedKey)
         com.mbta.app.data.AppPrefs.setGeminiTaskSession(context, session.id, false)
+        com.mbta.app.data.AppPrefs.clearSessionOrchV2Overrides(context, session.id)
         val remainingInProject = validProjectSessions.filterNot { it.id == session.id }
         sessionRepo.updateUnsaved { list -> list.filterNot { it.id == session.id } }
         if (activeSessionId == session.id) {
@@ -2392,12 +2416,8 @@ fun MainScreen(
         val targetConn = target?.connectionId?.let { cid -> enabledConnections.find { it.id == cid } }
         if (target == null) aiPickerSessionId = null
         else if (targetConn == null || targetConn.supportsOrch()) {
-            val initRouterCid = com.mbta.app.data.AppPrefs.getOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER)
-            val initRouterModel = com.mbta.app.data.AppPrefs.getOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER)
-            val initRouterEffort = com.mbta.app.data.AppPrefs.getOrchV2WorkerEffort(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER)
-            val initWorkerCid = com.mbta.app.data.AppPrefs.getOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL)
-            val initWorkerModel = com.mbta.app.data.AppPrefs.getOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL)
-            val initWorkerEffort = com.mbta.app.data.AppPrefs.getOrchV2WorkerEffort(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL)
+            val initRouter = com.mbta.app.data.AppPrefs.getEffectiveOrchV2Slot(context, target.id, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER)
+            val initWorker = com.mbta.app.data.AppPrefs.getEffectiveOrchV2Slot(context, target.id, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL)
             OrchRoleModelPickerDialog(
                 folderLabel = target.title.trim().ifBlank { "세션" },
                 sessionId = target.id,
@@ -2405,21 +2425,31 @@ fun MainScreen(
                 initialMainConn = targetConn,
                 initialMainModel = target.selectedModel,
                 initialMainEffort = target.selectedEffort,
-                initialRouterConn = initRouterCid.takeIf { it.isNotBlank() }?.let { cid -> enabledConnections.find { it.id == cid } },
-                initialRouterModel = initRouterModel.takeIf { it.isNotBlank() },
-                initialRouterEffort = initRouterEffort,
-                initialWorkerConn = initWorkerCid.takeIf { it.isNotBlank() }?.let { cid -> enabledConnections.find { it.id == cid } },
-                initialWorkerModel = initWorkerModel.takeIf { it.isNotBlank() },
-                initialWorkerEffort = initWorkerEffort,
+                initialRouterConn = initRouter.connectionId.takeIf { it.isNotBlank() }?.let { cid -> enabledConnections.find { it.id == cid } },
+                initialRouterModel = initRouter.model.takeIf { it.isNotBlank() },
+                initialRouterEffort = initRouter.effort,
+                initialWorkerConn = initWorker.connectionId.takeIf { it.isNotBlank() }?.let { cid -> enabledConnections.find { it.id == cid } },
+                initialWorkerModel = initWorker.model.takeIf { it.isNotBlank() },
+                initialWorkerEffort = initWorker.effort,
                 onConfirm = { sel ->
                     aiPickerSessionId = null
                     changeSessionAi(target.id, sel.mainConn, sel.mainModel, sel.mainEffort)
-                    com.mbta.app.data.AppPrefs.setOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER, sel.routerConnId)
-                    com.mbta.app.data.AppPrefs.setOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER, sel.routerModel)
-                    com.mbta.app.data.AppPrefs.setOrchV2WorkerEffort(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER, sel.routerEffort)
-                    com.mbta.app.data.AppPrefs.setOrchV2WorkerConnectionId(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL, sel.workerConnId)
-                    com.mbta.app.data.AppPrefs.setOrchV2WorkerModel(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL, sel.workerModel)
-                    com.mbta.app.data.AppPrefs.setOrchV2WorkerEffort(context, com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL, sel.workerEffort)
+                    com.mbta.app.data.AppPrefs.setSessionOrchV2Slot(
+                        context,
+                        target.id,
+                        com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROUTER,
+                        sel.routerConnId,
+                        sel.routerModel,
+                        sel.routerEffort,
+                    )
+                    com.mbta.app.data.AppPrefs.setSessionOrchV2Slot(
+                        context,
+                        target.id,
+                        com.mbta.app.data.AppPrefs.ORCH_V2_SLOT_ROLE_IMPL,
+                        sel.workerConnId,
+                        sel.workerModel,
+                        sel.workerEffort,
+                    )
                 },
                 onDismiss = { aiPickerSessionId = null }
             )
