@@ -44,11 +44,15 @@ fn secret_patterns() -> &'static SecretPatterns {
     static PATS: OnceLock<SecretPatterns> = OnceLock::new();
     PATS.get_or_init(|| SecretPatterns {
         plain: vec![
-            Regex::new(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b").unwrap(),
-            Regex::new(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b").unwrap(),
-            Regex::new(r"\bsk-[A-Za-z0-9_-]{16,}\b").unwrap(),
-            Regex::new(r"\bAKIA[0-9A-Z]{16}\b").unwrap(),
-            Regex::new(r"\bAIza[0-9A-Za-z_-]{20,}\b").unwrap(),
+            // ASCII 낱말 경계: 한글 조사가 바로 붙어도 가림
+            Regex::new(r"(?-u:\b)github_pat_[A-Za-z0-9_]{20,}(?-u:\b)").unwrap(),
+            Regex::new(r"(?-u:\b)gh[pousr]_[A-Za-z0-9]{20,}(?-u:\b)").unwrap(),
+            Regex::new(r"(?-u:\b)sk-[A-Za-z0-9_-]{16,}(?-u:\b)").unwrap(),
+            Regex::new(r"(?-u:\b)AKIA[0-9A-Z]{16}(?-u:\b)").unwrap(),
+            Regex::new(r"(?-u:\b)AIza[0-9A-Za-z_-]{20,}(?-u:\b)").unwrap(),
+            Regex::new(r"(?-u:\b)glpat-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*").unwrap(),
+            Regex::new(r"(?-u:\b)xox[a-z]-[A-Za-z0-9-]{10,}").unwrap(),
+            Regex::new(r"(?-u:\b)hf_[A-Za-z0-9]{20,}(?-u:\b)").unwrap(),
         ],
         group1: vec![
             Regex::new(r"(?i)(bearer\s+)[A-Za-z0-9._\-]{16,}").unwrap(),
@@ -77,18 +81,48 @@ pub fn default_raw_dir(wiki_dir: &Path) -> Option<PathBuf> {
     }
 }
 
+/// 비밀값 패턴이 들어 있는지 검사.
+pub fn has_secret(text: &str) -> bool {
+    redact_secrets(text) != text
+}
+
+/// `imports/`(문서 넣기가 저장한 원문, 내용은 저장 전에 가림)에서 이름만으로 비밀 파일로 보는 경우.
+/// `token-설계.md`, `MbtA-keyboard.md` 는 해당하지 않고 `token.md`, `passwords_20260101_000000.md` 는 해당함.
+fn is_secret_file_name(low_name: &str) -> bool {
+    if ["*.key", "*.pem", "*.p12", "*.jks", "*.keystore"]
+        .iter()
+        .any(|p| glob_match(p, low_name))
+    {
+        return true;
+    }
+    let stem = low_name.rsplit_once('.').map(|(s, _)| s).unwrap_or(low_name);
+    let core: String = stem
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.chars().all(|c| c.is_ascii_digit()))
+        .collect();
+    matches!(
+        core.as_str(),
+        "token" | "tokens" | "secret" | "secrets" | "apikey" | "apikeys" | "credential"
+            | "credentials" | "password" | "passwords" | "passwd" | "privatekey"
+            | "secretkey" | "accesskey" | "accesstoken"
+    )
+}
+
 /// Check if a relative path should be excluded for security or unsupported extension.
 pub fn is_excluded(rel_path: &str) -> bool {
     let norm = rel_path.replace('\\', "/");
-    for part in norm.split('/').filter(|p| !p.is_empty()) {
+    let imported = norm.starts_with("imports/");
+    for (i, part) in norm.split('/').filter(|p| !p.is_empty()).enumerate() {
         if part.starts_with('.') && part != "." {
             return true;
         }
         let low = part.to_lowercase();
-        for pat in EXCLUDED_PATTERNS {
-            if glob_match(pat, &low) {
+        if imported && i > 0 {
+            if is_secret_file_name(&low) {
                 return true;
             }
+        } else if EXCLUDED_PATTERNS.iter().any(|pat| glob_match(pat, &low)) {
+            return true;
         }
     }
     let low_norm = norm.to_lowercase();

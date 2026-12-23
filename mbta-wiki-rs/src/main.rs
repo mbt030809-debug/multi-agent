@@ -295,6 +295,7 @@ fn run() -> Result<(), String> {
                     facts: preview.facts,
                     save_raw: true,
                     rebuild_index: true,
+                    allow_reimport: false,
                 };
                 let res = ingest::commit_ingest(&req, &ctx.store.wiki_dir, &raw_dir, &ctx.index.db_path)
                     .map_err(|e| e.to_string())?;

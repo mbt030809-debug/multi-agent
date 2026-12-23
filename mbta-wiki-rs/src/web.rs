@@ -5,6 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
@@ -266,6 +267,10 @@ fn build_mcp_status() -> McpBridgeStatus {
     }
 }
 
+fn upload_root() -> std::path::PathBuf {
+    std::env::temp_dir().join("mbta-wiki-uploads")
+}
+
 fn sanitize_filename(name: &str) -> String {
     let base = Path::new(name)
         .file_name()
@@ -274,7 +279,7 @@ fn sanitize_filename(name: &str) -> String {
     let cleaned: String = base
         .chars()
         .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') || !c.is_ascii() {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ') || !c.is_ascii() {
                 c
             } else {
                 '_'
@@ -350,11 +355,17 @@ pub fn dispatch_api(cmd: &str, body: Value) -> Result<Value, String> {
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(req.data_base64.trim())
                 .map_err(|e| format!("base64 디코딩 실패: {e}"))?;
-            let dir = std::env::temp_dir().join("mbta-wiki-uploads");
+            // 파일 이름이 제목이 되므로 원래 이름을 지키고, 겹침은 업로드별 폴더로 피함
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S%.6f");
+            let dir = upload_root().join(format!(
+                "{}_{}_{}",
+                stamp,
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
             fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            let safe_name = sanitize_filename(&req.filename);
-            let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
-            let dest = dir.join(format!("{}_{}", ts, safe_name));
+            let dest = dir.join(sanitize_filename(&req.filename));
             fs::write(&dest, &bytes).map_err(|e| e.to_string())?;
             Ok(json!({ "path": dest.to_string_lossy() }))
         }
@@ -364,7 +375,15 @@ pub fn dispatch_api(cmd: &str, body: Value) -> Result<Value, String> {
                 .get("path")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| "path 누락".to_string())?;
-            let parsed = doc_parser::parse_file(Path::new(path)).map_err(|e| e.to_string())?;
+            let path = Path::new(path);
+            let parsed = doc_parser::parse_file(path);
+            // 올린 임시 파일은 읽은 뒤(실패해도) 지움
+            if let Some(dir) = path.parent() {
+                if dir.parent() == Some(upload_root().as_path()) {
+                    let _ = fs::remove_dir_all(dir);
+                }
+            }
+            let parsed = parsed.map_err(|e| e.to_string())?;
             serde_json::to_value(parsed).map_err(|e| e.to_string())
         }
 

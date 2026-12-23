@@ -68,6 +68,7 @@
         </div>
 
         <div id="ingest-status" class="status-banner hidden"></div>
+        <ul id="ingest-results"></ul>
 
         <div id="preview-panel" class="preview-panel hidden">
           <div class="card">
@@ -99,6 +100,7 @@
                 <label class="checkbox-inline"><input type="checkbox" id="opt-save-raw" checked /> raw/imports/ 에 원문 저장 (RAG 근거)</label>
                 <label class="checkbox-inline"><input type="checkbox" id="opt-rebuild" checked /> 반영 직후 FTS5 인덱스 재색인</label>
               </div>
+              <button id="btn-next-preview" class="btn hidden">다음 파일</button>
               <button id="btn-commit-ingest" class="btn btn-primary">선택 항목 위키 · RAG에 반영</button>
             </div>
           </div>
