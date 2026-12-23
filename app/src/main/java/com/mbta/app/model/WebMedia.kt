@@ -16,6 +16,7 @@ object WebMedia {
     private val image = Regex("\\[!\\[([^\\]\\n]*)]\\(($REF)\\)]\\((https?://[^)\\s]+)\\)|!\\[([^\\]\\n]*)]\\(($REF)\\)")
     private val card = Regex("^\\s*\\[(▶|🧩|⚠️)\\s*([^\\]\\n]*)]\\((https?://[^)\\s]+)\\)\\s*$")
     private val bareCard = Regex("^\\s*\\[(🧩|⚠️)\\s*([^\\]\\n]*)]\\s*$")
+    private val geminiAppPreview = Regex("^\\s*#{1,6}\\s*(?:이 앱을 미리 보시겠어요\\?|Preview this app\\?)\\s*$", RegexOption.IGNORE_CASE)
     private val audioUrl = Regex("\\.(mp3|m4a|wav|ogg|oga|flac|aac|opus)(\\?|#|$)", RegexOption.IGNORE_CASE)
     private val dataRef = Regex("\\((data:[^)\\s]+)\\)")
     private val pendingImage = Regex("!\\[[^\\]\\n]*]\\(mbta-media:[^)\\s]*\\)")
@@ -47,10 +48,15 @@ object WebMedia {
         }
         val fb = fallbackUrl.trim()
         if (fb.startsWith("http://", ignoreCase = true) || fb.startsWith("https://", ignoreCase = true)) {
-            val bm = bareCard.matchEntire(line) ?: return null
-            val (mark, title) = bm.destructured
-            val kind = if (mark == "🧩") CardKind.WIDGET else CardKind.UNSUPPORTED
-            return Card(kind, title.trim(), fb)
+            val bm = bareCard.matchEntire(line)
+            if (bm != null) {
+                val (mark, title) = bm.destructured
+                val kind = if (mark == "🧩") CardKind.WIDGET else CardKind.UNSUPPORTED
+                return Card(kind, title.trim(), fb)
+            }
+            if (geminiAppPreview.matches(line)) {
+                return Card(CardKind.WIDGET, "HTML 앱 미리보기 — 웹에서 보기", fb)
+            }
         }
         return null
     }

@@ -71,6 +71,7 @@ test('동영상은 링크로, 옮길 수 없는 것은 안내 글로 남김', ()
   assert.strictEqual(read(el('video', { src: 'https://x.test/v.mp4' })), '[▶ 동영상](https://x.test/v.mp4)');
   assert.strictEqual(read(el('video', { src: 'mediasource:1' })), '[⚠️ 표시하지 못한 요소: 동영상 — 웹에서 보기](https://chatgpt.com/c/1)');
   assert.strictEqual(read(el('iframe', { title: '지도' })), '[🧩 지도 — 웹에서 보기](https://chatgpt.com/c/1)');
+  assert.strictEqual(read(el('immersive-entry-chip', {}, 'PMIC Migrator — 3단 간편 UI')), '[🧩 PMIC Migrator — 3단 간편 UI — 웹에서 보기](https://chatgpt.com/c/1)');
 });
 
 test('data 이미지는 같은 것이면 늘 같은 이름이라 완료 판정이 흔들리지 않음', () => {

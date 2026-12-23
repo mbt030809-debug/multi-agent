@@ -38,6 +38,9 @@ class WebMediaTest {
         assertEquals(WebMedia.CardKind.UNSUPPORTED, bare.kind)
         assertEquals("https://gemini.google.com/app/1", bare.url)
         assertTrue(WebMedia.a2ui(bare).contains("웹에서 보기"))
+        val preview = WebMedia.card("## 이 앱을 미리 보시겠어요?", "https://gemini.google.com/app/1")!!
+        assertEquals(WebMedia.CardKind.WIDGET, preview.kind)
+        assertEquals("https://gemini.google.com/app/1", preview.url)
         assertFalse(WebMedia.persist("![그림](data:image/png;base64,AAAA)") { null }.contains("data:"))
         assertEquals("[이미지 받는 중] [파일 받는 중]", WebMedia.pending("![a](mbta-media:m1) [📎 f](mbta-media:m2)"))
     }

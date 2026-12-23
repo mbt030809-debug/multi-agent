@@ -1179,6 +1179,12 @@ internal const val ROW_TEXT_JS = """
             label = mediaLabel(mediaAttr(node, 'title') || mediaAttr(node, 'aria-label'));
             return tag === 'iframe' ? webNotice('🧩', label || '위젯') : webNotice('⚠️', '표시하지 못한 요소: ' + (label || '삽입 객체'));
         }
+        // Gemini Canvas / HTML 앱·문서 아티팩트 카드 (iframe 대신 커스텀 요소로 렌더링됨)
+        if (/^(immersive-entry-chip|immersive-artifact|code-immersive|canvas-artifact|artifact-card)/.test(tag) ||
+            /immersive-entry-chip|immersive-artifact|artifact-card/i.test(mediaAttr(node, 'class') + ' ' + mediaAttr(node, 'data-testid'))) {
+            label = mediaLabel(mediaAttr(node, 'aria-label') || mediaAttr(node, 'title') || String(node.innerText || node.textContent || '').split('\n')[0]);
+            return webNotice('🧩', label || 'HTML · 캔버스 문서');
+        }
         return null;
     }
     // 버튼·본문 밖에서는 아이콘일 수 있어 큰 것(또는 크기를 모르는 것)만 꺼냄

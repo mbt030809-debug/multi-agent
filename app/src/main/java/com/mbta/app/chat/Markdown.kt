@@ -71,6 +71,11 @@ object Markdown {
                     flush()
                     afterItem = false
                 }
+                card != null -> {
+                    flush()
+                    out.add(MdBlock.Media(card))
+                    afterItem = false
+                }
                 head != null -> {
                     flush()
                     out.add(MdBlock.Heading(head.groupValues[1].length, head.groupValues[2].trim()))
@@ -103,11 +108,6 @@ object Markdown {
                     inCells.forEach(::addImage)
                     afterItem = false
                     continue
-                }
-                card != null -> {
-                    flush()
-                    out.add(MdBlock.Media(card))
-                    afterItem = false
                 }
                 // 목록·인용·제목 줄의 이미지는 글에는 이름만 두고 바로 아래에 그림
                 images.isNotEmpty() && (item != null || quote != null || head != null) -> {
