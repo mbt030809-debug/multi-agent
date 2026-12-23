@@ -611,7 +611,7 @@ object CliPtyBridge {
             if (overlay != null) {
                 if (!autoTrustedOnce && isFolderTrustOverlay(overlay) && autoTrusts(sessionId, noShip)) {
                     autoTrustedOnce = true
-                    if (autoAcceptFolderTrust(session, overlay)) {
+                    if (autoAcceptFolderTrust(session)) {
                         // 화면이 바뀌기 전에 다시 읽으면 지나간 신뢰 창이 카드로 남음
                         awaitTrustGone(session)
                         continue
@@ -619,7 +619,7 @@ object CliPtyBridge {
                 }
                 if (!autoBypassedOnce && isBypassConsentOverlay(overlay) && autoAcceptsBypass(sessionId, noShip, skipPermissions, permissionMode)) {
                     autoBypassedOnce = true
-                    if (autoAcceptBypassConsent(session, overlay)) {
+                    if (autoAcceptBypassConsent(session)) {
                         awaitOverlayGone(session, ::isBypassConsentOverlay)
                         continue
                     }
@@ -1124,7 +1124,7 @@ object CliPtyBridge {
         fun screenOverlay() = CliTuiParser.detectInteractiveOverlay(CliTuiParser.visibleScreenLines(managed.session.emulator))
         var overlay = screenOverlay()
         if (overlay != null && isFolderTrustOverlay(overlay) && autoTrusts(sessionId, managed.noShip) &&
-            autoAcceptFolderTrust(managed.session, overlay)
+            autoAcceptFolderTrust(managed.session)
         ) {
             val trustWaitStart = System.currentTimeMillis()
             while (System.currentTimeMillis() - trustWaitStart < 4_000L && managed.session.isRunning) {
@@ -1134,7 +1134,7 @@ object CliPtyBridge {
             overlay = screenOverlay()
         } else if (overlay != null && isBypassConsentOverlay(overlay) &&
             autoAcceptsBypass(sessionId, managed.noShip, managed.skipPermissions, managed.permissionMode) &&
-            autoAcceptBypassConsent(managed.session, overlay)
+            autoAcceptBypassConsent(managed.session)
         ) {
             awaitOverlayGone(managed.session, ::isBypassConsentOverlay)
             overlay = screenOverlay()
@@ -1379,22 +1379,8 @@ object CliPtyBridge {
         overlay.title == "권한 건너뛰기 동의" &&
             overlay.options.any { it.label.equals("Yes, I accept", ignoreCase = true) }
 
-    private suspend fun autoAcceptBypassConsent(
-        session: TerminalSession,
-        overlay: CliTuiParser.TuiInteractiveOverlay
-    ): Boolean {
-        val targetIdx = overlay.options.indexOfFirst { it.label.equals("Yes, I accept", ignoreCase = true) }
-        if (targetIdx < 0) return false
-        val currentIdx = overlay.options.indexOfFirst { it.selected }.coerceAtLeast(0)
-        val delta = targetIdx - currentIdx
-        val key = if (delta >= 0) TuiKey.DOWN.seq else TuiKey.UP.seq
-        repeat(kotlin.math.abs(delta)) {
-            writeRaw(session, key)
-            delay(70)
-        }
-        writeRaw(session, TuiKey.ENTER.seq)
-        return true
-    }
+    private suspend fun autoAcceptBypassConsent(session: TerminalSession): Boolean =
+        pickMenuOption(session, ::isBypassConsentOverlay) { it.label.equals("Yes, I accept", ignoreCase = true) }
 
     private fun isFolderTrustOverlay(overlay: CliTuiParser.TuiInteractiveOverlay): Boolean {
         val text = (overlay.title + " " + overlay.subtitle + " " + overlay.options.joinToString(" ") { it.label }).lowercase()
@@ -1411,24 +1397,54 @@ object CliPtyBridge {
         return hasTrustCue && hasYesTrustOption
     }
 
-    private suspend fun autoAcceptFolderTrust(
-        session: TerminalSession,
-        overlay: CliTuiParser.TuiInteractiveOverlay
-    ): Boolean {
-        val targetIdx = overlay.options.indexOfFirst { opt ->
+    private suspend fun autoAcceptFolderTrust(session: TerminalSession): Boolean =
+        pickMenuOption(session, ::isFolderTrustOverlay) { opt ->
             val l = opt.label.lowercase()
             (l.contains("yes") || l.contains("trust")) && !l.contains("no,") && !l.contains("exit")
         }
-        if (targetIdx < 0) return false
-        val currentIdx = overlay.options.indexOfFirst { it.selected }.coerceAtLeast(0)
-        val delta = targetIdx - currentIdx
-        val key = if (delta >= 0) TuiKey.DOWN.seq else TuiKey.UP.seq
-        repeat(kotlin.math.abs(delta)) {
-            writeRaw(session, key)
-            delay(70)
+
+    /**
+     * 선택 창에서 [isTarget] 항목을 골라 Enter 를 누름. 창이 막 떴을 때 보낸 방향키는 CLI 가 버리므로,
+     * 한 칸씩 옮기고 화면에서 그 항목이 선택된 것을 본 뒤에만 Enter 를 누름 (기본 선택이 "No, exit" 임).
+     * 고르지 못하면 Enter 없이 false. 그 사이 창이 사라졌으면 true
+     */
+    private suspend fun pickMenuOption(
+        session: TerminalSession,
+        matches: (CliTuiParser.TuiInteractiveOverlay) -> Boolean,
+        isTarget: (CliTuiParser.TuiMenuOption) -> Boolean
+    ): Boolean {
+        fun current() = CliTuiParser.detectInteractiveOverlay(CliTuiParser.visibleScreenLines(session.emulator))?.takeIf(matches)
+        val start = System.currentTimeMillis()
+        var settled = false
+        while (System.currentTimeMillis() - start < 5_000L && session.isRunning) {
+            var overlay = current()
+            if (overlay == null) {
+                // 다시 그리는 순간일 수 있어 한 번 더 봄
+                delay(150)
+                overlay = current() ?: return true
+            }
+            val options = overlay.options
+            if (options.none(isTarget)) return false
+            val steps = CliTuiParser.stepsToOption(options, isTarget)
+            if (steps == 0) {
+                // 늦게 처리된 방향키로 선택이 다시 바뀌지 않았는지 한 번 더 봄
+                if (settled) {
+                    writeRaw(session, TuiKey.ENTER.seq)
+                    return true
+                }
+                settled = true
+                delay(150)
+                continue
+            }
+            settled = false
+            if (steps != null) writeRaw(session, if (steps > 0) TuiKey.DOWN.seq else TuiKey.UP.seq)
+            val sentAt = System.currentTimeMillis()
+            while (System.currentTimeMillis() - sentAt < 500L) {
+                delay(50)
+                if (current()?.let { CliTuiParser.stepsToOption(it.options, isTarget) } != steps) break
+            }
         }
-        writeRaw(session, TuiKey.ENTER.seq)
-        return true
+        return false
     }
 }
 

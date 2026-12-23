@@ -29,6 +29,13 @@ object CliTuiParser {
         val rawLines: List<String> = emptyList()
     )
 
+    /** 지금 선택된 항목에서 [isTarget] 항목까지의 칸 수(아래가 +). 항목이나 선택 표시가 화면에 없으면 null */
+    internal fun stepsToOption(options: List<TuiMenuOption>, isTarget: (TuiMenuOption) -> Boolean): Int? {
+        val target = options.indexOfFirst(isTarget)
+        val current = options.indexOfFirst { it.selected }
+        return if (target < 0 || current < 0) null else target - current
+    }
+
     private val BRAILLE_SPINNERS = setOf(
         '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏',
         '⣾', '⣽', '⣻', '⢿', '⡿', '⣟', '⣯', '⣷'

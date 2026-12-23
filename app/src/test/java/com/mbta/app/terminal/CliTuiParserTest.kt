@@ -332,4 +332,18 @@ class CliTuiParserTest {
         assertTrue(modelOverlay.options[0].selected)
         assertEquals("(current)", modelOverlay.options[0].detail)
     }
+
+    @Test
+    fun stepsToOption_readsFolderTrustCursorFromTheScreen() {
+        fun trust(vararg choices: String) = CliTuiParser.detectInteractiveOverlay(
+            listOf("─".repeat(116), " Trust this folder?", "", " /data/user/0/시험", "",
+                " Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions", "",
+                *choices, "", " enter to confirm · esc to cancel")
+        )!!.options
+        val yes = { opt: CliTuiParser.TuiMenuOption -> opt.label.startsWith("Yes") }
+        // 방향키가 무시되어 선택이 "No" 에 남은 화면에서는 0 이 아니므로 Enter 를 누르지 않음
+        assertEquals(1, CliTuiParser.stepsToOption(trust(" ❯ No, exit", "   Yes, I trust this folder"), yes))
+        assertEquals(0, CliTuiParser.stepsToOption(trust("   No, exit", " ❯ Yes, I trust this folder"), yes))
+        assertNull(CliTuiParser.stepsToOption(emptyList(), yes))
+    }
 }
