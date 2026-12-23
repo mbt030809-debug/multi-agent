@@ -102,10 +102,14 @@ fun buildWorkerFormatRetryPrompt(reason: String = ""): String =
  * 상태 값이 셋 밖이거나, need_approval 인데 step 이 없거나, need_user 인데 question 이 비어 있으면 null (재요청 대상).
  */
 fun parseWorkerReport(raw: String): WorkerReport? {
-    val s = raw.indexOf('{')
     val e = raw.lastIndexOf('}')
-    if (s < 0 || e <= s) return null
-    val obj = runCatching { Json.parseToJsonElement(raw.substring(s, e + 1)).let { it as JsonObject } }.getOrNull() ?: return null
+    // 앞선 중간 글(백그라운드 대기 안내 등)에 괄호가 있어도 마지막 보고를 읽도록 시작점을 차례로 시도
+    val obj = generateSequence(raw.indexOf('{')) { raw.indexOf('{', it + 1) }
+        .takeWhile { it in 0 until e }
+        .firstNotNullOfOrNull { s ->
+            runCatching { Json.parseToJsonElement(raw.substring(s, e + 1)) as JsonObject }.getOrNull()
+                ?.takeIf { "status" in it }
+        } ?: return null
     val kind = when (obj["status"]?.let { (it as? JsonPrimitive)?.contentOrNull }) {
         "done" -> ReportKind.DONE
         "need_user" -> ReportKind.NEED_USER

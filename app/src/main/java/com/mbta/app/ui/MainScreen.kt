@@ -1171,6 +1171,7 @@ fun MainScreen(
             ))
         }
         if (switchedConnection) {
+            chatRunner.cancelWebRunForAiChange(sessionId, conn)
             if (sendingMap[sessionId] == true || com.mbta.app.terminal.CliPtyBridge.isRunningTurn(sessionId)) {
                 com.mbta.app.terminal.CliPtyBridge.clearSavedSessionIds(sessionId)
             } else {
@@ -1194,7 +1195,6 @@ fun MainScreen(
                 store.saveActiveSessionId(id)
                 sessionRepo.sessions.find { it.id == id }?.let { refreshSessionFromRemote(it) }
             },
-            openFolder = { _ -> },
             sendText = { sid, text ->
                 val sess = sessionRepo.sessions.find { it.id == sid }
                 val conn = sess?.let { s -> connections.filter { it.enabled }.find { it.id == s.connectionId } }

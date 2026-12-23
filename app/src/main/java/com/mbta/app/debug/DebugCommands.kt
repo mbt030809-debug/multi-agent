@@ -1,5 +1,6 @@
 package com.mbta.app.debug
 
+import com.mbta.app.model.normalizedFolderKey
 import com.mbta.app.data.SessionRepository
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.ChatMessage
@@ -70,6 +71,26 @@ class DebugCommands(
         return partialTitle.singleOrNull()
     }
 
+    /** [ref] 는 폴더 경로 또는 그 폴더 세션 id 앞 4자 이상. 보관하지 않은 세션 하나를 열고, 열린 것을 확인한 뒤에만 성공 */
+    private fun openFolder(h: AppProbe.Handle, ref: String): DebugResult {
+        val q = ref.trim()
+        if (q.isEmpty()) return DebugResult(false, "폴더 경로 또는 폴더 세션 id 앞 4자 이상 필요")
+        val sessions = h.repo.sessions
+        val path = normalizedFolderKey(q)
+        val folder = sessions.firstOrNull { path.isNotEmpty() && it.groupFolderKey() == path }?.groupFolderKey()
+            ?: sessions.firstOrNull { it.id == q }?.groupFolderKey()
+            ?: sessions.filter { q.length >= 4 && it.id.startsWith(q) }.map { it.groupFolderKey() }.distinct().singleOrNull()
+        val candidates = if (folder.isNullOrBlank()) emptyList() else sessions.filter { !it.archived && it.groupFolderKey() == folder }
+        val target = candidates.firstOrNull { it.id == FIXTURE_MAIN }
+            ?: candidates.firstOrNull { it.isFolderMain }
+            ?: candidates.firstOrNull()
+            ?: return DebugResult(false, "그 폴더의 세션이 없습니다")
+        h.openSession(target.id)
+        if (h.activeSessionId() != target.id) return DebugResult(false, "세션이 열리지 않음 ${target.id.take(8)}")
+        log.add("open-folder", "session=${target.id.take(8)}")
+        return DebugResult(true, "opened ${target.id.take(8)} (${target.title})")
+    }
+
     private fun runWithScreen(h: AppProbe.Handle, cmd: String, a1: String, text: String): DebugResult = when (cmd) {
         "sessions" -> listSessions(h)
         "read" -> readSessionMessages(h, a1, text)
@@ -80,11 +101,7 @@ class DebugCommands(
         "v2-board" -> readV2Board(h, a1)
         "open-session" -> resolve(h.repo, a1)?.let { h.openSession(it.id); log.add("open-session", it.id.take(8)); DebugResult(true, "opened ${it.id.take(8)} (${it.title})") }
             ?: DebugResult(false, "세션 id 앞 4자 이상 또는 고유한 세션 이름 필요")
-        "open-folder" -> {
-            val key = h.repo.sessions.firstOrNull { it.isFolderMain && (it.id.startsWith(a1) && a1.length >= 4 || it.groupFolderKey() == a1) }?.groupFolderKey()
-            if (key.isNullOrBlank()) DebugResult(false, "폴더 메인 id 앞 4자 또는 폴더 경로 필요")
-            else { h.openFolder(key); log.add("open-folder", key.substringAfterLast('/')); DebugResult(true, "opened folder") }
-        }
+        "open-folder" -> openFolder(h, a1)
         "open-sub" -> openSub(h, a1, text)
         "send" -> {
             val s = resolve(h.repo, a1)

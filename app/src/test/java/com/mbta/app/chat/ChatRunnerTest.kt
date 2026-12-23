@@ -15,6 +15,7 @@ import com.mbta.app.model.ChatMessage
 import com.mbta.app.model.ConnectionKind
 import com.mbta.app.model.MessageRole
 import com.mbta.app.model.Project
+import com.mbta.app.model.webSessionKey
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
@@ -89,7 +90,8 @@ class ChatRunnerTest {
         override fun toast(message: String, long: Boolean) {}
         override fun notifyEvent(sessionId: String, title: String, body: String, isUrgent: Boolean, actions: List<String>) { notices.add(title) }
         override fun recordReplyUsage(conn: AiConnection, reply: AgentReply) { usage.add(reply) }
-        override fun cancelWebRequest(key: String) {}
+        val cancelledWebKeys = mutableListOf<String>()
+        override fun cancelWebRequest(key: String) { cancelledWebKeys.add(key) }
         var acceptInsert = false
         val inserted = mutableListOf<String>()
         /** 끼워넣는 순간에 일어날 일 (예: 그 사이 답이 끝남) */
@@ -181,6 +183,28 @@ class ChatRunnerTest {
         f.direct.replies[1].complete(AgentReply("답2"))
         until { f.state.sendingMap["s"] == false }
         assertEquals(2, f.direct.replies.size)
+    }
+
+    @Test
+    fun changingAiCancelsRunningWebSendAndContinuesQueueOnNewAi() = runBlocking {
+        val gemini = AiConnection(id = "g", name = "Gemini", kind = ConnectionKind.GEMINI_WEB, endpointUrl = "https://gemini.google.com/app")
+        val web = ManualWeb()
+        val f = Fixture(this, gemini, web = web)
+        f.env.extra = listOf(api)
+        f.runner.send(f.session, gemini, "하나")
+        until { web.prompts.size == 1 }
+        f.runner.send(f.session, gemini, "대기")
+        val oldReply = web.reply
+        f.repo.updateSession("s") { it.copy(connectionId = api.id) }
+        f.runner.cancelWebRunForAiChange("s", api)
+        until { f.direct.replies.size == 1 }
+        assertEquals(listOf(webSessionKey(gemini.id, "s")), f.env.cancelledWebKeys.distinct())
+        oldReply.complete(AgentReply("옛 AI 의 답"))
+        f.direct.replies[0].complete(AgentReply("새 답"))
+        until { f.state.sendingMap["s"] == false }
+        assertTrue("옛 AI 의 답" !in f.texts)
+        assertEquals("새 답", f.texts.last())
+        assertEquals(1, web.prompts.size)
     }
 
     @Test

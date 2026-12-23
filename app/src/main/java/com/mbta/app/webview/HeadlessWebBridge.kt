@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -157,6 +158,8 @@ class HeadlessWebBridge(
     /** Claude Code 웹 대화 기록을 받을 곳 (페이지의 비동기 결과가 onCodeLog 로 돌아옴) */
     internal val codeLogWaiters = java.util.concurrent.ConcurrentHashMap<String, (String) -> Unit>()
     private val activeReqByKey = mutableMapOf<String, String>()
+    /** 요청별 전송 감시 (판정, 다음 확인) */
+    private val watchdogs = mutableMapOf<String, Pair<SendWatchdog, Runnable>>()
     /** 진단용: 화면에 뜬 질문 카드의 구조. 모양이 달라질 때마다 저장 (진단 로그에 함께 복사) */
     private val cardDumps = ArrayDeque<String>()
 
@@ -193,11 +196,19 @@ class HeadlessWebBridge(
         pendingSendRunnables.remove(key)?.let { mainHandler.removeCallbacks(it) }
         sendReloadedKeys.remove(key)
         val reqId = activeReqByKey.remove(key)
-        if (reqId != null) { pending.remove(reqId); lastProgressAt.remove(reqId) }
+        if (reqId != null) { pending.remove(reqId); lastProgressAt.remove(reqId); stopWatchdog(reqId) }
+        abortPage(key, stopGenerating = true)
+    }
+
+    /** 페이지의 전송 타이머를 끝내고 입력창에 남은 이번 글을 지움. [stopGenerating] 이면 생성 중지도 누름 */
+    private fun abortPage(key: String, stopGenerating: Boolean) {
         val wv = pool[key] ?: return
+        val stopJs = if (stopGenerating) "var stopBtn = mbtaSite('').stopButton(); if (stopBtn) stopBtn.click();" else ""
         val js = """
             (function() {
                 try {
+                    if (window.__mbtaClearDraft) window.__mbtaClearDraft();
+                    window.__mbtaStep = null;
                     if (Array.isArray(window.__mbtaTimers)) {
                         window.__mbtaTimers.forEach(function(t) { clearTimeout(t); clearInterval(t); });
                     }
@@ -205,8 +216,7 @@ class HeadlessWebBridge(
                     window.__mbtaReqId = null;
                     $DEEP_QUERY_JS
                     $siteJs
-                    var stopBtn = mbtaSite('').stopButton();
-                    if (stopBtn) stopBtn.click();
+                    $stopJs
                 } catch(e) {}
             })();
         """.trimIndent()
@@ -230,7 +240,10 @@ class HeadlessWebBridge(
             val text = if (requestId.startsWith("__")) rawText else WebMedia.pending(rawText)
             mainHandler.post {
                 // "__" 로 시작하는 내부 조회(사용량 등)는 호출마다 ID 가 달라 진행 시각을 남기지 않음 (쌓이지 않게)
-                if (!requestId.startsWith("__")) lastProgressAt[requestId] = System.currentTimeMillis()
+                if (!requestId.startsWith("__")) {
+                    lastProgressAt[requestId] = System.currentTimeMillis()
+                    watchdogs[requestId]?.first?.onChunk(SystemClock.elapsedRealtime())
+                }
                 pending[requestId]?.onChunk?.invoke(cleanWebText(requestId, text))
             }
         }
@@ -244,6 +257,7 @@ class HeadlessWebBridge(
             mainHandler.post {
                 log("onDone req=$requestId len=${finalText.length}")
                 lastProgressAt.remove(requestId)
+                stopWatchdog(requestId)
                 activeReqByKey.entries.firstOrNull { it.value == requestId }?.let { touch(it.key) }
                 val req = pending.remove(requestId) ?: return@post
                 val cleaned = cleanWebText(requestId, finalText)
@@ -262,6 +276,7 @@ class HeadlessWebBridge(
             mainHandler.post {
                 log("onError req=$requestId code=$code msg=$message")
                 lastProgressAt.remove(requestId)
+                stopWatchdog(requestId)
                 activeReqByKey.entries.firstOrNull { it.value == requestId }?.let { touch(it.key) }
                 if (code == "NEED_LOGIN") {
                     activeReqByKey.entries.firstOrNull { it.value == requestId }?.key?.let { onNeedLogin?.invoke(it) }
@@ -293,8 +308,47 @@ class HeadlessWebBridge(
         injectedReqByKey.remove(key)
         val reqId = activeReqByKey.remove(key) ?: return
         lastProgressAt.remove(reqId)
+        stopWatchdog(reqId)
         val req = pending.remove(reqId) ?: return
         req.onError(msg)
+    }
+
+    private fun stopWatchdog(reqId: String) {
+        watchdogs.remove(reqId)?.let { mainHandler.removeCallbacks(it.second) }
+    }
+
+    /**
+     * 주입한 요청을 네이티브 시계로 감시. 주기마다 `__mbtaStep` 으로 상태를 읽으며 전송·답 읽기를 이어 주고,
+     * 전송이 확인되지 않거나 페이지가 조용하면 오류로 끝내 대기열을 풂. 같은 글을 다시 주입하지 않음
+     */
+    private fun startWatchdog(key: String, reqId: String) {
+        val dog = SendWatchdog(SystemClock.elapsedRealtime())
+        var lastState = ""
+        val tick = object : Runnable {
+            override fun run() {
+                if (activeReqByKey[key] != reqId || !pending.containsKey(reqId)) { stopWatchdog(reqId); return }
+                val verdict = dog.judge(SystemClock.elapsedRealtime())
+                if (verdict != SendWatchdog.Verdict.WAIT) {
+                    log("watchdog $verdict key=$key req=$reqId last=$lastState")
+                    abortPage(key, stopGenerating = false)
+                    failActiveRequest(key, SendWatchdog.message(verdict))
+                    return
+                }
+                pool[key]?.let { wv ->
+                    runCatching { wv.resumeTimers() }
+                    wv.evaluateJavascript("window.__mbtaStep ? window.__mbtaStep(${JSONObject.quote(reqId)}) : null") { raw ->
+                        val state = runCatching { JSONObject(raw ?: "") }.getOrNull() ?: return@evaluateJavascript
+                        dog.onState(SystemClock.elapsedRealtime(), state.optBoolean("confirmed"), state.optBoolean("hold"))
+                        // 상태가 바뀔 때만 남김 (답 글 내용은 들어 있지 않음)
+                        if (raw != lastState) { lastState = raw.orEmpty(); log("sendState req=$reqId $lastState") }
+                    }
+                }
+                mainHandler.postDelayed(this, dog.nextDelayMs())
+            }
+        }
+        stopWatchdog(reqId)
+        watchdogs[reqId] = dog to tick
+        mainHandler.postDelayed(tick, dog.nextDelayMs())
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -1105,6 +1159,7 @@ class HeadlessWebBridge(
         // 같은 WebView에서 진행 중이던 이전 요청은 새 요청이 타이머를 정리하므로 끝나지 않음 → 오류로 종료시켜 대기 상태로 남지 않게 함
         // (이동 전에 정리해야 navigateIfNeeded 가 이전 요청 때문에 이동을 건너뛰지 않음)
         activeReqByKey[key]?.let { oldId ->
+            stopWatchdog(oldId)
             pending.remove(oldId)?.let { old -> mainHandler.post { old.onError("새 요청이 시작되어 이전 요청을 중단했습니다.") } }
         }
         // 같은 key 의 이전 지연 전송은 새 요청으로 대체되므로 취소 (이전 프롬프트가 뒤늦게 주입되지 않게)
@@ -1157,7 +1212,9 @@ class HeadlessWebBridge(
                 injectedReqByKey[key] = reqId
                 touch(key)
                 lastProgressAt[reqId] = System.currentTimeMillis()
+                runCatching { wv.onResume(); wv.resumeTimers() }
                 wv.evaluateJavascript(buildAutomationJs(siteJs, reqId, kind.name, prompt, checkIntervalFor(key)), null)
+                startWatchdog(key, reqId)
             }
         }
         pendingSendRunnables[key] = sendRunnable
@@ -1800,6 +1857,8 @@ class HeadlessWebBridge(
         lastUsedAt.clear()
         lastProgressAt.clear()
         pendingSendRunnables.values.forEach { mainHandler.removeCallbacks(it) }
+        watchdogs.values.forEach { mainHandler.removeCallbacks(it.second) }
+        watchdogs.clear()
         pendingSendRunnables.clear()
         sendReloadedKeys.clear()
         injectedReqByKey.clear()

@@ -215,6 +215,35 @@ internal object AgyStreamParser {
     private fun normalizePrompt(raw: String): String =
         raw.replace("\r\n", "\n").trim().replace(Regex("[ \t]+"), " ")
 
+    /** 턴을 끝낸 뒤에도 남은 백그라운드 작업 */
+    data class Background(val taskIds: List<String>, val awaitingReply: Boolean) {
+        val pending: Boolean get() = taskIds.isNotEmpty() || awaitingReply
+    }
+
+    /** 끝나면 CLI 를 닫는 세션이 백그라운드 작업을 기다리는 최대 시간 */
+    const val BACKGROUND_WAIT_MS = 30 * 60_000L
+
+    const val BACKGROUND_CUT_MESSAGE = "백그라운드 작업이 끝나기 전에 CLI 가 종료됐습니다."
+
+    private const val ALL_STOPPED_NOTICE = "All your subagents and background tasks have been stopped"
+
+    enum class TurnOutcome { WAIT, OK, FAIL }
+
+    /** 끝나면 CLI 를 닫는 턴의 판정. [waitedMs] 는 백그라운드 작업을 기다리기 시작한 뒤 지난 시간 */
+    fun turnOutcome(done: Boolean, backgroundPending: Boolean, processAlive: Boolean, waitedMs: Long): TurnOutcome = when {
+        done && !backgroundPending -> TurnOutcome.OK
+        !processAlive -> TurnOutcome.FAIL
+        backgroundPending && waitedMs >= BACKGROUND_WAIT_MS -> TurnOutcome.FAIL
+        else -> TurnOutcome.WAIT
+    }
+
+    /** 이번 턴의 줄([lines])만 보고 남은 백그라운드 작업을 읽음. 데몬 작업은 세지 않음 */
+    fun backgroundState(lines: List<String>): Background {
+        var state = Background(emptyList(), false)
+        parseTranscript(lines.asSequence(), "") { state = it }
+        return state
+    }
+
     /**
      * `agy` 의 `transcript.jsonl` 에서 마지막 턴의 답변·도구 로그·토큰·완료 여부를 읽는다.
      * Claude 의 `ClaudeTranscript.parseTurn` 과 같은 반환 타입을 써서 TUI 실행·복구 경로를 공유한다.
@@ -236,12 +265,20 @@ internal object AgyStreamParser {
             isError = false
         }
 
-        for (raw in lines) {
+        for ((index, raw) in lines.withIndex()) {
             val trimmed = raw.trim()
             if (!trimmed.startsWith("{")) continue
             val obj = runCatching { Json.parseToJsonElement(trimmed) as? JsonObject }.getOrNull() ?: continue
             when (obj.str("type")) {
                 "USER_INPUT" -> reset()
+                // 작업이 남은 채 전부 중지된 턴은 완료가 아님
+                "SYSTEM_MESSAGE" -> if (obj.str("content").contains(ALL_STOPPED_NOTICE) &&
+                    backgroundState(lines.subList(0, index)).taskIds.isNotEmpty()
+                ) {
+                    texts.add(BACKGROUND_CUT_MESSAGE)
+                    isError = true
+                    done = true
+                }
                 "PLANNER_RESPONSE" -> {
                     obj.str("model").takeIf { it.isNotBlank() }?.let { model = it }
                     val stepIdx = obj.int("step_index", default = ++seq)
@@ -296,7 +333,10 @@ internal object AgyStreamParser {
     fun parseTranscriptMessages(lines: List<String>, agentName: String): List<ChatMessage> =
         parseTranscriptMessages(lines.asSequence(), agentName)
 
-    fun parseTranscriptMessages(lines: Sequence<String>, agentName: String): List<ChatMessage> {
+    fun parseTranscriptMessages(lines: Sequence<String>, agentName: String): List<ChatMessage> =
+        parseTranscript(lines, agentName) {}
+
+    private fun parseTranscript(lines: Sequence<String>, agentName: String, onBackground: (Background) -> Unit): List<ChatMessage> {
         val messages = mutableListOf<ChatMessage>()
         val pendingLog = mutableListOf<String>()
         val runningBgTasks = LinkedHashMap<String, String>()
@@ -336,7 +376,7 @@ internal object AgyStreamParser {
                     // 백그라운드 태스크·서브에이전트 완료로 깨어난 후속 턴: 사용자 말풍선은 추가하지 않고 진행 로그만 새로 시작
                     pendingLog.clear()
                     val sysContent = obj.str("content")
-                    if (sysContent.contains("All your subagents and background tasks have been stopped")) {
+                    if (sysContent.contains(ALL_STOPPED_NOTICE)) {
                         runningBgTasks.clear()
                         awaitingBgWakeupReply = false
                     } else {
@@ -445,6 +485,7 @@ internal object AgyStreamParser {
                 }
             }
         }
+        onBackground(Background(runningBgTasks.keys.toList(), awaitingBgWakeupReply))
         // 파일 끝 시점에 진행 중인 도구 로그·실행 중인 백그라운드 태스크·종료 알림 후 응답 대기 중이면 채팅에 표시
         val activeLines = buildList {
             runningBgTasks.values.forEach { add("🔄 백그라운드 실행 중: $it") }

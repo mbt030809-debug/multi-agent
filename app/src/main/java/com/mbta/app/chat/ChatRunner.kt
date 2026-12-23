@@ -945,6 +945,19 @@ class ChatRunner(
         return bridgeCancel
     }
 
+    /**
+     * 세션의 AI 를 [next] 로 바꾼 뒤 부름. 진행 중이던 웹 요청은 취소하고(옛 AI 의 답은 버림) 대기열은 새 AI 로 이어 보냄.
+     * 웹이 아닌 전송은 그대로 둠
+     */
+    fun cancelWebRunForAiChange(sessionId: String, next: AiConnection) {
+        if (state.sendingMap[sessionId] != true) return
+        val session = repo.sessions.find { it.id == sessionId } ?: return
+        val job = state.activeJobs[sessionId] ?: return
+        val running = state.runningSends[sessionId]?.takeIf { it.job === job }?.conn ?: return
+        if (running.id == next.id || !running.usesHiddenWebBridge()) return
+        cancelSessionTask(session, running)
+    }
+
     /** 대기열의 idx 번째 항목을 지금 바로 보냄. 실행 중이던 작업은 '취소됨'이 아니라 '대체됨'으로 남김 */
     fun sendQueuedNow(session: AgentSession, conn: AiConnection, idx: Int) {
         val cur = queueOf(session.id)

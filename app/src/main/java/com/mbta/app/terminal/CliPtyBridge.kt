@@ -326,7 +326,11 @@ object CliPtyBridge {
     private fun parseMarkedTurn(mark: TurnMark): Pair<ClaudeTranscript.Turn, String> {
         if (mark.cliSessionId.startsWith("agy:")) {
             val convId = mark.cliSessionId.removePrefix("agy:")
-            val turn = AgyStreamParser.parseTranscriptTurn(linesAfter(agyTranscriptFile(convId), mark.offset))
+            val lines = linesAfter(agyTranscriptFile(convId), mark.offset)
+            var turn = AgyStreamParser.parseTranscriptTurn(lines)
+            // 워커가 백그라운드 작업을 기다리는 동안은 끝난 턴이 아님
+            val worker = ptys.values.any { it.cliSessionId == convId && it.noShip && it.session.isRunning }
+            if (worker && !turn.isError && AgyStreamParser.backgroundState(lines).pending) turn = turn.copy(done = false)
             return turn to convId
         }
         val turn = ClaudeTranscript.parseTurn(linesAfter(transcriptFile(mark.cliSessionId), mark.offset))
@@ -865,6 +869,10 @@ object CliPtyBridge {
                 // 질문 앞의 설명. 답한 뒤에도 본문에 남김
                 var preface = ""
                 var skipped = false
+                // 끝나면 CLI 를 닫는 agy 세션은 백그라운드 작업까지 끝나야 완료
+                val waitsBackground = managed.kind == "agy" && (managed.noShip || isOneOff(sessionId))
+                var background = AgyStreamParser.Background(emptyList(), false)
+                var backgroundSince = 0L
 
                 while (managed.session.isRunning) {
                     delay(250)
@@ -919,6 +927,7 @@ object CliPtyBridge {
                                 doneSince = 0L
                                 val added = linesAfter(file, offset)
                                 turn = AgyStreamParser.parseTranscriptTurn(added)
+                                if (waitsBackground) background = AgyStreamParser.backgroundState(added)
                                 hasRecords = hasRecords || AgyStreamParser.hasMessage(added)
                             }
                         }
@@ -937,6 +946,7 @@ object CliPtyBridge {
                                 doneSince = 0L
                                 val added = linesAfter(detectedFile, prevOffset)
                                 turn = AgyStreamParser.parseTranscriptTurn(added)
+                                if (waitsBackground) background = AgyStreamParser.backgroundState(added)
                                 hasRecords = AgyStreamParser.hasMessage(added)
                                 if (!isOneOff(sessionId)) {
                                     saveAgySession(sessionId, convId, managed.cwd)
@@ -966,7 +976,12 @@ object CliPtyBridge {
                     } else {
                         emptyList()
                     }
-                    val live = head + recordLive.ifEmpty { priorLog + CliTuiParser.extractLiveStatus(screenLines) }
+                    val waiting = if (turn.done && background.taskIds.isNotEmpty()) {
+                        listOf("🔄 백그라운드 실행 중: " + background.taskIds.joinToString(", ") { it.substringAfterLast('/') })
+                    } else {
+                        emptyList()
+                    }
+                    val live = head + recordLive.ifEmpty { priorLog + CliTuiParser.extractLiveStatus(screenLines) } + waiting
                     if (live.isNotEmpty() && live != progress.toList()) {
                         progress.clear()
                         progress.addAll(live)
@@ -1004,6 +1019,20 @@ object CliPtyBridge {
                     if (cancelled()) {
                         if (cancelledSince == 0L) cancelledSince = now
                         if (now - cancelledSince >= 1500L) break
+                    }
+                    // 작업이 도는 채 답이 끝났거나 입력 대기 화면이면, 화면·무응답 제한으로 끝내지 않고 기다림
+                    if (!turn.isError && background.pending &&
+                        (turn.done || (background.taskIds.isNotEmpty() && CliTuiParser.isPromptReady(screenLines)))
+                    ) {
+                        doneSince = 0L
+                        stablePromptSince = 0L
+                        idleSince = now
+                        if (backgroundSince == 0L) backgroundSince = now
+                        val outcome = AgyStreamParser.turnOutcome(
+                            turn.done, background.pending, managed.session.isRunning, now - backgroundSince
+                        )
+                        if (outcome == AgyStreamParser.TurnOutcome.FAIL) break
+                        continue
                     }
                     if (turn.done) {
                         if (doneSince == 0L) doneSince = now
@@ -1072,6 +1101,16 @@ object CliPtyBridge {
                     managed.hasActiveBackgroundTasks = runCatching {
                         file.useLines(Charsets.UTF_8) { seq -> AgyStreamParser.hasRunningBackgroundTasks(seq) }
                     }.getOrDefault(false)
+                }
+                if (waitsBackground && !turn.isError && !cancelled() && !skipped &&
+                    AgyStreamParser.backgroundState(finalLines).pending
+                ) {
+                    return@withLock DirectCliClient.CliResult(
+                        error = AgyStreamParser.BACKGROUND_CUT_MESSAGE,
+                        inputTokens = turn.inputTokens,
+                        outputTokens = turn.outputTokens,
+                        cliSessionId = reportedCliId(sessionId, toolLog, managed.cliSessionId)
+                    )
                 }
                 // 받지 않은 글의 화면(시작 로고·이전 대화)을 답으로 저장하지 않음.
                 // 같은 폴더의 다른 기록이 그 사이 바뀌었으면 CLI 안에서 대화를 바꾼 것일 수 있어 화면을 읽음

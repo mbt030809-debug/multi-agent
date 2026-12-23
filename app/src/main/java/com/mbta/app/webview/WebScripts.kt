@@ -181,6 +181,9 @@ internal fun buildAutomationJs(siteJs: String, reqId: String, kindName: String, 
             window.__mbtaHoldUntil = 0;
             window.__mbtaAnchor = null;
             window.__mbtaWorkingAt = 0;
+            // 이전 요청의 확인 함수는 버림 (네이티브 감시가 부름)
+            window.__mbtaStep = null;
+            window.__mbtaClearDraft = null;
 
             $DEEP_QUERY_JS
 
@@ -384,29 +387,79 @@ internal fun buildAutomationJs(siteJs: String, reqId: String, kindName: String, 
                 }
                 var beforeBodyLen = (document.body && document.body.innerText) ? document.body.innerText.length : 0;
 
-                inputEl.focus();
-                if (inputEl.tagName === 'TEXTAREA' || inputEl.tagName === 'INPUT') {
-                    var proto = inputEl.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
-                    var setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
-                    setter.call(inputEl, promptText);
-                    inputEl.dispatchEvent(new Event('input', { bubbles: true }));
-                } else {
-                    try {
-                        document.execCommand('selectAll', false, null);
-                        document.execCommand('insertText', false, promptText);
-                    } catch(e) {
-                        inputEl.textContent = promptText;
+                // 내 글 칸 (사이트 규칙이 있는 AI). 전송 확인과 다시 누르기 판단에 씀
+                function allTurns() { try { return site.turns() || []; } catch (e) { return []; } }
+                function userTurns() { return allTurns().filter(function(t) { return t.user; }).map(function(t) { return t.el; }); }
+                var beforeUsers = userTurns();
+                function newUserTurn() {
+                    var users = userTurns();
+                    if (users.length > beforeUsers.length) return true;
+                    var last = users[users.length - 1];
+                    var head = sentKey.slice(0, 40);
+                    return !!last && !!head && last !== beforeUsers[beforeUsers.length - 1] && plainKey(last.innerText).indexOf(head) >= 0;
+                }
+                function isWorking() { try { return !!site.working(); } catch (e) { return false; } }
+                var beforeWorking = isWorking();
+                // 내 글이 올라갔는지 확인하는 AI
+                var needsDeliveryCheck = isCodeWeb || kind === 'GEMINI_WEB';
+                function inputText() { return ((inputEl.value !== undefined ? inputEl.value : inputEl.innerText) || '').trim(); }
+                // 입력창에 이번에 보낸 글이 그대로 있는지 (사용자가 웹 화면에서 쓴 글은 건드리지 않음)
+                function draftIsMine() { return !!sentKey && plainKey(inputText()) === sentKey; }
+                function setInput(text) {
+                    inputEl.focus();
+                    if (inputEl.tagName === 'TEXTAREA' || inputEl.tagName === 'INPUT') {
+                        var proto = inputEl.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+                        var setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+                        setter.call(inputEl, text);
+                        inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+                        return;
                     }
                     try {
-                        inputEl.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: promptText }));
+                        document.execCommand('selectAll', false, null);
+                        document.execCommand(text ? 'insertText' : 'delete', false, text);
+                    } catch(e) {
+                        inputEl.textContent = text;
+                    }
+                    try {
+                        inputEl.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: text ? 'insertText' : 'deleteContentBackward', data: text }));
                     } catch(e) {
                         inputEl.dispatchEvent(new Event('input', { bubbles: true }));
                     }
                 }
+                // 실패·취소한 글이 입력창에 남아 나중에 나가지 않게 지움
+                window.__mbtaClearDraft = function() {
+                    if (!draftIsMine()) return false;
+                    setInput('');
+                    return true;
+                };                setInput(promptText);
 
                 var proceedDelay = promptText.length > 1000 ? 1200 : 300;
-                window.__mbtaTimers.push(setTimeout(function() {
-                    if (window.__mbtaReqId !== reqId) return;
+                var inputAt = Date.now();
+                var sendStarted = false;
+                // 전송을 시작한 뒤에 채워짐: 다시 누르기, 답 확인, 상태
+                var retrySend = null, pollReply = null, sendState = function() { return { attempts: 0, clicked: false, delivered: false, reply: false }; };
+                // 네이티브가 1~5초마다 부름. 뒤에 있는 창에서 페이지 타이머가 늦어져도 전송과 답 읽기가 이어짐
+                window.__mbtaStep = function(id) {
+                    if (id !== reqId || window.__mbtaReqId !== reqId) return null;
+                    if (!sendStarted) { if (Date.now() - inputAt >= proceedDelay) startSend(); }
+                    else {
+                        if (retrySend) retrySend();
+                        if (pollReply) pollReply();
+                    }
+                    var st = sendState();
+                    var users = userTurns().length;
+                    var working = isWorking();
+                    var input = inputText().length;
+                    // 전송 확인: 내 글이 늘었거나, 보낸 뒤에 생성이 시작됐거나, 답이 읽힘. 입력창이 빈 것만으로는 확인으로 보지 않음
+                    // (전달을 확인하지 않는 AI 에서 내 글 칸을 하나도 못 찾으면, 눌러서 입력창이 빈 것을 확인으로 봄)
+                    var confirmed = st.reply || st.delivered || newUserTurn() || (working && !beforeWorking) ||
+                        (!needsDeliveryCheck && !allTurns().length && st.clicked && input === 0);
+                    return { confirmed: confirmed, hold: working && beforeWorking, users: users, turns: allTurns().length, input: input,
+                        attempts: st.attempts, clicked: st.clicked, working: working, vis: String(document.visibilityState || '') };
+                };
+                function startSend() {
+                    if (sendStarted || window.__mbtaReqId !== reqId) return;
+                    sendStarted = true;
                     function findSendBtn() {
                         var sendSelectors = [
                             'button[aria-label="메시지 보내기"]',
@@ -477,9 +530,7 @@ internal fun buildAutomationJs(siteJs: String, reqId: String, kindName: String, 
                         el.dispatchEvent(new KeyboardEvent('keypress', opts));
                         el.dispatchEvent(new KeyboardEvent('keyup', opts));
                     }
-                    function inputRemaining() {
-                        return ((inputEl.value !== undefined ? inputEl.value : inputEl.innerText) || '').trim().length > 0;
-                    }
+                    function inputRemaining() { return inputText().length > 0; }
                     // 프레임워크가 전송 버튼을 활성화할 때까지 기다리며 여러 번 시도 (Gemini 등은 입력 반영이 늦음)
                     var sendAttempts = 0;
                     var lastSendAction = 'none';
@@ -513,19 +564,22 @@ internal fun buildAutomationJs(siteJs: String, reqId: String, kindName: String, 
                         } catch(e) {}
                         return info;
                     }
-                    var firstSendAt = 0;
                     // 첫 글이 입력창에서 빠져나간 것을 표시 (그 전에는 끼워넣기가 입력창을 건드리지 않음)
                     function markSubmitted() {
                         if (!inputRemaining()) window.__mbtaSentReqId = reqId;
                     }
+                    // 벽시계가 아니라 횟수로 셈 (타이머가 늦어져도 시도가 줄지 않음)
+                    var MAX_SEND_ATTEMPTS = 60;
+                    var retryTimer = null, lastTryAt = 0, gaveUp = false;
                     function trySend() {
                         markSubmitted();
                         sendAttempts++;
-                        if (!firstSendAt) firstSendAt = Date.now();
+                        lastTryAt = Date.now();
                         var sb = findSendBtn();
                         var enabled = !!sb && !sb.disabled && sb.getAttribute('aria-disabled') !== 'true';
-                        if (enabled && (lastClickAt === 0 || Date.now() - lastClickAt >= 1500)) {
-                            // 클릭 후 1.5초 안에는 다시 누르지 않음. 그래도 입력이 남아 있으면 다음 시도에서 다시 클릭
+                        // 한 번 누른 뒤에는 내 글이 아직 입력창에 있고, 올라가지 않았고, 생성 중이 아닐 때만 다시 누름 (두 번 보내지 않게)
+                        var mayClick = lastClickAt === 0 || (Date.now() - lastClickAt >= 1500 && draftIsMine() && !newUserTurn() && !isWorking());
+                        if (enabled && mayClick) {
                             lastClickAt = Date.now();
                             lastSendAction = 'click#' + sendAttempts + ':' + describeBtn(sb);
                             try { sb.click(); } catch(e) {}
@@ -536,15 +590,26 @@ internal fun buildAutomationJs(siteJs: String, reqId: String, kindName: String, 
                         } else {
                             lastSendAction = 'wait#' + sendAttempts + (sb ? ' (btn ' + (enabled ? 'cooldown' : 'disabled') + ':' + describeBtn(sb) + ')' : ' (no btn)');
                         }
-                        var retryTimer = setTimeout(function() {
-                            if (window.__mbtaReqId !== reqId) return;
-                            markSubmitted();
-                            // 첫 시도 후 30초(500ms 간격 약 60회) 안에서만 재시도
-                            if (Date.now() - firstSendAt < 30000 && inputRemaining()) trySend();
-                        }, 500);
+                        clearTimeout(retryTimer);
+                        retryTimer = setTimeout(function() { retrySend(); }, 500);
                         window.__mbtaTimers.push(retryTimer);
                     }
-                    trySend();
+                    retrySend = function() {
+                        if (window.__mbtaReqId !== reqId || gaveUp || Date.now() - lastTryAt < 500) return;
+                        markSubmitted();
+                        if (!inputRemaining()) return;
+                        // 앞 작업이 생성 중이라 아직 못 누른 동안은 횟수를 쓰지 않고 기다림
+                        if (sendAttempts >= MAX_SEND_ATTEMPTS && !isWorking()) {
+                            gaveUp = true;
+                            // 눌렀고 올라갔는지 확인하는 AI 는 그 확인(NOT_DELIVERED)에 맡김
+                            if (lastClickAt !== 0 && needsDelivery) return;
+                            stopWatch();
+                            window.__mbtaClearDraft();
+                            window.MbtABridge.onError(reqId, 'NOT_SENT', '보낸 글이 웹 대화에 올라가지 않았습니다. 👁️ 웹 화면을 확인한 뒤 다시 보내 주세요.');
+                            return;
+                        }
+                        trySend();
+                    };
 
                     // 화면 안에 떠 있고 마지막 사용자 메시지 이후에 있는 '건너뛰기' 버튼만 질문 카드로 인정 (옛 대화 내용 오탐 방지)
                     function liveSkipOnScreen() {
@@ -605,7 +670,8 @@ internal fun buildAutomationJs(siteJs: String, reqId: String, kindName: String, 
                     }
                     // 일반 채팅(ChatGPT/Claude/Gemini)은 셀렉터만 사용, 그 외(Claude Code 웹 등)는 화면 텍스트 증가분도 보조로 사용
                     var useBodyFallback = (!isCodeWeb && kind !== 'CHATGPT_WEB' && kind !== 'CLAUDE_WEB' && kind !== 'GEMINI_WEB');
-                    var delivered = !isCodeWeb;
+                    var needsDelivery = needsDeliveryCheck;
+                    var delivered = !needsDelivery;
                     // 답 완료. Claude Code 웹은 화면이 긴 답의 앞부분을 그리지 않으므로 기록 API 에서 이 글에 대한 답 전체를 읽어 씀
                     function finishReply(screenText) {
                         var sent = false;
@@ -654,12 +720,15 @@ internal fun buildAutomationJs(siteJs: String, reqId: String, kindName: String, 
                         if (now < (window.__mbtaHoldUntil || 0)) streamingNow = true;
                         if (activity || streamingNow) lastActiveAt = now;
                         if (!delivered) {
-                            delivered = deliveredNow();
+                            delivered = isCodeWeb ? deliveredNow() : (newUserTurn() || getLatestMsgText().count > before.count);
                             if (!delivered) {
                                 // 웹이 이전 작업 중이면 내 글은 그 뒤에 올라가므로 계속 기다림
                                 if (!streamingNow && now - startAt > 45000) {
+                                    // 내 글 칸을 하나도 못 찾는 Gemini 화면은 선택자가 바뀐 것일 수 있어, 글이 입력창을 떠났으면 판정하지 않음
+                                    if (!isCodeWeb && !allTurns().length && !inputRemaining()) { delivered = true; return; }
                                     stopWatch();
-                                    window.MbtABridge.onError(reqId, 'NOT_DELIVERED', '보낸 글이 웹 대화에 올라간 것을 확인하지 못했습니다. 이전 답은 새 답으로 표시하지 않았습니다. 다시 보내기 전에 👁️ 웹 화면을 확인해 주세요. [전송 진단 ' + sendDiag() + ']');
+                                    window.__mbtaClearDraft();
+                                    window.MbtABridge.onError(reqId, 'NOT_DELIVERED', '보낸 글이 웹 대화에 올라간 것을 확인하지 못했습니다. 이전 답은 새 답으로 표시하지 않았습니다. 다시 보내기 전에 👁️ 웹 화면을 확인해 주세요.' + (isCodeWeb ? ' [전송 진단 ' + sendDiag() + ']' : ''));
                                 }
                                 return;
                             }
@@ -672,6 +741,7 @@ internal fun buildAutomationJs(siteJs: String, reqId: String, kindName: String, 
                                 var doneText = isCodeWeb ? lastText + '\n\n(⚠️ 응답 대기 시간 초과 — 일부만 수신되었을 수 있음)' : lastText;
                                 inlineMedia(doneText, function(full) { window.MbtABridge.onDone(reqId, full); });
                             } else {
+                                window.__mbtaClearDraft();
                                 window.MbtABridge.onError(reqId, 'TIMEOUT', '응답 시간이 초과되었습니다. [전송 진단 ' + sendDiag() + ']');
                             }
                             return;
@@ -709,6 +779,8 @@ internal fun buildAutomationJs(siteJs: String, reqId: String, kindName: String, 
                             }
                         }
                     }
+                    sendState = function() { return { attempts: sendAttempts, clicked: lastClickAt !== 0, delivered: needsDelivery && delivered, reply: !!lastText }; };
+                    pollReply = check;
                     window.__mbtaSetInterval = setCheckInterval;
                     window.__mbtaAnchor = null;
                     window.__mbtaCheck = check;
@@ -736,7 +808,9 @@ internal fun buildAutomationJs(siteJs: String, reqId: String, kindName: String, 
                         });
                         observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-label', 'data-is-streaming'] });
                     } catch(e) {}
-                }, proceedDelay));
+                    trySend();
+                }
+                window.__mbtaTimers.push(setTimeout(startSend, proceedDelay));
             }
 
             var waitTries = 0;

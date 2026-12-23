@@ -374,4 +374,68 @@ class AgyStreamParserTest {
         assertEquals(2, msgs.size)
         assertEquals("파일을 읽었습니다.", msgs[1].content)
     }
+
+    // 턴이 끝난 뒤에도 백그라운드 작업이 남은 워커 기록 (실제 기록의 이름·경로를 지움)
+    private val userLine = """{"type":"USER_INPUT","content":"sleep 45; echo OK 를 실행해"}"""
+    private val callLine = """{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","content":"","tool_calls":[{"name":"run_command","args":{"CommandLine":"sleep 45; echo OK","WaitMsBeforeAsync":"10000"}}]}"""
+    private val startedLine = """{"type":"GENERIC","content":"Tool is running as a background task with task id: conv/task-2"}"""
+    private val waitingLine = """{"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","content":"대기 중입니다."}"""
+    private val finishedLine = """{"type":"SYSTEM_MESSAGE","content":"Task id \"conv/task-2\" finished with result: OK"}"""
+    private val report = """{"status":"done","summary":"OK 확인"}"""
+    private val reportLine = """{"step_index":5,"type":"PLANNER_RESPONSE","status":"DONE","content":"{\"status\":\"done\",\"summary\":\"OK 확인\"}"}"""
+    private val stoppedLine = """{"type":"SYSTEM_MESSAGE","content":"All your subagents and background tasks have been stopped due to server restart"}"""
+    private val running = listOf(userLine, callLine, startedLine, waitingLine)
+
+    @Test
+    fun 대기_중이라고_답해도_작업이_남으면_끝난_것이_아니다() {
+        assertTrue(AgyStreamParser.parseTranscriptTurn(running).done)
+        val bg = AgyStreamParser.backgroundState(running)
+        assertEquals(listOf("conv/task-2"), bg.taskIds)
+        assertEquals(AgyStreamParser.TurnOutcome.WAIT, AgyStreamParser.turnOutcome(true, bg.pending, true, 0))
+    }
+
+    @Test
+    fun 완료_알림만_오고_후속_답이_없으면_아직_기다린다() {
+        val bg = AgyStreamParser.backgroundState(running + finishedLine)
+        assertTrue(bg.taskIds.isEmpty())
+        assertTrue(bg.pending)
+    }
+
+    @Test
+    fun 후속_답까지_오면_완료이고_마지막_보고를_읽는다() {
+        val lines = running + finishedLine + reportLine
+        assertFalse(AgyStreamParser.backgroundState(lines).pending)
+        val turn = AgyStreamParser.parseTranscriptTurn(lines)
+        assertFalse(turn.isError)
+        assertEquals("OK 확인", com.mbta.app.orch.v2.parseWorkerReport(turn.text)?.summary)
+        assertEquals("OK 확인", com.mbta.app.orch.v2.parseWorkerReport("{대기} 중입니다.\n\n$report")?.summary)
+        assertEquals(AgyStreamParser.TurnOutcome.OK, AgyStreamParser.turnOutcome(turn.done, false, true, 0))
+    }
+
+    @Test
+    fun 작업이_남은_채_전부_중지되면_실패다() {
+        val turn = AgyStreamParser.parseTranscriptTurn(running + stoppedLine)
+        assertTrue(turn.isError)
+        assertTrue(AgyStreamParser.BACKGROUND_CUT_MESSAGE in turn.text)
+        // 앞 턴의 작업에 대한 중지 알림은 이번 턴의 실패가 아님
+        assertFalse(AgyStreamParser.parseTranscriptTurn(listOf(userLine, stoppedLine, reportLine)).isError)
+    }
+
+    @Test
+    fun 데몬_작업은_기다리지_않는다() {
+        val daemon = callLine.replace("\"WaitMsBeforeAsync\":\"10000\"", "\"IsDaemon\":\"true\"")
+        assertFalse(AgyStreamParser.backgroundState(listOf(userLine, daemon, startedLine, waitingLine)).pending)
+    }
+
+    @Test
+    fun 프로세스가_죽거나_30분이_지나면_실패이고_자동_재시도하지_않는다() {
+        val limit = AgyStreamParser.BACKGROUND_WAIT_MS
+        assertEquals(AgyStreamParser.TurnOutcome.FAIL, AgyStreamParser.turnOutcome(true, true, false, 0))
+        assertEquals(AgyStreamParser.TurnOutcome.WAIT, AgyStreamParser.turnOutcome(true, true, true, limit - 1))
+        assertEquals(AgyStreamParser.TurnOutcome.FAIL, AgyStreamParser.turnOutcome(true, true, true, limit))
+        assertEquals(
+            com.mbta.app.model.FailureKind.USER_ACTION,
+            com.mbta.app.model.classifyFailure(AgyStreamParser.BACKGROUND_CUT_MESSAGE)
+        )
+    }
 }

@@ -43,6 +43,7 @@
 | 훅 관리 (Claude `settings.json`·Antigravity `hooks.json` 조회·편집·활성 전환) | 모델 `model/HookConfig.kt`, 입출력 `terminal/LocalHooksOps.kt`, 브리지 `network/WorkspaceClient.kt`, 화면 `ui/HooksDialog.kt`(설정 자주 쓰는 도구) | 유지 | `LocalHooksOpsTest` |
 | 세션 변경·저장 | `data/SessionRepository.kt` (화면은 이 저장소만 호출, 대입·저장 지점 이동 완료) | 유지 | 3-1 완료 |
 | 웹 창 생성·휴면·확인 간격 | `webview/HeadlessWebBridge.kt`, `webview/IdleWebViewPolicy.kt` | `web/pool` | 4 |
+| 웹 전송의 네이티브 시간 제한(확인 60초, 무응답 5분)과 페이지 상태 확인 | `webview/SendWatchdog.kt`(판정), `HeadlessWebBridge.kt`(감시 실행), `WebScripts.kt` 의 `__mbtaStep` | 유지 | - |
 | 웹 전송·답변 읽기 스크립트 | `webview/WebScripts.kt` (`buildAutomationJs`, `buildInsertJs`, 주입 상수) + `assets/web-sites.js` | 유지 | 4 일부 완료 |
 | AI 웹별 대화 읽기·작업 중 판정·중지 버튼 | `assets/web-sites.js` 한 곳 (보내는 중·다시 읽기·작업 표시·중지·새로고침 보류가 같이 씀). 간격·완료·합치기 같은 공통 규칙은 두지 않음 | 유지 | 4 일부 |
 | 그 밖의 사이트별 선택자 (입력창·보내기 버튼, ChatGPT·Claude 채팅의 보내는 중 답 칸) | 전송 스크립트 `buildAutomationJs` | `assets/web-sites.js` | 4 |

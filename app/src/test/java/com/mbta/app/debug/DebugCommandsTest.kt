@@ -57,7 +57,6 @@ class DebugCommandsTest {
                 activeFolderKey = { null },
                 foreground = { true },
                 openSession = {},
-                openFolder = {},
                 sendText = { _, _ -> true },
                 reportToSession = { sid, sender, body ->
                     reported.add(Triple(sid, sender, body))
@@ -108,5 +107,58 @@ class DebugCommandsTest {
         assertTrue(LocalIpcServer.constantTimeEquals("abc123", "abc123"))
         assertFalse(LocalIpcServer.constantTimeEquals("abc123", "abc124"))
         assertFalse(LocalIpcServer.constantTimeEquals("", ""))
+    }
+
+    private fun bindFolder(sessions: List<AgentSession>, reflect: Boolean = true): Pair<DebugCommands, () -> String> {
+        var active = ""
+        AppProbe.bind(
+            AppProbe.Handle(
+                repo = SessionRepository(FakeStorage(sessions), restoreInterrupted = false),
+                chatState = ChatRunState(),
+                activeSessionId = { active },
+                activeFolderKey = { null },
+                foreground = { true },
+                openSession = { if (reflect) active = it },
+                sendText = { _, _ -> true },
+                reportToSession = { _, _, _ -> true },
+                ptySnapshots = { emptyList() },
+                webLogsText = { "" }
+            )
+        )
+        return DebugCommands(DebugLog(clock = { 100L }, out = {})) { DebugResult(true, "ok") } to { active }
+    }
+
+    private val folderSessions = listOf(
+        AgentSession(id = "sess_old0", title = "보관", workDir = "/home/p", archived = true),
+        AgentSession(id = "sess_1111", title = "첫째", workDir = "/home/p/"),
+        AgentSession(id = "sess_2222", title = "메인", workDir = "/home/p", isFolderMain = true),
+        AgentSession(id = "sess_arch", title = "보관만", workDir = "/home/q", archived = true)
+    )
+
+    @Test
+    fun 폴더_경로나_세션id로_그_폴더의_세션을_연다() {
+        val (cmds, active) = bindFolder(folderSessions)
+        assertTrue(cmds.run("open-folder", "/home/p/", "").ok)
+        assertEquals("sess_2222", active())
+        assertTrue(cmds.run("open-folder", "sess_1111", "").ok)
+        assertEquals("sess_2222", active())
+    }
+
+    @Test
+    fun 폴더_메인이_없으면_보관하지_않은_첫_세션을_연다() {
+        val (cmds, active) = bindFolder(folderSessions.filterNot { it.isFolderMain })
+        assertTrue(cmds.run("open-folder", "/home/p", "").ok)
+        assertEquals("sess_1111", active())
+    }
+
+    @Test
+    fun 없는_폴더_보관만_있는_폴더_열기_미반영은_실패() {
+        val (cmds, active) = bindFolder(folderSessions)
+        assertFalse(cmds.run("open-folder", "/home/none", "").ok)
+        assertFalse(cmds.run("open-folder", "/home/q", "").ok)
+        assertFalse(cmds.run("open-folder", "", "").ok)
+        assertEquals("", active())
+        val (stuck, _) = bindFolder(folderSessions, reflect = false)
+        assertFalse(stuck.run("open-folder", "/home/p", "").ok)
     }
 }
