@@ -6,6 +6,13 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-23 (0.8.72-test402, versionCode 529 — 위키 결함 3건 수정)
+
+- 검색(`scripts/mbta_wiki/index.py`): 검색이 0건일 때 조사를 떼고 사실과 본문을 다시 찾음. 3글자 낱말은 끝 글자가 조사(을·를·은·는·이·가·의·에)일 때만 뗌.
+- 기록(`scripts/mbta_wiki/store.py`): 페이지 이름이나 관계 대상에 비밀값 패턴이 있으면 아무것도 쓰기 전에 거절함.
+- 마스킹(`scripts/mbta_wiki/raw.py`): `glpat-`(GitLab)·`xox?-`(Slack)·`hf_`(Hugging Face) 토큰을 가림.
+- 확인: 로컬 위키 시험 73개 통과, CI 빌드와 폰 확인은 아직 안 함.
+
 ## 2026-12-22 (0.8.72-test388, versionCode 515 — 번역 오케 A2UI 우회·세션 오염 수정 및 무-adb 세션 간 보고·디버깅 추가)
 
 - `번역` 세션 기록 버그 수정(`OrchV2Engine.kt`, `MainScreen.kt`, `SessionPane.kt`):
@@ -516,7 +523,7 @@ A2UI 점검에서 고친 것: 데이터 경로 없는 입력칸에 글이 안 �
 ## 현재 상태 (2026-12-17)
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
-- main: `0.8.72-test309` (`versionCode` 436). 오케 v1(`FolderOrchestrator`·흐름도 등)은 test297 에서 삭제됨, 오케는 `orch/v2` 하나
+- main: `0.8.72-test402` (`versionCode` 529). 오케 v1(`FolderOrchestrator`·흐름도 등)은 test297 에서 삭제됨, 오케는 `orch/v2` 하나
 - 폰: 설치 버전을 이 기록에서 확인하지 못함 (test307 설치를 adb 로 본 것이 마지막)
 
 ## 앞으로 할 일

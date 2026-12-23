@@ -34,6 +34,9 @@ _SECRET_RES = (
     re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b", re.ASCII),
     re.compile(r"\bAKIA[0-9A-Z]{16}\b", re.ASCII),
     re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b", re.ASCII),
+    re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*", re.ASCII),
+    re.compile(r"\bxox[a-z]-[A-Za-z0-9-]{10,}", re.ASCII),
+    re.compile(r"\bhf_[A-Za-z0-9]{20,}\b", re.ASCII),
     re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._\-]{16,}"),
     re.compile(r"(?i)((?:api[_-]?key|access[_-]?token|auth[_-]?token|token|secret|password|passwd)\s*[:=]\s*['\"]?)([^\s'\",;]{6,})"),
 )

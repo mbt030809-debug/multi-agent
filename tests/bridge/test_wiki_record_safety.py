@@ -85,6 +85,57 @@ class Redact(Base):
             self.assertNotIn(FAKE, cli._wiki_raw.redact_secrets(text))
 
 
+class SecretNames(Base):
+    def files(self):
+        return [name for _, _, names in os.walk(self.tmp.name) for name in names]
+
+    def test_페이지_이름의_토큰은_쓰기_전에_거절(self):
+        for page in (FAKE_GHP, f"projects/{FAKE_GHP}", f"{FAKE}를", FAKE_GHP[:8] + "~~" + FAKE_GHP[8:]):
+            code, body = cli.wiki_post({"page": page, "fact": "사실", "source": "시험"})
+            self.assertEqual(400, code, page)
+            self.assertNotIn("Fake1", body["error"])
+            self.assertNotIn("FAKE0", body["error"])
+            self.assertEqual([], self.files())
+
+    def test_관계_대상의_토큰은_쓰기_전에_거절(self):
+        for target in (FAKE_GHP, f"[[projects/{FAKE_GHP}]]"):
+            relation = {"predicate": "depends_on", "target": target}
+            code, body = cli.wiki_post({"page": "p", "fact": "사실", "source": "시험", "relation": relation})
+            self.assertEqual(400, code, target)
+            self.assertNotIn("Fake1", body["error"])
+            self.assertEqual([], self.files())
+
+    def test_MCP_는_오류로_알림(self):
+        resp = cli.wiki_mcp_handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "wiki_record", "arguments": {"page": FAKE_GHP, "fact": "사실", "source": "시험"}}})
+        self.assertTrue(resp["result"].get("isError"))
+        self.assertNotIn("Fake1", resp["result"]["content"][0]["text"])
+        self.assertEqual([], self.files())
+
+    def test_평범한_이름은_받음(self):
+        for page in ("projects/MbtA", "concepts/token-budget", "concepts/password 규칙", "projects/desk-booking-service-app",
+                     "projects/hf_hub_download", "concepts/xoxo", "concepts/glpat-설명"):
+            self.assertEqual(200, cli.wiki_post({"page": page, "fact": "사실", "source": "시험"})[0], page)
+
+
+class MoreTokens(Base):
+    TOKENS = ("glpat-" + "Fake1" * 4, "glpat-" + "Fake1" * 6 + ".01." + "fake1" * 2,
+              *(f"xox{k}-1234567890-" + "Fake1" * 3 for k in "abprs"), "hf_" + "Fake1" * 7)
+
+    def test_토큰_뒤에_한글이_붙어도_가림(self):
+        for token in self.TOKENS:
+            self.assertEqual("키 [REDACTED]를 씀", cli._wiki_raw.redact_secrets(f"키 {token}를 씀"))
+
+    def test_짧은_일반_낱말은_그대로(self):
+        for text in ("glpat- 접두어", "glpat-token", "xoxb-로 시작", "xoxo-hugs", "hf_home", "hf_hub_download 함수"):
+            self.assertEqual(text, cli._wiki_raw.redact_secrets(text))
+
+    def test_기록에_남지_않음(self):
+        for i, token in enumerate(self.TOKENS):
+            cli.wiki_record("p", f"{i}번 {token}를", f"{token}에서")
+            self.assertNotIn(token, self.page("p"))
+
+
 class Duplicate(Base):
     def test_같은_현재_사실은_다시_쓰지_않음(self):
         cli.wiki_record("p", "포트 1", "a")

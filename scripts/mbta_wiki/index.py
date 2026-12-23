@@ -10,6 +10,7 @@ from . import raw as raw_mod
 from . import store
 
 DEFAULT_DB = os.path.expanduser("~/.local/share/mbta/wiki-index.db")
+_PARTICLES = "을를은는이가의에"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS wiki_chunks(
@@ -209,10 +210,11 @@ class WikiIndex:
         try:
             rows = self._query(con, words)
             if not rows:
-                # 한국어 조사("브리지를")가 붙어 못 찾으면 끝 한 글자를 떼고 한 번 더
-                trimmed = [w[:-1] if len(w) >= 4 else w for w in words]
+                # 한국어 조사("브리지를")가 붙어 못 찾으면 끝 한 글자를 떼고 한 번 더.
+                # 3글자는 조사일 때만 뗌. 색인에는 사실 줄만 있으므로 본문까지 보는 exact_hits 를 씀
+                trimmed = [w[:-1] if len(w) >= 4 or (len(w) == 3 and w[-1] in _PARTICLES) else w for w in words]
                 if trimmed != words:
-                    rows = self._query(con, trimmed)
+                    return store.exact_hits(" ".join(trimmed), limit)
         finally:
             con.close()
         hits = []

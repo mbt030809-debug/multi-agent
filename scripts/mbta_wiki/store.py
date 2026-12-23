@@ -126,6 +126,10 @@ def _index_insert(text, name, entry):
     return "".join(lines)
 
 
+def _has_secret(text):
+    return any(raw.redact_secrets(v) != v for v in (text or "", _wiki_clean(text)))
+
+
 def wiki_record(page, fact, source, replaces="", relation=None):
     """사실 한 줄 추가. replaces(예: f2)를 주면 그 사실에 종료일·대체 id 를 붙이고 남겨 둠.
     relation(선택): {"predicate": ..., "target": ...} — 허용된 6개 predicate enum 검증 후 기록.
@@ -137,6 +141,11 @@ def wiki_record(page, fact, source, replaces="", relation=None):
     if not source:
         raise ValueError("출처가 없습니다. 어디서 확인했는지(파일·커밋·대화·URL)를 적으세요")
     rel = ontology.validate_relation(relation)
+    # 이름은 파일·index·log 에 그대로 남으므로 가리지 않고 쓰기 전에 거절. 오류 문구에 값을 넣지 않음
+    if _has_secret(page):
+        raise ValueError("페이지 이름에 비밀값(토큰·비밀번호) 패턴이 있어 기록하지 않습니다")
+    if rel and _has_secret(rel[1]):
+        raise ValueError("관계 대상(target)에 비밀값(토큰·비밀번호) 패턴이 있어 기록하지 않습니다")
     rel_suffix = f" | 관계: {rel[0]} -> [[{rel[1]}]]" if rel else ""
     name, path = _wiki_resolve(page) or _wiki_path(page)
     today = datetime.date.today().isoformat()

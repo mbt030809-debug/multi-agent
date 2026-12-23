@@ -60,6 +60,23 @@ class WikiIndexTest(unittest.TestCase):
         self.assertTrue(any("8765" in h[3] for h in hits))
         self.assertTrue(self.idx.search("브리지"))  # 조사 없이도
 
+    def test_short_word_particle_finds_fact_and_body(self):
+        bridge.wiki_record("projects/MbtA", "브리지 빌드 완료", "테스트")
+        with open(os.path.join(bridge.WIKI_DIR, "body.md"), "w", encoding="utf-8") as fh:
+            fh.write("# body\n\n키보드 설명 본문\n접근성 안내\n")
+        for query, word in (("빌드를", "빌드 완료"), ("키보드를", "키보드 설명"), ("접근성을", "접근성 안내")):
+            hits = bridge.wiki_search_hits(query)
+            self.assertTrue(any(word in h[3] for h in hits), query)
+            self.assertIn(word, bridge.wiki_search_routed(query)["text"], query)
+        self.assertEqual(bridge.wiki_search_hits("빌드용"), [])  # 조사가 아닌 끝 글자는 그대로
+
+    def test_particle_query_with_direct_hit_is_unchanged(self):
+        bridge.wiki_record("projects/MbtA", "빌드를 다시 한다", "테스트")
+        bridge.wiki_record("projects/MbtA", "빌드 완료", "테스트")
+        hits = bridge.wiki_search_hits("빌드를")
+        self.assertEqual(len(hits), 1)
+        self.assertIn("빌드를 다시 한다", hits[0][3])
+
     def test_two_char_like_fallback(self):
         self.idx.rebuild(bridge.WIKI_DIR)
         hits = self.idx.search("포트")
