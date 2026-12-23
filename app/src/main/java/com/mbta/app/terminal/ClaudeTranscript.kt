@@ -15,7 +15,7 @@ import kotlinx.serialization.json.intOrNull
 internal object ClaudeTranscript {
 
     data class Turn(
-        /** 마지막 도구 호출 뒤의 답 본문 (마크다운 원문) */
+        /** 질문 앞의 설명과 마지막 도구 호출 뒤의 답 본문 (마크다운 원문) */
         val text: String = "",
         /** 그 전의 중간 설명(`💬 …`)과 도구 호출(`Bash(…)`), 한 항목이 한 줄 */
         val log: List<String> = emptyList(),
@@ -28,6 +28,8 @@ internal object ClaudeTranscript {
         val question: String? = null
     )
 
+    /** 이 길이가 넘거나 여러 줄인 중간 글은 진행 안내가 아니라 답으로 봄 */
+    private const val ANSWER_LENGTH = 200
     private const val INTERRUPTED = "[Request interrupted by user"
     private val TOOL_ARG_KEYS = listOf("command", "file_path", "pattern", "description", "query", "url", "prompt")
     private val whitespace = Regex("\\s+")
@@ -54,9 +56,31 @@ internal object ClaudeTranscript {
         var model = ""
         var questionId = ""
         var question: String? = null
+        // 로그로 넘긴 글의 원문 (로그 줄 번호 → 글). 질문이 나오면 답에 해당하는 글을 본문으로 되돌림
+        val notes = linkedMapOf<Int, String>()
+        // 마지막 도구 뒤의 생각 기록. 질문 앞 설명이 글이 아니라 여기에만 남는 때가 있음
+        val thoughts = mutableListOf<String>()
+        // 질문 앞의 설명. 뒤에 도구를 더 써도 본문에 남김
+        val pinned = mutableListOf<String>()
+        var lastToolIsQuestion = false
+        var questionClosed = false
 
         fun reset() {
             log.clear(); texts.clear(); usage.clear(); done = false; isError = false; question = null
+            notes.clear(); thoughts.clear(); pinned.clear(); lastToolIsQuestion = false; questionClosed = false
+        }
+
+        /** 질문 앞에서 한 말을 본문으로 옮김: 로그에 묻힌 답과, 질문에 가장 가까운 설명 */
+        fun pinBeforeQuestion() {
+            if (texts.isEmpty()) texts.addAll(thoughts)
+            val nearest = if (texts.isEmpty()) notes.keys.lastOrNull() else null
+            val raised = notes.filter { (at, note) -> at == nearest || note.length >= ANSWER_LENGTH || '\n' in note }
+            pinned.addAll(raised.values)
+            pinned.addAll(texts)
+            texts.clear()
+            val rest = log.filterIndexed { at, _ -> at !in raised }
+            log.clear(); log.addAll(rest)
+            notes.clear()
         }
 
         for (line in lines) {
@@ -75,9 +99,15 @@ internal object ClaudeTranscript {
                     }
                     val prompt = (content as? JsonPrimitive)?.contentOrNull
                         ?: blocks.filter { it.str("type") == "text" }.joinToString("\n") { it.str("text") }
-                    if (prompt.startsWith(INTERRUPTED)) done = true
+                    if (prompt.startsWith(INTERRUPTED)) {
+                        done = true
+                        questionClosed = lastToolIsQuestion
+                    }
                     // 새 질문이면 앞 턴을 버림. `<…>` 로 시작하는 것은 CLI 가 끼워 넣은 알림·명령 출력
-                    else if (!prompt.startsWith("<")) reset()
+                    else if (!prompt.startsWith("<")) {
+                        // 앱은 질문창을 닫고 답을 글로 보냄. 그 글은 새 질문이 아니라 같은 턴의 이어짐
+                        if (questionClosed) { done = false; questionClosed = false; lastToolIsQuestion = false } else reset()
+                    }
                 }
                 "assistant" -> {
                     message ?: continue
@@ -86,15 +116,20 @@ internal object ClaudeTranscript {
                     for (block in blocks) {
                         when (block.str("type")) {
                             "text" -> block.str("text").trim().takeIf { it.isNotEmpty() }?.let { texts.add(it); hasText = true }
+                            "thinking" -> block.str("thinking").trim().takeIf { it.isNotEmpty() }?.let { thoughts.add(it) }
                             "tool_use" -> {
                                 // 질문 앞의 설명은 읽고 답해야 하므로 로그로 넘기지 않고 본문에 둠
-                                if (block.str("name") != "AskUserQuestion") {
-                                    texts.forEach { log.add("💬 " + oneLine(it)) }
+                                lastToolIsQuestion = block.str("name") == "AskUserQuestion"
+                                if (lastToolIsQuestion) {
+                                    pinBeforeQuestion()
+                                } else {
+                                    texts.forEach { notes[log.size] = it; log.add("💬 " + oneLine(it)) }
                                     texts.clear()
                                     log.add(toolLine(block))
                                 }
+                                thoughts.clear()
                                 done = false
-                                if (block.str("name") == "AskUserQuestion") {
+                                if (lastToolIsQuestion) {
                                     questionId = block.str("id")
                                     question = (block["input"] as? JsonObject)?.toString()
                                 }
@@ -123,7 +158,7 @@ internal object ClaudeTranscript {
             }
         }
         return Turn(
-            text = texts.joinToString("\n\n"),
+            text = (pinned + texts).joinToString("\n\n"),
             log = log,
             done = done,
             isError = isError,

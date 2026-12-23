@@ -4,6 +4,7 @@ import com.mbta.app.chat.v2.OrchV2BoardSnapshot
 import com.mbta.app.chat.v2.OrchV2ContractSnapshot
 import com.mbta.app.chat.v2.OrchV2LaneSnapshot
 import com.mbta.app.model.orch2.MAX_ATTEMPTS
+import com.mbta.app.model.orch2.OrchRequest
 import com.mbta.app.model.orch2.OrchTrack
 import com.mbta.app.model.orch2.TaskBoard
 import com.mbta.app.model.orch2.TaskState
@@ -23,6 +24,7 @@ internal fun buildUiBoardSnapshot(
     intakeBusy: Boolean,
     mainPhase: String,
     intakePhase: String,
+    requests: List<OrchRequest> = emptyList(),
 ): OrchV2BoardSnapshot {
     val open = snap.open.sortedBy { taskNumber(it.id) }
     val activeMerge = activeMergeTaskId ?: snap.mergeQueue.activeTaskId
@@ -67,6 +69,7 @@ internal fun buildUiBoardSnapshot(
         mainBusy -> "브리지 전송·응답 대기 중…"
         else -> ""
     }
+    val (done, total) = roundProgress(requests, snap.tasks)
     return OrchV2BoardSnapshot(
         isFullTrack = isFull,
         lanes = lanes,
@@ -77,6 +80,8 @@ internal fun buildUiBoardSnapshot(
         mainErrors = mainErrors,
         mainBusy = busy,
         mainPhase = phase,
+        roundDone = done,
+        roundTotal = total,
     )
 }
 

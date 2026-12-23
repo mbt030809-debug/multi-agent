@@ -371,6 +371,8 @@ fun SessionPane(
     /** 웹이 작업 중일 때의 상태(JSON). 아니면 null */
     webActivity: String? = null,
     onWebQuestionClosed: () -> Unit = {},
+    /** 질문창에서 보낸 답 (웹·CLI 질문은 새 글로 보내지 않으므로 화면에 내 말풍선으로 남김) */
+    onQuestionAnswered: (String) -> Unit = {},
     /** 다시 켠 리모트 세션의 원격 주소가 바뀌었을 때 (Antigravity) */
     onWebUrlChanged: (String) -> Unit = {},
     onCancelSending: () -> Unit = {},
@@ -1618,7 +1620,7 @@ fun SessionPane(
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(max = 180.dp)
+                                    .heightIn(max = 80.dp)
                             ) {
                                 Column(
                                     modifier = Modifier
@@ -1865,6 +1867,7 @@ fun SessionPane(
                                                         expandedQuestionMsgId = questionKey
                                                         android.widget.Toast.makeText(context, "답하지 못함 · 다시 시도", android.widget.Toast.LENGTH_LONG).show()
                                                     } else {
+                                                        onQuestionAnswered("▪ ${detectedQuestion.title}\n→ $replyBody")
                                                         onWebQuestionClosed()
                                                     }
                                                 }
@@ -1881,7 +1884,7 @@ fun SessionPane(
                                                 } else replyBody
                                                 askAnswers.clear()
                                                 if (detectedQuestion.cliCard) {
-                                                    com.mbta.app.terminal.CliPtyBridge.answerQuestion(session.id, all)
+                                                    if (com.mbta.app.terminal.CliPtyBridge.answerQuestion(session.id, all)) onQuestionAnswered(all)
                                                 } else deliver(all)
                                             }
                                         }

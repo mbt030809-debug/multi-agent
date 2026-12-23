@@ -63,6 +63,7 @@
 | 오케 v2 라우터 (호출·답 읽기·제한 시간) | `orch/v2/Router.kt`, `orch/v2/BridgeRouterBackend.kt` (브리지 `/claude`, haiku) | 유지 (백엔드만 바꿔 끼움) | S3 (화면 연결 없음) |
 | 오케 v2 런타임 (한 폴더: 배분·워커 실행·메인 호출·재시도·재생 복구) | `orch/v2/OrchRuntime.kt` (저장은 `data/OrchStore.kt` 인터페이스) | 유지 | S4–S6 |
 | 오케 v2 창구 인터페이스·공통 타입 (워커·메인·승인 실행 포트, TurnResult, 일시 지연 오류 판별) | `orch/v2/OrchPorts.kt` | 유지 | S4 |
+| 오케 v2 명령 장부 (명령별 작업 연결, 결과 보고 보류 판정, 종합 안내 문구. 순수 함수) | `orch/v2/OrchLedger.kt`, 자료형 `model/orch2/OrchRequest.kt` (저장은 `TaskMeta` 의 메인 기록) | 유지 | - |
 | 오케 v2 보드 읽기 (화면 스냅샷·상태 줄·진단 덤프, 상태를 바꾸지 않는 순수 함수) | `orch/v2/OrchBoardView.kt` | 유지 | S4 |
 | 오케 v2 AI 지시문·프로토콜 (워커·메인·승인 실행자 시스템 지시, 워커 브리프·보고 읽기, 형식 오류 이유 안내, 메인 입력·교체 조건) | `orch/v2/WorkerProtocol.kt`, `orch/v2/MainProtocol.kt` | 유지 | S4–S5 |
 | 오케 v2 엔진 (폴더 메인마다 런타임, AgentGateway 연결 창구, 승인된 단계 실행 `GatewayApprovedRunner`) | `orch/v2/OrchV2Engine.kt` | 유지 | S4 |

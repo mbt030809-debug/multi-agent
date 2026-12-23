@@ -2,6 +2,8 @@ package com.mbta.app.chat
 
 import com.mbta.app.model.FailureKind
 import com.mbta.app.model.InterruptedMessages
+import com.mbta.app.model.QUESTION_ANSWER_ID_PREFIX
+import com.mbta.app.model.isUserRequest
 import com.mbta.app.model.classifyFailure
 import com.mbta.app.model.LIMIT_ZERO_NOTICE
 import com.mbta.app.model.NO_REPLY_NOTICE
@@ -235,7 +237,7 @@ class ChatRunner(
         val text = textRaw.trim()
         if (!text.startsWith("[A2UI 액션")) return false
         if (queueOf(sessionId).any { it == text }) return true
-        val lastUser = repo.sessions.find { it.id == sessionId }?.messages?.lastOrNull { it.role == MessageRole.USER }?.content?.trim()
+        val lastUser = repo.sessions.find { it.id == sessionId }?.messages?.lastOrNull { it.isUserRequest }?.content?.trim()
         return state.sendingMap[sessionId] == true && lastUser == text
     }
 
@@ -277,6 +279,23 @@ class ChatRunner(
         val conn = env.enabledConnections().find { it.id == session.connectionId } ?: return
         if (queueOf(sessionId).isEmpty() || state.sendingMap[sessionId] == true || env.isOrchBusy(sessionId)) return
         sendNextInQueue(sessionId, conn)
+    }
+
+    /**
+     * 질문창에서 보낸 답을 내 말풍선으로 남김. 답은 이미 AI 에게 전했으므로 새로 보내지 않음.
+     * 답을 쓰는 중인 말풍선이 있으면 그 앞에 넣어, 이어지는 답이 계속 그 말풍선에 채워지게 함
+     */
+    fun recordQuestionAnswer(sessionId: String, answer: String) {
+        val text = answer.trim()
+        if (text.isEmpty()) return
+        val sending = state.sendingMap[sessionId] == true
+        repo.updateSession(sessionId) { s ->
+            val msgs = s.messages
+            val open = msgs.lastOrNull()?.let { it.role == MessageRole.ASSISTANT && (sending || InterruptedMessages.isChecking(it)) } == true
+            val at = if (open) msgs.lastIndex else msgs.size
+            val mine = ChatMessage(id = QUESTION_ANSWER_ID_PREFIX + UUID.randomUUID(), role = MessageRole.USER, content = text)
+            s.copy(messages = msgs.take(at) + mine + msgs.drop(at))
+        }
     }
 
     private fun sendGeneral(caller: AgentSession, conn: AiConnection, textRaw: String, text: String) {
@@ -485,7 +504,7 @@ class ChatRunner(
             }
             val query = WikiLookup.query(answer) ?: return false
             // 방금 보낸 글이 조회 결과였다면 이번 턴에는 이미 조회한 것이므로 되풀이하지 않음
-            val lastUser = repo.sessions.find { it.id == session.id }?.messages?.lastOrNull { it.role == MessageRole.USER }?.content.orEmpty()
+            val lastUser = repo.sessions.find { it.id == session.id }?.messages?.lastOrNull { it.isUserRequest }?.content.orEmpty()
             if (WikiLookup.isResult(lastUser)) return false
             scope.launch {
                 val found = suspendRunCatching { env.wikiSearch(query) }.getOrDefault("")
@@ -810,7 +829,7 @@ class ChatRunner(
             val blank = error == null && reply.text.isBlank()
             val zero = blank && isQuotaZero(conn, reply)
             // /compact 같은 슬래시 명령은 글 없이 끝나도 완료로 봄
-            val slashDone = blank && !zero && session.messages[lastUser].content.trimStart().startsWith("/")
+            val slashDone = blank && !zero && session.messages.lastOrNull { it.isUserRequest }?.content.orEmpty().trimStart().startsWith("/")
             val limitNotice = if (error == null && !blank) limitNoticeOf(reply.text) else null
             val emptyReply = blank && !slashDone
             val shown = when {

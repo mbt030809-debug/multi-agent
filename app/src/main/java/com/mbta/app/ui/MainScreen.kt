@@ -145,6 +145,7 @@ import com.mbta.app.model.defaultModelFor
 import com.mbta.app.model.folderDisplayName
 import com.mbta.app.model.formatTokens
 import com.mbta.app.model.groupSessionsByFolder
+import com.mbta.app.model.isUserRequest
 import com.mbta.app.model.kindBadge
 import com.mbta.app.model.labelIn
 import com.mbta.app.model.normalizedFolderKey
@@ -1255,7 +1256,7 @@ fun MainScreen(
     }
 
     fun retryLastInSession(session: AgentSession, conn: AiConnection) {
-        val lastUserIdx = session.messages.indexOfLast { it.role == MessageRole.USER }
+        val lastUserIdx = session.messages.indexOfLast { it.isUserRequest }
         if (lastUserIdx == -1) return
         val lastPrompt = session.messages[lastUserIdx].content
         val trimmed = session.messages.take(lastUserIdx)
@@ -2029,7 +2030,8 @@ fun MainScreen(
                     val working = v2Board.lanes.filter { it.stateName in V2_WORKING_STATES }
                     when {
                         merging != null -> "머지 진행 중: ${merging.title.ifBlank { merging.id }}"
-                        working.isNotEmpty() -> "워커 실행 중: ${working.joinToString(", ") { it.title.ifBlank { it.id } }}"
+                        working.isNotEmpty() -> "워커 실행 중: ${working.joinToString(", ") { it.title.ifBlank { it.id } }}" +
+                            (roundProgressText(v2Board)?.let { " · $it" } ?: "")
                         v2Board.mainBusy -> v2Board.mainPhase.ifBlank { "최종 답변 작성 중…" }
                         else -> "오케 처리 중…"
                     }
@@ -2103,6 +2105,7 @@ fun MainScreen(
                     liveOrchStatusText = orchLiveStatus,
                     hasOrchHistory = targetConn?.supportsOrch() == true && orchV2Engine.hasOrchHistory(targetSess.id),
                     onWebQuestionClosed = { chatRunner.onWebQuestion(targetSess.id, null) },
+                    onQuestionAnswered = { answer -> chatRunner.recordQuestionAnswer(targetSess.id, answer) },
                     onWebUrlChanged = { url -> sessionRepo.update { list -> list.map { if (it.id == targetSess.id) it.copy(webConversationUrl = url) else it } } },
                     onCancelSending = {
                         val directBusy = sendingMap[targetSess.id] == true ||
@@ -2615,5 +2618,7 @@ private fun com.mbta.app.chat.v2.OrchV2BoardSnapshot?.toBoardUi(): OrchV2BoardUi
         mainErrors = snap.mainErrors,
         mainBusy = snap.mainBusy,
         mainPhase = snap.mainPhase,
+        roundDone = snap.roundDone,
+        roundTotal = snap.roundTotal,
     )
 }

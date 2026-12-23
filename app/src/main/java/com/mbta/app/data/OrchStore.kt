@@ -2,6 +2,7 @@ package com.mbta.app.data
 
 import com.mbta.app.model.orch2.OrchEvent
 import com.mbta.app.model.orch2.OrchEventCodec
+import com.mbta.app.model.orch2.OrchRequest
 import com.mbta.app.model.orch2.ResourceTag
 import java.io.File
 import kotlinx.serialization.Serializable
@@ -27,6 +28,12 @@ data class TaskMeta(
     val baseline: Map<String, String>? = null,
     /** 워커: 승인을 요청할 때 적은 단계 설명. 승인 실행기는 새 대화라 이 글로 무엇을 할지 안다 */
     val approvalNote: String = "",
+    /** 메인 기록 전용: 아직 답을 보여 주지 않은 사용자 명령 장부 */
+    val requests: List<OrchRequest> = emptyList(),
+    /** 메인 기록 전용: 작업이 남아 보여 주지 않고 모아 둔 메인의 답 */
+    val heldAnswers: List<String> = emptyList(),
+    /** 메인 기록 전용: 마지막 사용자 메시지 번호 (앱을 다시 켜도 번호가 겹치지 않게) */
+    val lastMsgId: Long = 0L,
 )
 
 /**

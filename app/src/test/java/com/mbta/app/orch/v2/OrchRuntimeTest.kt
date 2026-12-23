@@ -162,11 +162,137 @@ class OrchRuntimeTest {
         rt.onUserMessage("/new 파일 정리")
         waitUntil { rig.worker.prompts.size == 1 }
         rt.onUserMessage("어떻게 나눠서 할지 알려 줘")
-        waitUntil { "워커에게 맡겼습니다" in rig.host.assistant && !rt.uiBoardSnapshot().mainBusy }
+        waitUntil { rig.main.prompts.size == 1 && !rt.uiBoardSnapshot().mainBusy }
+        assertTrue(rig.host.assistant.isEmpty())
         assertTrue(rig.host.ready.isEmpty())
         hold.complete(Unit)
         waitUntil { rig.host.ready.isNotEmpty() && !rt.isActive() }
         assertEquals(listOf("모두 끝났습니다"), rig.host.ready.toList())
+        assertEquals(listOf("모두 끝났습니다"), rig.host.assistant.toList())
+        // 도중에 보관한 답은 종합할 때 메인에게 다시 준다
+        assertTrue(rig.main.prompts[1].contains("[보관한 답]") && rig.main.prompts[1].contains("워커에게 맡겼습니다"))
+        rig.scope.cancel()
+    }
+
+    /** 작업마다 따로 끝낼 수 있는 워커 */
+    private class StepWorker(private val replies: Map<String, TurnResult> = emptyMap()) : OrchWorkerPort {
+        val gates = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+        override suspend fun turn(taskId: String, prompt: String, meta: TaskMeta, reattach: Boolean): TurnResult {
+            gates.getOrPut(taskId) { CompletableDeferred() }.await()
+            return replies[taskId] ?: done("$taskId 결과")
+        }
+        fun finish(taskId: String) { gates.getOrPut(taskId) { CompletableDeferred() }.complete(Unit) }
+    }
+
+    private fun stepRuntime(rig: Rig, worker: OrchWorkerPort): OrchRuntime = OrchRuntime(
+        folderId = "f1", store = rig.store, worker = worker, main = rig.main,
+        router = Router(object : RouterBackend {
+            override suspend fun complete(system: String, user: String): String = """{"route":"chat","conf":0.9}"""
+        }),
+        host = rig.host, scope = rig.scope, workDirOf = { "/tmp/work/$it" }, workerRetryDelaysMs = longArrayOf(1L, 1L),
+    )
+
+    @Test
+    fun answerWaitsUntilWorkersOfEveryCommandFinish(): Unit = runBlocking {
+        val rig = Rig(main = FakeMain(ArrayDeque(listOf(mainSay("명령별 정리")))))
+        val worker = StepWorker()
+        val rt = stepRuntime(rig, worker)
+        rt.start()
+        rt.onUserMessage("/new 첫 명령")
+        rt.onUserMessage("/new 둘째 명령")
+        waitUntil { worker.gates.size == 2 }
+        worker.finish("t1")
+        waitUntil { rig.store.pending.any { it.startsWith("[워커 보고] t1 완료") } && rt.uiBoardSnapshot().roundDone == 1 }
+        Thread.sleep(100)
+        // 하나만 끝났을 때는 메인을 부르지도, 답하지도 않음
+        assertEquals(2, rt.uiBoardSnapshot().roundTotal)
+        assertTrue(rig.main.prompts.isEmpty())
+        assertTrue(rig.host.assistant.isEmpty())
+        worker.finish("t2")
+        waitUntil { rig.host.assistant.isNotEmpty() && !rt.isActive() }
+        assertEquals(listOf("명령별 정리"), rig.host.assistant.toList())
+        assertEquals(1, rig.main.prompts.size)
+        val p = rig.main.prompts[0]
+        for (want in listOf("[명령 장부]", "#1 /new 첫 명령", "#2 /new 둘째 명령", "t1 결과", "t2 결과")) assertTrue(want, p.contains(want))
+        assertEquals(0, rt.uiBoardSnapshot().roundTotal)
+        rig.scope.cancel()
+    }
+
+    @Test
+    fun workerQuestionIsShownWhileOtherWorkerRuns(): Unit = runBlocking {
+        val rig = Rig(main = FakeMain(ArrayDeque(listOf(mainSay("어느 파일인가요?"), mainSay("t2 는 끝났고 t1 은 답을 기다립니다")))))
+        val worker = StepWorker(mapOf("t1" to needUser("어느 파일?")))
+        val rt = stepRuntime(rig, worker)
+        rt.start()
+        rt.onUserMessage("/new 첫 명령")
+        rt.onUserMessage("/new 둘째 명령")
+        waitUntil { worker.gates.size == 2 }
+        worker.finish("t1")
+        waitUntil { rig.host.ready.isNotEmpty() }
+        assertEquals(listOf("어느 파일인가요?"), rig.host.assistant.toList())
+        // 답을 기다리는 작업만 남으면 끝난 결과를 보여 줌
+        worker.finish("t2")
+        waitUntil { rig.host.assistant.size == 2 }
+        // 답을 기다리는 명령은 장부에 남음
+        waitUntil { rt.uiBoardSnapshot().roundTotal == 1 }
+        rig.scope.cancel()
+    }
+
+    @Test
+    fun mainCanAskWhileWorkersRun(): Unit = runBlocking {
+        val ask = TurnResult("""{"say":"둘 중 무엇인가요?","ask":true,"actions":[]}""", null, 1L, 1L, "m1")
+        val rig = Rig(main = FakeMain(ArrayDeque(listOf(ask))))
+        val rt = stepRuntime(rig, StepWorker())
+        rt.start()
+        rt.onUserMessage("/new 긴 작업")
+        rt.onUserMessage("어떻게 나눠서 할지 알려 줘")
+        waitUntil { rig.host.ready.toList() == listOf("둘 중 무엇인가요?") }
+        rig.scope.cancel()
+    }
+
+    @Test
+    fun heldAnswerAndLedgerSurviveRestart(): Unit = runBlocking {
+        val first = Rig(main = FakeMain(ArrayDeque(listOf(mainSay("보관할 답")))))
+        val rt = stepRuntime(first, StepWorker())
+        rt.start()
+        rt.onUserMessage("/new 긴 작업")
+        rt.onUserMessage("어떻게 나눠서 할지 알려 줘")
+        waitUntil { first.store.meta(MAIN_META_KEY)?.heldAnswers == listOf("보관할 답") && first.store.pending.isEmpty() }
+        assertTrue(first.host.notices.any { it.startsWith("접수: 진행 중인 작업") })
+        first.scope.cancel()
+        val again = Rig(store = first.store, main = FakeMain(ArrayDeque(listOf(mainSay("모두 정리")))))
+        val rt2 = again.runtime()
+        rt2.start()
+        waitUntil { again.host.assistant.toList() == listOf("모두 정리") && !rt2.isActive() }
+        val p = again.main.prompts[0]
+        assertTrue(p.contains("보관할 답") && p.contains("#1 /new 긴 작업") && p.contains("#2 어떻게"))
+        // 번호가 1 부터 다시 시작하지 않음
+        rt2.onUserMessage("어떻게 되는지 또 알려 줘")
+        waitUntil { again.main.prompts.any { it.contains("[사용자] #3: ") } }
+        again.scope.cancel()
+    }
+
+    @Test
+    fun heldAnswerIsShownWhenRemainingTaskIsCancelledAndDroppedByCancelAll(): Unit = runBlocking {
+        for (all in listOf(false, true)) {
+            val rig = Rig(main = FakeMain(ArrayDeque(listOf(mainSay("보관한 답")))))
+            val rt = stepRuntime(rig, StepWorker())
+            rt.start()
+            rt.onUserMessage("/new 긴 작업")
+            rt.onUserMessage("어떻게 나눠서 할지 알려 줘")
+            waitUntil { rig.store.meta(MAIN_META_KEY)?.heldAnswers?.size == 1 && !rt.uiBoardSnapshot().mainBusy }
+            if (all) rt.userCancelAll() else rt.userCancelTask("t1")
+            waitUntil { !rt.isActive() }
+            Thread.sleep(50)
+            assertEquals(if (all) emptyList() else listOf("보관한 답"), rig.host.assistant.toList())
+            rig.scope.cancel()
+        }
+    }
+
+    @Test
+    fun onlyResultReportsAreHeldWhileOthersRun() {
+        for (l in listOf("[워커 보고] t1 완료: 끝", "[작업 실패] t1: 한도", "[워커 보고] t1 승인 필요(단계 push) (자동 승인: 앱이 실행 중): x")) assertTrue(l, isHoldableReport(l))
+        for (l in listOf("[사용자] #1: [작업 실패] 가 뭐야", "[워커 보고] t1 질문: 무엇?", "[워커 보고] t1 승인 필요(단계 push): x", "[워커 보고] t1 완료: x / [CHANGE_REQUEST c]: y")) assertFalse(l, isHoldableReport(l))
     }
 
     @Test
@@ -193,7 +319,7 @@ class OrchRuntimeTest {
         waitUntil { rig.worker.prompts.size == 1 }
         assertTrue(rig.worker.prompts[0].contains("파일 정리"))
         assertEquals(0, rig.main.prompts.size)
-        assertTrue(rig.host.notices.any { it.contains("작업 시작됨: t1") })
+        assertTrue(rig.host.notices.any { it.contains("접수: 작업 1개 시작 (t1)") })
         hold.complete(Unit)
     }
 

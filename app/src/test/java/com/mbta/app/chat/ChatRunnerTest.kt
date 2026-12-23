@@ -1,6 +1,7 @@
 package com.mbta.app.chat
 
 import com.mbta.app.model.InterruptedMessages
+import com.mbta.app.model.isUserRequest
 import com.mbta.app.agent.AgentGateway
 import com.mbta.app.agent.AgentReply
 import com.mbta.app.agent.AgentRequest
@@ -1344,5 +1345,20 @@ class ChatRunnerTest {
         // 오케가 활성 상태일 때 directMain=false 로 명시하면 오케로 전달
         f.runner.sendNow(f.session, api, "오케 이어가", directMain = false)
         assertEquals(listOf("오케 이어가"), v2Calls)
+    }
+
+    @Test
+    fun questionAnswerBecomesMyBubbleAboveTheRunningReply() = runBlocking {
+        val f = Fixture(this, bridge)
+        f.runner.send(f.session, bridge, "작업해")
+        until { f.direct.replies.size == 1 }
+        f.runner.recordQuestionAnswer("s", "▪ 어느 쪽?\n→ 가")
+        assertEquals(1, f.direct.requests.size)
+        f.direct.replies[0].complete(AgentReply("끝"))
+        until { f.state.sendingMap["s"] == false }
+        assertEquals(listOf("작업해", "▪ 어느 쪽?\n→ 가", "끝"), f.texts)
+        assertEquals(listOf(MessageRole.USER, MessageRole.USER, MessageRole.ASSISTANT), f.session.messages.map { it.role })
+        // 재시도가 다시 보낼 글은 질문 답이 아니라 원래 요청
+        assertEquals("작업해", f.session.messages.last { it.isUserRequest }.content)
     }
 }

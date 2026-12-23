@@ -3,6 +3,8 @@ package com.mbta.app.model.orch2
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
@@ -33,8 +35,8 @@ sealed interface MainAction {
 /** 거부된 액션과 이유 (action_rejected 이벤트의 내용) */
 data class Rejection(val index: Int, val reason: String)
 
-/** 메인 답 한 번: 말(say)과 액션 목록. 파싱 실패는 [parseMainReply] 가 null */
-data class MainReply(val say: String, val actions: List<MainAction>, val parseErrors: List<Rejection>)
+/** 메인 답 한 번: 말(say)과 액션 목록. 파싱 실패는 [parseMainReply] 가 null. [ask] 는 사용자 결정이 필요해 바로 보여 줄 말 */
+data class MainReply(val say: String, val actions: List<MainAction>, val parseErrors: List<Rejection>, val ask: Boolean = false)
 
 /** 최대 열린 작업 수 (설계: 라우터 입력은 열린 작업 최대 20개) */
 const val MAX_OPEN_TASKS = 20
@@ -122,7 +124,8 @@ fun parseMainReply(raw: String): MainReply? {
         if (parsed == null) errors += Rejection(i, "알 수 없거나 값이 빠진 액션")
         parsed
     }
-    return MainReply(say = say, actions = actions, parseErrors = errors)
+    val ask = (obj["ask"] as? JsonPrimitive)?.booleanOrNull == true
+    return MainReply(say = say, actions = actions, parseErrors = errors, ask = ask)
 }
 
 private fun toAction(o: JsonObject): MainAction? {

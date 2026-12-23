@@ -6,6 +6,7 @@ import com.mbta.app.agent.stripAskMarker
 import com.mbta.app.model.ChatMessage
 import com.mbta.app.model.FROM_LOG_ID_PREFIX
 import com.mbta.app.model.MessageRole
+import com.mbta.app.model.QUESTION_ANSWER_ID_PREFIX
 
 /**
  * 웹·CLI 에서 다시 읽은 대화를 앱에 저장된 대화에 반영.
@@ -21,6 +22,13 @@ object RemoteMerge {
     /** 반영한 새 목록. 바꿀 것이 없거나 위치를 찾지 못하면 null (앱의 대화를 지우거나 겹쳐 붙이지 않음) */
     fun merge(local: List<ChatMessage>, fetched: List<ChatMessage>): List<ChatMessage>? {
         if (fetched.isEmpty()) return null
+        // 질문창 답은 웹 화면에 사용자 글로 남지 않음: 읽은 목록에 없는 것은 빼고 맞춘 뒤 제자리에 되돌림
+        val theirUsers = fetched.filter { it.role == MessageRole.USER }
+        val hidden = local.filter { m -> m.id.startsWith(QUESTION_ANSWER_ID_PREFIX) && theirUsers.none { same(m, it) } }
+        if (hidden.isNotEmpty()) {
+            val ids = hidden.mapTo(HashSet()) { it.id }
+            return merge(local.filterNot { it.id in ids }, fetched)?.let { putBack(it, local, ids) }
+        }
         val talk = local.filter { it.role != MessageRole.SYSTEM }
         if (talk.isEmpty()) return local + fetched
 
@@ -49,6 +57,17 @@ object RemoteMerge {
         if (!replace && newTurns.isEmpty()) return null
         val newTail = if (replace) tail.filter { it.role != MessageRole.ASSISTANT } + keepTimeAndMeta(localReply, remoteReply) else tail
         return head + newTail + newTurns
+    }
+
+    /** 빼 두었던 글([ids])을 앞에 있던 글 바로 뒤에 넣음. 앞의 글이 바뀌어 사라졌으면 더 앞의 글을 찾음 */
+    private fun putBack(merged: List<ChatMessage>, before: List<ChatMessage>, ids: Set<String>): List<ChatMessage> {
+        val out = merged.toMutableList()
+        before.forEachIndexed { i, m ->
+            if (m.id !in ids) return@forEachIndexed
+            val prev = (i - 1 downTo 0).firstNotNullOfOrNull { k -> out.indexOfFirst { it.id == before[k].id }.takeIf { it >= 0 } }
+            out.add((prev ?: -1) + 1, m)
+        }
+        return out
     }
 
     /** 앱의 마지막 사용자 글에 해당하는 읽은 목록의 위치. 같은 글("계속" 등)이 여러 번이면 앞의 대화가 가장 많이 맞는 곳 */

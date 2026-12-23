@@ -93,4 +93,56 @@ class ClaudeTranscriptTest {
         val closed = asked + """{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"q1","content":"rejected"}]}}"""
         assertEquals(null, ClaudeTranscript.parseTurn(closed).question)
     }
+
+    private val ask = """{"type":"tool_use","id":"q1","name":"AskUserQuestion","input":{"questions":[]}}"""
+    private val bash = """{"type":"tool_use","name":"Bash","input":{"command":"ls"}}"""
+    private val rejected = """{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"q1","content":"rejected"}]}}"""
+
+    @Test
+    fun parseTurn_raisesAnswerBuriedByToolsBeforeQuestion() {
+        val turn = ClaudeTranscript.parseTurn(
+            listOf(
+                user("비교해"),
+                answer("m1", text("파일을 봅니다"), "tool_use"),
+                answer("m1", bash, "tool_use"),
+                answer("m2", text("## 비교\\n\\n- 가\\n- 나"), "tool_use"),
+                answer("m2", bash, "tool_use"),
+                answer("m3", text("골라 주세요"), "tool_use"),
+                answer("m3", ask, "tool_use")
+            )
+        )
+        assertEquals("## 비교\n\n- 가\n- 나\n\n골라 주세요", turn.text)
+        assertEquals(listOf("💬 파일을 봅니다", "Bash(ls)", "Bash(ls)"), turn.log)
+    }
+
+    @Test
+    fun parseTurn_raisesNearestShortTextWhenOnlyToolsPrecedeQuestion() {
+        val turn = ClaudeTranscript.parseTurn(
+            listOf(user("해"), answer("m1", text("먼저"), "tool_use"), answer("m1", bash, "tool_use"),
+                answer("m2", text("원인은 이것입니다"), "tool_use"), answer("m2", bash, "tool_use"), answer("m3", ask, "tool_use"))
+        )
+        assertEquals("원인은 이것입니다", turn.text)
+        assertEquals("💬 먼저", turn.log.first())
+    }
+
+    @Test
+    fun parseTurn_showsThinkingOnlyWhenNoTextIsNextToQuestion() {
+        val think = """{"type":"thinking","thinking":"확인 결과입니다"}"""
+        assertEquals("확인 결과입니다", ClaudeTranscript.parseTurn(listOf(user("해"), answer("m1", think, "tool_use"), answer("m1", ask, "tool_use"))).text)
+        assertEquals("설명", ClaudeTranscript.parseTurn(listOf(user("해"), answer("m1", think, "tool_use"), answer("m1", text("설명"), "tool_use"), answer("m1", ask, "tool_use"))).text)
+        assertEquals("", ClaudeTranscript.parseTurn(listOf(user("해"), answer("m1", think, "tool_use"), answer("m1", bash, "tool_use"))).text)
+    }
+
+    @Test
+    fun parseTurn_keepsExplanationAfterQuestionIsAnswered() {
+        val asked = listOf(user("해"), answer("m1", text("설명"), "tool_use"), answer("m1", ask, "tool_use"), rejected)
+        val rest = listOf(answer("m2", text("진행합니다"), "tool_use"), answer("m2", bash, "tool_use"), answer("m3", text("끝"), "end_turn"))
+        assertEquals("설명\n\n끝", ClaudeTranscript.parseTurn(asked + rest).text)
+        // 앱이 질문창을 닫고 답을 글로 보낸 턴을 처음부터 다시 읽을 때
+        val turn = ClaudeTranscript.parseTurn(asked + user("[Request interrupted by user for tool use]") + user("가") + rest)
+        assertEquals("설명\n\n끝", turn.text)
+        assertTrue(turn.done)
+        // 그 뒤의 새 질문은 앞 턴을 버림
+        assertEquals("새 답", ClaudeTranscript.parseTurn(asked + rest + user("다음") + answer("m4", text("새 답"), "end_turn")).text)
+    }
 }

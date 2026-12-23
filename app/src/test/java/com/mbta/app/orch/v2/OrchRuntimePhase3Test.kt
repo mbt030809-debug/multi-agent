@@ -459,9 +459,9 @@ class OrchRuntimePhase3Test {
             )
             rt.start()
             rt.onUserMessage("작업 하나 해줘")
-            waitUntil { rt.boardSnapshot().tasks["t1"]?.state == TaskState.DONE }
+            waitUntil { rt.boardSnapshot().tasks["t1"]?.state == TaskState.DONE && "완료" in said }
             assertTrue("parseErrors 가 있던 1차 응답의 say 는 출력되면 안 됨", "잘못된 말" !in said)
-            assertTrue("재시도 성공한 2차 응답의 say 가 출력되어야 함", "수정된 말" in said)
+            assertEquals("작업이 남은 동안의 say 는 보관하고 끝난 뒤의 답 하나만 보여야 함", listOf("완료"), said.toList())
         } finally {
             sc.cancel()
         }

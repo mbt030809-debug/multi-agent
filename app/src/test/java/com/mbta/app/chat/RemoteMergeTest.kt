@@ -16,6 +16,18 @@ class RemoteMergeTest {
     private fun List<ChatMessage>.texts() = map { it.content }
 
     @Test
+    fun questionAnswerMissingFromWebKeepsItsPlaceAndDoesNotBlockMerge() {
+        val answer = user("▪ 어느 쪽?\n→ 가").let { it.copy(id = com.mbta.app.model.QUESTION_ANSWER_ID_PREFIX + "1") }
+        val local = listOf(user("하나"), answer, ai("답의 앞부분"))
+        val merged = RemoteMerge.merge(local, listOf(user("하나"), ai("답의 앞부분과 나머지"), user("둘"), ai("답2")))
+        assertEquals(listOf("하나", "▪ 어느 쪽?\n→ 가", "답의 앞부분과 나머지", "둘", "답2"), merged?.texts())
+
+        // CLI 기록에는 답이 사용자 글로 남으므로 겹쳐 붙지 않음
+        val cli = RemoteMerge.merge(local, listOf(user("하나"), user("▪ 어느 쪽?\n→ 가"), ai("답의 앞부분과 나머지")))
+        assertEquals(listOf("하나", "▪ 어느 쪽?\n→ 가", "답의 앞부분과 나머지"), cli?.texts())
+    }
+
+    @Test
     fun replacedReplyKeepsItsTime() {
         val local = listOf(user("하나"), ai("옛 답").copy(timestamp = 100L))
         val merged = RemoteMerge.merge(local, listOf(user("하나"), ai("새 답")).map { logged(it) })

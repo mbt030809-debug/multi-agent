@@ -50,7 +50,14 @@ internal data class OrchV2BoardUi(
     val mainErrors: Int = 0,
     val mainBusy: Boolean = false,
     val mainPhase: String = "",
+    /** 답을 모으는 중인 명령들의 작업: 끝난 수와 맡긴 수 */
+    val roundDone: Int = 0,
+    val roundTotal: Int = 0,
 )
+
+/** "3개 중 1개 완료". 작업이 하나뿐이면 null */
+internal fun roundProgressText(board: OrchV2BoardUi): String? =
+    if (board.roundTotal > 1) "${board.roundTotal}개 중 ${board.roundDone}개 완료" else null
 
 internal data class OrchV2LaneUi(
     val id: String,
@@ -344,7 +351,7 @@ private fun S2ActiveStrip(board: OrchV2BoardUi, mode: S2Mode) {
 
     val running = board.lanes.count { it.stateName == "RUNNING" }
     val line1 = when (mode) {
-        S2Mode.FAST -> "진행 중"
+        S2Mode.FAST -> roundProgressText(board) ?: "진행 중"
         S2Mode.WAITING -> {
             val escalated = board.contracts.count { it.changeRequestCount >= 2 }
             if (escalated > 0) "규칙 변경 확인 ($escalated)" else "답변·승인 대기"
@@ -355,7 +362,7 @@ private fun S2ActiveStrip(board: OrchV2BoardUi, mode: S2Mode) {
         else -> if (board.contracts.isNotEmpty()) {
             "공유 규칙 ${board.contracts.size}건"
         } else {
-            "진행 $running/${board.lanes.size}"
+            roundProgressText(board) ?: "진행 $running/${board.lanes.size}"
         }
     }
 
@@ -369,7 +376,7 @@ private fun S2ActiveStrip(board: OrchV2BoardUi, mode: S2Mode) {
             val cnt = board.lanes.count { it.stateName == "WAITING_USER" || it.stateName == "WAITING_APPROVAL" }
             "대기 ${cnt}건 · 눌러서 확인"
         }
-        mode == S2Mode.FULL && board.contracts.isNotEmpty() -> "진행 $running/${board.lanes.size}"
+        mode == S2Mode.FULL && board.contracts.isNotEmpty() -> roundProgressText(board) ?: "진행 $running/${board.lanes.size}"
         else -> null
     }
 

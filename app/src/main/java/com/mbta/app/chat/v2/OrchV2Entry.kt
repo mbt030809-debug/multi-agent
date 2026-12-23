@@ -45,6 +45,9 @@ data class OrchV2BoardSnapshot(
     val mainErrors: Int = 0,
     val mainBusy: Boolean = false,
     val mainPhase: String = "",
+    /** 답을 모으는 중인 명령들의 작업: 끝난 수와 맡긴 수 */
+    val roundDone: Int = 0,
+    val roundTotal: Int = 0,
 )
 
 data class OrchV2LaneSnapshot(

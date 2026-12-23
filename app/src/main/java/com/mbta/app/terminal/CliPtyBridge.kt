@@ -36,8 +36,6 @@ object CliPtyBridge {
 
     private const val A2UI_SYSTEM_PROMPT = "사용자는 모바일 앱에서 답을 본다. 비교·표·차트·폼처럼 카드가 더 읽기 좋을 때만, " +
         "마지막 답에 ```a2ui 코드 블록(v1.0 JSON: Column/Row/Card/Text/Button/TextField/CheckBox/Slider/ChoicePicker/Tabs/Image/VegaChart)을 넣을 수 있다. 중간 설명에는 넣지 않는다."
-    private const val QUESTION_SYSTEM_PROMPT = "AskUserQuestion 을 쓸 때는 고르는 데 필요한 설명(무엇을, 왜, 지금 상태)을 question 문구 안에 2~3문장으로 함께 적는다. " +
-        "질문 앞에 쓴 글은 사용자 화면에 보이지 않을 수 있으므로 '위 설명' 처럼 가리키지 않는다."
     private const val TAG = "MbtACliPty"
     private const val COLS = 120
     private const val ROWS = 48
@@ -394,11 +392,12 @@ object CliPtyBridge {
     /** CLI 가 답을 기다리는 질문(AskUserQuestion 입력 JSON). 화면은 메뉴 카드 대신 질문 패널로 보여줌 */
     val questionMap = mutableStateMapOf<String, String>()
 
-    /** 질문 패널의 답([answer] 가 null 이면 건너뜀). 질문창을 Esc 로 닫고 답을 글로 보냄 */
-    fun answerQuestion(sessionId: String, answer: String?) {
-        val managed = ptys[sessionId] ?: return
-        if (questionMap.remove(sessionId) == null) return
+    /** 질문 패널의 답([answer] 가 null 이면 건너뜀). 질문창을 Esc 로 닫고 답을 글로 보냄. 기다리던 질문이 없으면 false */
+    fun answerQuestion(sessionId: String, answer: String?): Boolean {
+        val managed = ptys[sessionId] ?: return false
+        if (questionMap.remove(sessionId) == null) return false
         managed.questionReply = QuestionReply(answer)
+        return true
     }
 
     /** Compose UI가 바로 구독하는 실시간 `/` 스킬·명령 자동완성 목록 */
@@ -536,13 +535,12 @@ object CliPtyBridge {
         val blocked = if (noShip && normKind == "claude") listOf("--disallowedTools") + DirectCliClient.NO_SHIP_TOOLS else emptyList()
         // 위키 도구 (--mcp-config·--allowedTools 도 뒤의 값을 삼키므로 뒤에 다른 옵션이 와야 함). 워커·내부 호출에는 안 붙임
         val wiki = if (normKind == "claude" && !noShip && !isOneOff(sessionId)) WikiLocal.claudeArgs(ctx) else emptyList()
-        // 질문·A2UI 안내는 글마다 붙이지 않고 CLI 를 켤 때 한 번만. 옵션은 한 번만 쓸 수 있어 이어 붙임
-        val guides = if (normKind == "claude" && !noShip && !isOneOff(sessionId)) {
-            listOfNotNull(QUESTION_SYSTEM_PROMPT, A2UI_SYSTEM_PROMPT.takeIf { com.mbta.app.data.AppPrefs.isA2UiAutoPromptEnabled(ctx) })
+        // A2UI 안내는 글마다 붙이지 않고 CLI 를 켤 때 한 번만
+        val a2ui = if (normKind == "claude" && !noShip && !isOneOff(sessionId) && com.mbta.app.data.AppPrefs.isA2UiAutoPromptEnabled(ctx)) {
+            listOf("--append-system-prompt", A2UI_SYSTEM_PROMPT)
         } else emptyList()
-        val guideArgs = if (guides.isEmpty()) emptyList() else listOf("--append-system-prompt", guides.joinToString("\n\n"))
         val cliArgs = buildInteractiveArgs(normKind, bin.absolutePath, effectiveModel, effort, skipPermissions, permissionMode, agyResumeId.orEmpty()) +
-            guideArgs + wiki + sessionArgs + blocked
+            a2ui + wiki + sessionArgs + blocked
         val launchCmd = DirectCliClient.wrapForTermuxExec(ctx, cliArgs)
         val baseEnv = DirectCliClient.buildCliEnvPublic(ctx)
         val envMap = if (normKind == "claude") {
