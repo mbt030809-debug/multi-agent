@@ -34,21 +34,6 @@
     });
   }
 
-  async function uploadBrowserFile(file, autoSaveOverride = null) {
-    if (!file) return;
-    showStatus(`문서 업로드 중: ${file.name}`, "");
-    try {
-      const data_base64 = await fileToBase64(file);
-      const up = await invoke("upload_document", {
-        filename: file.name,
-        data_base64,
-      });
-      await handleDocumentPath(up.path, autoSaveOverride);
-    } catch (e) {
-      showStatus(`문서 업로드 오류: ${e}`, "err");
-    }
-  }
-
   let currentPreview = null;
   let currentConfig = null;
 
@@ -117,10 +102,7 @@
             dropzone.classList.remove("dragover");
           } else if (payload.type === "drop") {
             dropzone.classList.remove("dragover");
-            const paths = payload.paths || [];
-            if (paths.length > 0) {
-              handleDocumentPath(paths[0]);
-            }
+            enqueueDocuments(payload.paths || []);
           }
         });
       } catch (e) {
@@ -137,71 +119,163 @@
       dropzone.addEventListener("drop", (e) => {
         e.preventDefault();
         dropzone.classList.remove("dragover");
-        const file = e.dataTransfer?.files?.[0];
-        if (file) uploadBrowserFile(file);
+        enqueueDocuments(Array.from(e.dataTransfer?.files || []));
       });
     }
   }
 
-  async function commitCurrentPreview(prefixMsg = "") {
-    if (!currentPreview) return;
-    const btn = $("btn-commit-ingest");
-    if (btn) btn.disabled = true;
-    showStatus(`${prefixMsg}위키 기록 · raw/ 저장 · SQLite FTS5 인덱스 재색인 중...`, "");
+  // 자동 저장을 끈 채 여러 파일을 넣으면 미리보기를 차례로 보여 줌
+  let pendingPreviews = [];
+  let ingestQueue = Promise.resolve();
+
+  const fileName = (item) =>
+    typeof item === "string" ? item.split(/[\\/]/).pop() : item.name;
+
+  function addResult(name, message, kind) {
+    const li = document.createElement("li");
+    li.className = "status-banner " + kind;
+    li.textContent = `${name}: ${message}`;
+    $("ingest-results").appendChild(li);
+  }
+
+  function describeCommit(res, preview) {
+    const parts = [];
+    if (res.already_imported) {
+      parts.push("이미 넣은 문서라 사실을 다시 쓰지 않음");
+    } else {
+      parts.push(`위키 ${res.recorded_ids.length}건 기록`);
+      if (res.duplicate_count) parts.push(`같은 사실 ${res.duplicate_count}건 건너뜀`);
+    }
+    if (res.errors.length) parts.push(`오류 ${res.errors.length}건: ${res.errors[0]}`);
+    const notes = [
+      ...(res.warnings || []),
+      ...(preview.document.warnings || []),
+      ...(preview.warning ? [preview.warning] : []),
+    ];
+    const kind = res.errors.length ? "err" : notes.length ? "warn" : "ok";
+    return { message: [...parts, ...notes].join(" · "), kind };
+  }
+
+  async function commitPreview(preview, allowReimport) {
     try {
       const res = await invoke("commit_ingest_preview", {
         req: {
-          document: currentPreview.document,
-          facts: currentPreview.facts,
+          document: preview.document,
+          facts: preview.facts,
           save_raw: $("opt-save-raw") ? $("opt-save-raw").checked : true,
           rebuild_index: $("opt-rebuild") ? $("opt-rebuild").checked : true,
+          allow_reimport: allowReimport,
         },
       });
-      const errNote = res.errors.length ? ` · 오류 ${res.errors.length}건` : "";
-      showStatus(
-        `${prefixMsg}자동 저장 완료! 위키 ${res.recorded_ids.length}건 기록 · wiki 청크 ${res.indexed_wiki_chunks} · raw 청크 ${res.indexed_raw_chunks}${errNote}`,
-        res.errors.length ? "warn" : "ok"
-      );
+      // 반영한 미리보기를 고쳐 다시 누르면 새 사실을 더할 수 있음
+      if (!res.already_imported) preview.committed = true;
       if (graphData) loadGraph();
+      return describeCommit(res, preview);
     } catch (e) {
-      showStatus(`반영 실패: ${e}`, "err");
-    } finally {
-      if (btn) btn.disabled = false;
+      return { message: `반영 실패: ${e}`, kind: "err" };
     }
   }
 
-  async function handleDocumentPath(filePath, autoSaveOverride = null) {
-    const shouldAutoSave =
-      autoSaveOverride !== null ? autoSaveOverride : Boolean($("ingest-auto-save")?.checked);
-    showStatus(`문서 파싱 중: ${filePath}`, "");
-    $("preview-panel").classList.add("hidden");
-    try {
-      const doc = await invoke("parse_document", { path: filePath });
-      const useClaude = $("ingest-use-claude").checked;
-      const model = $("ingest-model").value || null;
-      showStatus(
-        useClaude
-          ? `파싱 완료(${doc.char_count}자). Claude Code 모델로 위키·온톨로지 추출 중...`
-          : `파싱 완료(${doc.char_count}자). 로컬 초안 생성 중...`,
-        ""
-      );
-      const preview = await invoke("extract_document_with_claude", {
-        doc,
-        model,
-        useClaude,
+  async function commitCurrentPreview() {
+    if (!currentPreview) return;
+    const preview = currentPreview;
+    const btn = $("btn-commit-ingest");
+    if (btn) btn.disabled = true;
+    showStatus("위키 기록 · raw/ 저장 · SQLite FTS5 인덱스 재색인 중...", "");
+    const out = await commitPreview(preview, Boolean(preview.committed));
+    showStatus(out.message, out.kind);
+    addResult(`${preview.document.title}.${preview.document.format}`, out.message, out.kind);
+    if (btn) btn.disabled = false;
+    if (out.kind !== "err" && pendingPreviews.length) showNextPreview();
+  }
+
+  function showNextPreview() {
+    currentPreview = pendingPreviews.shift() || null;
+    $("btn-next-preview").classList.toggle("hidden", pendingPreviews.length === 0);
+    $("btn-next-preview").textContent = `다음 파일 (${pendingPreviews.length}개 남음)`;
+    if (currentPreview) renderPreview(currentPreview);
+  }
+
+  async function parseAndExtract(item) {
+    let path = item;
+    if (typeof item !== "string") {
+      const up = await invoke("upload_document", {
+        filename: item.name,
+        data_base64: await fileToBase64(item),
       });
-      currentPreview = preview;
-      renderPreview(preview);
-      if (shouldAutoSave) {
-        await commitCurrentPreview("원클릭 업로드 → ");
-      } else if (preview.warning) {
-        showStatus(preview.warning, "warn");
-      } else {
-        showStatus("추출 완료! 아래 미리보기를 확인·편집한 뒤 반영 버튼을 눌러주세요.", "ok");
-      }
-    } catch (e) {
-      showStatus(`문서 처리 오류: ${e}`, "err");
+      path = up.path;
     }
+    const doc = await invoke("parse_document", { path });
+    return invoke("extract_document_with_claude", {
+      doc,
+      model: $("ingest-model").value || null,
+      useClaude: $("ingest-use-claude").checked,
+    });
+  }
+
+  let queuedBatches = 0;
+
+  async function processDocuments(items, autoSave) {
+    // 아직 반영하지 않은 미리보기는 버리지 않음
+    const carried = autoSave
+      ? []
+      : [currentPreview, ...pendingPreviews].filter((p) => p && !p.committed);
+    $("preview-panel").classList.add("hidden");
+    currentPreview = null;
+    pendingPreviews = [];
+    $("btn-next-preview").classList.add("hidden");
+
+    const previews = [...carried];
+    let failed = 0;
+    for (const [i, item] of items.entries()) {
+      const name = fileName(item);
+      showStatus(`(${i + 1}/${items.length}) 처리 중: ${name}`, "");
+      try {
+        const preview = await parseAndExtract(item);
+        if (autoSave) {
+          const out = await commitPreview(preview, false);
+          addResult(name, out.message, out.kind);
+          if (out.kind === "err") failed += 1;
+          previews.push(preview);
+        } else {
+          const notes = [...(preview.document.warnings || []), ...(preview.warning ? [preview.warning] : [])];
+          addResult(name, ["추출 완료(아직 저장 안 함)", ...notes].join(" · "), notes.length ? "warn" : "ok");
+          previews.push(preview);
+        }
+      } catch (e) {
+        failed += 1;
+        addResult(name, `실패: ${e}`, "err");
+      }
+    }
+
+    if (autoSave) {
+      // 마지막 문서를 미리보기로 남겨 사실을 고쳐 다시 반영할 수 있게 함
+      currentPreview = previews.pop() || null;
+      if (currentPreview) renderPreview(currentPreview);
+    } else {
+      pendingPreviews = previews;
+      showNextPreview();
+    }
+    const summary = `파일 ${items.length}개 중 성공 ${items.length - failed}개 · 실패 ${failed}개`;
+    showStatus(
+      autoSave ? summary : `${summary}. 미리보기를 확인한 뒤 반영 버튼을 눌러주세요.`,
+      failed === items.length ? "err" : failed ? "warn" : "ok"
+    );
+  }
+
+  // 처리 중에 더 놓은 파일도 순서대로 처리함
+  function enqueueDocuments(items, autoSaveOverride = null) {
+    if (!items.length) return;
+    const autoSave =
+      autoSaveOverride !== null ? autoSaveOverride : Boolean($("ingest-auto-save")?.checked);
+    if (queuedBatches === 0) $("ingest-results").innerHTML = "";
+    queuedBatches += 1;
+    ingestQueue = ingestQueue
+      .then(() => processDocuments(items, autoSave))
+      .catch((e) => showStatus(`문서 처리 오류: ${e}`, "err"))
+      .finally(() => {
+        queuedBatches -= 1;
+      });
   }
 
   function renderPreview(preview) {
@@ -255,20 +329,19 @@
   async function pickDocumentFile(autoSaveOverride) {
     if (dialogOpen) {
       const selected = await dialogOpen({
-        multiple: false,
+        multiple: true,
         filters: [{ name: "문서 파일", extensions: ["pdf", "pptx", "docx", "md", "markdown", "txt"] }],
       });
-      if (typeof selected === "string" && selected) {
-        handleDocumentPath(selected, autoSaveOverride);
-      }
+      const paths = Array.isArray(selected) ? selected : selected ? [selected] : [];
+      enqueueDocuments(paths, autoSaveOverride);
       return;
     }
     const input = document.createElement("input");
     input.type = "file";
+    input.multiple = true;
     input.accept = ".pdf,.pptx,.docx,.md,.markdown,.txt";
     input.onchange = () => {
-      const file = input.files?.[0];
-      if (file) uploadBrowserFile(file, autoSaveOverride);
+      enqueueDocuments(Array.from(input.files || []), autoSaveOverride);
     };
     input.click();
   }
@@ -289,6 +362,7 @@
   });
 
   $("btn-commit-ingest").addEventListener("click", () => commitCurrentPreview(""));
+  $("btn-next-preview").addEventListener("click", showNextPreview);
 
   // Search tab
   async function runSearch() {

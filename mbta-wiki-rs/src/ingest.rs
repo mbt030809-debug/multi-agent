@@ -8,11 +8,13 @@ use std::process::{Command, Stdio};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
-use crate::doc_parser::ParsedDocument;
-use crate::error::Result;
+use crate::doc_parser::{self, ParsedDocument};
+use crate::error::{Result, WikiError};
 use crate::index::WikiIndex;
 use crate::ontology::{self, Relation};
+use crate::raw::{self, redact_secrets};
 use crate::store::WikiStore;
 
 const MAX_PROMPT_CHARS: usize = 48_000;
@@ -58,6 +60,9 @@ pub struct CommitIngestRequest {
     pub save_raw: bool,
     #[serde(default = "default_true")]
     pub rebuild_index: bool,
+    /// 이미 넣은 문서에도 사실을 더 씀 (반영한 미리보기를 고쳐 다시 반영할 때)
+    #[serde(default)]
+    pub allow_reimport: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,6 +73,24 @@ pub struct CommitIngestResult {
     pub raw_saved_path: Option<String>,
     pub indexed_wiki_chunks: usize,
     pub indexed_raw_chunks: usize,
+    /// 같은 문서·같은 사실이라 다시 쓰지 않은 건수
+    #[serde(default)]
+    pub duplicate_count: usize,
+    #[serde(default)]
+    pub already_imported: bool,
+    /// 저장은 됐지만 알려야 할 내용
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+/// 파일 하나의 처리 결과.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileOutcome {
+    pub path: String,
+    pub ok: bool,
+    pub message: String,
+    pub preview: Option<IngestPreview>,
+    pub result: Option<CommitIngestResult>,
 }
 
 fn find_claude_binary() -> &'static str {
@@ -389,18 +412,96 @@ pub fn fallback_preview(doc: &ParsedDocument, model: Option<&str>, warning: Stri
     }
 }
 
+/// 이미 사실을 쓴 문서의 내용 해시 목록 (점 파일이라 페이지·색인에서 빠짐).
+const IMPORTED_MARKER: &str = ".imported-docs";
+
+fn sha256_hex(text: &str) -> String {
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{:02x}", b))
+        .collect()
+}
+
+/// 본문이 같은 원문이 `imports/` 에 있으면 그것을 쓰고, 없으면 덮어쓰지 않는 새 이름으로 씀.
+fn save_raw_import(imports_dir: &Path, doc: &ParsedDocument) -> Result<PathBuf> {
+    fs::create_dir_all(imports_dir)?;
+    let slug = sanitize_slug(&doc.title);
+    let body = format!("{}\n", doc.markdown);
+    for entry in fs::read_dir(imports_dir)?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with(&slug) || !name.ends_with(".md") {
+            continue;
+        }
+        if let Ok(text) = fs::read_to_string(entry.path()) {
+            if text.split_once("\n---\n\n").map(|(_, b)| b) == Some(body.as_str()) {
+                return Ok(entry.path());
+            }
+        }
+    }
+
+    let now = Local::now();
+    let content = format!(
+        "# {}\n\n- source: `{}`\n- format: `{}`\n- imported_at: `{}`\n\n---\n\n{}",
+        doc.title,
+        doc.source_path,
+        doc.format,
+        now.format("%Y-%m-%d %H:%M:%S"),
+        body,
+    );
+    let stamp = now.format("%Y%m%d_%H%M%S").to_string();
+    let mut target = imports_dir.join(format!("{}.md", slug));
+    let mut seq = 1usize;
+    loop {
+        match fs::OpenOptions::new().write(true).create_new(true).open(&target) {
+            Ok(mut fh) => {
+                fh.write_all(content.as_bytes())?;
+                return Ok(target);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                target = imports_dir.join(if seq == 1 {
+                    format!("{}_{}.md", slug, stamp)
+                } else {
+                    format!("{}_{}_{}.md", slug, stamp, seq)
+                });
+                seq += 1;
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
 pub fn commit_ingest(
     req: &CommitIngestRequest,
     wiki_dir: &Path,
     raw_dir: &Path,
     db_path: &Path,
 ) -> Result<CommitIngestResult> {
+    // 저장하는 값은 모두 여기서 가림
+    let mut doc = req.document.clone();
+    doc.title = redact_secrets(&doc.title);
+    doc.source_path = redact_secrets(&doc.source_path);
+    doc.markdown = redact_secrets(&doc.markdown);
+    if !doc.markdown.chars().any(char::is_alphanumeric) {
+        return Err(WikiError::InvalidInput(
+            "글자를 얻지 못한 문서라 저장하지 않았습니다".to_string(),
+        ));
+    }
+
     fs::create_dir_all(wiki_dir)?;
     let store = WikiStore::new(wiki_dir, wiki_dir.join(".wiki.lock"));
 
+    let digest = sha256_hex(&doc.markdown);
+    let marker = wiki_dir.join(IMPORTED_MARKER);
+    let known = fs::read_to_string(&marker)
+        .map(|s| s.lines().any(|l| l == digest))
+        .unwrap_or(false);
+    let already_imported = known && !req.allow_reimport;
+
     let mut recorded_ids = Vec::new();
     let mut skipped_count = 0usize;
+    let mut duplicate_count = 0usize;
     let mut errors = Vec::new();
+    let mut warnings = Vec::new();
 
     for item in &req.facts {
         if !item.selected {
@@ -414,56 +515,80 @@ pub fn commit_ingest(
             skipped_count += 1;
             continue;
         }
+        if already_imported {
+            duplicate_count += 1;
+            continue;
+        }
         let rel_opt = item
             .relation
             .as_deref()
             .and_then(parse_relation_str);
 
         match store.record(page, fact, source, "", rel_opt.as_ref()) {
+            Ok(msg) if msg.ends_with("다시 쓰지 않음") => duplicate_count += 1,
             Ok(msg) => recorded_ids.push(msg),
-            Err(e) => errors.push(format!("[{}] {}", page, e)),
+            Err(e) => errors.push(redact_secrets(&format!("[{}] {}", page, e))),
         }
     }
 
-    let raw_saved_path = if req.save_raw && !req.document.markdown.trim().is_empty() {
-        let imports_dir = raw_dir.join("imports");
-        fs::create_dir_all(&imports_dir)?;
-        let slug = sanitize_slug(&req.document.title);
-        let mut target = imports_dir.join(format!("{}.md", slug));
-        if target.exists() {
-            let stamp = Local::now().format("%Y%m%d_%H%M%S");
-            target = imports_dir.join(format!("{}_{}.md", slug, stamp));
+    if !known && errors.is_empty() && recorded_ids.len() + duplicate_count > 0 {
+        let written = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&marker)
+            .and_then(|mut fh| writeln!(fh, "{}", digest));
+        if let Err(e) = written {
+            warnings.push(format!("재입력 확인 기록 실패: {}", e));
         }
-        let header = format!(
-            "# {}\n\n- source: `{}`\n- format: `{}`\n- imported_at: `{}`\n\n---\n\n",
-            req.document.title,
-            req.document.source_path,
-            req.document.format,
-            Local::now().format("%Y-%m-%d %H:%M:%S"),
-        );
-        let mut content = header;
-        content.push_str(&req.document.markdown);
-        content.push('\n');
-        fs::write(&target, content)?;
-        Some(target.to_string_lossy().into_owned())
+    }
+
+    let raw_saved_path = if req.save_raw {
+        match save_raw_import(&raw_dir.join("imports"), &doc) {
+            Ok(target) => {
+                let file_name = target
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if raw::is_excluded(&format!("imports/{}", file_name)) {
+                    warnings.push(format!(
+                        "파일 이름이 비밀 파일 이름이라 원문({})은 저장만 하고 검색 색인에서 뺐습니다. 이름을 바꿔 다시 넣으면 검색됩니다.",
+                        file_name
+                    ));
+                }
+                Some(target.to_string_lossy().into_owned())
+            }
+            Err(e) => {
+                errors.push(format!("원문 저장 실패: {}", e));
+                None
+            }
+        }
     } else {
         None
     };
 
-    let (indexed_wiki_chunks, indexed_raw_chunks) = if req.rebuild_index {
-        let idx = WikiIndex::new(db_path);
-        idx.rebuild(&store)?;
-        let wc = idx.count()?;
-        let rc = if raw_dir.is_dir() {
-            idx.rebuild_raw(raw_dir)?;
-            idx.raw_count()?
-        } else {
-            0
-        };
-        (wc, rc)
-    } else {
-        (0, 0)
-    };
+    let mut indexed_wiki_chunks = 0;
+    let mut indexed_raw_chunks = 0;
+    if req.rebuild_index {
+        let rebuilt = (|| -> Result<(usize, usize)> {
+            let idx = WikiIndex::new(db_path);
+            idx.rebuild(&store)?;
+            let wc = idx.count()?;
+            let rc = if raw_dir.is_dir() {
+                idx.rebuild_raw(raw_dir)?;
+                idx.raw_count()?
+            } else {
+                0
+            };
+            Ok((wc, rc))
+        })();
+        match rebuilt {
+            Ok((wc, rc)) => {
+                indexed_wiki_chunks = wc;
+                indexed_raw_chunks = rc;
+            }
+            Err(e) => warnings.push(format!("저장은 됐지만 검색 색인에 실패했습니다: {}", e)),
+        }
+    }
 
     Ok(CommitIngestResult {
         recorded_ids,
@@ -472,7 +597,89 @@ pub fn commit_ingest(
         raw_saved_path,
         indexed_wiki_chunks,
         indexed_raw_chunks,
+        duplicate_count,
+        already_imported,
+        warnings,
     })
+}
+
+/// 파일 하나를 읽고 사실을 뽑아 반영함. 실패는 오류가 아니라 결과로 돌려줌.
+pub fn ingest_file(
+    path: &Path,
+    wiki_dir: &Path,
+    raw_dir: &Path,
+    db_path: &Path,
+    save_raw: bool,
+    rebuild_index: bool,
+    extract: impl Fn(&ParsedDocument) -> IngestPreview,
+) -> FileOutcome {
+    let shown = path.to_string_lossy().into_owned();
+    let failed = |message: String| FileOutcome {
+        path: shown.clone(),
+        ok: false,
+        message,
+        preview: None,
+        result: None,
+    };
+    let doc = match doc_parser::parse_file(path) {
+        Ok(d) => d,
+        Err(e) => return failed(e.to_string()),
+    };
+    let preview = extract(&doc);
+    let req = CommitIngestRequest {
+        document: preview.document.clone(),
+        facts: preview.facts.clone(),
+        save_raw,
+        rebuild_index,
+        allow_reimport: false,
+    };
+    match commit_ingest(&req, wiki_dir, raw_dir, db_path) {
+        Ok(result) => {
+            let mut notes = doc.warnings.clone();
+            notes.extend(preview.warning.clone());
+            FileOutcome {
+                path: shown.clone(),
+                ok: result.errors.is_empty(),
+                message: describe_result(&result, &notes),
+                preview: Some(preview),
+                result: Some(result),
+            }
+        }
+        Err(e) => failed(e.to_string()),
+    }
+}
+
+/// 여러 파일을 차례로 모두 처리함. 하나가 실패해도 나머지를 계속함.
+pub fn ingest_files(
+    paths: &[PathBuf],
+    wiki_dir: &Path,
+    raw_dir: &Path,
+    db_path: &Path,
+    extract: impl Fn(&ParsedDocument) -> IngestPreview,
+) -> Vec<FileOutcome> {
+    paths
+        .iter()
+        .map(|p| ingest_file(p, wiki_dir, raw_dir, db_path, true, true, &extract))
+        .collect()
+}
+
+/// 화면에 보일 결과 한 줄.
+pub fn describe_result(res: &CommitIngestResult, notes: &[String]) -> String {
+    let mut parts = Vec::new();
+    if res.already_imported {
+        parts.push("이미 넣은 문서라 사실을 다시 쓰지 않음".to_string());
+    } else {
+        parts.push(format!("위키 {}건 기록", res.recorded_ids.len()));
+        if res.duplicate_count > 0 {
+            parts.push(format!("같은 사실 {}건 건너뜀", res.duplicate_count));
+        }
+    }
+    if let Some(first) = res.errors.first() {
+        parts.push(format!("오류 {}건: {}", res.errors.len(), first));
+    }
+    parts.extend(res.warnings.iter().cloned());
+    parts.extend(notes.iter().cloned());
+    parts.join(" · ")
 }
 
 pub fn parse_relation_str(s: &str) -> Option<Relation> {
@@ -578,6 +785,7 @@ mod tests {
             ],
             save_raw: true,
             rebuild_index: true,
+            allow_reimport: false,
         };
 
         let res = commit_ingest(&req, &wiki_dir, &raw_dir, &db_path).unwrap();

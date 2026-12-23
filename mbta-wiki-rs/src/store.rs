@@ -16,6 +16,7 @@ use walkdir::WalkDir;
 
 use crate::error::{Result, WikiError};
 use crate::ontology::{self, Relation};
+use crate::raw::{has_secret, redact_secrets};
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -108,6 +109,17 @@ pub fn wiki_clean(text: &str) -> String {
     let replaced = protected.replace('|', "/").replace("~~", "");
     let collapsed = ws_re().replace_all(&replaced, " ");
     collapsed.replace('\x00', "|").trim().to_string()
+}
+
+/// 페이지 이름·관계 대상은 파일·index·log 에 그대로 남으므로 가리지 않고 거절함. 오류 문구에 값을 넣지 않음.
+fn reject_secret_name(value: &str, what: &str) -> Result<()> {
+    if has_secret(value) || has_secret(&wiki_clean(value)) {
+        return Err(WikiError::InvalidInput(format!(
+            "{}에 비밀값(토큰·비밀번호) 패턴이 있어 기록하지 않습니다",
+            what
+        )));
+    }
+    Ok(())
 }
 
 /// Extract `[[page]]`, `[[page|alias]]`, `[[page#heading]]` links (skipping code blocks/inline code and `wiki:`/`wiki+`).
@@ -285,8 +297,9 @@ impl WikiStore {
         replaces: &str,
         relation: Option<&Relation>,
     ) -> Result<String> {
-        let fact = wiki_clean(fact);
-        let source = wiki_clean(source);
+        // 정리(~~ 제거 등) 뒤에 가려야 쪼개 적은 토큰도 걸림. 이후 페이지·index·log 는 가린 값만 씀
+        let fact = redact_secrets(&wiki_clean(fact));
+        let source = redact_secrets(&wiki_clean(source));
         if fact.is_empty() {
             return Err(WikiError::InvalidInput("사실 내용이 비었습니다".to_string()));
         }
@@ -296,7 +309,14 @@ impl WikiStore {
             ));
         }
 
+        reject_secret_name(page, "페이지 이름")?;
+        if let Some(r) = relation {
+            reject_secret_name(&r.target, "관계 대상(target)")?;
+        }
         let rel = ontology::validate_relation(relation)?;
+        if let Some((_, target)) = &rel {
+            reject_secret_name(target, "관계 대상(target)")?;
+        }
         let rel_suffix = match &rel {
             Some((pred, target)) => format!(" | 관계: {} -> [[{}]]", pred, target),
             None => String::new(),
@@ -338,9 +358,39 @@ impl WikiStore {
             .filter_map(|l| parse_fact_line(l).map(|f| f.id_num))
             .max()
             .unwrap_or(0);
-        let new_id = format!("f{}", max_id + 1);
+        let mut new_id = format!("f{}", max_id + 1);
 
         let replaces_trimmed = replaces.trim();
+        // 같은 현재 사실(내용·관계가 같음)은 다시 쓰지 않음. 끝난 사실은 보지 않음
+        let (want_pred, want_target) = rel
+            .as_ref()
+            .map(|(p, t)| (p.as_str(), t.as_str()))
+            .unwrap_or(("", ""));
+        let same: Vec<u64> = lines
+            .iter()
+            .filter_map(|l| parse_fact_line(l))
+            .filter(|f| {
+                f.end.is_empty()
+                    && f.text == fact
+                    && f.rel_pred == want_pred
+                    && f.rel_target == want_target
+            })
+            .map(|f| f.id_num)
+            .collect();
+        if let Some(first) = same.first() {
+            let replaced_num = replaces_trimmed
+                .trim_start_matches(['f', 'F'])
+                .parse::<u64>()
+                .ok();
+            if replaces_trimmed.is_empty() || replaced_num.map_or(false, |n| same.contains(&n)) {
+                return Ok(format!(
+                    "{} 에 같은 사실(f{})이 이미 있어 다시 쓰지 않음",
+                    name, first
+                ));
+            }
+            // 바뀐 내용이 이미 있으면 옛 사실만 끝내고 그 사실을 가리킴
+            new_id = format!("f{}", first);
+        }
         if !replaces_trimmed.is_empty() {
             let want = replaces_trimmed.trim_start_matches(['f', 'F']);
             let mut found = false;
@@ -382,10 +432,12 @@ impl WikiStore {
             }
         }
 
-        lines.push(format!(
-            "- [{}] {} | 출처: {} | {}~{}",
-            new_id, fact, source, today, rel_suffix
-        ));
+        if same.is_empty() {
+            lines.push(format!(
+                "- [{}] {} | 출처: {} | {}~{}",
+                new_id, fact, source, today, rel_suffix
+            ));
+        }
 
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
@@ -474,6 +526,11 @@ impl WikiStore {
         append: bool,
         summary: &str,
     ) -> Result<String> {
+        reject_secret_name(page, "페이지 이름")?;
+        let content = redact_secrets(content);
+        let content = content.as_str();
+        let summary = redact_secrets(summary);
+        let summary = summary.as_str();
         let trimmed_content = content.trim();
         if trimmed_content.is_empty() {
             return Err(WikiError::InvalidInput("작성할 내용이 비었습니다".to_string()));

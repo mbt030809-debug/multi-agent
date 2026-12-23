@@ -2,6 +2,7 @@
 //! WebKitGTK·Chrome 없이 X11 창을 직접 그리며, `mbta-wiki` CLI/MCP와
 //! `~/.config/mbta-wiki/config.json` 공유 설정을 100% 연동한다.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -76,7 +77,16 @@ enum BgEvent {
     ClaudeChecked(ClaudeStatus),
     McpChecked(McpStatus),
     McpRegistered { ok: bool, message: String, status: McpStatus },
-    IngestExtracted(Result<IngestPreview, String>),
+    IngestProgress(String),
+    FileDone {
+        name: String,
+        ok: bool,
+        message: String,
+        preview: Option<IngestPreview>,
+        auto_save: bool,
+        committed: bool,
+    },
+    BatchDone,
     IngestCommitted(Result<CommitIngestResult, String>),
     SearchDone(SearchView),
     WikiListLoaded(Vec<WikiPageSummary>),
@@ -262,34 +272,45 @@ fn load_korean_font(ctx: &egui::Context) {
     }
 }
 
-fn pick_file_via_external_dialog() -> Option<String> {
-    if let Ok(out) = Command::new("zenity")
-        .args([
-            "--file-selection",
-            "--title=문서 선택 (PDF/PPTX/DOCX/MD/TXT)",
-            "--file-filter=문서 파일 | *.pdf *.pptx *.docx *.md *.markdown *.txt",
-        ])
-        .output()
-    {
-        if out.status.success() {
-            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !p.is_empty() {
-                return Some(p);
+/// 고른 파일 목록. 한 줄에 한 경로.
+fn pick_files_via_external_dialog() -> Vec<String> {
+    let dialogs: [(&str, &[&str]); 2] = [
+        (
+            "zenity",
+            &[
+                "--file-selection",
+                "--multiple",
+                "--separator=\n",
+                "--title=문서 선택 (PDF/PPTX/DOCX/MD/TXT)",
+                "--file-filter=문서 파일 | *.pdf *.pptx *.docx *.md *.markdown *.txt",
+            ],
+        ),
+        (
+            "kdialog",
+            &[
+                "--getopenfilename",
+                ".",
+                "*.pdf *.pptx *.docx *.md *.txt",
+                "--multiple",
+                "--separate-output",
+            ],
+        ),
+    ];
+    for (program, args) in dialogs {
+        if let Ok(out) = Command::new(program).args(args).output() {
+            if out.status.success() {
+                let paths: Vec<String> = String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .map(str::to_string)
+                    .collect();
+                if !paths.is_empty() {
+                    return paths;
+                }
             }
         }
     }
-    if let Ok(out) = Command::new("kdialog")
-        .args(["--getopenfilename", ".", "*.pdf *.pptx *.docx *.md *.txt"])
-        .output()
-    {
-        if out.status.success() {
-            let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !p.is_empty() {
-                return Some(p);
-            }
-        }
-    }
-    None
+    Vec::new()
 }
 
 struct WikiEguiApp {
@@ -311,6 +332,11 @@ struct WikiEguiApp {
     save_raw: bool,
     rebuild_index: bool,
     preview: Option<IngestPreview>,
+    preview_committed: bool,
+    pending_previews: VecDeque<IngestPreview>,
+    pending_paths: Vec<String>,
+    ingest_running: bool,
+    file_results: Vec<(String, bool, String)>,
 
     // Tab 2: Search
     search_query: String,
@@ -351,6 +377,11 @@ impl WikiEguiApp {
             save_raw: true,
             rebuild_index: true,
             preview: None,
+            preview_committed: false,
+            pending_previews: VecDeque::new(),
+            pending_paths: Vec::new(),
+            ingest_running: false,
+            file_results: Vec::new(),
             search_query: String::new(),
             search_mode: "auto".to_string(),
             search_result: None,
@@ -420,15 +451,32 @@ impl WikiEguiApp {
         });
     }
 
-    fn spawn_extract_document(&mut self, path: String) {
-        if path.trim().is_empty() {
+    /// 여러 파일을 차례로 처리함. 처리 중에 더 들어오면 뒤에 이어 붙임.
+    fn start_ingest(&mut self, paths: Vec<String>) {
+        let paths: Vec<String> = paths.into_iter().filter(|p| !p.trim().is_empty()).collect();
+        if paths.is_empty() {
             return;
         }
+        if self.ingest_running {
+            self.pending_paths.extend(paths);
+            return;
+        }
+        self.file_results.clear();
+        // 아직 반영하지 않은 미리보기는 버리지 않음
+        if self.preview_committed || self.auto_save_on_ingest {
+            self.preview = None;
+        }
+        self.run_batch(paths);
+    }
+
+    fn run_batch(&mut self, paths: Vec<String>) {
+        self.ingest_running = true;
         self.busy = true;
-        self.preview = None;
-        self.status_line = format!("문서 파싱 및 추출 중: {}", path);
         let cfg = self.cfg.clone();
         let use_claude = self.use_claude;
+        let auto_save = self.auto_save_on_ingest;
+        let save_raw = self.save_raw;
+        let rebuild_index = self.rebuild_index;
         let model = if self.ingest_model.trim().is_empty() {
             if cfg.claude_model.trim().is_empty() {
                 None
@@ -440,19 +488,76 @@ impl WikiEguiApp {
         };
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let res = doc_parser::parse_file(Path::new(&path))
-                .map_err(|e| e.to_string())
-                .map(|doc| {
-                    let store = make_store(&cfg);
-                    let existing: Vec<String> = store.entries().into_iter().map(|(n, _)| n).collect();
-                    if use_claude {
-                        ingest::extract_with_claude(&doc, &existing, model.as_deref())
-                    } else {
-                        ingest::fallback_preview(&doc, model.as_deref(), "로컬 파싱 초안 모드".to_string())
+            let extract = |doc: &doc_parser::ParsedDocument| {
+                if use_claude {
+                    let existing: Vec<String> =
+                        make_store(&cfg).entries().into_iter().map(|(n, _)| n).collect();
+                    ingest::extract_with_claude(doc, &existing, model.as_deref())
+                } else {
+                    ingest::fallback_preview(doc, model.as_deref(), "로컬 파싱 초안 모드".to_string())
+                }
+            };
+            let total = paths.len();
+            for (i, path) in paths.iter().enumerate() {
+                let path = Path::new(path);
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.to_string_lossy().into_owned());
+                let _ = tx.send(BgEvent::IngestProgress(format!(
+                    "({}/{}) 처리 중: {}",
+                    i + 1,
+                    total,
+                    name
+                )));
+                let done = if auto_save {
+                    let out = ingest::ingest_file(
+                        path,
+                        Path::new(&cfg.wiki_dir),
+                        Path::new(&cfg.raw_dir),
+                        Path::new(&cfg.db_path),
+                        save_raw,
+                        rebuild_index,
+                        &extract,
+                    );
+                    let committed = out.result.as_ref().is_some_and(|r| !r.already_imported);
+                    BgEvent::FileDone {
+                        name,
+                        ok: out.ok,
+                        message: out.message,
+                        preview: out.preview,
+                        auto_save,
+                        committed,
                     }
-                });
-            let _ = tx.send(BgEvent::IngestExtracted(res));
+                } else {
+                    let (ok, message, preview) = match doc_parser::parse_file(path) {
+                        Ok(doc) => {
+                            let preview = extract(&doc);
+                            let mut notes = vec!["추출 완료(아직 저장 안 함)".to_string()];
+                            notes.extend(doc.warnings.iter().cloned());
+                            notes.extend(preview.warning.clone());
+                            (true, notes.join(" · "), Some(preview))
+                        }
+                        Err(e) => (false, e.to_string(), None),
+                    };
+                    BgEvent::FileDone {
+                        name,
+                        ok,
+                        message,
+                        preview,
+                        auto_save,
+                        committed: false,
+                    }
+                };
+                let _ = tx.send(done);
+            }
+            let _ = tx.send(BgEvent::BatchDone);
         });
+    }
+
+    fn show_next_preview(&mut self) {
+        self.preview = self.pending_previews.pop_front();
+        self.preview_committed = false;
     }
 
     fn spawn_commit_preview(&mut self) {
@@ -466,6 +571,7 @@ impl WikiEguiApp {
             facts: prev.facts,
             save_raw: self.save_raw,
             rebuild_index: self.rebuild_index,
+            allow_reimport: self.preview_committed,
         };
         let cfg = self.cfg.clone();
         let tx = self.tx.clone();
@@ -617,33 +723,61 @@ impl WikiEguiApp {
                     self.status_line = message;
                     self.mcp_status = Some(status);
                 }
-                BgEvent::IngestExtracted(Ok(prev)) => {
-                    self.busy = false;
-                    let auto_save = self.auto_save_on_ingest;
-                    self.status_line = prev.warning.clone().unwrap_or_else(|| {
-                        format!(
-                            "추출 완료 ({}건) — {}",
-                            prev.facts.len(),
-                            if auto_save { "자동 저장 시작..." } else { "미리보기 확인·편집 후 반영하세요." }
-                        )
-                    });
-                    self.preview = Some(prev);
-                    if auto_save {
-                        self.spawn_commit_preview();
+                BgEvent::IngestProgress(line) => self.status_line = line,
+                BgEvent::FileDone { name, ok, message, preview, auto_save, committed } => {
+                    self.file_results.push((name, ok, message));
+                    if let Some(prev) = preview {
+                        if auto_save {
+                            self.preview = Some(prev);
+                            self.preview_committed = committed;
+                        } else {
+                            self.pending_previews.push_back(prev);
+                        }
                     }
                 }
-                BgEvent::IngestExtracted(Err(e)) => {
+                BgEvent::BatchDone => {
+                    self.ingest_running = false;
                     self.busy = false;
-                    self.status_line = format!("문서 처리 오류: {}", e);
+                    if self.preview.is_none() || self.preview_committed {
+                        if !self.pending_previews.is_empty() {
+                            self.show_next_preview();
+                        }
+                    }
+                    let failed = self.file_results.iter().filter(|r| !r.1).count();
+                    self.status_line = format!(
+                        "파일 {}개 중 성공 {}개 · 실패 {}개",
+                        self.file_results.len(),
+                        self.file_results.len() - failed,
+                        failed
+                    );
+                    self.spawn_load_wiki_list();
+                    self.spawn_load_graph();
+                    if !self.pending_paths.is_empty() {
+                        let next = std::mem::take(&mut self.pending_paths);
+                        self.run_batch(next);
+                    }
                 }
                 BgEvent::IngestCommitted(Ok(res)) => {
                     self.busy = false;
-                    self.status_line = format!(
-                        "반영 완료! 위키 {}건 기록 · wiki 청크 {} · raw 청크 {}",
-                        res.recorded_ids.len(),
-                        res.indexed_wiki_chunks,
-                        res.indexed_raw_chunks
-                    );
+                    let mut notes = Vec::new();
+                    if let Some(prev) = &self.preview {
+                        notes.extend(prev.document.warnings.iter().cloned());
+                        notes.extend(prev.warning.clone());
+                    }
+                    self.status_line = ingest::describe_result(&res, &notes);
+                    let title = self
+                        .preview
+                        .as_ref()
+                        .map(|p| p.document.title.clone())
+                        .unwrap_or_default();
+                    self.file_results
+                        .push((title, res.errors.is_empty(), self.status_line.clone()));
+                    if !res.already_imported {
+                        self.preview_committed = true;
+                    }
+                    if res.errors.is_empty() && !self.pending_previews.is_empty() {
+                        self.show_next_preview();
+                    }
                     self.spawn_load_wiki_list();
                     self.spawn_load_graph();
                 }
@@ -692,10 +826,11 @@ impl WikiEguiApp {
                     .hint_text("/path/to/document.pdf"),
             );
             if ui.button("파일 찾기").clicked() {
-                if let Some(p) = pick_file_via_external_dialog() {
-                    self.file_path_input = p.clone();
-                    if self.auto_save_on_ingest {
-                        self.spawn_extract_document(p);
+                let picked = pick_files_via_external_dialog();
+                if let Some(first) = picked.first() {
+                    self.file_path_input = first.clone();
+                    if self.auto_save_on_ingest || picked.len() > 1 {
+                        self.start_ingest(picked);
                     }
                 } else {
                     self.status_line = "파일 선택기(zenity/kdialog)가 없어 경로 입력 또는 드래그 앤 드롭을 사용하세요.".to_string();
@@ -713,7 +848,7 @@ impl WikiEguiApp {
                 .clicked()
             {
                 let p = self.file_path_input.trim().to_string();
-                self.spawn_extract_document(p);
+                self.start_ingest(vec![p]);
             }
         });
 
@@ -730,6 +865,25 @@ impl WikiEguiApp {
 
         ui.separator();
 
+        if !self.file_results.is_empty() {
+            egui::ScrollArea::vertical()
+                .id_salt("file_results")
+                .max_height(140.0)
+                .show(ui, |ui| {
+                    for (name, ok, message) in &self.file_results {
+                        let color = if *ok {
+                            egui::Color32::from_rgb(74, 222, 128)
+                        } else {
+                            egui::Color32::from_rgb(248, 113, 113)
+                        };
+                        let mark = if *ok { "성공" } else { "실패" };
+                        ui.colored_label(color, format!("[{}] {}: {}", mark, name, message));
+                    }
+                });
+            ui.separator();
+        }
+
+        let mut next_clicked = false;
         let mut commit_clicked = false;
         let mut add_fact_clicked = false;
         if let Some(prev) = &mut self.preview {
@@ -793,8 +947,12 @@ impl WikiEguiApp {
                 }
                 ui.checkbox(&mut self.save_raw, "raw/imports/ 원문 보관");
                 ui.checkbox(&mut self.rebuild_index, "반영 후 FTS5 재색인");
-                if ui.add_enabled(!self.busy, egui::Button::new("선택 항목 위키에 반영")).clicked() {
+                if ui.add_enabled(!self.busy && !self.ingest_running, egui::Button::new("선택 항목 위키에 반영")).clicked() {
                     commit_clicked = true;
+                }
+                let left = self.pending_previews.len();
+                if left > 0 && ui.button(format!("다음 파일 ({}개 남음)", left)).clicked() {
+                    next_clicked = true;
                 }
             });
         }
@@ -811,6 +969,9 @@ impl WikiEguiApp {
         }
         if commit_clicked {
             self.spawn_commit_preview();
+        }
+        if next_clicked {
+            self.show_next_preview();
         }
     }
 
@@ -1148,10 +1309,14 @@ impl eframe::App for WikiEguiApp {
                 .collect()
         });
         if let Some(first) = dropped.first() {
-            let p = first.to_string_lossy().into_owned();
-            self.file_path_input = p.clone();
+            self.file_path_input = first.to_string_lossy().into_owned();
             self.tab = Tab::Ingest;
-            self.spawn_extract_document(p);
+            self.start_ingest(
+                dropped
+                    .iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect(),
+            );
         }
 
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
