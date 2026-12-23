@@ -9,7 +9,7 @@ import re
 import threading
 import uuid
 
-from . import ontology
+from . import ontology, raw
 
 _dir_getter = lambda: ""  # noqa: E731
 _lock_file_getter = lambda: os.path.expanduser("~/.local/share/mbta/wiki.lock")  # noqa: E731
@@ -96,11 +96,42 @@ def _wiki_resolve(page):
     return None
 
 
+def _write_atomic(path, text):
+    tmp = f"{path}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def _index_insert(text, name, entry):
+    """index.md 의 해당 절(projects/ → '## 프로젝트', concepts/ → '## 공통 개념', 그 밖 → '## 기타') 마지막 항목 뒤에 넣음.
+    절이 없으면 파일 끝에 그 절을 만들어 넣음."""
+    low = name.lower()
+    title = "프로젝트" if low.startswith("projects/") else "공통 개념" if low.startswith("concepts/") else "기타"
+    lines = text.splitlines(keepends=True)
+    if lines and not lines[-1].endswith(("\n", "\r")):
+        lines[-1] += "\n"
+    start = next((i for i, line in enumerate(lines) if re.match(rf"##\s+{title}", line)), None)
+    if start is None:
+        gap = "\n" if lines and lines[-1].strip() else ""
+        return "".join(lines) + f"{gap}## {title}\n{entry}\n"
+    end = next((i for i in range(start + 1, len(lines)) if re.match(r"#{1,2}\s", lines[i])), len(lines))
+    while end > start + 1 and not lines[end - 1].strip():
+        end -= 1
+    lines.insert(end, entry + "\n")
+    return "".join(lines)
+
+
 def wiki_record(page, fact, source, replaces="", relation=None):
     """사실 한 줄 추가. replaces(예: f2)를 주면 그 사실에 종료일·대체 id 를 붙이고 남겨 둠.
     relation(선택): {"predicate": ..., "target": ...} — 허용된 6개 predicate enum 검증 후 기록.
     """
-    fact, source = _wiki_clean(fact), _wiki_clean(source)
+    # 정리(~~ 제거 등) 뒤에 마스킹해야 쪼개 적은 토큰도 걸림. 이후의 페이지·index·log 는 마스킹한 값만 씀
+    fact, source = raw.redact_secrets(_wiki_clean(fact)), raw.redact_secrets(_wiki_clean(source))
     if not fact:
         raise ValueError("사실 내용이 비었습니다")
     if not source:
@@ -119,6 +150,14 @@ def wiki_record(page, fact, source, replaces="", relation=None):
             lines = [f"# {name}", ""]
         ids = [int(m.group(1)) for m in map(_FACT_RE.match, lines) if m]
         new_id = f"f{max(ids, default=0) + 1}"
+        want_rel = rel or (None, None)
+        # 같은 현재 사실(내용·관계가 같음). 끝난 사실은 보지 않음
+        same = [m.group(1) for m in map(_FACT_RE.match, lines)
+                if m and not m.group(5) and m.group(2) == fact and (m.group(6), m.group(7)) == tuple(want_rel)]
+        if same and (not replaces or replaces.strip().lstrip("f") in same):
+            return f"{name} 에 같은 사실(f{same[0]})이 이미 있어 다시 쓰지 않음"
+        if same:
+            new_id = f"f{same[0]}"  # 바뀐 내용이 이미 있으면 옛 사실만 끝내고 그 사실을 가리킴
         if replaces:
             want = replaces.strip().lstrip("f")
             for i, line in enumerate(lines):
@@ -131,30 +170,21 @@ def wiki_record(page, fact, source, replaces="", relation=None):
                     break
             else:
                 raise ValueError(f"{name} 에 f{want} 사실이 없습니다")
-        lines.append(f"- [{new_id}] {fact} | 출처: {source} | {today}~{rel_suffix}")
+        if not same:
+            lines.append(f"- [{new_id}] {fact} | 출처: {source} | {today}~{rel_suffix}")
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = f"{path}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
-        try:
-            with open(tmp, "w", encoding="utf-8") as fh:
-                fh.write("\n".join(lines) + "\n")
-            os.replace(tmp, path)
-        finally:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
+        _write_atomic(path, "\n".join(lines) + "\n")
         # 카파시 위키(index.md / log.md)가 이미 존재하면 신규 페이지 인덱스와 기록 로그를 자동 동기화
         if name.lower() not in ("index", "log"):
             index_path = os.path.join(wiki_dir(), "index.md")
             if os.path.isfile(index_path):
                 try:
-                    with open(index_path, encoding="utf-8") as fh:
+                    with open(index_path, encoding="utf-8", newline="") as fh:
                         idx_text = fh.read()
                     base_name = os.path.basename(name)
                     idx_links = {l.lower() for l in _wiki_links(idx_text)}
                     if name.lower() not in idx_links and base_name.lower() not in idx_links:
-                        with open(index_path, "a", encoding="utf-8") as fh:
-                            if idx_text and not idx_text.endswith("\n"):
-                                fh.write("\n")
-                            fh.write(f"- [[{name}]] — {fact[:80]}\n")
+                        _write_atomic(index_path, _index_insert(idx_text, name, f"- [[{name}]] — {fact[:80]}"))
                 except OSError:
                     pass
             log_path = os.path.join(wiki_dir(), "log.md")
@@ -170,7 +200,8 @@ def wiki_record(page, fact, source, replaces="", relation=None):
                     pass
         # 커밋도 잠금 안에서 해 다른 프로세스의 커밋과 index.lock 을 다투지 않게 함
         synced = _git_sync(name)
-    return f"{name} 에 {new_id} 기록" + (f", {replaces.strip()} 종료" if replaces else "") + (f" ({synced})" if synced else "")
+    done = f"기존 {new_id} 사용" if same else f"{new_id} 기록"
+    return f"{name} 에 {done}" + (f", {replaces.strip()} 종료" if replaces else "") + (f" ({synced})" if synced else "")
 
 
 _LINK_RE = re.compile(r"\[\[([^\[\]]+?)\]\]")

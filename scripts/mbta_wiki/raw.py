@@ -27,12 +27,13 @@ EXCLUDED_PATTERNS = (
     "*.keystore",
 )
 
+# 접두어가 있는 키는 re.ASCII: 한글 조사가 바로 붙어도(ghp_…를) 낱말 경계로 봄
 _SECRET_RES = (
-    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
-    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"),
-    re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b"),
-    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
-    re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b"),
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b", re.ASCII),
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b", re.ASCII),
+    re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b", re.ASCII),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b", re.ASCII),
+    re.compile(r"\bAIza[0-9A-Za-z_-]{20,}\b", re.ASCII),
     re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._\-]{16,}"),
     re.compile(r"(?i)((?:api[_-]?key|access[_-]?token|auth[_-]?token|token|secret|password|passwd)\s*[:=]\s*['\"]?)([^\s'\",;]{6,})"),
 )

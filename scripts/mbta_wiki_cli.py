@@ -266,9 +266,27 @@ def _wiki_git_retry(args, cwd, tries=10):
     return res
 
 
+def _wiki_git_paths(root):
+    """커밋할 경로. 위키 폴더가 저장소 최상위면 그 폴더, 최상위가 llm-wiki(바로 아래 wiki/, LLM Wiki SCHEMA.md)면
+    wiki/ 와 SCHEMA.md 만. 그 밖의 저장소는 None."""
+    wiki = os.path.realpath(WIKI_DIR)
+    root = os.path.realpath(root)
+    if root == wiki:
+        return [WIKI_DIR]
+    if wiki != os.path.join(root, "wiki"):
+        return None
+    try:
+        with open(os.path.join(root, "SCHEMA.md"), encoding="utf-8") as fh:
+            if "LLM Wiki" not in fh.read(4096):
+                return None
+    except (OSError, UnicodeError):
+        return None
+    return ["wiki", "SCHEMA.md"]
+
+
 def wiki_git_sync(page_name):
-    """위키 폴더가 그 자체로 git 저장소(최상위)면 커밋하고, origin 이 있으면 뒤에서 푸시.
-    git 이 없거나, 저장소가 아니거나, 더 큰 저장소의 하위 폴더면 아무것도 안 함(init 안 함):
+    """위키 저장소(_wiki_git_paths)면 커밋하고, origin 이 있으면 뒤에서 푸시.
+    git 이 없거나, 저장소가 아니거나, 관계없는 상위 저장소의 하위 폴더면 아무것도 안 함(init 안 함):
     pull --rebase·push 가 저장소 전체에 걸려 사용자의 다른 커밋을 올리거나 브랜치를 rebase 하면 안 되므로.
     실패해도 기록은 남고 다음 기록 때 함께 올라감."""
     if os.environ.get("MBTA_WIKI_GIT", "1") == "0" or not shutil.which("git"):
@@ -278,20 +296,23 @@ def wiki_git_sync(page_name):
         if top.returncode != 0:
             return ""
         root = top.stdout.strip()
-        if os.path.realpath(root) != os.path.realpath(WIKI_DIR):
+        paths = _wiki_git_paths(root)
+        if not paths:
             return ""
         ident = []
         if not _wiki_git(["config", "user.email"], root).stdout.strip():
             ident = ["-c", "user.name=MbtA 위키", "-c", "user.email=mbta-wiki@localhost"]
-        _wiki_git_retry(["add", "-A", "--", WIKI_DIR], root)
-        done = _wiki_git_retry(ident + ["commit", "-q", "-m", f"위키: {page_name}", "--", WIKI_DIR], root)
+        _wiki_git_retry(["add", "-A", "--"] + paths, root)
+        done = _wiki_git_retry(ident + ["commit", "-q", "-m", f"위키: {page_name}", "--"] + paths, root)
         if done.returncode != 0:
             return ""
         if _wiki_git(["remote", "get-url", "origin"], root).returncode != 0:
             return "git 커밋"
         # 푸시는 기다리지 않음 (MCP 서버가 먼저 끝나도 이어지게 따로 띄움). 거절되면 받아서 다시 얹고 한 번 더, 꼬이면 되돌림
         g = shlex.join(["git", "-c", "safe.directory=*", "-c", "core.fileMode=false"] + ident)
-        script = (f"{g} push -q origin HEAD || {{ {g} pull -q --rebase --autostash origin HEAD && {g} push -q origin HEAD"
+        # 사용자가 stage 해 둔 것이 있으면 autostash 안 함(stage 상태가 풀림). 그때는 pull 이 거절돼 다음에 다시 올림
+        stash = " --autostash" if _wiki_git(["diff", "--cached", "--quiet"], root).returncode == 0 else ""
+        script = (f"{g} push -q origin HEAD || {{ {g} pull -q --rebase{stash} origin HEAD && {g} push -q origin HEAD"
                   f" || {g} rebase --abort; }}")
         subprocess.Popen(["sh", "-c", script], cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True)
