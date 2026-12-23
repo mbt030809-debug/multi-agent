@@ -12,7 +12,9 @@
 - git 동기화(`gitsync.py`, `gitmerge.py`): log.md·index.md 는 union 병합, 같은 페이지의 새 사실은 번호를 다시 붙임. 합칠 수 없으면 rebase 를 취소하고 로컬 커밋을 남김. 결과 문구는 실제 성공·실패.
 - 원문 보존: 문서 넣기·웹 답 저장의 원문을 비밀값을 가려 `raw/imports/` 에 남기고 출처로 씀.
 - 검색: 앱과 MCP 검색에 원문 검색·관계 라우터를 연결. 원문 제목·예전 색인의 비밀값을 가림.
-- 확인: Python 시험 89개 통과. Kotlin 시험은 폰에 gradle 이 없어 미실행. CI 빌드와 폰 확인은 아직 안 함.
+- 색인 기준: `raw/imports/` 는 데스크톱과 같게 실제 비밀 파일 이름만 뺌. 원문은 자르기 전에 전체를 가리고 개인 키 블록도 가림.
+- 데스크톱의 `wiki/.imported-docs` 는 동기화 때 union 병합.
+- 확인: Python 시험 92개 통과. Kotlin 시험은 폰에 gradle 이 없어 미실행. CI 빌드와 폰 확인은 아직 안 함.
 
 ## 2026-12-23 (0.8.72-test402, versionCode 529 — 위키 결함 3건 수정)
 
@@ -531,7 +533,7 @@ A2UI 점검에서 고친 것: 데이터 경로 없는 입력칸에 글이 안 �
 ## 현재 상태 (2026-12-17)
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
-- main: `0.8.72-test403` (`versionCode` 530, 미커밋·미빌드). 오케 v1(`FolderOrchestrator`·흐름도 등)은 test297 에서 삭제됨, 오케는 `orch/v2` 하나
+- main: `0.8.72-test403` (`versionCode` 530, 빌드 미확인). 오케 v1(`FolderOrchestrator`·흐름도 등)은 test297 에서 삭제됨, 오케는 `orch/v2` 하나
 - 폰: 설치 버전을 이 기록에서 확인하지 못함 (test307 설치를 adb 로 본 것이 마지막)
 
 ## 앞으로 할 일

@@ -36,7 +36,7 @@ data class DirListResult(
 )
 
 /** 위키 페이지 목록 한 줄 */
-data class WikiPageInfo(val name: String, val current: Int, val ended: Int)
+data class WikiPageInfo(val name: String, val current: Int, val ended: Int, val broken: Boolean = false)
 
 /** 위키 한 줄. id 가 비면 사실이 아닌 메모 줄 */
 data class WikiLine(
@@ -51,7 +51,8 @@ data class WikiLine(
 
 data class WikiPage(val name: String, val lines: List<WikiLine>, val links: List<String>, val backlinks: List<String>)
 
-data class WikiHit(val page: String, val line: String, val ended: Boolean)
+/** [raw] 면 위키 페이지가 아니라 원문 파일. [page] 가 원문 경로 */
+data class WikiHit(val page: String, val line: String, val ended: Boolean, val raw: Boolean = false)
 
 /** 위키 관계도(그래프 뷰) 노드 */
 data class WikiGraphNode(
@@ -249,17 +250,24 @@ object WorkspaceClient {
 
     private fun enc(text: String) = java.net.URLEncoder.encode(text, "UTF-8")
 
+    /** 마지막 git 백업이 실패했으면 그 이유. [wikiPages] 가 갱신함 */
+    @Volatile
+    var wikiSyncFailure = ""
+        private set
+
     /** 페이지 목록. 브리지 연결 실패면 null */
     suspend fun wikiPages(): List<WikiPageInfo>? = withContext(Dispatchers.IO) {
         runCatching {
             val (code, obj) = wikiGet("/wiki/pages")
             if (code != 200 || obj == null) return@runCatching null
+            wikiSyncFailure = obj["sync"]?.jsonPrimitive?.contentOrNull.orEmpty()
             obj["pages"]?.jsonArray.orEmpty().map { el ->
                 val o = el.jsonObject
                 WikiPageInfo(
                     o["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                     o["current"]?.jsonPrimitive?.intOrNull ?: 0,
-                    o["ended"]?.jsonPrimitive?.intOrNull ?: 0
+                    o["ended"]?.jsonPrimitive?.intOrNull ?: 0,
+                    o["broken"]?.jsonPrimitive?.booleanOrNull == true
                 )
             }
         }.getOrNull()
@@ -321,7 +329,8 @@ object WorkspaceClient {
                 WikiHit(
                     o["page"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                     o["line"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                    o["ended"]?.jsonPrimitive?.booleanOrNull == true
+                    o["ended"]?.jsonPrimitive?.booleanOrNull == true,
+                    o["kind"]?.jsonPrimitive?.contentOrNull == "raw"
                 )
             }
         }.getOrNull()

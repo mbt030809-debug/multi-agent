@@ -10,7 +10,7 @@ _GIT = ["git", "-c", "safe.directory=*", "-c", "core.fileMode=false", "-c", "cor
 _ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_EDITOR": "true", "LC_ALL": "C"}
 # 앱이 위키 도구를 기다리는 시간(30초)보다 짧게
 PUSH_BUDGET_SECONDS = 25
-_UNION_ATTRS = ("log.md merge=union", "index.md merge=union")
+_UNION_ATTRS = ("log.md merge=union", "index.md merge=union", ".imported-docs merge=union")  # 마지막은 데스크톱의 문서 해시 목록
 
 
 def run(args, cwd, timeout=30):
