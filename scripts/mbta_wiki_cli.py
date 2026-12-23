@@ -2,17 +2,14 @@
 """MbtA 앱이 직접 실행하는 위키 도구 (브리지 서버 없이).
   get <경로>   /wiki/pages · /wiki/graph · /wiki/page?name= · /wiki/search?q=
   record       표준입력 JSON {page, fact, source, replaces}
-  --wiki-mcp   Claude Code 용 MCP 서버
+  raw-save <이름>  표준입력의 원문을 raw/imports/ 에 저장
+  --wiki-mcp [--source <원문 경로>]   Claude Code 용 MCP 서버
 출력 첫 줄은 상태 코드, 다음은 JSON."""
 import json
 import os
 import re
-import shlex
-import shutil
-import subprocess
 import sys
 import threading
-import time
 from urllib.parse import parse_qs, urlparse
 
 BRIDGE_VERSION = 38
@@ -40,7 +37,7 @@ WIKI_MCP_SERVER = "mbta_wiki"
 # 위키 핵심 로직은 scripts/mbta_wiki/ 에 있고 여기서는 얇게 부름. 폴더·잠금·git 동기화는 호출 시점에 이 파일의 전역을 읽음(테스트가 패치함)
 if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from mbta_wiki import store as _wiki_store, search as _wiki_search_mod, ontology as _wiki_ontology, router as _wiki_router, raw as _wiki_raw, scope as _wiki_scope  # noqa: E402
+from mbta_wiki import store as _wiki_store, search as _wiki_search_mod, ontology as _wiki_ontology, router as _wiki_router, raw as _wiki_raw, scope as _wiki_scope, gitsync as _wiki_gitsync  # noqa: E402
 from mbta_wiki.index import DEFAULT_DB as _WIKI_INDEX_DB, WikiIndex as _WikiIndex  # noqa: E402
 
 _DEFAULT_WIKI_DIR = WIKI_DIR
@@ -58,7 +55,7 @@ def _wiki_index_path():
 
 def _wiki_bind():
     """store 는 프로세스에 하나라 이 파일 사본이 둘 이상 불려도(테스트) 부른 쪽 전역을 읽게 매번 다시 묶음"""
-    _wiki_store.configure(lambda: WIKI_DIR, lambda: WIKI_LOCK_FILE, lambda: WIKI_LOCK, lambda name: wiki_git_sync(name))
+    _wiki_store.configure(lambda: WIKI_DIR, lambda: WIKI_LOCK_FILE, lambda: WIKI_LOCK, lambda name: _wiki_sync_and_note(name))
     _wiki_search_mod.configure(_wiki_index_path)
 
 
@@ -105,7 +102,7 @@ def wiki_route(query, mode="auto"):
 def wiki_search_routed(query, limit=15, mode="auto"):
     """라우터 기반 검색: {'route', 'hits', 'edges', 'raw_hits', 'text'}."""
     _wiki_bind()
-    return _wiki_router.routed_search(query, limit=limit, mode=mode)
+    return _wiki_router.routed_search(query, limit=limit, mode=mode, raw_dir=wiki_raw_dir() or "")
 
 
 def wiki_raw_dir():
@@ -134,12 +131,12 @@ def wiki_pages():
     pages = []
     for name, path in _wiki_entries():
         try:
-            with open(path, encoding="utf-8") as fh:
-                facts = [m for m in map(_FACT_RE.match, fh.read().splitlines()) if m]
+            text, bad = _wiki_store.read_page(path)
         except OSError:
             continue
+        facts = [m for m in map(_FACT_RE.match, text.splitlines()) if m]
         ended = sum(1 for m in facts if m.group(5))
-        pages.append({"name": name, "current": len(facts) - ended, "ended": ended})
+        pages.append({"name": name, "current": len(facts) - ended, "ended": ended, **({"broken": True} if bad else {})})
     return pages
 
 
@@ -150,11 +147,10 @@ def wiki_page(page):
         return None
     name, path = resolved
     try:
-        with open(path, encoding="utf-8") as fh:
-            text = fh.read()
+        text, bad = _wiki_store.read_page(path)
     except OSError:
         return None
-    lines = []
+    lines = [{"text": f"[경고] {name}.md 는 UTF-8 이 아닙니다. 일부 글자가 깨져 보입니다."}] if bad else []
     for line in text.splitlines():
         m = _FACT_RE.match(line)
         if m:
@@ -194,8 +190,7 @@ def wiki_graph():
     texts = {}
     for name, path in entries:
         try:
-            with open(path, encoding="utf-8") as fh:
-                text = fh.read()
+            text = _wiki_store.read_page(path)[0]
         except OSError:
             continue
         texts[name] = text
@@ -251,84 +246,78 @@ def wiki_graph():
     return {"dir": WIKI_DIR, "nodes": existing + missing, "edges": edges}
 
 
-def _wiki_git(args, cwd, timeout=30):
-    return subprocess.run(["git", "-c", "safe.directory=*", "-c", "core.fileMode=false"] + args,
-                          cwd=cwd, capture_output=True, text=True, timeout=timeout)
-
-
-def _wiki_git_retry(args, cwd, tries=10):
-    """index.lock 을 다른 git(뒤에서 도는 푸시·사용자 명령)이 잡고 있으면 잠깐 기다렸다 다시 함. 조용히 건너뛰지 않음"""
-    for i in range(tries):
-        res = _wiki_git(args, cwd)
-        if res.returncode == 0 or "index.lock" not in (res.stderr or ""):
-            return res
-        time.sleep(0.3)
-    return res
-
-
 def _wiki_git_paths(root):
-    """커밋할 경로. 위키 폴더가 저장소 최상위면 그 폴더, 최상위가 llm-wiki(바로 아래 wiki/, LLM Wiki SCHEMA.md)면
-    wiki/ 와 SCHEMA.md 만. 그 밖의 저장소는 None."""
+    """커밋할 경로. 위키 폴더가 저장소 최상위면 그 폴더. 최상위가 llm-wiki(바로 아래 wiki/)면 wiki/ 와 안내 파일
+    SCHEMA.md(있을 때). 기준 규칙은 wiki/.github/SCHEMA.md. 그 밖의 저장소는 None."""
     wiki = os.path.realpath(WIKI_DIR)
     root = os.path.realpath(root)
     if root == wiki:
         return [WIKI_DIR]
     if wiki != os.path.join(root, "wiki"):
         return None
-    try:
-        with open(os.path.join(root, "SCHEMA.md"), encoding="utf-8") as fh:
-            if "LLM Wiki" not in fh.read(4096):
-                return None
-    except (OSError, UnicodeError):
+
+    def marked(path, marker):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                return marker in fh.read(4096)
+        except (OSError, UnicodeError):
+            return False
+
+    top = os.path.join(root, "SCHEMA.md")
+    if not (marked(os.path.join(wiki, ".github", "SCHEMA.md"), "# 위키 운영 규칙") or marked(top, "LLM Wiki")):
         return None
-    return ["wiki", "SCHEMA.md"]
+    return ["wiki", "SCHEMA.md"] if os.path.isfile(top) else ["wiki"]
 
 
 def wiki_git_sync(page_name):
-    """위키 저장소(_wiki_git_paths)면 커밋하고, origin 이 있으면 뒤에서 푸시.
+    """위키 저장소(_wiki_git_paths)면 커밋하고, origin 이 있으면 푸시해 실제 결과를 돌려줌.
     git 이 없거나, 저장소가 아니거나, 관계없는 상위 저장소의 하위 폴더면 아무것도 안 함(init 안 함):
     pull --rebase·push 가 저장소 전체에 걸려 사용자의 다른 커밋을 올리거나 브랜치를 rebase 하면 안 되므로.
-    실패해도 기록은 남고 다음 기록 때 함께 올라감."""
-    if os.environ.get("MBTA_WIKI_GIT", "1") == "0" or not shutil.which("git"):
-        return ""
+    실패해도 기록은 로컬 커밋에 남고 다음 기록 때 함께 올라감."""
+    return _wiki_gitsync.sync(WIKI_DIR, f"위키: {page_name}", _wiki_git_paths)
+
+
+def _wiki_sync_status_file():
+    return os.path.join(os.path.dirname(WIKI_LOCK_FILE), "wiki-sync.txt")
+
+
+def _wiki_sync_and_note(name):
+    """동기화 결과를 파일에도 남김. MCP 로 기록해도 앱 위키 화면에 실패가 보이게"""
+    result = wiki_git_sync(name)
+    if result:
+        try:
+            with open(_wiki_sync_status_file(), "w", encoding="utf-8") as fh:
+                fh.write(result)
+        except OSError:
+            pass
+    return result
+
+
+def _wiki_sync_failure():
     try:
-        top = _wiki_git(["rev-parse", "--show-toplevel"], WIKI_DIR)
-        if top.returncode != 0:
-            return ""
-        root = top.stdout.strip()
-        paths = _wiki_git_paths(root)
-        if not paths:
-            return ""
-        ident = []
-        if not _wiki_git(["config", "user.email"], root).stdout.strip():
-            ident = ["-c", "user.name=MbtA 위키", "-c", "user.email=mbta-wiki@localhost"]
-        _wiki_git_retry(["add", "-A", "--"] + paths, root)
-        done = _wiki_git_retry(ident + ["commit", "-q", "-m", f"위키: {page_name}", "--"] + paths, root)
-        if done.returncode != 0:
-            return ""
-        if _wiki_git(["remote", "get-url", "origin"], root).returncode != 0:
-            return "git 커밋"
-        # 푸시는 기다리지 않음 (MCP 서버가 먼저 끝나도 이어지게 따로 띄움). 거절되면 받아서 다시 얹고 한 번 더, 꼬이면 되돌림
-        g = shlex.join(["git", "-c", "safe.directory=*", "-c", "core.fileMode=false"] + ident)
-        # 사용자가 stage 해 둔 것이 있으면 autostash 안 함(stage 상태가 풀림). 그때는 pull 이 거절돼 다음에 다시 올림
-        stash = " --autostash" if _wiki_git(["diff", "--cached", "--quiet"], root).returncode == 0 else ""
-        script = (f"{g} push -q origin HEAD || {{ {g} pull -q --rebase{stash} origin HEAD && {g} push -q origin HEAD"
-                  f" || {g} rebase --abort; }}")
-        subprocess.Popen(["sh", "-c", script], cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, start_new_session=True)
-        return "git 커밋·푸시 시작"
-    except (OSError, subprocess.SubprocessError):
+        with open(_wiki_sync_status_file(), encoding="utf-8") as fh:
+            text = fh.read()
+    except (OSError, UnicodeError):
         return ""
-
-
+    return text if "실패" in text else ""
 
 
 def wiki_search(query, limit=15):
-    return "\n".join(f"{page} | {text}" for _, _, page, text in wiki_search_hits(query, limit)) or "일치하는 사실이 없습니다"
+    """위키 줄은 '페이지 | 내용'. 원문 줄은 '[원문] raw/경로 (제목) | 내용'"""
+    result = wiki_search_routed(query, limit)
+    lines = [f"{page} | {text}" for _, _, page, text in result["hits"]]
+    if result["edges"]:
+        lines.append("관계: " + ", ".join(f"{e['src_page']} --{e['predicate']}--> {e['dst_page']}" for e in result["edges"][:10]))
+    for hit in result["raw_hits"]:
+        head = f" ({hit['heading']})" if hit["heading"] else ""
+        lines.append(f"[원문] raw/{hit['rel_path']}{head} | {hit['snippet']}")
+    body = "\n".join(lines) or "일치하는 사실이 없습니다"
+    bad = _wiki_store.bad_pages()
+    return body + (f"\n[경고] UTF-8 이 아닌 파일: {', '.join(bad)}" if bad else "")
 
 
 WIKI_MCP_TOOLS = [
-    {"name": "wiki_search", "description": "사용자 위키에서 사실을 찾는다. 이전 작업·결정·원인을 알아야 할 때만 쓴다. 끝난 사실(취소선)은 뒤에 나온다.",
+    {"name": "wiki_search", "description": "사용자 위키에서 사실을 찾는다. 위키에 없으면 원문(raw)도 찾아 [원문] 으로 표시한다. 이전 작업·결정·원인을 알아야 할 때만 쓴다. 끝난 사실(취소선)은 뒤에 나온다.",
      "inputSchema": {"type": "object", "properties": {"query": {"type": "string", "description": "검색어 (띄어쓰기로 여러 개)"}}, "required": ["query"]},
      "annotations": {"readOnlyHint": True}},
     {"name": "wiki_read", "description": "위키 페이지 한 장을 읽는다(이 페이지를 가리키는 역링크 포함). page 를 비우면 페이지 목록.",
@@ -350,8 +339,8 @@ WIKI_MCP_TOOLS = [
 ]
 
 
-def wiki_mcp_handle(msg):
-    """MCP(JSON-RPC) 요청 하나 처리. 알림이면 None."""
+def wiki_mcp_handle(msg, forced_source=""):
+    """MCP(JSON-RPC) 요청 하나 처리. 알림이면 None. forced_source 는 문서 넣기가 저장해 둔 원문 경로"""
     mid, method, params = msg.get("id"), msg.get("method", ""), msg.get("params") or {}
     if mid is None:
         return None
@@ -368,7 +357,10 @@ def wiki_mcp_handle(msg):
             elif name == "wiki_read":
                 text = wiki_read(args.get("page", ""))
             elif name == "wiki_record":
-                text = wiki_record(args.get("page", ""), args.get("fact", ""), args.get("source", ""),
+                source = args.get("source", "")
+                if forced_source and forced_source not in str(source):
+                    source = f"{forced_source} ({source})" if source else forced_source
+                text = wiki_record(args.get("page", ""), args.get("fact", ""), source,
                                    args.get("replaces", ""), args.get("relation"))
             else:
                 raise ValueError(f"모르는 도구: {name}")
@@ -382,12 +374,12 @@ def wiki_mcp_handle(msg):
     return {"jsonrpc": "2.0", "id": mid, "result": result}
 
 
-def wiki_mcp_main():
+def wiki_mcp_main(forced_source=""):
     for line in sys.stdin:
         if not line.strip():
             continue
         try:
-            resp = wiki_mcp_handle(json.loads(line))
+            resp = wiki_mcp_handle(json.loads(line), forced_source)
         except Exception as e:
             resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"요청을 읽지 못했습니다: {e}"}}
         if resp is not None:
@@ -444,15 +436,19 @@ def wiki_get(path):
     u = urlparse(path)
     qs = parse_qs(u.query)
     if u.path == "/wiki/pages":
-        return 200, {"dir": WIKI_DIR, "pages": wiki_pages()}
+        failed = _wiki_sync_failure()
+        return 200, {"dir": WIKI_DIR, "pages": wiki_pages(), **({"sync": failed} if failed else {})}
     if u.path == "/wiki/graph":
         return 200, wiki_graph()
     if u.path == "/wiki/page":
         page = wiki_page((qs.get("name") or [""])[0])
         return (404, {"error": "페이지가 없습니다"}) if page is None else (200, page)
     if u.path == "/wiki/search":
-        hits = wiki_search_hits((qs.get("q") or [""])[0], limit=50)
-        return 200, {"results": [{"page": p, "line": t, "ended": e} for e, _, p, t in hits]}
+        found = wiki_search_routed((qs.get("q") or [""])[0], limit=50)
+        results = [{"page": p, "line": t, "ended": e, "kind": "wiki"} for e, _, p, t in found["hits"]]
+        results += [{"page": f"raw/{h['rel_path']}", "line": f"{h['heading']} | {h['snippet']}" if h["heading"] else h["snippet"],
+                     "ended": False, "kind": "raw"} for h in found["raw_hits"]]
+        return 200, {"results": results}
     return 404, {"error": "Not found"}
 
 
@@ -465,14 +461,25 @@ def wiki_post(data):
         return 400, {"ok": False, "error": str(e)}
 
 
+def wiki_raw_save(filename, data):
+    """넣은 원문을 raw/imports/ 에 남김. (상태 코드, 본문)"""
+    try:
+        folder = wiki_raw_dir() or os.path.join(os.path.dirname(os.path.abspath(WIKI_DIR)), "raw")
+        return 200, {"path": _wiki_raw.save_source(folder, filename, data)}
+    except (ValueError, OSError) as e:
+        return 400, {"error": str(e)}
+
+
 def main(argv):
     if argv[:1] == ["--wiki-mcp"]:
-        wiki_mcp_main()
+        wiki_mcp_main(argv[2] if argv[1:2] == ["--source"] and len(argv) == 3 else "")
         return 0
     if argv[:1] == ["get"] and len(argv) == 2:
         code, body = wiki_get(argv[1])
     elif argv[:1] == ["record"]:
         code, body = wiki_post(json.loads(sys.stdin.read()))
+    elif argv[:1] == ["raw-save"] and len(argv) == 2:
+        code, body = wiki_raw_save(argv[1], sys.stdin.buffer.read())
     else:
         sys.stderr.write(__doc__ + "\n")
         return 2

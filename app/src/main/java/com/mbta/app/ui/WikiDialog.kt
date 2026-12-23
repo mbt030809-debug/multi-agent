@@ -90,6 +90,7 @@ import kotlin.math.sqrt
 @Composable
 fun WikiDialog(onDismiss: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
+    var notice by remember { mutableStateOf("") } // git 백업 실패, UTF-8 이 아닌 페이지
     var pages by remember { mutableStateOf<List<WikiPageInfo>>(emptyList()) }
     var graph by remember { mutableStateOf<WikiGraph?>(null) }
     var graphLoading by remember { mutableStateOf(false) }
@@ -107,6 +108,9 @@ fun WikiDialog(onDismiss: () -> Unit) {
         val loaded = WorkspaceClient.wikiPages()
         pages = loaded.orEmpty()
         error = if (loaded == null) "위키를 읽지 못했습니다. ${com.mbta.app.terminal.WikiLocal.NEEDS_PYTHON}" else null
+        val broken = pages.filter { it.broken }.joinToString { it.name }
+        notice = listOf(WorkspaceClient.wikiSyncFailure, if (broken.isEmpty()) "" else "UTF-8 이 아닌 페이지: $broken")
+            .filter { it.isNotEmpty() }.joinToString("\n")
     }
     LaunchedEffect(activeTab, error) {
         if (activeTab == 1 && error == null && graph == null && !graphLoading) {
@@ -184,8 +188,8 @@ fun WikiDialog(onDismiss: () -> Unit) {
                             if (query.isNotBlank()) {
                                 if (hits.isEmpty()) item { Text("일치하는 사실이 없습니다", fontSize = 12.sp) }
                                 items(hits) { h ->
-                                    Column(Modifier.fillMaxWidth().clickable { open(h.page) }.padding(vertical = 6.dp)) {
-                                        Text(h.page, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                    Column(Modifier.fillMaxWidth().clickable(enabled = !h.raw) { open(h.page) }.padding(vertical = 6.dp)) {
+                                        Text(if (h.raw) "원문 · ${h.page}" else h.page, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                                         Text(
                                             h.line.replace("~~", ""), fontSize = 12.sp,
                                             color = if (h.ended) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
@@ -195,6 +199,9 @@ fun WikiDialog(onDismiss: () -> Unit) {
                                     HorizontalDivider()
                                 }
                             } else {
+                                if (notice.isNotEmpty()) item {
+                                    Text(notice, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                                }
                                 if (pages.isEmpty() && error == null) item { Text("위키가 비어 있습니다", fontSize = 12.sp) }
                                 items(pages) { p ->
                                     Row(
@@ -203,7 +210,8 @@ fun WikiDialog(onDismiss: () -> Unit) {
                                     ) {
                                         Text(p.name, fontSize = 13.sp)
                                         Text(
-                                            if (p.current == 0 && p.ended == 0) "문서"
+                                            if (p.broken) "UTF-8 아님"
+                                            else if (p.current == 0 && p.ended == 0) "문서"
                                             else "사실 ${p.current}" + if (p.ended > 0) " · 끝남 ${p.ended}" else "",
                                             fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )

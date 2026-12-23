@@ -80,6 +80,29 @@ def _wiki_entries():
     return out
 
 
+def read_page(path):
+    """(글, 깨짐). UTF-8 이 아닌 글자는 U+FFFD 로 바꿔 읽음. 이 글을 원본에 다시 쓰면 안 됨"""
+    with open(path, "rb") as fh:
+        data = fh.read()
+    try:
+        text, bad = data.decode("utf-8"), False
+    except UnicodeDecodeError:
+        text, bad = data.decode("utf-8", "replace"), True
+    return text.replace("\r\n", "\n").replace("\r", "\n"), bad
+
+
+def bad_pages():
+    """UTF-8 이 아닌 페이지 파일 이름들"""
+    out = []
+    for name, path in _wiki_entries():
+        try:
+            if read_page(path)[1]:
+                out.append(name + ".md")
+        except OSError:
+            pass
+    return out
+
+
 def _wiki_resolve(page):
     raw = (page or "").strip().replace("\\", "/")
     if not raw or raw.startswith(".") or raw.startswith("/") or ".." in raw.split("/"):
@@ -157,6 +180,9 @@ def wiki_record(page, fact, source, replaces="", relation=None):
                 lines = fh.read().splitlines()
         except FileNotFoundError:
             lines = [f"# {name}", ""]
+        except UnicodeDecodeError:
+            raise ValueError(f"{name}.md 는 UTF-8 이 아닙니다. 원본을 지키려고 기록하지 않습니다") from None
+        skipped = []  # UTF-8 이 아니라 손대지 않은 파일
         ids = [int(m.group(1)) for m in map(_FACT_RE.match, lines) if m]
         new_id = f"f{max(ids, default=0) + 1}"
         want_rel = rel or (None, None)
@@ -194,6 +220,8 @@ def wiki_record(page, fact, source, replaces="", relation=None):
                     idx_links = {l.lower() for l in _wiki_links(idx_text)}
                     if name.lower() not in idx_links and base_name.lower() not in idx_links:
                         _write_atomic(index_path, _index_insert(idx_text, name, f"- [[{name}]] — {fact[:80]}"))
+                except UnicodeDecodeError:
+                    skipped.append("index.md")
                 except OSError:
                     pass
             log_path = os.path.join(wiki_dir(), "log.md")
@@ -205,12 +233,15 @@ def wiki_record(page, fact, source, replaces="", relation=None):
                         if log_text and not log_text.endswith("\n"):
                             fh.write("\n")
                         fh.write(f"- [{today}] record | `{name}.md`: {fact[:100]}\n")
+                except UnicodeDecodeError:
+                    skipped.append("log.md")
                 except OSError:
                     pass
         # 커밋도 잠금 안에서 해 다른 프로세스의 커밋과 index.lock 을 다투지 않게 함
         synced = _git_sync(name)
     done = f"기존 {new_id} 사용" if same else f"{new_id} 기록"
-    return f"{name} 에 {done}" + (f", {replaces.strip()} 종료" if replaces else "") + (f" ({synced})" if synced else "")
+    return f"{name} 에 {done}" + (f", {replaces.strip()} 종료" if replaces else "") + (f" ({synced})" if synced else "") + (
+        f". UTF-8 이 아니라 갱신하지 않은 파일: {', '.join(skipped)}" if skipped else "")
 
 
 _LINK_RE = re.compile(r"\[\[([^\[\]]+?)\]\]")
@@ -240,8 +271,7 @@ def _wiki_names():
 def _wiki_text(name):
     resolved = _wiki_resolve(name)
     path = resolved[1] if resolved else os.path.join(wiki_dir(), name + ".md")
-    with open(path, encoding="utf-8") as fh:
-        return fh.read()
+    return read_page(path)[0]
 
 
 def wiki_backlinks(name):
@@ -253,8 +283,7 @@ def wiki_backlinks(name):
         if other.lower() == want:
             continue
         try:
-            with open(path, encoding="utf-8") as fh:
-                text = fh.read()
+            text = read_page(path)[0]
             if any(n.lower() in want_set or os.path.basename(n.lower()) in want_set for n in _wiki_links(text)):
                 out.append(other)
         except OSError:
@@ -275,8 +304,7 @@ def _page_relations(name, text):
         if other.lower() == want:
             continue
         try:
-            with open(path, encoding="utf-8") as fh:
-                other_lines = fh.read().splitlines()
+            other_lines = read_page(path)[0].splitlines()
         except OSError:
             continue
         for m in map(_FACT_RE.match, other_lines):
@@ -294,8 +322,9 @@ def wiki_read(page=""):
         if resolved:
             name, path = resolved
             try:
-                with open(path, encoding="utf-8") as fh:
-                    text = fh.read()
+                text, bad = read_page(path)
+                if bad:
+                    text = f"[경고] {name}.md 는 UTF-8 이 아닙니다. 일부 글자가 깨져 보입니다.\n" + text
                 back = wiki_backlinks(name)
                 rels = _page_relations(name, text)
                 extra = ""
@@ -319,8 +348,7 @@ def exact_hits(query, limit=15):
     hits = []
     for name, path in _wiki_entries():
         try:
-            with open(path, encoding="utf-8") as fh:
-                lines = fh.read().splitlines()
+            lines = read_page(path)[0].splitlines()
         except OSError:
             continue
         matched = False

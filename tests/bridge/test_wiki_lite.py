@@ -206,10 +206,10 @@ class WikiGitSync(unittest.TestCase):
         self.git("init", "-q", "--bare", remote, cwd=self.tmp.name)
         self.git("init", "-q", "-b", "main", cwd=self.wiki)
         self.git("remote", "add", "origin", remote, cwd=self.wiki)
-        self.assertEqual(bridge.wiki_record("p", "f", "s"), "p 에 f1 기록 (git 커밋·푸시 시작)")
+        self.assertEqual(bridge.wiki_record("p", "f", "s"), "p 에 f1 기록 (git 커밋·푸시 성공)")
         self.assertEqual(self.git("log", "--format=%s", cwd=self.wiki), "위키: p\n")
         self.assertEqual(self.git("show", "--name-only", "--format=", "HEAD", cwd=self.wiki), "p.md\n")
-        for _ in range(100):  # 푸시는 뒤에서 돎
+        for _ in range(100):  # 푸시를 기다린 뒤 결과를 돌려줌
             if subprocess.run(["git", "--git-dir", remote, "rev-parse", "main"], capture_output=True).returncode == 0:
                 break
             time.sleep(0.1)

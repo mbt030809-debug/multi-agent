@@ -36,7 +36,10 @@ object WikiLocal {
     }
 
     /** 상태 코드와 JSON. 실행하지 못하면 0 과 `error` */
-    fun run(ctx: Context, args: List<String>, stdin: String = ""): Pair<Int, JsonObject?> {
+    fun run(ctx: Context, args: List<String>, stdin: String = ""): Pair<Int, JsonObject?> =
+        run(ctx, args, stdin.toByteArray())
+
+    fun run(ctx: Context, args: List<String>, stdin: ByteArray): Pair<Int, JsonObject?> {
         val py = python(ctx)
         if (!py.canExecute()) return 0 to error(NEEDS_PYTHON)
         return runCatching {
@@ -45,7 +48,7 @@ object WikiLocal {
             val errors = File(TerminalBootstrap.filesDir(ctx), "wiki-tool.err")
             builder.redirectError(errors)
             val process = builder.start()
-            process.outputStream.use { it.write(stdin.toByteArray()) }
+            process.outputStream.use { it.write(stdin) }
             val output = process.inputStream.bufferedReader().readText()
             if (!process.waitFor(30, TimeUnit.SECONDS)) process.destroy()
             val code = output.substringBefore('\n').trim().toIntOrNull()
@@ -56,14 +59,18 @@ object WikiLocal {
 
     private fun error(message: String) = buildJsonObject { put("error", JsonPrimitive(message)) }
 
+    /** MCP 서버 인자. [source] 가 있으면 그 원문 경로를 모든 기록의 출처에 넣음 */
+    fun serverArgs(script: String, source: String = ""): List<String> =
+        listOf(script, "--wiki-mcp") + if (source.isBlank()) emptyList() else listOf("--source", source)
+
     /** Claude Code 에 위키 MCP 도구를 붙이는 인자. python 이 없으면 빈 목록 */
-    fun claudeArgs(ctx: Context): List<String> {
+    fun claudeArgs(ctx: Context, source: String = ""): List<String> {
         val py = python(ctx)
         if (!py.canExecute()) return emptyList()
         val path = runCatching { script(ctx).absolutePath }.getOrNull() ?: return emptyList()
         val server = buildJsonObject {
             put("command", JsonPrimitive(py.absolutePath))
-            put("args", JsonArray(listOf(JsonPrimitive(path), JsonPrimitive("--wiki-mcp"))))
+            put("args", JsonArray(serverArgs(path, source).map { JsonPrimitive(it) }))
         }
         val config = buildJsonObject { put("mcpServers", buildJsonObject { put("mbta_wiki", server) }) }
         return listOf("--mcp-config", config.toString(), "--allowedTools") + TOOLS.map { "mcp__mbta_wiki__$it" }

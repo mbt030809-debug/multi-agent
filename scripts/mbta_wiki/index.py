@@ -38,8 +38,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS raw_fts USING fts5(
 def _parse(path):
     """파일 → [(fact_id, text, src, start, end, rel_pred, rel_target)] (사실 줄만)"""
     try:
-        with open(path, encoding="utf-8") as fh:
-            lines = fh.read().splitlines()
+        lines = store.read_page(path)[0].splitlines()
     except OSError:
         return None
     out = []
@@ -346,17 +345,22 @@ class WikiIndex:
         try:
             rows = self._query_raw(con, words, scope_paths)
             if not rows:
-                trimmed = [w[:-1] if len(w) >= 4 else w for w in words]
+                trimmed = [w[:-1] if len(w) >= 4 or (len(w) == 3 and w[-1] in _PARTICLES) else w for w in words]
                 if trimmed != words:
                     rows = self._query_raw(con, trimmed, scope_paths)
+                    words = trimmed
         finally:
             con.close()
         hits = []
         for rel_path, chunk_idx, heading, text in rows:
             low = f"{rel_path} {heading} {text}".lower()
             score = sum(w in low for w in words)
-            snippet = " ".join(text.split())[:240]
-            hits.append((-score, rel_path, chunk_idx, heading, snippet))
+            # 예전 색인에 가리지 않은 값이 남아 있을 수 있어 내보낼 때 다시 가림. 자르기 전에 가려야 함
+            clean = raw_mod.redact_secrets(" ".join(text.split()))
+            found = [i for i in (clean.lower().find(w) for w in words) if i >= 0]
+            start = max(0, min(found) - 80) if found else 0
+            snippet = clean[start:start + 240]
+            hits.append((-score, raw_mod.redact_secrets(rel_path), chunk_idx, raw_mod.redact_secrets(heading), snippet))
         hits.sort(key=lambda h: (h[0], h[1], h[2]))
         return [
             {"rel_path": rp, "chunk_idx": cidx, "heading": hd, "snippet": sn}

@@ -90,42 +90,37 @@ def route(query, mode="auto"):
     return ROUTE_WIKI_THEN_RAG
 
 
-def routed_search(query, limit=15, mode="auto"):
+def _uncovered(query, hits):
+    """위키 결과가 없거나, 어느 결과에도 안 나오는 검색어가 있는지. 뒤에 붙은 조사는 떼고 봄"""
+    if not hits:
+        return True
+    found = " ".join(f"{page} {text}" for _, _, page, text in hits).lower()
+    words = (query or "").lower().split()
+    return any(w not in found and not (len(w) >= 3 and w[:-1] in found) for w in words)
+
+
+def routed_search(query, limit=15, mode="auto", raw_dir=None):
     """라우팅 실행 결과: {'route': str, 'hits': list, 'edges': list, 'raw_hits': list, 'text': str}."""
     chosen = route(query, mode=mode)
     pages = _matched_pages(query)
     edges = []
-    hits = []
     raw_hits = []
+    hits = search_mod.hybrid_search(query, limit)
 
-    if chosen == ROUTE_WIKI_ONLY:
-        hits = store.exact_hits(query, limit)
-    elif chosen == ROUTE_ONTOLOGY_WIKI:
-        hits = store.exact_hits(query, limit)
-        if not hits:
-            try:
-                hits = WikiIndex(search_mod._index_path_getter()).search(query, limit)
-            except Exception:
-                hits = []
+    if chosen == ROUTE_ONTOLOGY_WIKI:
         try:
             idx = WikiIndex(search_mod._index_path_getter())
             hit_pages = list(dict.fromkeys(pages + [h[2] for h in hits]))
             edges = _collect_edges(idx, hit_pages, query)
         except Exception:
             edges = []
-    else:  # ROUTE_WIKI_THEN_RAG
-        hits = store.exact_hits(query, limit)
-        if not hits:
-            try:
-                hits = WikiIndex(search_mod._index_path_getter()).search(query, limit)
-            except Exception:
-                hits = []
-        if not hits or (mode or "").strip().lower() == "rag":
-            try:
-                scope_pages = list(dict.fromkeys(pages + [h[2] for h in hits]))
-                raw_hits = scope_mod.scoped_search(query, pages=scope_pages, limit=min(limit, 8))
-            except Exception:
-                raw_hits = []
+    # 위키 결과에 없는 검색어가 있으면 경로와 상관없이 원문도 찾음 (페이지 이름만 걸린 질문 포함)
+    if _uncovered(query, hits) or (mode or "").strip().lower() == "rag":
+        try:
+            scope_pages = list(dict.fromkeys(pages + [h[2] for h in hits]))
+            raw_hits = scope_mod.scoped_search(query, pages=scope_pages, raw_dir=raw_dir, limit=min(limit, 8))
+        except Exception:
+            raw_hits = []
 
     lines = [f"{page} | {text}" for _, _, page, text in hits]
     if edges:

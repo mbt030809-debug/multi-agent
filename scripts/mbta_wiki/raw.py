@@ -1,12 +1,13 @@
 """원문(raw/) 읽기 전용 인덱싱·청킹·민감정보 마스킹 모듈.
 
-절대 raw/ 폴더의 파일을 수정·삭제·생성하지 않는다 (read-only open).
+raw/ 의 기존 파일은 수정·삭제하지 않는다. save_source 만 새 파일을 더한다.
 """
 import fnmatch
 import hashlib
 import os
 import re
 import time
+import zlib
 
 ALLOWED_EXTS = {".md", ".txt", ".log", ".json", ".yaml", ".yml"}
 
@@ -27,8 +28,13 @@ EXCLUDED_PATTERNS = (
     "*.keystore",
 )
 
+_SECRET_NAMES = frozenset(
+    "token tokens secret secrets apikey apikeys credential credentials password passwords passwd "
+    "privatekey secretkey accesskey accesstoken".split())
+
 # 접두어가 있는 키는 re.ASCII: 한글 조사가 바로 붙어도(ghp_…를) 낱말 경계로 봄
 _SECRET_RES = (
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b", re.ASCII),
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b", re.ASCII),
     re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b", re.ASCII),
@@ -53,17 +59,29 @@ def default_raw_dir(wiki_dir):
     return cand if os.path.isdir(cand) else None
 
 
+def is_secret_file_name(low_name):
+    """imports/(문서 넣기가 저장한 원문) 에서 이름만으로 비밀 파일로 보는 경우. 데스크톱(mbta-wiki-rs)과 같은 기준.
+    token-설계.md 는 해당하지 않고 token.md, passwords_20260101_000000.md 는 해당함."""
+    if any(fnmatch.fnmatch(low_name, p) for p in ("*.key", "*.pem", "*.p12", "*.jks", "*.keystore")):
+        return True
+    words = "".join(c if c.isalnum() else " " for c in os.path.splitext(low_name)[0]).split()
+    return "".join(w for w in words if not (w.isascii() and w.isdigit())) in _SECRET_NAMES
+
+
 def is_excluded(rel_path):
-    """보안상 인덱싱에서 제외해야 하는 경로인지 검사."""
+    """보안상 인덱싱에서 제외해야 하는 경로인지 검사. imports/ 안은 실제 비밀 파일 이름만 뺌."""
     norm = rel_path.replace("\\", "/")
     parts = [p for p in norm.split("/") if p]
-    for part in parts:
+    imported = norm.startswith("imports/")
+    for i, part in enumerate(parts):
         if part.startswith(".") and part != ".":
             return True
         low = part.lower()
-        for pat in EXCLUDED_PATTERNS:
-            if fnmatch.fnmatch(low, pat):
+        if imported and i > 0:
+            if is_secret_file_name(low):
                 return True
+        elif any(fnmatch.fnmatch(low, pat) for pat in EXCLUDED_PATTERNS):
+            return True
     _, ext = os.path.splitext(norm.lower())
     return ext not in ALLOWED_EXTS
 
@@ -120,11 +138,12 @@ def chunk_markdown(text, max_chars=800):
         buf = []
         buf_len = 0
 
-    for line in (text or "").splitlines():
+    # 자르기 전에 전체를 가림: 여러 줄에 걸친 값이 조각 경계에서 새지 않게
+    for line in redact_secrets(text or "").splitlines():
         m = _HEADING_RE.match(line)
         if m:
             flush()
-            heading = m.group(2).strip()[:120]
+            heading = redact_secrets(m.group(2).strip())[:120]
             continue
         if not line.strip():
             if buf_len >= max_chars // 2:
@@ -151,3 +170,48 @@ def ingest_raw(idx, raw_dir, rebuild=False):
         files = idx.sync_raw(raw_dir)
     elapsed_ms = int((time.monotonic() - t0) * 1000)
     return {"files": files, "chunks": idx.raw_count(), "elapsed_ms": elapsed_ms}
+
+
+def save_source(raw_dir, filename, data):
+    """넣은 문서·웹 답의 원문을 raw/imports/ 에 비밀값을 가려 새 파일로 남기고 'raw/imports/…' 를 돌려줌."""
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        data = data.decode("utf-16", "replace").encode("utf-8")
+    # surrogateescape: CP949 같은 글도 가린 곳 말고는 원래 바이트 그대로 남음
+    text = data.decode("utf-8", "surrogateescape")
+    if data.startswith(b"%PDF"):
+        if _pdf_has_secret(data):
+            raise ValueError("PDF 안에 비밀값 패턴이 있어 저장하지 않습니다")
+        body = data
+    else:
+        body = redact_secrets(text).encode("utf-8", "surrogateescape")
+    name = re.sub(r'[\\/:*?"<>|#^\[\]\s]+', "_", redact_secrets(filename.rsplit("/", 1)[-1])).strip("._") or "doc"
+    stem, ext = os.path.splitext(name)
+    ext = ext.lower()
+    if not body.startswith(b"%PDF") and ext not in ALLOWED_EXTS:
+        ext += ".txt"  # 원문 검색이 읽는 확장자
+    stem = stem.encode("utf-8", "ignore")[:150].decode("utf-8", "ignore")
+    if is_excluded(f"imports/{stem}.md"):
+        stem = "doc"  # token·secret 같은 이름은 원문 검색에서 빠짐
+    folder = os.path.join(raw_dir, "imports")
+    os.makedirs(folder, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    for n in range(1, 1000):
+        final = f"{stamp}-{stem}{'' if n == 1 else f'-{n}'}{ext}"
+        try:
+            with open(os.path.join(folder, final), "xb") as fh:
+                fh.write(body)
+            return f"raw/imports/{final}"
+        except FileExistsError:
+            continue
+    raise OSError("원문 파일 이름을 만들지 못했습니다")
+
+
+def _pdf_has_secret(data):
+    """PDF 는 고쳐 쓸 수 없어 바이트와 압축 푼 흐름을 훑어보기만 함. 글꼴 번호로 적힌 글은 못 찾음"""
+    parts = [data]
+    for m in re.finditer(rb"stream\r?\n(.*?)endstream", data, re.S):
+        try:
+            parts.append(zlib.decompressobj().decompress(m.group(1), 20_000_000))
+        except zlib.error:
+            pass
+    return any(redact_secrets(t) != t for t in (p.decode("latin-1") for p in parts))

@@ -207,7 +207,7 @@ class NestedGit(Base):
 
     def test_wiki_와_SCHEMA_만_커밋(self):
         self.git("add", "other.txt")
-        self.assertIn("git 커밋·푸시 시작", cli.wiki_record("p", "f", "s"))
+        self.assertIn("git 커밋·푸시 성공", cli.wiki_record("p", "f", "s"))
         self.wait_remote(1)
         self.assertEqual(["SCHEMA.md", "wiki/p.md"], self.git("show", "--name-only", "--format=", "HEAD").split())
         self.assertEqual("A  other.txt\n?? raw/\n", self.git("status", "--porcelain"))
