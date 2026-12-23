@@ -887,9 +887,13 @@ fun SessionPane(
                     val webFallbackUrl = session.webConversationUrl.ifBlank {
                         connection.endpointUrl.takeIf { it.startsWith("http://") || it.startsWith("https://") }.orEmpty()
                     }
+                    val openSessionWeb: (() -> Unit)? = if (connection.usesHiddenWebBridge()) {
+                        { onViewWeb(connection) }
+                    } else null
                     androidx.compose.runtime.CompositionLocalProvider(
                         LocalA2UiMessageId provides msg.id,
-                        LocalWebFallbackUrl provides webFallbackUrl
+                        LocalWebFallbackUrl provides webFallbackUrl,
+                        LocalOpenSessionWeb provides openSessionWeb
                     ) {
                     ChatBubble(
                         message = msg,
@@ -3008,6 +3012,8 @@ private fun FormattedMessageContent(text: String, isCli: Boolean, fontScale: Flo
         result
     }
 
+    var previewHtml by remember { mutableStateOf<String?>(null) }
+
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         segments.forEach { (isCode, lang, body) ->
             if (!isCode && isCli) {
@@ -3025,6 +3031,7 @@ private fun FormattedMessageContent(text: String, isCli: Boolean, fontScale: Flo
             } else if (com.mbta.app.chat.A2UiParser.isA2UiBlock(lang, body) && com.mbta.app.data.AppPrefs.isA2UiRenderEnabled(LocalContext.current)) {
                 A2UiBlock(body, fontScale = fontScale, onAction = onA2UiAction)
             } else {
+                val canPreviewHtml = com.mbta.app.model.WebMedia.isPreviewableHtml(lang, body)
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = MaterialTheme.colorScheme.surface,
@@ -3038,7 +3045,28 @@ private fun FormattedMessageContent(text: String, isCli: Boolean, fontScale: Flo
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(lang, fontSize = 10.sp, color = MaterialTheme.colorScheme.primary)
-                            ActionSquareBadge("C") { clipboard.setText(AnnotatedString(body)) }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (canPreviewHtml) {
+                                    Surface(
+                                        shape = RoundedCornerShape(4.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                        modifier = Modifier.clickable {
+                                            previewHtml = com.mbta.app.model.WebMedia.wrapHtmlForPreview(lang, body)
+                                        }
+                                    ) {
+                                        Text(
+                                            text = "미리보기",
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                ActionSquareBadge("C") { clipboard.setText(AnnotatedString(body)) }
+                            }
                         }
                         Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
                             Text(
@@ -3057,6 +3085,9 @@ private fun FormattedMessageContent(text: String, isCli: Boolean, fontScale: Flo
         if (urls.isNotEmpty()) {
             UrlActionCards(urls = urls, clipboard = clipboard)
         }
+    }
+    previewHtml?.let { html ->
+        HtmlPreviewDialog(html = html, onDismiss = { previewHtml = null })
     }
 }
 

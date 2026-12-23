@@ -226,6 +226,7 @@ internal fun A2UiBlock(
             mutableStateMapOf<String, Any?>().apply { putAll(surface.initialData) }
         }
         val context = LocalContext.current
+        val openSessionWeb = LocalOpenSessionWeb.current
         val liveDensity by com.mbta.app.data.AppPrefs.a2uiDensityFlow.collectAsState()
         val density = liveDensity ?: remember(context) { com.mbta.app.data.AppPrefs.getA2UiDensity(context) }
         val spacing = remember(density) { a2uiSpacingFor(density) }
@@ -264,7 +265,12 @@ internal fun A2UiBlock(
                     onWrite = ::writePath,
                     onFireAction = { act ->
                         if (act.name == A2UiParser.OPEN_URL) {
-                            openUrlInSamsungInternet(context, A2UiParser.resolveString(act.context["url"], dataModel))
+                            val url = A2UiParser.resolveString(act.context["url"], dataModel)
+                            if (surface.surfaceId == "web-media" && openSessionWeb != null && com.mbta.app.model.WebMedia.sendsCookie(url)) {
+                                openSessionWeb()
+                            } else {
+                                openUrlInSamsungInternet(context, url)
+                            }
                         } else {
                             val msg = A2UiParser.formatActionMessage(act, dataModel)
                             // 고른 것이 없으면 보내지 않으므로 '전송됨' 도 띄우지 않음

@@ -61,4 +61,16 @@ class WebMediaTest {
             .forEach { assertTrue(it, WebMedia.isPrivateHost(it)) }
         assertFalse(WebMedia.isPrivateHost("https://x.test/a.png"))
     }
+
+    @Test
+    fun HTML과_SVG_코드블록만_미리보기_대상으로_판별() {
+        assertTrue(WebMedia.isPreviewableHtml("html", "<div>hi</div>"))
+        assertTrue(WebMedia.isPreviewableHtml("HTML", "<p>ok</p>"))
+        assertTrue(WebMedia.isPreviewableHtml("code", "<!DOCTYPE html><html><body>hi</body></html>"))
+        assertTrue(WebMedia.isPreviewableHtml("svg", "<svg width=\"10\"></svg>"))
+        assertFalse(WebMedia.isPreviewableHtml("kotlin", "fun main() {}"))
+        assertFalse(WebMedia.isPreviewableHtml("html", "   "))
+        assertTrue(WebMedia.wrapHtmlForPreview("svg", "<svg></svg>").contains("<!DOCTYPE html>"))
+        assertEquals("<h1>a</h1>", WebMedia.wrapHtmlForPreview("html", "<h1>a</h1>"))
+    }
 }

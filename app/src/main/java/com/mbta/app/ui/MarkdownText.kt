@@ -74,6 +74,9 @@ private val lightMarkdownColors = MarkdownColors(
 /** 웹 대화에서 주소가 빠진 [⚠️ …] 안내 줄에 폴백으로 붙일 웹 대화 주소 */
 internal val LocalWebFallbackUrl = androidx.compose.runtime.compositionLocalOf { "" }
 
+/** 웹 세션의 로그인된 내장 WebView(웹 보기 창)를 바로 여는 콜백 */
+internal val LocalOpenSessionWeb = androidx.compose.runtime.compositionLocalOf<(() -> Unit)?>(defaultFactory = { null })
+
 /** 답변 본문을 제목·목록·인용·표의 모양으로 그림 */
 @Composable
 internal fun MarkdownText(text: String, fontScale: Float) {

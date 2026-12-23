@@ -137,6 +137,27 @@ object WebMedia {
     /** 본문에 이미 그림으로 보이는 주소를 뺀 글 (파일 카드를 두 번 만들지 않게) */
     fun withoutImages(text: String): String = if (!text.contains("![")) text else image.replace(text, " ")
 
+    /** 코드 블록을 앱 내 HTML 미리보기 팝업으로 열 수 있는지 */
+    fun isPreviewableHtml(lang: String, body: String): Boolean {
+        val trimmed = body.trimStart()
+        if (trimmed.isEmpty()) return false
+        val norm = lang.trim().lowercase()
+        if (norm == "html" || norm == "htm") return true
+        if (norm == "svg" && trimmed.contains("<svg", ignoreCase = true)) return true
+        return (norm.isBlank() || norm == "code" || norm == "xml") &&
+            (trimmed.startsWith("<!doctype html", ignoreCase = true) || trimmed.startsWith("<html", ignoreCase = true))
+    }
+
+    /** HTML/SVG 코드 블록을 미리보기 WebView 에 바로 띄울 수 있는 HTML 문서로 정리 */
+    fun wrapHtmlForPreview(lang: String, body: String): String {
+        val trimmed = body.trimStart()
+        val norm = lang.trim().lowercase()
+        if (norm == "svg" && !trimmed.startsWith("<!doctype", ignoreCase = true) && !trimmed.startsWith("<html", ignoreCase = true)) {
+            return """<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;padding:12px;display:flex;justify-content:center;align-items:center;min-height:100vh;background:#111;color:#fff;}svg{max-width:100%;height:auto;}</style></head><body>$body</body></html>"""
+        }
+        return body
+    }
+
     private val aiDomains = listOf(
         "chatgpt.com", "openai.com", "oaiusercontent.com", "claude.ai", "anthropic.com",
         "claudeusercontent.com", "google.com", "googleusercontent.com"
