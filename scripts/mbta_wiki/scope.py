@@ -52,6 +52,7 @@ def scoped_search(query, pages=None, raw_dir=None, index_path=None, limit=8):
 
     pages가 주어지면 출처·이웃 기반으로 raw_sources 범위를 먼저 좁혀 검색하고,
     결과가 없으면 전체 raw/에서 폴백 검색한다.
+    모든 낱말이 든 원문이 어디에도 없을 때만 낱말이 하나라도 든 원문을 찾는다.
     """
     rdir = raw_dir if raw_dir is not None else raw_mod.default_raw_dir(store._dir_getter())
     if not rdir or not os.path.isdir(rdir):
@@ -66,7 +67,7 @@ def scoped_search(query, pages=None, raw_dir=None, index_path=None, limit=8):
             for h in hits:
                 h["scoped"] = True
             return hits
-    hits = idx.search_raw(query, scope_paths=None, limit=limit)
+    hits = idx.search_raw(query, limit=limit) or idx.search_raw(query, limit=limit, any_word=True)
     for h in hits:
         h["scoped"] = False
     return hits

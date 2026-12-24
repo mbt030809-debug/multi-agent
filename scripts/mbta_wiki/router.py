@@ -8,7 +8,7 @@
 from . import scope as scope_mod
 from . import search as search_mod
 from . import store
-from .index import WikiIndex
+from .index import WikiIndex, strip_particle
 
 ROUTE_WIKI_ONLY = "WIKI_ONLY"
 ROUTE_ONTOLOGY_WIKI = "ONTOLOGY_WIKI"
@@ -96,7 +96,7 @@ def _uncovered(query, hits):
         return True
     found = " ".join(f"{page} {text}" for _, _, page, text in hits).lower()
     words = (query or "").lower().split()
-    return any(w not in found and not (len(w) >= 3 and w[:-1] in found) for w in words)
+    return any(w not in found and strip_particle(w) not in found and not (len(w) >= 3 and w[:-1] in found) for w in words)
 
 
 def routed_search(query, limit=15, mode="auto", raw_dir=None):

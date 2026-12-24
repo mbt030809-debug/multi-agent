@@ -1,5 +1,7 @@
 //! Document ingestion pipeline: Claude Code CLI structured extraction + preview/commit to Wiki & Scoped RAG.
 
+use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -63,6 +65,9 @@ pub struct CommitIngestRequest {
     /// 이미 넣은 문서에도 사실을 더 씀 (반영한 미리보기를 고쳐 다시 반영할 때)
     #[serde(default)]
     pub allow_reimport: bool,
+    /// Claude 가 뽑은 사실인지. 로컬 초안이면 문서를 "이미 넣음"으로 적지 않아 다시 추출할 수 있음
+    #[serde(default = "default_true")]
+    pub used_claude: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -93,11 +98,24 @@ pub struct FileOutcome {
     pub result: Option<CommitIngestResult>,
 }
 
+/// 외부 명령을 만듦. 윈도우에서는 콘솔 창을 띄우지 않음.
+pub fn quiet_command(program: impl AsRef<OsStr>) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 fn find_claude_binary() -> &'static str {
     #[cfg(windows)]
     {
         for cand in ["claude.cmd", "claude.exe", "claude"] {
-            if Command::new(cand)
+            if quiet_command(cand)
                 .arg("--version")
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -118,7 +136,7 @@ fn find_claude_binary() -> &'static str {
 
 pub fn check_claude_cli() -> ClaudeStatus {
     let bin = find_claude_binary();
-    match Command::new(bin).arg("--version").output() {
+    match quiet_command(bin).arg("--version").output() {
         Ok(out) if out.status.success() => {
             let ver = String::from_utf8_lossy(&out.stdout).trim().to_string();
             ClaudeStatus {
@@ -139,6 +157,26 @@ pub fn check_claude_cli() -> ClaudeStatus {
     }
 }
 
+/// 추출 명령의 인자. 문서 글이 지시문처럼 읽혀도 도구·MCP 를 쓰지 못하게 모두 끔.
+fn extraction_args(model: Option<&str>) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "-p",
+        "--output-format",
+        "json",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    if let Some(m) = model.map(str::trim).filter(|m| !m.is_empty()) {
+        args.push("--model".to_string());
+        args.push(m.to_string());
+    }
+    args
+}
+
 pub fn extract_with_claude(
     doc: &ParsedDocument,
     existing_pages: &[String],
@@ -147,11 +185,8 @@ pub fn extract_with_claude(
     let bin = find_claude_binary();
     let prompt = build_extraction_prompt(doc, existing_pages);
 
-    let mut cmd = Command::new(bin);
-    cmd.arg("-p").arg("--output-format").arg("json");
-    if let Some(m) = model.map(str::trim).filter(|m| !m.is_empty()) {
-        cmd.arg("--model").arg(m);
-    }
+    let mut cmd = quiet_command(bin);
+    cmd.args(extraction_args(model));
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -219,8 +254,11 @@ pub fn extract_with_claude(
 }
 
 fn build_extraction_prompt(doc: &ParsedDocument, existing_pages: &[String]) -> String {
-    let body: String = doc.markdown.chars().take(MAX_PROMPT_CHARS).collect();
-    let truncated = doc.markdown.chars().count() > MAX_PROMPT_CHARS;
+    // 밖으로 보내기 전에 가림. 자른 뒤에 가리면 경계에 걸친 값이 남으므로 먼저 가림
+    let safe = redact_secrets(&doc.markdown);
+    let title = redact_secrets(&doc.title);
+    let body: String = safe.chars().take(MAX_PROMPT_CHARS).collect();
+    let truncated = safe.chars().count() > MAX_PROMPT_CHARS;
     let pages_hint = if existing_pages.is_empty() {
         "(없음)".to_string()
     } else {
@@ -266,9 +304,9 @@ fn build_extraction_prompt(doc: &ParsedDocument, existing_pages: &[String]) -> S
 {body}
 "#,
         pages_hint = pages_hint,
-        title = doc.title,
+        title = title,
         format = doc.format,
-        slug = sanitize_slug(&doc.title),
+        slug = sanitize_slug(&title),
         chars = doc.char_count,
         trunc_note = if truncated { " (앞부분 일부 전달)" } else { "" },
         body = body,
@@ -382,7 +420,9 @@ pub fn fallback_preview(doc: &ParsedDocument, model: Option<&str>, warning: Stri
     let source = format!("{}.{}", doc.title, doc.format);
     let mut facts = Vec::new();
 
-    for line in doc.markdown.lines() {
+    // 줄로 나누면 여러 줄 개인 키를 알아볼 수 없으므로 먼저 가림
+    let safe = redact_secrets(&doc.markdown);
+    for line in safe.lines() {
         let trimmed = line.trim().trim_start_matches('#').trim();
         if trimmed.chars().count() < 12 {
             continue;
@@ -400,7 +440,7 @@ pub fn fallback_preview(doc: &ParsedDocument, model: Option<&str>, warning: Stri
         }
     }
 
-    let summary: String = doc.markdown.chars().take(240).collect();
+    let summary: String = safe.chars().take(240).collect();
     IngestPreview {
         document: doc.clone(),
         summary,
@@ -412,8 +452,26 @@ pub fn fallback_preview(doc: &ParsedDocument, model: Option<&str>, warning: Stri
     }
 }
 
-/// 이미 사실을 쓴 문서의 내용 해시 목록 (점 파일이라 페이지·색인에서 빠짐).
+/// 이미 사실을 쓴 문서 목록 (점 파일이라 페이지·색인에서 빠짐).
+/// 한 줄은 `해시<TAB>페이지<TAB>페이지…` 이고, 옛 줄에는 해시만 있음.
 const IMPORTED_MARKER: &str = ".imported-docs";
+
+/// 이미 넣은 문서인지. 그때 쓴 페이지가 모두 없어졌으면 새 문서로 봄. 해시만 있는 옛 줄은 넣은 것으로 봄.
+fn is_imported(marker_text: &str, digest: &str, store: &WikiStore) -> bool {
+    let mut existing: Option<Vec<String>> = None;
+    marker_text.lines().any(|line| {
+        let mut cols = line.split('\t');
+        if cols.next() != Some(digest) {
+            return false;
+        }
+        let pages: Vec<&str> = cols.filter(|p| !p.is_empty()).collect();
+        if pages.is_empty() {
+            return true;
+        }
+        let names = existing.get_or_insert_with(|| store.names());
+        pages.iter().any(|p| names.iter().any(|n| n == p))
+    })
+}
 
 fn sha256_hex(text: &str) -> String {
     Sha256::digest(text.as_bytes())
@@ -488,12 +546,12 @@ pub fn commit_ingest(
     }
 
     fs::create_dir_all(wiki_dir)?;
-    let store = WikiStore::new(wiki_dir, wiki_dir.join(".wiki.lock"));
+    let store = WikiStore::new(wiki_dir, WikiStore::default_lock_file(wiki_dir));
 
     let digest = sha256_hex(&doc.markdown);
     let marker = wiki_dir.join(IMPORTED_MARKER);
     let known = fs::read_to_string(&marker)
-        .map(|s| s.lines().any(|l| l == digest))
+        .map(|s| is_imported(&s, &digest, &store))
         .unwrap_or(false);
     let already_imported = known && !req.allow_reimport;
 
@@ -502,6 +560,7 @@ pub fn commit_ingest(
     let mut duplicate_count = 0usize;
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
+    let mut written_pages: BTreeSet<String> = BTreeSet::new();
 
     for item in &req.facts {
         if !item.selected {
@@ -524,19 +583,28 @@ pub fn commit_ingest(
             .as_deref()
             .and_then(parse_relation_str);
 
-        match store.record(page, fact, source, "", rel_opt.as_ref()) {
+        let outcome = store.record(page, fact, source, "", rel_opt.as_ref());
+        if outcome.is_ok() {
+            if let Some((name, _)) = store.resolve(page).or_else(|| store.wiki_path(page).ok()) {
+                written_pages.insert(name);
+            }
+        }
+        match outcome {
             Ok(msg) if msg.ends_with("다시 쓰지 않음") => duplicate_count += 1,
             Ok(msg) => recorded_ids.push(msg),
             Err(e) => errors.push(redact_secrets(&format!("[{}] {}", page, e))),
         }
     }
 
-    if !known && errors.is_empty() && recorded_ids.len() + duplicate_count > 0 {
+    if req.used_claude && !known && errors.is_empty() && recorded_ids.len() + duplicate_count > 0 {
         let written = fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&marker)
-            .and_then(|mut fh| writeln!(fh, "{}", digest));
+            .and_then(|mut fh| {
+                let pages: Vec<String> = written_pages.into_iter().collect();
+                writeln!(fh, "{}\t{}", digest, pages.join("\t"))
+            });
         if let Err(e) = written {
             warnings.push(format!("재입력 확인 기록 실패: {}", e));
         }
@@ -632,6 +700,7 @@ pub fn ingest_file(
         save_raw,
         rebuild_index,
         allow_reimport: false,
+        used_claude: preview.used_claude,
     };
     match commit_ingest(&req, wiki_dir, raw_dir, db_path) {
         Ok(result) => {
@@ -786,6 +855,7 @@ mod tests {
             save_raw: true,
             rebuild_index: true,
             allow_reimport: false,
+            used_claude: true,
         };
 
         let res = commit_ingest(&req, &wiki_dir, &raw_dir, &db_path).unwrap();
@@ -795,5 +865,55 @@ mod tests {
         assert!(res.raw_saved_path.is_some());
         assert!(res.indexed_wiki_chunks >= 1);
         assert!(res.indexed_raw_chunks >= 1);
+    }
+
+    fn doc_with(markdown: String) -> ParsedDocument {
+        ParsedDocument {
+            title: "Note".into(),
+            format: "md".into(),
+            source_path: "Note.md".into(),
+            char_count: markdown.chars().count(),
+            markdown,
+            units: 1,
+            warnings: vec![],
+        }
+    }
+
+    #[test]
+    fn prompt_and_local_draft_never_contain_secrets() {
+        let token = format!("{}_{}", "ghp", "a1B2".repeat(9));
+        // 48,000자 경계에 걸친 토큰
+        let pad = "가".repeat(MAX_PROMPT_CHARS - 12);
+        let prompt = build_extraction_prompt(&doc_with(format!("{} {} 끝", pad, token)), &[]);
+        assert!(!prompt.contains(&token[..8]), "잘린 앞부분도 남으면 안 됨");
+        assert!(prompt.contains("앞부분 일부 전달"));
+
+        let key_line = "Zm9vYmFy".repeat(8);
+        let key = format!(
+            "-----BEGIN {k}-----\n{l}\n{l}\n-----END {k}-----",
+            k = "PRIVATE KEY",
+            l = key_line
+        );
+        let doc = doc_with(format!("접속 값은 {} 이고 아래는 키다\n{}\n", token, key));
+        let prompt = build_extraction_prompt(&doc, &[]);
+        assert!(!prompt.contains(&token) && !prompt.contains(&key_line));
+        assert!(prompt.contains("[REDACTED]"));
+
+        let draft = fallback_preview(&doc, None, String::new());
+        assert!(!draft.summary.contains(&key_line));
+        assert!(!draft
+            .facts
+            .iter()
+            .any(|f| f.fact.contains(&key_line) || f.fact.contains(&token)));
+    }
+
+    #[test]
+    fn extraction_command_disables_tools_and_mcp() {
+        let args = extraction_args(Some(" sonnet "));
+        let tools = args.iter().position(|a| a == "--tools").unwrap();
+        assert_eq!(args[tools + 1], "");
+        assert!(args.iter().any(|a| a == "--strict-mcp-config"));
+        assert_eq!(&args[args.len() - 2..], ["--model", "sonnet"]);
+        assert!(!extraction_args(None).iter().any(|a| a == "--model"));
     }
 }

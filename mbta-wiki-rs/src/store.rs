@@ -1,10 +1,8 @@
 //! Markdown SSOT wiki store: fact line format, page resolution, recording, reading, exact search.
 
 use std::collections::HashSet;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-#[cfg(unix)]
-use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -153,6 +151,62 @@ fn basename_slash(s: &str) -> &str {
     s.rsplit('/').next().unwrap_or(s)
 }
 
+fn section_end_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^#{1,2}\s").unwrap())
+}
+
+/// `## <title>` 로 시작하는 절 제목 줄인지. 제목 뒤에 다른 말이 붙어도 됨.
+fn is_section_title(line: &str, title: &str) -> bool {
+    line.strip_prefix("##")
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .map_or(false, |rest| rest.trim_start().starts_with(title))
+}
+
+/// index.md 의 해당 절 마지막 항목 뒤에 넣음. 절이 없으면 파일 끝에 만듦 (폰 store.py `_index_insert` 와 같은 규칙).
+fn index_insert(text: &str, name: &str, entry: &str) -> String {
+    let low = name.to_lowercase();
+    let title = if low.starts_with("projects/") {
+        "프로젝트"
+    } else if low.starts_with("concepts/") {
+        "공통 개념"
+    } else {
+        "기타"
+    };
+    let mut lines: Vec<String> = text.split_inclusive('\n').map(str::to_string).collect();
+    if let Some(last) = lines.last_mut() {
+        if !last.ends_with('\n') {
+            last.push('\n');
+        }
+    }
+    let Some(start) = lines.iter().position(|l| is_section_title(l, title)) else {
+        let gap = if lines.last().map_or(false, |l| !l.trim().is_empty()) {
+            "\n"
+        } else {
+            ""
+        };
+        return format!("{}{}## {}\n{}\n", lines.concat(), gap, title, entry);
+    };
+    let mut end = lines
+        .iter()
+        .skip(start + 1)
+        .position(|l| section_end_re().is_match(l))
+        .map_or(lines.len(), |i| start + 1 + i);
+    while end > start + 1 && lines[end - 1].trim().is_empty() {
+        end -= 1;
+    }
+    lines.insert(end, format!("{}\n", entry));
+    lines.concat()
+}
+
+/// (글, 깨짐). UTF-8 이 아닌 글자는 U+FFFD 로 바꿔 읽음. 이 글을 원본에 다시 쓰면 안 됨.
+pub fn read_page(path: &Path) -> std::io::Result<(String, bool)> {
+    Ok(match String::from_utf8(fs::read(path)?) {
+        Ok(text) => (text, false),
+        Err(e) => (String::from_utf8_lossy(e.as_bytes()).into_owned(), true),
+    })
+}
+
 #[derive(Debug, Clone)]
 pub struct WikiStore {
     pub wiki_dir: PathBuf,
@@ -165,6 +219,25 @@ impl WikiStore {
             wiki_dir: wiki_dir.into(),
             lock_file: lock_file.into(),
         }
+    }
+
+    /// 같은 위키를 쓰는 모든 프로그램(GUI·문서 넣기·CLI·MCP)이 함께 쓰는 잠금 파일.
+    pub fn default_lock_file(wiki_dir: &Path) -> PathBuf {
+        wiki_dir.join(".wiki.lock")
+    }
+
+    /// 쓰기 잠금. 돌려준 파일을 닫으면 풀림. 윈도우 잠금에는 읽기 권한이 필요해 read 도 켬.
+    fn lock(&self) -> Result<File> {
+        if let Some(parent) = self.lock_file.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let fh = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(&self.lock_file)?;
+        fh.lock()?;
+        Ok(fh)
     }
 
     pub fn wiki_path(&self, page: &str) -> Result<(String, PathBuf)> {
@@ -329,21 +402,7 @@ impl WikiStore {
 
         let today = Local::now().format("%Y-%m-%d").to_string();
 
-        if let Some(lock_parent) = self.lock_file.parent() {
-            fs::create_dir_all(lock_parent)?;
-        }
-        let lock_fh = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.lock_file)?;
-        // Exclusive flock on Unix; automatically released when lock_fh is dropped.
-        #[cfg(unix)]
-        {
-            let rc = unsafe { libc::flock(lock_fh.as_raw_fd(), libc::LOCK_EX) };
-            if rc != 0 {
-                return Err(WikiError::Io(std::io::Error::last_os_error()));
-            }
-        }
+        let lock_fh = self.lock()?;
 
         let mut lines: Vec<String> = match fs::read_to_string(&path) {
             Ok(content) => content.lines().map(|l| l.to_string()).collect(),
@@ -493,13 +552,9 @@ impl WikiStore {
                     .map(|l| l.to_lowercase())
                     .collect();
                 if !idx_links.contains(&name_low) && !idx_links.contains(&base_name) {
-                    if let Ok(mut fh) = OpenOptions::new().append(true).open(&index_path) {
-                        if !idx_text.is_empty() && !idx_text.ends_with('\n') {
-                            let _ = fh.write_all(b"\n");
-                        }
-                        let summary = truncate_chars(detail, 80);
-                        let _ = writeln!(fh, "- [[{}]] — {}", name, summary);
-                    }
+                    let entry = format!("- [[{}]] — {}", name, truncate_chars(detail, 80));
+                    let updated = index_insert(&idx_text, name, &entry);
+                    let _ = Self::atomic_write(&index_path, updated.as_bytes());
                 }
             }
         }
@@ -543,20 +598,7 @@ impl WikiStore {
 
         let today = Local::now().format("%Y-%m-%d").to_string();
 
-        if let Some(lock_parent) = self.lock_file.parent() {
-            fs::create_dir_all(lock_parent)?;
-        }
-        let lock_fh = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.lock_file)?;
-        #[cfg(unix)]
-        {
-            let rc = unsafe { libc::flock(lock_fh.as_raw_fd(), libc::LOCK_EX) };
-            if rc != 0 {
-                return Err(WikiError::Io(std::io::Error::last_os_error()));
-            }
-        }
+        let lock_fh = self.lock()?;
 
         let final_body = if append {
             match fs::read_to_string(&path) {
@@ -578,6 +620,13 @@ impl WikiStore {
                 Err(e) => return Err(WikiError::Io(e)),
             }
         } else {
+            // 읽을 수 없는 원본을 덮어써 잃지 않게 함
+            if path.is_file() && read_page(&path)?.1 {
+                return Err(WikiError::InvalidInput(format!(
+                    "{}.md 는 UTF-8 이 아닙니다. 원본을 지키려고 덮어쓰지 않습니다",
+                    name
+                )));
+            }
             let mut out = content.trim_end_matches('\n').to_string();
             out.push('\n');
             out
@@ -618,7 +667,7 @@ impl WikiStore {
             if other.to_lowercase() == want {
                 continue;
             }
-            if let Ok(text) = fs::read_to_string(&path) {
+            if let Ok((text, _)) = read_page(&path) {
                 if wiki_links(&text).iter().any(|n| {
                     let nl = n.to_lowercase();
                     let nb = basename_slash(&nl);
@@ -647,7 +696,7 @@ impl WikiStore {
             if other.to_lowercase() == want {
                 continue;
             }
-            if let Ok(other_text) = fs::read_to_string(&path) {
+            if let Ok((other_text, _)) = read_page(&path) {
                 for line in other_text.lines() {
                     if let Some(m) = parse_fact_line(line) {
                         if !m.rel_pred.is_empty() && !m.rel_target.is_empty() && m.end.is_empty() {
@@ -672,10 +721,17 @@ impl WikiStore {
     pub fn read(&self, page: &str) -> String {
         if !page.is_empty() {
             if let Some((name, path)) = self.resolve(page) {
-                if let Ok(text) = fs::read_to_string(&path) {
+                if let Ok((text, bad)) = read_page(&path) {
                     let back = self.backlinks(&name);
                     let rels = self.page_relations(&name, &text);
-                    let mut out = text;
+                    let mut out = if bad {
+                        format!(
+                            "[경고] {}.md 는 UTF-8 이 아닙니다. 일부 글자가 깨져 보입니다.\n{}",
+                            name, text
+                        )
+                    } else {
+                        text
+                    };
                     if !rels.is_empty() {
                         out.push_str(&format!("\n관계: {}\n", rels.join(", ")));
                     }
@@ -707,8 +763,8 @@ impl WikiStore {
         }
         let mut hits: Vec<(bool, i64, u8, String, String)> = Vec::new();
         for (name, path) in self.entries() {
-            let content = match fs::read_to_string(&path) {
-                Ok(c) => c,
+            let content = match read_page(&path) {
+                Ok((c, _)) => c,
                 Err(_) => continue,
             };
             let mut matched = false;
@@ -776,7 +832,7 @@ impl WikiStore {
 }
 
 pub fn parse_file_facts(path: &Path) -> Option<Vec<ParsedFact>> {
-    let content = fs::read_to_string(path).ok()?;
+    let (content, _) = read_page(path).ok()?;
     let out = content.lines().filter_map(parse_fact_line).collect();
     Some(out)
 }

@@ -97,7 +97,7 @@ enum BgEvent {
 
 fn make_store(cfg: &SharedConfig) -> WikiStore {
     let wiki_dir = PathBuf::from(&cfg.wiki_dir);
-    let lock_file = wiki_dir.join(".wiki.lock");
+    let lock_file = WikiStore::default_lock_file(&wiki_dir);
     WikiStore::new(wiki_dir, lock_file)
 }
 
@@ -171,7 +171,7 @@ fn find_claude_binary() -> PathBuf {
 }
 
 fn run_claude_cmd(args: &[&str]) -> Result<std::process::Output, String> {
-    Command::new(find_claude_binary())
+    ingest::quiet_command(find_claude_binary())
         .args(args)
         .output()
         .map_err(|e| e.to_string())
@@ -313,6 +313,15 @@ fn pick_files_via_external_dialog() -> Vec<String> {
     Vec::new()
 }
 
+/// 아직 반영하지 않은 미리보기를 대기 목록 맨 앞으로 옮김. 이미 저장한 것은 버림.
+fn stash_unsaved<T>(shown: Option<T>, saved: bool, pending: &mut VecDeque<T>) {
+    if let Some(item) = shown {
+        if !saved {
+            pending.push_front(item);
+        }
+    }
+}
+
 struct WikiEguiApp {
     tab: Tab,
     cfg: SharedConfig,
@@ -333,6 +342,8 @@ struct WikiEguiApp {
     rebuild_index: bool,
     preview: Option<IngestPreview>,
     preview_committed: bool,
+    /// 자동 저장이 끝난 미리보기 ("이미 넣은 문서"라 새로 쓴 것이 없는 경우도 포함)
+    preview_auto_saved: bool,
     pending_previews: VecDeque<IngestPreview>,
     pending_paths: Vec<String>,
     ingest_running: bool,
@@ -378,6 +389,7 @@ impl WikiEguiApp {
             rebuild_index: true,
             preview: None,
             preview_committed: false,
+            preview_auto_saved: false,
             pending_previews: VecDeque::new(),
             pending_paths: Vec::new(),
             ingest_running: false,
@@ -463,7 +475,9 @@ impl WikiEguiApp {
         }
         self.file_results.clear();
         // 아직 반영하지 않은 미리보기는 버리지 않음
-        if self.preview_committed || self.auto_save_on_ingest {
+        if self.auto_save_on_ingest {
+            self.stash_preview();
+        } else if self.preview_committed {
             self.preview = None;
         }
         self.run_batch(paths);
@@ -558,6 +572,15 @@ impl WikiEguiApp {
     fn show_next_preview(&mut self) {
         self.preview = self.pending_previews.pop_front();
         self.preview_committed = false;
+        self.preview_auto_saved = false;
+    }
+
+    /// 화면의 미리보기를 비움. 반영하지 않은 것은 대기 목록으로 옮김.
+    fn stash_preview(&mut self) {
+        let saved = self.preview_committed || self.preview_auto_saved;
+        stash_unsaved(self.preview.take(), saved, &mut self.pending_previews);
+        self.preview_committed = false;
+        self.preview_auto_saved = false;
     }
 
     fn spawn_commit_preview(&mut self) {
@@ -572,6 +595,7 @@ impl WikiEguiApp {
             save_raw: self.save_raw,
             rebuild_index: self.rebuild_index,
             allow_reimport: self.preview_committed,
+            used_claude: prev.used_claude,
         };
         let cfg = self.cfg.clone();
         let tx = self.tx.clone();
@@ -728,8 +752,10 @@ impl WikiEguiApp {
                     self.file_results.push((name, ok, message));
                     if let Some(prev) = preview {
                         if auto_save {
+                            self.stash_preview();
                             self.preview = Some(prev);
                             self.preview_committed = committed;
+                            self.preview_auto_saved = ok;
                         } else {
                             self.pending_previews.push_back(prev);
                         }
@@ -738,7 +764,7 @@ impl WikiEguiApp {
                 BgEvent::BatchDone => {
                     self.ingest_running = false;
                     self.busy = false;
-                    if self.preview.is_none() || self.preview_committed {
+                    if self.preview.is_none() || self.preview_committed || self.preview_auto_saved {
                         if !self.pending_previews.is_empty() {
                             self.show_next_preview();
                         }
@@ -1247,6 +1273,7 @@ impl WikiEguiApp {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             if ui.button("설정 저장 (CLI/MCP 자동 공유)").clicked() {
+                self.cfg = config::fill_empty_paths(self.cfg.clone());
                 match config::save(&self.cfg) {
                     Ok(()) => {
                         self.status_line = "설정 저장 완료 (CLI/MCP와 공유됨).".to_string();
@@ -1382,6 +1409,15 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unsaved_preview_moves_to_front_of_pending() {
+        let mut pending: VecDeque<&str> = VecDeque::from(["p2"]);
+        stash_unsaved(Some("p1"), false, &mut pending);
+        stash_unsaved(Some("저장됨"), true, &mut pending);
+        stash_unsaved(None, false, &mut pending);
+        assert_eq!(pending, ["p1", "p2"]);
+    }
 
     #[test]
     fn find_mcp_binary_in_dirs_prefers_first_existing_dir() {

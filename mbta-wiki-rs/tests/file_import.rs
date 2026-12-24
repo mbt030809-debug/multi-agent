@@ -7,6 +7,7 @@ use base64::Engine as _;
 use mbta_wiki_rs::doc_parser::{self, ParsedDocument};
 use mbta_wiki_rs::index::WikiIndex;
 use mbta_wiki_rs::ingest::{self, CommitIngestRequest, FileOutcome, IngestPreview, ProposedFact};
+use mbta_wiki_rs::mcp::{self, WikiContext};
 use mbta_wiki_rs::raw;
 use mbta_wiki_rs::store::WikiStore;
 use mbta_wiki_rs::web;
@@ -63,7 +64,16 @@ impl Env {
     }
 }
 
+/// Claude 추출이 성공한 경우를 흉내 냄 (사실은 문서의 앞 줄).
 fn local_extract(doc: &ParsedDocument) -> IngestPreview {
+    IngestPreview {
+        used_claude: true,
+        ..draft_extract(doc)
+    }
+}
+
+/// Claude 를 쓰지 못해 로컬 초안으로 떨어진 경우.
+fn draft_extract(doc: &ParsedDocument) -> IngestPreview {
     ingest::fallback_preview(doc, None, "시험".into())
 }
 
@@ -164,6 +174,7 @@ fn files_without_text_fail_and_create_nothing() {
         save_raw: true,
         rebuild_index: false,
         allow_reimport: false,
+        used_claude: true,
     };
     assert!(ingest::commit_ingest(&req, &env.wiki(), &env.raw(), &env.db()).is_err());
 }
@@ -275,6 +286,151 @@ fn secrets_are_masked_or_refused_everywhere() {
         .is_err());
 }
 
+/// 가짜 개인 키. 저장소의 비밀값 검사에 걸리지 않게 실행 중에 조합.
+fn fake_key(line: &str, closed: bool) -> String {
+    let label = format!("{} {}", "PRIVATE", "KEY");
+    let mut out = format!("-----BEGIN RSA {}-----\n{}\n\n{}\n", label, line, line);
+    if closed {
+        out.push_str(&format!("-----END RSA {}-----\n", label));
+    }
+    out
+}
+
+#[test]
+fn json_korean_jwt_and_url_secrets_are_masked() {
+    let value = "Zz9".repeat(4);
+    let jwt = format!("eyJ{0}.eyJ{0}.{0}", value);
+    let masked = [
+        format!(r#"{{"password": "{}"}}"#, value),
+        format!(r#"{{"api_key": "{}"}}"#, value),
+        format!(r#"{{"access_token":"{}"}}"#, value),
+        format!("{{'token': '{}'}}", value),
+        format!("비밀번호: {}", value),
+        format!("암호={}", value),
+        format!("값은 {}이다", jwt),
+        format!("https://user:{}@example.com/path", value),
+        format!("postgres://app:{}@db:5432/main", value),
+        format!("password={}", value),
+        format!(r#"{{"body": "{{\"password\": \"{}\"}}"}}"#, value),
+        format!(r#"password="ab,{}""#, value),
+    ];
+    for text in &masked {
+        let out = raw::redact_secrets(text);
+        assert!(!out.contains(&value), "{}", out);
+        assert!(out.contains("[REDACTED]"), "{}", out);
+        assert_eq!(raw::redact_secrets(&out), out, "다시 가려도 같아야 함");
+    }
+    let url = raw::redact_secrets(&masked[7]);
+    assert_eq!(url, "https://user:[REDACTED]@example.com/path");
+
+    for text in [
+        "비밀번호 규칙을 8자로 바꿨다",
+        "비밀번호: 8자",
+        "비밀번호: 영문과숫자를섞어쓴다",
+        r#"{"a": {"password": false}}, 다음"#,
+        r#"{"a":{"token":null}}"#,
+        "암호화: AES-256-GCM 을 쓴다",
+        "토큰 사용량은 하루 120000 이다",
+        r#"{"password": null, "tokens": 128000}"#,
+        "http://localhost:8766/a@b",
+        "https://example.com:8443/path?q=1",
+        "ssh://git@example.com:22/repo.git",
+        "메일은 someone@example.com 이다",
+        "eyJ 로 시작하는 값은 JWT 이다",
+        "-----BEGIN CERTIFICATE-----",
+    ] {
+        assert_eq!(raw::redact_secrets(text), text);
+        assert!(!raw::has_secret(text));
+    }
+}
+
+/// 폰 `tests/bridge/test_wiki_audit.py` 의 MASK·KEEP 과 같은 목록. 두 쪽의 가리기 기준이 같은지 봄.
+#[test]
+fn masking_matches_the_phone_examples() {
+    let v = format!("{}{}", "FakePw", 12345);
+    let jwt = format!("eyJ{0}.eyJ{0}.{0}", "Zz9".repeat(4));
+    let mask = [
+        (format!(r#"{{"password": "{}"}}"#, v), r#"{"password": "[REDACTED]"}"#),
+        (format!(r#"{{"api_key": "{}"}}"#, v), r#"{"api_key": "[REDACTED]"}"#),
+        (format!(r#"{{"access_token":"{}"}}"#, v), r#"{"access_token":"[REDACTED]"}"#),
+        (format!("{{'token': '{}'}}", v), "{'token': '[REDACTED]'}"),
+        (format!(r#"{{\"password\": \"{}\"}}"#, v), r#"{\"password\": \"[REDACTED]\"}"#),
+        (format!(r#"{{"password": "a,b;{}"}}"#, v), r#"{"password": "[REDACTED]"}"#),
+        (format!("비밀번호: {}", v), "비밀번호: [REDACTED]"),
+        (format!("비밀번호 = {}를 씀", v), "비밀번호 = [REDACTED]를 씀"),
+        (format!(r#""비밀번호": "{}""#, v), r#""비밀번호": "[REDACTED]""#),
+        (format!("암호: {}, 끝", v), "암호: [REDACTED], 끝"),
+        (format!("키는 {}입니다", jwt), "키는 [REDACTED]입니다"),
+        (format!("https://user:{}@example.com/a", v), "https://user:[REDACTED]@example.com/a"),
+        (format!("redis://:{}@localhost:6379", v), "redis://:[REDACTED]@localhost:6379"),
+        (format!("password={}", v), "password=[REDACTED]"),
+        // 한글 이름과 영문 이름이 겹치면 영문 이름을 먼저 봄. 순서가 바뀌면 뒤의 한글 값이 남음
+        ("암호:secret=가나다라마바사".to_string(), "암호:[REDACTED]"),
+    ];
+    for (input, want) in &mask {
+        assert_eq!(raw::redact_secrets(input), *want);
+    }
+    for text in [
+        "비밀번호: 8자 이상으로 정함",
+        "비밀번호: 사용하지 않음",
+        "비밀번호: 영문과숫자를섞어서 만듦",
+        "비밀번호를 바꾸는 화면을 고침",
+        "비밀번호 관리: 브라우저에 맡김",
+        "암호화: AES-256-GCM 을 씀",
+        "암호 규칙은 concepts/password 에 있음",
+        "토큰을 아끼려고 max_tokens: 100000 으로 정함",
+        r#"{"max_tokens": 100000, "password": null}"#,
+        r#"{"password": {"type": "string"}}"#,
+        r#"{"password": "", "secret": false}"#,
+        "eyJ 로 시작하면 JWT 임",
+        "http://127.0.0.1:8000/wiki/page?name=a@b",
+        "https://example.com:8080/@user",
+        "git@github.com:owner/repo.git",
+        "메일 a@example.com, 시각 12:30:45",
+    ] {
+        assert_eq!(raw::redact_secrets(text), text);
+    }
+}
+
+#[test]
+fn private_keys_and_secret_headings_never_reach_wiki_raw_or_search() {
+    let env = Env::new();
+    let (line_a, line_b) = ("QmFzZTY0".repeat(8), "S2V5TGlu".repeat(8));
+    let token = format!("{}_{}", "ghp", "a1B2".repeat(9));
+    let long_heading = format!("{} {} 배포절차", "가".repeat(105), token);
+    let closed = format!(
+        "# 접속 안내\n\n서버 접속에 쓰는 키를 아래에 적는다.\n{}\n끝난뒤본문 은 남아야 한다.\n\n## {}\n\n제목아래본문 을 충분히 길게 적는다.\n",
+        fake_key(&line_a, true),
+        long_heading
+    );
+    let open = format!("끝 표시가 없는 키를 넣은 문서이다.\n{}", fake_key(&line_b, false));
+    for out in env.ingest(&[
+        env.file("닫힌 키.md", closed.as_bytes()),
+        env.file("열린 키.md", open.as_bytes()),
+    ]) {
+        assert!(out.ok, "{}", out.message);
+    }
+    // 문서 넣기를 거치지 않고 raw/ 에 직접 둔 원문
+    fs::write(env.raw().join("직접.md"), closed.as_bytes()).unwrap();
+
+    let ctx = WikiContext::new(env.wiki(), env.db(), Some(env.raw()));
+    let mut shown = vec![
+        mcp::format_raw_search(&ctx, "끝난뒤본문", &[], 10).unwrap(),
+        mcp::format_raw_search(&ctx, "제목아래본문", &[], 10).unwrap(),
+    ];
+    assert!(shown.iter().all(|s| s.contains("직접.md")), "{:?}", shown);
+    for (_, path) in env.pages() {
+        shown.push(fs::read_to_string(path).unwrap());
+    }
+    for path in env.imports() {
+        shown.push(fs::read_to_string(path).unwrap());
+    }
+    shown.push(String::from_utf8_lossy(&fs::read(env.db()).unwrap()).into_owned());
+    for secret in [line_a.as_str(), line_b.as_str(), &token[..12]] {
+        assert!(!shown.iter().any(|s| s.contains(secret)), "{}", secret);
+    }
+}
+
 // ---- 4. 다시 넣기 ----
 #[test]
 fn reimporting_the_same_file_adds_no_page_fact_or_raw() {
@@ -308,6 +464,7 @@ fn reimporting_the_same_file_adds_no_page_fact_or_raw() {
         save_raw: true,
         rebuild_index: true,
         allow_reimport: false,
+        used_claude: true,
     };
     ingest::commit_ingest(&req, &env.wiki(), &env.raw(), &env.db()).unwrap();
     assert_eq!(env.pages().len(), pages);
@@ -320,6 +477,66 @@ fn reimporting_the_same_file_adds_no_page_fact_or_raw() {
     }
     assert_eq!(env.fact_count(), facts + 1);
     assert_eq!(env.imports().len(), raws);
+}
+
+#[test]
+fn local_draft_does_not_block_a_later_claude_extraction() {
+    let env = Env::new();
+    let path = env.file(
+        "초안 문서.md",
+        "Claude 가 실패하면 문서의 앞줄만 초안으로 남는다.".as_bytes(),
+    );
+    let run = |extract: &dyn Fn(&ParsedDocument) -> IngestPreview| {
+        ingest::ingest_file(&path, &env.wiki(), &env.raw(), &env.db(), true, false, extract)
+    };
+    let extracted = |doc: &ParsedDocument| {
+        let mut preview = local_extract(doc);
+        preview.facts[0].fact = "제대로 뽑은 새 사실".into();
+        preview
+    };
+
+    assert!(run(&draft_extract).ok);
+    assert_eq!(env.fact_count(), 1);
+    // 초안을 다시 넣어도 같은 사실은 늘지 않음
+    let again = run(&draft_extract);
+    assert!(!again.result.unwrap().already_imported);
+    assert_eq!(env.fact_count(), 1);
+
+    let real = run(&extracted);
+    assert_eq!(real.result.unwrap().recorded_ids.len(), 1, "{}", real.message);
+    assert_eq!(env.fact_count(), 2);
+    // 추출에 성공한 뒤에는 다시 쓰지 않음
+    assert!(run(&local_extract).result.unwrap().already_imported);
+    assert_eq!(env.fact_count(), 2);
+}
+
+#[test]
+fn deleted_page_can_be_imported_again() {
+    let env = Env::new();
+    let path = env.file("지운 문서.md", "페이지를 지운 뒤에도 다시 넣을 수 있어야 한다.".as_bytes());
+    let first = env.ingest(std::slice::from_ref(&path));
+    assert!(first[0].ok, "{}", first[0].message);
+    let page = env.pages()[0].1.clone();
+
+    // 페이지가 그대로면 다시 쓰지 않음
+    let again = env.ingest(std::slice::from_ref(&path));
+    assert!(again[0].result.as_ref().unwrap().already_imported);
+    assert_eq!(env.fact_count(), 1);
+
+    fs::remove_file(&page).unwrap();
+    let back = env.ingest(std::slice::from_ref(&path));
+    assert!(!back[0].result.as_ref().unwrap().already_imported);
+    assert!(page.is_file());
+    assert_eq!(env.fact_count(), 1);
+
+    // 해시만 있는 옛 줄은 지금처럼 막음
+    let marker = env.wiki().join(".imported-docs");
+    let text = fs::read_to_string(&marker).unwrap();
+    let digest = text.lines().next().unwrap().split('\t').next().unwrap();
+    fs::write(&marker, format!("{}\n", digest)).unwrap();
+    fs::remove_file(&page).unwrap();
+    let old = env.ingest(std::slice::from_ref(&path));
+    assert!(old[0].result.as_ref().unwrap().already_imported);
 }
 
 #[test]
@@ -346,6 +563,7 @@ fn web_upload_keeps_name_and_reupload_is_not_duplicated() {
             save_raw: true,
             rebuild_index: true,
             allow_reimport: false,
+            used_claude: preview.used_claude,
         };
         ingest::commit_ingest(&req, &env.wiki(), &env.raw(), &env.db()).unwrap();
     }

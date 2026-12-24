@@ -86,18 +86,32 @@ fn escape_like(w: &str) -> String {
     out
 }
 
+/// 끝 한 글자를 조사로 보고 뗌. 3글자는 조사일 때만 뗌 (폰 index.py 와 같은 규칙).
 fn trim_korean_particle(words: &[String]) -> Vec<String> {
     words
         .iter()
         .map(|w| {
             let count = w.chars().count();
-            if count >= 4 {
+            let ends_with_particle =
+                w.ends_with(['을', '를', '은', '는', '이', '가', '의', '에']);
+            if count >= 4 || (count == 3 && ends_with_particle) {
                 w.chars().take(count - 1).collect()
             } else {
                 w.clone()
             }
         })
         .collect()
+}
+
+/// 처음 찾은 검색어의 80자 앞부터 240자. 찾은 낱말이 뒤에 있어도 보이게 함.
+fn snippet_around(text: &str, words: &[String]) -> String {
+    let low = text.to_lowercase();
+    let start = words
+        .iter()
+        .filter_map(|w| low.find(w.as_str()))
+        .min()
+        .map_or(0, |at| low[..at].chars().count().saturating_sub(80));
+    text.chars().skip(start).take(240).collect()
 }
 
 impl WikiIndex {
@@ -361,11 +375,12 @@ impl WikiIndex {
         }
         self.sync_all(store)?;
         let con = self.connect()?;
-        let mut rows = Self::query_chunks(&con, &words)?;
+        let rows = Self::query_chunks(&con, &words)?;
         if rows.is_empty() {
             let trimmed = trim_korean_particle(&words);
             if trimmed != words {
-                rows = Self::query_chunks(&con, &trimmed)?;
+                // 색인에는 사실 줄만 있으므로 본문까지 보는 exact_hits 를 씀
+                return Ok(store.exact_hits(&trimmed.join(" "), limit));
             }
         }
         let mut hits: Vec<SearchHit> = rows
@@ -572,7 +587,7 @@ impl WikiIndex {
         scope_paths: Option<&[String]>,
         limit: usize,
     ) -> Result<Vec<RawHit>> {
-        let words: Vec<String> = query
+        let mut words: Vec<String> = query
             .to_lowercase()
             .split_whitespace()
             .map(|s| s.to_string())
@@ -586,6 +601,7 @@ impl WikiIndex {
             let trimmed = trim_korean_particle(&words);
             if trimmed != words {
                 rows = Self::query_raw(&con, &trimmed, scope_paths)?;
+                words = trimmed;
             }
         }
         let mut hits: Vec<(i64, String, i64, String, String)> = rows
@@ -593,9 +609,16 @@ impl WikiIndex {
             .map(|(rel_path, chunk_idx, heading, text)| {
                 let low = format!("{} {} {}", rel_path, heading, text).to_lowercase();
                 let score = words.iter().filter(|w| low.contains(w.as_str())).count() as i64;
-                let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
-                let snippet: String = normalized.chars().take(240).collect();
-                (-score, rel_path, chunk_idx, heading, snippet)
+                // 예전 색인에 가리지 않은 값이 남아 있을 수 있어 내보낼 때 다시 가림. 자르기 전에 가려야 함
+                let clean =
+                    raw::redact_secrets(&text.split_whitespace().collect::<Vec<_>>().join(" "));
+                (
+                    -score,
+                    raw::redact_secrets(&rel_path),
+                    chunk_idx,
+                    raw::redact_secrets(&heading),
+                    snippet_around(&clean, &words),
+                )
             })
             .collect();
         hits.sort_by(|a, b| {

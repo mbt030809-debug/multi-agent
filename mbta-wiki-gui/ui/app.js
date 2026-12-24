@@ -165,6 +165,7 @@
           save_raw: $("opt-save-raw") ? $("opt-save-raw").checked : true,
           rebuild_index: $("opt-rebuild") ? $("opt-rebuild").checked : true,
           allow_reimport: allowReimport,
+          used_claude: preview.used_claude,
         },
       });
       // 반영한 미리보기를 고쳐 다시 누르면 새 사실을 더할 수 있음
@@ -217,15 +218,15 @@
 
   async function processDocuments(items, autoSave) {
     // 아직 반영하지 않은 미리보기는 버리지 않음
-    const carried = autoSave
-      ? []
-      : [currentPreview, ...pendingPreviews].filter((p) => p && !p.committed);
+    const carried = [currentPreview, ...pendingPreviews].filter(
+      (p) => p && !p.committed && !p.autoSaved
+    );
     $("preview-panel").classList.add("hidden");
     currentPreview = null;
     pendingPreviews = [];
     $("btn-next-preview").classList.add("hidden");
 
-    const previews = [...carried];
+    const previews = [];
     let failed = 0;
     for (const [i, item] of items.entries()) {
       const name = fileName(item);
@@ -236,6 +237,7 @@
           const out = await commitPreview(preview, false);
           addResult(name, out.message, out.kind);
           if (out.kind === "err") failed += 1;
+          else preview.autoSaved = true;
           previews.push(preview);
         } else {
           const notes = [...(preview.document.warnings || []), ...(preview.warning ? [preview.warning] : [])];
@@ -248,12 +250,13 @@
       }
     }
 
-    if (autoSave) {
+    if (autoSave && !carried.length) {
       // 마지막 문서를 미리보기로 남겨 사실을 고쳐 다시 반영할 수 있게 함
       currentPreview = previews.pop() || null;
       if (currentPreview) renderPreview(currentPreview);
     } else {
-      pendingPreviews = previews;
+      // 자동 저장한 문서는 이미 반영했으므로 앞서 보던 미리보기로 돌아감
+      pendingPreviews = autoSave ? carried : [...carried, ...previews];
       showNextPreview();
     }
     const summary = `파일 ${items.length}개 중 성공 ${items.length - failed}개 · 실패 ${failed}개`;
@@ -558,6 +561,8 @@
   let graphData = null;
   let graphPositions = new Map();
   let selectedGraphNode = null;
+  let draggedNode = null;
+  let dragMoved = false;
 
   const CLASS_COLORS = {
     Project: "#38bdf8",
@@ -761,31 +766,36 @@
       g.appendChild(text);
 
       // Drag + click support (pointer events work on mouse & Android touch)
-      let dragging = false;
-      let moved = false;
       g.addEventListener("pointerdown", (ev) => {
-        dragging = true;
-        moved = false;
-        g.setPointerCapture(ev.pointerId);
-      });
-      g.addEventListener("pointermove", (ev) => {
-        if (!dragging) return;
-        moved = true;
-        const rect = svg.getBoundingClientRect();
-        const sx = ((ev.clientX - rect.left) / rect.width) * 920;
-        const sy = ((ev.clientY - rect.top) / rect.height) * 540;
-        p.x = Math.max(30, Math.min(890, sx));
-        p.y = Math.max(25, Math.min(515, sy));
-        renderGraph();
-      });
-      g.addEventListener("pointerup", () => {
-        dragging = false;
-        if (!moved) selectGraphNode(node.id);
+        draggedNode = node.id;
+        dragMoved = false;
+        svg.setPointerCapture(ev.pointerId);
       });
 
       svg.appendChild(g);
     });
   }
+
+  // 그림을 다시 그리면 노드 요소가 지워지므로, 이동과 놓기는 지워지지 않는 svg 에서 받음
+  $("graph-svg")?.addEventListener("pointermove", (ev) => {
+    const p = draggedNode !== null && graphPositions.get(draggedNode);
+    if (!p) return;
+    dragMoved = true;
+    const rect = $("graph-svg").getBoundingClientRect();
+    const sx = ((ev.clientX - rect.left) / rect.width) * 920;
+    const sy = ((ev.clientY - rect.top) / rect.height) * 540;
+    p.x = Math.max(30, Math.min(890, sx));
+    p.y = Math.max(25, Math.min(515, sy));
+    renderGraph();
+  });
+  $("graph-svg")?.addEventListener("pointerup", () => {
+    const id = draggedNode;
+    draggedNode = null;
+    if (id !== null && !dragMoved) selectGraphNode(id);
+  });
+  $("graph-svg")?.addEventListener("pointercancel", () => {
+    draggedNode = null;
+  });
 
   async function loadGraph(relayout = false) {
     try {

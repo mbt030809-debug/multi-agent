@@ -179,9 +179,35 @@ pub fn save_to(path: &Path, cfg: &SharedConfig) -> Result<(), String> {
     fs::write(path, body).map_err(|e| e.to_string())
 }
 
+/// 빈 경로를 기본값으로 채움. raw 는 CLI(`resolve_paths`)와 같게 위키 폴더 옆의 `raw` 로 봄.
+pub fn fill_empty_paths(cfg: SharedConfig) -> SharedConfig {
+    fill_empty_paths_in(cfg, &default_data_dir())
+}
+
+fn fill_empty_paths_in(mut cfg: SharedConfig, base: &Path) -> SharedConfig {
+    if cfg.wiki_dir.trim().is_empty() {
+        cfg.wiki_dir = base.join("wiki").to_string_lossy().into_owned();
+    }
+    if cfg.raw_dir.trim().is_empty() {
+        cfg.raw_dir = sibling_raw_dir(Path::new(&cfg.wiki_dir))
+            .to_string_lossy()
+            .into_owned();
+    }
+    if cfg.db_path.trim().is_empty() {
+        cfg.db_path = base.join("wiki-index.db").to_string_lossy().into_owned();
+    }
+    cfg
+}
+
+/// 위키 폴더 옆의 `raw` 경로 (아직 없어도 됨).
+pub fn sibling_raw_dir(wiki_dir: &Path) -> PathBuf {
+    wiki_dir.parent().unwrap_or(wiki_dir).join("raw")
+}
+
 pub fn load() -> SharedConfig {
     load_from(&config_path())
         .or_else(|| load_from(&legacy_gui_config_path()))
+        .map(fill_empty_paths)
         .unwrap_or_default()
 }
 
@@ -207,6 +233,32 @@ mod tests {
         save_to(&path, &cfg).unwrap();
         let loaded = load_from(&path).unwrap();
         assert_eq!(loaded, cfg);
+    }
+
+    #[test]
+    fn empty_paths_become_defaults() {
+        let base = Path::new("data").join("mbta-wiki");
+        let empty = SharedConfig {
+            wiki_dir: String::new(),
+            raw_dir: "  ".into(),
+            db_path: String::new(),
+            claude_model: "sonnet".into(),
+        };
+        let filled = fill_empty_paths_in(empty.clone(), &base);
+        assert_eq!(Path::new(&filled.wiki_dir), base.join("wiki"));
+        assert_eq!(Path::new(&filled.raw_dir), base.join("raw"));
+        assert_eq!(Path::new(&filled.db_path), base.join("wiki-index.db"));
+        assert_eq!(filled.claude_model, "sonnet");
+
+        // 위키 경로만 정했으면 원문은 그 위키 옆 (CLI 와 같음)
+        let wiki = Path::new("vault").join("wiki");
+        let custom = SharedConfig {
+            wiki_dir: wiki.to_string_lossy().into_owned(),
+            ..empty
+        };
+        let filled = fill_empty_paths_in(custom, &base);
+        assert_eq!(Path::new(&filled.wiki_dir), wiki);
+        assert_eq!(Path::new(&filled.raw_dir), Path::new("vault").join("raw"));
     }
 
     #[test]

@@ -267,50 +267,63 @@ fn parse_xml_paragraphs(
     let mut buf = Vec::new();
 
     let mut paragraphs = Vec::new();
-    let mut current_para = String::new();
-    let mut in_para = false;
+    // 글상자처럼 문단 안에 문단이 또 있을 수 있어 스택으로 둠
+    let mut open_paras: Vec<String> = Vec::new();
     let mut in_text = false;
+    // mc:Fallback 은 mc:Choice 와 같은 내용이므로 건너뜀
+    let mut fallback_depth = 0usize;
 
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => {
                 let qname = e.name();
                 let lname = local_name(qname.as_ref());
-                if lname == para_tag {
-                    in_para = true;
-                    current_para.clear();
-                } else if in_para && lname == text_tag {
+                if lname == b"Fallback" {
+                    fallback_depth += 1;
+                } else if fallback_depth > 0 {
+                    // 건너뜀
+                } else if lname == para_tag {
+                    open_paras.push(String::new());
+                } else if !open_paras.is_empty() && lname == text_tag {
                     in_text = true;
                 }
             }
             Ok(Event::Empty(e)) => {
                 let qname = e.name();
                 let lname = local_name(qname.as_ref());
-                if in_para && lname == br_tag {
-                    current_para.push('\n');
-                } else if in_para && lname == tab_tag {
-                    current_para.push('\t');
+                if fallback_depth > 0 {
+                    // 건너뜀
+                } else if let Some(para) = open_paras.last_mut() {
+                    if lname == br_tag {
+                        para.push('\n');
+                    } else if lname == tab_tag {
+                        para.push('\t');
+                    }
                 }
             }
             Ok(Event::Text(e)) => {
-                if in_para && in_text {
-                    if let Ok(decoded) = e.unescape() {
-                        current_para.push_str(&decoded);
+                if in_text && fallback_depth == 0 {
+                    if let (Some(para), Ok(decoded)) = (open_paras.last_mut(), e.unescape()) {
+                        para.push_str(&decoded);
                     }
                 }
             }
             Ok(Event::End(e)) => {
                 let qname = e.name();
                 let lname = local_name(qname.as_ref());
-                if lname == text_tag {
+                if lname == b"Fallback" {
+                    fallback_depth = fallback_depth.saturating_sub(1);
+                } else if fallback_depth > 0 {
+                    // 건너뜀
+                } else if lname == text_tag {
                     in_text = false;
-                } else if lname == para_tag && in_para {
-                    in_para = false;
-                    let trimmed = current_para.trim();
-                    if !trimmed.is_empty() {
-                        paragraphs.push(trimmed.to_string());
+                } else if lname == para_tag {
+                    if let Some(para) = open_paras.pop() {
+                        let trimmed = para.trim();
+                        if !trimmed.is_empty() {
+                            paragraphs.push(trimmed.to_string());
+                        }
                     }
-                    current_para.clear();
                 }
             }
             Ok(Event::Eof) => break,
@@ -357,6 +370,20 @@ mod tests {
         let msg = res.unwrap_err().to_string();
         assert!(msg.contains("비정상 종료"), "{}", msg);
         assert!(msg.contains("unsupported encoding"), "{}", msg);
+    }
+
+    #[test]
+    fn docx_text_box_keeps_surrounding_text_once() {
+        let xml = r#"<w:document><w:body><w:p>
+            <w:r><w:t>앞 글 </w:t></w:r>
+            <w:r><mc:AlternateContent>
+              <mc:Choice Requires="wps"><w:txbxContent><w:p><w:r><w:t>상자 글</w:t></w:r></w:p></w:txbxContent></mc:Choice>
+              <mc:Fallback><w:pict><w:txbxContent><w:p><w:r><w:t>상자 글</w:t></w:r></w:p></w:txbxContent></w:pict></mc:Fallback>
+            </mc:AlternateContent></w:r>
+            <w:r><w:t>뒤 글</w:t></w:r>
+          </w:p><w:p><w:r><w:t>다음 문단</w:t></w:r></w:p></w:body></w:document>"#;
+        let paras = parse_xml_paragraphs(xml.as_bytes(), b"p", b"t", b"br", b"tab").unwrap();
+        assert_eq!(paras, ["상자 글", "앞 글 뒤 글", "다음 문단"]);
     }
 
     #[test]
