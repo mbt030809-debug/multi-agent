@@ -226,16 +226,62 @@ internal object AgyStreamParser {
         val pending: Boolean get() = taskIds.isNotEmpty() || awaitingReply
     }
 
-    /** 끝나면 CLI 를 닫는 세션이 백그라운드 작업을 기다리는 최대 시간 */
+    /** 끝나면 CLI 를 닫는 세션이 백그라운드 작업 하나를 기다리는 최대 시간 */
     const val BACKGROUND_WAIT_MS = 30 * 60_000L
 
     const val BACKGROUND_CUT_MESSAGE = "백그라운드 작업이 끝나기 전에 CLI 가 종료됐습니다."
+
+    /** 작업이 남은 채 기다리기를 끝낸 이유. 자동 재시도로 분류되는 말을 쓰지 않음 (긴 작업이 다시 돌지 않게) */
+    fun backgroundFailure(timedOut: Boolean, processAlive: Boolean, background: Background): String = when {
+        timedOut && background.taskIds.isEmpty() ->
+            "백그라운드 작업은 끝났지만 CLI 가 30분 안에 마무리 답을 쓰지 않아 기다리기를 멈췄습니다."
+        timedOut -> "백그라운드 작업이 30분 안에 끝나지 않아 기다리기를 멈췄습니다."
+        processAlive -> "백그라운드 작업이 남아 있는데 CLI 가 더 진행하지 않아 기다리기를 멈췄습니다."
+        else -> BACKGROUND_CUT_MESSAGE
+    }
+
+    /**
+     * 백그라운드 작업을 기다린 시간을 작업마다 따로 셈. 기다리지 않는 동안(답 작성·사용자 질문)은 세지 않고,
+     * 끝난 작업의 시간은 버림. 후속 답을 기다리는 시간도 작업 하나처럼 셈
+     */
+    class BackgroundWait {
+        private val waitedMs = HashMap<String, Long>()
+        private var previousAt = 0L
+        private var currentAt = 0L
+
+        /** 확인을 한 번 시작할 때마다 부름. 지난 확인에서 [waiting] 을 부르지 않았으면 그 사이는 세지 않음 */
+        fun nextCheck(background: Background) {
+            previousAt = currentAt
+            currentAt = 0L
+            waitedMs.keys.retainAll(keysOf(background))
+        }
+
+        /** 지금 기다리는 중. 남은 작업 가운데 가장 오래 기다린 시간을 돌려줌 */
+        fun waiting(background: Background, now: Long): Long {
+            val keys = keysOf(background)
+            val added = if (previousAt == 0L) 0L else now - previousAt
+            currentAt = now
+            waitedMs.keys.retainAll(keys)
+            keys.forEach { key -> waitedMs[key] = waitedMs[key]?.plus(added) ?: 0L }
+            return keys.maxOfOrNull { waitedMs.getValue(it) } ?: 0L
+        }
+
+        private fun keysOf(background: Background): Set<String> = when {
+            background.taskIds.isNotEmpty() -> background.taskIds.toSet()
+            background.awaitingReply -> setOf(FOLLOW_UP_REPLY)
+            else -> emptySet()
+        }
+
+        private companion object {
+            const val FOLLOW_UP_REPLY = ""
+        }
+    }
 
     private const val ALL_STOPPED_NOTICE = "All your subagents and background tasks have been stopped"
 
     enum class TurnOutcome { WAIT, OK, FAIL }
 
-    /** 끝나면 CLI 를 닫는 턴의 판정. [waitedMs] 는 백그라운드 작업을 기다리기 시작한 뒤 지난 시간 */
+    /** 끝나면 CLI 를 닫는 턴의 판정. [waitedMs] 는 작업 하나를 기다린 시간 ([BackgroundWait]) */
     fun turnOutcome(done: Boolean, backgroundPending: Boolean, processAlive: Boolean, waitedMs: Long): TurnOutcome = when {
         done && !backgroundPending -> TurnOutcome.OK
         !processAlive -> TurnOutcome.FAIL

@@ -91,13 +91,20 @@ class DebugCommands(
         return DebugResult(true, "opened ${target.id.take(8)} (${target.title})")
     }
 
+    /** 오케 전체 상태. 결과의 message 는 200자에서 잘리므로 줄은 payload 배열로 보냄. [lines] 가 null 이면 엔진이 아직 없음 */
+    internal fun v2StatusResult(lines: List<String>?): DebugResult {
+        if (lines == null) return DebugResult(true, "엔진 없음")
+        val payload = buildJsonArray { lines.forEach { add(JsonPrimitive(DebugRedact.line(it, V2_STATUS_LINE_MAX))) } }
+        return DebugResult(true, "folders=${lines.count { it.startsWith("folder=") }} lines=${lines.size}", payload)
+    }
+
     private fun runWithScreen(h: AppProbe.Handle, cmd: String, a1: String, text: String): DebugResult = when (cmd) {
         "sessions" -> listSessions(h)
         "read" -> readSessionMessages(h, a1, text)
         "report" -> reportToSession(h, a1, text)
         "pty-status" -> listPtyStatus(h)
         "web-logs" -> readWebLogs(h, a1)
-        "v2-status" -> DebugResult(true, (OrchV2Engine.latest?.dumpNow() ?: listOf("엔진 없음")).joinToString(" | "))
+        "v2-status" -> v2StatusResult(OrchV2Engine.latest?.dumpNow())
         "v2-board" -> readV2Board(h, a1)
         "open-session" -> resolve(h.repo, a1)?.let { h.openSession(it.id); log.add("open-session", it.id.take(8)); DebugResult(true, "opened ${it.id.take(8)} (${it.title})") }
             ?: DebugResult(false, "세션 id 앞 4자 이상 또는 고유한 세션 이름 필요")
@@ -363,5 +370,6 @@ class DebugCommands(
         const val FIXTURE_SUB1 = "adbtest-sub1"
         const val FIXTURE_SUB2 = "adbtest-sub2"
         const val FIXTURE_DIR = "/adbtest/adbdiag-fixture"
+        private const val V2_STATUS_LINE_MAX = 400
     }
 }

@@ -437,7 +437,7 @@ internal fun buildAutomationJs(siteJs: String, reqId: String, kindName: String, 
                 var inputAt = Date.now();
                 var sendStarted = false;
                 // 전송을 시작한 뒤에 채워짐: 다시 누르기, 답 확인, 상태
-                var retrySend = null, pollReply = null, sendState = function() { return { attempts: 0, clicked: false, delivered: false, reply: false }; };
+                var retrySend = null, pollReply = null, sendState = function() { return { attempts: 0, clicked: false, entered: false, delivered: false, reply: false }; };
                 // 네이티브가 1~5초마다 부름. 뒤에 있는 창에서 페이지 타이머가 늦어져도 전송과 답 읽기가 이어짐
                 window.__mbtaStep = function(id) {
                     if (id !== reqId || window.__mbtaReqId !== reqId) return null;
@@ -451,11 +451,11 @@ internal fun buildAutomationJs(siteJs: String, reqId: String, kindName: String, 
                     var working = isWorking();
                     var input = inputText().length;
                     // 전송 확인: 내 글이 늘었거나, 보낸 뒤에 생성이 시작됐거나, 답이 읽힘. 입력창이 빈 것만으로는 확인으로 보지 않음
-                    // (전달을 확인하지 않는 AI 에서 내 글 칸을 하나도 못 찾으면, 눌러서 입력창이 빈 것을 확인으로 봄)
+                    // (전달을 확인하지 않는 AI 에서 내 글 칸을 하나도 못 찾으면, 누르거나 Enter 로 보낸 뒤 입력창이 빈 것을 확인으로 봄)
                     var confirmed = st.reply || st.delivered || newUserTurn() || (working && !beforeWorking) ||
-                        (!needsDeliveryCheck && !allTurns().length && st.clicked && input === 0);
+                        (!needsDeliveryCheck && !allTurns().length && (st.clicked || st.entered) && input === 0);
                     return { confirmed: confirmed, hold: working && beforeWorking, users: users, turns: allTurns().length, input: input,
-                        attempts: st.attempts, clicked: st.clicked, working: working, vis: String(document.visibilityState || '') };
+                        attempts: st.attempts, clicked: st.clicked, entered: st.entered, working: working, vis: String(document.visibilityState || '') };
                 };
                 function startSend() {
                     if (sendStarted || window.__mbtaReqId !== reqId) return;
@@ -535,6 +535,8 @@ internal fun buildAutomationJs(siteJs: String, reqId: String, kindName: String, 
                     var sendAttempts = 0;
                     var lastSendAction = 'none';
                     var lastClickAt = 0;
+                    // 내 글이 입력창에 있을 때 Enter 를 보냈는지
+                    var entered = false;
                     function describeBtn(b) {
                         try {
                             return '[' + (b.getAttribute('aria-label') || '').slice(0, 20) + '|' + (b.innerText || '').trim().slice(0, 12) + '|dis=' + (b.disabled ? 1 : 0) + '|ariaDis=' + (b.getAttribute('aria-disabled') || '-') + '|vis=' + (isVisible(b) ? 1 : 0) + ']';
@@ -586,6 +588,7 @@ internal fun buildAutomationJs(siteJs: String, reqId: String, kindName: String, 
                         } else if (!enabled && sendAttempts >= 7 && (sendAttempts - 7) % 4 === 0) {
                             // 버튼이 없거나 비활성인 상태가 이어지면 7회차부터 Enter를 보내되, 과다 입력을 막기 위해 4회마다 한 번만
                             lastSendAction = 'enter#' + sendAttempts + (sb ? ' (btn disabled:' + describeBtn(sb) + ')' : ' (no btn)');
+                            if (draftIsMine()) entered = true;
                             fireEnter(inputEl);
                         } else {
                             lastSendAction = 'wait#' + sendAttempts + (sb ? ' (btn ' + (enabled ? 'cooldown' : 'disabled') + ':' + describeBtn(sb) + ')' : ' (no btn)');
@@ -779,7 +782,7 @@ internal fun buildAutomationJs(siteJs: String, reqId: String, kindName: String, 
                             }
                         }
                     }
-                    sendState = function() { return { attempts: sendAttempts, clicked: lastClickAt !== 0, delivered: needsDelivery && delivered, reply: !!lastText }; };
+                    sendState = function() { return { attempts: sendAttempts, clicked: lastClickAt !== 0, entered: entered, delivered: needsDelivery && delivered, reply: !!lastText }; };
                     pollReply = check;
                     window.__mbtaSetInterval = setCheckInterval;
                     window.__mbtaAnchor = null;

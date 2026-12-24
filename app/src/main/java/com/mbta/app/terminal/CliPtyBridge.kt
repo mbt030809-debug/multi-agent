@@ -900,11 +900,13 @@ object CliPtyBridge {
                 // 끝나면 CLI 를 닫는 agy 세션은 백그라운드 작업까지 끝나야 완료
                 val waitsBackground = managed.kind == "agy" && (managed.noShip || isOneOff(sessionId))
                 var background = AgyStreamParser.Background(emptyList(), false)
-                var backgroundSince = 0L
+                val backgroundWait = AgyStreamParser.BackgroundWait()
+                var backgroundTimedOut = false
 
                 while (managed.session.isRunning) {
                     delay(250)
                     val now = System.currentTimeMillis()
+                    backgroundWait.nextCheck(background)
                     val curUpdate = managed.lastUpdateMs
                     if (curUpdate != lastChangeMs) {
                         lastChangeMs = curUpdate
@@ -1057,11 +1059,14 @@ object CliPtyBridge {
                         doneSince = 0L
                         stablePromptSince = 0L
                         idleSince = now
-                        if (backgroundSince == 0L) backgroundSince = now
+                        val waitedMs = backgroundWait.waiting(background, now)
                         val outcome = AgyStreamParser.turnOutcome(
-                            turn.done, background.pending, managed.session.isRunning, now - backgroundSince
+                            turn.done, background.pending, managed.session.isRunning, waitedMs
                         )
-                        if (outcome == AgyStreamParser.TurnOutcome.FAIL) break
+                        if (outcome == AgyStreamParser.TurnOutcome.FAIL) {
+                            backgroundTimedOut = waitedMs >= AgyStreamParser.BACKGROUND_WAIT_MS
+                            break
+                        }
                         continue
                     }
                     if (turn.done) {
@@ -1132,11 +1137,10 @@ object CliPtyBridge {
                         file.useLines(Charsets.UTF_8) { seq -> AgyStreamParser.hasRunningBackgroundTasks(seq) }
                     }.getOrDefault(false)
                 }
-                if (waitsBackground && !turn.isError && !cancelled() && !skipped &&
-                    AgyStreamParser.backgroundState(finalLines).pending
-                ) {
+                val leftBackground = if (waitsBackground) AgyStreamParser.backgroundState(finalLines) else background
+                if (waitsBackground && !turn.isError && !cancelled() && !skipped && leftBackground.pending) {
                     return@withLock DirectCliClient.CliResult(
-                        error = AgyStreamParser.BACKGROUND_CUT_MESSAGE,
+                        error = AgyStreamParser.backgroundFailure(backgroundTimedOut, managed.session.isRunning, leftBackground),
                         inputTokens = turn.inputTokens,
                         outputTokens = turn.outputTokens,
                         cliSessionId = reportedCliId(sessionId, toolLog, managed.cliSessionId)

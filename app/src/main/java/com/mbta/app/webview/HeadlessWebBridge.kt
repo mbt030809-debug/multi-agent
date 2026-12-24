@@ -66,8 +66,8 @@ class HeadlessWebBridge(
     private val loadedAtMs = mutableMapOf<String, Long>()
     /** 마지막으로 사용한 시각 — 유휴 WebView 휴면 판정용 */
     private val lastUsedAt = mutableMapOf<String, Long>()
-    /** 휴면시킨 WebView 의 마지막 주소 — 다시 만들 때 같은 대화를 연다 */
-    internal val sleptUrls = mutableMapOf<String, String>()
+    /** 휴면시킨 WebView 의 마지막 주소 — 다시 만들 때 같은 대화를 연다. 답 완료 처리가 화면 스레드 밖에서도 읽음 */
+    internal val sleptUrls = java.util.concurrent.ConcurrentHashMap<String, String>()
     /** 웹 화면 직접 보기·로그인처럼 작업이 없어도 닫으면 안 되는 key */
     private var keepAliveKeys: Set<String> = emptySet()
     /** 지금 화면에서 보고 있는 세션의 key */
@@ -157,7 +157,8 @@ class HeadlessWebBridge(
     internal val pending = mutableMapOf<String, PendingRequest>()
     /** Claude Code 웹 대화 기록을 받을 곳 (페이지의 비동기 결과가 onCodeLog 로 돌아옴) */
     internal val codeLogWaiters = java.util.concurrent.ConcurrentHashMap<String, (String) -> Unit>()
-    private val activeReqByKey = mutableMapOf<String, String>()
+    /** 창별 진행 중 요청 ID. 답 완료 처리가 화면 스레드 밖에서도 읽음 */
+    private val activeReqByKey = java.util.concurrent.ConcurrentHashMap<String, String>()
     /** 요청별 전송 감시 (판정, 다음 확인) */
     private val watchdogs = mutableMapOf<String, Pair<SendWatchdog, Runnable>>()
     /** 진단용: 화면에 뜬 질문 카드의 구조. 모양이 달라질 때마다 저장 (진단 로그에 함께 복사) */

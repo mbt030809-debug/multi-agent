@@ -495,4 +495,67 @@ class AgyStreamParserTest {
             com.mbta.app.model.classifyFailure(AgyStreamParser.BACKGROUND_CUT_MESSAGE)
         )
     }
+
+    private val limitMs = AgyStreamParser.BACKGROUND_WAIT_MS
+    private fun tasks(vararg ids: String) = AgyStreamParser.Background(ids.toList(), false)
+
+    /** 1분마다 확인하며 [minutes] 동안 기다림. 마지막 확인의 기다린 시간을 돌려줌 */
+    private fun AgyStreamParser.BackgroundWait.waitFor(bg: AgyStreamParser.Background, from: Long, minutes: Int): Long {
+        var waited = 0L
+        for (m in 0..minutes) {
+            nextCheck(bg)
+            waited = waiting(bg, from + m * 60_000L)
+        }
+        return waited
+    }
+
+    @Test
+    fun 백그라운드_대기는_턴_전체가_아니라_작업마다_센다() {
+        val wait = AgyStreamParser.BackgroundWait()
+        assertEquals(20 * 60_000L, wait.waitFor(tasks("a"), 1_000L, 20))
+        // a 가 끝나고 b 를 새로 기다림
+        assertEquals(20 * 60_000L, wait.waitFor(tasks("b"), 1_000L + 21 * 60_000L, 20))
+    }
+
+    @Test
+    fun 겹쳐_도는_작업이_바뀌어도_멈춘_작업의_시간은_이어진다() {
+        val wait = AgyStreamParser.BackgroundWait()
+        wait.waitFor(tasks("stuck", "a"), 1_000L, 20)
+        assertEquals(limitMs, wait.waitFor(tasks("stuck", "b"), 1_000L + 20 * 60_000L, 10))
+    }
+
+    @Test
+    fun 답을_쓰거나_질문에_답하는_동안은_대기_시간으로_세지_않는다() {
+        val wait = AgyStreamParser.BackgroundWait()
+        wait.waitFor(tasks("a"), 1_000L, 20)
+        // 기다리지 않은 확인이 이어짐
+        repeat(3) { wait.nextCheck(tasks("a")) }
+        assertEquals(20 * 60_000L, wait.waitFor(tasks("a"), 1_000L + 90 * 60_000L, 0))
+    }
+
+    @Test
+    fun 후속_답을_기다리는_시간은_끝난_작업과_따로_센다() {
+        val wait = AgyStreamParser.BackgroundWait()
+        wait.waitFor(tasks("a"), 1_000L, 29)
+        val reply = AgyStreamParser.Background(emptyList(), true)
+        assertEquals(5 * 60_000L, wait.waitFor(reply, 1_000L + 30 * 60_000L, 5))
+        // 후속 답이 온 뒤 다시 기다리면 처음부터 셈
+        wait.nextCheck(tasks())
+        assertEquals(60_000L, wait.waitFor(reply, 1_000L + 60 * 60_000L, 1))
+    }
+
+    @Test
+    fun 기다리기를_끝낸_이유는_시간_초과와_종료를_구분하고_자동_재시도하지_않는다() {
+        val timeout = AgyStreamParser.backgroundFailure(true, true, tasks("a"))
+        assertTrue("30분" in timeout)
+        assertFalse("종료" in timeout)
+        val noReply = AgyStreamParser.backgroundFailure(true, true, AgyStreamParser.Background(emptyList(), true))
+        assertTrue("작업은 끝났지만" in noReply)
+        val stuck = AgyStreamParser.backgroundFailure(false, true, tasks("a"))
+        assertFalse("종료" in stuck)
+        assertEquals(AgyStreamParser.BACKGROUND_CUT_MESSAGE, AgyStreamParser.backgroundFailure(false, false, tasks("a")))
+        listOf(timeout, noReply, stuck).forEach {
+            assertEquals(it, com.mbta.app.model.FailureKind.USER_ACTION, com.mbta.app.model.classifyFailure(it))
+        }
+    }
 }

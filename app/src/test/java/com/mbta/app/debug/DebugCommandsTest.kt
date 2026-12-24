@@ -161,4 +161,18 @@ class DebugCommandsTest {
         val (stuck, _) = bindFolder(folderSessions, reflect = false)
         assertFalse(stuck.run("open-folder", "/home/p", "").ok)
     }
+
+    @Test
+    fun v2_status_는_줄을_payload_배열로_모두_보내고_비밀은_가린다() {
+        val cmds = DebugCommands(DebugLog(clock = { 100L }, out = {})) { DebugResult(true, "ok") }
+        val lines = (1..20).flatMap { listOf("folder=sess_$it", "t$it 상태=running 제목=긴 작업 이름 $it") } + "token=abcdef123456"
+        val res = cmds.v2StatusResult(lines)
+        assertTrue(res.ok)
+        assertEquals("folders=20 lines=41", res.message)
+        val sent = res.payload.jsonArray.map { it.jsonPrimitive.content }
+        assertEquals(lines.dropLast(1), sent.dropLast(1))
+        assertFalse("abcdef123456" in sent.last())
+
+        assertEquals("엔진 없음", cmds.v2StatusResult(null).message)
+    }
 }
