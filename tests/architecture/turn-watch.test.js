@@ -37,8 +37,10 @@ test('화면이 그대로여도 시간에 달린 판정은 확인할 때마다 �
   assert.equal((loop.match(/\bcontinue\b/g) || []).length, 4);
   const order = [
     'backgroundWait.nextCheck(background)', 'wait.screen(managed.lastUpdateMs, now)', 'managed.questionReply',
-    'detectAgyConversationForPrompt(', 'screens.at(', 'turn.question', 'screen.overlay',
-    'wait.cancelSettled(cancelled(), now)', 'backgroundWait.waiting(background, now)', 'wait.next(now,',
+    'detectAgyConversationForPrompt(', 'screens.at(',
+    // 취소·한도 초과는 질문·선택 창보다 먼저 봄: 뒤에 두면 창이 떠 있는 동안 취소되지 않아 오케 워커가 자리를 비우지 않음
+    'wait.cancelSettled(cancelled(), now)', 'screen.agyQuotaMenu', 'val question = turn.question', 'val midOverlay = screen.overlay',
+    'backgroundWait.waiting(background, now)', 'wait.next(now,',
   ].map((part) => loop.indexOf(part));
   assert.ok(order.every((at) => at >= 0), String(order));
   assert.deepEqual(order, [...order].sort((a, b) => a - b));

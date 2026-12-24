@@ -159,6 +159,10 @@ class OrchRuntime(
     @Volatile private var heldAnswers: List<String> = emptyList()
     /** 아직 답을 보여 주지 않은 명령들에 메인과 워커가 쓴 토큰 */
     private var roundInput = 0L
+    /** 이번 명령에서 이미 알린 한도 안내 (워커 여러 개가 같은 한도에 걸려도 한 번만 알림) */
+    private val limitNoticed = HashSet<String>()
+    /** 이미 알린 워커의 선택 창 (작업 id → 창 내용) */
+    private val waitingNoticed = HashMap<String, String>()
     @Volatile private var roundOutput = 0L
     /** 사용자 글을 어디로 보낼지 정하는 중: 그 사이에 다른 답을 '모두 끝남' 으로 내보내지 않음 */
     @Volatile private var classifying = false
@@ -316,6 +320,7 @@ class OrchRuntime(
                 msgSeq += 1
                 msgText[msgSeq] = text
                 recent.add("사용자: $text")
+                limitNoticed.clear()
                 requests = requests + OrchRequest(msgSeq, text, atMs = clock())
                 classifying = true
                 writeMainMetaLocked()
@@ -445,6 +450,7 @@ class OrchRuntime(
             var report = if (turn.error == null) parseWorkerReport(turn.text) else null
             // 이번 사용으로 예산 상한에 닿아 실패로 끝났으면 상태 전이는 받아들여지지 않으므로 여기서 끝냄 (읽은 보고는 메인에 전함)
             if (spend(taskId, plan.gen, turn, report)) return
+            if (report == null) usageLimitOf(turn)?.let { return stopOnLimit(taskId, plan.gen, it) }
             if (turn.error != null) {
                 if (isTransientDelayError(turn.error)) {
                     pauseWorkerOnDelay(taskId)
@@ -464,6 +470,7 @@ class OrchRuntime(
                 store.writeMeta(taskId, meta)
                 if (turn.error == null) report = parseWorkerReport(turn.text)
                 if (spend(taskId, plan.gen, turn, report)) return
+                if (report == null) usageLimitOf(turn)?.let { return stopOnLimit(taskId, plan.gen, it) }
                 // 재요청의 일시 오류는 첫 호출과 같이 보류 (실패로 세지 않음)
                 val retryError = turn.error
                 if (retryError != null && isTransientDelayError(retryError)) {
@@ -674,6 +681,42 @@ class OrchRuntime(
     }
 
     /** 재시도 대기 (30초 → 2분). 세 번째 실패는 대기 없이 바로 failed */
+    /** 사용 한도에 걸린 작업: 재시도하지 않고 실패로 끝내고, 이유와 풀리는 시각을 대화에 바로 알림 (같은 안내는 한 번만) */
+    private suspend fun stopOnLimit(taskId: String, gen: Int, error: String) {
+        val line = "[작업 실패] $taskId: ${error.replace('\n', ' ').take(300)} " +
+            "(한도가 풀리거나 사용자가 워커 모델을 바꾸기 전에는 다시 맡겨도 또 멈춘다. 새로 맡기지 말고 사용자에게 알려라)"
+        val (moved, tell) = lock.withLock {
+            val ok = applyLocked(ProcessFailed(nextSeq(), taskId, gen, giveUp = true)) is Move.Applied
+            if (ok) {
+                queueMain += line
+                persistPendingLocked()
+            }
+            ok to (ok && limitNoticed.add(error))
+        }
+        if (!moved) return
+        store.appendChat("알림: $line")
+        if (tell) host.noticeError(
+            folderId, "워커가 사용 한도 때문에 멈췄습니다.\n$error\n기다리지 않으려면 설정의 '워커 모델 설정'에서 다른 AI 로 바꾼 뒤 이어서 하라고 말하세요."
+        )
+        host.onStateChanged(folderId)
+    }
+
+    /**
+     * 선택 창이 떠서 멈춘 워커(작업 id → 창 내용)를 대화에 알림. 오케 화면에는 워커의 창이 보이지 않음.
+     * 같은 창은 한 번만 알리고, 닫혔다가 다시 뜨면 다시 알림
+     */
+    suspend fun reportWaitingWorkers(waiting: Map<String, String>) {
+        val fresh = lock.withLock {
+            waitingNoticed.entries.retainAll { (id, text) -> waiting[id] == text }
+            waiting.filter { (id, text) ->
+                board.tasks[id]?.state == TaskState.RUNNING && waitingNoticed.put(id, text) != text
+            }.map { (id, text) -> "$id(${board.tasks[id]?.title.orEmpty()})" to text }
+        }
+        for ((name, text) in fresh) {
+            host.noticeError(folderId, "워커 $name 의 CLI 에 선택 창이 떠서 멈춰 있습니다: $text\n기다리지 않으려면 이 작업을 취소하라고 말하세요.")
+        }
+    }
+
     private suspend fun scheduleRetry(taskId: String) {
         val attempts = lock.withLock { board.tasks[taskId]?.attempts ?: 0 }
         val delayMs = if (attempts > MAX_ATTEMPTS) 0L

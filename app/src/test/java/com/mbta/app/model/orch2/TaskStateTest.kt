@@ -188,4 +188,10 @@ class TaskStateTest {
             }
         }
     }
+
+    @Test
+    fun `다시 해도 같은 멈춤은 재시도 없이 실패`() {
+        val r = applied(transition(task(TaskState.RUNNING), ProcessFailed(2, "t1", 1, giveUp = true)))
+        assertEquals(TaskState.FAILED, r.state)
+    }
 }

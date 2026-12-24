@@ -4,6 +4,10 @@ package com.mbta.app.terminal
 internal class ScreenView(private val lines: List<String>, private val prompt: String) {
     val liveStatus: List<String> by lazy(LazyThreadSafetyMode.NONE) { CliTuiParser.extractLiveStatus(lines) }
     val overlay: CliTuiParser.TuiInteractiveOverlay? by lazy(LazyThreadSafetyMode.NONE) { CliTuiParser.detectInteractiveOverlay(lines) }
+    /** agy 의 한도 초과 선택 창이 떠 있으면 안내 글 */
+    val agyQuotaMenu: String? by lazy(LazyThreadSafetyMode.NONE) { AgyQuota.menuNotice(lines) }
+    /** 창 없이 agy 의 한도 초과 문구만 남았으면 안내 글 */
+    val agyQuotaMessage: String? by lazy(LazyThreadSafetyMode.NONE) { AgyQuota.messageNotice(lines) }
     val promptReady: Boolean by lazy(LazyThreadSafetyMode.NONE) { CliTuiParser.isPromptReady(lines) }
     val stillInInput: Boolean by lazy(LazyThreadSafetyMode.NONE) { CliTuiParser.isStillInInput(lines, prompt) }
 }

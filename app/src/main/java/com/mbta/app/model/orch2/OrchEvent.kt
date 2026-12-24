@@ -52,7 +52,13 @@ data class Report(
 /** 워커 프로세스가 비정상 종료하거나 멈춤 (running → retrying, attempts +1) */
 @Serializable
 @SerialName("process_failed")
-data class ProcessFailed(override val seq: Long, override val taskId: String, val generation: Int) : OrchEvent()
+data class ProcessFailed(
+    override val seq: Long,
+    override val taskId: String,
+    val generation: Int,
+    /** 다시 해도 같으므로(사용 한도 초과) 재시도하지 않고 바로 실패로 끝냄 */
+    val giveUp: Boolean = false,
+) : OrchEvent()
 
 /** 재시도 대기가 끝남 (retrying → queued 또는 failed) */
 @Serializable

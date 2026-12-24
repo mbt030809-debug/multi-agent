@@ -1,5 +1,9 @@
 package com.mbta.app.orch.v2
 
+import com.mbta.app.model.FailureKind
+import com.mbta.app.model.classifyFailure
+import com.mbta.app.model.limitNoticeOf
+import com.mbta.app.model.limitResetOf
 import com.mbta.app.data.TaskMeta
 
 
@@ -73,6 +77,19 @@ const val MAIN_META_KEY = "_main"
 /** 기다려도 낫지 않는 설정 오류인지 판별 ("연결" 이 들어가도 일시 지연이 아님) */
 internal fun isConfigError(error: String): Boolean =
     listOf("메인 연결이 없음", "지원하지 않는 연결", "Remote Control 오류 (405)").any { error.contains(it) }
+
+private val shortRateLimit = Regex("""rate[ _-]?limit""", RegexOption.IGNORE_CASE)
+
+/**
+ * 사용 한도에 걸려 일을 못 한 턴이면 그 안내, 아니면 null. 리셋 전에는 다시 해도 같으므로 재시도하지 않음.
+ * 리셋 시각이 없는 짧은 속도 제한(rate limit)은 전처럼 잠시 뒤 다시 시도함
+ */
+internal fun usageLimitOf(turn: TurnResult): String? {
+    val error = turn.error
+    if (error == null) return if (limitResetOf(turn.text) != null) limitNoticeOf(turn.text) else null
+    if (classifyFailure(error) != FailureKind.LIMIT_WAIT) return null
+    return error.takeIf { limitResetOf(it) != null || !shortRateLimit.containsMatchIn(it) }
+}
 
 /** 네트워크 끊김·타임아웃 등 일시 응답 지연 오류인지 판별 (오류 사유 대신 앱 복귀 시 재시도) */
 internal fun isTransientDelayError(error: String): Boolean {

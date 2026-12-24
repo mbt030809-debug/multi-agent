@@ -276,6 +276,16 @@ class OrchV2Engine(
         return round.copy(outputTokens = round.outputTokens + live.sumOf { gateway.work(it)?.outputTokens ?: 0L })
     }
 
+    /** 화면이 본 CLI 선택 창(CLI 세션 id → 창 내용) 가운데 워커의 것을 그 폴더의 대화에 알림 */
+    fun reportWaitingWorkers(waitingCli: Map<String, String>) {
+        for ((folderId, runtime) in synchronized(this) { runtimes.toMap() }) {
+            val waiting = runtime.runningTaskIds().mapNotNull { id ->
+                waitingCli[workerSessionId(folderId, id)]?.let { id to it }
+            }.toMap()
+            scope.launch { runtime.reportWaitingWorkers(waiting) }
+        }
+    }
+
     /** 워커가 지금 도는 턴에서 일한 시간과 만든 토큰. 돌고 있지 않으면 null */
     fun taskWork(folderSessionId: String, taskId: String): WorkStat? =
         gateway.work(workerSessionId(folderSessionId, taskId))

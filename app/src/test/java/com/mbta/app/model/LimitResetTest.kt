@@ -58,4 +58,14 @@ class LimitResetTest {
         assertNull(limitResumeAt("사용량 한도에 도달했습니다", now, utc))
         assertNull(limitResumeAt("", now, utc))
     }
+
+    @Test
+    fun `날짜가 붙은 표현은 그 날짜에`() {
+        val at = 1798133201000L // 2026-12-24 17:26:41 UTC
+        assertEquals(1798368180000L + LIMIT_RESUME_MARGIN_MS, limitResumeAt("quota limit. Resets Dec 27 at 10:43 AM (UTC)", at, utc))
+        // 해를 넘기는 날짜
+        assertEquals(1798797600000L + LIMIT_RESUME_MARGIN_MS, limitResumeAt("Resets Jan 1 at 10:00 AM (UTC)", at, utc))
+        // 이미 지난 날짜는 해석하지 않음
+        assertEquals(null, limitResumeAt("Resets Dec 20 at 10:43 AM (UTC)", at, utc))
+    }
 }

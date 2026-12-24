@@ -48,7 +48,9 @@ fun transition(task: Task?, event: OrchEvent): Move {
         }
 
         is ProcessFailed ->
-            if (task.state == TaskState.RUNNING) next(task.copy(state = TaskState.RETRYING, attempts = task.attempts + 1))
+            if (task.state == TaskState.RUNNING) next(
+                task.copy(state = if (event.giveUp) TaskState.FAILED else TaskState.RETRYING, attempts = task.attempts + 1)
+            )
             else no("실행 중이 아닌 작업의 멈춤 (${task.state})")
 
         is RetryDue ->

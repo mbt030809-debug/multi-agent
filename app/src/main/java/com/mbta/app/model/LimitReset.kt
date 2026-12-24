@@ -34,15 +34,25 @@ private fun resetZone(key: String): TimeZone? {
     return zoneIds[key.uppercase()]?.let { TimeZone.getTimeZone(it) }
 }
 
+/** 날짜가 붙은 표현의 앞부분: "Resets Dec 27 at " */
+private val datedReset = Regex(
+    """resets?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2}),?\s+(?:at\s+)?(?=\d)""",
+    RegexOption.IGNORE_CASE
+)
+private val months = listOf("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+
 /** 리셋 시각 뒤에 여유를 두는 시간(ms): 서버 쪽 리셋이 조금 늦게 풀리는 것을 피함 */
 const val LIMIT_RESUME_MARGIN_MS = 90_000L
 
 /**
- * 한도 문구의 리셋 시각을 다음 도래 시각(epoch ms, 여유 포함)으로. 시간대가 없으면 [deviceZone]. 지난 시각이면 다음 날(요일 지정이면 다음 해당 요일).
+ * 한도 문구의 리셋 시각을 다음 도래 시각(epoch ms, 여유 포함)으로. 시간대가 없으면 [deviceZone]. 지난 시각이면 다음 날(요일 지정이면 다음 해당 요일, 날짜 지정이면 그 날짜만).
  * 해석할 수 없으면(시각·요일·알 수 없는 시간대) null: 재개하지 않고 사용자 안내만 남김
  */
 fun limitResumeAt(text: String, now: Long, deviceZone: TimeZone = TimeZone.getDefault()): Long? {
-    val m = resetPhrase.find(text) ?: return null
+    val dated = datedReset.find(text)
+    val month = dated?.let { months.indexOf(it.groupValues[1].lowercase()) }
+    val day = dated?.groupValues?.get(2)?.toInt()
+    val m = resetPhrase.find(if (dated == null) text else text.replaceRange(dated.range, "resets ")) ?: return null
     val weekday = m.groupValues[1].lowercase()
     var hour = m.groupValues[2].toIntOrNull() ?: return null
     val minute = if (m.groupValues[3].isBlank()) 0 else m.groupValues[3].toInt()
@@ -56,7 +66,7 @@ fun limitResumeAt(text: String, now: Long, deviceZone: TimeZone = TimeZone.getDe
     val zone = if (zoneKey.isBlank()) deviceZone else resetZone(zoneKey) ?: return null
     val want = weekday.takeIf { it.isNotBlank() }?.let { weekdays[it] }
     val base = Calendar.getInstance(zone).apply { timeInMillis = now }
-    for (i in 0..8) {
+    for (i in 0..if (dated == null) 8 else 40) {
         val c = (base.clone() as Calendar).apply {
             add(Calendar.DAY_OF_YEAR, i)
             set(Calendar.HOUR_OF_DAY, hour)
@@ -65,6 +75,7 @@ fun limitResumeAt(text: String, now: Long, deviceZone: TimeZone = TimeZone.getDe
             set(Calendar.MILLISECOND, 0)
         }
         if (want != null && c.get(Calendar.DAY_OF_WEEK) != want) continue
+        if (dated != null && (c.get(Calendar.MONTH) != month || c.get(Calendar.DAY_OF_MONTH) != day)) continue
         if (c.timeInMillis > now) return c.timeInMillis + LIMIT_RESUME_MARGIN_MS
     }
     return null

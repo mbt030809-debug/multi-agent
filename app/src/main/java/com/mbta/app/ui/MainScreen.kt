@@ -1,5 +1,8 @@
 package com.mbta.app.ui
 
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.delay
 import com.mbta.app.model.ExternalSessionItem
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.lifecycle.repeatOnLifecycle
@@ -771,6 +774,18 @@ fun MainScreen(
     }
 
     var idleCompactingNow by remember { mutableStateOf(false) }
+    // 워커의 CLI 에 뜬 선택 창은 오케 화면에 보이지 않으므로 대화에 알림. 앱이 스스로 닫는 창(신뢰·한도)은 잠시 기다려 거름
+    LaunchedEffect(orchV2Engine) {
+        androidx.compose.runtime.snapshotFlow {
+            com.mbta.app.terminal.CliPtyBridge.overlayMap
+                .filterKeys { com.mbta.app.terminal.CliPtyBridge.isOrchSession(it) }
+                .mapValues { (_, o) -> o.title + o.options.joinToString(" / ") { it.label }.let { if (it.isBlank()) "" else " (선택지: $it)" } }
+        }.distinctUntilChanged().collectLatest { waiting ->
+            delay(5_000L)
+            orchV2Engine.reportWaitingWorkers(waiting)
+        }
+    }
+
     // 백그라운드에서도 일이 이어지게: 보내는 중인 대화·오케 일·자동 압축이 하나라도 있으면 포그라운드 서비스를 켜 둠 (끝나면 끔).
     // 서비스가 앱 프로세스를 살려 두므로, 화면이 가려져도 워커 결과를 받아 게이트·머지·메인 호출로 넘기는 일이 멈추지 않음
     val keepAliveGate = remember {
@@ -2074,7 +2089,8 @@ fun MainScreen(
                     val working = v2Board.lanes.filter { it.stateName in V2_WORKING_STATES }
                     when {
                         merging != null -> "머지 진행 중: ${merging.title.ifBlank { merging.id }}"
-                        working.isNotEmpty() -> "워커 실행 중: ${working.joinToString(", ") { it.title.ifBlank { it.id } }}" +
+                        working.isNotEmpty() -> (if (working.all { it.stateName == "QUEUED" }) "워커 대기 중: " else "워커 실행 중: ") +
+                            "${working.joinToString(", ") { it.title.ifBlank { it.id } }}" +
                             (roundProgressText(v2Board)?.let { " · $it" } ?: "")
                         v2Board.mainBusy -> v2Board.mainPhase.ifBlank { "최종 답변 작성 중…" }
                         else -> "오케 처리 중…"

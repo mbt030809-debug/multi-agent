@@ -118,6 +118,9 @@ object CliPtyBridge {
     /** 오케 v2 폴더 메인 전용 백그라운드 PTY (대화는 유지하되 UI 권한 카드가 없으므로 자동 수락 대상) */
     internal fun isOrchMain(sessionId: String): Boolean = sessionId.startsWith("orch2-main-")
 
+    /** 오케가 쓰는 CLI (메인·워커·라우터·승인 실행). 화면이 따로 없어 사용자가 선택 창을 볼 수 없음 */
+    internal fun isOrchSession(sessionId: String): Boolean = sessionId.startsWith("orch2-")
+
     /** 저장 키 앞에 붙는 말 (`agy:` 대화, `turn:` 보내 둔 턴) */
     private val KEY_PREFIXES = listOf("agy:", "turn:")
 
@@ -929,6 +932,9 @@ object CliPtyBridge {
                 // 질문 앞의 설명. 답한 뒤에도 본문에 남김
                 var preface = ""
                 var skipped = false
+                // 오케가 쓰는 agy 가 사용 한도에 걸렸을 때의 안내
+                val watchesQuota = managed.kind == "agy" && isOrchSession(sessionId)
+                var quotaNotice: String? = null
                 // 끝나면 CLI 를 닫는 agy 세션은 백그라운드 작업까지 끝나야 완료
                 val waitsBackground = managed.kind == "agy" && (managed.noShip || isOneOff(sessionId))
                 var background = AgyStreamParser.Background(emptyList(), false)
@@ -1026,6 +1032,17 @@ object CliPtyBridge {
 
                     managed.liveOutput = priorOutput + turn.outputTokens
                     val screen = screens.at(managed.screenChanges.get())
+                    // 질문·선택 창을 기다리는 중에도 취소는 바로 끝냄 (남은 창은 Esc 로 닫음)
+                    if (wait.cancelSettled(cancelled(), now)) {
+                        if (screen.overlay != null) writeRaw(managed.session, TuiKey.ESC.seq)
+                        break
+                    }
+                    // 한도 창의 항목(업그레이드·크레딧)은 고르지 않고 Esc 로 닫기만 함
+                    quotaNotice = if (watchesQuota) screen.agyQuotaMenu else null
+                    if (quotaNotice != null) {
+                        writeRaw(managed.session, TuiKey.ESC.seq)
+                        break
+                    }
                     val shownPreface = if (turn.question != null) joinText(preface, turn.text) else preface
                     val head = if (shownPreface.isBlank()) emptyList() else listOf(com.mbta.app.model.PREFACE_MARK + shownPreface)
                     val recordLive = if (hasRecords) {
@@ -1070,7 +1087,6 @@ object CliPtyBridge {
                         withContext(Dispatchers.Main) { overlayMap.remove(sessionId) }
                     }
 
-                    if (wait.cancelSettled(cancelled(), now)) break
                     // 작업이 도는 채 답이 끝났거나 입력 대기 화면이면, 화면·무응답 제한으로 끝내지 않고 기다림
                     if (!turn.isError && background.pending &&
                         (turn.done || (background.taskIds.isNotEmpty() && screen.promptReady))
@@ -1103,8 +1119,23 @@ object CliPtyBridge {
 
                 if (cancelled()) {
                     withContext(Dispatchers.Main) { statusMap[sessionId] = "TUI 대기" }
+                    withContext(Dispatchers.Main) { overlayMap.remove(sessionId) }
                     clearTurnMark(sessionId)
                     return@withLock cancelledResult
+                }
+                if (watchesQuota && quotaNotice == null && turn.text.isBlank()) {
+                    quotaNotice = screens.at(managed.screenChanges.get()).agyQuotaMessage
+                }
+                if (quotaNotice != null) {
+                    withContext(Dispatchers.Main) { statusMap[sessionId] = "TUI 대기" }
+                    withContext(Dispatchers.Main) { overlayMap.remove(sessionId) }
+                    clearTurnMark(sessionId)
+                    return@withLock DirectCliClient.CliResult(
+                        error = quotaNotice,
+                        inputTokens = priorInput + turn.inputTokens,
+                        outputTokens = priorOutput + turn.outputTokens,
+                        cliSessionId = reportedCliId(sessionId, toolLog, managed.cliSessionId)
+                    )
                 }
 
                 if (managed.kind == "agy" && !hasRecords && resume == null) {

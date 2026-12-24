@@ -1279,4 +1279,59 @@ class OrchRuntimeTest {
         scope.cancel()
         dir.deleteRecursively()
     }
+
+    @Test
+    fun usageLimitFailsAtOnceAndIsToldOnce(): Unit = runBlocking {
+        val limit = "⏳ 사용 한도 초과: Antigravity quota limit reached. Resets Dec 27 at 10:43 AM (UTC)"
+        val hit = TurnResult("", limit, 0L, 0L, "c1")
+        val rig = Rig(
+            worker = FakeWorker(ArrayDeque(listOf(hit, hit, hit, hit))),
+            main = FakeMain(ArrayDeque(listOf(mainSay("한도가 풀리면 다시 하겠습니다")))),
+        )
+        val hold = CompletableDeferred<Unit>()
+        rig.worker.gateAll = hold
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("/new 파일 정리")
+        rt.onUserMessage("/new 문서 정리")
+        waitUntil { rig.worker.prompts.size == 2 }
+        hold.complete(Unit)
+        waitUntil { rig.host.ready.isNotEmpty() && !rt.isActive() }
+        // 재시도하지 않음
+        assertEquals(2, rig.worker.prompts.size)
+        assertTrue(rt.uiBoardSnapshot().lanes.all { it.stateName == "FAILED" })
+        val told = rig.host.notices.filter { it.contains("사용 한도 때문에") }
+        assertEquals(1, told.size)
+        assertTrue(told.single().contains("Dec 27"))
+        assertTrue(rig.main.prompts.single().contains("[작업 실패] t1") && rig.main.prompts.single().contains("[작업 실패] t2"))
+    }
+
+    @Test
+    fun shortRateLimitIsStillRetried() {
+        fun error(text: String) = TurnResult("", text, 0L, 0L, "c1")
+        assertEquals(null, usageLimitOf(error("API 오류 (429): rate_limit_error")))
+        assertTrue(usageLimitOf(error("You've hit your 5-hour limit · resets 8:10am (UTC)")) != null)
+        assertEquals(null, usageLimitOf(TurnResult("쿼터 계산 코드를 고쳤습니다", null, 0L, 0L, "c1")))
+        assertTrue(usageLimitOf(TurnResult("You've hit your weekly limit · resets Monday 9:00am", null, 0L, 0L, "c1")) != null)
+    }
+
+    @Test
+    fun waitingWorkerDialogIsToldOncePerDialog(): Unit = runBlocking {
+        val rig = Rig()
+        val hold = CompletableDeferred<Unit>()
+        rig.worker.gateAll = hold
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("/new 파일 정리")
+        waitUntil { rig.worker.prompts.size == 1 }
+        fun told() = rig.host.notices.count { it.contains("선택 창") }
+        rt.reportWaitingWorkers(mapOf("t1" to "모델을 고르세요", "t9" to "없는 작업"))
+        rt.reportWaitingWorkers(mapOf("t1" to "모델을 고르세요"))
+        assertEquals(1, told())
+        // 닫혔다가 다시 뜨면 다시 알림
+        rt.reportWaitingWorkers(emptyMap())
+        rt.reportWaitingWorkers(mapOf("t1" to "모델을 고르세요"))
+        assertEquals(2, told())
+        hold.complete(Unit)
+    }
 }
