@@ -70,6 +70,8 @@ class ChatRunnerTest {
         override fun orchV2(): com.mbta.app.chat.v2.OrchV2Entry? = v2
         var orchBusy = false
         override fun isOrchBusy(sessionId: String): Boolean = orchBusy
+        var orchMainBusy = false
+        override fun isOrchMainBusy(sessionId: String): Boolean = orchMainBusy
         val usage = mutableListOf<AgentReply>()
         var projects = mapOf("p" to Project(id = "p", name = "내 프로젝트", memoryText = "세션 프로젝트 지침"))
         var contextOn = false
@@ -1448,5 +1450,168 @@ class ChatRunnerTest {
         assertEquals(listOf(MessageRole.USER, MessageRole.USER, MessageRole.ASSISTANT), f.session.messages.map { it.role })
         // 재시도가 다시 보낼 글은 질문 답이 아니라 원래 요청
         assertEquals("작업해", f.session.messages.last { it.isUserRequest }.content)
+    }
+
+    // ---- 오케 보내기 대기열: 메인이 답을 쓰는 동안만 기다림 ----
+
+    /** 오케로 넘어간 글을 모음. [busyAfterSubmit] 이면 실제 엔진처럼 받는 즉시 메인이 바빠짐 */
+    private class OrchCatcher(private val env: FakeEnv, private val busyAfterSubmit: Boolean = false) : com.mbta.app.chat.v2.OrchV2Entry {
+        val got = mutableListOf<String>()
+        override fun accepts(session: AgentSession): Boolean = true
+        override fun submit(session: AgentSession, conn: AiConnection, textRaw: String) {
+            got += textRaw
+            if (busyAfterSubmit) { env.orchMainBusy = true; env.orchBusy = true }
+        }
+    }
+
+    private fun FakeEnv.catchOrch(busyAfterSubmit: Boolean = false) = OrchCatcher(this, busyAfterSubmit).also { v2 = it }
+
+    @Test
+    fun orchSendWaitsWhileMainIsWritingAndGoesToOrchAfterwards() = runBlocking {
+        val f = Fixture(this, api)
+        val orch = f.env.catchOrch()
+        f.env.orchMainBusy = true
+        f.env.orchBusy = true
+        f.runner.send(f.session, api, "둘째 지시")
+        f.runner.sendQueuedIfSettled("s")
+        assertTrue(orch.got.isEmpty())
+        assertEquals(listOf("둘째 지시"), f.runner.queueOf("s"))
+        assertTrue("대기 중에는 말풍선이 없음", f.texts.isEmpty())
+        // 메인은 끝났고 워커는 아직 도는 중
+        f.env.orchMainBusy = false
+        f.runner.sendQueuedIfSettled("s")
+        assertEquals(listOf("둘째 지시"), orch.got)
+        assertTrue(f.runner.queueOf("s").isEmpty())
+        assertTrue(f.direct.requests.isEmpty())
+    }
+
+    @Test
+    fun orchSendGoesAtOnceWhenOnlyWorkersRun() = runBlocking {
+        val f = Fixture(this, api)
+        val orch = f.env.catchOrch()
+        f.env.orchBusy = true
+        f.runner.send(f.session, api, "추가 지시")
+        assertEquals(listOf("추가 지시"), orch.got)
+        assertTrue(f.runner.queueOf("s").isEmpty())
+    }
+
+    @Test
+    fun orchSendPassesDirectPromptThatWaitsForWorkers() = runBlocking {
+        val f = Fixture(this, api)
+        val orch = f.env.catchOrch()
+        f.env.orchBusy = true
+        f.runner.sendDirect(f.session, api, "일반 글")
+        f.runner.send(f.session, api, "오케 답")
+        assertEquals(listOf("오케 답"), orch.got)
+        assertEquals(listOf("일반 글"), f.runner.queueOf("s"))
+        assertEquals(listOf(false), f.session.queuedOrchFlags)
+        assertTrue(f.direct.requests.isEmpty())
+    }
+
+    @Test
+    fun waitingOrchPromptsLeaveOneAtATime() = runBlocking {
+        val f = Fixture(this, api)
+        val orch = f.env.catchOrch(busyAfterSubmit = true)
+        f.env.orchMainBusy = true
+        f.runner.send(f.session, api, "하나")
+        f.runner.send(f.session, api, "둘")
+        f.env.orchMainBusy = false
+        f.runner.sendQueuedIfSettled("s")
+        f.runner.sendQueuedIfSettled("s")
+        assertEquals(listOf("하나"), orch.got)
+        assertEquals(listOf("둘"), f.runner.queueOf("s"))
+        f.env.orchMainBusy = false
+        f.runner.sendQueuedIfSettled("s")
+        assertEquals(listOf("하나", "둘"), orch.got)
+    }
+
+    @Test
+    fun mixedQueueKeepsOrderAndKindWhenEverythingIsIdle() = runBlocking {
+        val f = Fixture(this, api)
+        val orch = f.env.catchOrch(busyAfterSubmit = true)
+        f.env.orchMainBusy = true
+        f.env.orchBusy = true
+        f.runner.sendDirect(f.session, api, "일반 1")
+        f.runner.send(f.session, api, "오케 2")
+        f.runner.sendDirect(f.session, api, "일반 3")
+        assertEquals(listOf("일반 1", "오케 2", "일반 3"), f.runner.queueOf("s"))
+        f.env.orchMainBusy = false
+        f.env.orchBusy = false
+        f.runner.sendQueuedIfSettled("s")
+        until { f.direct.replies.size == 1 }
+        assertTrue(orch.got.isEmpty())
+        f.direct.replies[0].complete(AgentReply("답 1"))
+        until { orch.got == listOf("오케 2") }
+        assertEquals(1, f.direct.requests.size)
+        assertEquals(listOf("일반 3"), f.runner.queueOf("s"))
+        f.env.orchMainBusy = false
+        f.env.orchBusy = false
+        f.runner.sendQueuedIfSettled("s")
+        until { f.direct.replies.size == 2 }
+        assertEquals(listOf("일반 1", "일반 3"), f.direct.requests.map { it.prompt })
+        f.direct.replies[1].complete(AgentReply("답 3"))
+        until { f.state.sendingMap["s"] == false }
+    }
+
+    @Test
+    fun sendNowButtonsHandOrchPromptOverEvenWhileMainIsWriting() = runBlocking {
+        val f = Fixture(this, api)
+        val orch = f.env.catchOrch()
+        f.env.orchMainBusy = true
+        f.env.orchBusy = true
+        f.runner.send(f.session, api, "먼저")
+        f.runner.send(f.session, api, "나중")
+        f.runner.sendQueuedNow(f.session, api, 1)
+        assertEquals(listOf("나중"), orch.got)
+        assertEquals(listOf("먼저"), f.runner.queueOf("s"))
+        f.runner.sendNow(f.session, api, "채찍", directMain = false)
+        assertEquals(listOf("나중", "채찍"), orch.got)
+        assertEquals(listOf("먼저"), f.runner.queueOf("s"))
+    }
+
+    @Test
+    fun restoredOrchPromptWaitsForMainThenGoesToOrch() = runBlocking {
+        val saved = AgentSession(
+            id = "s", projectId = "p", title = "t", connectionId = api.id,
+            queuedPrompts = listOf("저장된 지시"), queuedOrchFlags = listOf(true),
+        )
+        val f = Fixture(this, api, initial = saved)
+        val orch = f.env.catchOrch()
+        f.env.orchMainBusy = true
+        f.runner.drainRestoredQueues()
+        assertTrue(orch.got.isEmpty())
+        assertEquals(listOf("저장된 지시"), f.runner.queueOf("s"))
+        f.env.orchMainBusy = false
+        f.runner.sendQueuedIfSettled("s")
+        assertEquals(listOf("저장된 지시"), orch.got)
+        assertTrue(f.direct.requests.isEmpty())
+    }
+
+    @Test
+    fun sameCardActionIsQueuedOnceWhileMainIsWriting() = runBlocking {
+        val f = Fixture(this, api)
+        val orch = f.env.catchOrch()
+        f.env.orchMainBusy = true
+        repeat(2) { f.runner.send(f.session, api, "[A2UI 액션: 진행해]") }
+        assertEquals(listOf("[A2UI 액션: 진행해]"), f.runner.queueOf("s"))
+        assertTrue(orch.got.isEmpty())
+    }
+
+    @Test
+    fun orchPromptWaitsLikeDirectOneAfterSwitchingToAiWithoutOrch() = runBlocking {
+        val webConn = AiConnection(id = "w", name = "Claude Web", kind = ConnectionKind.CLAUDE_WEB)
+        val f = Fixture(this, api)
+        val orch = f.env.catchOrch()
+        f.env.extra = listOf(webConn)
+        f.env.orchMainBusy = true
+        f.env.orchBusy = true
+        f.runner.send(f.session, api, "오케 글")
+        f.repo.updateSession("s") { it.copy(connectionId = webConn.id) }
+        f.env.orchMainBusy = false
+        f.runner.sendQueuedIfSettled("s")
+        // 워커가 도는 동안 자리와 오케 표시를 지킴
+        assertEquals(listOf("오케 글"), f.runner.queueOf("s"))
+        assertEquals(listOf(true), f.session.queuedOrchFlags)
+        assertTrue(orch.got.isEmpty())
     }
 }

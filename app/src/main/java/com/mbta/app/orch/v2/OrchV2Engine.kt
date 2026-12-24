@@ -212,6 +212,8 @@ class OrchV2Engine(
 ) : OrchV2Entry {
     private val runtimes = HashMap<String, OrchRuntime>()
     private val mainPorts = HashMap<String, GatewayMainPort>()
+    /** 폴더별로 런타임이 아직 접수를 끝내지 않은 글 수 ([submit] 직후 접수가 시작되기 전의 틈을 막음) */
+    private val handingOver = HashMap<String, Int>()
 
     init {
         latest = this
@@ -223,14 +225,27 @@ class OrchV2Engine(
         val rt = synchronized(this) {
             val port = mainPorts.getOrPut(session.id) { GatewayMainPort(gateway, session.id, host, cancelBridge) }
             port.conn = conn
+            handingOver[session.id] = (handingOver[session.id] ?: 0) + 1
             runtimes.getOrPut(session.id) { newRuntime(session.id) }
         }
         host.appendUser(session.id, textRaw)
         scope.launch {
-            rt.start()
-            rt.onUserMessage(textRaw)
+            try {
+                rt.start()
+                rt.onUserMessage(textRaw)
+            } finally {
+                synchronized(this@OrchV2Engine) {
+                    val left = (handingOver[session.id] ?: 1) - 1
+                    if (left > 0) handingOver[session.id] = left else handingOver.remove(session.id)
+                }
+                host.onStateChanged(session.id)
+            }
         }
     }
+
+    /** 오케 글을 앱 대기열에 세워 둘지 ([OrchRuntime.isMainBusyForQueue] 에 '넘기는 중' 을 더함). 오케 기록이 없는 폴더는 false */
+    fun isMainBusyForQueue(folderSessionId: String): Boolean =
+        synchronized(this) { folderSessionId in handingOver } || ensureRestored(folderSessionId)?.isMainBusyForQueue() == true
 
     override fun statusSummary(folderSessionId: String): String? =
         ensureRestored(folderSessionId)?.statusSummary()

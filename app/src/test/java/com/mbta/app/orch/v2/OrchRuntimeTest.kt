@@ -15,6 +15,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -51,6 +52,9 @@ private class FakeHost : OrchV2Host {
     override fun autoApprove(folderSessionId: String): Boolean = shield
     override fun appendUser(folderSessionId: String, text: String) {}
     override fun appendAssistant(folderSessionId: String, text: String) { assistant.add(text) }
+    /** 상태 신호가 올 때 할 일 (화면이 대기열을 다시 보는 것을 흉내) */
+    @Volatile var onState: () -> Unit = {}
+    override fun onStateChanged(folderSessionId: String) { onState() }
     val ready = Collections.synchronizedList(ArrayList<String>())
     override fun answerReady(folderSessionId: String, text: String) { ready.add(text) }
     override fun notice(folderSessionId: String, text: String) { notices.add(text) }
@@ -1017,5 +1021,203 @@ class OrchRuntimeTest {
         assertEquals(listOf("git commit", "retry:git commit"), ran.toList())
         assertTrue(rt2.dumpNow().any { it.startsWith("t1 done") })
         again.scope.cancel()
+    }
+
+    // ---- 오케 보내기 대기열용 '메인 바쁨' ----
+
+    /** 신호가 왔을 때 바쁨이 풀려 있었던 횟수 */
+    private fun countFree(rig: Rig, rt: OrchRuntime): java.util.concurrent.atomic.AtomicInteger {
+        val free = java.util.concurrent.atomic.AtomicInteger(0)
+        rig.host.onState = { if (!rt.isMainBusyForQueue()) free.incrementAndGet() }
+        return free
+    }
+
+    @Test
+    fun queueIsReleasedWithSignalWhenMainCallEndsWhileWorkerRuns(): Unit = runBlocking {
+        val rig = Rig(main = FakeMain(ArrayDeque(listOf(mainSay("보관할 답")))))
+        rig.worker.gateAll = CompletableDeferred()
+        val rt = rig.runtime()
+        rt.start()
+        rt.onUserMessage("/new 긴 작업")
+        waitUntil { rig.worker.prompts.size == 1 && !rt.isMainBusyForQueue() }
+        val gate = CompletableDeferred<Unit>()
+        rig.main.gate = gate
+        rt.onUserMessage("어떻게 나눠서 할지 알려 줘")
+        // 접수가 끝나고 메인을 부르기 전의 틈에도 바쁨
+        assertTrue(rt.isMainBusyForQueue())
+        waitUntil { rig.main.prompts.size == 1 }
+        assertTrue(rt.isMainBusyForQueue())
+        val free = countFree(rig, rt)
+        gate.complete(Unit)
+        waitUntil { free.get() > 0 }
+        assertTrue("워커는 아직 돎", rt.dumpNow().any { it.startsWith("t1 running") })
+        rig.scope.cancel()
+    }
+
+    @Test
+    fun queueStaysHeldUntilQuestionAndLastReportAreHandled(): Unit = runBlocking {
+        val rig = Rig()
+        val worker = StepWorker(mapOf("t1" to needUser("어느 파일?")))
+        val rt = stepRuntime(rig, worker)
+        rt.start()
+        rt.onUserMessage("/new 첫 명령")
+        rt.onUserMessage("/new 둘째 명령")
+        waitUntil { worker.gates.size == 2 && !rt.isMainBusyForQueue() }
+        val gate = CompletableDeferred<Unit>()
+        rig.main.gate = gate
+        rt.onUserMessage("어떻게 나눠서 할지 알려 줘")
+        waitUntil { rig.main.prompts.size == 1 }
+        // 메인이 쓰는 중에 질문과 마지막 결과 보고가 옴
+        worker.finish("t1")
+        worker.finish("t2")
+        waitUntil { rig.store.pending.count { it.startsWith("[워커 보고]") } == 2 && rt.dumpNow().any { it.startsWith("t2 done") } }
+        Thread.sleep(50)
+        val callsWhenFree = Collections.synchronizedList(ArrayList<Int>())
+        rig.host.onState = { if (!rt.isMainBusyForQueue()) callsWhenFree.add(rig.main.prompts.size) }
+        gate.complete(Unit)
+        waitUntil { callsWhenFree.isNotEmpty() }
+        assertEquals(2, callsWhenFree.first())
+        assertTrue(rig.main.prompts[1].contains("어느 파일?") && rig.main.prompts[1].contains("t2 결과"))
+        rig.scope.cancel()
+    }
+
+    @Test
+    fun failedMainCallReleasesQueueAndNextPromptFollowsFailedBatch(): Unit = runBlocking {
+        val long = longArrayOf(60_000L)
+        for (error in listOf("timeout", "boom", "메인 연결이 없음")) {
+            val rig = Rig(
+                main = FakeMain(ArrayDeque(listOf(TurnResult("", error, 0L, 0L, "m1")))),
+                mainRetryDelaysMs = long, delayWaitsMs = long,
+            )
+            val rt = rig.runtime()
+            rt.start()
+            val gate = CompletableDeferred<Unit>()
+            rig.main.gate = gate
+            rt.onUserMessage("첫 글을 살펴봐 줄래")
+            waitUntil { rig.main.prompts.size == 1 }
+            val free = countFree(rig, rt)
+            gate.complete(Unit)
+            waitUntil { free.get() > 0 }
+            assertFalse(error, rt.isMainBusyForQueue())
+            rt.onUserMessage("다음 글도 살펴봐 줄래")
+            // 응답 지연은 새 글이 오면 바로, 그 밖의 오류는 예약된 재시도 때 (여기서는 앱 복귀로 당김)
+            if (error != "timeout") {
+                assertFalse(error, rt.isMainBusyForQueue())
+                rt.onAppResume()
+            }
+            waitUntil { rig.main.prompts.size == 2 }
+            val p = rig.main.prompts[1]
+            val first = p.lastIndexOf("[사용자] #1: 첫 글")
+            val second = p.lastIndexOf("[사용자] #2: 다음 글")
+            assertTrue(error, first in 0 until second)
+            waitUntil { !rt.isMainBusyForQueue() }
+            rig.scope.cancel()
+        }
+    }
+
+    @Test
+    fun cancelAllHoldsQueueUntilMainCancelEndsAndDoesNotCutTheNextCall(): Unit = runBlocking {
+        val rig = Rig(main = FakeMain(ArrayDeque(listOf(mainSay("새 답")))))
+        val rt = rig.runtime()
+        rt.start()
+        rig.main.gate = CompletableDeferred()
+        rt.onUserMessage("첫 글을 살펴봐 줄래")
+        waitUntil { rig.main.prompts.size == 1 }
+        val cancelGate = CompletableDeferred<Unit>()
+        rig.main.onCancel = { cancelGate.await() }
+        val free = countFree(rig, rt)
+        rt.userCancelAll()
+        assertTrue("정지를 누른 즉시 바쁨", rt.isMainBusyForQueue())
+        waitUntil { rig.main.cancelCalls.size == 1 }
+        Thread.sleep(50)
+        assertTrue(rt.isMainBusyForQueue())
+        assertEquals(0, free.get())
+        rig.main.gate = null
+        cancelGate.complete(Unit)
+        waitUntil { free.get() > 0 }
+        rt.onUserMessage("다음 글도 살펴봐 줄래")
+        waitUntil { rig.host.assistant.toList() == listOf("새 답") }
+        assertEquals(1, rig.main.cancelCalls.size)
+        assertEquals(2, rig.main.prompts.size)
+        rig.scope.cancel()
+    }
+
+    @Test
+    fun queueIsHeldBeforeRestoreAndSignalComesEvenWithoutHistory(): Unit = runBlocking {
+        val rig = Rig()
+        val rt = rig.runtime()
+        val free = countFree(rig, rt)
+        assertTrue(rt.isMainBusyForQueue())
+        rt.start()
+        assertEquals(1, free.get())
+        assertFalse(rt.isMainBusyForQueue())
+        rig.scope.cancel()
+    }
+
+    @Test
+    fun answerIsAnnouncedBeforeNextPromptCallsMain(): Unit = runBlocking {
+        val rig = Rig(main = FakeMain(ArrayDeque(listOf(mainSay("첫 답"), mainSay("둘째 답")))))
+        val rt = rig.runtime()
+        rt.start()
+        val sent = java.util.concurrent.atomic.AtomicBoolean(false)
+        val readyBeforeSend = Collections.synchronizedList(ArrayList<String>())
+        val gate = CompletableDeferred<Unit>()
+        rig.main.gate = gate
+        rt.onUserMessage("첫 글을 살펴봐 줄래")
+        waitUntil { rig.main.prompts.size == 1 }
+        rig.host.onState = {
+            // 대기 글은 바쁨이 풀린 첫 신호에 나감
+            if (rig.main.prompts.size == 1 && !rt.isMainBusyForQueue() && sent.compareAndSet(false, true)) {
+                readyBeforeSend.addAll(rig.host.ready.toList())
+                rig.scope.launch { rt.onUserMessage("다음 글도 살펴봐 줄래") }
+            }
+        }
+        gate.complete(Unit)
+        waitUntil { rig.host.ready.size == 2 }
+        assertEquals(listOf("첫 답"), readyBeforeSend.toList())
+        assertEquals(listOf("첫 답", "둘째 답"), rig.host.ready.toList())
+        rig.scope.cancel()
+    }
+
+    @Test
+    fun engineIsBusyRightAfterSubmitAndSignalsWhenHandedOver(): Unit = runBlocking {
+        val dir = java.nio.file.Files.createTempDirectory("orch-queue").toFile()
+        val rig = Rig()
+        val web = object : com.mbta.app.agent.WebPort {
+            override suspend fun ensureLoaded(key: String, url: String) {}
+            override suspend fun readQuestion(key: String): String? = null
+            override suspend fun switchSetting(isModel: Boolean, key: String, value: String): String = ""
+            override suspend fun showsModel(key: String, model: String): Boolean? = null
+            override suspend fun send(request: com.mbta.app.agent.AgentRequest, onChunk: (String) -> Unit) = com.mbta.app.agent.AgentReply("", error = "안 씀")
+            override fun currentUrl(key: String): String = ""
+            override fun checkIntervalMs(key: String): Long = 1000L
+        }
+        val direct = object : com.mbta.app.agent.DirectPort {
+            override suspend fun send(request: com.mbta.app.agent.AgentRequest) = com.mbta.app.agent.AgentReply("", error = "안 씀")
+            override suspend fun progress(sessionId: String): List<String> = emptyList()
+        }
+        // 넘긴 뒤의 코루틴이 시험이 허락할 때까지 시작하지 않게 함
+        val waiting = java.util.concurrent.LinkedBlockingQueue<Runnable>()
+        val held = object : kotlinx.coroutines.CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) { waiting.add(block) }
+        }
+        val scope = CoroutineScope(held)
+        val engine = OrchV2Engine(dir, rig.host, com.mbta.app.agent.AgentGateway(web, direct), scope)
+        assertFalse("기록이 없는 폴더", engine.isMainBusyForQueue("f1"))
+        val conn = com.mbta.app.model.AiConnection(id = "a", name = "API", kind = com.mbta.app.model.ConnectionKind.CLAUDE_API)
+        var free = 0
+        rig.host.onState = { if (!engine.isMainBusyForQueue("f1")) free += 1 }
+        engine.submit(AgentSession(id = "f1", title = "메인", isFolderMain = true), conn, "살펴봐 줄래")
+        assertTrue("접수가 시작되기 전", engine.isMainBusyForQueue("f1"))
+        assertFalse("다른 폴더", engine.isMainBusyForQueue("f2"))
+        // 메인 호출은 폴더 세션이 없어 설정 오류로 끝남: 그래도 풀려야 함
+        val end = System.currentTimeMillis() + 5_000L
+        while (engine.isMainBusyForQueue("f1") && System.currentTimeMillis() < end) {
+            waiting.poll(100, java.util.concurrent.TimeUnit.MILLISECONDS)?.run()
+        }
+        assertFalse(engine.isMainBusyForQueue("f1"))
+        assertTrue(free > 0)
+        scope.cancel()
+        dir.deleteRecursively()
     }
 }

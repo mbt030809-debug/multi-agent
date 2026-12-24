@@ -57,7 +57,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.coroutineContext
+
+/** 전체 취소 뒤 멈춘 메인 호출이 정리되기를 기다리는 최대 시간 */
+private const val CANCEL_SETTLE_MS = 5_000L
 
 /**
  * 오케 v2 런타임 (한 폴더). 상태 변경은 [lock] 안에서 S2 전이 함수로만 하고, 모든 적용 이벤트를 저장소에 먼저 기록한다.
@@ -92,7 +96,8 @@ class OrchRuntime(
     private var seq = 0L
     private var msgSeq = 0L
     private var taskSeq = 0
-    private val queueMain = ArrayList<String>()
+    /** 메인에게 보낼 줄. 잠금 안에서 새 목록으로 바꿔 넣음 ([isMainBusyForQueue] 가 잠금 없이 읽음) */
+    @Volatile private var queueMain: List<String> = emptyList()
     /** 지금 메인에게 보내 답을 기다리는 묶음. 답이 처리되기 전에는 파일에도 남겨 앱이 꺼져도 다시 보낸다 */
     private var inflightMain: List<String> = emptyList()
     private val msgText = HashMap<Long, String>()
@@ -130,16 +135,22 @@ class OrchRuntime(
     /** 작업이 남아 보여 주지 않고 모아 둔 메인의 답 */
     @Volatile private var heldAnswers: List<String> = emptyList()
     /** 사용자 글을 어디로 보낼지 정하는 중: 그 사이에 다른 답을 '모두 끝남' 으로 내보내지 않음 */
-    private var classifying = false
+    @Volatile private var classifying = false
     /** 마지막으로 보인 답이 작업 도중의 질문임: 알림을 미루지 않음 */
     private var pendingAsk = false
     /** 이미 알림에 반영한 대기·실패 작업 */
     private val announcedBlocked = HashSet<String>()
     private var started = false
     /** 메인 호출이 실패해 늦춰 둔 재시도가 있음: 그때까지 메인을 다시 부르지 않음 (실패를 곧바로 되풀이해 사용량을 태우지 않게) */
-    private var mainRetryScheduled = false
+    @Volatile private var mainRetryScheduled = false
     /** 일시 응답 지연으로 앱 복귀(onAppResume)를 기다리며 보류 중인 메인 묶음이 있는지 */
-    private var mainPausedOnDelay = false
+    @Volatile private var mainPausedOnDelay = false
+    /** 저장된 기록을 다 되살렸음 */
+    @Volatile private var restored = false
+    /** 끝나지 않은 전체 취소 수: 늦게 도착한 취소가 새 메인 호출을 끊지 않게, 끝날 때까지 대기열을 붙잡음 */
+    private val cancelling = java.util.concurrent.atomic.AtomicInteger(0)
+    /** 메인 호출부터 그 답의 완료 알림까지를 맡은 작업: 알림보다 다음 글이 먼저 나가지 않게 함 */
+    @Volatile private var settlingJob: Job? = null
     private var reqSeq = 0L
     /** userCancelAll 호출마다 증가: 취소 전에 돌던 mainOnce가 늦게 돌아와 묶음을 재큐잉·적용하지 못하게 막음 */
     private var mainCancelGen = 0L
@@ -168,6 +179,16 @@ class OrchRuntime(
     private suspend fun startLocked() {
         if (started) return
         started = true
+        try {
+            restoreLocked()
+        } finally {
+            // 복원이 실패해도 대기열이 영원히 막히지 않게 함. 기록이 없어도 알려, 복원을 기다린 대기열이 나가게 함
+            restored = true
+            host.onStateChanged(folderId)
+        }
+    }
+
+    private suspend fun restoreLocked() {
         val events = store.events()
         val r = replay(events)
         lock.withLock {
@@ -184,7 +205,7 @@ class OrchRuntime(
             for (r in requests) msgText[r.msgId] = r.text
             recent.addAll(store.recentChat(20))
             // 앱이 꺼지기 전에 메인에게 가지 못했거나 답을 받지 못한 줄을 대기열로 되살린다
-            queueMain.addAll(store.pendingMain())
+            queueMain = queueMain + store.pendingMain()
             for (t in board.tasks.values) {
                 if (!t.isOpen) continue
                 val m = store.meta(t.id) ?: continue
@@ -777,7 +798,7 @@ class OrchRuntime(
 
     /** 지금 메인에게 보낼 줄. 일이 남아 있으면 사용자 글·질문만 보내고 결과 보고는 모아 둠 */
     private fun takeableLocked(): List<String> =
-        if (workersBusyLocked()) queueMain.filterNot { isHoldableReport(it) } else queueMain.toList()
+        if (workersBusyLocked()) queueMain.filterNot { isHoldableReport(it) } else queueMain
 
     /** 보여 줄 답이 정해졌을 때의 기록 (말풍선은 잠금 밖에서 붙임) */
     private fun markShownLocked(say: String, ask: Boolean) {
@@ -872,6 +893,7 @@ class OrchRuntime(
                 mainPausedOnDelay = false
                 mainPhase = "브리지 전송·응답 대기 중…"
                 mainJob = myJob
+                settlingJob = myJob
                 true
             }
         }
@@ -880,13 +902,25 @@ class OrchRuntime(
             announceAnswer()
             return
         }
+        try {
+            runMainBatches(myJob)
+        } finally {
+            // 완료 알림까지 끝난 뒤에 대기열을 풂. 전체 취소나 다음 호출이 이미 이어받았으면 그쪽에 맡김
+            if (settlingJob === myJob) {
+                settlingJob = null
+                host.onStateChanged(folderId)
+            }
+        }
+    }
+
+    private suspend fun runMainBatches(myJob: Job?) {
         host.onStateChanged(folderId)
         try {
             while (true) {
                 val (batch, cancelGen) = lock.withLock {
                     val take = takeableLocked()
                     if (take.isEmpty()) null else {
-                        if (take.size == queueMain.size) queueMain.clear() else queueMain.removeAll { !isHoldableReport(it) }
+                        queueMain = if (take.size == queueMain.size) emptyList() else queueMain.filter { isHoldableReport(it) }
                         inflightMain = take
                         take to mainCancelGen
                     }
@@ -1028,7 +1062,7 @@ class OrchRuntime(
             // 응답 지연은 오류 사유·알림으로 기록하지 않고 묶음을 보존한 채 앱을 열면(onAppResume) 다시 시도
             val held = lock.withLock {
                 if (mainCancelGen != cancelGen) return@withLock false
-                queueMain.addAll(0, batch)
+                queueMain = batch + queueMain
                 inflightMain = emptyList()
                 mainPausedOnDelay = true
                 true
@@ -1042,7 +1076,7 @@ class OrchRuntime(
         val errors = lock.withLock {
             if (mainCancelGen != cancelGen) return@withLock -1
             mainErrors += 1
-            queueMain.addAll(0, batch)
+            queueMain = batch + queueMain
             inflightMain = emptyList()
             mainRetryScheduled = true
             if (isConfigError(error) && !configErrorNoticed) {
@@ -1287,53 +1321,69 @@ class OrchRuntime(
 
     /** 진행 중인 메인·라우터 대기와 모든 열린 워커 작업을 한꺼번에 취소 */
     fun userCancelAll() {
+        cancelling.incrementAndGet()
         scope.launch {
-            val plan = lock.withLock {
-                val cancelled = ArrayList<String>()
-                for (id in board.open.map { it.id }) {
-                    if (applyLocked(Cancel(nextSeq(), id)) is Move.Applied) {
-                        pausedOnDelayTasks.remove(id)
-                        workSpecs.remove(id)
-                        taskRoles.remove(id)
-                        pendingReports.remove(id)
-                        cancelled += id
-                    }
-                }
-                val wasBusy = mainBusy || intakeBusy || mainRetryScheduled || mainPausedOnDelay ||
-                    queueMain.isNotEmpty() || inflightMain.isNotEmpty()
-                mainCancelGen += 1
-                requests = emptyList()
-                heldAnswers = emptyList()
-                classifying = false
-                pendingAsk = false
-                queueMain.clear()
-                inflightMain = emptyList()
-                persistPendingLocked()
-                pendingAnswer = ""
-                writeMainMetaLocked()
-                mainPausedOnDelay = false
-                mainRetryScheduled = false
-                configErrorNoticed = false
-                mainRetryJob?.cancel()
-                mainRetryJob = null
-                delayWaitJob?.cancel()
-                delayWaitJob = null
-                val oldMain = mainJob
-                mainJob = null
-                val oldIntake = intakeJob
-                intakeJob = null
-                mainBusy = false
-                mainPhase = ""
-                intakeBusy = false
-                intakePhase = ""
-                CancelPlan(cancelled, wasBusy, oldMain, oldIntake)
+            try {
+                cancelAllNow()
+            } finally {
+                cancelling.decrementAndGet()
+                host.onStateChanged(folderId)
             }
-            host.onStateChanged(folderId)
-            // 코루틴 취소로 PTY 잠금이 먼저 풀리기 전에 브리지 취소(TurnCancels + Ctrl+C)를 먼저 전달한다
-            for (id in plan.tasks) runCatching { worker.cancel(id) }
-            if (plan.cancelMain) runCatching { main.cancel() }
-            plan.oldMainJob?.cancel()
-            plan.oldIntakeJob?.cancel()
+        }
+    }
+
+    private suspend fun cancelAllNow() {
+        val plan = lock.withLock {
+            val cancelled = ArrayList<String>()
+            for (id in board.open.map { it.id }) {
+                if (applyLocked(Cancel(nextSeq(), id)) is Move.Applied) {
+                    pausedOnDelayTasks.remove(id)
+                    workSpecs.remove(id)
+                    taskRoles.remove(id)
+                    pendingReports.remove(id)
+                    cancelled += id
+                }
+            }
+            val wasBusy = mainBusy || intakeBusy || mainRetryScheduled || mainPausedOnDelay ||
+                queueMain.isNotEmpty() || inflightMain.isNotEmpty()
+            mainCancelGen += 1
+            requests = emptyList()
+            heldAnswers = emptyList()
+            classifying = false
+            pendingAsk = false
+            queueMain = emptyList()
+            inflightMain = emptyList()
+            persistPendingLocked()
+            pendingAnswer = ""
+            writeMainMetaLocked()
+            mainPausedOnDelay = false
+            mainRetryScheduled = false
+            configErrorNoticed = false
+            mainRetryJob?.cancel()
+            mainRetryJob = null
+            delayWaitJob?.cancel()
+            delayWaitJob = null
+            val oldMain = mainJob
+            mainJob = null
+            settlingJob = null
+            val oldIntake = intakeJob
+            intakeJob = null
+            mainBusy = false
+            mainPhase = ""
+            intakeBusy = false
+            intakePhase = ""
+            CancelPlan(cancelled, wasBusy, oldMain, oldIntake)
+        }
+        host.onStateChanged(folderId)
+        // 코루틴 취소로 PTY 잠금이 먼저 풀리기 전에 브리지 취소(TurnCancels + Ctrl+C)를 먼저 전달한다
+        for (id in plan.tasks) runCatching { worker.cancel(id) }
+        if (plan.cancelMain) runCatching { main.cancel() }
+        plan.oldMainJob?.cancel()
+        plan.oldIntakeJob?.cancel()
+        // 멈춘 호출의 뒷정리가 끝날 때까지 기다림. 멈추지 않는 호출이 대기열을 계속 막지는 못하게 시간을 정함
+        withTimeoutOrNull(CANCEL_SETTLE_MS) {
+            plan.oldMainJob?.join()
+            plan.oldIntakeJob?.join()
         }
     }
 
@@ -1388,6 +1438,15 @@ class OrchRuntime(
             board.tasks.values.any {
                 it.state == TaskState.RUNNING || it.state == TaskState.RETRYING || it.state == TaskState.QUEUED
             }
+
+    /**
+     * 오케 글을 앱 대기열에 세워 둘지: 복원 전, 전체 취소 중, 메인이 답을 쓰거나 글을 접수하는 중, 곧 메인에게 보낼 줄이 있음.
+     * 워커만 도는 것은 세지 않는다. 메인 호출이 실패해 재시도를 기다리는 동안에도 세지 않는다(설정 오류면 끝없이 막히므로).
+     * 이 값이 풀릴 때마다 [OrchV2Host.onStateChanged] 가 온다. 잠금 없이 읽는다
+     */
+    fun isMainBusyForQueue(): Boolean =
+        !restored || cancelling.get() > 0 || mainBusy || intakeBusy || settlingJob != null ||
+            (!mainRetryScheduled && !mainPausedOnDelay && takeableLocked().isNotEmpty())
 
     /** UI 상단 상태 줄용 요약 (열린 작업이 없으면 null) */
     fun statusSummary(): String? = buildStatusSummary(board)

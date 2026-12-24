@@ -69,4 +69,6 @@ interface ChatEnv {
     fun orchV2(): com.mbta.app.chat.v2.OrchV2Entry? = null
     /** 해당 세션에서 오케 v2(메인·머지·워커)가 현재 실행 중인지. 일반 전송과의 상호 대기열 판정에 씀 */
     fun isOrchBusy(sessionId: String): Boolean = false
+    /** 오케 메인이 답을 쓰거나 앞 글을 접수하는 중인지 (워커만 도는 것은 세지 않음). 오케 글을 대기열에 세울지 판정에 씀 */
+    fun isOrchMainBusy(sessionId: String): Boolean = false
 }

@@ -144,8 +144,8 @@ class ChatRunner(
         sendInternal(session, conn, textRaw, afterQueue = true, directMain = true)
 
     /**
-     * [directMain] 이면 오케를 거치지 않음. 오케 글은 이 대기열에 들어오지 않으므로(런타임이 받음),
-     * 대기열에서 꺼낸 글과 직접 보낸 턴의 이어짐은 기본으로 직접 보냄.
+     * [directMain] 이면 오케를 거치지 않음. 대기열의 오케 글은 표시를 함께 저장해 두고 꺼낼 때 false 로 넘김.
+     * 직접 보낸 턴의 이어짐은 기본으로 직접 보냄.
      * [afterQueue] 가 false 면 대기열에서 꺼낸 글·바로 보내기·위키 조회 결과처럼 남은 대기열보다 먼저 보낼 글 */
     private fun sendInternal(
         session: AgentSession,
@@ -158,18 +158,17 @@ class ChatRunner(
         val text = stripAttMarker(textRaw)
         if (text.isBlank()) return
         // 오케 v2 분기 (웹·터미널 제외 모든 세션에서 오케 보내기 시).
-        // 일반 전송이 실행 중이거나 앞선 대기열이 있으면 서로 겹치지 않게 대기열에 줄 세우고, 끝나면 오케로 이어 보낸다.
+        // 일반 전송 중이거나 오케 메인이 답을 쓰는 중이거나 앞선 대기열이 있으면 줄 세우고, 나갈 수 있는 글부터 보낸다.
+        // 워커만 도는 중에는 기다리지 않는다.
         if (!directMain) {
             env.orchV2()?.let { v2 -> if (conn.supportsOrch() && v2.accepts(session)) {
-                if (afterQueue && (state.sendingMap[session.id] == true || state.webQuestionMap[session.id] != null || queueOf(session.id).isNotEmpty())) {
+                if (afterQueue && (state.sendingMap[session.id] == true || state.webQuestionMap[session.id] != null || env.isOrchMainBusy(session.id) || queueOf(session.id).isNotEmpty())) {
                     if (isRepeatedCardAction(session.id, textRaw)) {
                         env.toast("이미 보낸 버튼입니다", false)
                         return
                     }
                     hold(session.id, textRaw, forOrch = true)
-                    if (state.sendingMap[session.id] != true && state.webQuestionMap[session.id] == null && !env.isOrchBusy(session.id)) {
-                        sendNextInQueue(session.id, conn)
-                    }
+                    sendNextInQueue(session.id, conn)
                     return
                 }
                 v2.submit(session, conn, textRaw)
@@ -278,7 +277,7 @@ class ChatRunner(
         state.webQuestionMap.remove(sessionId)
         val session = repo.sessions.find { it.id == sessionId } ?: return
         val conn = env.enabledConnections().find { it.id == session.connectionId } ?: return
-        if (queueOf(sessionId).isEmpty() || state.sendingMap[sessionId] == true || env.isOrchBusy(sessionId)) return
+        if (queueOf(sessionId).isEmpty() || state.sendingMap[sessionId] == true) return
         sendNextInQueue(sessionId, conn)
     }
 
@@ -868,16 +867,24 @@ class ChatRunner(
         state.activeJobs[session.id]?.let { state.runningSends[session.id] = RunningSend(it, conn, session.connectionId) }
     }
 
-    /** 취소·세션 전달 뒤 대기열의 다음 항목을 이어서 보냄 (이미 다른 전송·오케가 실행 중이면 그 작업이 끝날 때 처리) */
+    /**
+     * 대기열에서 지금 나갈 수 있는 첫 글 하나를 보냄. 나갈 글이 없으면 그대로 두고, 막고 있는 일이 끝날 때 다시 불림.
+     * 오케 글은 메인이 쉬면 나가고(워커는 기다리지 않음), 일반 글은 오케 전체가 끝나야 나감
+     */
     fun sendNextInQueue(sessionId: String, conn: AiConnection) {
-        if (state.sendingMap[sessionId] == true || env.isOrchBusy(sessionId)) return
+        if (state.sendingMap[sessionId] == true || state.webQuestionMap[sessionId] != null) return
         val q = queueOf(sessionId)
-        val next = q.firstOrNull() ?: return
-        val flags = queueFlagsOf(sessionId, q.size)
-        val nextForOrch = flags.firstOrNull() == true
-        setQueue(sessionId, q.drop(1), flags.drop(1))
+        if (q.isEmpty()) return
         val latest = repo.sessions.find { it.id == sessionId } ?: return
-        sendInternal(latest, selectedConn(sessionId, conn), next, afterQueue = false, directMain = !nextForOrch)
+        val flags = queueFlagsOf(sessionId, q.size)
+        val canOrch = selectedConn(sessionId, conn).supportsOrch()
+        val orchReady = !env.isOrchMainBusy(sessionId)
+        val directReady = !env.isOrchBusy(sessionId)
+        // 오케를 쓰지 못하는 AI 로 바꿨으면 오케 글도 일반 글로 나가므로 일반 글의 조건을 봄
+        val idx = flags.indexOfFirst { forOrch -> if (forOrch && canOrch) orchReady else directReady }
+        val next = q.getOrNull(idx) ?: return
+        setQueue(sessionId, q.filterIndexed { i, _ -> i != idx }, flags.filterIndexed { i, _ -> i != idx })
+        sendInternal(latest, selectedConn(sessionId, conn), next, afterQueue = false, directMain = !flags[idx])
     }
 
     /**
@@ -889,12 +896,12 @@ class ChatRunner(
     }
 
     /**
-     * '답 이어받는 중' 또는 오케 v2 실행이 끝난 뒤 부름. 그때까지 기다린 대기열을 이어 보냄.
-     * 아직 전송 중·오케 실행 중이거나 답을 기다리는 세션은 그대로 둠
+     * '답 이어받는 중' 이 끝나거나 오케 v2 상태가 바뀐 뒤 부름. 그때까지 기다린 대기열을 이어 보냄.
+     * 아직 전송 중이거나 답을 기다리는 세션은 그대로 둠. 오케 때문에 기다릴지는 [sendNextInQueue] 가 글마다 정함
      */
     fun sendQueuedIfSettled(sessionId: String) {
         val s = repo.sessions.find { it.id == sessionId } ?: return
-        if (queueOf(s.id).isEmpty() || state.sendingMap[s.id] == true || env.isOrchBusy(s.id) || state.activeJobs.containsKey(s.id) || state.webQuestionMap[s.id] != null) return
+        if (queueOf(s.id).isEmpty() || state.sendingMap[s.id] == true || state.activeJobs.containsKey(s.id) || state.webQuestionMap[s.id] != null) return
         if (s.pendingRequestId.isNotBlank() || s.messages.lastOrNull()?.let { InterruptedMessages.isChecking(it) } == true) return
         val conn = env.enabledConnections().find { it.id == s.connectionId } ?: return
         sendNextInQueue(s.id, conn)

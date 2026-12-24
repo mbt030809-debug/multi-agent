@@ -677,7 +677,9 @@ fun MainScreen(
             override fun a2uiAutoPromptOn(): Boolean = com.mbta.app.data.AppPrefs.isA2UiAutoPromptEnabled(context)
             override fun autoInferRoleOnReply(): Boolean = true
             override fun orchV2(): com.mbta.app.chat.v2.OrchV2Entry? = orchV2Engine
+            override fun isOrchMainBusy(sessionId: String): Boolean = orchV2Engine.isMainBusyForQueue(sessionId)
             override fun isOrchBusy(sessionId: String): Boolean {
+                if (orchV2Engine.isMainBusyForQueue(sessionId)) return true
                 val snap = orchV2Engine.uiBoardSnapshot(sessionId) ?: return false
                 return snap.mainBusy || snap.mergeQueueTaskIds.isNotEmpty() || snap.lanes.any { it.stateName in V2_WORKING_STATES }
             }
