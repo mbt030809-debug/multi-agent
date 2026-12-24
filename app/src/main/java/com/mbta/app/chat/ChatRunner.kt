@@ -549,13 +549,13 @@ class ChatRunner(
                                     id = placeholderId, role = MessageRole.ASSISTANT, agentName = displayAgentName,
                                     content = if (deferError) InterruptedMessages.CHECKING else content,
                                     isError = error != null && !deferError,
-                                    inputTokens = reply.inputTokens, outputTokens = reply.outputTokens
+                                    inputTokens = reply.inputTokens, outputTokens = reply.outputTokens, elapsedMs = reply.elapsedMs
                                 )
                             } else s.messages.map { m ->
                                 if (m.id != placeholderId) m
                                 else if (deferError) m.copy(content = InterruptedMessages.CHECKING, isError = false)
                                 else if (error != null) m.copy(content = content, isError = true, timestamp = System.currentTimeMillis())
-                                else m.copy(content = content, inputTokens = reply.inputTokens, outputTokens = reply.outputTokens, timestamp = System.currentTimeMillis())
+                                else m.copy(content = content, inputTokens = reply.inputTokens, outputTokens = reply.outputTokens, elapsedMs = reply.elapsedMs, timestamp = System.currentTimeMillis())
                             }
                         )
                     } else s
@@ -607,6 +607,7 @@ class ChatRunner(
                 content = if (deferError) InterruptedMessages.CHECKING else (error ?: (reply.text.ifBlank { if (slashDone) "✅ 완료" else "(응답 없음)" } + mismatch)),
                 inputTokens = reply.inputTokens,
                 outputTokens = reply.outputTokens,
+                elapsedMs = reply.elapsedMs,
                 agentName = displayAgentName,
                 isError = error != null && !deferError
             )
@@ -775,7 +776,7 @@ class ChatRunner(
                         s.messages + ChatMessage(id = placeholderId, role = MessageRole.ASSISTANT, content = waitingText, agentName = displayName)
                     } else {
                         // 다시 받는 중인 글은 끝난 답이 아니므로 토큰 수를 지움
-                        s.messages.map { m -> if (m.id == placeholderId) m.copy(content = waitingText, isError = false, inputTokens = 0L, outputTokens = 0L) else m }
+                        s.messages.map { m -> if (m.id == placeholderId) m.copy(content = waitingText, isError = false, inputTokens = 0L, outputTokens = 0L, elapsedMs = 0L) else m }
                     }
                 )
             }
@@ -796,6 +797,7 @@ class ChatRunner(
             connection = conn,
             prompt = "",
             webKey = "",
+            startedAtMs = session.messages[lastUser].timestamp,
             history = session.messages.take(lastUser).filterNot { it.id.startsWith(com.mbta.app.model.IMPORTED_ID_PREFIX) },
             sessionId = session.id,
             cliSessionId = session.cliSessionId,
@@ -849,7 +851,7 @@ class ChatRunner(
                         cliSessionId = if (s.connectionId == session.connectionId) reply.cliSessionId.ifBlank { s.cliSessionId } else s.cliSessionId,
                         messages = s.messages.map { m ->
                             if (m.id != placeholderId) m
-                            else m.copy(content = shown, isError = error != null || emptyReply || limitNotice != null, inputTokens = reply.inputTokens, outputTokens = reply.outputTokens, timestamp = System.currentTimeMillis())
+                            else m.copy(content = shown, isError = error != null || emptyReply || limitNotice != null, inputTokens = reply.inputTokens, outputTokens = reply.outputTokens, elapsedMs = reply.elapsedMs, timestamp = System.currentTimeMillis())
                         }
                     )
                 }

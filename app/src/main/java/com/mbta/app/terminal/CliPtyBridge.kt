@@ -59,6 +59,8 @@ object CliPtyBridge {
         /** 화면이 바뀐 횟수. 시각은 같은 1/1000초에 두 번 바뀌면 구별되지 않아 따로 셈 */
         val screenChanges: AtomicLong = AtomicLong(),
         @Volatile var busy: Boolean = false,
+        /** 돌고 있는 턴이 지금까지 만든 출력 토큰 (작업 중 표시용) */
+        @Volatile var liveOutput: Int = 0,
         @Volatile var hasSyncedSlash: Boolean = false,
         /** 사용자가 `/` 명령으로 연 메뉴가 남아 있음 (다음 전송 전에 닫아도 되는 것) */
         @Volatile var menuFromSlash: Boolean = false,
@@ -360,7 +362,7 @@ object CliPtyBridge {
         val reportedId = reportedCliId(sessionId, mark.toolLog, rawId)
         if (!turn.done || turn.text.isBlank()) return null
         clearTurnMark(sessionId)
-        return resultOf(turn, mark.toolLog, reportedId)
+        return resultOf(turn, mark.toolLog, reportedId).copy(recovered = true)
     }
 
     private fun parseMarkedTurn(mark: TurnMark): Pair<ClaudeTranscript.Turn, String> {
@@ -469,6 +471,10 @@ object CliPtyBridge {
     /** 턴 종료 후에도 백그라운드 태스크·서브에이전트가 실행 중인 CLI 세션인지 (메모리 조회, I/O 없음) */
     fun hasActiveBackgroundTasks(sessionId: String): Boolean =
         ptys[sessionId]?.hasActiveBackgroundTasks == true
+
+    /** 돌고 있는 턴이 지금까지 만든 출력 토큰 (메모리 조회, I/O 없음) */
+    fun liveOutputTokens(sessionId: String): Long =
+        ptys[sessionId]?.takeIf { it.busy }?.liveOutput?.toLong() ?: 0L
 
     fun getProgress(sessionId: String): List<String> =
         progressMap[sessionId]?.toList().orEmpty()
@@ -813,6 +819,7 @@ object CliPtyBridge {
         progress.add("${kind.uppercase()} TUI 실행 중...")
 
         managed.mutex.withLock {
+            managed.liveOutput = 0
             managed.busy = true
             // 앞 턴이 끝나기를 기다리던 중에 취소됨
             if (cancelled()) {
@@ -916,6 +923,9 @@ object CliPtyBridge {
                 var hasRecords = false
                 // 질문에 답하기 전의 도구 기록
                 var priorLog = emptyList<String>()
+                // 질문에 답하기 전에 쓴 토큰
+                var priorInput = 0
+                var priorOutput = 0
                 // 질문 앞의 설명. 답한 뒤에도 본문에 남김
                 var preface = ""
                 var skipped = false
@@ -948,6 +958,8 @@ object CliPtyBridge {
                                 break
                             }
                             priorLog = priorLog + turn.log
+                            priorInput += turn.inputTokens
+                            priorOutput += turn.outputTokens
                             preface = joinText(preface, turn.text)
                             offset = file?.length() ?: offset
                             turn = ClaudeTranscript.Turn()
@@ -1012,6 +1024,7 @@ object CliPtyBridge {
                         }
                     }
 
+                    managed.liveOutput = priorOutput + turn.outputTokens
                     val screen = screens.at(managed.screenChanges.get())
                     val shownPreface = if (turn.question != null) joinText(preface, turn.text) else preface
                     val head = if (shownPreface.isBlank()) emptyList() else listOf(com.mbta.app.model.PREFACE_MARK + shownPreface)
@@ -1127,8 +1140,8 @@ object CliPtyBridge {
                 if (waitsBackground && !turn.isError && !cancelled() && !skipped && leftBackground.pending) {
                     return@withLock DirectCliClient.CliResult(
                         error = AgyStreamParser.backgroundFailure(backgroundTimedOut, managed.session.isRunning, leftBackground),
-                        inputTokens = turn.inputTokens,
-                        outputTokens = turn.outputTokens,
+                        inputTokens = priorInput + turn.inputTokens,
+                        outputTokens = priorOutput + turn.outputTokens,
                         cliSessionId = reportedCliId(sessionId, toolLog, managed.cliSessionId)
                     )
                 }
@@ -1146,13 +1159,19 @@ object CliPtyBridge {
                 if (!managed.session.isRunning && !turn.done && !cancelled() && !skipped && !isSlash) {
                     return@withLock DirectCliClient.CliResult(
                         error = diedNotice(managed.session.exitStatus, joinText(preface, turn.text), priorLog + turn.log),
-                        inputTokens = turn.inputTokens,
-                        outputTokens = turn.outputTokens,
+                        inputTokens = priorInput + turn.inputTokens,
+                        outputTokens = priorOutput + turn.outputTokens,
                         cliSessionId = reportedId
                     )
                 }
                 if (turn.text.isNotBlank()) {
-                    return@withLock resultOf(turn.copy(text = joinText(preface, turn.text), log = priorLog + turn.log), toolLog, reportedId)
+                    return@withLock resultOf(
+                        turn.copy(
+                            text = joinText(preface, turn.text), log = priorLog + turn.log,
+                            inputTokens = priorInput + turn.inputTokens, outputTokens = priorOutput + turn.outputTokens
+                        ),
+                        toolLog, reportedId
+                    )
                 }
 
                 // 이어받기는 보낸 글을 모르므로 화면에서 답을 긁지 않음

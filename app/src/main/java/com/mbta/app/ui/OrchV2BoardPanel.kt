@@ -1,5 +1,9 @@
 package com.mbta.app.ui
 
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import com.mbta.app.ui.common.rememberWorkLabel
+import com.mbta.app.model.WorkStat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -119,6 +123,8 @@ internal fun OrchV2BoardPanel(
     board: OrchV2BoardUi,
     onCloseTask: (String) -> Unit = {},
     onCancelTask: (String) -> Unit = {},
+    /** 워커(작업 id)가 지금 일한 시간과 만든 토큰. 일하고 있지 않으면 null */
+    workOf: (String) -> WorkStat? = { null },
     modifier: Modifier = Modifier,
 ) {
     if (!shouldShowOrchBoard(board)) return
@@ -144,7 +150,7 @@ internal fun OrchV2BoardPanel(
             S2Mode.IDLE -> S2IdleStrip(board)
             S2Mode.SUMMARIZING -> S2SummarizingStrip(board)
             S2Mode.ALL_DONE -> S2AllDoneStrip(board)
-            S2Mode.FAST, S2Mode.FULL, S2Mode.WAITING, S2Mode.ALERT -> S2ActiveStrip(board, mode)
+            S2Mode.FAST, S2Mode.FULL, S2Mode.WAITING, S2Mode.ALERT -> S2ActiveStrip(board, mode, workOf)
         }
     }
 
@@ -331,7 +337,7 @@ private fun S2AllDoneStrip(board: OrchV2BoardUi) {
 }
 
 @Composable
-private fun S2ActiveStrip(board: OrchV2BoardUi, mode: S2Mode) {
+private fun S2ActiveStrip(board: OrchV2BoardUi, mode: S2Mode, workOf: (String) -> WorkStat?) {
     val leftBg = when (mode) {
         S2Mode.WAITING -> StatusAmber.copy(alpha = 0.10f)
         S2Mode.ALERT -> StatusRed.copy(alpha = 0.10f)
@@ -429,14 +435,27 @@ private fun S2ActiveStrip(board: OrchV2BoardUi, mode: S2Mode) {
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             board.lanes.forEach { lane ->
-                S2LaneRow(lane)
+                S2LaneRow(lane, workOf)
             }
         }
     }
 }
 
+/** 워커 줄의 시간·토큰. 1초마다 이 글만 다시 그림 */
 @Composable
-private fun S2LaneRow(lane: OrchV2LaneUi) {
+private fun LaneWork(work: () -> WorkStat?) {
+    val label = rememberWorkLabel(work) ?: return
+    Text(
+        text = "· $label",
+        fontSize = 9.5.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun S2LaneRow(lane: OrchV2LaneUi, workOf: (String) -> WorkStat?) {
     val vis = laneVisual(lane)
     val col = vis.color
     val highlight = vis.highlight
@@ -457,14 +476,20 @@ private fun S2LaneRow(lane: OrchV2LaneUi) {
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             SessionBadgeIcon(vis.badge)
-            Text(
-                text = lane.title.ifBlank { lane.id },
-                fontSize = 10.5.sp,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            // 한 줄에 다 들어가지 않으면 시간·토큰이 제목 아래로 내려감
+            FlowRow(
                 modifier = Modifier.weight(1f),
-            )
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = lane.title.ifBlank { lane.id },
+                    fontSize = 10.5.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                LaneWork { workOf(lane.id) }
+            }
             Box(
                 modifier = Modifier
                     .width(32.dp)

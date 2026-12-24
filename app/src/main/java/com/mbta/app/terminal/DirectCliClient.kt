@@ -25,7 +25,9 @@ object DirectCliClient {
         val inputTokens: Int = 0,
         val outputTokens: Int = 0,
         val servedModel: String = "",
-        val cliSessionId: String = ""
+        val cliSessionId: String = "",
+        /** 앱이 다시 시작되기 전에 끝난 답을 기록에서 가져옴 */
+        val recovered: Boolean = false
     )
 
     private const val ARG_PROMPT_LIMIT = 60_000

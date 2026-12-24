@@ -4,6 +4,7 @@ import com.mbta.app.chat.questionSignalOf
 import com.mbta.app.chat.v2.Incoming
 import com.mbta.app.chat.v2.NeedModelAction
 import com.mbta.app.chat.v2.OpenTask
+import com.mbta.app.chat.v2.OrchRoundWork
 import com.mbta.app.chat.v2.OrchV2BoardSnapshot
 import com.mbta.app.chat.v2.OrchV2Host
 import com.mbta.app.chat.v2.Route
@@ -13,6 +14,7 @@ import com.mbta.app.chat.v2.classifyByRule
 import com.mbta.app.chat.v2.whenNeedModel
 import com.mbta.app.data.OrchStore
 import com.mbta.app.data.TaskMeta
+import com.mbta.app.model.WorkStat
 import com.mbta.app.model.orch2.ApprovalLost
 import com.mbta.app.model.orch2.Approve
 import com.mbta.app.model.orch2.Cancel
@@ -49,6 +51,7 @@ import com.mbta.app.model.orch2.replay
 import com.mbta.app.model.orch2.shouldEscalateToFull
 import com.mbta.app.model.orch2.transition
 import com.mbta.app.model.orch2.validateBatch
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -58,7 +61,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.coroutines.coroutineContext
 
 /** 전체 취소 뒤 멈춘 메인 호출이 정리되기를 기다리는 최대 시간 */
 private const val CANCEL_SETTLE_MS = 5_000L
@@ -155,6 +157,9 @@ class OrchRuntime(
     @Volatile private var requests: List<OrchRequest> = emptyList()
     /** 작업이 남아 보여 주지 않고 모아 둔 메인의 답 */
     @Volatile private var heldAnswers: List<String> = emptyList()
+    /** 아직 답을 보여 주지 않은 명령들에 메인과 워커가 쓴 토큰 */
+    private var roundInput = 0L
+    @Volatile private var roundOutput = 0L
     /** 사용자 글을 어디로 보낼지 정하는 중: 그 사이에 다른 답을 '모두 끝남' 으로 내보내지 않음 */
     @Volatile private var classifying = false
     /** 마지막으로 보인 답이 작업 도중의 질문임: 알림을 미루지 않음 */
@@ -222,6 +227,8 @@ class OrchRuntime(
             pendingAnswer = mainMeta?.pendingAnswer.orEmpty()
             requests = mainMeta?.requests.orEmpty()
             heldAnswers = mainMeta?.heldAnswers.orEmpty()
+            roundInput = mainMeta?.roundInput ?: 0L
+            roundOutput = mainMeta?.roundOutput ?: 0L
             msgSeq = mainMeta?.lastMsgId ?: 0L
             for (r in requests) msgText[r.msgId] = r.text
             recent.addAll(store.recentChat(20))
@@ -309,7 +316,7 @@ class OrchRuntime(
                 msgSeq += 1
                 msgText[msgSeq] = text
                 recent.add("사용자: $text")
-                requests = requests + OrchRequest(msgSeq, text)
+                requests = requests + OrchRequest(msgSeq, text, atMs = clock())
                 classifying = true
                 writeMainMetaLocked()
                 msgSeq
@@ -450,7 +457,7 @@ class OrchRuntime(
             delayWaitCount.set(0)
             if (report == null) {
                 // 보고 형식이 깨졌으면 같은 세션에 한 번 더 요청. 새 턴이므로 새 요청 id (같은 id 면 브리지가 중복으로 보고 첫 답을 돌려줌)
-                meta = lock.withLock { meta.copy(requestId = newRequestIdLocked(taskId, plan.gen)) }
+                meta = lock.withLock { meta.copy(requestId = newRequestIdLocked(taskId, plan.gen), startedAtMs = clock()) }
                 store.writeMeta(taskId, meta)
                 turn = worker.turnWithContext(taskId, buildWorkerFormatRetryPrompt(diagnoseWorkerReport(turn.text)), meta, reattach = false, trackName = trackName, role = role)
                 meta = meta.after(turn, plan.sentLines)
@@ -598,6 +605,7 @@ class OrchRuntime(
         val meta = if (reattach && old != null) old else TaskMeta(
             cliSessionId = if (sameDir) old?.cliSessionId.orEmpty() else "",
             requestId = newRequestIdLocked(taskId, t.generation),
+            startedAtMs = clock(),
             cwd = cwd,
             deliveredLines = old?.deliveredLines ?: 0,
             baseline = if (sameDir) old?.baseline else null,
@@ -643,6 +651,7 @@ class OrchRuntime(
     /** 사용량을 적음. 이번 사용으로 예산 상한에 닿아 작업이 실패로 끝났으면 메인에 알리고 true */
     private suspend fun spend(taskId: String, gen: Int, turn: TurnResult, report: WorkerReport?): Boolean {
         val exhausted = lock.withLock {
+            addRoundTokensLocked(turn)
             applyLocked(Spend(nextSeq(), taskId, gen, turn.inputTokens + turn.outputTokens)) is Move.Applied &&
                 board.tasks[taskId]?.state == TaskState.FAILED
         }
@@ -800,6 +809,7 @@ class OrchRuntime(
     private fun writeMainMetaLocked() = store.writeMeta(MAIN_META_KEY, TaskMeta(
         cliSessionId = mainCli, pendingAnswer = pendingAnswer, newConversation = mainNewConversation,
         requests = requests, heldAnswers = heldAnswers, lastMsgId = msgSeq,
+        roundInput = roundInput, roundOutput = roundOutput,
     ))
 
     private fun linkRequestLocked(msgIds: Collection<Long>, taskId: String) {
@@ -831,29 +841,51 @@ class OrchRuntime(
         writeMainMetaLocked()
     }
 
-    private fun settleRequestsLocked() {
+    /** 장부를 정리하고, 정리한 명령들에 걸린 시간과 토큰을 돌려줌 */
+    private fun settleRequestsLocked(): OrchRoundWork {
+        val work = OrchRoundWork(roundStart(requests)?.let { clock() - it } ?: 0L, roundInput, roundOutput)
         heldAnswers = emptyList()
         requests = requests.afterAnswer(board.tasks)
+        roundInput = 0L
+        roundOutput = 0L
+        return work
     }
+
+    private fun addRoundTokensLocked(turn: TurnResult) {
+        // 답을 모으는 명령이 없으면 어느 답에도 속하지 않으므로 세지 않음
+        if (roundStart(requests) == null) return
+        roundInput += turn.inputTokens
+        roundOutput += turn.outputTokens
+        writeMainMetaLocked()
+    }
+
+    /** 답을 모으는 명령들의 진행: 걸린 시간과, 끝난 턴이 만든 토큰. 모으는 명령이 없으면 null (잠금 없이 읽음) */
+    fun roundWork(): WorkStat? = roundStart(requests)?.let { WorkStat((clock() - it).coerceAtLeast(0L), roundOutput) }
+
+    /** 지금 도는 작업 id (잠금 없이 읽음) */
+    fun runningTaskIds(): List<String> = board.open.filter { it.state == TaskState.RUNNING }.map { it.id }
+
+    /** 화면에 보일 글. [work] 는 모든 일이 끝난 뒤의 답에만 있음 */
+    private class Shown(val text: String, val work: OrchRoundWork?)
 
     /**
      * 메인의 말을 지금 보일지 정함. 모두 끝났으면 보이고 장부를 정리, 질문이면 바로 보임, 그 밖에는 보관.
      * 보일 글을 돌려주고, 보관했거나 할 말이 없으면 null
      */
-    private fun settleSayLocked(reply: MainReply, batch: List<String>): String? {
+    private fun settleSayLocked(reply: MainReply, batch: List<String>): Shown? {
         val say = reply.say.trim()
         if (!workersBusyLocked() && queueMain.isEmpty()) {
             val text = say.ifEmpty { heldAnswers.joinToString("\n\n") }
-            settleRequestsLocked()
+            val work = settleRequestsLocked()
             if (text.isEmpty()) writeMainMetaLocked() else markShownLocked(text, ask = false)
-            return text.ifEmpty { null }
+            return if (text.isEmpty()) null else Shown(text, work)
         }
         if (say.isEmpty()) return null
         val asksUser = reply.ask || questionSignalOf(say) != null ||
             batch.any { line -> !isHoldableReport(line) && reportTaskId(line)?.let { board.tasks[it]?.state.isWaiting() } == true }
         if (asksUser) {
             markShownLocked(say, ask = true)
-            return say
+            return Shown(say, null)
         }
         heldAnswers = heldAnswers + say
         writeMainMetaLocked()
@@ -862,19 +894,19 @@ class OrchRuntime(
 
     /** 메인을 다시 부를 줄은 없는데 보관한 답만 남았으면(작업 취소 등) 그대로 보여 줌 */
     private suspend fun releaseHeldAnswers() {
-        val text = lock.withLock {
+        val shown = lock.withLock {
             if (mainBusy || mainRetryScheduled || mainPausedOnDelay || heldAnswers.isEmpty() || queueMain.isNotEmpty() || workersBusyLocked()) return@withLock null
-            heldAnswers.joinToString("\n\n").also {
-                settleRequestsLocked()
-                markShownLocked(it, ask = false)
-            }
+            val text = heldAnswers.joinToString("\n\n")
+            val work = settleRequestsLocked()
+            markShownLocked(text, ask = false)
+            Shown(text, work)
         } ?: return
-        showAnswer(text)
+        showAnswer(shown)
     }
 
-    private fun showAnswer(text: String) {
-        host.appendAssistant(folderId, text)
-        store.appendChat("메인: $text")
+    private fun showAnswer(shown: Shown) {
+        if (shown.work != null) host.appendAnswer(folderId, shown.text, shown.work) else host.appendAssistant(folderId, shown.text)
+        store.appendChat("메인: ${shown.text}")
     }
 
     /**
@@ -997,6 +1029,7 @@ class OrchRuntime(
             Triple(buildMainPrompt(lines, store.memory(), board.tasks.values.toList(), recent.toList(), fresh = mainCli.isBlank()), mainCli, mainNewConversation)
         }
         val first = main.turn(prompt, cli, startNew)
+        lock.withLock { if (mainCancelGen == cancelGen) addRoundTokensLocked(first) }
         if (isMainCancelled(cancelGen)) return false
         first.error?.let { return holdMainBatch(batch, it, cancelGen) }
         var res = first
@@ -1007,6 +1040,7 @@ class OrchRuntime(
                 buildMainPrompt(listOf("[형식 오류] ${diagnoseMainReply(first.text)}. JSON 객체 하나로만 다시 답하라.") + withNote, store.memory(), board.tasks.values.toList(), recent.toList(), fresh = false) to mainCli
             }
             res = main.turn(again, c2)
+            lock.withLock { if (mainCancelGen == cancelGen) addRoundTokensLocked(res) }
             if (isMainCancelled(cancelGen)) return false
             // 재요청도 통신 오류면 첫 호출과 같이 묶음을 보류 (사용자 글을 버리지 않음)
             res.error?.let { return holdMainBatch(batch, it, cancelGen) }
@@ -1405,6 +1439,8 @@ class OrchRuntime(
             mainCancelGen += 1
             requests = emptyList()
             heldAnswers = emptyList()
+            roundInput = 0L
+            roundOutput = 0L
             classifying = false
             pendingAsk = false
             queueMain = emptyList()

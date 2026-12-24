@@ -55,6 +55,11 @@ private class FakeHost : OrchV2Host {
     /** 상태 신호가 올 때 할 일 (화면이 대기열을 다시 보는 것을 흉내) */
     @Volatile var onState: () -> Unit = {}
     override fun onStateChanged(folderSessionId: String) { onState() }
+    val works = Collections.synchronizedList(ArrayList<com.mbta.app.chat.v2.OrchRoundWork>())
+    override fun appendAnswer(folderSessionId: String, text: String, work: com.mbta.app.chat.v2.OrchRoundWork) {
+        works.add(work)
+        appendAssistant(folderSessionId, text)
+    }
     val ready = Collections.synchronizedList(ArrayList<String>())
     override fun answerReady(folderSessionId: String, text: String) { ready.add(text) }
     override fun notice(folderSessionId: String, text: String) { notices.add(text) }
@@ -156,6 +161,33 @@ private class Rig(
 }
 
 class OrchRuntimeTest {
+    @Test
+    fun finalAnswerCarriesTokensOfMainAndWorkers(): Unit = runBlocking {
+        val rig = Rig(main = FakeMain(ArrayDeque(listOf(mainSay("모두 끝났습니다"), mainSay("다음 답")))))
+        val hold = CompletableDeferred<Unit>()
+        rig.worker.gateAll = hold
+        val rt = rig.runtime()
+        rt.start()
+        assertEquals(null, rt.roundWork())
+        rt.onUserMessage("/new 파일 정리")
+        waitUntil { rig.worker.prompts.size == 1 }
+        assertEquals(listOf("t1"), rt.runningTaskIds())
+        assertEquals(0L, rt.roundWork()?.outputTokens)
+        Thread.sleep(20)
+        hold.complete(Unit)
+        waitUntil { rig.host.ready.isNotEmpty() && !rt.isActive() }
+        val work = rig.host.works.single()
+        // 워커 턴 하나와 메인 호출 하나: 각각 입력 10, 출력 5
+        assertEquals(20L, work.inputTokens)
+        assertEquals(10L, work.outputTokens)
+        assertTrue(work.elapsedMs in 20L..60_000L)
+        // 답을 보여 준 뒤에는 다시 0 부터 셈
+        assertEquals(null, rt.roundWork())
+        rt.onUserMessage("고마워, 하나 더 알려 줘")
+        waitUntil { rig.host.works.size == 2 }
+        assertEquals(5L, rig.host.works[1].outputTokens)
+    }
+
     @Test
     fun answerIsAnnouncedOnceAfterAllWorkEnds(): Unit = runBlocking {
         val rig = Rig(main = FakeMain(ArrayDeque(listOf(mainSay("워커에게 맡겼습니다"), mainSay("모두 끝났습니다")))))

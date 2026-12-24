@@ -533,12 +533,18 @@ fun MainScreen(
                     s.copy(messages = s.messages + com.mbta.app.model.ChatMessage(id = "msg_${java.util.UUID.randomUUID()}", role = com.mbta.app.model.MessageRole.USER, content = text))
                 }
             }
-            override fun appendAssistant(folderSessionId: String, text: String) {
+            override fun appendAssistant(folderSessionId: String, text: String) = addOrchMessage(folderSessionId, text, null)
+            private fun addOrchMessage(folderSessionId: String, text: String, work: com.mbta.app.chat.v2.OrchRoundWork?) {
                 sessionRepo.updateSession(folderSessionId) { s ->
-                    s.copy(messages = s.messages + com.mbta.app.model.ChatMessage(id = "orch_msg_${java.util.UUID.randomUUID()}", role = com.mbta.app.model.MessageRole.ASSISTANT, content = text))
+                    s.copy(messages = s.messages + com.mbta.app.model.ChatMessage(
+                        id = "orch_msg_${java.util.UUID.randomUUID()}", role = com.mbta.app.model.MessageRole.ASSISTANT, content = text,
+                        inputTokens = work?.inputTokens ?: 0L, outputTokens = work?.outputTokens ?: 0L, elapsedMs = work?.elapsedMs ?: 0L
+                    ))
                 }
                 scope.launch { orchV2Tick += 1 }
             }
+            override fun appendAnswer(folderSessionId: String, text: String, work: com.mbta.app.chat.v2.OrchRoundWork) =
+                addOrchMessage(folderSessionId, text, work)
             override fun answerReady(folderSessionId: String, text: String) {
                 // 출구는 일반 대화와 같은 하나: 안 보고 있으면 새 결과 표시, 백그라운드면 알림 (완료 ✅ / 질문 ❓)
                 val s = session(folderSessionId) ?: return
@@ -2082,6 +2088,7 @@ fun MainScreen(
                                 board = v2Board,
                                 onCloseTask = { tid -> orchV2Engine.closeTask(targetSess.id, tid) },
                                 onCancelTask = { tid -> orchV2Engine.cancelTask(targetSess.id, tid) },
+                                workOf = { tid -> orchV2Engine.taskWork(targetSess.id, tid) },
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                             )
                         }
@@ -2141,6 +2148,7 @@ fun MainScreen(
                     webQuestion = webQuestionMap[targetSess.id],
                     webActivity = webActivityMap[targetSess.id],
                     liveOrchStatusText = orchLiveStatus,
+                    orchWork = { orchV2Engine.roundWork(targetSess.id) },
                     hasOrchHistory = targetConn?.supportsOrch() == true && orchV2Engine.hasOrchHistory(targetSess.id),
                     onWebQuestionClosed = { chatRunner.onWebQuestion(targetSess.id, null) },
                     onQuestionAnswered = { answer -> chatRunner.recordQuestionAnswer(targetSess.id, answer) },

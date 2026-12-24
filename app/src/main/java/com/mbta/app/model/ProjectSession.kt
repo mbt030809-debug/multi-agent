@@ -51,6 +51,8 @@ data class ChatMessage(
     val timestamp: Long = System.currentTimeMillis(),
     val inputTokens: Long = 0L,
     val outputTokens: Long = 0L,
+    /** 글을 보낸 때부터 이 답을 받기까지 걸린 시간. 0 이면 모름 */
+    val elapsedMs: Long = 0L,
     val agentName: String = "",
     val isError: Boolean = false,
     /** 실제 AI에게 전송된 최종 프롬프트 원문 (송신 RAW 보기용) */

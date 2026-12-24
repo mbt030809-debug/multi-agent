@@ -1,8 +1,10 @@
 package com.mbta.app.agent
 
-import com.mbta.app.model.readsWebEffort
 import com.mbta.app.model.ConnectionKind
+import com.mbta.app.model.WorkStat
+import com.mbta.app.model.readsWebEffort
 import com.mbta.app.model.usesHiddenWebBridge
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -12,7 +14,14 @@ import kotlinx.coroutines.withTimeoutOrNull
  * 모든 AI 요청이 지나는 통로. 연결 종류에 따른 준비·진행 확인·결과 정리를 여기서만 함.
  * 대기열·알림·메시지 표시는 호출하는 쪽의 일. 중지는 ask 를 부른 코루틴을 취소.
  */
-class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
+class AgentGateway(
+    private val web: WebPort,
+    private val direct: DirectPort,
+    private val clock: () -> Long = { System.currentTimeMillis() },
+) {
+    /** 답을 기다리는 요청의 시작 시각 (sessionId 별) */
+    private val startedAt = ConcurrentHashMap<String, Long>()
+
     // 웹 화면에 실제로 적용에 성공한 모델/effort (창 이름별) — 실패하면 다음 전송 때 다시 시도
     private val appliedModel = mutableMapOf<String, String>()
     private val appliedEffort = mutableMapOf<String, String>()
@@ -31,7 +40,25 @@ class AgentGateway(private val web: WebPort, private val direct: DirectPort) {
         if (notices.isNotEmpty()) listener.onNotice(notices.joinToString("\n"), long = true)
     }
 
+    /** 이 세션이 지금 일한 시간과 만든 토큰. 일하고 있지 않으면 null */
+    fun work(sessionId: String): WorkStat? {
+        val start = startedAt[sessionId] ?: return null
+        return WorkStat((clock() - start).coerceAtLeast(0L), direct.outputTokens(sessionId))
+    }
+
     suspend fun ask(request: AgentRequest, listener: AgentListener = AgentListener.NONE): AgentReply {
+        val start = request.startedAtMs.takeIf { it > 0L } ?: clock()
+        val key = request.sessionId
+        if (key.isNotBlank()) startedAt[key] = start
+        try {
+            val reply = route(request, listener)
+            return if (reply.recovered) reply else reply.copy(elapsedMs = (clock() - start).coerceAtLeast(0L))
+        } finally {
+            if (key.isNotBlank()) startedAt.remove(key, start)
+        }
+    }
+
+    private suspend fun route(request: AgentRequest, listener: AgentListener): AgentReply {
         if (!request.connection.usesHiddenWebBridge()) return askDirect(request, listener)
         web.beginUse(request.webKey)
         try {

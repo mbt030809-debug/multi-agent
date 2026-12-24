@@ -132,11 +132,15 @@ class AppDirectPort : DirectPort {
             servedModel = reply.servedModel,
             quotaPercent = reply.quotaPercent,
             quotaLabel = reply.quotaLabel,
-            cliSessionId = reply.cliSessionId
+            cliSessionId = reply.cliSessionId,
+            recovered = reply.recovered
         )
     }
 
     override suspend fun progress(sessionId: String): List<String> = WorkspaceClient.fetchProgress(sessionId)
+
+    override fun outputTokens(sessionId: String): Long =
+        com.mbta.app.terminal.CliPtyBridge.liveOutputTokens(sessionId)
 
     override suspend fun uploadFile(filename: String, bytes: ByteArray): String? =
         WorkspaceClient.uploadFile(filename, bytes)

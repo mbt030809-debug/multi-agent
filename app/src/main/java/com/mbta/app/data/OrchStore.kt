@@ -34,6 +34,11 @@ data class TaskMeta(
     val heldAnswers: List<String> = emptyList(),
     /** 메인 기록 전용: 마지막 사용자 메시지 번호 (앱을 다시 켜도 번호가 겹치지 않게) */
     val lastMsgId: Long = 0L,
+    /** 메인 기록 전용: 아직 답을 보여 주지 않은 명령들에 메인과 워커가 쓴 토큰 */
+    val roundInput: Long = 0L,
+    val roundOutput: Long = 0L,
+    /** 워커: 지금 턴을 보낸 시각 (앱을 다시 켜고 이어받아도 걸린 시간을 처음부터 세도록) */
+    val startedAtMs: Long = 0L,
 )
 
 /**

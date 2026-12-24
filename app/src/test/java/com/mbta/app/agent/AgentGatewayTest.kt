@@ -91,6 +91,33 @@ class AgentGatewayTest {
     }
 
     @Test
+    fun workIsMeasuredWhileAskingAndWrittenOnTheReply() = runBlocking {
+        var now = 1_000L
+        val sent = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        var recovered = false
+        val direct = object : DirectPort {
+            override suspend fun send(request: AgentRequest): AgentReply { sent.complete(Unit); gate.await(); return AgentReply("답", recovered = recovered) }
+            override suspend fun progress(sessionId: String): List<String> = emptyList()
+            override fun outputTokens(sessionId: String): Long = 420L
+        }
+        val gateway = AgentGateway(FakeWeb(), direct, clock = { now })
+        val api = AiConnection(id = "a", name = "API", kind = ConnectionKind.REMOTE_CONTROL)
+        val job = async { gateway.ask(AgentRequest(api, "p", "", sessionId = "s1")) }
+        sent.await()
+        now = 66_000L
+        assertEquals(com.mbta.app.model.WorkStat(65_000L, 420L), gateway.work("s1"))
+        assertNull(gateway.work("s2"))
+        gate.complete(Unit)
+        assertEquals(65_000L, job.await().elapsedMs)
+        assertNull(gateway.work("s1"))
+        // 이어받기는 원래 보낸 때부터 셈. 이미 끝나 있던 답은 언제 끝났는지 몰라 적지 않음
+        assertEquals(46_000L, gateway.ask(AgentRequest(api, "", "", sessionId = "s1", reattach = true, startedAtMs = 20_000L)).elapsedMs)
+        recovered = true
+        assertEquals(0L, gateway.ask(AgentRequest(api, "", "", sessionId = "s1", reattach = true, startedAtMs = 20_000L)).elapsedMs)
+    }
+
+    @Test
     fun webPreparesThenSendsAndReturnsSavableUrl() = runBlocking {
         val web = FakeWeb()
         val partials = mutableListOf<String>()

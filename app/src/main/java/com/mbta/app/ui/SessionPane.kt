@@ -1,5 +1,10 @@
 package com.mbta.app.ui
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.TextUnit
+import com.mbta.app.ui.common.rememberWorkLabel
+import com.mbta.app.model.answerStats
+import com.mbta.app.model.WorkStat
 import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -365,6 +370,8 @@ fun SessionPane(
     webQuestion: String? = null,
     /** 오케 v2 진행 중일 때 채팅 하단에 표시할 현재 단계 문구. 없으면 null */
     liveOrchStatusText: String? = null,
+    /** 오케가 일하는 동안의 시간과 토큰 (메인과 워커의 합계) */
+    orchWork: () -> WorkStat? = { null },
     /** 이 세션에 오케 v2 이력이 있는지 (오케 카드의 A2UI 버튼을 오케 플래너로 라우팅) */
     hasOrchHistory: Boolean = false,
     /** 웹이 작업 중일 때의 상태(JSON). 아니면 null */
@@ -871,8 +878,9 @@ fun SessionPane(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                                    Text(
+                                    WorkingText(
                                         text = liveOrchStatusText ?: liveWebActivityText ?: "응답 대기 중...",
+                                        work = { if (liveOrchStatusText != null) orchWork() else gateway.work(session.id) },
                                         fontSize = (10.5f * zoomScale).sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -903,6 +911,7 @@ fun SessionPane(
                         liveStatusText = if (isSending && msg.id == lastMsgId && liveOrchStatusText == null) liveWebActivityText else null,
                         isStreaming = ((isSending && liveOrchStatusText == null) || isBgProgress) && msg.id == lastMsgId && msg.role == MessageRole.ASSISTANT,
                         isLastMessage = msg.id == lastMsgId,
+                        work = { gateway.work(session.id) },
                         onRetryLast = onRetryLast,
                         onQuoteToInput = { quoted ->
                             restoreMessageToInput(quoted)
@@ -2514,7 +2523,7 @@ private fun FileRefCard(ref: FileRef, fromWeb: Boolean, ctx: android.content.Con
 }
 
 @Composable
-private fun WavingDotsIndicator(statusText: String? = null) {
+private fun WavingDotsIndicator(statusText: String? = null, work: () -> WorkStat? = { null }) {
     val transition = rememberInfiniteTransition(label = "dots")
     val offsets = listOf(0, 130, 260).map { delayMs ->
         transition.animateFloat(
@@ -2549,10 +2558,33 @@ private fun WavingDotsIndicator(statusText: String? = null) {
                 fontSize = 10.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f),
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                // 상태 글이 길어도 뒤의 시간·토큰이 잘리지 않게 함
+                modifier = Modifier.weight(1f, fill = false)
             )
         }
+        WorkSuffix(work, afterText = !statusText.isNullOrBlank())
     }
+}
+
+/** 상태 문구 뒤에 붙는 시간·토큰. 1초마다 이 글만 다시 그림 */
+@Composable
+private fun WorkSuffix(work: () -> WorkStat?, afterText: Boolean) {
+    val label = rememberWorkLabel(work) ?: return
+    if (!afterText) Spacer(modifier = Modifier.size(4.dp))
+    Text(
+        text = if (afterText) "· $label" else label,
+        fontSize = 10.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f),
+        maxLines = 1
+    )
+}
+
+/** "워커 실행 중: … · 3분 12초 · 출력 8.4K" */
+@Composable
+private fun WorkingText(text: String, work: () -> WorkStat?, fontSize: TextUnit, color: Color) {
+    val label = rememberWorkLabel(work)
+    Text(text = if (label == null) text else "$text · $label", fontSize = fontSize, color = color)
 }
 
 @Composable
@@ -2563,6 +2595,7 @@ private fun ChatBubble(
     liveStatusText: String? = null,
     isStreaming: Boolean = false,
     isLastMessage: Boolean = false,
+    work: () -> WorkStat? = { null },
     onRetryLast: () -> Unit,
     onQuoteToInput: (String) -> Unit = {},
     onA2UiAction: (String) -> Unit = {},
@@ -2870,8 +2903,9 @@ private fun ChatBubble(
                                 modifier = Modifier.padding(vertical = 2.dp)
                             ) {
                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                Text(
+                                WorkingText(
                                     text = liveStatusText?.takeIf { it.isNotBlank() } ?: message.content,
+                                    work = work,
                                     fontSize = (10.5f * fontScale).sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -2953,7 +2987,7 @@ private fun ChatBubble(
                                 FileRefCards(fileRefs, fromWeb = message.agentName.isNotBlank())
                             }
                             if (isStreaming) {
-                                WavingDotsIndicator(statusText = processStatus)
+                                WavingDotsIndicator(statusText = processStatus, work = work)
                             } else if (isChecking) {
                                 WavingDotsIndicator(statusText = "답 이어받는 중")
                             }
@@ -2979,9 +3013,9 @@ private fun ChatBubble(
                             if (showRawButton) {
                                 ActionSquareBadge("R") { openRaw(message) }
                             }
-                            if (message.inputTokens > 0L || message.outputTokens > 0L) {
+                            answerStats(message)?.let { stats ->
                                 Text(
-                                    text = "입력 ${formatTokens(message.inputTokens)} · 출력 ${formatTokens(message.outputTokens)}",
+                                    text = stats,
                                     fontSize = 9.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f)
                                 )

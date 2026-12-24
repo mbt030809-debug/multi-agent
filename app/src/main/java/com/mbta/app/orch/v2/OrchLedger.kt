@@ -35,9 +35,16 @@ internal fun TaskState?.isWorking(): Boolean = this == TaskState.QUEUED || this 
 internal fun List<OrchRequest>.linkTask(msgIds: Collection<Long>, taskId: String): List<OrchRequest> =
     map { if (it.msgId in msgIds && taskId !in it.taskIds) it.copy(taskIds = it.taskIds + taskId) else it }
 
-/** 답을 보여 준 뒤 남길 명령: 사용자 답을 기다리는 작업이 딸린 것만 */
+/**
+ * 답을 보여 준 뒤 남길 명령: 사용자 답을 기다리는 작업이 딸린 것만.
+ * 사용자를 기다린 시간은 일한 시간이 아니므로 보낸 시각을 지움 (다음 글부터 다시 셈)
+ */
 internal fun List<OrchRequest>.afterAnswer(tasks: Map<String, Task>): List<OrchRequest> =
-    filter { r -> r.taskIds.any { tasks[it]?.state.isWaiting() } }
+    filter { r -> r.taskIds.any { tasks[it]?.state.isWaiting() } }.map { it.copy(atMs = 0L) }
+
+/** 답을 모으는 중인 명령들 가운데 가장 먼저 보낸 시각. 없으면 null */
+internal fun roundStart(requests: List<OrchRequest>): Long? =
+    requests.filter { it.atMs > 0L }.minOfOrNull { it.atMs }
 
 /** (끝난 작업 수, 맡긴 작업 수). 실패·취소도 더 기다릴 것이 없으므로 끝난 것으로 셈 */
 internal fun roundProgress(requests: List<OrchRequest>, tasks: Map<String, Task>): Pair<Int, Int> {

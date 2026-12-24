@@ -8,4 +8,6 @@ data class OrchRequest(
     val msgId: Long,
     val text: String,
     val taskIds: List<String> = emptyList(),
+    /** 보낸 시각. 0 이면 걸린 시간을 세지 않음 */
+    val atMs: Long = 0L,
 )

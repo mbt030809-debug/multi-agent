@@ -30,6 +30,8 @@ data class AgentRequest(
     val requestId: String = "",
     /** true 면 새로 보내지 않고 브릿지에서 이미 돌고 있는 작업(requestId)에 다시 붙음 (앱을 다시 켠 뒤 이어받기) */
     val reattach: Boolean = false,
+    /** 이어받을 때, 원래 글을 보낸 시각. 0 이면 이 요청을 시작한 때부터 셈 */
+    val startedAtMs: Long = 0L,
     /** true 면 브리지가 커밋·푸시·빌드 명령을 막음 (오케 서브: 빌드·커밋은 메인만) */
     val noShip: Boolean = false,
     /** true 면 브리지가 기억한 CLI 대화를 지우고 새 대화로 시작 (압축·지우기 뒤 예전 큰 대화를 이어 붙이지 않게) */
@@ -71,7 +73,11 @@ data class AgentReply(
     /** 질문 카드가 떠 있어 보내지 않았음 */
     val heldForQuestion: Boolean = false,
     /** 브리지가 알려준 CLI 대화 ID (새로고침·재개용) */
-    val cliSessionId: String = ""
+    val cliSessionId: String = "",
+    /** 보낸 때부터 답을 받기까지 걸린 시간. AgentGateway 가 채움. 0 이면 모름 */
+    val elapsedMs: Long = 0L,
+    /** 이미 끝나 있던 답을 기록에서 가져옴 (언제 끝났는지 모르므로 걸린 시간을 적지 않음) */
+    val recovered: Boolean = false
 ) {
     fun withWarnings(body: String): String =
         if (warnings.isEmpty()) body else warnings.joinToString("\n") + "\n\n" + body
@@ -127,6 +133,8 @@ interface WebPort {
 interface DirectPort {
     suspend fun send(request: AgentRequest): AgentReply
     suspend fun progress(sessionId: String): List<String>
+    /** 돌고 있는 턴이 지금까지 만든 출력 토큰. 모르면 0. 화면이 1초마다 부르므로 메모리만 읽을 것 */
+    fun outputTokens(sessionId: String): Long = 0L
     /** 브리지 서버에 파일을 저장하고 경로 반환. 실패 시 null */
     suspend fun uploadFile(filename: String, bytes: ByteArray): String? = null
 }

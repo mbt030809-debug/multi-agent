@@ -10,6 +10,7 @@ import com.mbta.app.data.TaskMeta
 import com.mbta.app.model.AgentSession
 import com.mbta.app.model.AiConnection
 import com.mbta.app.model.ConnectionKind
+import com.mbta.app.model.WorkStat
 import com.mbta.app.model.availableModelsFor
 import com.mbta.app.model.modelWithEffort
 import com.mbta.app.model.usesHiddenWebBridge
@@ -78,6 +79,7 @@ private class GatewayWorkerPort(
                 cliSessionId = meta.cliSessionId,
                 requestId = meta.requestId,
                 reattach = reattach,
+                startedAtMs = if (reattach) meta.startedAtMs else 0L,
                 noShip = true,
                 noShipTextRule = false,
                 disableAskAndWiki = true,
@@ -265,6 +267,18 @@ class OrchV2Engine(
 
     override fun uiBoardSnapshot(folderSessionId: String): OrchV2BoardSnapshot? =
         ensureRestored(folderSessionId)?.uiBoardSnapshot()
+
+    /** 답을 모으는 중인 명령들에 메인과 워커가 지금까지 일한 시간과 만든 토큰 (화면이 1초마다 읽음, I/O 없음) */
+    fun roundWork(folderSessionId: String): WorkStat? {
+        val runtime = synchronized(this) { runtimes[folderSessionId] } ?: return null
+        val round = runtime.roundWork() ?: return null
+        val live = runtime.runningTaskIds().map { workerSessionId(folderSessionId, it) } + mainOrchSessionId(folderSessionId)
+        return round.copy(outputTokens = round.outputTokens + live.sumOf { gateway.work(it)?.outputTokens ?: 0L })
+    }
+
+    /** 워커가 지금 도는 턴에서 일한 시간과 만든 토큰. 돌고 있지 않으면 null */
+    fun taskWork(folderSessionId: String, taskId: String): WorkStat? =
+        gateway.work(workerSessionId(folderSessionId, taskId))
 
     fun hasOrchHistory(folderSessionId: String): Boolean {
         if (synchronized(this) { folderSessionId in runtimes }) return true
