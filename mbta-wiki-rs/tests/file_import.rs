@@ -344,6 +344,54 @@ fn json_korean_jwt_and_url_secrets_are_masked() {
     }
 }
 
+/// 폰 `tests/bridge/test_wiki_audit.py` 의 MASK·KEEP 과 같은 목록. 두 쪽의 가리기 기준이 같은지 봄.
+#[test]
+fn masking_matches_the_phone_examples() {
+    let v = format!("{}{}", "FakePw", 12345);
+    let jwt = format!("eyJ{0}.eyJ{0}.{0}", "Zz9".repeat(4));
+    let mask = [
+        (format!(r#"{{"password": "{}"}}"#, v), r#"{"password": "[REDACTED]"}"#),
+        (format!(r#"{{"api_key": "{}"}}"#, v), r#"{"api_key": "[REDACTED]"}"#),
+        (format!(r#"{{"access_token":"{}"}}"#, v), r#"{"access_token":"[REDACTED]"}"#),
+        (format!("{{'token': '{}'}}", v), "{'token': '[REDACTED]'}"),
+        (format!(r#"{{\"password\": \"{}\"}}"#, v), r#"{\"password\": \"[REDACTED]\"}"#),
+        (format!(r#"{{"password": "a,b;{}"}}"#, v), r#"{"password": "[REDACTED]"}"#),
+        (format!("비밀번호: {}", v), "비밀번호: [REDACTED]"),
+        (format!("비밀번호 = {}를 씀", v), "비밀번호 = [REDACTED]를 씀"),
+        (format!(r#""비밀번호": "{}""#, v), r#""비밀번호": "[REDACTED]""#),
+        (format!("암호: {}, 끝", v), "암호: [REDACTED], 끝"),
+        (format!("키는 {}입니다", jwt), "키는 [REDACTED]입니다"),
+        (format!("https://user:{}@example.com/a", v), "https://user:[REDACTED]@example.com/a"),
+        (format!("redis://:{}@localhost:6379", v), "redis://:[REDACTED]@localhost:6379"),
+        (format!("password={}", v), "password=[REDACTED]"),
+        // 한글 이름과 영문 이름이 겹치면 영문 이름을 먼저 봄. 순서가 바뀌면 뒤의 한글 값이 남음
+        ("암호:secret=가나다라마바사".to_string(), "암호:[REDACTED]"),
+    ];
+    for (input, want) in &mask {
+        assert_eq!(raw::redact_secrets(input), *want);
+    }
+    for text in [
+        "비밀번호: 8자 이상으로 정함",
+        "비밀번호: 사용하지 않음",
+        "비밀번호: 영문과숫자를섞어서 만듦",
+        "비밀번호를 바꾸는 화면을 고침",
+        "비밀번호 관리: 브라우저에 맡김",
+        "암호화: AES-256-GCM 을 씀",
+        "암호 규칙은 concepts/password 에 있음",
+        "토큰을 아끼려고 max_tokens: 100000 으로 정함",
+        r#"{"max_tokens": 100000, "password": null}"#,
+        r#"{"password": {"type": "string"}}"#,
+        r#"{"password": "", "secret": false}"#,
+        "eyJ 로 시작하면 JWT 임",
+        "http://127.0.0.1:8000/wiki/page?name=a@b",
+        "https://example.com:8080/@user",
+        "git@github.com:owner/repo.git",
+        "메일 a@example.com, 시각 12:30:45",
+    ] {
+        assert_eq!(raw::redact_secrets(text), text);
+    }
+}
+
 #[test]
 fn private_keys_and_secret_headings_never_reach_wiki_raw_or_search() {
     let env = Env::new();

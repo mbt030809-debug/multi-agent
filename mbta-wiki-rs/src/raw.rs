@@ -40,10 +40,12 @@ const SECRET_NAME: &str = r#"(?i)((?:api[_-]?key|access[_-]?token|auth[_-]?token
 const SECRET_NAME_KO: &str = r#"((?:비밀번호|암호)\\?['"]?\s*[:=]\s*"#;
 
 struct SecretPatterns {
-    /// (패턴, 바꿀 글). 적힌 순서대로 적용함.
+    /// (패턴, 바꿀 글). `rules`, `unquoted`, `korean` 순서로 적용함. 순서가 다르면 폰과 결과가 달라짐.
     rules: Vec<(Regex, &'static str)>,
     /// 따옴표 없는 `이름: 값`. 값이 true·false·null·none 이면 가리지 않음.
     unquoted: Regex,
+    /// `비밀번호: 값` 처럼 이름이 한글인 것.
+    korean: Vec<(Regex, &'static str)>,
 }
 
 /// 폰 `scripts/mbta_wiki/raw.py` 의 `_SECRET_RES` 와 같은 기준. Rust regex 에는 lookaround 가 없어
@@ -80,6 +82,9 @@ fn secret_patterns() -> &'static SecretPatterns {
                     rx(&format!(r#"{}\\?['"])[^\s'"]{{5,}}[^\s'"\\]"#, SECRET_NAME)),
                     KEEP_NAME,
                 ),
+            ],
+            unquoted: rx(&format!(r#"{})([^\s'",;]{{6,}})"#, SECRET_NAME)),
+            korean: vec![
                 // 한글 이름은 문장에도 쓰이므로 값이 ASCII 일 때만 가림. 아래 범위는 빈칸과 따옴표를 뺀 ASCII 임
                 (
                     rx(&format!(
@@ -97,7 +102,6 @@ fn secret_patterns() -> &'static SecretPatterns {
                     KEEP_NAME,
                 ),
             ],
-            unquoted: rx(&format!(r#"{})([^\s'",;]{{6,}})"#, SECRET_NAME)),
         }
     })
 }
@@ -197,7 +201,8 @@ pub fn redact_secrets(text: &str) -> String {
     for (rx, replacement) in &pats.rules {
         out = rx.replace_all(&out, *replacement).into_owned();
     }
-    pats.unquoted
+    out = pats
+        .unquoted
         .replace_all(&out, |caps: &regex::Captures| {
             if is_plain_literal(&caps[2]) {
                 caps[0].to_string()
@@ -205,7 +210,11 @@ pub fn redact_secrets(text: &str) -> String {
                 format!("{}[REDACTED]", &caps[1])
             }
         })
-        .into_owned()
+        .into_owned();
+    for (rx, replacement) in &pats.korean {
+        out = rx.replace_all(&out, *replacement).into_owned();
+    }
+    out
 }
 
 /// Compute SHA-256 hex digest of a file (read-only).
