@@ -40,6 +40,12 @@ install -Dm755 target/release/mbta-wiki ~/.local/bin/mbta-wiki
 
 > 기존 `~/.local/share/mbta/wiki`가 이미 존재하고 `~/.local/share/mbta-wiki`가 없으면 기존 경로로 자동 호환 폴백합니다.
 
+> CLI, MCP, `serve`, 데스크톱 GUI 는 같은 위키에 대해 `<wiki-dir>/.wiki.lock` 하나로 쓰기를 잠급니다. 빌드에는 Rust 1.89 이상이 필요합니다.
+
+### `serve` 의 접근 제한
+
+`/api/` 는 내장 화면이 보낸 JSON 요청만 받습니다. `Host` 는 `localhost`, IP 주소, `--host` 로 준 값만 허용합니다. 서버 이름으로 접속하려면 `--host <이름>` 으로 켜세요. 경로 인자나 환경 변수로 켜면 그 경로만 쓰고, 화면에서 설정을 저장할 수 없습니다.
+
 ## Claude Code 연동
 
 ### 방법 1: `claude mcp add` 명령으로 등록
@@ -118,4 +124,5 @@ mbta-wiki --wiki-dir ./wiki --db ./index.db rebuild
 
 ```bash
 cargo test
+node --test ../mbta-wiki-gui/tests/app.test.js   # 화면(app.js)
 ```

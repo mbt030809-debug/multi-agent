@@ -35,33 +35,83 @@ pub const EXCLUDED_PATTERNS: [&str; 14] = [
     "*.keystore",
 ];
 
+/// "이름: 값" 의 이름 부분. JSON 이면 이름 뒤에 따옴표가 있고, 문자열 안의 JSON 이면 그 앞에 `\` 도 있음.
+const SECRET_NAME: &str = r#"(?i)((?:api[_-]?key|access[_-]?token|auth[_-]?token|token|secret|password|passwd)\\?['"]?\s*[:=]\s*"#;
+const SECRET_NAME_KO: &str = r#"((?:비밀번호|암호)\\?['"]?\s*[:=]\s*"#;
+
 struct SecretPatterns {
-    plain: Vec<Regex>,
-    group1: Vec<Regex>,
+    /// (패턴, 바꿀 글). 적힌 순서대로 적용함.
+    rules: Vec<(Regex, &'static str)>,
+    /// 따옴표 없는 `이름: 값`. 값이 true·false·null·none 이면 가리지 않음.
+    unquoted: Regex,
 }
 
+/// 폰 `scripts/mbta_wiki/raw.py` 의 `_SECRET_RES` 와 같은 기준. Rust regex 에는 lookaround 가 없어
+/// 주소의 `@` 는 함께 찾은 뒤 되돌려 쓰고, `(?!true|false|null|none)` 은 `is_plain_literal` 로 봄.
 fn secret_patterns() -> &'static SecretPatterns {
     static PATS: OnceLock<SecretPatterns> = OnceLock::new();
-    PATS.get_or_init(|| SecretPatterns {
-        plain: vec![
-            // ASCII 낱말 경계: 한글 조사가 바로 붙어도 가림
-            Regex::new(r"(?-u:\b)github_pat_[A-Za-z0-9_]{20,}(?-u:\b)").unwrap(),
-            Regex::new(r"(?-u:\b)gh[pousr]_[A-Za-z0-9]{20,}(?-u:\b)").unwrap(),
-            Regex::new(r"(?-u:\b)sk-[A-Za-z0-9_-]{16,}(?-u:\b)").unwrap(),
-            Regex::new(r"(?-u:\b)AKIA[0-9A-Z]{16}(?-u:\b)").unwrap(),
-            Regex::new(r"(?-u:\b)AIza[0-9A-Za-z_-]{20,}(?-u:\b)").unwrap(),
-            Regex::new(r"(?-u:\b)glpat-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*").unwrap(),
-            Regex::new(r"(?-u:\b)xox[a-z]-[A-Za-z0-9-]{10,}").unwrap(),
-            Regex::new(r"(?-u:\b)hf_[A-Za-z0-9]{20,}(?-u:\b)").unwrap(),
-        ],
-        group1: vec![
-            Regex::new(r"(?i)(bearer\s+)[A-Za-z0-9._\-]{16,}").unwrap(),
-            Regex::new(
-                r#"(?i)((?:api[_-]?key|access[_-]?token|auth[_-]?token|token|secret|password|passwd)\s*[:=]\s*['"]?)([^\s'",;]{6,})"#,
-            )
-            .unwrap(),
-        ],
+    PATS.get_or_init(|| {
+        const MASK: &str = "[REDACTED]";
+        const KEEP_NAME: &str = "${1}[REDACTED]";
+        let rx = |pattern: &str| Regex::new(pattern).unwrap();
+        SecretPatterns {
+            rules: vec![
+                // 여러 줄 개인 키. 끝 표시가 없으면 글 끝까지 가림
+                (
+                    rx(r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\z)"),
+                    MASK,
+                ),
+                // ASCII 낱말 경계: 한글 조사가 바로 붙어도 가림
+                (rx(r"(?-u:\b)github_pat_[A-Za-z0-9_]{20,}(?-u:\b)"), MASK),
+                (rx(r"(?-u:\b)gh[pousr]_[A-Za-z0-9]{20,}(?-u:\b)"), MASK),
+                (rx(r"(?-u:\b)sk-[A-Za-z0-9_-]{16,}(?-u:\b)"), MASK),
+                (rx(r"(?-u:\b)AKIA[0-9A-Z]{16}(?-u:\b)"), MASK),
+                (rx(r"(?-u:\b)AIza[0-9A-Za-z_-]{20,}(?-u:\b)"), MASK),
+                (rx(r"(?-u:\b)glpat-[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*"), MASK),
+                (rx(r"(?-u:\b)xox[a-z]-[A-Za-z0-9-]{10,}"), MASK),
+                (rx(r"(?-u:\b)hf_[A-Za-z0-9]{20,}(?-u:\b)"), MASK),
+                (rx(r"(?i)(bearer\s+)[A-Za-z0-9._\-]{16,}"), KEEP_NAME),
+                // JWT
+                (rx(r"(?-u:\b)eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*"), MASK),
+                // https://사용자:값@주소
+                (rx(r#"(://[^\s/:@'"<>]*:)[^\s/@'"<>]+@"#), "${1}[REDACTED]@"),
+                // 따옴표 안의 값은 쉼표도 값으로 봄. 닫는 따옴표 앞의 `\` 는 남김
+                (
+                    rx(&format!(r#"{}\\?['"])[^\s'"]{{5,}}[^\s'"\\]"#, SECRET_NAME)),
+                    KEEP_NAME,
+                ),
+                // 한글 이름은 문장에도 쓰이므로 값이 ASCII 일 때만 가림. 아래 범위는 빈칸과 따옴표를 뺀 ASCII 임
+                (
+                    rx(&format!(
+                        r#"{}\\?['"])[\x21\x23-\x26\x28-\x7E]{{5,}}[\x21\x23-\x26\x28-\x5B\x5D-\x7E]"#,
+                        SECRET_NAME_KO
+                    )),
+                    KEEP_NAME,
+                ),
+                // 따옴표가 없으면 쉼표와 `;` 도 뺌
+                (
+                    rx(&format!(
+                        r"{})[\x21\x23-\x26\x28-\x2B\x2D-\x3A\x3C-\x7E]{{6,}}",
+                        SECRET_NAME_KO
+                    )),
+                    KEEP_NAME,
+                ),
+            ],
+            unquoted: rx(&format!(r#"{})([^\s'",;]{{6,}})"#, SECRET_NAME)),
+        }
     })
+}
+
+/// `false}}` 처럼 true·false·null·none 으로 끝나는 낱말인지 (뒤에 글자가 이어지면 아님).
+fn is_plain_literal(value: &str) -> bool {
+    let word: String = value
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect();
+    matches!(
+        word.to_ascii_lowercase().as_str(),
+        "true" | "false" | "null" | "none"
+    )
 }
 
 fn heading_re() -> &'static Regex {
@@ -144,13 +194,18 @@ pub fn is_excluded(rel_path: &str) -> bool {
 pub fn redact_secrets(text: &str) -> String {
     let pats = secret_patterns();
     let mut out = text.to_string();
-    for rx in &pats.plain {
-        out = rx.replace_all(&out, "[REDACTED]").into_owned();
+    for (rx, replacement) in &pats.rules {
+        out = rx.replace_all(&out, *replacement).into_owned();
     }
-    for rx in &pats.group1 {
-        out = rx.replace_all(&out, "${1}[REDACTED]").into_owned();
-    }
-    out
+    pats.unquoted
+        .replace_all(&out, |caps: &regex::Captures| {
+            if is_plain_literal(&caps[2]) {
+                caps[0].to_string()
+            } else {
+                format!("{}[REDACTED]", &caps[1])
+            }
+        })
+        .into_owned()
 }
 
 /// Compute SHA-256 hex digest of a file (read-only).
@@ -199,7 +254,7 @@ pub fn iter_raw_files(raw_dir: &Path) -> Vec<(String, PathBuf)> {
     out
 }
 
-/// Split markdown text into `(heading, redacted_chunk_text)` pairs.
+/// Split markdown text into `(redacted_heading, redacted_chunk_text)` pairs.
 pub fn chunk_markdown(text: &str, max_chars: usize) -> Vec<(String, String)> {
     let mut heading = String::new();
     let mut buf: Vec<String> = Vec::new();
@@ -215,10 +270,12 @@ pub fn chunk_markdown(text: &str, max_chars: usize) -> Vec<(String, String)> {
         *buf_len = 0;
     };
 
-    for line in text.lines() {
+    // 나누기 전에 전체를 가림: 여러 줄에 걸친 값이 조각 경계에서 새지 않게
+    let safe = redact_secrets(text);
+    for line in safe.lines() {
         if let Some(caps) = heading_re().captures(line) {
             flush(&heading, &mut buf, &mut buf_len, &mut chunks);
-            heading = caps[2].trim().chars().take(120).collect();
+            heading = redact_secrets(caps[2].trim()).chars().take(120).collect();
             continue;
         }
         if line.trim().is_empty() {

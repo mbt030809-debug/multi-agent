@@ -573,7 +573,6 @@ dependencies = [
  "chrono",
  "clap",
  "glob-match",
- "libc",
  "pdf-extract",
  "quick-xml",
  "regex",

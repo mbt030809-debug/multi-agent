@@ -8,9 +8,9 @@
 //! - `unindexed_page` (warning): page not linked from `index.md` (when `index.md` exists)
 //! - `orphan_page` (info): page with zero inbound wiki links and zero active ontology edges
 //! - `empty_page` (info): page with no body content other than heading
+//! - `bad_encoding` (warning): page file that is not valid UTF-8
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::sync::OnceLock;
 
 use regex::Regex;
@@ -133,7 +133,15 @@ pub fn lint_wiki(store: &WikiStore, idx: &WikiIndex) -> Result<LintReport> {
     // Collect page contents once
     let mut contents: HashMap<String, String> = HashMap::with_capacity(entries.len());
     for (name, path) in &entries {
-        if let Ok(text) = fs::read_to_string(path) {
+        if let Ok((text, bad)) = store::read_page(path) {
+            if bad {
+                issues.push(LintIssue {
+                    kind: "bad_encoding".to_string(),
+                    severity: LintSeverity::Warning,
+                    page: name.clone(),
+                    message: "UTF-8 이 아닌 파일입니다. 원본을 UTF-8 로 다시 저장하세요".to_string(),
+                });
+            }
             contents.insert(name.clone(), text);
         }
     }

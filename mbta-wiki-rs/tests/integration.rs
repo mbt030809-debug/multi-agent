@@ -7,6 +7,7 @@ use tempfile::TempDir;
 
 use mbta_wiki_rs::index::WikiIndex;
 use mbta_wiki_rs::lint::{self, LintSeverity};
+use mbta_wiki_rs::mcp::WikiContext;
 use mbta_wiki_rs::ontology::{self, Relation};
 use mbta_wiki_rs::raw;
 use mbta_wiki_rs::router;
@@ -223,6 +224,135 @@ fn test_router_three_branches() {
         router::route(&st, &idx, "8080", "rag"),
         router::ROUTE_WIKI_THEN_RAG
     );
+}
+
+#[test]
+fn router_matches_phone_search_rules() {
+    let (_tmp, st, idx, raw_dir) = setup_env();
+    st.record("projects/Gateway", "위키 서버는 포트 8080을 연다", "a.md", "", None)
+        .unwrap();
+    st.write_page("concepts/본문", "# concepts/본문\n\n자판높이 설명은 본문에만 있다.", false, "")
+        .unwrap();
+    fs::write(
+        raw_dir.join("gateway-notes.md"),
+        format!("# Notes\n{} 카나리배포 절차를 적는다.\n", "앞글 ".repeat(120)),
+    )
+    .unwrap();
+    let search = |q: &str| router::routed_search(&st, &idx, Some(&raw_dir), q, 10, "auto");
+
+    // 3글자 + 조사
+    let r = search("위키를");
+    assert!(r.hits.iter().any(|h| h.page == "projects/Gateway"), "{}", r.text);
+    // 조사를 뗀 뒤 본문에서도 찾음
+    let r = search("자판높이를");
+    assert!(r.hits.iter().any(|h| h.page == "concepts/본문"), "{}", r.text);
+    // 페이지 이름 + 원문에만 있는 낱말. 찾은 낱말이 240자 뒤에 있어도 보임
+    let r = search("gateway 카나리배포");
+    assert_eq!(r.route, router::ROUTE_WIKI_ONLY);
+    assert!(r.raw_hits.iter().any(|h| h.snippet.contains("카나리배포")), "{}", r.text);
+    // 모두 위키에 있는 낱말이면 원문을 찾지 않음
+    assert!(search("위키 8080").raw_hits.is_empty());
+}
+
+#[test]
+fn ended_relations_are_not_shown_as_current() {
+    let (_tmp, st, idx, raw_dir) = setup_env();
+    st.record("concepts/Old", "옛 규칙", "s", "", None).unwrap();
+    st.record("concepts/New", "새 규칙", "s", "", None).unwrap();
+    let rel = |target: &str| Relation {
+        predicate: "depends_on".into(),
+        target: target.into(),
+    };
+    st.record("projects/App", "옛 규칙에 기댄다", "s", "", Some(&rel("concepts/Old")))
+        .unwrap();
+    st.record("projects/App", "새 규칙에 기댄다", "s", "f1", Some(&rel("concepts/New")))
+        .unwrap();
+    let r = router::routed_search(&st, &idx, Some(&raw_dir), "App 의존 관계", 10, "ontology");
+    let line = r.text.lines().find(|l| l.starts_with("관계: ")).unwrap();
+    assert!(line.contains("projects/App --depends_on--> concepts/New"), "{}", line);
+    assert!(!line.contains("concepts/Old"), "{}", line);
+    assert!(r.edges.iter().any(|e| e.status == "ended"));
+}
+
+#[test]
+fn every_program_shares_one_lock_and_no_fact_is_lost() {
+    let tmp = TempDir::new().unwrap();
+    let wiki_dir = tmp.path().join("wiki");
+    let ctx = WikiContext::new(wiki_dir.clone(), tmp.path().join("db/index.db"), None);
+    let gui = WikiStore::new(&wiki_dir, wiki_dir.join(".wiki.lock"));
+    assert_eq!(ctx.store.lock_file, gui.lock_file);
+    assert_eq!(WikiStore::default_lock_file(&wiki_dir), gui.lock_file);
+
+    std::thread::scope(|s| {
+        for (label, st) in [("mcp", ctx.store.clone()), ("gui", gui)] {
+            s.spawn(move || {
+                for i in 0..50 {
+                    st.record("projects/Shared", &format!("{} 사실 {}", label, i), "시험", "", None)
+                        .unwrap();
+                }
+            });
+        }
+    });
+    let facts = store::parse_file_facts(&wiki_dir.join("projects/Shared.md")).unwrap();
+    assert_eq!(facts.len(), 100);
+    let ids: std::collections::HashSet<u64> = facts.iter().map(|f| f.id_num).collect();
+    assert_eq!(ids.len(), 100);
+}
+
+#[test]
+fn index_entries_go_into_their_section() {
+    let (_tmp, st, _idx, _raw_dir) = setup_env();
+    let index = st.wiki_dir.join("index.md");
+    let record = |page: &str| {
+        st.record(page, "사실", "시험", "", None).unwrap();
+    };
+
+    fs::write(
+        &index,
+        "# 목차\n\n## 프로젝트 (앱)\n- [[projects/Old]] — 옛 앱\n\n## 공통 개념·규칙\n- [[concepts/Old]] — 옛 규칙\n\n## 백업 원본\n- [[backup]] — 원본",
+    )
+    .unwrap();
+    record("projects/New");
+    record("concepts/New");
+    record("메모");
+    // 폰 store.py 의 _index_insert 에 같은 입력을 넣은 결과
+    assert_eq!(
+        fs::read_to_string(&index).unwrap(),
+        "# 목차\n\n## 프로젝트 (앱)\n- [[projects/Old]] — 옛 앱\n- [[projects/New]] — 사실\n\n## 공통 개념·규칙\n- [[concepts/Old]] — 옛 규칙\n- [[concepts/New]] — 사실\n\n## 백업 원본\n- [[backup]] — 원본\n\n## 기타\n- [[메모]] — 사실\n"
+    );
+
+    fs::write(&index, "# Index\n").unwrap();
+    record("concepts/Solo");
+    assert_eq!(
+        fs::read_to_string(&index).unwrap(),
+        "# Index\n\n## 공통 개념\n- [[concepts/Solo]] — 사실\n"
+    );
+}
+
+#[test]
+fn non_utf8_page_is_readable_reported_and_never_overwritten() {
+    let (_tmp, st, idx, _raw_dir) = setup_env();
+    let path = st.wiki_dir.join("legacy.md");
+    let mut bytes = b"# legacy\n\nport 8080 is used here\n".to_vec();
+    bytes.extend_from_slice(b"\xc7\xd1\xb1\xdb\n"); // CP949 "한글"
+    bytes.extend_from_slice("- [f1] gateway fact | 출처: src | 2026-12-01~\n".as_bytes());
+    fs::write(&path, &bytes).unwrap();
+
+    let text = st.read("legacy");
+    assert!(text.starts_with("[경고] legacy.md 는 UTF-8 이 아닙니다"), "{}", text);
+    assert!(text.contains("port 8080"));
+    assert!(st.exact_hits("8080", 5).iter().any(|h| h.page == "legacy"));
+    assert_eq!(idx.search(&st, "gateway", 5).unwrap().len(), 1);
+    let report = lint::lint_wiki(&st, &idx).unwrap();
+    assert!(report
+        .issues
+        .iter()
+        .any(|i| i.kind == "bad_encoding" && i.page == "legacy"));
+
+    assert!(st.write_page("legacy", "새 본문", false, "").is_err());
+    assert!(st.write_page("legacy", "덧붙임", true, "").is_err());
+    assert!(st.record("legacy", "사실", "시험", "", None).is_err());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
 }
 
 #[test]

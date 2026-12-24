@@ -55,6 +55,10 @@ jobs:
       - name: Run Rust tests
         run: cargo test
 
+      - name: Run UI tests (app.js)
+        if: matrix.label == 'linux-x86_64'
+        run: node --test ../mbta-wiki-gui/tests/app.test.js
+
       - name: Build release CLI/MCP binary
         run: cargo build --release
 

@@ -25,11 +25,7 @@ pub struct WikiContext {
 
 impl WikiContext {
     pub fn new(wiki_dir: PathBuf, db_path: PathBuf, raw_dir: Option<PathBuf>) -> Self {
-        let lock_file = db_path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(|p| p.join("wiki.lock"))
-            .unwrap_or_else(|| std::env::temp_dir().join("mbta-wiki.lock"));
+        let lock_file = WikiStore::default_lock_file(&wiki_dir);
         let effective_raw = raw_dir.or_else(|| raw::default_raw_dir(&wiki_dir));
         Self {
             store: WikiStore::new(wiki_dir, lock_file),
@@ -166,7 +162,7 @@ pub fn tools_list() -> Value {
         },
         {
             "name": "wiki_lint",
-            "description": "위키 전체 정합성을 점검한다(중복 사실 ID, 깨진 대체 참조, 깨진 위키링크, 미해결 온톨로지 엣지, index.md 누락, 고아 페이지, 빈 페이지).",
+            "description": "위키 전체 정합성을 점검한다(중복 사실 ID, 깨진 대체 참조, 깨진 위키링크, 미해결 온톨로지 엣지, index.md 누락, 고아 페이지, 빈 페이지, UTF-8 이 아닌 페이지).",
             "inputSchema": {
                 "type": "object",
                 "properties": {}
