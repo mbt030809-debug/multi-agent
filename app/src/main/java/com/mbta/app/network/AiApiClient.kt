@@ -46,7 +46,9 @@ data class AiReply(
     /** 브리지가 알려준 실제 사용 모델 (선택 모델과 다른지 비교용) */
     val servedModel: String = "",
     /** 브리지가 알려준 CLI 대화 ID (새로고침·재개용) */
-    val cliSessionId: String = ""
+    val cliSessionId: String = "",
+    /** 앱이 다시 시작되기 전에 끝난 답을 기록에서 가져옴 */
+    val recovered: Boolean = false
 )
 
 object AiApiClient {
@@ -627,7 +629,8 @@ object AiApiClient {
                 inputTokens = directRes.inputTokens.toLong(),
                 outputTokens = directRes.outputTokens.toLong(),
                 servedModel = directRes.servedModel,
-                cliSessionId = directRes.cliSessionId
+                cliSessionId = directRes.cliSessionId,
+                recovered = directRes.recovered
             )
         }
         val payload = buildJsonObject {
