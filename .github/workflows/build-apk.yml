@@ -53,6 +53,8 @@ jobs:
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
+          # 커밋 메시지는 바깥에서 온 글이므로 run 안에 직접 넣지 않고 변수로만 씀
+          RELEASE_NOTES: ${{ github.event.head_commit.message }}
         run: |
           VERSION=$(grep -oE 'versionName\s*=\s*"[^"]+"' app/build.gradle.kts | sed -E 's/.*"([^"]+)"/\1/')
           APK_NAME="MbtA-v${VERSION}.apk"
@@ -60,5 +62,5 @@ jobs:
           if gh release view "v${VERSION}" >/dev/null 2>&1; then
             gh release upload "v${VERSION}" "$APK_NAME" --clobber
           else
-            gh release create "v${VERSION}" "$APK_NAME" --title "MbtA v${VERSION}" --notes "${{ github.event.head_commit.message }}" --latest
+            gh release create "v${VERSION}" "$APK_NAME" --title "MbtA v${VERSION}" --notes "$RELEASE_NOTES" --latest
           fi

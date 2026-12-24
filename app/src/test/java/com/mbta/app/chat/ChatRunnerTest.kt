@@ -846,6 +846,70 @@ class ChatRunnerTest {
     }
 
     @Test
+    fun queuedOrchFlagsSurviveSaveAndRestart() = runBlocking {
+        val folder = AgentSession(id = "s", projectId = "p", title = "t", connectionId = api.id, isFolderMain = true)
+        val f = Fixture(this, api, initial = folder)
+        val got = mutableListOf<String>()
+        val entry = object : com.mbta.app.chat.v2.OrchV2Entry {
+            override fun accepts(session: AgentSession): Boolean = session.isFolderMain
+            override fun submit(session: AgentSession, conn: AiConnection, textRaw: String) { got += textRaw }
+        }
+        f.env.v2 = entry
+        f.runner.sendDirect(f.session, api, "일반 질문")
+        until { f.direct.replies.size == 1 }
+        f.runner.send(f.session, api, "오케 글")
+        f.runner.sendDirect(f.session, api, "일반 글")
+        assertEquals(listOf("오케 글", "일반 글"), f.session.queuedPrompts)
+        assertEquals(listOf(true, false), f.session.queuedOrchFlags)
+
+        // 저장한 글자를 다시 읽어 새 상태로 시작 (앱 재시작)
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val saved = json.encodeToString(AgentSession.serializer(), f.session.copy(messages = emptyList()))
+        f.state.activeJobs.remove("s")?.cancel()
+        val g = Fixture(this, api, initial = json.decodeFromString(AgentSession.serializer(), saved))
+        g.env.v2 = entry
+        g.state.queuedPromptsMap["s"] = g.session.queuedPrompts
+        g.runner.drainRestoredQueues()
+        assertEquals(listOf("오케 글"), got)
+        assertEquals(listOf("일반 글"), g.session.queuedPrompts)
+        assertEquals(listOf(false), g.session.queuedOrchFlags)
+        assertTrue(g.direct.replies.isEmpty())
+
+        g.runner.sendQueuedIfSettled("s")
+        until { g.direct.replies.size == 1 }
+        assertEquals("일반 글", g.direct.requests[0].prompt)
+        assertEquals(listOf("오케 글"), got)
+        assertEquals(emptyList<Boolean>(), g.session.queuedOrchFlags)
+        g.direct.replies[0].complete(AgentReply("답"))
+        until { g.state.sendingMap["s"] == false }
+    }
+
+    @Test
+    fun queueSavedWithoutOrchFlagsIsReadAsDirect() = runBlocking {
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val old = """{"id":"s","projectId":"p","title":"t","connectionId":"${api.id}","isFolderMain":true,"queuedPrompts":["옛 글","둘째"]}"""
+        val f = Fixture(this, api, initial = json.decodeFromString(AgentSession.serializer(), old))
+        f.env.v2 = object : com.mbta.app.chat.v2.OrchV2Entry {
+            override fun accepts(session: AgentSession): Boolean = true
+            override fun submit(session: AgentSession, conn: AiConnection, textRaw: String) = error("호출되면 안 됨")
+        }
+        assertEquals(emptyList<Boolean>(), f.session.queuedOrchFlags)
+        f.runner.drainRestoredQueues()
+        until { f.direct.replies.size == 1 }
+        assertEquals("옛 글", f.direct.requests[0].prompt)
+        assertEquals(listOf(false), f.session.queuedOrchFlags)
+        // 표시가 글보다 길거나 짧아도 글 수에 맞춤
+        f.runner.setQueue("s", listOf("가"), listOf(false, true))
+        assertEquals(listOf(false), f.session.queuedOrchFlags)
+        f.runner.setQueue("s", listOf("가", "나"), listOf(false))
+        assertEquals(listOf(false, false), f.session.queuedOrchFlags)
+        f.runner.setQueue("s", emptyList())
+        assertEquals(emptyList<Boolean>(), f.session.queuedOrchFlags)
+        f.direct.replies[0].complete(AgentReply("답"))
+        until { f.state.sendingMap["s"] == false }
+    }
+
+    @Test
     fun slashCommandSkipsProjectContext() = runBlocking {
         val f = Fixture(this, agy)
         f.env.contextOn = true

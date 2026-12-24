@@ -79,6 +79,8 @@ data class AgentSession(
     val pendingRequestId: String = "",
     /** 응답 중 쌓인 대기열 명령. 앱을 꺼도 유지되도록 세션과 함께 디스크에 저장 */
     val queuedPrompts: List<String> = emptyList(),
+    /** [queuedPrompts] 각 항목이 오케 보내기(true)인지 일반 보내기(false)인지. 예전 저장분은 비어 있고, 모자란 만큼 일반으로 봄 */
+    val queuedOrchFlags: List<Boolean> = emptyList(),
     /** 좌측 핀 고정 순서 (0이면 미고정, >0이면 고정 시각 ms — 오름차순으로 유저가 고정한 순서 유지) */
     val pinnedOrder: Long = 0L,
     /** 세션의 역할(예: UI 수정, 백엔드). 자동 요약되거나 유저가 직접 지정한다 */

@@ -158,58 +158,64 @@ internal object AgyStreamParser {
         }
     }
 
+    /** 기록의 `USER_INPUT` 이 보낸 글과 맞는 정도. [TRUNCATED] 는 가운데가 잘려 그 부분을 확인하지 못한 것 */
+    enum class PromptMatch { NONE, TRUNCATED, EXACT }
+
     /**
-     * 새로 추가된 `transcript.jsonl` 줄들에 [prompt] 와 일치하는 `USER_INPUT` 이 있는지 판정한다.
-     * 여러 `agy` 세션·오케 워커가 같은 시스템 프롬프트(앞부분)와 보고 형식(뒷부분)을 공유하며 동시에 실행돼도
-     * 중간 본문까지 검증해 이번 턴의 대화 ID 만 정확히 식별한다.
+     * 새로 추가된 기록 줄([lines])에 [prompt] 와 같은 `USER_INPUT` 이 있는지 판정한다.
+     * 오케 워커끼리는 공통 지시·메모리·보고 형식이 같고 작업 내용만 다르므로, 일부만 비교하지 않고 글 전체를 비교한다.
      */
-    fun matchesUserPrompt(lines: List<String>, prompt: String): Boolean {
+    fun matchPrompt(lines: List<String>, prompt: String): PromptMatch {
         val target = normalizePrompt(prompt)
-        if (target.isEmpty()) return false
-        val head = target.take(120)
-        val midStart = ((target.length - 120) / 2).coerceAtLeast(0)
-        val mid = if (target.length > 240) target.substring(midStart, (midStart + 120).coerceAtMost(target.length)) else ""
-        val tail = if (target.length > 120) target.takeLast(80) else ""
+        if (target.isEmpty()) return PromptMatch.NONE
+        var best = PromptMatch.NONE
         for (raw in lines) {
             val trimmed = raw.trim()
             if (!trimmed.startsWith("{")) continue
             val obj = runCatching { Json.parseToJsonElement(trimmed) as? JsonObject }.getOrNull() ?: continue
             if (obj.str("type") != "USER_INPUT") continue
             val content = obj.str("content").replace("\r\n", "\n")
-            val rawBody = USER_REQUEST_REGEX.find(content)?.groupValues?.get(1) ?: content
-            val body = normalizePrompt(rawBody)
-            if (body == target) return true
-            // compact transcript.jsonl 은 긴 USER_INPUT 중간을 `<truncated N bytes>` 로 생략한다.
-            // 앞·뒤 본문 경계와 복원 UTF-8 바이트 길이를 함께 대조해 정확히 일치하는 대화만 인정한다.
-            val truncMatch = TRUNCATED_BYTES_REGEX.find(body)
-            if (truncMatch != null && head.length >= 24) {
-                val truncBytes = truncMatch.groupValues[1].toIntOrNull() ?: 0
-                val pre = body.substring(0, truncMatch.range.first).trimEnd()
-                val suf = body.substring(truncMatch.range.last + 1).trimStart()
-                val preEdge = if (pre.length > 48) pre.takeLast(48) else ""
-                val sufEdge = if (suf.length > 48) suf.take(48) else ""
-                val tailProbe = if (target.length > 80) target.takeLast(80) else target
-                if (pre.contains(head) &&
-                    suf.contains(tailProbe) &&
-                    (preEdge.isEmpty() || target.contains(preEdge)) &&
-                    (sufEdge.isEmpty() || target.contains(sufEdge))
-                ) {
-                    val estUtf8 = pre.toByteArray(Charsets.UTF_8).size + truncBytes + suf.toByteArray(Charsets.UTF_8).size
-                    val targetUtf8 = target.toByteArray(Charsets.UTF_8).size
-                    if (kotlin.math.abs(estUtf8 - targetUtf8) <= maxOf(512, targetUtf8 / 5)) return true
-                }
-            }
-            // 긴 프롬프트에 위키 안내 등이 앞뒤로 덧붙을 수 있으므로 앞·중간·뒤 3지점이 모두 맞을 때만 일치로 인정
-            if (head.length >= 24 &&
-                body.contains(head) &&
-                (mid.isEmpty() || body.contains(mid)) &&
-                (tail.isEmpty() || body.contains(tail))
-            ) {
-                val ratioDiff = kotlin.math.abs(body.length - target.length)
-                if (ratioDiff <= maxOf(400, target.length / 4)) return true
-            }
+            val body = USER_REQUEST_REGEX.find(content)?.groupValues?.get(1) ?: content
+            if (normalizePrompt(body) == target) return PromptMatch.EXACT
+            if (matchesTruncated(body, prompt.replace("\r\n", "\n").trim())) best = PromptMatch.TRUNCATED
         }
-        return false
+        return best
+    }
+
+    /**
+     * compact `transcript.jsonl` 은 긴 글의 가운데를 `<truncated N bytes>` 줄로 바꾼다.
+     * 남은 앞·뒤가 [prompt] 의 처음·끝과 같고, 잘린 바이트까지 더한 길이도 같아야 맞는 것으로 본다.
+     */
+    private fun matchesTruncated(body: String, prompt: String): Boolean = TRUNCATED_BYTES_REGEX.findAll(body).any { mark ->
+        val cut = mark.groupValues[1].toLongOrNull() ?: return@any false
+        // 표시 앞뒤의 줄바꿈 하나씩은 agy 가 넣은 것
+        val pre = body.substring(0, mark.range.first).removeSuffix("\n")
+        val suf = body.substring(mark.range.last + 1).removePrefix("\n")
+        if (pre.isBlank() || suf.isBlank() || !prompt.startsWith(pre) || !prompt.endsWith(suf)) return@any false
+        val recorded = pre.toByteArray(Charsets.UTF_8).size + cut + suf.toByteArray(Charsets.UTF_8).size
+        kotlin.math.abs(recorded - prompt.toByteArray(Charsets.UTF_8).size) <= 2
+    }
+
+    fun matchesUserPrompt(lines: List<String>, prompt: String): Boolean = matchPrompt(lines, prompt) != PromptMatch.NONE
+
+    /** 기록에서 서로 구별할 수 없는 글인지 */
+    fun isSamePrompt(a: String, b: String): Boolean = normalizePrompt(a) == normalizePrompt(b)
+
+    /**
+     * [candidates](대화 ID, 새로 추가된 줄) 중 [prompt] 를 받은 대화를 고른다. 똑같은 글이 먼저이고, 잘린 기록은 그런 것이 없을 때만 쓴다.
+     * 맞는 후보가 둘 이상이거나, 잘린 기록이 아직 대화를 못 찾은 다른 세션의 글([othersAwaiting])과도 맞으면
+     * 정할 수 없으므로 null (다른 작업의 답을 가져오지 않고 더 기다림)
+     */
+    fun pickConversation(
+        candidates: List<Pair<String, List<String>>>,
+        prompt: String,
+        othersAwaiting: Collection<String>
+    ): String? {
+        val matched = candidates.map { it to matchPrompt(it.second, prompt) }
+        val exact = matched.filter { it.second == PromptMatch.EXACT }
+        if (exact.isNotEmpty()) return exact.singleOrNull()?.first?.first
+        val (id, lines) = matched.singleOrNull { it.second == PromptMatch.TRUNCATED }?.first ?: return null
+        return id.takeIf { othersAwaiting.none { matchesUserPrompt(lines, it) } }
     }
 
     private fun normalizePrompt(raw: String): String =

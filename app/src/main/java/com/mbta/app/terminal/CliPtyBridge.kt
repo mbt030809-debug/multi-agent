@@ -75,6 +75,8 @@ object CliPtyBridge {
     private val progressMap = ConcurrentHashMap<String, CopyOnWriteArrayList<String>>()
     private val bootLocks = ConcurrentHashMap<String, Mutex>()
     private val agyClaimLock = Any()
+    /** 글을 보냈지만 어느 대화에 기록됐는지 아직 모르는 `agy` 세션 → 보낸 글 ([agyClaimLock] 안에서 넣음) */
+    private val agyAwaiting = ConcurrentHashMap<String, String>()
     private val cancels = TurnCancels()
 
     private const val PREFS = "mbta_cli_sessions"
@@ -211,7 +213,7 @@ object CliPtyBridge {
 
     /**
      * 전송 직전 스냅샷 대비 새로 쓰인 `agy` `transcript.jsonl` 중 [prompt] 와 일치하는
-     * `USER_INPUT` 을 가진 대화를 찾는다. 다른 세션이 이미 점유한 대화 ID 는 제외한다.
+     * `USER_INPUT` 을 가진 대화를 찾는다. 다른 세션이 이미 점유한 대화 ID 는 제외하고, 하나로 정할 수 없으면 null.
      */
     private fun detectAgyConversationForPrompt(
         sessionId: String,
@@ -233,15 +235,32 @@ object CliPtyBridge {
                 val len = f.length()
                 if (len > prev) Triple(dir.name, f, prev) else null
             }
-            ?.sortedByDescending { it.second.lastModified() }
             .orEmpty()
-        for ((convId, f, prev) in candidates) {
-            val added = linesAfter(f, prev)
-            if (AgyStreamParser.matchesUserPrompt(added, prompt)) {
-                return Triple(convId, f, prev)
+        val picked = AgyStreamParser.pickConversation(
+            candidates.map { (convId, f, prev) -> convId to linesAfter(f, prev) },
+            prompt,
+            agyAwaiting.filterKeys { it != sessionId }.values
+        ) ?: return null
+        return candidates.first { it.first == picked }
+    }
+
+    /**
+     * 같은 글을 보낸 다른 `agy` 세션이 자기 대화를 찾을 때까지 기다린 뒤 [prompt] 를 등록한다.
+     * 같은 글 둘이 함께 기록되면 어느 것이 자기 대화인지 구별할 수 없음. 시간 안에 못 하거나 취소되면 false
+     */
+    private suspend fun reserveAgyPrompt(sessionId: String, prompt: String, cancelled: () -> Boolean): Boolean {
+        val deadline = System.currentTimeMillis() + AGY_NEW_CONV_WAIT_MS
+        while (!cancelled()) {
+            val reserved = synchronized(agyClaimLock) {
+                val free = agyAwaiting.none { it.key != sessionId && AgyStreamParser.isSamePrompt(it.value, prompt) }
+                if (free) agyAwaiting[sessionId] = prompt
+                free
             }
+            if (reserved) return true
+            if (System.currentTimeMillis() >= deadline) return false
+            delay(250)
         }
-        return null
+        return false
     }
 
     /** 저장된 Antigravity (대화 ID, 작업 폴더) */
@@ -793,6 +812,15 @@ object CliPtyBridge {
                     managed.cliSessionId = resume.cliSessionId.removePrefix("agy:")
                 }
                 val usesRecord = usesTranscript(managed.kind)
+                // 슬래시 명령은 기록에 글이 남지 않을 수 있어 등록하지 않음
+                if (resume == null && managed.kind == "agy" && !trimmedPrompt.startsWith("/") &&
+                    !reserveAgyPrompt(sessionId, trimmedPrompt, ::cancelled)
+                ) {
+                    if (cancelled()) return@withLock cancelledResult
+                    return@withLock DirectCliClient.CliResult(
+                        error = "다른 Antigravity 세션이 같은 글을 처리하는 중이라 보내지 않았습니다. 잠시 뒤 다시 보내 주세요."
+                    )
+                }
                 val agyPreLengths = if (resume == null && managed.kind == "agy") snapshotAgyTranscripts() else emptyMap()
                 var offset = resume?.offset ?: transcriptFileFor(managed.kind, managed.cliSessionId)?.length() ?: 0L
                 val isSlash = trimmedPrompt.startsWith("/")
@@ -929,12 +957,14 @@ object CliPtyBridge {
                                 turn = AgyStreamParser.parseTranscriptTurn(added)
                                 if (waitsBackground) background = AgyStreamParser.backgroundState(added)
                                 hasRecords = hasRecords || AgyStreamParser.hasMessage(added)
+                                if (hasRecords) agyAwaiting.remove(sessionId)
                             }
                         }
                         if (!hasRecords && resume == null) {
                             val detected = synchronized(agyClaimLock) {
                                 detectAgyConversationForPrompt(sessionId, agyPreLengths, trimmedPrompt)?.also { (convId, _, _) ->
                                     managed.cliSessionId = convId
+                                    agyAwaiting.remove(sessionId)
                                 }
                             }
                             if (detected != null) {
@@ -1148,6 +1178,7 @@ object CliPtyBridge {
                 }
                 DirectCliClient.CliResult(text = reply.ifBlank { "(TUI 응답을 확인했습니다.)" }, cliSessionId = reportedId)
             } finally {
+                agyAwaiting.remove(sessionId)
                 managed.busy = false
                 progressMap.remove(sessionId)
                 questionMap.remove(sessionId)

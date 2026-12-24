@@ -2,6 +2,7 @@ package com.mbta.app.terminal
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -252,6 +253,62 @@ class AgyStreamParserTest {
 
         assertTrue(AgyStreamParser.matchesUserPrompt(t3Transcript, promptT3))
         assertFalse(AgyStreamParser.matchesUserPrompt(t3Transcript, promptT1))
+    }
+
+    private fun userInput(content: String) =
+        listOf("""{"step_index":0,"type":"USER_INPUT","status":"DONE","content":${org.json.JSONObject.quote("<USER_REQUEST>\n$content\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n시각\n</ADDITIONAL_METADATA>")}}""")
+
+    /** agy 가 compact 기록에 남기는 모양: 앞·뒤 [keep] 자와 잘린 바이트 수 */
+    private fun truncated(prompt: String, keep: Int = 1000): List<String> {
+        val cut = prompt.substring(keep, prompt.length - keep).toByteArray(Charsets.UTF_8).size
+        return userInput("${prompt.take(keep)}\n<truncated $cut bytes>\n${prompt.takeLast(keep)}")
+    }
+
+    /** 공통 지시·메모리·보고 형식이 길고 작업 내용만 다른 오케 워커 지시문 */
+    private fun workerPrompt(task: String) =
+        "너는 오케 v2 워커다. 맡은 작업 폴더와 scope 안에서 맡은 일만 한다. ".repeat(30) +
+            "\n\n[작업] $task\n\n[메모리]\n" + "이전 결정과 진행 순서를 적은 공통 메모리 줄이다. ".repeat(400) +
+            "\n\n[보고 형식]\n" + "보고 JSON 객체 하나만 출력한다. ".repeat(60)
+
+    private val workerTasks = listOf("tests 폴더 테스트 종류 정리", "docs 폴더 파일·역할 정리", "app 폴더의 오류 문구를 모아 표로 정리")
+
+    @Test
+    fun matchesUserPrompt_작업_내용만_다른_긴_글_3개는_서로_일치하지_않는다() {
+        val prompts = workerTasks.map(::workerPrompt)
+        for (recorded in prompts) for (sent in prompts) {
+            assertEquals(recorded == sent, AgyStreamParser.matchesUserPrompt(userInput(recorded), sent))
+            assertEquals(recorded == sent, AgyStreamParser.matchesUserPrompt(truncated(recorded), sent))
+        }
+        assertEquals(AgyStreamParser.PromptMatch.EXACT, AgyStreamParser.matchPrompt(userInput(prompts[0]), prompts[0]))
+        assertEquals(AgyStreamParser.PromptMatch.TRUNCATED, AgyStreamParser.matchPrompt(truncated(prompts[0]), prompts[0]))
+    }
+
+    @Test
+    fun pickConversation_병렬_워커는_자기_글이_기록된_대화만_고른다() {
+        val (a, b, c) = workerTasks.map(::workerPrompt)
+        val all = listOf("conv-b" to userInput(b), "conv-c" to userInput(c), "conv-a" to userInput(a))
+        assertEquals("conv-a", AgyStreamParser.pickConversation(all, a, listOf(b, c)))
+        assertEquals("conv-b", AgyStreamParser.pickConversation(all, b, listOf(a, c)))
+        assertEquals("conv-c", AgyStreamParser.pickConversation(all, c, listOf(a, b)))
+        // 자기 기록이 아직 없으면 후보가 하나여도 가져오지 않음
+        assertNull(AgyStreamParser.pickConversation(listOf("conv-b" to userInput(b)), a, listOf(b)))
+        assertNull(AgyStreamParser.pickConversation(listOf("conv-b" to truncated(b)), a, listOf(b)))
+        // 똑같은 글이 두 대화에 있으면 정할 수 없음
+        assertNull(AgyStreamParser.pickConversation(listOf("1" to userInput(a), "2" to userInput(a)), a, emptyList()))
+    }
+
+    @Test
+    fun pickConversation_잘린_기록은_다른_작업과_구별될_때만_쓴다() {
+        // 바이트 길이까지 같아 잘린 기록만으로는 구별할 수 없는 두 글
+        val a = workerPrompt("가 폴더 정리")
+        val b = workerPrompt("나 폴더 정리")
+        val cutB = listOf("conv-b" to truncated(b))
+        assertNull(AgyStreamParser.pickConversation(cutB, a, listOf(b)))
+        assertNull(AgyStreamParser.pickConversation(cutB + ("conv-a" to truncated(a)), a, emptyList()))
+        // 전체 기록이 있으면 그것을 고름
+        assertEquals("conv-a", AgyStreamParser.pickConversation(cutB + ("conv-a" to userInput(a)), a, listOf(b)))
+        // 헷갈릴 다른 세션이 없으면 잘린 기록도 씀
+        assertEquals("conv-b", AgyStreamParser.pickConversation(cutB, b, listOf(workerPrompt("다른 길이의 작업 내용"))))
     }
 
     @Test

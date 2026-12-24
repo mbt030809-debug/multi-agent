@@ -200,7 +200,9 @@ class ChatRunner(
         state.queuedPromptsMap[sessionId] ?: repo.sessions.find { it.id == sessionId }?.queuedPrompts.orEmpty()
 
     private fun queueFlagsOf(sessionId: String, size: Int): List<Boolean> {
-        val raw = state.queuedOrchFlags[sessionId].orEmpty()
+        // 앱을 다시 켠 뒤에는 메모리에 없으므로 세션에 저장한 표시를 읽음
+        val raw = state.queuedOrchFlags[sessionId]
+            ?: repo.sessions.find { it.id == sessionId }?.queuedOrchFlags.orEmpty()
         return when {
             raw.size == size -> raw
             raw.size > size -> raw.take(size)
@@ -208,25 +210,26 @@ class ChatRunner(
         }
     }
 
-    fun setQueue(sessionId: String, items: List<String>) {
+    /** 대기 글과 오케 표시([orchFlags])를 메모리와 세션에 함께 씀. 표시가 모자라면 일반 보내기로 채우고 남으면 버림 */
+    fun setQueue(sessionId: String, items: List<String>, orchFlags: List<Boolean> = queueFlagsOf(sessionId, items.size)) {
+        val flags = List(items.size) { orchFlags.getOrElse(it) { false } }
         if (items.isEmpty()) {
             state.queuedPromptsMap.remove(sessionId)
             state.queuedOrchFlags.remove(sessionId)
         } else {
             state.queuedPromptsMap[sessionId] = items
-            if (state.queuedOrchFlags[sessionId]?.size != items.size) {
-                state.queuedOrchFlags[sessionId] = queueFlagsOf(sessionId, items.size)
-            }
+            state.queuedOrchFlags[sessionId] = flags
         }
-        repo.updateSession(sessionId) { if (it.queuedPrompts == items) it else it.copy(queuedPrompts = items) }
+        repo.updateSession(sessionId) {
+            if (it.queuedPrompts == items && it.queuedOrchFlags == flags) it else it.copy(queuedPrompts = items, queuedOrchFlags = flags)
+        }
     }
 
     fun removeQueued(sessionId: String, idx: Int) {
         val cur = queueOf(sessionId)
         if (idx !in cur.indices) return
         val flags = queueFlagsOf(sessionId, cur.size)
-        state.queuedOrchFlags[sessionId] = flags.filterIndexed { i, _ -> i != idx }
-        setQueue(sessionId, cur.filterIndexed { i, _ -> i != idx })
+        setQueue(sessionId, cur.filterIndexed { i, _ -> i != idx }, flags.filterIndexed { i, _ -> i != idx })
     }
 
     /** 답에 한도가 실려 있으면 그 값, 없으면(웹·브리지·이어받기) 앱이 조회해 둔 연결별 남은 한도가 0% 인지 */
@@ -244,15 +247,13 @@ class ChatRunner(
     private fun hold(sessionId: String, textRaw: String, forOrch: Boolean = false) {
         val cur = queueOf(sessionId)
         val flags = queueFlagsOf(sessionId, cur.size)
-        state.queuedOrchFlags[sessionId] = flags + forOrch
-        setQueue(sessionId, cur + textRaw.trim())
+        setQueue(sessionId, cur + textRaw.trim(), flags + forOrch)
     }
 
     private fun prependQueue(sessionId: String, textRaw: String, forOrch: Boolean = false) {
         val cur = queueOf(sessionId)
         val flags = queueFlagsOf(sessionId, cur.size)
-        state.queuedOrchFlags[sessionId] = listOf(forOrch) + flags
-        setQueue(sessionId, listOf(textRaw.trim()) + cur)
+        setQueue(sessionId, listOf(textRaw.trim()) + cur, listOf(forOrch) + flags)
     }
 
     private fun notify(sessionId: String, n: AnswerNotice) =
@@ -874,8 +875,7 @@ class ChatRunner(
         val next = q.firstOrNull() ?: return
         val flags = queueFlagsOf(sessionId, q.size)
         val nextForOrch = flags.firstOrNull() == true
-        state.queuedOrchFlags[sessionId] = flags.drop(1)
-        setQueue(sessionId, q.drop(1))
+        setQueue(sessionId, q.drop(1), flags.drop(1))
         val latest = repo.sessions.find { it.id == sessionId } ?: return
         sendInternal(latest, selectedConn(sessionId, conn), next, afterQueue = false, directMain = !nextForOrch)
     }
@@ -964,8 +964,7 @@ class ChatRunner(
         val msg = cur.getOrNull(idx) ?: return
         val flags = queueFlagsOf(session.id, cur.size)
         val forOrch = flags.getOrNull(idx) == true
-        state.queuedOrchFlags[session.id] = flags.filterIndexed { i, _ -> i != idx }
-        setQueue(session.id, cur.filterIndexed { i, _ -> i != idx })
+        setQueue(session.id, cur.filterIndexed { i, _ -> i != idx }, flags.filterIndexed { i, _ -> i != idx })
         if (state.sendingMap[session.id] != true) {
             sendInternal(repo.sessions.find { it.id == session.id } ?: session, selectedConn(session.id, conn), msg, afterQueue = false, directMain = !forOrch)
             return
