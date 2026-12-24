@@ -1081,16 +1081,16 @@ fun MainScreen(
         }
     }
 
-    /** 웹·CLI 에서 읽은 대화를 앱의 세션에 반영 */
-    fun applyFetched(sessionId: String, raw: List<ChatMessage>) {
+    /** 웹·CLI 에서 읽은 대화를 앱의 세션에 반영. 이 기록으로 더 바꿀 것이 없게 됐으면 그때의 앱 대화, 반영하지 못했으면 null */
+    fun applyFetched(sessionId: String, raw: List<ChatMessage>): List<ChatMessage>? {
         // 중지·실패한 인수인계 요약의 요청과 답은 앱 대화에 가져오지 않음
         val fetched = HandoffText.withoutSummaryExchange(raw)
-        if (sendingMap[sessionId] == true) return
-        val latest = sessions.find { it.id == sessionId } ?: return
+        if (sendingMap[sessionId] == true) return null
+        val latest = sessions.find { it.id == sessionId } ?: return null
         // 오케가 현재 동작 중일 때만 CLI 로그 병합을 건너뜀 (오케 종료 후 일반 대화 백그라운드 동기화는 허용)
-        if (isV2Active(latest)) return
-        if (!RemoteMerge.appliesTo(latest)) return
-        val merged = RemoteMerge.merge(latest.messages, fetched) ?: return
+        if (isV2Active(latest)) return null
+        if (!RemoteMerge.appliesTo(latest)) return null
+        val merged = RemoteMerge.merge(latest.messages, fetched) ?: return latest.messages
         val oldLast = latest.messages.lastOrNull()
         val newLast = merged.lastOrNull()
         val resolvedChecking = oldLast?.let { com.mbta.app.model.InterruptedMessages.isChecking(it) } == true &&
@@ -1111,6 +1111,22 @@ fun MainScreen(
             unreadDoneSessions[sessionId] = true
         }
         if (resolvedChecking) continueQueueAfterSettled(sessionId)
+        return merged.takeIf { RemoteMerge.merge(it, fetched) == null }
+    }
+
+    val transcriptPoll = remember { com.mbta.app.terminal.TranscriptPoll() }
+
+    /** 보고 있는 CLI 세션의 기록이 바뀌었을 때만 읽어 반영 */
+    suspend fun pollTranscript(sess: AgentSession, kind: String, cliId: String, agentName: String) {
+        // 폴더 메인의 대화는 기록으로 맞추지 않음. agy 만 백그라운드 작업 표시 때문에 읽음
+        val applies = RemoteMerge.appliesTo(sess)
+        if (!applies && kind != "agy") return
+        val before = if (applies) sessions.find { it.id == sess.id }?.messages ?: return else emptyList()
+        val fetched = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            transcriptPoll.fetch(sess.id, kind, cliId, agentName, before)
+        } ?: return
+        val after = if (applies) applyFetched(sess.id, fetched.messages) else before
+        if (after != null) transcriptPoll.settled(sess.id, fetched, after)
     }
 
     val lastRefreshAtMap = remember { mutableStateMapOf<String, Long>() }
@@ -1453,7 +1469,7 @@ fun MainScreen(
                 com.mbta.app.terminal.CliPtyBridge.savedCliId(sess.id, bridgeKind)
             }
             if (effectiveCliId.isNotBlank()) {
-                applyFetched(sess.id, WorkspaceClient.fetchSessionMessages(bridgeKind, effectiveCliId, conn.name))
+                pollTranscript(sess, bridgeKind, effectiveCliId, conn.name)
             }
             val afterCli = sessions.find { it.id == sess.id }
             val lastCli = afterCli?.messages?.lastOrNull()

@@ -9,7 +9,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -17,9 +16,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -82,18 +81,16 @@ private val MoonMark = Mark(
 )
 
 @Composable
-private fun StatusIcon(description: String, color: Color, mark: Mark, rotation: Float = 0f) {
+private fun StatusIcon(description: String, color: Color, mark: Mark, motion: Modifier = Modifier) {
     val strokes = remember(mark) { mark.strokes.map { PathParser().parsePathString(it).toPath() } }
     val fills = remember(mark) { mark.fills.map { PathParser().parsePathString(it).toPath() } }
-    Canvas(Modifier.size(BadgeSize).semantics { contentDescription = description }) {
+    Canvas(Modifier.size(BadgeSize).semantics { contentDescription = description }.then(motion)) {
         val unit = size.minDimension / GRID
         scale(unit, unit, pivot = Offset.Zero) {
-            rotate(rotation, pivot = Offset(GRID / 2, GRID / 2)) {
-                translate(left = -mark.offsetX, top = -mark.offsetY) {
-                    strokes.forEach { drawPath(it, color, style = Stroke(mark.strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)) }
-                    fills.forEach { drawPath(it, color) }
-                    mark.dots.forEach { (x, y, r) -> drawCircle(color, radius = r, center = Offset(x, y)) }
-                }
+            translate(left = -mark.offsetX, top = -mark.offsetY) {
+                strokes.forEach { drawPath(it, color, style = Stroke(mark.strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)) }
+                fills.forEach { drawPath(it, color) }
+                mark.dots.forEach { (x, y, r) -> drawCircle(color, radius = r, center = Offset(x, y)) }
             }
         }
     }
@@ -144,14 +141,14 @@ internal fun SessionStatusBadge(
 internal fun SessionBadgeIcon(kind: SessionBadgeKind) {
     when (kind) {
         SessionBadgeKind.WORKING -> {
-            val rot by rememberInfiniteTransition(label = "spin").animateFloat(
+            val rot = rememberInfiniteTransition(label = "spin").animateFloat(
                 initialValue = 0f,
                 targetValue = 360f,
                 animationSpec = infiniteRepeatable(tween(1000, easing = LinearEasing), RepeatMode.Restart),
                 label = "rot"
             )
-            // 화살촉이 반시계 방향이므로 반대로 회전
-            StatusIcon("진행 중", AppStatusColors.Running, SpinnerMark, rotation = -rot)
+            // 화살촉이 반시계 방향이므로 반대로 회전. 값은 그릴 때만 읽음 (프레임마다 화면을 다시 구성하지 않음)
+            StatusIcon("진행 중", AppStatusColors.Running, SpinnerMark, Modifier.graphicsLayer { rotationZ = -rot.value })
         }
         SessionBadgeKind.ERROR -> StatusIcon("한도 소진", AppStatusColors.Error, ExclaimMark)
         SessionBadgeKind.QUESTION -> StatusIcon("질문", AppStatusColors.Warning, QuestionMark)

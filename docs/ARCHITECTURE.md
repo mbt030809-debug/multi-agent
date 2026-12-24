@@ -35,7 +35,7 @@
 | 세션 삭제 정리 | `ui/MainScreen.kt` `deleteSession` 이 실행 중이면 `ChatRunner.cancelSessionTask` 후 `ChatRunState.forgetSession`(작업 취소·세션별 상태 비움). 폴더 메인이면 v2 열린 작업도 `cancelAll` 한 뒤 `OrchV2Engine.forget` 이 취소가 끝나기를 기다려(`OrchRuntime.closeAndSettle`) `files/orch/<세션 id>` 를 지우고, `CliPtyBridge.forgetOrchSessions` 가 그 세션의 `orch2-…` 연결 기록을 지움(이름 전체가 맞는 것만). 앱 시작 때 옛 기록을 청소하지는 않음 | 유지 | - |
 | 예상 밖 예외 | `ChatRunner`(일반 전송) 실행 코루틴이 취소는 다시 던지고 그 밖의 예외는 잡아 전송 중 표시를 풀고 `internalErrorText`(예외 종류 이름만, 메시지 미포함) 오류를 남김 | 유지 | - |
 | 세션 전달 (요약 → 다른 세션에 전달, 원래 대화 유지) | `chat/HandoffRunner.kt`, `chat/HandoffText.kt`, 창은 새 세션 창 + `ui/TransferUi.kt` | 유지 | - |
-| 웹·CLI 에서 다시 읽은 대화를 앱 대화에 반영 | `chat/RemoteMerge.kt`, 읽는 시점은 `ui/MainScreen.kt` | 유지 | - |
+| 웹·CLI 에서 다시 읽은 대화를 앱 대화에 반영 | `chat/RemoteMerge.kt`, 읽는 시점은 `ui/MainScreen.kt`(`pollSession`). CLI 기록 읽기는 `terminal/LocalWorkspaceOps.kt`, 주기 확인에서 바뀌지 않은 기록을 건너뛰는 판단은 `terminal/TranscriptPoll.kt` | 유지 | `RemoteMergeTest`, `TranscriptPollTest`, `idle-battery.test.js` |
 | 가벼운 위키 (주제별 md, 사실마다 출처·시작일, 바뀐 사실은 종료일로 남김, `[[페이지]]` 연결·역링크. Claude CLI 호출에 MCP 도구로 항상 붙음, 기록 뒤 git 커밋·푸시) | `scripts/mbta_wiki_cli.py` 의 `wiki_record`·`wiki_search`·`wiki_read`·`wiki_page`·`wiki_git_sync`·`--wiki-mcp`·`/wiki/*` 경로, 폴더 `MbtA-Vault/wiki/`(`MBTA_WIKI` 로 바꿈) | 유지 | - |
 | 위키 git 동기화와 두 기기 기록 합치기 (커밋·rebase·푸시, `log.md`·`index.md` 는 union 병합, 같은 페이지의 새 사실은 번호를 다시 붙임. 합칠 수 없으면 rebase 를 취소하고 로컬 커밋을 남김) | `scripts/mbta_wiki/gitsync.py`(동기화·시간 제한), `scripts/mbta_wiki/gitmerge.py`(사실 페이지 합치기) | 유지 | - |
 | 도구 없는 AI 의 위키 읽기·쓰기 (`[[WIKI: 검색어]]`·`[[WIKI+ 페이지 \| 사실 \| 출처]]` 표식) | `chat/WikiLookup.kt`, `ChatRunner` 의 `handleWiki`·안내 글, `ChatEnv.wikiOn`·`wikiSearch`·`wikiRecord`, `WorkspaceClient.wiki*` | 유지 | `WikiLookupTest`, `ChatRunnerTest` |

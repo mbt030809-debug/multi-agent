@@ -39,7 +39,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -2538,7 +2537,8 @@ private fun WavingDotsIndicator(statusText: String? = null) {
             Box(
                 modifier = Modifier
                     .size(5.dp)
-                    .offset(y = anim.value.dp)
+                    // 움직이는 값은 그릴 때만 읽음 (프레임마다 화면을 다시 구성하지 않음). offset 처럼 정수 px 로 맞춤
+                    .graphicsLayer { translationY = anim.value.dp.roundToPx().toFloat() }
                     .background(MaterialTheme.colorScheme.primary, CircleShape)
             )
         }

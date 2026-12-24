@@ -55,7 +55,9 @@ object LocalWorkspaceOps {
 
     data class LocalSessionHistory(
         val messages: List<ChatMessage>,
-        val cliSessionId: String = ""
+        val cliSessionId: String = "",
+        /** 기록 파일을 끝까지 읽었는지. 파일이 없거나 읽다가 실패했으면 false */
+        val complete: Boolean = false
     )
 
     fun homeDir(context: Context? = DirectCliClient.contextOrNull()): File {
@@ -611,36 +613,46 @@ object LocalWorkspaceOps {
         return if (injected) "" else text
     }
 
+    /** 이 CLI 대화의 기록 파일. 없으면 null */
+    fun transcriptFile(kind: String, sessionId: String, home: File = homeDir()): File? {
+        if (sessionId.isBlank()) return null
+        if (kind.equals("agy", ignoreCase = true)) {
+            val logsDir = File(home, ".gemini/antigravity-cli/brain/$sessionId/.system_generated/logs")
+            return File(logsDir, "transcript_full.jsonl").takeIf { it.isFile }
+                ?: File(logsDir, "transcript.jsonl").takeIf { it.isFile }
+        }
+        if (!kind.equals("claude", ignoreCase = true)) return null
+        val projectsDir = File(home, ".claude/projects")
+        if (!projectsDir.isDirectory) return null
+        // 기록은 보통 projects/<폴더>/<id>.jsonl 이라 그 자리부터 보고, 없을 때만 모든 파일을 훑음
+        return projectsDir.listFiles()?.map { File(it, "$sessionId.jsonl") }?.firstOrNull { it.isFile }
+            ?: projectsDir.walkTopDown().maxDepth(3).firstOrNull { it.isFile && it.name == "$sessionId.jsonl" }
+    }
+
     fun fetchLocalSessionMessages(kind: String, sessionId: String, agentName: String, home: File = homeDir()): LocalSessionHistory {
         if (sessionId.isBlank()) {
             return LocalSessionHistory(emptyList())
         }
         if (kind.equals("agy", ignoreCase = true)) {
-            val logsDir = File(home, ".gemini/antigravity-cli/brain/$sessionId/.system_generated/logs")
-            val file = File(logsDir, "transcript_full.jsonl").takeIf { it.isFile }
-                ?: File(logsDir, "transcript.jsonl")
-            if (!file.isFile) return LocalSessionHistory(emptyList())
-            val messages = runCatching {
+            val file = transcriptFile(kind, sessionId, home) ?: return LocalSessionHistory(emptyList())
+            val parsed = runCatching {
                 file.useLines(Charsets.UTF_8) { seq -> AgyStreamParser.parseTranscriptMessages(seq, agentName) }
-            }.getOrDefault(emptyList())
+            }
+            val messages = parsed.getOrDefault(emptyList())
             CliPtyBridge.updateBackgroundTaskState(
                 sessionId,
                 com.mbta.app.model.isBackgroundProgressMessage(messages.lastOrNull())
             )
-            return LocalSessionHistory(messages = messages, cliSessionId = sessionId)
+            return LocalSessionHistory(messages = messages, cliSessionId = sessionId, complete = parsed.isSuccess)
         }
         if (!kind.equals("claude", ignoreCase = true)) {
             return LocalSessionHistory(emptyList())
         }
-        val projectsDir = File(home, ".claude/projects")
-        if (!projectsDir.isDirectory) return LocalSessionHistory(emptyList())
-        val target = projectsDir.walkTopDown().maxDepth(3)
-            .firstOrNull { it.isFile && it.name == "$sessionId.jsonl" }
-            ?: return LocalSessionHistory(emptyList())
+        val target = transcriptFile(kind, sessionId, home) ?: return LocalSessionHistory(emptyList())
         val messages = mutableListOf<ChatMessage>()
         val pendingTools = mutableListOf<String>()
         var skipOrchTurn = false
-        runCatching {
+        val parsed = runCatching {
             target.useLines(Charsets.UTF_8) { lines ->
                 lines.forEach { line ->
                     val trimmed = line.trim()
@@ -711,7 +723,7 @@ object LocalWorkspaceOps {
                 )
             )
         }
-        return LocalSessionHistory(messages = messages, cliSessionId = sessionId)
+        return LocalSessionHistory(messages = messages, cliSessionId = sessionId, complete = parsed.isSuccess)
     }
 
     private fun extractFirstUserPrompt(file: File): String? {
