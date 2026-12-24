@@ -8,6 +8,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.CookieManager
 import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -17,9 +18,9 @@ import java.io.File
 import java.io.InputStream
 import java.util.concurrent.TimeUnit
 
-/** AI 응답의 파일 카드(링크/로컬 경로)를 기기 Download 폴더로 저장 */
+/** AI 응답의 파일 카드: 링크는 기기 Download 폴더로 저장하고, 기기 파일은 복사하지 않고 그 자리에서 엶 */
 object FileDownloader {
-    data class Saved(val uri: Uri?, val name: String, val mime: String, val location: String)
+    data class Saved(val uri: Uri, val name: String, val mime: String, val location: String)
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -31,7 +32,7 @@ object FileDownloader {
 
     private const val LOCAL = "local:"
 
-    /** 기기 파일 경로를 [download]·[fetchBytes] 에 넘기는 주소 */
+    /** 기기 파일 경로를 [fetchBytes] 에 넘기는 주소 */
     fun localUrl(path: String): String = LOCAL + path
 
     private fun localFile(path: String): File? {
@@ -95,15 +96,10 @@ object FileDownloader {
         }
     }
 
-    /** 웹 링크(로그인 쿠키 포함) 또는 기기 파일을 내려받아 저장. 실패하면 null */
+    /** 웹 링크(로그인 쿠키 포함)를 내려받아 저장하고 받은 위치를 기록함. 실패하면 null */
     suspend fun download(context: Context, url: String, name: String, useWebCookies: Boolean): Saved? =
         withContext(Dispatchers.IO) {
             runCatching {
-                if (url.startsWith(LOCAL)) {
-                    val file = localFile(url.removePrefix(LOCAL)) ?: return@runCatching null
-                    val safe = safeName(name)
-                    return@runCatching file.inputStream().use { save(context, it, safe, guessMime(safe)) }
-                }
                 val rb = Request.Builder().url(url)
                 if (useWebCookies) {
                     CookieManager.getInstance().getCookie(url)?.let { rb.addHeader("Cookie", it) }
@@ -117,10 +113,38 @@ object FileDownloader {
                     val mime = if (headerMime.isBlank() || headerMime == "application/octet-stream" || headerMime.startsWith("text/html")) {
                         guessMime(safe)
                     } else headerMime
-                    save(context, body.byteStream(), safe, mime)
+                    save(context, body.byteStream(), safe, mime)?.also { remember(context, url, it) }
                 }
             }.getOrNull()
         }
+
+    private fun records(context: Context) =
+        context.applicationContext.getSharedPreferences("mbta_downloads", Context.MODE_PRIVATE)
+
+    private fun remember(context: Context, url: String, saved: Saved) {
+        val prefs = records(context)
+        val record = SavedDownload(System.currentTimeMillis(), saved.uri.toString(), saved.mime, saved.location)
+        prefs.edit().putString(SavedDownloads.key(url), record.encode()).apply()
+        val old = SavedDownloads.overflow(prefs.all)
+        if (old.isNotEmpty()) prefs.edit().apply { old.forEach { remove(it) } }.apply()
+    }
+
+    /** 전에 받은 링크의 파일. 받은 적이 없거나 파일이 지워졌으면 null */
+    suspend fun savedDownload(context: Context, url: String): Saved? = withContext(Dispatchers.IO) {
+        val record = SavedDownloads.decode(records(context).getString(SavedDownloads.key(url), null)) ?: return@withContext null
+        val uri = Uri.parse(record.uri)
+        val readable = runCatching { context.contentResolver.openFileDescriptor(uri, "r")?.use { true } }.getOrNull() == true
+        if (readable) Saved(uri, record.location.substringAfterLast('/'), record.mime, record.location) else null
+    }
+
+    /** 카드로 열 수 있는 기기 파일. 복사하지 않고 다른 앱에 읽기만 허락하는 주소로 바꿈. 없으면 null */
+    suspend fun localSaved(context: Context, path: String): Saved? = withContext(Dispatchers.IO) {
+        val file = localFile(path) ?: return@withContext null
+        runCatching { Saved(contentUri(context, file), file.name, guessMime(file.name), file.path) }.getOrNull()
+    }
+
+    private fun contentUri(context: Context, file: File): Uri =
+        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
 
     private fun safeName(name: String): String = name.ifBlank { "download" }.replace(Regex("[\\\\/:*?\"<>|]"), "_")
 
@@ -145,7 +169,7 @@ object FileDownloader {
         val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.apply { mkdirs() } ?: return null
         val f = File(dir, safe)
         f.outputStream().use { out -> input.copyTo(out) }
-        return Saved(null, safe, mime, f.absolutePath)
+        return Saved(contentUri(context, f), safe, mime, f.absolutePath)
     }
 
     /** 이미지 미리보기/확대용으로 바이트를 가져옴 (최대 maxBytes). 실패하면 null */
@@ -170,9 +194,6 @@ object FileDownloader {
                 }
             }.getOrNull()
         }
-
-    /** 카드로 열 수 있는 기기 파일이 있는지 */
-    suspend fun localFileExists(path: String): Boolean = withContext(Dispatchers.IO) { localFile(path) != null }
 }
 
 /** 스트림을 끝까지 읽되 maxBytes 를 넘으면 null (넘는 순간 멈춤) */

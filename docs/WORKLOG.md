@@ -6,6 +6,17 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-24 (0.8.72-test409, 536 — 파일 카드의 열기·다운로드 버튼)
+
+- 증상: 폰에 이미 있는 파일도 [다운로드] 부터 나오고, 누를 때마다 Download 폴더에 `(1)`, `(2)` 복사본이 쌓임. 받은 링크도 앱을 다시 켜면 [다운로드] 로 돌아감.
+- 원인: `FileRefCard` 가 기기 파일도 링크처럼 다시 저장했고, 받은 상태를 화면 기억에만 둠.
+- 수정
+  - 기기 파일: [열기] 만 나옴. 복사하지 않고 `FileProvider` 주소로 그 파일을 바로 엶. `LocalFileRules` 를 통과한 파일만 열고, 여는 앱에 그 파일의 읽기만 허락함(`file_paths.xml` 에 홈·`web_media`·공용 저장소 추가).
+  - 링크: 받기 전 [다운로드], 받은 뒤 [열기] 만 나옴([다시 받기] 없앰). 받은 위치를 `mbta_downloads` 에 최대 300개 남김. 주소는 해시로만 남김. 파일이 지워졌으면 [다운로드] 로 돌아감.
+  - 기기 파일을 여는 앱이 없으면 "여는 앱 없음" 만 보임(Download 에 저장하지 않으므로 "Download 폴더 확인" 을 뺌).
+- 낮은 버전의 APK 표시는 사용자가 빼라고 해서 넣지 않음.
+- 확인: JS·구조 시험 166개, `SavedDownloadsTest`·`LocalFileRulesTest` 4개 통과. `FileDownloader.kt`·`SessionPane.kt` 의 컴파일은 CI 에서 확인해야 함. 폰에서는 확인하지 않음.
+
 ## 2026-12-24 (0.8.72-test408, 535 — 앱 점검에서 찾은 것 수정, 오케 대기열)
 
 결과와 새 APK 확인 절차: `~/mbta/debug-reports/app-check-fix-2026-12-24.md`, `oke-queue-fix-2026-12-24.md`. 번호는 `app-check-2026-12-24.md` 의 것입니다.
@@ -603,8 +614,8 @@ A2UI 점검에서 고친 것: 데이터 경로 없는 입력칸에 글이 안 �
 ## 현재 상태 (2026-12-17)
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
-- main: `0.8.72-test408` (`versionCode` 535, 푸시·CI 빌드 전). 오케 v1(`FolderOrchestrator`·흐름도 등)은 test297 에서 삭제됨, 오케는 `orch/v2` 하나
-- 폰: 12-24 에 읽은 설치 앱의 `versionCode` 는 534(test407 의 번호). test408 은 설치 전. test406·test407·test408 의 수정은 폰에서 확인 안 함
+- main: `0.8.72-test409` (`versionCode` 536, 푸시·CI 빌드 전). 오케 v1(`FolderOrchestrator`·흐름도 등)은 test297 에서 삭제됨, 오케는 `orch/v2` 하나
+- 폰: 12-24 에 읽은 설치 앱의 `versionCode` 는 534(test407 의 번호). test408·test409 는 설치 전. test406~test409 의 수정은 폰에서 확인 안 함
 
 ## 앞으로 할 일
 

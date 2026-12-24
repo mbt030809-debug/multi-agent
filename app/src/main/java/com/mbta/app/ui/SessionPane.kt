@@ -2413,15 +2413,13 @@ internal fun ActionSquareBadge(
 
 @Composable
 private fun FileRefCard(ref: FileRef, fromWeb: Boolean, ctx: android.content.Context) {
-            var state by remember(ref.url, ref.path) { mutableStateOf("idle") } // idle / loading / done / failed / missing
-            var savedLoc by remember(ref.url, ref.path) { mutableStateOf("") }
-            var savedUri by remember(ref.url, ref.path) { mutableStateOf<android.net.Uri?>(null) }
-            var savedMime by remember(ref.url, ref.path) { mutableStateOf("") }
-            var exists by remember(ref.path) { mutableStateOf(ref.path == null) }
-            androidx.compose.runtime.LaunchedEffect(ref.path) {
-                if (ref.path != null) exists = com.mbta.app.network.FileDownloader.localFileExists(ref.path)
-            }
-            if (!exists) return
+            var state by remember(ref.url, ref.path) { mutableStateOf("idle") } // idle / loading / failed
+            // 열 수 있는 파일: 기기 파일은 그 파일 자체, 링크는 전에 받아 둔 파일. 있으면 [열기], 없으면 [다운로드]
+            var saved by remember(ref.url, ref.path) { mutableStateOf<com.mbta.app.network.FileDownloader.Saved?>(null) }
+            suspend fun findSaved() = if (ref.path != null) com.mbta.app.network.FileDownloader.localSaved(ctx, ref.path)
+                else com.mbta.app.network.FileDownloader.savedDownload(ctx, ref.url.orEmpty())
+            androidx.compose.runtime.LaunchedEffect(ref.url, ref.path) { findSaved()?.let { saved = it } }
+            if (ref.path != null && saved == null) return
             val scope = androidx.compose.runtime.rememberCoroutineScope()
             val isImage = Regex("\\.(png|jpe?g|gif|webp)$", RegexOption.IGNORE_CASE).containsMatchIn(ref.name) ||
                 Regex("\\.(png|jpe?g|gif|webp)$", RegexOption.IGNORE_CASE).containsMatchIn((ref.url ?: ref.path).orEmpty().substringBefore('?'))
@@ -2467,45 +2465,51 @@ private fun FileRefCard(ref: FileRef, fromWeb: Boolean, ctx: android.content.Con
                     Text("📄", fontSize = 18.sp)
                     Column(modifier = Modifier.weight(1f)) {
                         Text(ref.name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        val sub = when (state) {
-                            "loading" -> "내려받는 중..."
-                            "done" -> "저장됨 · $savedLoc"
-                            "failed" -> "다운로드 실패 · 다시 시도"
-                            else -> if (ref.path != null) "기기 파일" else "링크"
+                        val sub = when {
+                            ref.path != null -> "기기 파일"
+                            saved != null -> "저장됨 · ${saved?.location}"
+                            state == "loading" -> "내려받는 중..."
+                            state == "failed" -> "다운로드 실패 · 다시 시도"
+                            else -> "링크"
                         }
                         Text(sub, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    if (state == "done" && savedUri != null) {
-                        TextButton(onClick = {
-                            runCatching {
-                                ctx.startActivity(
-                                    android.content.Intent(android.content.Intent.ACTION_VIEW)
-                                        .setDataAndType(savedUri, savedMime)
-                                        .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                                )
-                            }.onFailure {
-                                android.widget.Toast.makeText(ctx, "여는 앱 없음 · Download 폴더 확인", android.widget.Toast.LENGTH_SHORT).show()
-                            }
-                        }) { Text("열기", fontSize = 12.sp) }
-                    }
-                    Button(
-                        enabled = state != "loading",
-                        onClick = {
-                            state = "loading"
-                            scope.launch {
-                                val url = ref.url ?: com.mbta.app.network.FileDownloader.localUrl(ref.path.orEmpty())
-                                val saved = com.mbta.app.network.FileDownloader.download(ctx, url, ref.name, useWebCookies = ref.url != null && fromWeb)
-                                if (saved != null) {
-                                    savedLoc = saved.location; savedUri = saved.uri; savedMime = saved.mime
-                                    state = "done"
-                                    android.widget.Toast.makeText(ctx, "저장됨: ${saved.location}", android.widget.Toast.LENGTH_SHORT).show()
-                                } else {
-                                    state = "failed"
+                    if (saved != null) {
+                        TextButton(
+                            onClick = {
+                                scope.launch {
+                                    // 그사이 파일이 지워졌으면 링크 카드는 [다운로드] 로 돌아가고, 기기 파일 카드는 사라짐
+                                    val target = findSaved().also { saved = it } ?: return@launch
+                                    runCatching {
+                                        ctx.startActivity(
+                                            android.content.Intent(android.content.Intent.ACTION_VIEW)
+                                                .setDataAndType(target.uri, target.mime)
+                                                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        )
+                                    }.onFailure {
+                                        val text = if (ref.path != null) "여는 앱 없음" else "여는 앱 없음 · Download 폴더 확인"
+                                        android.widget.Toast.makeText(ctx, text, android.widget.Toast.LENGTH_SHORT).show()
+                                    }
                                 }
                             }
-                        },
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                    ) { Text(if (state == "done") "다시 받기" else "다운로드", fontSize = 12.sp) }
+                        ) { Text("열기", fontSize = 12.sp) }
+                    } else {
+                        Button(
+                            enabled = state != "loading",
+                            onClick = {
+                                state = "loading"
+                                scope.launch {
+                                    val got = com.mbta.app.network.FileDownloader.download(ctx, ref.url.orEmpty(), ref.name, useWebCookies = fromWeb)
+                                    state = if (got != null) "idle" else "failed"
+                                    if (got != null) {
+                                        saved = got
+                                        android.widget.Toast.makeText(ctx, "저장됨: ${got.location}", android.widget.Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        ) { Text("다운로드", fontSize = 12.sp) }
+                    }
                 }
             }
 }

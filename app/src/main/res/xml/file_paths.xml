@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="updates" path="updates/" />
+    <!-- 파일 카드의 [열기]. LocalFileRules·WebMediaStore 를 통과한 파일만 주소를 만들고, 그 파일만 읽기 권한을 줌 -->
+    <files-path name="home" path="home/" />
+    <files-path name="web_media" path="web_media/" />
+    <external-path name="shared" path="." />
 </paths>
