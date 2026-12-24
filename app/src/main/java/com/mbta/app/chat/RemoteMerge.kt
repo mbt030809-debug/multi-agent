@@ -153,6 +153,7 @@ object RemoteMerge {
 
     /**
      * 있던 답을 바꿀 때 시각을 유지하고, 본문이 같은 완료 로컬 말풍선은 ID·작업 로그·토큰·모델 표시를 보존한다.
+     * 본문이 달라 기록의 글로 바꾸는 답(중간 설명이 붙은 글 등)에는 있던 답의 토큰과 걸린 시간만 옮긴다. 기록의 글에는 그 값이 없음.
      * (ID 가 바뀌면 A2UI 버튼 잠금·질문 무시가 풀리고, 작업 로그·토큰 수가 증발하는 것을 막음)
      */
     private fun keepTimeAndMeta(old: List<ChatMessage>, new: List<ChatMessage>): List<ChatMessage> {
@@ -163,7 +164,7 @@ object RemoteMerge {
                 !com.mbta.app.model.isBackgroundProgressMessage(it)
         }
         val used = BooleanArray(usableOld.size)
-        return new.map { incoming ->
+        val merged = new.map { incoming ->
             val incKey = key(incoming.content)
             val matchIdx = if (incKey.isNotEmpty() && !incoming.isError && !com.mbta.app.model.isBackgroundProgressMessage(incoming)) {
                 usableOld.indices.firstOrNull { i -> !used[i] && key(usableOld[i].content) == incKey }
@@ -177,6 +178,15 @@ object RemoteMerge {
                 else -> incoming
             }
         }
+        val replaced = usableOld.filterIndexed { i, _ -> !used[i] }
+        val last = merged.lastOrNull() ?: return merged
+        val hasStats = last.inputTokens > 0L || last.outputTokens > 0L || last.elapsedMs > 0L
+        if (replaced.isEmpty() || hasStats || last.isError || com.mbta.app.model.isBackgroundProgressMessage(last)) return merged
+        return merged.dropLast(1) + last.copy(
+            inputTokens = replaced.sumOf { it.inputTokens },
+            outputTokens = replaced.sumOf { it.outputTokens },
+            elapsedMs = replaced.sumOf { it.elapsedMs }
+        )
     }
 
     private fun differs(local: List<ChatMessage>, remote: List<ChatMessage>): Boolean =

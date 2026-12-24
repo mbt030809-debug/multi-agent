@@ -198,4 +198,20 @@ class RemoteMergeTest {
 
         assertNull(merged)
     }
+
+    @Test
+    fun replacedReplyKeepsTokensAndElapsedTime() {
+        val old = ai("고쳤습니다").copy(inputTokens = 100L, outputTokens = 20L, elapsedMs = 65_000L)
+        // 마지막 답
+        val full = "먼저 원인을 보겠습니다\n\n고쳤습니다"
+        val last = RemoteMerge.merge(listOf(user("고쳐 줘"), old), listOf(user("고쳐 줘"), ai(full)).map(::logged))!!.last()
+        assertEquals(full, last.content)
+        assertEquals(listOf(100L, 20L, 65_000L), listOf(last.inputTokens, last.outputTokens, last.elapsedMs))
+        // 앞 턴의 답
+        val local = listOf(user("고쳐 줘"), old, user("고마워"), ai("네"))
+        val merged = RemoteMerge.merge(local, listOf(user("고쳐 줘"), ai(full), user("고마워"), ai("네")).map(::logged))!!
+        assertEquals(full, merged[1].content)
+        assertEquals(65_000L, merged[1].elapsedMs)
+        assertEquals(0L, merged[3].elapsedMs)
+    }
 }
