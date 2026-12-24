@@ -14,6 +14,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 비대화형 `-p` 모드 대신 실제 인터랙티브 CLI TUI(`claude` · `agy` · `opencode`)를
@@ -55,6 +56,8 @@ object CliPtyBridge {
         val session: TerminalSession,
         val mutex: Mutex = Mutex(),
         @Volatile var lastUpdateMs: Long = System.currentTimeMillis(),
+        /** 화면이 바뀐 횟수. 시각은 같은 1/1000초에 두 번 바뀌면 구별되지 않아 따로 셈 */
+        val screenChanges: AtomicLong = AtomicLong(),
         @Volatile var busy: Boolean = false,
         @Volatile var hasSyncedSlash: Boolean = false,
         /** 사용자가 `/` 명령으로 연 메뉴가 남아 있음 (다음 전송 전에 닫아도 되는 것) */
@@ -87,8 +90,6 @@ object CliPtyBridge {
     /** `agy` 새 대화 초기화(샌드박스·대화 생성·첫 메시지 전송)는 10~15초 이상 걸릴 수 있어 여유를 둠 */
     private const val AGY_NEW_CONV_WAIT_MS = 35_000L
     private const val BOOT_QUIET_MS = 800L
-    private const val RESEND_ENTER_MS = 3_000L
-    private const val IDLE_LIMIT_MS = 900_000L
     /** 비활성 유휴 CLI PTY 자동 슬립 기준 (5분) */
     internal const val CLI_IDLE_SLEEP_MS = 5 * 60_000L
 
@@ -604,7 +605,9 @@ object CliPtyBridge {
         var managedRef: ManagedPty? = null
         val client = object : TerminalSessionClient {
             override fun onTextChanged(changedSession: TerminalSession) {
-                managedRef?.lastUpdateMs = System.currentTimeMillis()
+                val managed = managedRef ?: return
+                managed.lastUpdateMs = System.currentTimeMillis()
+                managed.screenChanges.incrementAndGet()
             }
             override fun onTitleChanged(changedSession: TerminalSession) {}
             override fun onSessionFinished(finishedSession: TerminalSession) {
@@ -865,7 +868,6 @@ object CliPtyBridge {
                 }
                 // 대화 기록을 남기는 CLI(Claude·Antigravity)는 기록에 글이 생겨야 받은 것
                 val recorded = resume == null && usesRecord && !isSlash
-                var enterRetries = 0
 
                 // 슬래시 명령(/config, /model, /resume 등)은 인터랙티브 메뉴가 바로 열릴 수 있으므로 폴링해 감지
                 if (isSlash) {
@@ -904,13 +906,10 @@ object CliPtyBridge {
                 }
 
                 // 완료 대기. Claude 는 대화 기록의 턴 종료로, 그 밖의 CLI 는 화면의 입력 대기로 판정
-                val startMs = System.currentTimeMillis()
-                var lastChangeMs = managed.lastUpdateMs
-                var idleSince = startMs
-                var sawActivity = false
-                var stablePromptSince = 0L
-                var doneSince = 0L
-                var cancelledSince = 0L
+                // 화면이 그대로면 화면 해석만 건너뜀. 시간에 달린 판정(TurnWait·백그라운드 대기)은 확인할 때마다 함
+                val wait = TurnWait(System.currentTimeMillis(), sentAt, managed.lastUpdateMs)
+                val screens = ScreenWatch(trimmedPrompt) { CliTuiParser.visibleScreenLines(managed.session.emulator) }
+                val tail = TranscriptTail(managed.kind)
                 var file: File? = null
                 var readLength = -1L
                 var turn = ClaudeTranscript.Turn()
@@ -930,13 +929,7 @@ object CliPtyBridge {
                     delay(250)
                     val now = System.currentTimeMillis()
                     backgroundWait.nextCheck(background)
-                    val curUpdate = managed.lastUpdateMs
-                    if (curUpdate != lastChangeMs) {
-                        lastChangeMs = curUpdate
-                        idleSince = now
-                        sawActivity = true
-                        stablePromptSince = 0L
-                    }
+                    wait.screen(managed.lastUpdateMs, now)
 
                     val reply = managed.questionReply
                     if (reply != null) {
@@ -946,7 +939,7 @@ object CliPtyBridge {
                         var closed = false
                         while (!closed && managed.session.isRunning && System.currentTimeMillis() - rejectStart < 5_000L) {
                             delay(150)
-                            closed = parseTurnLines(managed.kind, linesAfter(file, offset)).done
+                            closed = tail.read(file, offset).turn.done
                         }
                         // 창이 안 닫혔으면 글을 치지 않음 (질문은 다음 확인에서 다시 뜸)
                         if (closed) {
@@ -959,14 +952,13 @@ object CliPtyBridge {
                             offset = file?.length() ?: offset
                             turn = ClaudeTranscript.Turn()
                             hasRecords = false
-                            doneSince = 0L
+                            wait.held(System.currentTimeMillis())
                             delay(300)
                             if (cancelled()) break
                             typePrompt(managed.session, reply.text)
                         }
                         readLength = -1L
-                        idleSince = System.currentTimeMillis()
-                        stablePromptSince = 0L
+                        wait.asking(System.currentTimeMillis())
                         continue
                     }
 
@@ -976,12 +968,11 @@ object CliPtyBridge {
                             val length = file?.length() ?: 0L
                             if (length != readLength && length > offset) {
                                 readLength = length
-                                idleSince = now
-                                doneSince = 0L
-                                val added = linesAfter(file, offset)
-                                turn = AgyStreamParser.parseTranscriptTurn(added)
-                                if (waitsBackground) background = AgyStreamParser.backgroundState(added)
-                                hasRecords = hasRecords || AgyStreamParser.hasMessage(added)
+                                wait.recordGrew(now)
+                                val record = tail.read(file, offset)
+                                turn = record.turn
+                                if (waitsBackground) background = record.background
+                                hasRecords = hasRecords || record.hasMessage
                                 if (hasRecords) agyAwaiting.remove(sessionId)
                             }
                         }
@@ -997,12 +988,11 @@ object CliPtyBridge {
                                 file = detectedFile
                                 offset = prevOffset
                                 readLength = detectedFile.length()
-                                idleSince = now
-                                doneSince = 0L
-                                val added = linesAfter(detectedFile, prevOffset)
-                                turn = AgyStreamParser.parseTranscriptTurn(added)
-                                if (waitsBackground) background = AgyStreamParser.backgroundState(added)
-                                hasRecords = AgyStreamParser.hasMessage(added)
+                                wait.recordGrew(now)
+                                val record = tail.read(detectedFile, prevOffset)
+                                turn = record.turn
+                                if (waitsBackground) background = record.background
+                                hasRecords = record.hasMessage
                                 if (!isOneOff(sessionId)) {
                                     saveAgySession(sessionId, convId, managed.cwd)
                                     saveTurnMark(sessionId, TurnMark("agy:$convId", prevOffset, toolLog))
@@ -1014,16 +1004,15 @@ object CliPtyBridge {
                         val length = file?.length() ?: 0L
                         if (length != readLength && length > offset) {
                             readLength = length
-                            idleSince = now
-                            doneSince = 0L
-                            val added = linesAfter(file, offset)
-                            turn = ClaudeTranscript.parseTurn(added)
+                            wait.recordGrew(now)
+                            val record = tail.read(file, offset)
+                            turn = record.turn
                             // 모드 같은 부가 기록만 생긴 것은 아직 받지 않은 것
-                            hasRecords = hasRecords || ClaudeTranscript.hasMessage(added)
+                            hasRecords = hasRecords || record.hasMessage
                         }
                     }
 
-                    val screenLines = CliTuiParser.visibleScreenLines(managed.session.emulator)
+                    val screen = screens.at(managed.screenChanges.get())
                     val shownPreface = if (turn.question != null) joinText(preface, turn.text) else preface
                     val head = if (shownPreface.isBlank()) emptyList() else listOf(com.mbta.app.model.PREFACE_MARK + shownPreface)
                     val recordLive = if (hasRecords) {
@@ -1036,7 +1025,7 @@ object CliPtyBridge {
                     } else {
                         emptyList()
                     }
-                    val live = head + recordLive.ifEmpty { priorLog + CliTuiParser.extractLiveStatus(screenLines) } + waiting
+                    val live = head + recordLive.ifEmpty { priorLog + screen.liveStatus } + waiting
                     if (live.isNotEmpty() && live != progress.toList()) {
                         progress.clear()
                         progress.addAll(live)
@@ -1049,39 +1038,31 @@ object CliPtyBridge {
                             overlayMap.remove(sessionId)
                             statusMap[sessionId] = "사용자 선택 대기"
                         }
-                        stablePromptSince = 0L
-                        idleSince = now
+                        wait.asking(now)
                         continue
                     } else if (questionMap.containsKey(sessionId)) {
                         withContext(Dispatchers.Main) { questionMap.remove(sessionId) }
                     }
 
                     // 작업 중간에 도구 승인/선택 창이 뜨면 카드로 띄우고 사용자를 기다림 (시간 제한 없음)
-                    val midOverlay = CliTuiParser.detectInteractiveOverlay(screenLines)
+                    val midOverlay = screen.overlay
                     if (midOverlay != null) {
                         withContext(Dispatchers.Main) {
                             overlayMap[sessionId] = midOverlay
                             statusMap[sessionId] = "사용자 선택 대기"
                         }
-                        stablePromptSince = 0L
-                        doneSince = 0L
-                        idleSince = now
+                        wait.held(now)
                         continue
                     } else if (overlayMap.containsKey(sessionId)) {
                         withContext(Dispatchers.Main) { overlayMap.remove(sessionId) }
                     }
 
-                    if (cancelled()) {
-                        if (cancelledSince == 0L) cancelledSince = now
-                        if (now - cancelledSince >= 1500L) break
-                    }
+                    if (wait.cancelSettled(cancelled(), now)) break
                     // 작업이 도는 채 답이 끝났거나 입력 대기 화면이면, 화면·무응답 제한으로 끝내지 않고 기다림
                     if (!turn.isError && background.pending &&
-                        (turn.done || (background.taskIds.isNotEmpty() && CliTuiParser.isPromptReady(screenLines)))
+                        (turn.done || (background.taskIds.isNotEmpty() && screen.promptReady))
                     ) {
-                        doneSince = 0L
-                        stablePromptSince = 0L
-                        idleSince = now
+                        wait.held(now)
                         val waitedMs = backgroundWait.waiting(background, now)
                         val outcome = AgyStreamParser.turnOutcome(
                             turn.done, background.pending, managed.session.isRunning, waitedMs
@@ -1092,37 +1073,19 @@ object CliPtyBridge {
                         }
                         continue
                     }
-                    if (turn.done) {
-                        if (doneSince == 0L) doneSince = now
-                        if (now - doneSince >= 1200L) break
-                        continue
+                    val mayResend = ((recorded && !hasRecords) || !usesRecord) && !cancelled() && !isSlash
+                    // 기록이 있는 CLI 는 턴 종료를 기다림. 기록이 안 생기면(로컬 명령 등) 화면으로 끝냄
+                    val readyNeededMs = when {
+                        !usesRecord -> 650L
+                        hasRecords -> 60_000L
+                        managed.kind == "agy" && managed.cliSessionId.isBlank() -> AGY_NEW_CONV_WAIT_MS
+                        else -> NO_RECORD_WAIT_MS
                     }
-
-                    val ready = CliTuiParser.isPromptReady(screenLines)
-                    val stillInInput = !cancelled() && !isSlash && CliTuiParser.isStillInInput(screenLines, trimmedPrompt)
-                    // 엔터가 먹지 않아 글이 입력칸에 남았으면 엔터만 다시 누름 (기록 없는 CLI 도 입력칸에 남아 있으면 완료로 오판하지 않음)
-                    if (((recorded && !hasRecords) || !usesRecord) && ready && stillInInput) {
-                        stablePromptSince = 0L
-                        if (enterRetries < 2 && now - sentAt >= RESEND_ENTER_MS * (enterRetries + 1)) {
-                            enterRetries++
-                            writeRaw(managed.session, "\r")
-                        }
-                        continue
+                    when (wait.next(now, turn.done, screen, mayResend, readyNeededMs)) {
+                        TurnWait.Step.FINISH -> break
+                        TurnWait.Step.PRESS_ENTER -> writeRaw(managed.session, "\r")
+                        TurnWait.Step.KEEP -> Unit
                     }
-                    if (ready && (sawActivity || now - startMs > 1200L)) {
-                        if (stablePromptSince == 0L) stablePromptSince = now
-                        // 기록이 있는 CLI 는 턴 종료를 기다림. 기록이 안 생기면(로컬 명령 등) 화면으로 끝냄
-                        val needed = when {
-                            !usesRecord -> 650L
-                            hasRecords -> 60_000L
-                            managed.kind == "agy" && managed.cliSessionId.isBlank() -> AGY_NEW_CONV_WAIT_MS
-                            else -> NO_RECORD_WAIT_MS
-                        }
-                        if (now - stablePromptSince >= needed && now - lastChangeMs >= 500L) break
-                    } else {
-                        stablePromptSince = 0L
-                    }
-                    if (now - idleSince >= IDLE_LIMIT_MS) break
                 }
 
                 if (cancelled()) {
@@ -1198,7 +1161,7 @@ object CliPtyBridge {
                 }
                 val reply = CliTuiParser.extractTurnReply(beforeTranscript, CliTuiParser.transcriptText(managed.session.emulator), trimmedPrompt)
                 if (reply.isBlank() && !isSlash && !cancelled() &&
-                    (!sawActivity || CliTuiParser.isStillInInput(CliTuiParser.visibleScreenLines(managed.session.emulator), trimmedPrompt))
+                    (!wait.sawActivity || CliTuiParser.isStillInInput(CliTuiParser.visibleScreenLines(managed.session.emulator), trimmedPrompt))
                 ) {
                     writeRaw(managed.session, "\u0015")
                     return@withLock DirectCliClient.CliResult(error = "CLI 가 글을 받지 못했습니다. 다시 보내 주세요.")

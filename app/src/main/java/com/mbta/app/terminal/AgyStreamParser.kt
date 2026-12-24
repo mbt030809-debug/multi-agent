@@ -152,10 +152,12 @@ internal object AgyStreamParser {
         val trimmed = raw.trim()
         if (!trimmed.startsWith("{")) return@any false
         val obj = runCatching { Json.parseToJsonElement(trimmed) as? JsonObject }.getOrNull() ?: return@any false
-        when (obj.str("type")) {
-            "USER_INPUT", "PLANNER_RESPONSE" -> true
-            else -> false
-        }
+        isMessage(obj)
+    }
+
+    private fun isMessage(obj: JsonObject): Boolean = when (obj.str("type")) {
+        "USER_INPUT", "PLANNER_RESPONSE" -> true
+        else -> false
     }
 
     /** 기록의 `USER_INPUT` 이 보낸 글과 맞는 정도. [TRUNCATED] 는 가운데가 잘려 그 부분을 확인하지 못한 것 */
@@ -290,26 +292,36 @@ internal object AgyStreamParser {
     }
 
     /** 이번 턴의 줄([lines])만 보고 남은 백그라운드 작업을 읽음. 데몬 작업은 세지 않음 */
-    fun backgroundState(lines: List<String>): Background {
-        var state = Background(emptyList(), false)
-        parseTranscript(lines.asSequence(), "") { state = it }
-        return state
+    fun backgroundState(lines: List<String>): Background =
+        TranscriptState("", null).apply { lines.forEach { line -> parseLine(line)?.let(::add) } }.background()
+
+    private fun parseLine(raw: String): JsonObject? {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("{")) return null
+        return runCatching { Json.parseToJsonElement(trimmed) as? JsonObject }.getOrNull()
     }
 
     /**
      * `agy` 의 `transcript.jsonl` 에서 마지막 턴의 답변·도구 로그·토큰·완료 여부를 읽는다.
      * Claude 의 `ClaudeTranscript.parseTurn` 과 같은 반환 타입을 써서 TUI 실행·복구 경로를 공유한다.
      */
-    fun parseTranscriptTurn(lines: List<String>): ClaudeTranscript.Turn {
-        val log = mutableListOf<String>()
-        val texts = mutableListOf<String>()
-        val usage = LinkedHashMap<Int, Pair<Int, Int>>()
-        var done = false
-        var isError = false
-        var model = ""
-        var seq = 0
+    fun parseTranscriptTurn(lines: List<String>): ClaudeTranscript.Turn = Reader().apply { lines.forEach(::add) }.turn()
 
-        fun reset() {
+    /** 줄을 차례로 받아 마지막 턴과 백그라운드 작업을 읽음. 어디까지 받았든 그때까지의 줄을 한꺼번에 읽은 결과와 같음 */
+    class Reader : TranscriptReader {
+        override var hasMessage = false
+            private set
+        private val state = TranscriptState("", null)
+        override val background: Background get() = state.background()
+        private val log = mutableListOf<String>()
+        private val texts = mutableListOf<String>()
+        private val usage = LinkedHashMap<Int, Pair<Int, Int>>()
+        private var done = false
+        private var isError = false
+        private var model = ""
+        private var seq = 0
+
+        private fun reset() {
             log.clear()
             texts.clear()
             usage.clear()
@@ -317,15 +329,14 @@ internal object AgyStreamParser {
             isError = false
         }
 
-        for ((index, raw) in lines.withIndex()) {
-            val trimmed = raw.trim()
-            if (!trimmed.startsWith("{")) continue
-            val obj = runCatching { Json.parseToJsonElement(trimmed) as? JsonObject }.getOrNull() ?: continue
+        override fun add(line: String) {
+            val obj = parseLine(line) ?: return
+            if (isMessage(obj)) hasMessage = true
             when (obj.str("type")) {
                 "USER_INPUT" -> reset()
                 // 작업이 남은 채 전부 중지된 턴은 완료가 아님
                 "SYSTEM_MESSAGE" -> if (obj.str("content").contains(ALL_STOPPED_NOTICE) &&
-                    backgroundState(lines.subList(0, index)).taskIds.isNotEmpty()
+                    state.background().taskIds.isNotEmpty()
                 ) {
                     texts.add(BACKGROUND_CUT_MESSAGE)
                     isError = true
@@ -362,10 +373,13 @@ internal object AgyStreamParser {
                 }
                 "GENERIC" -> done = false
             }
+            // 위의 중지 판정은 이 줄 앞까지의 작업을 봐야 하므로 맨 뒤에 넣음
+            state.add(obj)
         }
-        return ClaudeTranscript.Turn(
+
+        override fun turn() = ClaudeTranscript.Turn(
             text = texts.joinToString("\n\n"),
-            log = log,
+            log = log.toList(),
             done = done,
             isError = isError,
             model = model,
@@ -386,21 +400,22 @@ internal object AgyStreamParser {
         parseTranscriptMessages(lines.asSequence(), agentName)
 
     fun parseTranscriptMessages(lines: Sequence<String>, agentName: String): List<ChatMessage> =
-        parseTranscript(lines, agentName) {}
+        mutableListOf<ChatMessage>().also { messages ->
+            val state = TranscriptState(agentName, messages)
+            lines.forEach { line -> parseLine(line)?.let(state::add) }
+            state.addActive()
+        }
 
-    private fun parseTranscript(lines: Sequence<String>, agentName: String, onBackground: (Background) -> Unit): List<ChatMessage> {
-        val messages = mutableListOf<ChatMessage>()
-        val pendingLog = mutableListOf<String>()
-        val runningBgTasks = LinkedHashMap<String, String>()
+    /** 기록 전체의 말풍선과 백그라운드 작업. 말풍선이 필요 없으면 [messages] 는 null */
+    private class TranscriptState(private val agentName: String, private val messages: MutableList<ChatMessage>?) {
+        private val pendingLog = mutableListOf<String>()
+        private val runningBgTasks = LinkedHashMap<String, String>()
         // 병렬 도구 호출 시 각 GENERIC 결과가 어떤 도구 호출(도구명·요약·데몬 여부)에 대응하는지 FIFO 로 1:1 매칭
-        val pendingToolCalls = ArrayDeque<Triple<String, String, Boolean>>()
-        var awaitingBgWakeupReply = false
-        var skipOrchTurn = false
+        private val pendingToolCalls = ArrayDeque<Triple<String, String, Boolean>>()
+        private var awaitingBgWakeupReply = false
+        private var skipOrchTurn = false
 
-        for (raw in lines) {
-            val trimmed = raw.trim()
-            if (!trimmed.startsWith("{")) continue
-            val obj = runCatching { Json.parseToJsonElement(trimmed) as? JsonObject }.getOrNull() ?: continue
+        fun add(obj: JsonObject) {
             when (obj.str("type")) {
                 "USER_INPUT" -> {
                     pendingLog.clear()
@@ -410,12 +425,12 @@ internal object AgyStreamParser {
                     // 오케 v2 내부 플래너 턴은 JSON 원문이므로 일반 채팅 로그 복원에서 제외
                     if (userText.startsWith("너는 폴더 메인(오케 v2 플래너)이다.")) {
                         skipOrchTurn = true
-                        continue
+                        return
                     }
                     skipOrchTurn = false
                     // 앱 내부 위키 자동 조회 결과는 사용자 말풍선으로 노출하지 않음
                     if (userText.isNotBlank() && !userText.startsWith("[위키 조회 결과")) {
-                        messages.add(
+                        messages?.add(
                             ChatMessage(
                                 id = "${FROM_LOG_ID_PREFIX}${UUID.randomUUID()}",
                                 role = MessageRole.USER,
@@ -449,7 +464,7 @@ internal object AgyStreamParser {
                     }
                 }
                 "GENERIC" -> {
-                    if (skipOrchTurn) continue
+                    if (skipOrchTurn) return
                     val genContent = obj.str("content")
                     val (callName, callSummary, callWasDaemon) = pendingToolCalls.removeFirstOrNull() ?: Triple("", "", false)
                     val canSpawnBg = callName.isEmpty() || callName in BG_TASK_SPAWN_TOOLS
@@ -478,7 +493,7 @@ internal object AgyStreamParser {
                     }
                 }
                 "PLANNER_RESPONSE" -> {
-                    if (skipOrchTurn) continue
+                    if (skipOrchTurn) return
                     val calls = (obj["tool_calls"] as? JsonArray)?.filterIsInstance<JsonObject>().orEmpty()
                     val content = obj.str("content").trim()
                     val status = obj.str("status")
@@ -488,7 +503,7 @@ internal object AgyStreamParser {
                         awaitingBgWakeupReply = false
                         val errText = err.ifBlank { content }
                         if (errText.isNotBlank()) {
-                            messages.add(
+                            messages?.add(
                                 ChatMessage(
                                     id = "${FROM_LOG_ID_PREFIX}${UUID.randomUUID()}",
                                     role = MessageRole.ASSISTANT,
@@ -525,7 +540,7 @@ internal object AgyStreamParser {
                     } else if (content.isNotEmpty()) {
                         pendingLog.clear()
                         awaitingBgWakeupReply = false
-                        messages.add(
+                        messages?.add(
                             ChatMessage(
                                 id = "${FROM_LOG_ID_PREFIX}${UUID.randomUUID()}",
                                 role = MessageRole.ASSISTANT,
@@ -537,26 +552,29 @@ internal object AgyStreamParser {
                 }
             }
         }
-        onBackground(Background(runningBgTasks.keys.toList(), awaitingBgWakeupReply))
-        // 파일 끝 시점에 진행 중인 도구 로그·실행 중인 백그라운드 태스크·종료 알림 후 응답 대기 중이면 채팅에 표시
-        val activeLines = buildList {
-            runningBgTasks.values.forEach { add("🔄 백그라운드 실행 중: $it") }
-            addAll(pendingLog)
-            if (isEmpty() && awaitingBgWakeupReply) {
-                add("🔄 백그라운드 결과 확인 중...")
+
+        fun background() = Background(runningBgTasks.keys.toList(), awaitingBgWakeupReply)
+
+        /** 파일 끝 시점에 진행 중인 도구 로그·실행 중인 백그라운드 태스크·종료 알림 후 응답 대기 중이면 채팅에 표시 */
+        fun addActive() {
+            val activeLines = buildList {
+                runningBgTasks.values.forEach { add("🔄 백그라운드 실행 중: $it") }
+                addAll(pendingLog)
+                if (isEmpty() && awaitingBgWakeupReply) {
+                    add("🔄 백그라운드 결과 확인 중...")
+                }
+            }
+            if (activeLines.isNotEmpty()) {
+                messages?.add(
+                    ChatMessage(
+                        id = "${FROM_LOG_ID_PREFIX}${UUID.randomUUID()}",
+                        role = MessageRole.ASSISTANT,
+                        content = progressContent(activeLines),
+                        agentName = agentName
+                    )
+                )
             }
         }
-        if (activeLines.isNotEmpty()) {
-            messages.add(
-                ChatMessage(
-                    id = "${FROM_LOG_ID_PREFIX}${UUID.randomUUID()}",
-                    role = MessageRole.ASSISTANT,
-                    content = progressContent(activeLines),
-                    agentName = agentName
-                )
-            )
-        }
-        return messages
     }
 
     private fun extractUserDisplayText(raw: String): String {

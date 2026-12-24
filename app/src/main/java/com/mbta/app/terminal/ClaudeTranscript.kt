@@ -39,39 +39,49 @@ internal object ClaudeTranscript {
     /** 사용자 글이나 답 기록이 있는지. CLI 를 켤 때 생기는 부가 기록(모드 등)은 세지 않음 */
     fun hasMessage(lines: List<String>): Boolean = lines.any { line ->
         val obj = runCatching { Json.parseToJsonElement(line) as? JsonObject }.getOrNull() ?: return@any false
-        if (obj.flag("isSidechain") || obj.flag("isMeta")) return@any false
-        when (obj.str("type")) {
+        isMessage(obj)
+    }
+
+    private fun isMessage(obj: JsonObject): Boolean {
+        if (obj.flag("isSidechain") || obj.flag("isMeta")) return false
+        return when (obj.str("type")) {
             "user", "assistant" -> true
             "system" -> obj.str("subtype") == "local_command"
             else -> false
         }
     }
 
-    fun parseTurn(lines: List<String>): Turn {
-        val log = mutableListOf<String>()
-        val texts = mutableListOf<String>()
-        val usage = linkedMapOf<String, Pair<Int, Int>>()
-        var done = false
-        var isError = false
-        var model = ""
-        var questionId = ""
-        var question: String? = null
-        // 로그로 넘긴 글의 원문 (로그 줄 번호 → 글). 질문이 나오면 답에 해당하는 글을 본문으로 되돌림
-        val notes = linkedMapOf<Int, String>()
-        // 마지막 도구 뒤의 생각 기록. 질문 앞 설명이 글이 아니라 여기에만 남는 때가 있음
-        val thoughts = mutableListOf<String>()
-        // 질문 앞의 설명. 뒤에 도구를 더 써도 본문에 남김
-        val pinned = mutableListOf<String>()
-        var lastToolIsQuestion = false
-        var questionClosed = false
+    fun parseTurn(lines: List<String>): Turn = Reader().apply { lines.forEach(::add) }.turn()
 
-        fun reset() {
+    /** 줄을 차례로 받아 마지막 턴을 읽음. 어디까지 받았든 [turn] 은 그때까지의 줄을 한꺼번에 읽은 결과와 같음 */
+    class Reader : TranscriptReader {
+        override var hasMessage = false
+            private set
+        override val background = AgyStreamParser.Background(emptyList(), false)
+        private val log = mutableListOf<String>()
+        private val texts = mutableListOf<String>()
+        private val usage = linkedMapOf<String, Pair<Int, Int>>()
+        private var done = false
+        private var isError = false
+        private var model = ""
+        private var questionId = ""
+        private var question: String? = null
+        // 로그로 넘긴 글의 원문 (로그 줄 번호 → 글). 질문이 나오면 답에 해당하는 글을 본문으로 되돌림
+        private val notes = linkedMapOf<Int, String>()
+        // 마지막 도구 뒤의 생각 기록. 질문 앞 설명이 글이 아니라 여기에만 남는 때가 있음
+        private val thoughts = mutableListOf<String>()
+        // 질문 앞의 설명. 뒤에 도구를 더 써도 본문에 남김
+        private val pinned = mutableListOf<String>()
+        private var lastToolIsQuestion = false
+        private var questionClosed = false
+
+        private fun reset() {
             log.clear(); texts.clear(); usage.clear(); done = false; isError = false; question = null
             notes.clear(); thoughts.clear(); pinned.clear(); lastToolIsQuestion = false; questionClosed = false
         }
 
         /** 질문 앞에서 한 말을 본문으로 옮김: 로그에 묻힌 답과, 질문에 가장 가까운 설명 */
-        fun pinBeforeQuestion() {
+        private fun pinBeforeQuestion() {
             if (texts.isEmpty()) texts.addAll(thoughts)
             val nearest = if (texts.isEmpty()) notes.keys.lastOrNull() else null
             val raised = notes.filter { (at, note) -> at == nearest || note.length >= ANSWER_LENGTH || '\n' in note }
@@ -83,19 +93,20 @@ internal object ClaudeTranscript {
             notes.clear()
         }
 
-        for (line in lines) {
-            val obj = runCatching { Json.parseToJsonElement(line) as? JsonObject }.getOrNull() ?: continue
-            if (obj.flag("isSidechain")) continue
+        override fun add(line: String) {
+            val obj = runCatching { Json.parseToJsonElement(line) as? JsonObject }.getOrNull() ?: return
+            if (isMessage(obj)) hasMessage = true
+            if (obj.flag("isSidechain")) return
             val message = obj["message"] as? JsonObject
             when (obj.str("type")) {
                 "user" -> {
-                    if (obj.flag("isMeta")) continue
+                    if (obj.flag("isMeta")) return
                     val content = message?.get("content")
                     val blocks = (content as? JsonArray)?.filterIsInstance<JsonObject>().orEmpty()
                     if (blocks.any { it.str("type") == "tool_result" }) {
                         if (blocks.any { it.str("tool_use_id") == questionId }) question = null
                         done = false
-                        continue
+                        return
                     }
                     val prompt = (content as? JsonPrimitive)?.contentOrNull
                         ?: blocks.filter { it.str("type") == "text" }.joinToString("\n") { it.str("text") }
@@ -110,7 +121,7 @@ internal object ClaudeTranscript {
                     }
                 }
                 "assistant" -> {
-                    message ?: continue
+                    message ?: return
                     val blocks = (message["content"] as? JsonArray)?.filterIsInstance<JsonObject>().orEmpty()
                     var hasText = false
                     for (block in blocks) {
@@ -157,9 +168,10 @@ internal object ClaudeTranscript {
                 }
             }
         }
-        return Turn(
+
+        override fun turn() = Turn(
             text = (pinned + texts).joinToString("\n\n"),
-            log = log,
+            log = log.toList(),
             done = done,
             isError = isError,
             model = model,
