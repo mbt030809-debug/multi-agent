@@ -15,9 +15,17 @@ import com.mbta.app.model.modelWithEffort
 import com.mbta.app.model.usesHiddenWebBridge
 import com.mbta.app.model.webSessionKey
 import java.io.File
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** 워커 연결: 브리지 Claude Code (`/claude`). Bash(테스트·adb 등) 포함 자율 실행하되, 배포·커밋 명령은 no_ship 으로 막는다 */
 val WORKER_CONNECTION = AiConnection(
@@ -209,11 +217,15 @@ class OrchV2Engine(
     private val cancelBridge: suspend (String) -> Unit = {},
     private val mechanicalGate: MechanicalGate = MechanicalGate(diffPort = BridgeDiffNamesPort),
     private val mergeRunner: SerialMergeRunner = SerialMergeRunner(mergePort = BridgeMergePort),
+    /** 세션 삭제 때 그 세션의 오케 CLI 연결 기록을 지움. 화면이 넘김, 기본은 아무것도 안 함 */
+    private val forgetCli: (String) -> Unit = {},
 ) : OrchV2Entry {
     private val runtimes = HashMap<String, OrchRuntime>()
     private val mainPorts = HashMap<String, GatewayMainPort>()
     /** 폴더별로 런타임이 아직 접수를 끝내지 않은 글 수 ([submit] 직후 접수가 시작되기 전의 틈을 막음) */
     private val handingOver = HashMap<String, Int>()
+    /** 기록을 지우는 중인 폴더: 다 지울 때까지 새 런타임을 만들지 않음 (만들면 폴더가 다시 생김) */
+    private val forgetting = HashSet<String>()
 
     init {
         latest = this
@@ -223,6 +235,7 @@ class OrchV2Engine(
 
     override fun submit(session: AgentSession, conn: AiConnection, textRaw: String) {
         val rt = synchronized(this) {
+            if (session.id in forgetting) return
             val port = mainPorts.getOrPut(session.id) { GatewayMainPort(gateway, session.id, host, cancelBridge) }
             port.conn = conn
             handingOver[session.id] = (handingOver[session.id] ?: 0) + 1
@@ -278,6 +291,65 @@ class OrchV2Engine(
         ensureRestored(folderSessionId)?.userCancelAll()
     }
 
+    /**
+     * 세션 삭제: 오케를 멈추고, 취소가 끝난 뒤에 그 세션의 기록 폴더와 CLI 연결 기록을 지운다.
+     * 폴더 이름과 정확히 같은 id 만 받음. 비었거나 폴더 이름이 될 수 없는 id 면 아무것도 지우지 않음
+     */
+    fun forget(folderSessionId: String) {
+        val dir = recordDir(folderSessionId) ?: return
+        val rt = synchronized(this) {
+            if (!forgetting.add(folderSessionId)) return
+            runtimes[folderSessionId]
+        }
+        rt?.close()
+        scope.launch {
+            // 화면이 닫혀도 시작한 삭제는 끝까지 함
+            withContext(NonCancellable) {
+                try {
+                    rt?.closeAndSettle()
+                    withContext(Dispatchers.IO) {
+                        runCatching { forgetCli(folderSessionId) }
+                        runCatching { deleteRecords(dir) }
+                    }
+                } finally {
+                    synchronized(this@OrchV2Engine) {
+                        runtimes.remove(folderSessionId)
+                        mainPorts.remove(folderSessionId)
+                        handingOver.remove(folderSessionId)
+                        forgetting.remove(folderSessionId)
+                    }
+                }
+            }
+        }
+    }
+
+    /** 지워도 되는 기록 폴더. `orch` 바로 아래의 같은 이름 폴더가 아니면(빈 id, 경로 글자, 바깥 링크) null */
+    private fun recordDir(folderId: String): File? {
+        if (folderId.isBlank() || folderId != safeName(folderId)) return null
+        val root = File(baseDir, "orch").canonicalFile
+        val dir = File(root, folderId)
+        return dir.takeIf { it.canonicalFile == it }
+    }
+
+    /** 폴더를 통째로 지움. 안에 링크가 있으면 링크만 지우고 따라가지 않음 */
+    private fun deleteRecords(dir: File) {
+        if (!dir.exists()) return
+        Files.walkFileTree(dir.toPath(), object : SimpleFileVisitor<Path>() {
+            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                Files.delete(file)
+                return FileVisitResult.CONTINUE
+            }
+
+            override fun postVisitDirectory(d: Path, exc: java.io.IOException?): FileVisitResult {
+                exc?.let { throw it }
+                Files.delete(d)
+                return FileVisitResult.CONTINUE
+            }
+        })
+    }
+
+    private fun safeName(folderId: String): String = folderId.filter { it.isLetterOrDigit() || it == '-' || it == '_' }
+
     override fun autoApproveEnabled(folderSessionId: String) {
         val rt = ensureRestored(folderSessionId) ?: return
         scope.launch {
@@ -299,9 +371,9 @@ class OrchV2Engine(
     private fun ensureRestored(folderId: String): OrchRuntime? {
         var created: OrchRuntime? = null
         val rt = synchronized(this) {
+            if (folderId in forgetting) return null
             runtimes[folderId] ?: run {
-                val safe = folderId.filter { it.isLetterOrDigit() || it == '-' || it == '_' }
-                val dir = File(baseDir, "orch/$safe")
+                val dir = File(baseDir, "orch/${safeName(folderId)}")
                 if (!File(dir, "events.jsonl").exists()) return@run null
                 val port = mainPorts.getOrPut(folderId) { GatewayMainPort(gateway, folderId, host, cancelBridge) }
                 if (port.conn == null) {
@@ -318,8 +390,7 @@ class OrchV2Engine(
     }
 
     private fun newRuntime(folderId: String): OrchRuntime {
-        val safe = folderId.filter { it.isLetterOrDigit() || it == '-' || it == '_' }
-        val dir = File(baseDir, "orch/$safe")
+        val dir = File(baseDir, "orch/${safeName(folderId)}")
         val port = mainPorts.getValue(folderId)
         return OrchRuntime(
             folderId = folderId,

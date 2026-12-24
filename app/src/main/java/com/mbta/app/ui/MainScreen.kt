@@ -664,7 +664,7 @@ fun MainScreen(
             }
         }
     }
-    val orchV2Engine = remember { com.mbta.app.orch.v2.OrchV2Engine(context.filesDir, orchV2Host, gateway, scope, cancelBridge = { WorkspaceClient.cancelSession(it) }) }
+    val orchV2Engine = remember { com.mbta.app.orch.v2.OrchV2Engine(context.filesDir, orchV2Host, gateway, scope, cancelBridge = { WorkspaceClient.cancelSession(it) }, forgetCli = com.mbta.app.terminal.CliPtyBridge::forgetOrchSessions) }
     fun cancelV2OpenTasks(folderSessionId: String) {
         orchV2Engine.cancelAll(folderSessionId)
     }
@@ -967,6 +967,8 @@ fun MainScreen(
         }
         // 재시도 대기만 남은 경우는 바쁨·작업 줄에 안 보이므로 열려 있는 오케 작업도 늘 취소
         cancelV2OpenTasks(session.id)
+        // 오케 기록(폴더·CLI 연결)은 취소가 끝난 뒤에 지워짐
+        orchV2Engine.forget(session.id)
         com.mbta.app.terminal.CliPtyBridge.forgetSession(session.id)
         chatState.forgetSession(session.id)
         val releasedKey = com.mbta.app.model.webSessionKey(session.connectionId.orEmpty(), session.id)

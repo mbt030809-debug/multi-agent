@@ -32,11 +32,12 @@
 | 실패 종류 판정 | `model/FailureKind.kt` `classifyFailure`(사용자 조치 필요가 우선, 애매하면 사용자 조치). | 유지 | - |
 | 폴더/오케 구분 (메인 있으면 오케) | 판정 `ui/FolderTabSync.kt` `isFolderOrch`, 아이콘·메인 없는 메인창 `ui/FolderMainPending.kt` | 유지 | - |
 | 폴더 탭 펼침 ↔ 본문 세션 맞추기 (세션은 같은 폴더여도 합치지 않음. 오케 폴더는 메인창 카드만 따로 둠: `model/ProjectSession.kt` `groupSessionsByFolder`) | `ui/FolderTabSync.kt`(`folderBodyTarget`, `syncedExpandedFolder`, `visibleExpandedFolder`), 질문 바로가기 `ui/FolderMainPending.kt`, 화면 연결은 `ui/MainScreen.kt` 의 `showFolderBody`·`clickFolder` | 유지 | - |
-| 세션 삭제 정리 | `ui/MainScreen.kt` `deleteSession` 이 실행 중이면 `ChatRunner.cancelSessionTask` 후 `ChatRunState.forgetSession`(작업 취소·세션별 상태 비움). 폴더 메인이면 v2 열린 작업도 `cancelAll` | 유지 | - |
+| 세션 삭제 정리 | `ui/MainScreen.kt` `deleteSession` 이 실행 중이면 `ChatRunner.cancelSessionTask` 후 `ChatRunState.forgetSession`(작업 취소·세션별 상태 비움). 폴더 메인이면 v2 열린 작업도 `cancelAll` 한 뒤 `OrchV2Engine.forget` 이 취소가 끝나기를 기다려(`OrchRuntime.closeAndSettle`) `files/orch/<세션 id>` 를 지우고, `CliPtyBridge.forgetOrchSessions` 가 그 세션의 `orch2-…` 연결 기록을 지움(이름 전체가 맞는 것만). 앱 시작 때 옛 기록을 청소하지는 않음 | 유지 | - |
 | 예상 밖 예외 | `ChatRunner`(일반 전송) 실행 코루틴이 취소는 다시 던지고 그 밖의 예외는 잡아 전송 중 표시를 풀고 `internalErrorText`(예외 종류 이름만, 메시지 미포함) 오류를 남김 | 유지 | - |
 | 세션 전달 (요약 → 다른 세션에 전달, 원래 대화 유지) | `chat/HandoffRunner.kt`, `chat/HandoffText.kt`, 창은 새 세션 창 + `ui/TransferUi.kt` | 유지 | - |
 | 웹·CLI 에서 다시 읽은 대화를 앱 대화에 반영 | `chat/RemoteMerge.kt`, 읽는 시점은 `ui/MainScreen.kt` | 유지 | - |
 | 가벼운 위키 (주제별 md, 사실마다 출처·시작일, 바뀐 사실은 종료일로 남김, `[[페이지]]` 연결·역링크. Claude CLI 호출에 MCP 도구로 항상 붙음, 기록 뒤 git 커밋·푸시) | `scripts/mbta_wiki_cli.py` 의 `wiki_record`·`wiki_search`·`wiki_read`·`wiki_page`·`wiki_git_sync`·`--wiki-mcp`·`/wiki/*` 경로, 폴더 `MbtA-Vault/wiki/`(`MBTA_WIKI` 로 바꿈) | 유지 | - |
+| 위키 git 동기화와 두 기기 기록 합치기 (커밋·rebase·푸시, `log.md`·`index.md` 는 union 병합, 같은 페이지의 새 사실은 번호를 다시 붙임. 합칠 수 없으면 rebase 를 취소하고 로컬 커밋을 남김) | `scripts/mbta_wiki/gitsync.py`(동기화·시간 제한), `scripts/mbta_wiki/gitmerge.py`(사실 페이지 합치기) | 유지 | - |
 | 도구 없는 AI 의 위키 읽기·쓰기 (`[[WIKI: 검색어]]`·`[[WIKI+ 페이지 \| 사실 \| 출처]]` 표식) | `chat/WikiLookup.kt`, `ChatRunner` 의 `handleWiki`·안내 글, `ChatEnv.wikiOn`·`wikiSearch`·`wikiRecord`, `WorkspaceClient.wiki*` | 유지 | `WikiLookupTest`, `ChatRunnerTest` |
 | 위키 화면 (읽기 전용: 검색·목록·페이지·연결 이동) | `ui/WikiDialog.kt`, 설정 데이터 · 사용량 칸 | 유지 | - |
 | 스케줄러 (예약 작업 저장·AlarmManager 알람·백그라운드 실행·관리 화면) | 모델 `model/ScheduledTask.kt`, 저장 `data/ScheduleStore.kt`, 실행 `service/TaskScheduler.kt`·`TaskAlarmReceiver.kt`·`AgentKeepAliveService.kt`, 화면 `ui/SchedulerDialog.kt`(설정 자주 쓰는 도구) | 유지 | `ScheduleCalculatorTest` |
@@ -49,6 +50,8 @@
 | 그 밖의 사이트별 선택자 (입력창·보내기 버튼, ChatGPT·Claude 채팅의 보내는 중 답 칸) | 전송 스크립트 `buildAutomationJs` | `assets/web-sites.js` | 4 |
 | 웹 대화 불러오기·계정·사용량·질문 카드 | `webview/WebHistoryQueries.kt`(대화·세션 목록·사이드바 진단), `webview/WebAccountUsage.kt`(사용량 3종·계정명·로그인), `webview/WebQuestionActions.kt`(질문 카드·동작 버튼) | 유지 | 4 완료 |
 | 웹 글자 정리·추출 | `webview/WebTextCleaner.kt`, `HeadlessWebBridge.kt` 의 `ROW_TEXT_JS` (Claude·Claude Code 웹) | `web` | 4 |
+| 웹 답의 이미지·미디어 표현 규칙 (web-media-v1: 이미지 `![alt](ref)`, 영상·음성 `[▶ 제목](url)`, 아티팩트·위젯 `[🧩 …](url)`, 못 옮긴 것 `[⚠️ …](url)`) | `model/WebMedia.kt` 순수 함수. `webview`·`network` 는 `chat` 을 import 할 수 없어 공용 규칙을 `model` 에 둠. 꺼내기 `webview/WebScripts.kt`, 다시 읽기 `webview/WebHistoryQueries.kt`, 보관 `network/WebMediaStore.kt`(`files/web_media`), 표시 `chat/Markdown.kt`·`ui/MarkdownText.kt`·`ui/InlineImage.kt`·`ui/A2UiBlock.kt` | 유지 | `WebMediaTest`, `WebMediaStoreTest`, `web-media.test.js` |
+| HTML·SVG 코드 블록 미리보기 (앱 안의 격리 WebView, `file://` 막음) | 창 `ui/HtmlPreviewDialog.kt`, 여는 곳 `ui/SessionPane.kt`, 판정·감싸기 `model/WebMedia.kt` `isPreviewableHtml`·`wrapHtmlForPreview` | 유지 | - |
 | 연결·모델·effort 규칙 | `model/Connections.kt` | 유지 | - |
 | 모델·effort 선택 화면 | `ui/common/ModelPicker.kt` (`SessionPane`·`LandscapeSidebar` 공통화, `NewSessionDialog.kt` 분리) | 유지 | 5 일부 완료 |
 | 내장 네이티브 터미널 (`applicationId=com.termux`, `targetSdk=28`, 공식 bootstrap 자동 설치, 멀티 탭, `/sdcard` 접근, 파일·사진 첨부) | `terminal/TerminalBootstrap.kt`, `terminal/TerminalManager.kt`(세션·클립보드·`.mbta-uploads` 파일 첨부), 화면 `ui/TerminalScreen.kt` (상단바·사이드바 `>_` 버튼, 하단 키 바 맨 왼쪽 파일첨부 버튼) | 유지 | `TerminalManagerTest` |

@@ -74,6 +74,8 @@ object CliPtyBridge {
     private val ptys = ConcurrentHashMap<String, ManagedPty>()
     private val progressMap = ConcurrentHashMap<String, CopyOnWriteArrayList<String>>()
     private val bootLocks = ConcurrentHashMap<String, Mutex>()
+    /** 지운 세션의 오케 이름: 늦게 끝난 턴이 대화 ID 를 다시 저장하지 않게 함 (세션 id 는 다시 쓰이지 않음) */
+    private val forgottenOrch: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val agyClaimLock = Any()
     /** 글을 보냈지만 어느 대화에 기록됐는지 아직 모르는 `agy` 세션 → 보낸 글 ([agyClaimLock] 안에서 넣음) */
     private val agyAwaiting = ConcurrentHashMap<String, String>()
@@ -112,6 +114,24 @@ object CliPtyBridge {
 
     /** 오케 v2 폴더 메인 전용 백그라운드 PTY (대화는 유지하되 UI 권한 카드가 없으므로 자동 수락 대상) */
     internal fun isOrchMain(sessionId: String): Boolean = sessionId.startsWith("orch2-main-")
+
+    /** 저장 키 앞에 붙는 말 (`agy:` 대화, `turn:` 보내 둔 턴) */
+    private val KEY_PREFIXES = listOf("agy:", "turn:")
+
+    /**
+     * [keys] 중 오케 세션 [folderId] 가 쓴 이름: 워커 `orch2-<id>-t숫자`, 승인 `orch2-approve-<id>-t숫자`, 메인 `orch2-main-<id>`.
+     * 이름 전체가 맞는 것만 고름. 앞부분만 같은 다른 세션이나, 누구 것인지 정할 수 없는 이름은 고르지 않음
+     */
+    internal fun orchSessionNames(keys: Collection<String>, folderId: String): Set<String> {
+        if (folderId.isBlank()) return emptySet()
+        val id = Regex.escape(folderId)
+        // 'main-x' 의 워커와 'x-t1' 의 메인은 이름이 같을 수 있음
+        val workerOk = !folderId.startsWith("main-") && !folderId.startsWith("approve-")
+        val mainOk = !Regex(".*-t[0-9]+").matches(folderId)
+        val worker = Regex("orch2-(approve-)?$id-t[0-9]+")
+        return keys.map { key -> KEY_PREFIXES.firstOrNull { key.startsWith(it) }?.let { key.removePrefix(it) } ?: key }
+            .filterTo(HashSet()) { (workerOk && worker.matches(it)) || (mainOk && it == "orch2-main-$folderId") }
+    }
 
     private fun prefs() = appContext?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -268,12 +288,12 @@ object CliPtyBridge {
         prefs()?.getString("agy:$sessionId", null)?.split('\n', limit = 2)?.takeIf { it.size == 2 }?.let { it[0] to it[1] }
 
     internal fun saveAgySession(sessionId: String, conversationId: String, workDir: String) {
-        if (sessionId.isBlank() || conversationId.isBlank() || isOneOff(sessionId)) return
+        if (sessionId.isBlank() || conversationId.isBlank() || isOneOff(sessionId) || sessionId in forgottenOrch) return
         prefs()?.edit()?.putString("agy:$sessionId", sessionRecord(conversationId, workDir))?.apply()
     }
 
     internal fun saveTurnMark(sessionId: String, mark: TurnMark) {
-        if (sessionId.isBlank() || isOneOff(sessionId)) return
+        if (sessionId.isBlank() || isOneOff(sessionId) || sessionId in forgottenOrch) return
         prefs()?.edit()?.putString("turn:$sessionId", mark.encode())?.apply()
     }
 
@@ -549,7 +569,7 @@ object CliPtyBridge {
             normKind == "claude" -> listOf("--session-id", cliSessionId)
             else -> emptyList()
         }
-        if (normKind == "claude" && !isOneOff(sessionId)) {
+        if (normKind == "claude" && !isOneOff(sessionId) && sessionId !in forgottenOrch) {
             prefs()?.edit()?.putString(sessionId, sessionRecord(cliSessionId, workDir))?.apply()
         } else if (normKind == "agy" && agyResumeId != null && !isOneOff(sessionId)) {
             saveAgySession(sessionId, agyResumeId, workDir)
@@ -1326,6 +1346,17 @@ object CliPtyBridge {
         stopSession(sessionId)
         bootLocks.remove(sessionId)
         prefs()?.edit()?.remove(sessionId)?.remove("agy:$sessionId")?.remove("turn:$sessionId")?.apply()
+    }
+
+    /** 세션 삭제: 그 세션의 오케 워커·메인이 쓰던 PTY 와 연결 기록을 잊음. 오케 취소가 끝난 뒤에 부름 */
+    fun forgetOrchSessions(folderId: String) {
+        val names = orchSessionNames(prefs()?.all?.keys.orEmpty() + ptys.keys + bootLocks.keys, folderId)
+        for (name in names) {
+            forgottenOrch.add(name)
+            // 승인된 단계는 도중에 끊지 않음. 한 번 쓰는 호출이라 끝나면 스스로 닫힘
+            if (isOneOff(name) && ptys[name]?.busy == true) continue
+            forgetSession(name)
+        }
     }
 
     private suspend fun refreshOverlay(sessionId: String, managed: ManagedPty) {

@@ -62,6 +62,24 @@ import kotlin.coroutines.coroutineContext
 
 /** 전체 취소 뒤 멈춘 메인 호출이 정리되기를 기다리는 최대 시간 */
 private const val CANCEL_SETTLE_MS = 5_000L
+private const val SETTLE_POLL_MS = 50L
+
+/** 닫은 뒤의 쓰기를 버리는 저장소: 세션을 지운 뒤 늦게 끝난 실행이 기록 폴더를 다시 만들거나 예외를 내지 않게 함 */
+private class ClosableOrchStore(private val inner: OrchStore) : OrchStore by inner {
+    private var closed = false
+
+    /** 돌아온 뒤에는 쓰는 중인 것도, 새로 쓰는 것도 없음 */
+    @Synchronized fun close() { closed = true }
+
+    @Synchronized private fun write(block: () -> Unit) { if (!closed) block() }
+
+    override fun appendEvent(event: OrchEvent) = write { inner.appendEvent(event) }
+    override fun appendInbox(taskId: String, text: String) = write { inner.appendInbox(taskId, text) }
+    override fun writeMeta(taskId: String, meta: TaskMeta) = write { inner.writeMeta(taskId, meta) }
+    override fun writeMemory(text: String) = write { inner.writeMemory(text) }
+    override fun appendChat(line: String) = write { inner.appendChat(line) }
+    override fun writePendingMain(lines: List<String>) = write { inner.writePendingMain(lines) }
+}
 
 /**
  * 오케 v2 런타임 (한 폴더). 상태 변경은 [lock] 안에서 S2 전이 함수로만 하고, 모든 적용 이벤트를 저장소에 먼저 기록한다.
@@ -69,7 +87,7 @@ private const val CANCEL_SETTLE_MS = 5_000L
  */
 class OrchRuntime(
     private val folderId: String,
-    private val store: OrchStore,
+    store: OrchStore,
     private val worker: OrchWorkerPort,
     private val main: OrchMainPort,
     private val router: Router,
@@ -87,6 +105,9 @@ class OrchRuntime(
     private val mergeRunner: SerialMergeRunner? = null,
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
+    private val store = ClosableOrchStore(store)
+    /** 세션이 지워짐: 새 메인 호출·워커·복원을 시작하지 않음. 되돌리지 않음 */
+    @Volatile private var closed = false
     private val lock = Mutex()
     private val intake = Mutex()
     private val mergeDrainLock = Mutex()
@@ -180,7 +201,7 @@ class OrchRuntime(
         if (started) return
         started = true
         try {
-            restoreLocked()
+            if (!closed) restoreLocked()
         } finally {
             // 복원이 실패해도 대기열이 영원히 막히지 않게 함. 기록이 없어도 알려, 복원을 기다린 대기열이 나가게 함
             restored = true
@@ -277,7 +298,7 @@ class OrchRuntime(
     suspend fun onUserMessage(textRaw: String) = intake.withLock {
         startLocked()
         val text = textRaw.trim()
-        if (text.isEmpty()) return@withLock
+        if (text.isEmpty() || closed) return@withLock
         val myJob = coroutineContext[Job]
         intakeJob = myJob
         intakeBusy = true
@@ -369,6 +390,7 @@ class OrchRuntime(
 
     /** LaneScheduler로 파일·공유자원 충돌이 없는 큐 작업만 골라 워커 코루틴을 띄운다 */
     private suspend fun startWorkers() {
+        if (closed) return
         val starts = lock.withLock {
             val runningSpecs = running.map { id -> workSpecs[id] ?: WorkSpec(id) }
             val queuedSpecs = board.tasks.values
@@ -550,6 +572,7 @@ class OrchRuntime(
 
     /** 턴 준비: 상태 확인, 예산 확인, 안 읽은 줄 표시(cursor), 브리프 또는 재개 글 조립. 시작할 수 없으면 null */
     private fun prepareTurnLocked(taskId: String, reattach: Boolean): Plan? {
+        if (closed) return null
         val t = board.tasks[taskId] ?: return null
         if (t.state != TaskState.RUNNING) return null
         if (t.spentTokens >= t.budgetTokens) {
@@ -885,6 +908,7 @@ class OrchRuntime(
 
     /** 메인 호출은 동시에 하나. 작업이 남아 있으면 결과 보고는 모아 두고, 모두 끝나면 한 묶음으로 보낸다. 호출 중에 들어온 이벤트는 다음 호출에 한꺼번에 간다 */
     private suspend fun flushMain() {
+        if (closed) return
         val myJob = coroutineContext[Job]
         val go = lock.withLock {
             if (mainBusy || mainRetryScheduled || takeableLocked().isEmpty()) false else {
@@ -1329,6 +1353,36 @@ class OrchRuntime(
                 cancelling.decrementAndGet()
                 host.onStateChanged(folderId)
             }
+        }
+    }
+
+    /** 세션 삭제의 시작: 이때부터 새 일을 시작하지 않음. 도는 일의 취소와 정리는 [closeAndSettle] */
+    fun close() {
+        closed = true
+    }
+
+    /**
+     * 모두 취소하고 접수·복원·워커가 끝나기를 기다린 뒤 저장소를 닫는다. 멈추지 않는 실행은 정한 시간까지만 기다린다.
+     * 돌아온 뒤에는 늦게 끝난 실행이 있어도 기록을 쓰지 않으므로 폴더를 지워도 된다
+     */
+    suspend fun closeAndSettle() {
+        close()
+        cancelling.incrementAndGet()
+        try {
+            cancelAllNow()
+            // 앞서 누른 전체 취소, 접수·복원 중인 것이 끝나기를 기다림
+            withTimeoutOrNull(CANCEL_SETTLE_MS) {
+                while (cancelling.get() > 1) delay(SETTLE_POLL_MS)
+                intake.withLock { }
+            }
+            // 복원 도중에 되살아난 작업이 있으면 그것도 취소
+            if (lock.withLock { board.open.isNotEmpty() || queueMain.isNotEmpty() }) cancelAllNow()
+            withTimeoutOrNull(CANCEL_SETTLE_MS) {
+                while (lock.withLock { running.isNotEmpty() || approvedRunning.isNotEmpty() }) delay(SETTLE_POLL_MS)
+            }
+        } finally {
+            store.close()
+            cancelling.decrementAndGet()
         }
     }
 
