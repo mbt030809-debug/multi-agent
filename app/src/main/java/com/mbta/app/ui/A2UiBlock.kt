@@ -90,6 +90,7 @@ import androidx.compose.ui.unit.sp
 import com.mbta.app.chat.A2UiChart
 import com.mbta.app.chat.A2UiComponent
 import com.mbta.app.chat.A2UiParser
+import com.mbta.app.chat.A2UiQuestions
 import com.mbta.app.chat.A2UiSurface
 import com.mbta.app.chat.A2UiValue
 import com.mbta.app.model.A2UiDensity
@@ -103,6 +104,17 @@ internal val LocalA2UiMessageId = androidx.compose.runtime.compositionLocalOf { 
 
 /** 이 카드의 보내기 버튼을 이미 눌렀는지 */
 private val LocalA2UiSent = androidx.compose.runtime.compositionLocalOf { false }
+
+/** 질문이 여러 개인 카드에서 고른 버튼. 질문이 하나면 null 이고, 버튼을 누르면 바로 보냄 */
+private class A2UiPicks(
+    val questions: List<A2UiQuestions.Question>,
+    val picked: Map<Int, String>,
+    val onPick: (String) -> Unit
+) {
+    fun handles(buttonId: String): Boolean = questions.any { buttonId in it.options }
+}
+
+private val LocalA2UiPicks = androidx.compose.runtime.compositionLocalOf<A2UiPicks?> { null }
 
 /** A2UI 여백 밀도(좁게 / 보통 / 넓게)별 패딩·간격 토큰 */
 internal data class A2UiSpacing(
@@ -237,6 +249,15 @@ internal fun A2UiBlock(
             )
         }
 
+        val questions = remember(surface) { A2UiQuestions.of(surface) }
+        var picked by androidx.compose.runtime.saveable.rememberSaveable(sentKey) { mutableStateOf(emptyMap<Int, String>()) }
+
+        fun sendOnce(msg: String, label: String) {
+            lastActionLabel = label
+            rememberSent(context, sentKey)
+            onAction(msg)
+        }
+
         fun writePath(value: A2UiValue?, newVal: Any?) {
             if (value is A2UiValue.Path) {
                 A2UiParser.setPath(dataModel, value.path, newVal)
@@ -253,6 +274,8 @@ internal fun A2UiBlock(
         ) {
                 androidx.compose.runtime.CompositionLocalProvider(
                     LocalA2UiSent provides (lastActionLabel != null),
+                    LocalA2UiPicks provides (if (questions.isEmpty()) null
+                        else A2UiPicks(questions, picked) { picked = A2UiQuestions.pick(questions, picked, it) }),
                     LocalA2UiSpacing provides spacing,
                     LocalMinimumInteractiveComponentSize provides spacing.minTouchSize
                 ) {
@@ -275,10 +298,8 @@ internal fun A2UiBlock(
                             val msg = A2UiParser.formatActionMessage(act, dataModel)
                             // 고른 것이 없으면 보내지 않으므로 '전송됨' 도 띄우지 않음
                             if (msg.isNotBlank()) {
-                                lastActionLabel = act.name
-                                rememberSent(context, sentKey)
                                 if (act.name == "ask_select") dataModel[ASK_PICKED_KEY] = act
-                                onAction(msg)
+                                sendOnce(msg, act.name)
                             }
                         }
                     }
@@ -286,6 +307,16 @@ internal fun A2UiBlock(
                 }
 
                 DisableSelection {
+                    // 질문이 여러 개면 모두 고른 뒤 이 버튼으로 한 번에 보냄
+                    if (questions.isNotEmpty() && lastActionLabel == null) {
+                        Button(
+                            onClick = { sendOnce(A2UiQuestions.message(surface, questions, picked, dataModel), "questions") },
+                            enabled = A2UiQuestions.ready(questions, picked),
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = spacing.buttonPadH, vertical = spacing.buttonPadV)
+                        ) { Text("보내기", fontSize = (12f * fontScale).sp) }
+                    }
+
                     if (lastActionLabel != null) {
                         Text(
                             text = "✓ 전송됨",
@@ -445,13 +476,17 @@ private fun A2UiNode(
             val labelText = buttonLabel(surface, comp, dataModel)
             // 보내기 버튼은 한 번만. 링크 열기·동작 없는 버튼은 계속 쓸 수 있음
             val usable = !(LocalA2UiSent.current && comp.action != null && comp.action.name != A2UiParser.OPEN_URL)
+            val picks = LocalA2UiPicks.current?.takeIf { it.handles(comp.id) }
             val onClick = {
-                comp.action?.let(onFireAction)
+                if (picks != null) picks.onPick(comp.id) else comp.action?.let(onFireAction)
                 Unit
             }
+            // 고르는 버튼은 고른 것만 채워서 보여 줌
+            val look = if (picks != null) (if (comp.id in picks.picked.values) "primary" else "secondary")
+                else A2UiParser.buttonVariant(comp.action, comp.variant, dataModel[ASK_PICKED_KEY])
             val btnMod = Modifier.defaultMinSize(minWidth = 1.dp, minHeight = spacing.buttonMinHeight)
             DisableSelection {
-                when (A2UiParser.buttonVariant(comp.action, comp.variant, dataModel[ASK_PICKED_KEY])) {
+                when (look) {
                     "borderless", "text" -> TextButton(
                         onClick = onClick,
                         enabled = usable,

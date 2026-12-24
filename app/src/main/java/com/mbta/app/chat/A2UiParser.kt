@@ -807,15 +807,27 @@ object A2UiParser {
             if (custom.isNotEmpty()) parts.add(custom)
             return parts.joinToString("\n")
         }
-        val jsonObj = JSONObject()
-        action.context.forEach { (k, v) ->
-            val resolved = resolveValue(v, model)
-            jsonObj.put(k, anyToJson(resolved))
-        }
+        val jsonObj = contextJson(action, model)
         // 데이터 경로 없이 만든 입력칸의 값도 함께 보냄
         (model[AUTO_INPUT] as? Map<*, *>)?.forEach { (k, v) -> if (k is String && !jsonObj.has(k)) jsonObj.put(k, anyToJson(v)) }
         return if (jsonObj.length() == 0) "[A2UI 액션: ${action.name}]" else "[A2UI 액션: ${action.name}] $jsonObj"
     }
+
+    /** 질문 여러 개를 한 번에 보낼 때 쓰는 답 하나. 표준 메시지의 괄호 없이 이름과 값만 씀 */
+    fun formatActionAnswer(action: A2UiAction, model: Map<String, Any?>): String {
+        if (action.name == "ask_select" || action.name == "ask_submit") {
+            return formatActionMessage(action, model).ifBlank { action.name }
+        }
+        val json = contextJson(action, model)
+        return if (json.length() == 0) action.name else "${action.name} $json"
+    }
+
+    /** 데이터 경로 없이 만든 입력칸의 값. 없으면 null */
+    fun looseInputs(model: Map<String, Any?>): String? =
+        (model[AUTO_INPUT] as? Map<*, *>)?.takeIf { it.isNotEmpty() }?.let { anyToJson(it).toString() }
+
+    private fun contextJson(action: A2UiAction, model: Map<String, Any?>): JSONObject =
+        JSONObject().apply { action.context.forEach { (k, v) -> put(k, anyToJson(resolveValue(v, model))) } }
 
     private fun anyToJson(v: Any?): Any = when (v) {
         null -> JSONObject.NULL

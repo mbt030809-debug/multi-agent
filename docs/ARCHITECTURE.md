@@ -52,6 +52,7 @@
 | 웹 글자 정리·추출 | `webview/WebTextCleaner.kt`, `HeadlessWebBridge.kt` 의 `ROW_TEXT_JS` (Claude·Claude Code 웹) | `web` | 4 |
 | 웹 답의 이미지·미디어 표현 규칙 (web-media-v1: 이미지 `![alt](ref)`, 영상·음성 `[▶ 제목](url)`, 아티팩트·위젯 `[🧩 …](url)`, 못 옮긴 것 `[⚠️ …](url)`) | `model/WebMedia.kt` 순수 함수. `webview`·`network` 는 `chat` 을 import 할 수 없어 공용 규칙을 `model` 에 둠. 꺼내기 `webview/WebScripts.kt`, 다시 읽기 `webview/WebHistoryQueries.kt`, 보관 `network/WebMediaStore.kt`(`files/web_media`), 표시 `chat/Markdown.kt`·`ui/MarkdownText.kt`·`ui/InlineImage.kt`·`ui/A2UiBlock.kt` | 유지 | `WebMediaTest`, `WebMediaStoreTest`, `web-media.test.js` |
 | AI 답의 파일 카드 (기기 파일은 [열기], 링크는 [다운로드] 뒤 [열기]) | 카드 `ui/SessionPane.kt` `FileRefCard`, 저장·열기 주소 `network/FileDownloader.kt`, 열어도 되는 파일 `network/LocalFileRules.kt`, 받은 기록 `network/SavedDownloads.kt`(`mbta_downloads`) | 유지 | `LocalFileRulesTest`, `SavedDownloadsTest` |
+| A2UI 카드의 질문 여러 개 (모두 고른 뒤 [보내기] 로 한 번에 보냄) | 질문 구분·고르기·보낼 글 `chat/A2UiQuestions.kt` 순수 함수, 표시 `ui/A2UiBlock.kt` | 유지 | `A2UiQuestionsTest` |
 | HTML·SVG 코드 블록 미리보기 (앱 안의 격리 WebView, `file://` 막음) | 창 `ui/HtmlPreviewDialog.kt`, 여는 곳 `ui/SessionPane.kt`, 판정·감싸기 `model/WebMedia.kt` `isPreviewableHtml`·`wrapHtmlForPreview` | 유지 | - |
 | 연결·모델·effort 규칙 | `model/Connections.kt` | 유지 | - |
 | 모델·effort 선택 화면 | `ui/common/ModelPicker.kt` (`SessionPane`·`LandscapeSidebar` 공통화, `NewSessionDialog.kt` 분리) | 유지 | 5 일부 완료 |
