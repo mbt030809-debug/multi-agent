@@ -6,7 +6,7 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
-## 2026-12-24 (0.8.72-test407, 534 — 앱 점검에서 찾은 것 수정, 오케 대기열)
+## 2026-12-24 (0.8.72-test408, 535 — 앱 점검에서 찾은 것 수정, 오케 대기열)
 
 결과와 새 APK 확인 절차: `~/mbta/debug-reports/app-check-fix-2026-12-24.md`, `oke-queue-fix-2026-12-24.md`. 번호는 `app-check-2026-12-24.md` 의 것입니다.
 
@@ -25,8 +25,9 @@
   - 이미 남아 있던 기록은 지우지 않음. 앱 시작 때 청소하는 코드도 없음. 목록은 결과 파일에 있음.
   - C12: 아래 test389~401 기록과 ARCHITECTURE 의 빠진 담당 파일을 채움.
   - P3(저장소 밖): `mbta-phone-check` 의 `check.sh` 가 adb 로 답한 포트에만 연결함.
-- C4(데스크톱 위키의 개인 키 가리기)는 이 버전의 커밋에 없음.
-- 확인: JS·구조 시험 166개, 로컬 Kotlin 시험 345개를 통과했습니다. `ui/MainScreen.kt` 컴파일은 CI 에서 확인해야 합니다. 폰에서는 아직 확인하지 않았습니다.
+- C4(데스크톱 위키의 개인 키 가리기): 아래 위키 수정(test407)에 들어 있음(`mbta-wiki-rs/src/raw.rs`, 커밋 `d33bd0b`). 시험은 `mbta-wiki-rs/src/ingest.rs` 와 `mbta-wiki-rs/tests/file_import.rs` 에 있음. 위키 구현을 하나로 합치는 일은 하지 않음.
+- 병합(`b45bd3e`): 먼저 배포된 위키 수정(test407)과 합침. test407 릴리즈에는 위의 수정이 없음.
+- 확인: 병합한 코드에서 JS·구조 시험 166개, Python 시험 128개(위키 113, 진단 도구 15), 로컬 Kotlin 시험 345개를 통과했습니다. Rust 시험은 폰에서 돌리지 못했습니다. `ui/MainScreen.kt` 컴파일은 CI 에서 확인해야 합니다. 폰에서는 아직 확인하지 않았습니다.
 
 ## 2026-12-24 (폰·데스크톱 위키 점검 결함 수정, 0.8.72-test407 (534))
 
@@ -88,7 +89,7 @@
 - 웹 답의 이미지·미디어(web-media-v1, `1576cd8`, test399 `1d052be`): 웹 답에서 사라지던 이미지·영상·음성·위젯을 정해진 글자 형식으로 옮기고 채팅 안에 이미지를 그림. 규칙은 `model/WebMedia.kt`, 보관은 `network/WebMediaStore.kt`. 주소가 끊긴 blob 이미지는 canvas 로 되살림.
 - Canvas 카드(test400 `7e11cd0`, test401 `49cf01d`): Gemini Canvas 에 웹에서 열기 버튼을 보이고, 앱 안의 웹 창에서 엶.
 - HTML 미리보기(test401 `49cf01d`): html·svg 코드 블록을 격리된 창에서 봄(`ui/HtmlPreviewDialog.kt`).
-- 대기열(test398 `786b867`, `bf5516d`): 오케 글과 일반 글이 서로 끝나기를 기다리게 함. 오케 글의 조건은 test407 에서 다시 바뀜.
+- 대기열(test398 `786b867`, `bf5516d`): 오케 글과 일반 글이 서로 끝나기를 기다리게 함. 오케 글의 조건은 test408 에서 다시 바뀜.
 - 작업 토큰 예산(test398 `786b867`): 200만 → 1,000만(`DEFAULT_TASK_BUDGET_TOKENS`).
 - 그 밖(커밋 제목 기준): 유휴 PTY 취소·승인 재요청 수정(test389~391), 세션별 라우터·워커 모델(test392), 메인의 git 직접 실행(test393), CLI 자동 업데이트 설정(test394), Claude CLI 모델 목록(test395), Antigravity effort 분리(test396), A2UI 밀도 설정(test397).
 
@@ -602,8 +603,8 @@ A2UI 점검에서 고친 것: 데이터 경로 없는 입력칸에 글이 안 �
 ## 현재 상태 (2026-12-17)
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
-- main: `0.8.72-test407` (`versionCode` 534, 푸시·CI 빌드 전). 오케 v1(`FolderOrchestrator`·흐름도 등)은 test297 에서 삭제됨, 오케는 `orch/v2` 하나
-- 폰: 마지막으로 확인한 설치 버전은 test406(12-24). test406·test407 의 수정은 폰에서 확인 안 함
+- main: `0.8.72-test408` (`versionCode` 535, 푸시·CI 빌드 전). 오케 v1(`FolderOrchestrator`·흐름도 등)은 test297 에서 삭제됨, 오케는 `orch/v2` 하나
+- 폰: 12-24 에 읽은 설치 앱의 `versionCode` 는 534(test407 의 번호). test408 은 설치 전. test406·test407·test408 의 수정은 폰에서 확인 안 함
 
 ## 앞으로 할 일
 
