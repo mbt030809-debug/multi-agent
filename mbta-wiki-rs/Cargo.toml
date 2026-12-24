@@ -2,6 +2,7 @@
 name = "mbta-wiki-rs"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.89"
 description = "Standalone cross-platform (Linux/Windows) Rust port of MbtA Wiki + Ontology + Scoped RAG with stdio MCP server, document ingestion, and CLI"
 
 [[bin]]
@@ -25,9 +26,6 @@ thiserror = "2"
 tiny_http = "0.12"
 walkdir = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"

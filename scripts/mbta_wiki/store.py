@@ -46,22 +46,32 @@ def _wiki_clean(text):
     return re.sub(r"\s+", " ", text.replace("|", "/").replace("~~", "")).replace("\x00", "|").strip()
 
 
+_NAME_CHARS, _NAME_BYTES, _PAGE_CHARS = 80, 240, 200  # 파일 이름은 .md 를 더해 255바이트까지
+
+
+def _check_length(name):
+    """자르면 뒤만 다른 이름이 한 페이지로 합쳐지므로 거절"""
+    if len(name) > _PAGE_CHARS or any(len(p) > _NAME_CHARS or len(p.encode("utf-8")) > _NAME_BYTES for p in name.split("/")):
+        raise ValueError(f"페이지 이름이 너무 깁니다. {_NAME_CHARS}자 이하로 줄이세요")
+    return name
+
+
 def _wiki_path(page):
-    raw = (page or "").strip()
+    raw = re.sub(r"(?:\.md)+$", "", (page or "").strip(), flags=re.I).strip()
     if "/" in raw and "\\" not in raw:
         raw_parts = raw.split("/")
         if all(p and not p.startswith(".") and ".." not in p for p in raw_parts):
-            cleaned_parts = [re.sub(r'[:*?"<>|#^\[\]\r\n\t]+', " ", p).strip()[:40].strip() for p in raw_parts]
+            cleaned_parts = [re.sub(r'[:*?"<>|#^\[\]\r\n\t]+', " ", p).strip() for p in raw_parts]
             if all(p and not p.startswith(".") for p in cleaned_parts):
-                name = "/".join(cleaned_parts)[:100]
+                name = _check_length("/".join(cleaned_parts))
                 wiki_root = os.path.realpath(wiki_dir())
                 target = os.path.realpath(os.path.join(wiki_root, *cleaned_parts) + ".md")
                 if target.startswith(wiki_root + os.sep):
                     return name, os.path.join(wiki_dir(), *cleaned_parts) + ".md"
-    name = re.sub(r'[\\/:*?"<>|#^\[\]\r\n\t]+', " ", raw).strip()[:80].strip()
+    name = re.sub(r'[\\/:*?"<>|#^\[\]\r\n\t]+', " ", raw).strip()
     if not name or name.startswith("."):
         raise ValueError("페이지 이름이 비었거나 쓸 수 없습니다")
-    return name, os.path.join(wiki_dir(), name + ".md")
+    return _check_length(name), os.path.join(wiki_dir(), name + ".md")
 
 
 def _wiki_entries():
@@ -120,7 +130,8 @@ def _wiki_resolve(page):
 
 
 def _write_atomic(path, text):
-    tmp = f"{path}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+    # 페이지 이름을 붙이면 긴 이름이 255바이트를 넘음
+    tmp = os.path.join(os.path.dirname(path), f".{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
     try:
         with open(tmp, "w", encoding="utf-8", newline="") as fh:
             fh.write(text)
@@ -149,8 +160,37 @@ def _index_insert(text, name, entry):
     return "".join(lines)
 
 
+def _sync_index(name, fact, old_fact=""):
+    """index.md 가 있으면 페이지 링크를 넣음. 이미 있고 설명이 이번에 끝난 사실(old_fact)이면 새 사실로 바꿈.
+    UTF-8 이 아니라 손대지 않았으면 ['index.md']"""
+    index_path = os.path.join(wiki_dir(), "index.md")
+    if name.lower() in ("index", "log") or not os.path.isfile(index_path):
+        return []
+    try:
+        with open(index_path, encoding="utf-8", newline="") as fh:
+            text = fh.read()
+        entry = f"- [[{name}]] — {fact[:80]}"
+        links = {link.lower() for link in _wiki_links(text)}
+        if name.lower() not in links and os.path.basename(name).lower() not in links:
+            _write_atomic(index_path, _index_insert(text, name, entry))
+        elif old_fact:
+            old_entry = f"- [[{name}]] — {old_fact[:80]}"
+            lines = [line.replace(old_entry, entry) if line.rstrip("\r\n") == old_entry else line for line in text.splitlines(keepends=True)]
+            if "".join(lines) != text:
+                _write_atomic(index_path, "".join(lines))
+    except UnicodeDecodeError:
+        return ["index.md"]
+    except OSError:
+        pass
+    return []
+
+
 def _has_secret(text):
     return any(raw.redact_secrets(v) != v for v in (text or "", _wiki_clean(text)))
+
+
+def _skipped_note(skipped):
+    return f". UTF-8 이 아니라 갱신하지 않은 파일: {', '.join(skipped)}" if skipped else ""
 
 
 def wiki_record(page, fact, source, replaces="", relation=None):
@@ -190,9 +230,13 @@ def wiki_record(page, fact, source, replaces="", relation=None):
         same = [m.group(1) for m in map(_FACT_RE.match, lines)
                 if m and not m.group(5) and m.group(2) == fact and (m.group(6), m.group(7)) == tuple(want_rel)]
         if same and (not replaces or replaces.strip().lstrip("f") in same):
-            return f"{name} 에 같은 사실(f{same[0]})이 이미 있어 다시 쓰지 않음"
+            # 앞선 기록이 페이지만 쓰고 끊겼을 수 있어 index 와 커밋을 마저 함
+            skipped += _sync_index(name, fact)
+            synced = _git_sync(name)
+            return f"{name} 에 같은 사실(f{same[0]})이 이미 있어 다시 쓰지 않음" + (f" ({synced})" if synced else "") + _skipped_note(skipped)
         if same:
             new_id = f"f{same[0]}"  # 바뀐 내용이 이미 있으면 옛 사실만 끝내고 그 사실을 가리킴
+        old_fact = ""
         if replaces:
             want = replaces.strip().lstrip("f")
             for i, line in enumerate(lines):
@@ -200,6 +244,7 @@ def wiki_record(page, fact, source, replaces="", relation=None):
                 if m and m.group(1) == want:
                     if m.group(5):
                         raise ValueError(f"f{want} 는 이미 {m.group(5)} 에 끝난 사실입니다")
+                    old_fact = m.group(2)
                     old_rel = f" | 관계: {m.group(6)} -> [[{m.group(7)}]]" if m.group(6) and m.group(7) else ""
                     lines[i] = f"- [f{want}] ~~{m.group(2)}~~ | 출처: {m.group(3)} | {m.group(4)}~{today}{old_rel} | 대체: {new_id}"
                     break
@@ -211,19 +256,7 @@ def wiki_record(page, fact, source, replaces="", relation=None):
         _write_atomic(path, "\n".join(lines) + "\n")
         # 카파시 위키(index.md / log.md)가 이미 존재하면 신규 페이지 인덱스와 기록 로그를 자동 동기화
         if name.lower() not in ("index", "log"):
-            index_path = os.path.join(wiki_dir(), "index.md")
-            if os.path.isfile(index_path):
-                try:
-                    with open(index_path, encoding="utf-8", newline="") as fh:
-                        idx_text = fh.read()
-                    base_name = os.path.basename(name)
-                    idx_links = {l.lower() for l in _wiki_links(idx_text)}
-                    if name.lower() not in idx_links and base_name.lower() not in idx_links:
-                        _write_atomic(index_path, _index_insert(idx_text, name, f"- [[{name}]] — {fact[:80]}"))
-                except UnicodeDecodeError:
-                    skipped.append("index.md")
-                except OSError:
-                    pass
+            skipped += _sync_index(name, fact, old_fact)
             log_path = os.path.join(wiki_dir(), "log.md")
             if os.path.isfile(log_path):
                 try:
@@ -240,8 +273,7 @@ def wiki_record(page, fact, source, replaces="", relation=None):
         # 커밋도 잠금 안에서 해 다른 프로세스의 커밋과 index.lock 을 다투지 않게 함
         synced = _git_sync(name)
     done = f"기존 {new_id} 사용" if same else f"{new_id} 기록"
-    return f"{name} 에 {done}" + (f", {replaces.strip()} 종료" if replaces else "") + (f" ({synced})" if synced else "") + (
-        f". UTF-8 이 아니라 갱신하지 않은 파일: {', '.join(skipped)}" if skipped else "")
+    return f"{name} 에 {done}" + (f", {replaces.strip()} 종료" if replaces else "") + (f" ({synced})" if synced else "") + _skipped_note(skipped)
 
 
 _LINK_RE = re.compile(r"\[\[([^\[\]]+?)\]\]")
@@ -341,12 +373,15 @@ def wiki_read(page=""):
 
 
 def exact_hits(query, limit=15):
-    """(끝남, -점수, 페이지, 줄) 목록. 페이지 이름·사실·본문에 검색어가 많이 든 순, 현재 사실을 끝난 사실보다 먼저."""
+    """(끝남, -점수, 페이지, 줄) 목록. 페이지 이름·사실·본문에 검색어가 많이 든 순, 현재 사실을 끝난 사실보다 먼저.
+    log 는 옛 값이 현재처럼 나오므로 빼고, index 는 페이지의 사본이므로 맨 뒤."""
     words = [w for w in (query or "").lower().split() if w]
     if not words:
         return []
     hits = []
     for name, path in _wiki_entries():
+        if name.lower() == "log":
+            continue
         try:
             lines = read_page(path)[0].splitlines()
         except OSError:
@@ -374,5 +409,5 @@ def exact_hits(query, limit=15):
         if not matched and any(w in name.lower() for w in words):
             score = sum(w in name.lower() for w in words)
             hits.append((False, -score, 2, name, first_line or name))
-    hits.sort()
+    hits.sort(key=lambda h: (h[3].lower() == "index", h))
     return [(ended, neg_score, page, text) for ended, neg_score, _, page, text in hits[:limit]]

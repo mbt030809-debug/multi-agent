@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use mbta_wiki_rs::config::{self, SharedConfig};
 use mbta_wiki_rs::doc_parser::{self, ParsedDocument};
@@ -25,7 +24,7 @@ fn persist_config(cfg: &GuiConfig) -> Result<(), String> {
 
 fn make_store(cfg: &GuiConfig) -> WikiStore {
     let wiki_dir = PathBuf::from(&cfg.wiki_dir);
-    let lock_file = wiki_dir.join(".wiki.lock");
+    let lock_file = WikiStore::default_lock_file(&wiki_dir);
     WikiStore::new(wiki_dir, lock_file)
 }
 
@@ -78,6 +77,7 @@ fn get_config() -> GuiConfig {
 
 #[tauri::command]
 fn save_config(cfg: GuiConfig) -> Result<GuiConfig, String> {
+    let cfg = config::fill_empty_paths(cfg);
     persist_config(&cfg)?;
     Ok(cfg)
 }
@@ -328,12 +328,12 @@ fn find_mcp_binary(resource_dir: Option<&Path>) -> Option<PathBuf> {
 }
 
 fn run_claude_cmd(args: &[&str]) -> Result<std::process::Output, String> {
-    match Command::new("claude").args(args).output() {
+    match ingest::quiet_command("claude").args(args).output() {
         Ok(out) => Ok(out),
         Err(e) if cfg!(windows) => {
             let mut full = vec!["/C", "claude"];
             full.extend_from_slice(args);
-            Command::new("cmd")
+            ingest::quiet_command("cmd")
                 .args(&full)
                 .output()
                 .map_err(|e2| format!("{e}; cmd fallback: {e2}"))

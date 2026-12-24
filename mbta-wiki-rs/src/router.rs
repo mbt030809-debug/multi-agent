@@ -4,6 +4,8 @@
 //! - `WIKI_ONLY`: resolved directly by page name or exact wiki match
 //! - `ONTOLOGY_WIKI`: ontology intent query + existing `wiki_edges`
 //! - `WIKI_THEN_RAG`: 0 exact hits -> FTS5 derived index + Scoped RAG `raw/` fallback
+//!
+//! In `auto` mode `raw/` is also searched when a query word appears in none of the wiki hits.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -144,6 +146,24 @@ pub fn route(store: &WikiStore, idx: &WikiIndex, query: &str, mode: &str) -> &'s
     ROUTE_WIKI_THEN_RAG
 }
 
+/// 위키 결과가 없거나, 어느 결과에도 안 나오는 검색어가 있는지. 뒤에 붙은 조사는 떼고 봄.
+fn uncovered(query: &str, hits: &[SearchHit]) -> bool {
+    if hits.is_empty() {
+        return true;
+    }
+    let found = hits
+        .iter()
+        .map(|h| format!("{} {}", h.page, h.line))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    query.to_lowercase().split_whitespace().any(|w| {
+        let count = w.chars().count();
+        let stem: String = w.chars().take(count.saturating_sub(1)).collect();
+        !found.contains(w) && !(count >= 3 && found.contains(&stem))
+    })
+}
+
 /// Execute routed search and format human-readable output matching Python `router.routed_search`.
 pub fn routed_search(
     store: &WikiStore,
@@ -155,63 +175,47 @@ pub fn routed_search(
 ) -> RoutedResult {
     let chosen = route(store, idx, query, mode);
     let pages = matched_pages(store, query);
-    let mut hits: Vec<SearchHit>;
     let mut edges: Vec<WikiEdge> = Vec::new();
     let mut raw_hits: Vec<RawHit> = Vec::new();
 
-    match chosen {
-        ROUTE_WIKI_ONLY => {
-            hits = store.exact_hits(query, limit);
+    let mut hits = store.exact_hits(query, limit);
+    if hits.is_empty() {
+        hits = idx.search(store, query, limit).unwrap_or_default();
+    }
+    let mut hit_pages = pages;
+    for h in &hits {
+        if !hit_pages.contains(&h.page) {
+            hit_pages.push(h.page.clone());
         }
-        ROUTE_ONTOLOGY_WIKI => {
-            hits = store.exact_hits(query, limit);
-            if hits.is_empty() {
-                hits = idx.search(store, query, limit).unwrap_or_default();
-            }
-            let mut hit_pages = pages.clone();
-            for h in &hits {
-                if !hit_pages.contains(&h.page) {
-                    hit_pages.push(h.page.clone());
-                }
-            }
-            edges = collect_edges(store, idx, &hit_pages, query);
-        }
-        _ => {
-            hits = store.exact_hits(query, limit);
-            if hits.is_empty() {
-                hits = idx.search(store, query, limit).unwrap_or_default();
-            }
-            if hits.is_empty() || mode.trim().eq_ignore_ascii_case("rag") {
-                let mut scope_pages = pages.clone();
-                for h in &hits {
-                    if !scope_pages.contains(&h.page) {
-                        scope_pages.push(h.page.clone());
-                    }
-                }
-                raw_hits = scope::scoped_search(
-                    query,
-                    &scope_pages,
-                    store,
-                    idx,
-                    raw_dir,
-                    limit.min(8),
-                )
-                .unwrap_or_default();
-            }
-        }
+    }
+    if chosen == ROUTE_ONTOLOGY_WIKI {
+        edges = collect_edges(store, idx, &hit_pages, query);
+    }
+    // 위키 결과에 없는 검색어가 있으면 경로와 상관없이 원문도 찾음 (페이지 이름만 걸린 질문 포함).
+    // 사용자가 wiki·ontology 를 직접 고른 때는 원문을 찾지 않음
+    let want_raw = match mode.trim().to_lowercase().as_str() {
+        "wiki" | "ontology" => false,
+        "rag" => true,
+        _ => uncovered(query, &hits),
+    };
+    if want_raw {
+        raw_hits = scope::scoped_search(query, &hit_pages, store, idx, raw_dir, limit.min(8))
+            .unwrap_or_default();
     }
 
     let mut lines: Vec<String> = hits
         .iter()
         .map(|h| format!("{} | {}", h.page, h.line))
         .collect();
-    if !edges.is_empty() {
-        let rel_str = edges
-            .iter()
-            .take(10)
-            .map(|e| format!("{} --{}--> {}", e.src_page, e.predicate, e.dst_page))
-            .collect::<Vec<_>>()
-            .join(", ");
+    // 끝난 관계를 현재 관계처럼 보이지 않게 뺌 (edges 에는 상태와 함께 남음)
+    let rel_str = edges
+        .iter()
+        .filter(|e| e.status != "ended")
+        .take(10)
+        .map(|e| format!("{} --{}--> {}", e.src_page, e.predicate, e.dst_page))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if !rel_str.is_empty() {
         lines.push(format!("관계: {}", rel_str));
     }
     if !raw_hits.is_empty() {

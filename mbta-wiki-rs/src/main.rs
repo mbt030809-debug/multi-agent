@@ -4,7 +4,7 @@ use std::process;
 
 use clap::{Parser, Subcommand};
 
-use mbta_wiki_rs::config;
+use mbta_wiki_rs::config::{self, SharedConfig};
 use mbta_wiki_rs::doc_parser;
 use mbta_wiki_rs::ingest::{self, CommitIngestRequest};
 use mbta_wiki_rs::lint;
@@ -162,6 +162,10 @@ enum Commands {
 fn run() -> Result<(), String> {
     let cli = Cli::parse();
     let shared = config::load();
+    let paths_given = cli.wiki_dir.is_some()
+        || cli.db.is_some()
+        || cli.raw_dir.is_some()
+        || cli.vault_dir.is_some();
     let resolved = config::resolve_paths(
         cli.wiki_dir,
         cli.db,
@@ -265,7 +269,19 @@ fn run() -> Result<(), String> {
             println!("{}", out);
         }
         Commands::Serve { host, port } => {
-            web::serve_web_gui(&host, port)?;
+            // 인자·환경변수로 정한 경로는 설정 파일보다 먼저임
+            let fixed = paths_given.then(|| SharedConfig {
+                wiki_dir: ctx.store.wiki_dir.to_string_lossy().into_owned(),
+                raw_dir: ctx
+                    .raw_dir
+                    .clone()
+                    .unwrap_or_else(|| config::sibling_raw_dir(&ctx.store.wiki_dir))
+                    .to_string_lossy()
+                    .into_owned(),
+                db_path: ctx.index.db_path.to_string_lossy().into_owned(),
+                claude_model: shared.claude_model.clone(),
+            });
+            web::serve_web_gui(&host, port, fixed)?;
         }
         Commands::Ingest {
             file,
@@ -289,13 +305,14 @@ fn run() -> Result<(), String> {
                 let raw_dir = ctx
                     .raw_dir
                     .clone()
-                    .unwrap_or_else(|| ctx.store.wiki_dir.parent().unwrap_or(&ctx.store.wiki_dir).join("raw"));
+                    .unwrap_or_else(|| config::sibling_raw_dir(&ctx.store.wiki_dir));
                 let req = CommitIngestRequest {
                     document: preview.document,
                     facts: preview.facts,
                     save_raw: true,
                     rebuild_index: true,
                     allow_reimport: false,
+                    used_claude: preview.used_claude,
                 };
                 let res = ingest::commit_ingest(&req, &ctx.store.wiki_dir, &raw_dir, &ctx.index.db_path)
                     .map_err(|e| e.to_string())?;
