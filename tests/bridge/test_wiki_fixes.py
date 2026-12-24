@@ -205,13 +205,12 @@ class Originals(Base):
         self.assertIn("# 질문", saved)
         self.assertNotIn(FAKE, saved)
 
-    def test_CP949_는_바이트_그대로_남고_같은_이름은_덮지_않음(self):
+    def test_CP949_는_UTF_8_로_남고_같은_이름은_덮지_않음(self):
         a = cli.wiki_raw_save("memo.csv", CP949)[1]["path"]
         b = cli.wiki_raw_save("memo.csv", b"two")[1]["path"]
         self.assertNotEqual(a, b)
         self.assertTrue(a.endswith(".csv.txt"))
-        with open(os.path.join(self.root, a), "rb") as fh:
-            self.assertEqual(CP949, fh.read())
+        self.assertEqual(CP949.decode("cp949"), read(os.path.join(self.root, a)))
 
     def test_token_이_든_이름은_남기고_비밀_파일_이름만_바꿈(self):
         kept = cli.wiki_raw_save("token-설계.md", b"needleword")[1]["path"]

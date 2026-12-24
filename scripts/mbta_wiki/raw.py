@@ -32,6 +32,10 @@ _SECRET_NAMES = frozenset(
     "token tokens secret secrets apikey apikeys credential credentials password passwords passwd "
     "privatekey secretkey accesskey accesstoken".split())
 
+# "이름: 값" 의 앞부분. JSON 이면 이름 뒤에 따옴표가 있고, 문자열 안의 JSON 이면 그 앞에 \ 도 있음
+_NAME = r"(?i)((?:api[_-]?key|access[_-]?token|auth[_-]?token|token|secret|password|passwd)\\?['\"]?\s*[:=]\s*"
+_KO_NAME = r"((?:비밀번호|암호)\\?['\"]?\s*[:=]\s*"
+
 # 접두어가 있는 키는 re.ASCII: 한글 조사가 바로 붙어도(ghp_…를) 낱말 경계로 봄
 _SECRET_RES = (
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"),
@@ -44,7 +48,14 @@ _SECRET_RES = (
     re.compile(r"\bxox[a-z]-[A-Za-z0-9-]{10,}", re.ASCII),
     re.compile(r"\bhf_[A-Za-z0-9]{20,}\b", re.ASCII),
     re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._\-]{16,}"),
-    re.compile(r"(?i)((?:api[_-]?key|access[_-]?token|auth[_-]?token|token|secret|password|passwd)\s*[:=]\s*['\"]?)([^\s'\",;]{6,})"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*", re.ASCII),  # JWT
+    re.compile(r"(://[^\s/:@'\"<>]*:)[^\s/@'\"<>]+(?=@)"),  # https://사용자:값@주소
+    # 따옴표 안의 값은 쉼표도 값으로 봄. 닫는 따옴표 앞의 \ 는 남김
+    re.compile(_NAME + r"\\?['\"])[^\s'\"]{5,}[^\s'\"\\]"),
+    re.compile(_NAME + r")(?!(?:true|false|null|none)\b)[^\s'\",;]{6,}"),
+    # 한글 이름은 문장에도 쓰이므로("비밀번호: 영문과숫자를…") 값이 ASCII 일 때만. 뒤에 붙은 조사는 남음
+    re.compile(_KO_NAME + r"\\?['\"])[!#-&(-~]{5,}[!#-&(-\[\]-~]"),
+    re.compile(_KO_NAME + r")[!#-&(-+\--:<-~]{6,}"),
 )
 
 _HEADING_RE = re.compile(r"^(#{1,4})\s+(.*\S)\s*$")
@@ -90,13 +101,29 @@ def redact_secrets(text):
     """원문 청크에서 API 키·토큰·비밀번호 패턴을 [REDACTED]로 마스킹."""
     out = text
     for rx in _SECRET_RES:
-        if rx.groups == 2:
-            out = rx.sub(r"\1[REDACTED]", out)
-        elif rx.groups == 1:
+        if rx.groups == 1:
             out = rx.sub(r"\1[REDACTED]", out)
         else:
             out = rx.sub("[REDACTED]", out)
     return out
+
+
+def decode_text(data):
+    """UTF-8·UTF-16(BOM)·CP949 바이트를 글로. 어느 것도 아니면 None"""
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return data.decode("utf-16", "replace")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    # 몇 바이트만 깨진 UTF-8 한글이나 다른 언어의 글을 CP949 로 잘못 읽어 바꾸지 않게 한글로 확인
+    if re.search("[가-힣]", data.decode("utf-8", "ignore")):
+        return None
+    try:
+        text = data.decode("cp949")
+    except UnicodeDecodeError:
+        return None
+    return text if re.search("[가-힣]", text) else None
 
 
 def sha256_file(path):
@@ -174,16 +201,14 @@ def ingest_raw(idx, raw_dir, rebuild=False):
 
 def save_source(raw_dir, filename, data):
     """넣은 문서·웹 답의 원문을 raw/imports/ 에 비밀값을 가려 새 파일로 남기고 'raw/imports/…' 를 돌려줌."""
-    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
-        data = data.decode("utf-16", "replace").encode("utf-8")
-    # surrogateescape: CP949 같은 글도 가린 곳 말고는 원래 바이트 그대로 남음
-    text = data.decode("utf-8", "surrogateescape")
     if data.startswith(b"%PDF"):
         if _pdf_has_secret(data):
             raise ValueError("PDF 안에 비밀값 패턴이 있어 저장하지 않습니다")
         body = data
     else:
-        body = redact_secrets(text).encode("utf-8", "surrogateescape")
+        text = decode_text(data)
+        # surrogateescape: 읽을 수 없는 글은 가린 곳 말고는 원래 바이트 그대로 남음
+        body = redact_secrets(data.decode("utf-8", "surrogateescape") if text is None else text).encode("utf-8", "surrogateescape")
     name = re.sub(r'[\\/:*?"<>|#^\[\]\s]+', "_", redact_secrets(filename.rsplit("/", 1)[-1])).strip("._") or "doc"
     stem, ext = os.path.splitext(name)
     ext = ext.lower()
