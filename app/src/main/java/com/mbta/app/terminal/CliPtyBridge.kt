@@ -435,6 +435,9 @@ object CliPtyBridge {
     /** CLI 가 답을 기다리는 질문(AskUserQuestion 입력 JSON). 화면은 메뉴 카드 대신 질문 패널로 보여줌 */
     val questionMap = mutableStateMapOf<String, String>()
 
+    /** 사용자의 선택이나 답을 기다리는 세션들 */
+    fun waitingForUser(): Set<String> = overlayMap.keys.toSet() + questionMap.keys.toSet()
+
     /** 질문 패널의 답([answer] 가 null 이면 건너뜀). 질문창을 Esc 로 닫고 답을 글로 보냄. 기다리던 질문이 없으면 false */
     fun answerQuestion(sessionId: String, answer: String?): Boolean {
         val managed = ptys[sessionId] ?: return false

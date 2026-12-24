@@ -61,7 +61,7 @@
 | 웹의 작업 중 상태 표시 | 읽기 `HeadlessWebBridge` 의 `ACTIVITY_JS`, 표시 `ui/WebActivityBar.kt`, 상태 `ChatRunState.webActivityMap` | 유지 | - |
 | 웹의 질문 카드 | 상태는 `ChatRunState.webQuestionMap` 하나 (대화 글에 저장하지 않음). 보내는 중에는 `agent/AgentGateway`, 그 밖에는 `ui/MainScreen.kt` 의 1초 확인이 읽음. 카드가 있으면 새 글은 `chat/ChatRunner` 가 대기열에 보관. 닫는 것은 사용자의 답·`건너뛰기`뿐 | 유지 | - |
 | 입력창 위 알림 줄의 모양 (연결 끊김·답변 멈춤·질문·권한) | `ui/NoticeBar.kt` — 새 알림 줄도 이것을 씀 | 유지 | - |
-| 백그라운드 서비스·알림·업데이트 | `service/`, `util/` | 유지 | - |
+| 백그라운드 서비스·알림·업데이트 | `service/`(작업이 있는 동안 서비스와 wakelock 을 켜고 끄는 판단은 `KeepAliveGate.kt`, 실행은 `AgentKeepAliveService.kt`), `util/` | 유지 | `KeepAliveGateTest`, `KeepAliveStopTest`, `keep-alive.test.js` |
 | 개발자 · adb 진단 (상태 덤프·사건 로그·시험 명령, 설정에서 켬, 기본 꺼짐) | `debug/` 패키지(진입 `DebugHook.install` 한 곳). 본 코드와 잇는 얇은 창구는 `util/AppEvents.kt`(사건 알림·최근 200줄 버퍼), `util/AppClock.kt`(시계 주입), `ui/AppProbe.kt`(화면이 내놓는 읽기·보고·동작 창구). 무-adb 앱 내 세션 간 보고·디버깅은 `debug/LocalIpcServer.kt`(127.0.0.1 Bearer 토큰 IPC, `~/.mbta/ipc.json` 0600) + `scripts/mbta_ctl.py`(`~/.local/bin/mbta-ctl`) + 설정 `ui/SessionDebugDialog.kt`. Termux adb 실행기 `scripts/adb_selftest.py`. 설명 `docs/ADB_TEST.md` | 유지 | - |
 | 오케 v2 작업 상태·이벤트 기록·재생·행동 검사 (순수) | `model/orch2/TaskState.kt`, `OrchEvent.kt`, `Transition.kt`, `Replay.kt`, `ActionCheck.kt` | 유지 | S2 (화면 연결 없음) |
 | 오케 v2 메시지 분류 규칙·배분 순서·보류 (순수) | `chat/v2/RouteRules.kt` | 유지 | S3 (화면 연결 없음) |

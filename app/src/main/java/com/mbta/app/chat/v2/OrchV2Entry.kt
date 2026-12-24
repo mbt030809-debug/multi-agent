@@ -18,6 +18,9 @@ interface OrchV2Entry {
     fun uiBoardSnapshot(folderSessionId: String): OrchV2BoardSnapshot? = null
     /** 어느 폴더든 일이 남아 있는지 (메인 호출·대기열·실행 중 워커·승인 단계 실행). 백그라운드에서도 앱을 살려 둘지 정하는 데 씀 */
     fun isActive(): Boolean = false
+
+    /** [isActive] 인 일 중에 사용자의 선택을 기다리지 않고 진행되는 것이 있는지. [waitingCli] 는 선택을 기다리는 CLI 세션 이름 */
+    fun isProgressing(waitingCli: Set<String>): Boolean = isActive()
     /** 전체 활성 폴더들의 상태 요약 (설정 화면 표시용. 열린 작업이 없으면 null) */
     fun overallStatusSummary(): String? = null
     /** 사용자가 보드 상세 시트에서 완료·대기·실패 작업을 직접 닫음 */

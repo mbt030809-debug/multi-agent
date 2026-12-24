@@ -863,6 +863,33 @@ class OrchRuntimeTest {
     }
 
     @Test
+    fun 사용자의_선택을_기다리는_워커만_남으면_진행_중으로_세지_않는다(): Unit = runBlocking {
+        val rig = Rig()
+        val worker = StepWorker()
+        val rt = stepRuntime(rig, worker)
+        assertFalse(rt.isProgressing(emptySet()))
+        rt.start()
+        rt.onUserMessage("/new 첫째")
+        rt.onUserMessage("/new 둘째")
+        waitUntil { worker.gates.size == 2 }
+        val t1 = workerSessionId("f1", "t1")
+        val t2 = workerSessionId("f1", "t2")
+        assertTrue(rt.isProgressing(emptySet()))
+        assertTrue(rt.isProgressing(setOf(t1)))
+        // 작업 중(서비스 유지)이지만 진행되는 일은 없음(wakelock 을 늘리지 않음)
+        assertFalse(rt.isProgressing(setOf(t1, t2)))
+        assertTrue(rt.isActive())
+        // 끝난 워커의 보고는 기다리는 워커 때문에 모아 두므로 진행으로 세지 않음
+        worker.finish("t2")
+        waitUntil { !rt.isProgressing(setOf(t1)) }
+        assertTrue(rt.isActive())
+        worker.finish("t1")
+        waitUntil { !rt.isActive() }
+        assertFalse(rt.isProgressing(emptySet()))
+        rig.scope.cancel()
+    }
+
+    @Test
     fun memoryWriteAppendsToMemoryFile(): Unit = runBlocking {
         val main = FakeMain(ArrayDeque(listOf(
             mainSay("기억할게요", """{"action":"memory_write","op":"append","text":"규칙 A"}"""),

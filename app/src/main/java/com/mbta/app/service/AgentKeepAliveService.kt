@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import com.mbta.app.terminal.CliPtyBridge
 import com.mbta.app.util.NotificationHelper
@@ -26,7 +27,6 @@ import kotlinx.coroutines.launch
 
 class AgentKeepAliveService : Service() {
 
-    private var wakeLock: PowerManager.WakeLock? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var headlessCompactJob: Job? = null
     private var scheduledTaskJob: Job? = null
@@ -75,12 +75,20 @@ class AgentKeepAliveService : Service() {
             .setContentIntent(pi)
             .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
+        val foregroundError = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        }.exceptionOrNull()
         startPending = false
+        if (foregroundError != null) {
+            // 앱이 뒤에 있어 막힘: 앱을 죽이지 않고 서비스만 끝냄. 작업은 이어지고 화면 쪽이 주기적으로 다시 켜 봄
+            Log.e(TAG, "startForeground blocked", foregroundError)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         // 시작하기 전에 끄라는 요청이 왔으면 foreground 를 건 뒤에 끔
         // 자동 압축이 돌고 있으면 끄지 않고, 켜 두라는 표시만 세우지 않음
         val stopRequested = stopAfterStart
@@ -90,15 +98,7 @@ class AgentKeepAliveService : Service() {
             return START_NOT_STICKY
         }
 
-        runCatching {
-            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-            if (wakeLock == null) {
-                wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MbtA::AgentKeepAlive")
-            }
-            if (wakeLock?.isHeld == false) {
-                wakeLock?.acquire(95 * 60 * 1000L)
-            }
-        }
+        holdWakeLock(this)
         releaseHandoffWakeLock()
 
         intent.getStringArrayExtra(EXTRA_WATCH_SESSIONS)?.let { ids ->
@@ -113,7 +113,7 @@ class AgentKeepAliveService : Service() {
             if (headlessCompactJob?.isActive != true) {
                 headlessCompactJob = serviceScope.launch {
                     try {
-                        IdleCompactRunner.runHeadless(applicationContext, serviceScope)
+                        renewingWakeLock { IdleCompactRunner.runHeadless(applicationContext, serviceScope) }
                     } catch (e: Throwable) {
                         Log.e(TAG, "Headless idle compact failed", e)
                     } finally {
@@ -133,7 +133,7 @@ class AgentKeepAliveService : Service() {
             val singleTaskId = intent.getStringExtra(EXTRA_SCHEDULED_TASK_ID)
             scheduledTaskJob = serviceScope.launch {
                 try {
-                    TaskScheduler.executeDueOrSingle(applicationContext, singleTaskId)
+                    renewingWakeLock { TaskScheduler.executeDueOrSingle(applicationContext, singleTaskId) }
                 } catch (e: Throwable) {
                     Log.e(TAG, "Scheduled task run failed", e)
                 } finally {
@@ -148,6 +148,21 @@ class AgentKeepAliveService : Service() {
 
         if (!stopRequested) keepAliveRequested = true
         return START_NOT_STICKY
+    }
+
+    /** [block] 이 도는 동안 wakelock 의 상한을 이어 늘림. 예약 작업의 CLI 가 사용자의 선택을 기다리는 동안에는 늘리지 않음 */
+    private suspend fun renewingWakeLock(block: suspend () -> Unit) = coroutineScope {
+        val renewing = launch {
+            while (true) {
+                delay(KeepAliveGate.RENEW_EVERY_MS)
+                if (CliPtyBridge.waitingForUser().none { it.startsWith("sched_") }) holdWakeLock(applicationContext)
+            }
+        }
+        try {
+            block()
+        } finally {
+            renewing.cancel()
+        }
     }
 
     /** 앱 화면을 밀어 닫은 뒤에도 CLI 답을 지켜보다가 끝나거나 선택을 기다리면 알림. 답 저장은 앱을 다시 열 때 함 */
@@ -178,12 +193,7 @@ class AgentKeepAliveService : Service() {
         headlessActive = false
         scheduledActive = false
         serviceScope.cancel()
-        runCatching {
-            if (wakeLock?.isHeld == true) {
-                wakeLock?.release()
-            }
-        }
-        wakeLock = null
+        dropWakeLock()
         releaseHandoffWakeLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
@@ -197,6 +207,32 @@ class AgentKeepAliveService : Service() {
         private const val EXTRA_HEADLESS_IDLE_COMPACT = "headless_idle_compact"
         private const val EXTRA_SCHEDULED_TASK_RUN = "scheduled_task_run"
         private const val EXTRA_SCHEDULED_TASK_ID = "scheduled_task_id"
+
+        /** 갱신이 끊겨도(비정상 종료·멈춤) 이 시간이 지나면 시스템이 풂. 작업 중에는 [KeepAliveGate] 가 그 전에 다시 잡음 */
+        private const val WAKE_LOCK_LIMIT_MS = 95L * 60L * 1000L
+
+        private val wakeLockGuard = Any()
+        private var wakeLock: PowerManager.WakeLock? = null
+
+        /** wakelock 을 잡거나, 이미 잡았으면 상한 시간을 지금부터 다시 셈 */
+        fun holdWakeLock(context: Context) {
+            synchronized(wakeLockGuard) {
+                runCatching {
+                    val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+                    val wl = wakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MbtA::AgentKeepAlive").apply {
+                        // 여러 번 잡아도 한 번에 풀리게 함
+                        setReferenceCounted(false)
+                    }.also { wakeLock = it }
+                    wl.acquire(WAKE_LOCK_LIMIT_MS)
+                }
+            }
+        }
+
+        private fun dropWakeLock() {
+            synchronized(wakeLockGuard) {
+                runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
+            }
+        }
 
         private val handoffLock = Any()
         private var handoffWakeLock: PowerManager.WakeLock? = null
@@ -272,7 +308,11 @@ class AgentKeepAliveService : Service() {
         @Volatile
         private var stopAfterStart = false
 
-        fun start(context: Context, status: String) {
+        /** 화면 쪽이 켠 서비스가 켜져 있거나 켜지는 중인지 */
+        fun isOn(): Boolean = startPending || keepAliveRequested
+
+        /** 서비스를 켬. 앱이 뒤에 있어 안드로이드가 막았으면 false (앱은 죽지 않음) */
+        fun start(context: Context, status: String): Boolean =
             runCatching {
                 val appCtx = context.applicationContext
                 val intent = Intent(appCtx, AgentKeepAliveService::class.java)
@@ -280,8 +320,10 @@ class AgentKeepAliveService : Service() {
                 stopAfterStart = false
                 startPending = true
                 ContextCompat.startForegroundService(appCtx, intent)
-            }.onFailure { startPending = false }
-        }
+            }.onFailure {
+                startPending = false
+                Log.w(TAG, "Failed to start keep-alive foreground service", it)
+            }.isSuccess
 
         fun startHeadlessIdleCompact(context: Context): Boolean {
             val appCtx = context.applicationContext
@@ -338,9 +380,13 @@ class AgentKeepAliveService : Service() {
                 StopAction.AFTER_START -> Unit
                 // 압축이 끝나면 스스로 끔. 지금 끄면 serviceScope 취소로 압축과 후속 알람 예약이 끊김
                 StopAction.AFTER_COMPACT -> keepAliveRequested = false
-                StopAction.NOW -> runCatching {
-                    val appCtx = context.applicationContext
-                    appCtx.stopService(Intent(appCtx, AgentKeepAliveService::class.java))
+                StopAction.NOW -> {
+                    // 서비스가 막혀 wakelock 만 잡은 경우에도 풀리게 여기서 직접 풂
+                    dropWakeLock()
+                    runCatching {
+                        val appCtx = context.applicationContext
+                        appCtx.stopService(Intent(appCtx, AgentKeepAliveService::class.java))
+                    }
                 }
             }
         }

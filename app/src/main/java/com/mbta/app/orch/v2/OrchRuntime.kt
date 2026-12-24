@@ -1241,6 +1241,8 @@ class OrchRuntime(
         host.notice(folderId, result)
         startWorkers()
         flushLater()
+        // 이어 할 일이 없으면 다른 알림이 없으므로 끝났음을 여기서 알림
+        host.onStateChanged(folderId)
     }
 
     // ------------------------------------------------------------ 저장과 상태 (잠금 안에서만 호출)
@@ -1492,6 +1494,19 @@ class OrchRuntime(
             board.tasks.values.any {
                 it.state == TaskState.RUNNING || it.state == TaskState.RETRYING || it.state == TaskState.QUEUED
             }
+
+    /**
+     * 할 일이 사용자의 선택을 기다리는 워커에만 막혀 있지 않은지. [waitingCli] 는 선택을 기다리는 CLI 세션 이름.
+     * 기다리는 워커가 있으면 그 워커 때문에 모아 둔 보고·답과 줄 선 작업은 진행으로 세지 않는다. 잠금 없이 읽는다
+     */
+    fun isProgressing(waitingCli: Set<String>): Boolean {
+        if (!isActive()) return false
+        val (waiting, going) = board.tasks.values.filter { it.state == TaskState.RUNNING }
+            .partition { workerSessionId(folderId, it.id) in waitingCli }
+        if (waiting.isEmpty() || going.isNotEmpty()) return true
+        return mainBusy || intakeBusy || mainRetryScheduled || mainPausedOnDelay || approvedRunning.isNotEmpty() ||
+            board.tasks.values.any { it.state == TaskState.RETRYING }
+    }
 
     /**
      * 오케 글을 앱 대기열에 세워 둘지: 복원 전, 전체 취소 중, 메인이 답을 쓰거나 글을 접수하는 중, 곧 메인에게 보낼 줄이 있음.

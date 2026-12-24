@@ -297,11 +297,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        if (isFinishing) {
-            // 답을 만드는 중인 CLI 가 있으면 서비스를 끄지 않고 끝날 때까지 지켜보게 함
-            val running = com.mbta.app.terminal.CliPtyBridge.unfinishedSessions()
-            if (running.isEmpty()) AgentKeepAliveService.stop(this) else AgentKeepAliveService.watch(this, running)
-        }
+        // 화면이 끝나면 켜고 끄는 판단도 함께 끝남. 시스템이 화면만 없앤 경우(isFinishing 아님)에도 여기서 정리하지 않으면 켜진 채로 남음.
+        // 답을 만드는 중인 CLI 가 있으면 서비스를 끄지 않고 끝날 때까지 지켜보게 함 (앱을 다시 열면 stopWatching 이 넘겨받음)
+        val running = com.mbta.app.terminal.CliPtyBridge.unfinishedSessions()
+        if (running.isEmpty()) AgentKeepAliveService.stop(this) else AgentKeepAliveService.watch(this, running)
         if (::headlessWebBridge.isInitialized) headlessWebBridge.destroyAll()
         super.onDestroy()
     }
