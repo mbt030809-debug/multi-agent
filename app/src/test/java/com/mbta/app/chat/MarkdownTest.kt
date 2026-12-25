@@ -6,6 +6,14 @@ import org.junit.Test
 
 class MarkdownTest {
     @Test
+    fun onlySentencesAndListItemsFollowEachOtherWithoutAGap() {
+        val blocks = Markdown.blocks("첫 문장\n\n둘째 문장\n- 하나\n- 둘\n\n## 제목\n본문\n\n> 인용\n\n끝")
+        val joined = blocks.zipWithNext { a, b -> Markdown.flows(a, b) }
+        // 문장→문장→목록→목록 은 붙고, 제목·인용의 앞뒤에는 빈칸을 둠
+        assertEquals(listOf(true, true, true, false, false, false, false), joined)
+    }
+
+    @Test
     fun headingsListsAndParagraphsKeepStructure() {
         assertEquals(
             listOf(

@@ -37,6 +37,11 @@ object Markdown {
     private val quoteLine = Regex("^\\s*>\\s?(.*)$")
     private val inline = Regex("`([^`\\n]+)`|\\*\\*(?=\\S)(.+?)(?<=\\S)\\*\\*|\\[([^\\]\\n]+)]\\(((?:https?|file)://[^)\\s]+)\\)|\\\\\\((.+?)\\\\\\)")
 
+    /** 이어서 읽는 글(문단·목록 항목)끼리 붙어 있는지. 이 사이에는 빈칸을 두지 않아, 한 문장이 접힌 줄 사이와 간격이 같음 */
+    fun flows(before: MdBlock, after: MdBlock): Boolean = isSentence(before) && isSentence(after)
+
+    private fun isSentence(block: MdBlock) = block is MdBlock.Paragraph || block is MdBlock.ListItem
+
     fun blocks(text: String, fallbackUrl: String = ""): List<MdBlock> {
         val lines = text.replace("\r", "").split('\n')
         val out = mutableListOf<MdBlock>()

@@ -3,10 +3,11 @@ package com.mbta.app.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -146,8 +147,10 @@ internal fun MarkdownText(text: String, fontScale: Float, spacing: TextSpacing?)
         Text(content, fontSize = textSize.sp, color = textColor, fontWeight = fontWeight, modifier = modifier, inlineContent = inline, style = style)
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(gap(5f))) {
-        blocks.forEach { block ->
+    Column {
+        blocks.forEachIndexed { at, block ->
+            // 카드 안의 글(spacing 이 null)은 원래대로 문단마다 빈칸을 둠
+            if (at > 0 && (spacing == null || !Markdown.flows(blocks[at - 1], block))) Spacer(Modifier.height(gap(5f)))
             when (block) {
                 is MdBlock.Paragraph -> Line(block.text, size, color)
                 is MdBlock.Formula -> FormulaBlock(block.tex, (size * 1.3f).sp, color)
