@@ -77,19 +77,26 @@ class SessionCompactor(
     }
 
     /**
-     * 마지막 활동 이후 [idleMs] 이상 지난 유휴 세션들을 자동 압축 ([minTokens] > 0 이면 추정 컨텍스트가 그 이상인 세션만).
+     * 마지막 활동 이후 [idleMs] 이상 지난 유휴 세션들을 자동 압축 ([minTokens] > 0 이면 컨텍스트가 그 이상인 세션만. 크기는 [measured], 없으면 추정).
+     * [waitingIds] 는 답은 끝났지만 백그라운드 작업이 남은 세션: 압축하면 그 결과를 받을 대화가 끊기므로 건너뜀.
      * 동시에 2개까지만 요약을 돌리며, 시작된 압축 Job 목록을 반환(호출측에서 완료 대기 후 서비스 종료 가능).
      */
-    fun compactIdle(nowMs: Long, idleMs: Long, minTokens: Long = 0L): List<Job> {
-        val busyIds = state.sendingMap.filterValues { it }.keys
-        val targets = ContextCompaction.findIdleCompactTargets(repo.sessions, nowMs, idleMs, busyIds, minTokens)
+    fun compactIdle(
+        nowMs: Long,
+        idleMs: Long,
+        minTokens: Long = 0L,
+        measured: Map<String, Long> = emptyMap(),
+        waitingIds: Set<String> = emptySet()
+    ): List<Job> {
+        val busyIds = state.sendingMap.filterValues { it }.keys + waitingIds
+        val targets = ContextCompaction.findIdleCompactTargets(repo.sessions, nowMs, idleMs, busyIds, minTokens, measured)
         if (targets.isEmpty()) return emptyList()
         val gate = Semaphore(2)
         return targets.map { s ->
             launchCompaction(s.id) {
                 gate.withPermit {
                     val latest = repo.sessions.find { it.id == s.id }
-                    if (latest != null && ContextCompaction.isIdleCompactCandidate(latest, emptySet(), minTokens)) {
+                    if (latest != null && ContextCompaction.isIdleCompactCandidate(latest, emptySet(), minTokens, measured)) {
                         run(latest)
                     }
                 }

@@ -91,18 +91,23 @@ object ContextCompaction {
             .filterNot { it.id.startsWith(IMPORTED_ID_PREFIX) }
             .sumOf { (it.content.length / 3L).coerceAtLeast(0L) }
 
-    /** 유휴 자동 컴팩트 대상 후보인지 판정 (시간 조건 제외). [minTokens] > 0 이면 추정 컨텍스트가 그 이상일 때만 대상 */
+    /**
+     * 유휴 자동 컴팩트 대상 후보인지 판정 (시간 조건 제외). [minTokens] > 0 이면 컨텍스트가 그 이상일 때만 대상.
+     * 크기는 [measured](세션 ID → CLI 가 실제로 쓴 토큰)를 쓰고, 없을 때만 화면의 글자 수로 추정함.
+     * 화면의 글에는 AI 가 읽은 파일·명령 결과가 없어 CLI 세션에서는 추정이 실제보다 훨씬 작음
+     */
     fun isIdleCompactCandidate(
         sess: AgentSession,
         busyIds: Set<String>,
-        minTokens: Long = 0L
+        minTokens: Long = 0L,
+        measured: Map<String, Long> = emptyMap()
     ): Boolean {
         if (sess.archived || sess.id in busyIds || sess.pendingRequestId.isNotBlank()) return false
         val active = sess.messages.filterNot { it.id.startsWith(IMPORTED_ID_PREFIX) }
         if (active.size <= 3) return false
         val lastCompactIdx = active.indexOfLast { it.id.startsWith(COMPACT_ID_PREFIX) }
         if (lastCompactIdx >= 0 && active.size - 1 - lastCompactIdx < 4) return false
-        if (minTokens > 0L && estimateTokens(active) < minTokens) return false
+        if (minTokens > 0L && (measured[sess.id] ?: estimateTokens(active)) < minTokens) return false
         return sess.lastActivityTimestamp() > 0L
     }
 
@@ -112,11 +117,12 @@ object ContextCompaction {
         nowMs: Long,
         idleMs: Long,
         busyIds: Set<String>,
-        minTokens: Long = 0L
+        minTokens: Long = 0L,
+        measured: Map<String, Long> = emptyMap()
     ): List<AgentSession> {
         if (idleMs <= 0L) return emptyList()
         return sessions.filter { sess ->
-            isIdleCompactCandidate(sess, busyIds, minTokens) && (nowMs - sess.lastActivityTimestamp()) >= idleMs
+            isIdleCompactCandidate(sess, busyIds, minTokens, measured) && (nowMs - sess.lastActivityTimestamp()) >= idleMs
         }
     }
 
@@ -126,11 +132,12 @@ object ContextCompaction {
         nowMs: Long,
         idleMs: Long,
         busyIds: Set<String>,
-        minTokens: Long = 0L
+        minTokens: Long = 0L,
+        measured: Map<String, Long> = emptyMap()
     ): Long? {
         if (idleMs <= 0L) return null
         return sessions
-            .filter { isIdleCompactCandidate(it, busyIds, minTokens) }
+            .filter { isIdleCompactCandidate(it, busyIds, minTokens, measured) }
             .minOfOrNull { sess -> (sess.lastActivityTimestamp() + idleMs).coerceAtLeast(nowMs) }
     }
 

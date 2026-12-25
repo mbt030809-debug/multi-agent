@@ -837,12 +837,15 @@ fun MainScreen(
         if (com.mbta.app.service.IdleCompactScheduler.isHeadlessRunning) return
         val idleMs = com.mbta.app.data.AppPrefs.getIdleCompactMinutes(context) * 60_000L
         val minTokens = com.mbta.app.data.AppPrefs.getIdleCompactMinTokens(context)
-        val jobs = sessionCompactor.compactIdle(System.currentTimeMillis(), idleMs, minTokens)
-        if (jobs.isEmpty()) return
-        com.mbta.app.service.AgentKeepAliveService.start(context, "유휴 세션 ${jobs.size}개 자동 컴팩트 중...")
-        idleCompactingNow = true
-        keepAliveGate.check()
         scope.launch {
+            val measured = com.mbta.app.service.IdleContextSizes.measure(sessions, connections, minTokens)
+            val jobs = sessionCompactor.compactIdle(
+                System.currentTimeMillis(), idleMs, minTokens, measured, com.mbta.app.terminal.CliPtyBridge.waitingForBackground()
+            )
+            if (jobs.isEmpty()) return@launch
+            com.mbta.app.service.AgentKeepAliveService.start(context, "유휴 세션 ${jobs.size}개 자동 컴팩트 중...")
+            idleCompactingNow = true
+            keepAliveGate.check()
             try {
                 jobs.forEach { it.join() }
             } finally {
@@ -888,7 +891,8 @@ fun MainScreen(
         }
     }
 
-    val idleBusyKey = sendingMap.filterValues { it }.keys.sorted()
+    // 백그라운드 작업의 결과를 기다리는 세션도 쉬는 것이 아님
+    val idleBusyKey = (sendingMap.filterValues { it }.keys + com.mbta.app.terminal.CliPtyBridge.waitingForBackground()).sorted()
     val idleActivityKey = sessions.map {
         "${it.id}:${it.archived}:${it.pendingRequestId.isNotBlank()}:${it.messages.size}:${com.mbta.app.chat.ContextCompaction.estimateTokens(it.messages)}:${it.lastActivityTimestamp()}"
     }
@@ -916,7 +920,8 @@ fun MainScreen(
             nowMs = now,
             idleMs = idleMs,
             busyIds = idleBusyKey.toSet(),
-            minTokens = minTokens
+            minTokens = minTokens,
+            measured = com.mbta.app.service.IdleContextSizes.measure(sessions, connections, minTokens)
         )
         when {
             nextAt == null -> com.mbta.app.service.IdleCompactScheduler.cancel(context)

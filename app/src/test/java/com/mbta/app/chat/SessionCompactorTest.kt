@@ -183,6 +183,25 @@ class SessionCompactorTest {
     }
 
     @Test
+    fun compactIdleUsesTheMeasuredSizeAndSkipsSessionsWaitingForBackgroundWork() = runBlocking {
+        val remote = AiConnection(id = "r", name = "Claude Code", kind = ConnectionKind.REMOTE_CONTROL)
+        val f = Fixture(this, remote, remote)
+        val now = 20_000_000L
+        val idleMs = 55 * 60_000L
+        val minTokens = ContextCompaction.minTokensFromK(50)
+        f.repo.updateSession("s") { it.copy(messages = talk.mapIndexed { i, m -> m.copy(timestamp = now - idleMs - 1_000L + i) }, cliSessionId = "cli-1") }
+        assertTrue(f.compactor.compactIdle(now, idleMs, minTokens).isEmpty())
+        val measured = mapOf("s" to 957_000L)
+        assertTrue(f.compactor.compactIdle(now, idleMs, minTokens, measured, waitingIds = setOf("s")).isEmpty())
+        val jobs = f.compactor.compactIdle(now, idleMs, minTokens, measured)
+        assertEquals(1, jobs.size)
+        until { f.direct.replies.size == 1 }
+        f.direct.replies[0].complete(AgentReply("요약"))
+        jobs.forEach { it.join() }
+        assertTrue(f.session.messages.first().id.startsWith(ContextCompaction.COMPACT_ID_PREFIX))
+    }
+
+    @Test
     fun compactIdleRespectsMinTokensThreshold() = runBlocking {
         val remote = AiConnection(id = "r", name = "Claude Code", kind = ConnectionKind.REMOTE_CONTROL)
         val f = Fixture(this, remote, remote)

@@ -14,6 +14,8 @@ import com.mbta.app.data.SessionRepository
 import com.mbta.app.data.WorkspaceStore
 import com.mbta.app.model.ConnectionKind
 import com.mbta.app.model.usesHiddenWebBridge
+import com.mbta.app.terminal.CliPtyBridge
+import com.mbta.app.terminal.DirectCliClient
 import kotlinx.coroutines.CoroutineScope
 
 /**
@@ -37,6 +39,8 @@ internal object IdleCompactRunner {
         if (!AppPrefs.isIdleCompactEnabled(appCtx)) return 0
         IdleCompactScheduler.setHeadlessRunning(true)
         try {
+            // 알람만으로 켜진 프로세스에는 화면이 없어 CLI 실행이 준비되지 않음. 없으면 요약이 실패하고 글을 잘라 내는 압축이 됨
+            DirectCliClient.init(appCtx)
             val store = WorkspaceStore(appCtx)
             val connections = store.loadConnections().filter { it.enabled }
             val directConnections = connections.filter { !it.usesHiddenWebBridge() && it.kind != ConnectionKind.TERMUX_CLI }
@@ -66,7 +70,11 @@ internal object IdleCompactRunner {
             val idleMs = AppPrefs.getIdleCompactMinutes(appCtx) * 60_000L
             val minTokens = AppPrefs.getIdleCompactMinTokens(appCtx)
             val beforeFirstMsgIds = repo.sessions.associate { it.id to it.messages.firstOrNull()?.id }
-            val jobs = compactor.compactIdle(now, idleMs, minTokens)
+            val jobs = compactor.compactIdle(
+                now, idleMs, minTokens,
+                measured = IdleContextSizes.measure(repo.sessions, connections, minTokens),
+                waitingIds = CliPtyBridge.waitingForBackground()
+            )
             jobs.forEach { it.join() }
 
             val compactedIds = repo.sessions.mapNotNull { sess ->
@@ -90,8 +98,9 @@ internal object IdleCompactRunner {
                 sessions = repo.sessions,
                 nowMs = afterNow,
                 idleMs = idleMs,
-                busyIds = emptySet(),
-                minTokens = minTokens
+                busyIds = CliPtyBridge.waitingForBackground(),
+                minTokens = minTokens,
+                measured = IdleContextSizes.measure(repo.sessions, connections, minTokens)
             )
             val followUpAt = IdleCompactScheduler.resolveFollowUpTriggerAtMs(nextAt, afterNow)
             if (followUpAt != null) {

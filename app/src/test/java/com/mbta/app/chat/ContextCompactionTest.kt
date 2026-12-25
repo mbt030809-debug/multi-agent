@@ -131,6 +131,19 @@ class ContextCompactionTest {
     }
 
     @Test
+    fun `CLI 가 실제로 쓴 크기가 있으면 화면 글자 수보다 먼저 쓴다`() {
+        val now = 10_000_000L
+        val idleMs = 55 * 60_000L
+        val minTokens = ContextCompaction.minTokensFromK(50)
+        val shortTalk = sizedSession("s", charsPerMsg = 3_000, lastTs = now - idleMs - 1L)
+        val longTalk = sizedSession("l", charsPerMsg = 90_000, lastTs = now - idleMs - 1L)
+        val measured = mapOf("s" to 957_000L, "l" to 20_000L)
+        assertEquals(listOf("l"), ContextCompaction.findIdleCompactTargets(listOf(shortTalk, longTalk), now, idleMs, emptySet(), minTokens).map { it.id })
+        assertEquals(listOf("s"), ContextCompaction.findIdleCompactTargets(listOf(shortTalk, longTalk), now, idleMs, emptySet(), minTokens, measured).map { it.id })
+        assertEquals(now, ContextCompaction.nextIdleCompactAtMs(listOf(shortTalk), now, idleMs, emptySet(), minTokens, measured))
+    }
+
+    @Test
     fun `estimateTokens 는 imp_ 복사 메시지를 제외하고 추정한다`() {
         val msgs = listOf(
             ChatMessage(id = "${IMPORTED_ID_PREFIX}1", role = MessageRole.USER, content = "x".repeat(90_000)),
