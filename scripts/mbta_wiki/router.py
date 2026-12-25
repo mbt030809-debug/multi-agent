@@ -21,7 +21,8 @@ _ONTOLOGY_KEYWORDS = (
 
 
 def _has_ontology_intent(query):
-    ql = (query or "").lower()
+    # "재연결" 은 끊긴 것을 다시 잇는 기능 이름이지 페이지 사이의 관계를 묻는 말이 아님
+    ql = (query or "").lower().replace("재연결", " ")
     return any(k in ql for k in _ONTOLOGY_KEYWORDS)
 
 
