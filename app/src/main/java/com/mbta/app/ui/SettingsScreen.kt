@@ -98,6 +98,8 @@ import com.mbta.app.model.labelIn
 import com.mbta.app.model.shortLabel
 import com.mbta.app.util.AppUpdater
 import java.util.UUID
+import kotlin.math.roundToInt
+import com.mbta.app.model.TextSpacing
 
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -1142,7 +1144,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 4. 화면 · 대화 표시 (기본 접힘: 테마 · 세션 정렬 · A2UI · RAW 보기)
+            // 4. 화면 · 대화 표시 (기본 접힘: 테마 · 세션 정렬 · 줄 간격 · 자간 · A2UI · RAW 보기)
             item {
                 var showDisplaySettings by remember { mutableStateOf(false) }
                 var autoTrustOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isAutoTrustFolderEnabled(context)) }
@@ -1150,6 +1152,12 @@ fun SettingsScreen(
                 var a2uiAutoPromptOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isA2UiAutoPromptEnabled(context)) }
                 var a2uiDensity by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getA2UiDensity(context)) }
                 var rawViewOn by remember { mutableStateOf(com.mbta.app.data.AppPrefs.isRawViewEnabled(context)) }
+                var chatSpacing by remember { mutableStateOf(com.mbta.app.data.AppPrefs.getChatSpacing(context)) }
+                fun changeSpacing(next: TextSpacing) {
+                    if (next == chatSpacing) return
+                    chatSpacing = next
+                    com.mbta.app.data.AppPrefs.setChatSpacing(context, next)
+                }
                 val themeLabel = when (themeMode) {
                     AppThemeMode.DARK -> "다크"
                     AppThemeMode.LIGHT -> "라이트"
@@ -1210,6 +1218,17 @@ fun SettingsScreen(
                                         }
                                     }
                                 }
+
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
+
+                                SpacingSlider(
+                                    label = "줄 간격", valueText = "${chatSpacing.linePercent}%", value = chatSpacing.linePercent,
+                                    min = TextSpacing.LINE_MIN, max = TextSpacing.LINE_MAX, step = TextSpacing.LINE_STEP
+                                ) { changeSpacing(chatSpacing.copy(linePercent = it)) }
+                                SpacingSlider(
+                                    label = "자간", valueText = chatSpacing.letterLabel, value = chatSpacing.letterStep,
+                                    min = -TextSpacing.LETTER_MAX, max = TextSpacing.LETTER_MAX, step = 1
+                                ) { changeSpacing(chatSpacing.copy(letterStep = it)) }
 
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f))
 
@@ -2123,4 +2142,20 @@ private fun SettingsStatusBadge(text: String, ok: Boolean) {
         text = text,
         fg = if (ok) com.mbta.app.ui.common.AppStatusColors.Success else MaterialTheme.colorScheme.error,
     )
+}
+
+/** 이름 · 막대 · 지금 값을 한 줄에. [step] 단위로만 움직임 */
+@Composable
+private fun SpacingSlider(label: String, valueText: String, value: Int, min: Int, max: Int, step: Int, onChange: (Int) -> Unit) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, fontWeight = FontWeight.Medium, fontSize = 12.5.sp, modifier = Modifier.width(52.dp))
+        androidx.compose.material3.Slider(
+            value = value.toFloat(),
+            onValueChange = { onChange((it / step).roundToInt() * step) },
+            valueRange = min.toFloat()..max.toFloat(),
+            steps = (max - min) / step - 1,
+            modifier = Modifier.weight(1f)
+        )
+        Text(valueText, fontSize = 12.sp, modifier = Modifier.width(40.dp))
+    }
 }

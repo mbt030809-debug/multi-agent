@@ -17,6 +17,8 @@ object AppPrefs {
     private const val KEY_A2UI_RENDER = "a2ui_render_enabled"
     private const val KEY_A2UI_AUTO_PROMPT = "a2ui_auto_prompt"
     private const val KEY_A2UI_DENSITY = "a2ui_density"
+    private const val KEY_CHAT_LINE_PERCENT = "chat_line_percent"
+    private const val KEY_CHAT_LETTER_STEP = "chat_letter_step"
     private const val KEY_SESSION_SORT_MODE = "session_sort_mode"
     private const val KEY_RAW_VIEW = "raw_view_enabled"
     private const val KEY_IDLE_COMPACT_ENABLED = "idle_compact_enabled"
@@ -103,6 +105,21 @@ object AppPrefs {
     fun setA2UiDensity(context: Context, density: com.mbta.app.model.A2UiDensity) {
         context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit().putString(KEY_A2UI_DENSITY, density.name).apply()
         _a2uiDensityFlow.value = density
+    }
+    private val _chatSpacingFlow = MutableStateFlow<com.mbta.app.model.TextSpacing?>(null)
+    val chatSpacingFlow: StateFlow<com.mbta.app.model.TextSpacing?> = _chatSpacingFlow
+
+    /** 대화 글의 줄 간격과 자간 */
+    fun getChatSpacing(context: Context): com.mbta.app.model.TextSpacing {
+        val prefs = context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE)
+        val saved = com.mbta.app.model.TextSpacing(prefs.getInt(KEY_CHAT_LINE_PERCENT, 100), prefs.getInt(KEY_CHAT_LETTER_STEP, 0)).limited()
+        if (_chatSpacingFlow.value == null) _chatSpacingFlow.value = saved
+        return saved
+    }
+    fun setChatSpacing(context: Context, spacing: com.mbta.app.model.TextSpacing) {
+        context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE).edit()
+            .putInt(KEY_CHAT_LINE_PERCENT, spacing.linePercent).putInt(KEY_CHAT_LETTER_STEP, spacing.letterStep).apply()
+        _chatSpacingFlow.value = spacing
     }
     /** 세션 목록 정렬 방식 (RECENT | NAME | MANUAL) */
     fun getSessionSortMode(context: Context): com.mbta.app.model.SessionSortMode {

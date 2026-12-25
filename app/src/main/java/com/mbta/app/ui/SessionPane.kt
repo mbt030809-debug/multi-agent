@@ -2791,7 +2791,8 @@ private fun ChatBubble(
                                     text = if (isCli) "$ $shownText" else shownText,
                                     fontSize = (11.5f * fontScale).sp,
                                     fontFamily = if (isCli) FontFamily.Monospace else FontFamily.Default,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    style = androidx.compose.material3.LocalTextStyle.current.spaced(rememberChatSpacing(), 11.5f * fontScale)
                                 )
                             }
                             val userUrls = remember(shownText) { extractHttpUrls(shownText) }
@@ -3054,6 +3055,7 @@ private fun FormattedMessageContent(text: String, isCli: Boolean, fontScale: Flo
     }
 
     var previewHtml by remember { mutableStateOf<String?>(null) }
+    val spacing = rememberChatSpacing()
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         segments.forEach { (isCode, lang, body) ->
@@ -3063,12 +3065,13 @@ private fun FormattedMessageContent(text: String, isCli: Boolean, fontScale: Flo
                     text = body,
                     fontSize = (11.5f * fontScale).sp,
                     fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = androidx.compose.material3.LocalTextStyle.current.spaced(spacing, 11.5f * fontScale)
                 )
                 // 글은 그대로 두고, 적힌 이미지만 아래에 그림
                 body.lines().flatMap { com.mbta.app.model.WebMedia.images(it) }.forEach { InlineImage(it.ref, it.alt, it.link) }
             } else if (!isCode) {
-                MarkdownText(body, fontScale)
+                MarkdownText(body, fontScale, spacing)
             } else if (com.mbta.app.chat.A2UiParser.isA2UiBlock(lang, body) && com.mbta.app.data.AppPrefs.isA2UiRenderEnabled(LocalContext.current)) {
                 A2UiBlock(body, fontScale = fontScale, onAction = onA2UiAction)
             } else {
