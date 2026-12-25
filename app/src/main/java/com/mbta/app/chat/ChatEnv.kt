@@ -56,6 +56,8 @@ interface ChatEnv {
     fun a2uiAutoPromptOn(): Boolean = false
     /** 일반 세션 첫 응답 완료 후 비어 있는 역할을 AI로 자동 요약할지 */
     fun autoInferRoleOnReply(): Boolean = false
+    /** AI 가 이 대화에 스스로 붙인 제목 (CLI 기록, 웹 화면의 제목). 없으면 빈 글 */
+    suspend fun conversationTitle(session: AgentSession, conn: AiConnection): String = ""
     /** 도구 없는 AI 에 위키 표식([[WIKI:]]·[[WIKI+]]) 안내를 붙이고 표식을 처리할지 */
     fun wikiOn(): Boolean = false
 

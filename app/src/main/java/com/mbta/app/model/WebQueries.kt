@@ -7,6 +7,8 @@ package com.mbta.app.model
 interface WebQueries {
     /** 창이 열려 있지 않으면 null */
     fun currentUrl(key: String): String?
+    /** 열려 있는 웹 화면의 제목. 창이 없으면 null */
+    fun pageTitle(key: String): String?
     fun checkLoginStatus(key: String, kind: ConnectionKind, url: String, onResult: (Boolean) -> Unit)
     fun fetchWebAccountName(key: String, kind: ConnectionKind, url: String, onResult: (String) -> Unit)
     fun fetchClaudeWebUsagePercent(key: String, onResult: (Int?, String, Long, Long) -> Unit)

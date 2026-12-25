@@ -18,6 +18,7 @@
 | 질문 표시·진행 줄·대화 주소 판정 (순수 함수) | `agent/WebText.kt` | 유지 | 2 완료 |
 | 중단된 작업의 진행 표시 정리 | `model/InterruptedMessages.kt` | 유지 | - |
 | 컨텍스트 압축 (세션 하나·폴더 팀 전체·오케 종료 뒤 자동) | 실행 `chat/SessionCompactor.kt`, 판정·요약 글 `chat/ContextCompaction.kt` | 유지 | - |
+| 세션의 역할과 이름을 대화 내용에 맞춰 정하기 | 판정·다듬기 `chat/SessionNaming.kt` 순수 함수, 부르는 때 `chat/ChatRunner.kt`(`maybeAutoAssignRole`, `nameUntitledSessions`), 제목 읽기 `terminal/ConversationTitles.kt`(CLI)·`WebQueries.pageTitle`(웹) | 유지 | `SessionNamingTest`, `ConversationTitlesTest`, `ChatRunnerTest` |
 | 답이 오면 알림 문구·긴급도 판정 (일반 대화와 오케 v2 메인 답이 같이 씀) | `chat/AnswerNotice.kt` `answerNotice` (v2 연결은 `ui/MainScreen.kt` `orchV2Host.appendAssistant`·`noticeError`) | 유지 | - |
 | 일반 대화의 대기열·중지·재시도·알림 | `chat/ChatRunner.kt` (화면 연결은 `ui/MainScreen.kt` 의 `ChatEnv`) | 유지 | 3-2 완료 |
 | 빌드·커밋은 메인만 | 오케 v2 워커 요청에 `AgentRequest.noShip`(항상 켬) → `terminal/CliPtyBridge.kt` 가 Claude CLI 에 `--disallowedTools`(`NO_SHIP_TOOLS`)를, `noShipTextRule` 이 켜진 요청에만 규칙 글을 붙임(v2 는 JSON 출력이라 끔) | 유지 | - |

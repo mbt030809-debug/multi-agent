@@ -109,6 +109,11 @@ class ChatRunnerTest {
         var onCancelBridge: () -> Unit = {}
         override suspend fun cancelBridgeSession(sessionId: String) { onCancelBridge(); cancelGate?.await() }
         override val webCancelDelayMs = 0L
+        /** 이름 짓기를 켬 (기본 꺼짐: 다른 시험에서 요약 요청이 섞이지 않게) */
+        var naming = false
+        var ownTitle = ""
+        override fun autoInferRoleOnReply() = naming
+        override suspend fun conversationTitle(session: AgentSession, conn: AiConnection) = ownTitle
         var wiki = false
         val wikiQueries = mutableListOf<String>()
         val wikiRecords = mutableListOf<WikiLookup.Record>()
@@ -209,6 +214,67 @@ class ChatRunnerTest {
         assertTrue("옛 AI 의 답" !in f.texts)
         assertEquals("새 답", f.texts.last())
         assertEquals(1, web.prompts.size)
+    }
+
+    private fun named(title: String, scope: CoroutineScope, conn: AiConnection = bridge, ownTitle: String = "") =
+        Fixture(scope, conn, initial = AgentSession(id = "s", projectId = "p", title = title, connectionId = conn.id)).also { it.env.naming = true; it.env.ownTitle = ownTitle }
+
+    private suspend fun answer(f: Fixture, conn: AiConnection, text: String) {
+        val at = f.direct.replies.size
+        f.runner.send(f.session, conn, text)
+        until { f.direct.replies.size == at + 1 }
+        f.direct.replies[at].complete(AgentReply("답"))
+        until { f.state.sendingMap["s"] == false }
+        repeat(20) { yield() }
+    }
+
+    @Test
+    fun defaultNameBecomesTheTitleTheAiGaveTheConversation() = runBlocking {
+        val f = named("세션 10", this, ownTitle = "주식 앱 실행 오류")
+        answer(f, bridge, "ㅎㅇ")
+        assertEquals("주식 앱 실행 오류" to "주식 앱 실행 오류", f.session.title to f.session.role)
+        // 한 번 정한 뒤에는 이야기가 바뀌어도 이름이 바뀌지 않음
+        f.env.ownTitle = "다른 이야기"
+        answer(f, bridge, "이제 다른 이야기를 하자")
+        assertEquals("주식 앱 실행 오류", f.session.title)
+    }
+
+    @Test
+    fun nameChosenByTheUserIsKept() = runBlocking {
+        val f = named("주식", this, ownTitle = "주식 앱 실행 오류")
+        answer(f, bridge, "실행이 안 됨")
+        assertEquals("주식" to "주식 앱 실행 오류", f.session.title to f.session.role)
+    }
+
+    @Test
+    fun nameFromTheFirstRequestIsReplacedWhenATitleAppearsButNotAfterTheUserRenames() = runBlocking {
+        val f = named("세션 3", this)
+        answer(f, bridge, "웹툰 뷰어가 멈추는 문제를 고쳐 줘")
+        assertEquals("웹툰 뷰어가 멈추는 문제를 고쳐 줘", f.session.title)
+        f.env.ownTitle = "웹툰 뷰어 멈춤"
+        answer(f, bridge, "계속")
+        assertEquals("웹툰 뷰어 멈춤", f.session.title)
+
+        val g = named("세션 4", this)
+        answer(g, bridge, "웹툰 뷰어가 멈추는 문제를 고쳐 줘")
+        g.repo.updateSession("s") { it.copy(title = "내 이름") }
+        g.env.ownTitle = "웹툰 뷰어 멈춤"
+        answer(g, bridge, "계속")
+        assertEquals("내 이름", g.session.title)
+    }
+
+    @Test
+    fun untitledSessionsAreNamedWhenTheAppStartsWithoutAskingAnAi() = runBlocking {
+        val talk = listOf(ChatMessage(id = "u", role = MessageRole.USER, content = "안녕"), ChatMessage(id = "a", role = MessageRole.ASSISTANT, content = "네"))
+        val f = Fixture(this, api, initial = AgentSession(id = "s", projectId = "p", title = "세션 10", connectionId = api.id, messages = talk))
+        f.env.naming = true
+        f.runner.nameUntitledSessions()
+        repeat(20) { yield() }
+        assertEquals("세션 10" to 0, f.session.title to f.direct.requests.size)
+        f.env.ownTitle = "스레드 글 정리"
+        f.runner.nameUntitledSessions()
+        until { f.session.title == "스레드 글 정리" }
+        assertEquals(0, f.direct.requests.size)
     }
 
     @Test

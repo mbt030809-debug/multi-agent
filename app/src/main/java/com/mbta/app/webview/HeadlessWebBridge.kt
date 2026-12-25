@@ -1759,6 +1759,8 @@ class HeadlessWebBridge(
 
     override fun currentUrl(key: String): String? = pool[key]?.url
 
+    override fun pageTitle(key: String): String? = pool[key]?.title
+
     /** 세션 삭제 시 해당 세션 전용 WebView 해제 */
     override fun releaseWebView(key: String) {
         pendingSendRunnables.remove(key)?.let { mainHandler.removeCallbacks(it) }

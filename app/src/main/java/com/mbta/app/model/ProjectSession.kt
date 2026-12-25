@@ -93,6 +93,8 @@ data class AgentSession(
     val isFolderMain: Boolean = false,
     /** 자동 역할을 만든 방식의 번호. 낮으면 다음 답변 때 다시 만듦 */
     val autoRoleVersion: Int = 0,
+    /** 앱이 대화 내용에 맞춰 붙인 이름. [title] 과 같으면 사용자가 고치지 않은 것 */
+    val autoTitle: String = "",
     /** 폴더 메인창의 AI·모델을 사용자가 골랐는지. 아니고 대화도 없으면 열 때 물어봄 */
     val mainAiChosen: Boolean = false,
     /** 다른 AI 로 바꾼 뒤 아직 원문을 넘기지 않음. 다음 전송에 앞 대화 원문을 붙이고, 답을 받으면 끔 */

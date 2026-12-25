@@ -991,27 +991,41 @@ class ChatRunner(
         scope.launch { lock.withLock { replaceAndSend(session.id, conn, msg, directMain = !forOrch) } }
     }
 
-    /** 일반 세션 대화가 끝나면 세션 전체의 요청 흐름으로 짧은 역할명(예: UI 수정)을 정함 */
+    /** 아직 기본 이름("세션 10")인 세션에, 이미 있는 대화의 제목을 붙임 (앱을 켰을 때. AI 를 부르지 않음) */
+    fun nameUntitledSessions() {
+        if (!env.autoInferRoleOnReply()) return
+        repo.sessions.filter { SessionNaming.isDefault(it.title) && !it.isFolderMain && it.messages.any { m -> m.role == MessageRole.ASSISTANT } }.forEach { s ->
+            val conn = env.connectionList().find { it.id == s.connectionId } ?: return@forEach
+            scope.launch { assignOwnTitle(s, conn) }
+        }
+    }
+
+    /** AI 가 이 대화에 스스로 붙인 제목으로 역할과 이름을 정함. 제목이 없으면 false */
+    private suspend fun assignOwnTitle(session: AgentSession, conn: AiConnection): Boolean {
+        val pinned = session.role.takeIf { session.rolePinnedByUser }.orEmpty()
+        val topic = pinned.ifBlank { SessionNaming.clean(suspendRunCatching { env.conversationTitle(session, conn) }.getOrNull()) }
+        if (topic.isBlank()) return false
+        repo.updateSession(session.id) { SessionNaming.named(it, topic, final = true) }
+        return true
+    }
+
+    /** 일반 세션 대화가 끝나면 그 세션이 맡은 일을 정해 역할과 이름으로 씀 (예: "세션 10" → "주식 앱 실행 오류") */
     private fun maybeAutoAssignRole(sessionId: String, conn: AiConnection, userPrompt: String) {
         if (!env.autoInferRoleOnReply()) return
         val cur = repo.sessions.find { it.id == sessionId } ?: return
-        if (cur.isFolderMain || cur.rolePinnedByUser) return
-        if (cur.role.isNotBlank() && cur.autoRoleVersion >= AUTO_ROLE_VERSION) return
+        if (!SessionNaming.needsName(cur)) return
         val requests = roleRequests(cur.messages).ifEmpty { listOf(userPrompt) }
-        val fallback = requests.first().replace(Regex("\\s+"), " ").trim().take(14)
-        fun assign(role: String) {
-            if (role.isBlank()) return
-            repo.updateSession(sessionId) { s ->
-                if (s.rolePinnedByUser) s else s.copy(role = role, autoRoleVersion = AUTO_ROLE_VERSION)
-            }
-        }
-        if (conn.usesHiddenWebBridge() || conn.kind == ConnectionKind.TERMUX_CLI || conn.kind == ConnectionKind.REMOTE_CONTROL) {
-            if (!fallback.startsWith("/") && !fallback.startsWith("[Process")) {
-                assign(fallback)
-            }
-            return
+        val fallback = SessionNaming.fromRequests(requests)
+        fun assign(topic: String, final: Boolean) {
+            if (topic.isNotBlank()) repo.updateSession(sessionId) { SessionNaming.named(it, topic, final) }
         }
         scope.launch {
+            if (assignOwnTitle(cur, conn)) return@launch
+            // 제목을 만들지 않는 연결: API 만 따로 요약을 맡기고, 나머지는 처음 요청에서 만든 이름을 쓰다가 제목이 생기면 바꿈
+            if (conn.usesHiddenWebBridge() || conn.kind == ConnectionKind.TERMUX_CLI || conn.kind == ConnectionKind.REMOTE_CONTROL) {
+                assign(fallback, final = false)
+                return@launch
+            }
             val summaryPrompt = buildString {
                 append("아래는 한 세션에서 사용자가 보낸 요청들입니다(오래된 것부터). 마지막 작업이 아니라 이 세션이 맡은 근본 업무를 아주 짧은 한국어 명사구(2~5단어, 12자 이내, 예: 'MbtA 앱 개발', '브릿지 관리') 한 줄로만 답하세요. 따옴표나 설명 없이 역할명만 출력하세요.\n")
                 requests.forEach { append("\n- ").append(it) }
@@ -1034,16 +1048,10 @@ class ChatRunner(
                     )
                 }.getOrNull()
             }
-            val inferred = reply?.takeIf { it.error == null }?.text.orEmpty()
-                .lineSequence()
-                .firstOrNull { it.isNotBlank() }
-                ?.replace(Regex("[\"'`*_•-]"), "")
-                ?.trim()
-                ?.take(16)
-                .orEmpty()
+            val inferred = SessionNaming.clean(reply?.takeIf { it.error == null }?.text)
             // 실패하면 있던 역할은 두고 다음 답변 때 다시 시도
-            if (inferred.isNotBlank()) assign(inferred)
-            else if (cur.role.isBlank()) assign(fallback)
+            if (inferred.isNotBlank()) assign(inferred, final = true)
+            else if (cur.role.isBlank() || SessionNaming.isDefault(cur.title)) assign(cur.role.ifBlank { fallback }, final = false)
         }
     }
 }
@@ -1052,7 +1060,7 @@ class ChatRunner(
 internal const val UNSETTLED_REPLY_NOTE = "⚠️ 앞 답을 이어받지 못한 채 다음 글로 넘어갔습니다. 대화를 새로고침하면 보일 수 있습니다."
 
 /** 자동 역할을 만드는 방식을 바꾸면 올림 */
-const val AUTO_ROLE_VERSION = 1
+const val AUTO_ROLE_VERSION = 2
 
 /** 역할을 정할 때 보는 글: 압축 요약, 처음 요청 3개, 그 뒤에서 고르게 뽑은 5개 */
 internal fun roleRequests(messages: List<ChatMessage>): List<String> {

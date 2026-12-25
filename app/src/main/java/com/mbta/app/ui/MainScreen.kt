@@ -685,6 +685,17 @@ fun MainScreen(
             override fun projectContextOn(): Boolean = true
             override fun a2uiAutoPromptOn(): Boolean = com.mbta.app.data.AppPrefs.isA2UiAutoPromptEnabled(context)
             override fun autoInferRoleOnReply(): Boolean = true
+            override suspend fun conversationTitle(session: AgentSession, conn: AiConnection): String = when {
+                conn.usesHiddenWebBridge() -> headlessWebBridge.queries.pageTitle(com.mbta.app.model.webSessionKey(conn.id, session.id)).orEmpty()
+                conn.kind == ConnectionKind.REMOTE_CONTROL -> {
+                    val kind = conn.bridgeKind()
+                    val cliId = RemoteMerge.cliIdToRead(session, kind, com.mbta.app.terminal.CliPtyBridge.savedCliId(session.id, kind))
+                    if (cliId.isBlank()) "" else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.mbta.app.terminal.ConversationTitles.read(kind, cliId)
+                    }
+                }
+                else -> ""
+            }
             override fun orchV2(): com.mbta.app.chat.v2.OrchV2Entry? = orchV2Engine
             override fun isOrchMainBusy(sessionId: String): Boolean = orchV2Engine.isMainBusyForQueue(sessionId)
             override fun isOrchBusy(sessionId: String): Boolean {
@@ -1409,6 +1420,7 @@ fun MainScreen(
         if (returnCount == 0) return@LaunchedEffect
         orchV2Engine.restoreAll(sessions.map { it.id })
         orchV2Engine.onAppResume()
+        chatRunner.nameUntitledSessions()
         // 화면과 숨은 웹 창을 붙인 뒤에, 보고 있는 세션 우선 + 종료되지 않은 다른 모든 세션 바로 리프레시
         kotlinx.coroutines.delay(500L)
         val priority = listOfNotNull(primarySession)
@@ -2238,7 +2250,9 @@ fun MainScreen(
                     },
                     onUpdateSessionRole = { newRole, pinnedByUser ->
                         sessionRepo.updateSession(targetSess.id) {
-                            it.copy(role = newRole, rolePinnedByUser = pinnedByUser, autoRoleVersion = AUTO_ROLE_VERSION)
+                            val next = it.copy(role = newRole, rolePinnedByUser = pinnedByUser, autoRoleVersion = AUTO_ROLE_VERSION)
+                            // 직접 정한 역할은 기본 이름이나 앱이 붙인 이름을 대신함
+                            if (pinnedByUser) com.mbta.app.chat.SessionNaming.named(next, newRole, final = true) else next
                         }
                     },
                     onChangeAi = {

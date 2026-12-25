@@ -574,10 +574,12 @@ fun SessionPane(
                 )
             }
             if (!isTerminal) {
+                // 역할이 이름이 된 세션은 같은 글을 두 번 보이지 않음
+                val shownRole = session.role.takeIf { it != session.title }.orEmpty()
                 Spacer(modifier = Modifier.size(4.dp))
                 Surface(
                     shape = RoundedCornerShape(4.dp),
-                    color = if (session.role.isNotBlank()) {
+                    color = if (shownRole.isNotBlank()) {
                         MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f)
                     } else {
                         MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
@@ -585,9 +587,9 @@ fun SessionPane(
                     modifier = Modifier.clickable { showRoleDialog = true }
                 ) {
                     Text(
-                        text = session.role.ifBlank { "+ 역할" },
+                        text = shownRole.ifBlank { "+ 역할" },
                         fontSize = 9.sp,
-                        color = if (session.role.isNotBlank()) MaterialTheme.colorScheme.onSecondaryContainer
+                        color = if (shownRole.isNotBlank()) MaterialTheme.colorScheme.onSecondaryContainer
                         else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
