@@ -59,6 +59,10 @@ class WikiRouterTableTest(unittest.TestCase):
             ("MbtA depends 확인", "auto", router.ROUTE_ONTOLOGY_WIKI),
             ("ci-build constrained", "auto", router.ROUTE_ONTOLOGY_WIKI),
             ("compact 연결", "auto", router.ROUTE_ONTOLOGY_WIKI),
+            ("compact 연결된 것", "auto", router.ROUTE_ONTOLOGY_WIKI),
+            # "재연결" 은 관계를 묻는 말이 아님
+            ("MbtA 자동 재연결", "auto", router.ROUTE_WIKI_ONLY),
+            ("MbtA 재연결 원인", "auto", router.ROUTE_ONTOLOGY_WIKI),
             # 3) WIKI_ONLY: 페이지명 또는 위키 정확 일치 (6건)
             ("MbtA", "auto", router.ROUTE_WIKI_ONLY),
             ("55분", "auto", router.ROUTE_WIKI_ONLY),

@@ -391,6 +391,11 @@ class WikiIndex:
                     words = trimmed
         finally:
             con.close()
+        # 같은 문서를 여러 번 넣은 사본이 결과를 채우지 않게, 같은 글은 경로가 앞선 하나만 둠
+        unique = {}
+        for row in sorted(rows, key=lambda r: (r[0], r[1])):
+            unique.setdefault(" ".join(row[3].split()), row)
+        rows = list(unique.values())
         hits = []
         lows = [f"{rel_path} {heading} {text}".lower() for rel_path, _, heading, text in rows]
         weight = {w: 1 / max(1, sum(w in low for low in lows)) if any_word else 1 for w in words}

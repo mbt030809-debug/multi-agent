@@ -103,6 +103,23 @@ class TestRawScopedRag(unittest.TestCase):
         self.assertTrue(self.bridge.wiki_raw_search("포트"))
         self.assertTrue(self.bridge.wiki_raw_search("가상화면을"))
 
+    def test_same_text_in_copies_is_returned_once(self):
+        # 같은 문서를 여러 번 넣으면 머리의 넣은 시각만 다르고 본문은 같음
+        folder = os.path.join(self.raw_dir, "imports")
+        os.makedirs(folder)
+        for i in range(1, 5):
+            with open(os.path.join(folder, f"copy{i}.md"), "w", encoding="utf-8") as fh:
+                fh.write(f"# 문서\n\n- 넣은 시각: 20:07:3{i}\n\n## 본문\n고양이 사료 급여량 안내\n")
+        hits = self.bridge.wiki_raw_search("급여량")
+        self.assertEqual([h["rel_path"] for h in hits], ["imports/copy1.md"])
+        # 낱말이 하나라도 든 글을 찾을 때도 같음
+        hits = self.bridge.wiki_raw_search("급여량 없는낱말")
+        self.assertEqual([h["rel_path"] for h in hits], ["imports/copy1.md"])
+        # 먼저 나오던 파일이 지워져도 남은 사본에서 찾음
+        os.remove(os.path.join(folder, "copy1.md"))
+        hits = self.bridge.wiki_raw_search("급여량")
+        self.assertEqual([h["rel_path"] for h in hits], ["imports/copy2.md"])
+
     def test_router_wiki_then_rag_falls_back_to_raw(self):
         # 위키에는 없는 키워드("바인딩")지만 raw/에는 있음 → WIKI_THEN_RAG 로 원문 반환
         res = self.bridge.wiki_search_routed("바인딩", mode="auto")
