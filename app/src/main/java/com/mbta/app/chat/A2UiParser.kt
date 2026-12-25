@@ -4,15 +4,24 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 
-/** A2UI 바인딩 값: 고정 리터럴 또는 데이터 모델 경로(`@path` / `path`) */
+/** A2UI 바인딩 값: 고정 리터럴, 데이터 모델 경로(`@path` / `path`), 함수(`@call` / `call`) */
 sealed class A2UiValue {
     data class Literal(val value: Any?) : A2UiValue()
     data class Path(val path: String) : A2UiValue()
+    /** [base]·[index] 는 템플릿 목록 안에서 그 항목의 경로와 순번. 계산은 [A2UiFunctions] */
+    data class Call(val name: String, val args: Map<String, A2UiValue>, val base: String? = null, val index: Int? = null) : A2UiValue()
+    /** 함수에 넘기는 목록 (안에 경로나 함수가 들 수 있음) */
+    data class Many(val items: List<A2UiValue>) : A2UiValue()
 }
+
+/** 입력 검사 하나 (`@checks`). 어긋나면 [message] 를 보이고, 버튼이면 누를 수 없음 */
+data class A2UiCheck(val condition: A2UiValue, val message: A2UiValue? = null)
 
 data class A2UiAction(
     val name: String,
-    val context: Map<String, A2UiValue> = emptyMap()
+    val context: Map<String, A2UiValue> = emptyMap(),
+    /** 함께 보낼, 사람이 읽는 글 */
+    val userMessage: A2UiValue? = null
 )
 
 data class A2UiTab(
@@ -63,7 +72,22 @@ data class A2UiComponent(
     val entryPointChild: String? = null,
     val contentChild: String? = null,
     val chart: A2UiChart? = null,
-    val template: A2UiTemplate? = null
+    val template: A2UiTemplate? = null,
+    val checks: List<A2UiCheck> = emptyList(),
+    val weight: Float = 0f,
+    val placeholder: A2UiValue? = null,
+    /** Slider 를 나누는 칸 수. 0 이면 나누지 않음 */
+    val steps: Int = 0,
+    val posterUrl: A2UiValue? = null,
+    val displayStyle: String = "",
+    val filterable: Boolean = false,
+    val direction: String = "",
+    val enableDate: Boolean = false,
+    val enableTime: Boolean = false,
+    val minDate: A2UiValue? = null,
+    val maxDate: A2UiValue? = null,
+    val iconPath: A2UiValue? = null,
+    val spokenLabel: A2UiValue? = null
 )
 
 data class A2UiSurface(
@@ -322,7 +346,8 @@ object A2UiParser {
                         map?.forEach { (k, v) -> if (k is String) dataModel[k] = v }
                     }
                 } else {
-                    setPath(dataModel, path, jsonToAny(value))
+                    // v1.0: null 은 그 값을 지움
+                    if (jsonToAny(value) == null) removePath(dataModel, path) else setPath(dataModel, path, jsonToAny(value))
                 }
             }
         }
@@ -333,7 +358,7 @@ object A2UiParser {
         for ((id, c) in components.toMap()) {
             if (c.type !in INPUT_TYPES || c.value is A2UiValue.Path) continue
             val path = "/$AUTO_INPUT/$id"
-            (c.value as? A2UiValue.Literal)?.value?.let { setPath(dataModel, path, it) }
+            resolveValue(c.value, dataModel)?.let { setPath(dataModel, path, it) }
             components[id] = c.copy(value = A2UiValue.Path(path))
         }
         val resolvedRoot = rootId?.takeIf { it in components }
@@ -507,7 +532,7 @@ object A2UiParser {
             variant = props.optString("variant").ifBlank { props.optString("usageHint") },
             justify = props.optString("justify").ifBlank { props.optString("distribution") },
             align = props.optString("align").ifBlank { props.optString("alignment") },
-            iconName = parseValue(props.opt("name")),
+            iconName = parseValue(props.opt("name")).takeIf { (props.opt("name") as? JSONObject)?.has("svgPath") != true },
             min = props.optDouble("min", 0.0).toFloat(),
             max = props.optDouble("max", 100.0).toFloat(),
             tabs = tabs,
@@ -520,8 +545,29 @@ object A2UiParser {
             entryPointChild = props.optString("entryPointChild").ifBlank { props.optString("trigger") }.takeIf { it.isNotBlank() },
             contentChild = props.optString("contentChild").ifBlank { props.optString("content") }.takeIf { it.isNotBlank() },
             chart = parseChart(props),
-            template = parseTemplate(props.opt("children"))
+            template = parseTemplate(props.opt("children")),
+            checks = parseChecks(props.optJSONArray("@checks") ?: props.optJSONArray("checks")),
+            weight = props.optDouble("weight", 0.0).toFloat().coerceAtLeast(0f),
+            placeholder = parseValue(props.opt("placeholder")),
+            steps = props.optInt("steps", 0).coerceIn(0, 1000),
+            posterUrl = parseValue(props.opt("posterUrl")),
+            displayStyle = props.optString("displayStyle"),
+            filterable = props.optBoolean("filterable", false),
+            direction = props.optString("direction"),
+            enableDate = props.optBoolean("enableDate", false),
+            enableTime = props.optBoolean("enableTime", false),
+            minDate = parseValue(props.opt("min").takeIf { type == "DateTimeInput" }),
+            maxDate = parseValue(props.opt("max").takeIf { type == "DateTimeInput" }),
+            iconPath = parseValue((props.opt("name") as? JSONObject)?.opt("svgPath")),
+            spokenLabel = parseValue((props.optJSONObject("@accessibility") ?: props.optJSONObject("accessibility"))?.opt("label"))
         )
+    }
+
+    private fun parseChecks(arr: JSONArray?): List<A2UiCheck> = (0 until (arr?.length() ?: 0)).mapNotNull { i ->
+        val rule = arr?.optJSONObject(i) ?: return@mapNotNull null
+        // v0.9 는 조건을 감싸지 않고 함수를 바로 적기도 함
+        val condition = parseValue(rule.opt("condition") ?: rule.takeIf { it.has("call") }) ?: return@mapNotNull null
+        A2UiCheck(condition, parseValue(rule.opt("message")))
     }
 
     private fun parseTemplate(raw: Any?): A2UiTemplate? {
@@ -538,26 +584,23 @@ object A2UiParser {
         val templated = mutableSetOf<String>()
         var made = 0
 
-        fun absolute(base: String?, path: String): String = when {
-            base == null || path.startsWith("/") -> path
-            path == "." -> base
-            else -> "$base/$path"
+        fun rebase(value: A2UiValue?, base: String, index: Int): A2UiValue? = when (value) {
+            is A2UiValue.Path -> A2UiValue.Path(absolutePath(base, value.path))
+            is A2UiValue.Call -> value.copy(base = base, index = index)
+            else -> value
         }
 
-        fun rebase(value: A2UiValue?, base: String): A2UiValue? =
-            if (value is A2UiValue.Path) A2UiValue.Path(absolute(base, value.path)) else value
-
         /** [id] 를 복제하거나(base 가 있을 때) 그대로 두고 안의 템플릿을 펼쳐, 쓸 id 를 돌려줌 */
-        fun build(id: String, base: String?, suffix: String, depth: Int): String {
+        fun build(id: String, base: String?, index: Int, suffix: String, depth: Int): String {
             val c = source[id] ?: return id
             if (depth > 12 || made > MAX_TEMPLATE_NODES) return id
             val newId = id + suffix
-            fun child(childId: String) = build(childId, base, suffix, depth + 1)
+            fun child(childId: String) = build(childId, base, index, suffix, depth + 1)
             val template = c.template
             val children = if (template == null) {
                 c.children.map { child(it) }
             } else {
-                val listPath = absolute(base, template.path)
+                val listPath = absolutePath(base, template.path)
                 val items = resolvePath(data, listPath)
                 val keys: List<String> = when (items) {
                     is List<*> -> items.indices.map { it.toString() }
@@ -565,8 +608,8 @@ object A2UiParser {
                     else -> emptyList()
                 }
                 templated.add(template.componentId)
-                keys.take(MAX_TEMPLATE_ITEMS).map { key ->
-                    build(template.componentId, "${listPath.trimEnd('/')}/$key", "$suffix#$key", depth + 1)
+                keys.take(MAX_TEMPLATE_ITEMS).mapIndexed { at, key ->
+                    build(template.componentId, "${listPath.trimEnd('/')}/$key", at, "$suffix#$key", depth + 1)
                 }
             }
             var next = c.copy(
@@ -580,16 +623,24 @@ object A2UiParser {
             )
             if (base != null) {
                 made++
+                fun own(value: A2UiValue?) = rebase(value, base, index)
                 next = next.copy(
-                    text = rebase(next.text, base),
-                    label = rebase(next.label, base),
-                    value = rebase(next.value, base),
-                    iconName = rebase(next.iconName, base),
-                    url = rebase(next.url, base),
-                    description = rebase(next.description, base),
-                    tabs = next.tabs.map { it.copy(title = rebase(it.title, base)!!) },
-                    options = next.options.map { it.copy(label = rebase(it.label, base)!!) },
-                    action = next.action?.let { a -> a.copy(context = a.context.mapValues { rebase(it.value, base)!! }) }
+                    text = own(next.text),
+                    label = own(next.label),
+                    value = own(next.value),
+                    iconName = own(next.iconName),
+                    url = own(next.url),
+                    description = own(next.description),
+                    tabs = next.tabs.map { it.copy(title = own(it.title)!!) },
+                    options = next.options.map { it.copy(label = own(it.label)!!) },
+                    action = next.action?.let { a -> a.copy(context = a.context.mapValues { own(it.value)!! }, userMessage = own(a.userMessage)) },
+                    checks = next.checks.map { A2UiCheck(own(it.condition)!!, own(it.message)) },
+                    placeholder = own(next.placeholder),
+                    posterUrl = own(next.posterUrl),
+                    minDate = own(next.minDate),
+                    maxDate = own(next.maxDate),
+                    iconPath = own(next.iconPath),
+                    spokenLabel = own(next.spokenLabel)
                 )
             }
             components[newId] = next
@@ -601,7 +652,7 @@ object A2UiParser {
         val referenced = source.values.flatMap { c ->
             c.children + listOfNotNull(c.child, c.entryPointChild, c.contentChild) + c.tabs.map { it.child }
         }.toSet()
-        source.keys.filter { it !in referenced && it !in inside }.forEach { build(it, null, "", 0) }
+        source.keys.filter { it !in referenced && it !in inside }.forEach { build(it, null, 0, "", 0) }
         // 원본 모양은 복제본으로 대신했으므로 뺌 (입력칸 값이 겹쳐 보내지지 않게)
         fun drop(id: String) {
             val c = source[id] ?: return
@@ -670,6 +721,9 @@ object A2UiParser {
         if (raw is JSONObject) {
             val path = raw.optString("@path").ifBlank { raw.optString("path") }
             if (path.isNotBlank()) return A2UiValue.Path(path)
+            // 앞에 @ 가 없는 v0.9 표기는 args 나 returnType 이 함께 있을 때만 함수로 봄 (보통 값의 "call" 과 구별)
+            val call = raw.optString("@call").ifBlank { raw.optString("call").takeIf { raw.has("args") || raw.has("returnType") }.orEmpty() }
+            if (call.isNotBlank()) return A2UiValue.Call(call, parseArgs(raw.optJSONObject("args")))
             if (raw.has("literalString")) return A2UiValue.Literal(raw.optString("literalString"))
             if (raw.has("literalNumber")) return A2UiValue.Literal(raw.optDouble("literalNumber"))
             if (raw.has("literalBoolean")) return A2UiValue.Literal(raw.optBoolean("literalBoolean"))
@@ -678,11 +732,24 @@ object A2UiParser {
         return A2UiValue.Literal(jsonToAny(raw))
     }
 
+    private fun parseArgs(obj: JSONObject?): Map<String, A2UiValue> =
+        obj?.keys()?.asSequence()?.mapNotNull { k -> parseArg(obj.opt(k))?.let { k to it } }?.toMap().orEmpty()
+
+    private fun parseArg(raw: Any?): A2UiValue? =
+        if (raw is JSONArray) A2UiValue.Many((0 until raw.length()).map { parseArg(raw.opt(it)) ?: A2UiValue.Literal(null) }) else parseValue(raw)
+
+    /** 템플릿 목록 안의 상대 경로를 그 항목([base])의 경로로 바꿈 */
+    internal fun absolutePath(base: String?, path: String): String = when {
+        base == null || path.startsWith("/") -> path
+        path == "." || path.isEmpty() -> base
+        else -> "$base/$path"
+    }
+
     private fun parseAction(obj: JSONObject?): A2UiAction? {
         if (obj == null) return null
         // v1.0 의 앱 안 동작: 링크 열기만 지원
         obj.optJSONObject("functionCall")?.let { call ->
-            if (call.optString("call") != OPEN_URL) return null
+            if (call.optString("@call").ifBlank { call.optString("call") } != OPEN_URL) return null
             val url = parseValue(call.optJSONObject("args")?.opt("url")) ?: return null
             return A2UiAction(OPEN_URL, mapOf("url" to url))
         }
@@ -706,7 +773,7 @@ object A2UiParser {
                 }
             }
         }
-        return A2UiAction(name = name, context = ctxMap)
+        return A2UiAction(name = name, context = ctxMap, userMessage = parseValue(target.opt("userMessage")))
     }
 
     private fun jsonToAny(raw: Any?): Any? = when (raw) {
@@ -724,17 +791,14 @@ object A2UiParser {
         null -> null
         is A2UiValue.Literal -> value.value
         is A2UiValue.Path -> resolvePath(model, value.path)
+        is A2UiValue.Call -> A2UiFunctions.evaluate(value, model)
+        is A2UiValue.Many -> value.items.map { resolveValue(it, model) }
     }
 
     fun resolveString(value: A2UiValue?, model: Map<String, Any?>): String =
         resolveValue(value, model)?.toString().orEmpty()
 
-    fun resolveBoolean(value: A2UiValue?, model: Map<String, Any?>): Boolean = when (val v = resolveValue(value, model)) {
-        is Boolean -> v
-        is String -> v.equals("true", ignoreCase = true)
-        is Number -> v.toDouble() != 0.0
-        else -> false
-    }
+    fun resolveBoolean(value: A2UiValue?, model: Map<String, Any?>): Boolean = A2UiFunctions.truth(resolveValue(value, model))
 
     fun resolveFloat(value: A2UiValue?, model: Map<String, Any?>, default: Float = 0f): Float = when (val v = resolveValue(value, model)) {
         is Number -> v.toFloat()
@@ -778,6 +842,17 @@ object A2UiParser {
         return copy
     }
 
+    /** 그 경로의 값을 지움. 목록의 항목은 자리를 지키도록 null 로 둠 */
+    internal fun removePath(model: MutableMap<String, Any?>, path: String) {
+        val parts = path.trim().trimStart('/').split('/').filter { it.isNotEmpty() }
+        val parent = resolvePath(model, parts.dropLast(1).joinToString("/"))
+        when {
+            parts.size == 1 -> model.remove(parts[0])
+            parent is Map<*, *> -> if (parts.last() in parent) setPath(model, parts.dropLast(1).joinToString("/"), parent - parts.last())
+            parent is List<*> -> if (parts.last().toIntOrNull() in parent.indices) setPath(model, path, null)
+        }
+    }
+
     /** 질문 선택지 버튼(ask_select)은 하나를 누른 뒤부터 누른 것만 강조한다. 그 밖에는 원래 variant. */
     fun buttonVariant(action: A2UiAction?, variant: String, picked: Any?): String = when {
         picked == null || action?.name != "ask_select" -> variant.lowercase()
@@ -810,7 +885,9 @@ object A2UiParser {
         val jsonObj = contextJson(action, model)
         // 데이터 경로 없이 만든 입력칸의 값도 함께 보냄
         (model[AUTO_INPUT] as? Map<*, *>)?.forEach { (k, v) -> if (k is String && !jsonObj.has(k)) jsonObj.put(k, anyToJson(v)) }
-        return if (jsonObj.length() == 0) "[A2UI 액션: ${action.name}]" else "[A2UI 액션: ${action.name}] $jsonObj"
+        val said = resolveString(action.userMessage, model).trim()
+        return (if (jsonObj.length() == 0) "[A2UI 액션: ${action.name}]" else "[A2UI 액션: ${action.name}] $jsonObj") +
+            if (said.isEmpty()) "" else "\n$said"
     }
 
     /** 질문 여러 개를 한 번에 보낼 때 쓰는 답 하나. 표준 메시지의 괄호 없이 이름과 값만 씀 */

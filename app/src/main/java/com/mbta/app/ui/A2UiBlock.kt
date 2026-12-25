@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -78,6 +79,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -89,6 +92,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mbta.app.chat.A2UiChart
 import com.mbta.app.chat.A2UiComponent
+import com.mbta.app.chat.A2UiFunctions
 import com.mbta.app.chat.A2UiParser
 import com.mbta.app.chat.A2UiQuestions
 import com.mbta.app.chat.A2UiSurface
@@ -291,8 +295,10 @@ internal fun A2UiBlock(
                             val url = A2UiParser.resolveString(act.context["url"], dataModel)
                             if (surface.surfaceId == "web-media" && openSessionWeb != null && com.mbta.app.model.WebMedia.sendsCookie(url)) {
                                 openSessionWeb()
-                            } else {
+                            } else if (A2UiFunctions.isOpenable(url)) {
                                 openUrlInSamsungInternet(context, url)
+                            } else {
+                                android.widget.Toast.makeText(context, "열 수 없는 주소입니다", android.widget.Toast.LENGTH_SHORT).show()
                             }
                         } else {
                             val msg = A2UiParser.formatActionMessage(act, dataModel)
@@ -351,7 +357,12 @@ private fun buttonLabel(surface: A2UiSurface, comp: A2UiComponent, dataModel: Ma
     return firstText(comp.child, 0) ?: A2UiParser.resolveString(comp.label, dataModel).ifBlank { comp.action?.name ?: "실행" }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+/** 입력 검사(`@checks`)에 어긋난 이유. [text] 가 비면 아무것도 그리지 않음 */
+@Composable
+private fun A2UiCheckText(text: String?, fontScale: Float) {
+    if (!text.isNullOrBlank()) Text(text, fontSize = (10.5f * fontScale).sp, color = MaterialTheme.colorScheme.error)
+}
+
 @Composable
 private fun A2UiNode(
     surface: A2UiSurface,
@@ -364,6 +375,28 @@ private fun A2UiNode(
 ) {
     if (depth > 20) return
     val comp = surface.components[componentId] ?: return
+    val spoken = A2UiParser.resolveString(comp.spokenLabel, dataModel)
+    val isInput = comp.checks.isNotEmpty() && comp.type != "Button"
+    if (spoken.isBlank() && !isInput) return A2UiNodeBody(surface, comp, dataModel, fontScale, depth, onWrite, onFireAction)
+    // 아직 손대지 않은 입력칸에는 어긋난 이유를 보이지 않음
+    var touched by remember(comp.id) { mutableStateOf(false) }
+    Column(modifier = if (spoken.isBlank()) Modifier else Modifier.semantics { contentDescription = spoken }) {
+        A2UiNodeBody(surface, comp, dataModel, fontScale, depth, { path, v -> if (path == comp.value) touched = true; onWrite(path, v) }, onFireAction)
+        if (isInput && touched) A2UiCheckText(A2UiFunctions.failure(comp.checks, dataModel), fontScale)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun A2UiNodeBody(
+    surface: A2UiSurface,
+    comp: A2UiComponent,
+    dataModel: Map<String, Any?>,
+    fontScale: Float,
+    depth: Int,
+    onWrite: (A2UiValue?, Any?) -> Unit,
+    onFireAction: (com.mbta.app.chat.A2UiAction) -> Unit
+) {
     val spacing = LocalA2UiSpacing.current
 
     when (comp.type) {
@@ -395,9 +428,10 @@ private fun A2UiNode(
                 "end" -> Arrangement.spacedBy(spacing.rowGap, Alignment.End)
                 "spacebetween", "space_between" -> Arrangement.SpaceBetween
                 "spacearound", "space_around" -> Arrangement.SpaceAround
+                "spaceevenly" -> Arrangement.SpaceEvenly
                 else -> Arrangement.spacedBy(spacing.rowGap)
             }
-            if (comp.children.all { surface.components[it]?.type == "Button" }) {
+            if (comp.children.all { surface.components[it]?.let { c -> c.type == "Button" && c.weight == 0f } == true }) {
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = hArr,
@@ -416,7 +450,8 @@ private fun A2UiNode(
                 ) {
                     for (cid in comp.children) {
                         val fixed = surface.components[cid]?.type in setOf("Button", "Icon", "Divider")
-                        Box(modifier = if (fixed) Modifier else Modifier.weight(1f, fill = false)) {
+                        val weight = surface.components[cid]?.weight ?: 0f
+                        Box(modifier = if (weight > 0f) Modifier.weight(weight) else if (fixed) Modifier else Modifier.weight(1f, fill = false)) {
                             A2UiNode(surface, cid, dataModel, fontScale, depth + 1, onWrite, onFireAction)
                         }
                     }
@@ -443,7 +478,19 @@ private fun A2UiNode(
             }
         }
 
-        "List" -> {
+        "List" -> if (comp.direction.equals("horizontal", ignoreCase = true)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(spacing.rowGap)
+            ) {
+                for (cid in comp.children) {
+                    // 가로 스크롤 안에서는 너비가 끝이 없으므로 한 칸의 너비를 정함
+                    Box(modifier = Modifier.width(220.dp)) {
+                        A2UiNode(surface, cid, dataModel, fontScale, depth + 1, onWrite, onFireAction)
+                    }
+                }
+            }
+        } else {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(spacing.listGap)
@@ -475,7 +522,8 @@ private fun A2UiNode(
         "Button" -> {
             val labelText = buttonLabel(surface, comp, dataModel)
             // 보내기 버튼은 한 번만. 링크 열기·동작 없는 버튼은 계속 쓸 수 있음
-            val usable = !(LocalA2UiSent.current && comp.action != null && comp.action.name != A2UiParser.OPEN_URL)
+            val failed = A2UiFunctions.failure(comp.checks, dataModel)
+            val usable = failed == null && !(LocalA2UiSent.current && comp.action != null && comp.action.name != A2UiParser.OPEN_URL)
             val picks = LocalA2UiPicks.current?.takeIf { it.handles(comp.id) }
             val onClick = {
                 if (picks != null) picks.onPick(comp.id) else comp.action?.let(onFireAction)
@@ -486,30 +534,44 @@ private fun A2UiNode(
                 else A2UiParser.buttonVariant(comp.action, comp.variant, dataModel[ASK_PICKED_KEY])
             val btnMod = Modifier.defaultMinSize(minWidth = 1.dp, minHeight = spacing.buttonMinHeight)
             DisableSelection {
-                when (look) {
-                    "borderless", "text" -> TextButton(
-                        onClick = onClick,
-                        enabled = usable,
-                        modifier = btnMod,
-                        contentPadding = PaddingValues(horizontal = spacing.buttonPadH, vertical = spacing.buttonPadV)
-                    ) { Text(labelText, fontSize = (12f * fontScale).sp) }
-                    "secondary", "outlined" -> OutlinedButton(
-                        onClick = onClick,
-                        enabled = usable,
-                        modifier = btnMod,
-                        contentPadding = PaddingValues(horizontal = spacing.buttonPadH, vertical = spacing.buttonPadV)
-                    ) { Text(labelText, fontSize = (12f * fontScale).sp) }
-                    else -> Button(
-                        onClick = onClick,
-                        enabled = usable,
-                        modifier = btnMod,
-                        contentPadding = PaddingValues(horizontal = spacing.buttonPadH + 2.dp, vertical = spacing.buttonPadV)
-                    ) { Text(labelText, fontSize = (12f * fontScale).sp) }
+                Column {
+                    when (look) {
+                        "borderless", "text" -> TextButton(
+                            onClick = onClick,
+                            enabled = usable,
+                            modifier = btnMod,
+                            contentPadding = PaddingValues(horizontal = spacing.buttonPadH, vertical = spacing.buttonPadV)
+                        ) { Text(labelText, fontSize = (12f * fontScale).sp) }
+                        "secondary", "outlined" -> OutlinedButton(
+                            onClick = onClick,
+                            enabled = usable,
+                            modifier = btnMod,
+                            contentPadding = PaddingValues(horizontal = spacing.buttonPadH, vertical = spacing.buttonPadV)
+                        ) { Text(labelText, fontSize = (12f * fontScale).sp) }
+                        else -> Button(
+                            onClick = onClick,
+                            enabled = usable,
+                            modifier = btnMod,
+                            contentPadding = PaddingValues(horizontal = spacing.buttonPadH + 2.dp, vertical = spacing.buttonPadV)
+                        ) { Text(labelText, fontSize = (12f * fontScale).sp) }
+                    }
+                    // 누를 수 없는 버튼에는 이유를 함께 보임
+                    if (!LocalA2UiSent.current) A2UiCheckText(failed, fontScale)
                 }
             }
         }
 
-        "TextField", "DateTimeInput" -> {
+        "TextField", "DateTimeInput" -> if (comp.type == "DateTimeInput" && (comp.enableDate || comp.enableTime)) {
+            DisableSelection {
+                A2UiDateField(
+                    label = A2UiParser.resolveString(comp.label, dataModel), value = A2UiParser.resolveString(comp.value, dataModel),
+                    date = comp.enableDate, time = comp.enableTime,
+                    min = A2UiParser.resolveString(comp.minDate, dataModel), max = A2UiParser.resolveString(comp.maxDate, dataModel),
+                    fontScale = fontScale, onPick = { onWrite(comp.value, it) }
+                )
+            }
+        } else {
+            val hint = A2UiParser.resolveString(comp.placeholder, dataModel)
             val lbl = A2UiParser.resolveString(comp.label, dataModel)
             val cur = A2UiParser.resolveString(comp.value, dataModel)
             val isPassword = comp.variant.equals("obscured", ignoreCase = true)
@@ -520,6 +582,7 @@ private fun A2UiNode(
                     value = cur,
                     onValueChange = { onWrite(comp.value, it) },
                     label = if (lbl.isNotBlank()) ({ Text(lbl, fontSize = (11.5f * fontScale).sp) }) else null,
+                    placeholder = if (hint.isNotBlank()) ({ Text(hint, fontSize = (12f * fontScale).sp) }) else null,
                     singleLine = !isMultiline,
                     maxLines = if (isMultiline) 4 else 1,
                     visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
@@ -567,7 +630,9 @@ private fun A2UiNode(
                 Slider(
                     value = cur,
                     onValueChange = { onWrite(comp.value, it) },
-                    valueRange = comp.min..comp.max.coerceAtLeast(comp.min + 1f)
+                    valueRange = comp.min..comp.max.coerceAtLeast(comp.min + 1f),
+                    // 규격은 나눈 칸의 수, Compose 는 그 사이의 눈금 수
+                    steps = (comp.steps - 1).coerceAtLeast(0)
                 )
             }
         }
@@ -586,24 +651,33 @@ private fun A2UiNode(
                 if (lbl.isNotBlank()) {
                     Text(lbl, fontSize = (11.5f * fontScale).sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                DisableSelection {
+                var filter by remember(comp.id) { mutableStateOf("") }
+                if (comp.filterable) DisableSelection {
+                    OutlinedTextField(
+                        value = filter, onValueChange = { filter = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("선택지 찾기", fontSize = (12f * fontScale).sp) }
+                    )
+                }
+                val shown = comp.options.filter {
+                    !comp.filterable || A2UiParser.resolveString(it.label, dataModel).contains(filter.trim(), ignoreCase = true)
+                }
+                fun choose(value: String) = onWrite(
+                    comp.value,
+                    if (!multi) listOf(value) else (if (value in selectedSet) selectedSet - value else selectedSet + value).toList()
+                )
+                if (comp.displayStyle.equals("checkbox", ignoreCase = true)) DisableSelection {
+                    A2UiChoiceList(shown.map { A2UiParser.resolveString(it.label, dataModel) to it.value }, selectedSet, multi, fontScale, ::choose)
+                } else DisableSelection {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(spacing.cardGap),
                         verticalArrangement = Arrangement.spacedBy(spacing.flowRowVGap)
                     ) {
-                        for (opt in comp.options) {
+                        for (opt in shown) {
                             val optLabel = A2UiParser.resolveString(opt.label, dataModel)
                             val isSel = opt.value in selectedSet
                             FilterChip(
                                 selected = isSel,
-                                onClick = {
-                                    if (multi) {
-                                        val next = if (isSel) selectedSet - opt.value else selectedSet + opt.value
-                                        onWrite(comp.value, next.toList())
-                                    } else {
-                                        onWrite(comp.value, listOf(opt.value))
-                                    }
-                                },
+                                onClick = { choose(opt.value) },
                                 label = { Text(optLabel, fontSize = (11.5f * fontScale).sp) }
                             )
                         }
@@ -644,7 +718,8 @@ private fun A2UiNode(
 
         "Icon" -> {
             val name = A2UiParser.resolveString(comp.iconName, dataModel).lowercase()
-            val vec = when {
+            val path = A2UiParser.resolveString(comp.iconPath, dataModel)
+            val vec = remember(path) { a2uiPathIcon(path) } ?: a2uiIcon(name) ?: when {
                 name.contains("warn") || name.contains("alert") -> Icons.Default.Warning
                 name.contains("check") || name.contains("done") -> Icons.Default.Check
                 name.contains("close") || name.contains("cancel") -> Icons.Default.Close
@@ -729,7 +804,11 @@ private fun A2UiNode(
         "Video" -> {
             val url = A2UiParser.resolveString(comp.url, dataModel)
             val title = A2UiParser.resolveString(comp.description, dataModel).ifBlank { "동영상" }
-            A2UiVideoCard(url = url, title = title, fontScale = fontScale)
+            val poster = A2UiParser.resolveString(comp.posterUrl, dataModel)
+            Column(verticalArrangement = Arrangement.spacedBy(spacing.outerGap)) {
+                if (poster.isNotBlank()) A2UiImageView(url = poster, alt = title, fit = "contain", variant = "", fontScale = fontScale)
+                A2UiVideoCard(url = url, title = title, fontScale = fontScale)
+            }
         }
 
         else -> {
@@ -749,11 +828,19 @@ private fun A2UiImageView(url: String, alt: String, fit: String, variant: String
     val contentScale = when (fit.lowercase()) {
         "cover" -> ContentScale.Crop
         "fill" -> ContentScale.FillBounds
+        "none" -> ContentScale.None
+        "scaledown" -> ContentScale.Inside
         else -> ContentScale.Fit
     }
     // 불러오기·쿠키·축소·확대·실패 표시는 본문 이미지와 같은 규칙
     if (variant.equals("avatar", ignoreCase = true)) {
         InlineImage(url, alt, modifier = Modifier.size(48.dp).clip(CircleShape), contentScale = contentScale, fontScale = fontScale)
+    } else if (variant.equals("icon", ignoreCase = true)) {
+        InlineImage(url, alt, modifier = Modifier.size(24.dp), contentScale = contentScale, fontScale = fontScale)
+    } else if (variant.equals("smallFeature", ignoreCase = true)) {
+        InlineImage(url, alt, modifier = Modifier.widthIn(max = 100.dp).heightIn(max = 100.dp).clip(RoundedCornerShape(8.dp)), contentScale = contentScale, fontScale = fontScale)
+    } else if (variant.equals("header", ignoreCase = true)) {
+        InlineImage(url, alt, modifier = Modifier.fillMaxWidth().height(200.dp).clip(RoundedCornerShape(8.dp)), contentScale = ContentScale.Crop, fontScale = fontScale)
     } else {
         InlineImage(url, alt, modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp).clip(RoundedCornerShape(8.dp)), contentScale = contentScale, fontScale = fontScale)
     }

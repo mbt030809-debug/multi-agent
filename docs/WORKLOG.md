@@ -6,6 +6,21 @@
 - **작업 기록:** 최신 날짜를 위에 추가합니다. 폰에서 확인한 것과 확인하지 못한 것을 구분합니다.
 - 날짜는 한국 시간입니다.
 
+## 2026-12-25 (0.8.72-test417, 544 — A2UI v1.0 에서 빠진 기능, 매주 업데이트 확인)
+
+- 요청: 일주일에 한 번 A2UI 업데이트를 확인하고 추가된 부분을 넣기. 첫 확인으로 공식 v1.0(`dcc9f1820f6d`)과 비교해 빠진 것을 넣음.
+- 넣은 것
+  - 함수(`{"@call": …}`): formatString·formatNumber·formatCurrency·formatDate·pluralize, required·regex·length·numeric·email, and·or·not, 목록 순번 `@index` (`chat/A2UiFunctions.kt`)
+  - 입력 검사 `@checks`: 어긋난 버튼은 누를 수 없고 이유를 보임. 입력칸은 손댄 뒤에 이유를 보임
+  - 새 표기의 링크 버튼(`"@call": "openUrl"`)이 눌리지 않던 것. 링크는 http·https·mailto·tel 만 엶
+  - 속성: TextField `placeholder`, Slider `steps`, Video `posterUrl`, ChoicePicker `displayStyle: checkbox`·`filterable`, DateTimeInput `enableDate`·`enableTime`·`min`·`max`(폰의 고르는 창), List `direction: horizontal`, `weight`, `spaceEvenly`, Image `icon`·`smallFeature`·`header`, 아이콘 이름 59개와 `svgPath`, `@accessibility.label`, `event.userMessage`, `updateDataModel` 의 null 로 지우기
+- 이미 나오던 카드의 기본 모양은 바꾸지 않음. 규격의 기본값과 다른 것: ChoicePicker 는 `displayStyle` 이 없으면 전처럼 칩, Image 는 `variant` 가 없으면 전처럼 폭에 맞춤.
+- 규격과 다르게 한 것: 계산할 수 없는 검사(모르는 함수, 쓸 수 없는 정규식)는 건너뜀. 정규식의 안전 검사는 규격보다 단순함.
+- 넣지 않은 것: `foundation` 목록(알파, 호환되지 않는 변경 예고), AI 와 앱이 함수를 주고받는 메시지(`callRendererFunction` 등), 목록 섞어 쓰기(`@catalogId`).
+- AI 에게 주는 A2UI 안내 글은 바꾸지 않음(새 기능을 알려 주지 않았음).
+- 매주 확인: 앱의 예약 작업 "주간 A2UI 업데이트 확인"(월 10:00, claude). `scripts/a2ui_watch.py check` 가 기준 `docs/a2ui-baseline.json` 과 비교하고, 바뀌었으면 AI 가 넣고 시험함. 커밋·푸시는 하지 않음.
+- 확인: 로컬 Kotlin 시험 596개, 확인 스크립트 시험 5개 통과. 공식 예시 43개를 모두 읽음. 화면 코드의 전체 컴파일과 폰 확인은 안 함.
+
 ## 2026-12-25 (0.8.72-test416, 543 — 앱이 뒤에 있을 때 백그라운드 작업 뒤의 답)
 
 - 증상: 답이 끝난 뒤 CLI 의 백그라운드 작업(빌드 기다리기 등)이 끝나 이어서 쓴 답이, 앱이 뒤에 있으면 앱에 들어오지 않고 알림도 없음.
@@ -15,7 +30,7 @@
   - Claude 의 백그라운드 작업(명령·서브에이전트·감시)을 기록에서 셈(`terminal/ClaudeBackground.kt`). agy 는 있던 판정을 씀.
   - 지켜보는 동안 서비스와 wakelock 을 유지하고, 그 CLI 를 슬립시키지 않음. 기록이 90분 동안 그대로면 그만둠(끝나지 않는 개발 서버 등).
 - 제한: 폴더 메인·오케·예약 작업은 지켜보지 않음. 앱을 밀어서 닫으면 지켜보기도 끝남. 화면의 '작업 중' 표시는 바꾸지 않음.
-- 확인: 로컬 Kotlin 시험(terminal·service 를 더 넣음) 584개, JS·구조 시험 180개 통과. 폰에 있는 실제 Claude 기록 80개에서 작업이 남은 답 21개 모두 이어진 답을 찾음. `CliPtyBridge`·`MainScreen` 의 전체 컴파일과 폰 확인은 안 함.
+- 확인: 로컬 Kotlin 시험(terminal·service 를 더 넣음) 584개, JS·구조 시험 180개 통과. 폰에 있는 실제 Claude 기록 80개에서 작업이 남은 답 21개 모두 이어진 답을 찾음. CI 빌드 성공(run 51702684840). 폰 확인 안 함.
 
 ## 2026-12-25 (0.8.72-test415, 542 — 한도 오판, 압축한 뒤 옛 기록을 다시 읽던 문제)
 
@@ -712,8 +727,8 @@ A2UI 점검에서 고친 것: 데이터 경로 없는 입력칸에 글이 안 �
 ## 현재 상태 (2026-12-17)
 
 - 최신 정식판: [v0.8.70](https://github.com/mbt030809-debug/multi-agent/releases/tag/v0.8.70) (`versionCode` 127)
-- main: `0.8.72-test416` (`versionCode` 543, 푸시·CI 빌드 전). 오케 v1(`FolderOrchestrator`·흐름도 등)은 test297 에서 삭제됨, 오케는 `orch/v2` 하나
-- 폰: 12-25 에 test415(542) 설치됨. 작업 중 시간·토큰은 오케 말풍선에서 나오는 것을 봄(일반 대화와 워커 줄은 확인 안 함). test406~test410 의 수정 대부분은 폰에서 확인 안 함(파일 카드는 test409 기록 참고)
+- main: `0.8.72-test417` (`versionCode` 544, 푸시·CI 빌드 전). 오케 v1(`FolderOrchestrator`·흐름도 등)은 test297 에서 삭제됨, 오케는 `orch/v2` 하나
+- 폰: 12-25 에 test416(543) 설치됨. 작업 중 시간·토큰은 오케 말풍선에서 나오는 것을 봄(일반 대화와 워커 줄은 확인 안 함). test406~test410 의 수정 대부분은 폰에서 확인 안 함(파일 카드는 test409 기록 참고)
 
 ## 앞으로 할 일
 
