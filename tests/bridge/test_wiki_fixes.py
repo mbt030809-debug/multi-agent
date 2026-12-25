@@ -235,9 +235,10 @@ class ImportedNames(Base):
 
     def test_imports_안에서만_비밀_파일_이름_기준을_씀(self):
         body = f"gadgetword {FAKE}\n" + self.PEM
-        for rel in ("imports/token-설계.md", "imports/MbtA-keyboard.md", "imports/token.md",
-                    "imports/passwords_20260101_000000.md", "daily/token-설계.md"):
-            write(os.path.join(self.raw, rel), body)
+        # 같은 글은 검색에서 하나로 합치므로 파일마다 글을 다르게 함
+        for n, rel in enumerate(("imports/token-설계.md", "imports/MbtA-keyboard.md", "imports/token.md",
+                                 "imports/passwords_20260101_000000.md", "daily/token-설계.md")):
+            write(os.path.join(self.raw, rel), f"글 {n} {body}")
         hits = cli.wiki_raw_search("gadgetword", limit=10)
         self.assertEqual(["imports/MbtA-keyboard.md", "imports/token-설계.md"], sorted({h["rel_path"] for h in hits}))
         self.assertNotIn(FAKE, str(hits) + cli.wiki_search("gadgetword"))
