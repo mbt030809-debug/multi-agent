@@ -11,6 +11,7 @@ internal data class KeepAliveWork(val working: Boolean, val progressing: Boolean
 
 /**
  * 지금 서비스를 켜 둘 일이 있는지. [sending] 은 보내는 중인 세션, [waitingForUser] 는 사용자의 선택·답을 기다리는 세션.
+ * [followingBackground] 는 답이 끝난 뒤 CLI 의 백그라운드 작업을 기다리는 세션이 있음.
  * 사용자를 기다리는 일도 '작업 중'이지만, 기다리는 동안 wakelock 을 새로 늘리지는 않는다
  */
 internal fun keepAliveWork(
@@ -19,9 +20,10 @@ internal fun keepAliveWork(
     compacting: Boolean,
     orchActive: Boolean,
     orchProgressing: Boolean,
+    followingBackground: Boolean = false,
 ): KeepAliveWork = KeepAliveWork(
-    working = sending.isNotEmpty() || compacting || orchActive,
-    progressing = sending.any { it !in waitingForUser } || compacting || (orchActive && orchProgressing),
+    working = sending.isNotEmpty() || compacting || orchActive || followingBackground,
+    progressing = sending.any { it !in waitingForUser } || compacting || (orchActive && orchProgressing) || followingBackground,
 )
 
 /**

@@ -16,7 +16,9 @@ test('지켜보는 동안에는 기록을 처음부터 다시 읽지 않는다',
   assert.ok(!/linesAfter\(|parseTurnLines\(|parseTurn\(|parseTranscriptTurn\(|backgroundState\(/.test(loop));
   assert.equal(loop.split('tail.read(').length - 1, 4);
   // 이어 읽는 상태는 턴마다 새로 만들어 다른 세션이나 다음 턴으로 넘어가지 않음
-  assert.equal(source.split('TranscriptTail(').length - 1, 1);
+  // (예외 하나: 턴이 끝난 뒤 백그라운드 작업을 지켜보는 것은 CLI 를 켠 동안 이어 읽음)
+  assert.equal(source.split('TranscriptTail(').length - 1, 2);
+  assert.equal(source.split('val follow = TranscriptTail(kind)').length - 1, 1);
   assert.ok(source.slice(start, start + 400).includes('val tail = TranscriptTail(managed.kind)'));
 });
 

@@ -49,6 +49,7 @@ class KeepAliveGateTest {
     private val sending = mutableSetOf<String>()
     private val waiting = mutableSetOf<String>()
     private var orch = false
+    private var background = false
     private var compacting = false
     private var allowStart = true
     private var on = false
@@ -62,7 +63,7 @@ class KeepAliveGateTest {
 
     private val gate = KeepAliveGate(
         scope = scope,
-        work = { keepAliveWork(sending.toSet(), waiting.toSet(), compacting, orch, orch) },
+        work = { keepAliveWork(sending.toSet(), waiting.toSet(), compacting, orch, orch, background) },
         turnOn = {
             starts++
             if (allowStart) { on = true; hold() }
@@ -88,6 +89,18 @@ class KeepAliveGateTest {
         time.advance(24 * 60 * MIN)
         assertEquals(1, starts)
         assertEquals(1, stops)
+    }
+
+    @Test
+    fun 답이_끝나도_백그라운드_작업이_남으면_끝날_때까지_켜_둔다() {
+        change { sending += "a" }
+        change { background = true; sending -= "a" }
+        time.advance(3 * 60 * MIN)
+        assertTrue(on && lockHeld)
+        assertEquals(1, starts)
+        change { background = false }
+        time.advance(KeepAliveGate.STOP_GRACE_MS)
+        assertFalse(on || lockHeld)
     }
 
     @Test

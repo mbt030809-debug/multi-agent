@@ -12,6 +12,9 @@ internal interface TranscriptReader {
     val background: AgyStreamParser.Background
     /** 사용자 글이나 답 기록이 하나라도 있었는지 */
     val hasMessage: Boolean
+    /** 지금까지 끝난 답의 수와 마지막 답의 글. 백그라운드 작업 뒤에 이어진 답을 알아내는 데 씀 */
+    val answers: Int
+    val lastAnswer: String
 }
 
 /**
@@ -20,7 +23,13 @@ internal interface TranscriptReader {
  */
 internal class TranscriptTail(private val kind: String) {
 
-    class Reading(val turn: ClaudeTranscript.Turn, val background: AgyStreamParser.Background, val hasMessage: Boolean)
+    class Reading(
+        val turn: ClaudeTranscript.Turn,
+        val background: AgyStreamParser.Background,
+        val hasMessage: Boolean,
+        val answers: Int = 0,
+        val lastAnswer: String = ""
+    )
 
     private var path: File? = null
     private var start = 0L
@@ -39,7 +48,7 @@ internal class TranscriptTail(private val kind: String) {
     /** [file] 의 [offset] 바이트 뒤에 쌓인 완성된 줄을 읽은 결과. 파일을 못 읽으면 빈 결과 */
     fun read(file: File?, offset: Long): Reading {
         if (file == null || file.length() <= offset || runCatching { readNew(file, offset) }.isFailure) restart(null, 0L, null)
-        return Reading(reader.turn(), reader.background, reader.hasMessage)
+        return Reading(reader.turn(), reader.background, reader.hasMessage, reader.answers, reader.lastAnswer)
     }
 
     private fun readNew(file: File, offset: Long) {

@@ -799,6 +799,7 @@ fun MainScreen(
                     compacting = idleCompactingNow,
                     orchActive = orchV2Engine.isActive(),
                     orchProgressing = orchV2Engine.isProgressing(waitingCli),
+                    followingBackground = com.mbta.app.terminal.CliPtyBridge.waitingForBackground().isNotEmpty(),
                 )
             },
             turnOn = { com.mbta.app.service.AgentKeepAliveService.start(context, "AI 작업 진행 중...") },
@@ -816,6 +817,7 @@ fun MainScreen(
             chatState.sendingMap.toMap()
             chatState.webQuestionMap.toMap()
             com.mbta.app.terminal.CliPtyBridge.waitingForUser()
+            com.mbta.app.terminal.CliPtyBridge.waitingForBackground()
             Any() // 읽은 상태가 바뀔 때마다 늘 새 값으로 전달
         }.collect { keepAliveGate.check() }
     }
@@ -1148,6 +1150,24 @@ fun MainScreen(
         } ?: return
         val after = if (applies) applyFetched(sess.id, fetched.messages) else before
         if (after != null) transcriptPoll.settled(sess.id, fetched, after)
+    }
+
+    /** 백그라운드 작업 뒤에 이어진 답을 대화에 넣고 알림. 앱이 앞에 있으면 알림은 뜨지 않음 (onNotifyEvent) */
+    suspend fun showFollowUp(sessionId: String, answer: String) {
+        val sess = sessionRepo.sessions.find { it.id == sessionId } ?: return
+        val conn = connections.find { it.id == sess.connectionId }?.takeIf { it.kind == ConnectionKind.REMOTE_CONTROL } ?: return
+        val kind = conn.bridgeKind()
+        val cliId = RemoteMerge.cliIdToRead(sess, kind, com.mbta.app.terminal.CliPtyBridge.savedCliId(sess.id, kind))
+        if (cliId.isNotBlank()) pollTranscript(sess, kind, cliId, conn.name)
+        val n = com.mbta.app.chat.answerNotice(conn.labelIn(connections), answer)
+        emitNotify(sessionId, n.title, n.body, n.urgent, n.actions)
+    }
+    val latestFollowUp by rememberUpdatedState<suspend (String, String) -> Unit> { sid, answer -> showFollowUp(sid, answer) }
+    DisposableEffect(Unit) {
+        com.mbta.app.terminal.CliPtyBridge.onFollowUp = { sid, answer ->
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { latestFollowUp(sid, answer) }
+        }
+        onDispose { com.mbta.app.terminal.CliPtyBridge.onFollowUp = null }
     }
 
     val lastRefreshAtMap = remember { mutableStateMapOf<String, Long>() }

@@ -57,7 +57,13 @@ internal object ClaudeTranscript {
     class Reader : TranscriptReader {
         override var hasMessage = false
             private set
-        override val background = AgyStreamParser.Background(emptyList(), false)
+        private val tasks = ClaudeBackground()
+        override val background: AgyStreamParser.Background get() = tasks.state()
+        override var answers = 0
+            private set
+        override var lastAnswer = ""
+            private set
+        private var answeredId = ""
         private val log = mutableListOf<String>()
         private val texts = mutableListOf<String>()
         private val usage = linkedMapOf<String, Pair<Int, Int>>()
@@ -97,6 +103,7 @@ internal object ClaudeTranscript {
             val obj = runCatching { Json.parseToJsonElement(line) as? JsonObject }.getOrNull() ?: return
             if (isMessage(obj)) hasMessage = true
             if (obj.flag("isSidechain")) return
+            tasks.add(obj)
             val message = obj["message"] as? JsonObject
             when (obj.str("type")) {
                 "user" -> {
@@ -151,7 +158,16 @@ internal object ClaudeTranscript {
                     if (failed) isError = true
                     val stop = message.str("stop_reason")
                     // 생각만 담긴 기록에도 end_turn 이 붙으므로 글이 있는 기록만 끝으로 봄
-                    if (failed || (hasText && (stop == "end_turn" || stop == "stop_sequence" || stop == "max_tokens"))) done = true
+                    if (failed || (hasText && (stop == "end_turn" || stop == "stop_sequence" || stop == "max_tokens"))) {
+                        done = true
+                        tasks.answered()
+                        // 글이 여러 줄로 나뉘어 기록된 답은 하나로 셈
+                        val id = message.str("id")
+                        if (id.isEmpty() || id != answeredId) { answers++; lastAnswer = "" }
+                        answeredId = id
+                        lastAnswer = listOf(lastAnswer, blocks.filter { it.str("type") == "text" }.joinToString("\n\n") { it.str("text").trim() })
+                            .filter { it.isNotEmpty() }.joinToString("\n\n")
+                    }
                     message.str("model").takeIf { it.isNotEmpty() && !it.startsWith("<") }?.let { model = it }
                     (message["usage"] as? JsonObject)?.let { u ->
                         val input = u.int("input_tokens") + u.int("cache_creation_input_tokens") + u.int("cache_read_input_tokens")

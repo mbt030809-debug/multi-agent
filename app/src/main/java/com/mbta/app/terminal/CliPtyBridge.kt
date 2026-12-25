@@ -1,13 +1,21 @@
 package com.mbta.app.terminal
 
 import android.content.Context
+import android.os.FileObserver
+import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.mutableStateMapOf
 import com.termux.terminal.TerminalEmulator
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -68,7 +76,12 @@ object CliPtyBridge {
         @Volatile var questionReply: QuestionReply? = null,
         /** 턴 종료 시점에 실행 중인 백그라운드 태스크·서브에이전트가 남아 있는지 (폴링 전 onTrimMemory 슬립 보호용) */
         @Volatile var hasActiveBackgroundTasks: Boolean = false
-    )
+    ) {
+        /** 이 CLI 를 켠 뒤의 기록 전체를 이어 읽음 (백그라운드 작업은 턴이 끝난 뒤에도 남음). 읽을 때는 이것을 잠금 */
+        val follow = TranscriptTail(kind)
+        /** [follow] 를 읽기 시작하는 위치. 음수면 아직 보낸 글이 없음 */
+        @Volatile var followFrom: Long = -1L
+    }
 
     /** [text] 가 null 이면 건너뜀 */
     private class QuestionReply(val text: String?)
@@ -85,6 +98,14 @@ object CliPtyBridge {
     /** 글을 보냈지만 어느 대화에 기록됐는지 아직 모르는 `agy` 세션 → 보낸 글 ([agyClaimLock] 안에서 넣음) */
     private val agyAwaiting = ConcurrentHashMap<String, String>()
     private val cancels = TurnCancels()
+
+    private val followScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val followLock = Any()
+    /** 답이 끝난 뒤 남은 백그라운드 작업을 지켜보는 중인 세션. 화면이 앱을 살려 둘지 정하는 데 씀 */
+    private val follows = mutableStateMapOf<String, Job>()
+    /** 백그라운드 작업 뒤에 이어진 답이 끝남 (세션, 답의 글). 화면이 채움 */
+    @Volatile
+    var onFollowUp: (suspend (sessionId: String, answer: String) -> Unit)? = null
 
     private const val PREFS = "mbta_cli_sessions"
     private const val DIALOG_WAIT_MS = 120_000L
@@ -622,6 +643,7 @@ object CliPtyBridge {
             override fun onSessionFinished(finishedSession: TerminalSession) {
                 // 새로 띄운 PTY 를 이전 프로세스의 종료 알림이 지우지 않게 함
                 if (ptys[sessionId]?.session !== finishedSession) return
+                stopFollowing(sessionId)
                 ptys.remove(sessionId)
                 statusMap.remove(sessionId)
                 overlayMap.remove(sessionId)
@@ -822,6 +844,8 @@ object CliPtyBridge {
         progress.add("${kind.uppercase()} TUI 실행 중...")
 
         managed.mutex.withLock {
+            // 새 턴이 도는 동안의 기록은 턴이 읽음. 남은 작업은 턴이 끝난 뒤 다시 지켜봄
+            stopFollowing(sessionId)
             managed.liveOutput = 0
             managed.busy = true
             // 앞 턴이 끝나기를 기다리던 중에 취소됨
@@ -859,6 +883,7 @@ object CliPtyBridge {
                 }
                 val agyPreLengths = if (resume == null && managed.kind == "agy") snapshotAgyTranscripts() else emptyMap()
                 var offset = resume?.offset ?: transcriptFileFor(managed.kind, managed.cliSessionId)?.length() ?: 0L
+                if (managed.followFrom < 0L) managed.followFrom = offset
                 val isSlash = trimmedPrompt.startsWith("/")
                 val sentAt = System.currentTimeMillis()
                 if (resume == null) {
@@ -1222,8 +1247,60 @@ object CliPtyBridge {
                 managed.busy = false
                 progressMap.remove(sessionId)
                 questionMap.remove(sessionId)
+                // 답을 돌려주기 전에 시작해, 앱을 살려 두는 서비스가 그 사이에 꺼지지 않게 함
+                runCatching { followBackground(managed) }.onFailure { Log.w(TAG, "background follow failed", it) }
             }
         }
+    }
+
+    /** 답이 끝난 뒤 백그라운드 작업을 지켜보는 중인 세션들 */
+    fun waitingForBackground(): Set<String> = follows.keys.toSet()
+
+    private fun stopFollowing(sessionId: String) {
+        synchronized(followLock) { follows.remove(sessionId) }?.cancel()
+    }
+
+    /**
+     * 백그라운드 작업이 남았으면 기록 파일의 변경 신호를 받아 이어진 답을 알림. 앱이 뒤에 있어도 동작함.
+     * 오케·예약 작업·한 번 쓰는 호출은 이어진 답을 보여 줄 대화가 없어 지켜보지 않음
+     */
+    private fun followBackground(managed: ManagedPty) {
+        val sessionId = managed.sessionId
+        if (managed.followFrom < 0L || !managed.session.isRunning || managed.noShip) return
+        if (isOneOff(sessionId) || isOrchSession(sessionId) || sessionId.startsWith("sched_")) return
+        val file = transcriptFileFor(managed.kind, managed.cliSessionId) ?: return
+        fun read() = synchronized(managed.follow) { managed.follow.read(file, managed.followFrom) }
+        val first = read()
+        if (!first.background.pending) return
+        val changes = Channel<Unit>(Channel.CONFLATED)
+        @Suppress("DEPRECATION") // File 을 받는 생성자는 안드로이드 10 부터 있음
+        val observer = object : FileObserver(file.path, FileObserver.MODIFY or FileObserver.CLOSE_WRITE) {
+            override fun onEvent(event: Int, path: String?) {
+                changes.trySend(Unit)
+            }
+        }
+        val job = followScope.launch(start = CoroutineStart.LAZY) {
+            val me = coroutineContext[Job]
+            try {
+                observer.startWatching()
+                BackgroundFollow(
+                    read = ::read,
+                    changes = changes,
+                    alive = { managed.session.isRunning },
+                    onAnswer = { answer -> onFollowUp?.invoke(sessionId, answer) },
+                    nowMs = { SystemClock.elapsedRealtime() },
+                ).run(first.answers)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "background follow stopped", e)
+            } finally {
+                observer.stopWatching()
+                synchronized(followLock) { if (follows[sessionId] === me) follows.remove(sessionId) }
+            }
+        }
+        synchronized(followLock) { follows.put(sessionId, job) }?.cancel()
+        job.start()
     }
 
     /**
@@ -1309,6 +1386,7 @@ object CliPtyBridge {
     }
 
     fun stopSession(sessionId: String) {
+        stopFollowing(sessionId)
         ptys.remove(sessionId)?.let { runCatching { it.session.finishIfRunning() } }
         overlayMap.remove(sessionId)
         slashSuggestionsMap.remove(sessionId)
@@ -1344,7 +1422,7 @@ object CliPtyBridge {
                 hasQuestion = questionMap.containsKey(sid),
                 idleMs = now - managed.lastUpdateMs,
                 force = force,
-                hasBackgroundWork = managed.hasActiveBackgroundTasks || sid in protectedSessionIds
+                hasBackgroundWork = managed.hasActiveBackgroundTasks || sid in follows || sid in protectedSessionIds
             )
             if (sleep) {
                 stopSession(sid)

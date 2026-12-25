@@ -10,7 +10,7 @@ test('서비스를 켜고 끄는 판단은 화면 다시 그리기를 거치지 
   const screen = read('ui/MainScreen.kt');
   const flow = screen.match(/snapshotFlow \{([\s\S]*?)\}\.collect \{ keepAliveGate\.check\(\) \}/);
   assert.ok(flow, 'snapshotFlow 로 KeepAliveGate 를 부른다');
-  for (const state of ['orchV2Tick', 'idleCompactingNow', 'chatState.sendingMap', 'chatState.webQuestionMap', 'CliPtyBridge.waitingForUser()']) {
+  for (const state of ['orchV2Tick', 'idleCompactingNow', 'chatState.sendingMap', 'chatState.webQuestionMap', 'CliPtyBridge.waitingForUser()', 'CliPtyBridge.waitingForBackground()']) {
     assert.ok(flow[1].includes(state), state);
   }
   assert.equal(screen.split('AgentKeepAliveService.stop(').length - 1, 1, '끄는 곳은 KeepAliveGate 의 turnOff 하나');
@@ -18,9 +18,21 @@ test('서비스를 켜고 끄는 판단은 화면 다시 그리기를 거치지 
 
 test('판단에 보내는 중·자동 압축·오케가 모두 들어간다', () => {
   const work = read('ui/MainScreen.kt').match(/service\.keepAliveWork\(([\s\S]*?)\n {16}\)/)[1];
-  for (const part of ['chatState.sendingMap', 'idleCompactingNow', 'orchV2Engine.isActive()', 'orchV2Engine.isProgressing(']) {
+  for (const part of ['chatState.sendingMap', 'idleCompactingNow', 'orchV2Engine.isActive()', 'orchV2Engine.isProgressing(', 'CliPtyBridge.waitingForBackground()']) {
     assert.ok(work.includes(part), part);
   }
+});
+
+test('백그라운드 작업은 답을 돌려주기 전에 지켜보기 시작하고, 새 턴·CLI 종료에서 그만둔다', () => {
+  const bridge = read('terminal/CliPtyBridge.kt');
+  const turn = bridge.slice(bridge.indexOf('private suspend fun runTurn('), bridge.indexOf('fun waitingForBackground()'));
+  assert.ok(turn.indexOf('stopFollowing(sessionId)') < turn.indexOf('managed.busy = true'));
+  assert.ok(turn.slice(turn.lastIndexOf('} finally {')).includes('followBackground(managed)'));
+  for (const fn of ['fun stopSession(', 'override fun onSessionFinished(']) {
+    const body = bridge.slice(bridge.indexOf(fn));
+    assert.ok(body.slice(0, body.indexOf('statusMap.remove(')).includes('stopFollowing(sessionId)'), fn);
+  }
+  assert.ok(bridge.includes('sid in follows'), '지켜보는 CLI 는 슬립시키지 않는다');
 });
 
 test('wakelock 은 늘 상한 시간을 두고, 여러 번 잡아도 한 번에 풀린다', () => {

@@ -313,6 +313,10 @@ internal object AgyStreamParser {
             private set
         private val state = TranscriptState("", null)
         override val background: Background get() = state.background()
+        override var answers = 0
+            private set
+        override var lastAnswer = ""
+            private set
         private val log = mutableListOf<String>()
         private val texts = mutableListOf<String>()
         private val usage = LinkedHashMap<Int, Pair<Int, Int>>()
@@ -357,6 +361,8 @@ internal object AgyStreamParser {
                         if (err.isNotEmpty()) texts.add(err)
                         else if (content.isNotEmpty()) texts.add(content)
                         done = true
+                        answers++
+                        lastAnswer = err.ifEmpty { content }
                     } else if (calls.isNotEmpty()) {
                         if (content.isNotEmpty()) log.add("💬 " + oneLine(content).take(200))
                         for (call in calls) {
@@ -368,7 +374,11 @@ internal object AgyStreamParser {
                         done = false
                     } else if (content.isNotEmpty()) {
                         texts.add(content)
-                        if (status.equals("DONE", ignoreCase = true)) done = true
+                        if (status.equals("DONE", ignoreCase = true)) {
+                            done = true
+                            answers++
+                            lastAnswer = content
+                        }
                     }
                 }
                 "GENERIC" -> done = false
