@@ -110,7 +110,6 @@ internal fun hasPendingQuestion(sess: AgentSession, isWorking: Boolean, webQuest
     if (webQuestion) return true
     if (isWorking) return false
     val last = sess.messages.lastOrNull() ?: return false
-    if (QuestionDismissals.contains(last.id)) return false
     if (last.role != MessageRole.ASSISTANT || last.isError) return false
     // 알림과 같은 판정: <<ASK>>·A2UI 질문 (웹 질문 카드는 webQuestion 신호)
     return com.mbta.app.chat.questionSignalOf(last.content) != null
@@ -127,10 +126,7 @@ internal fun SessionStatusBadge(
 ) {
     val last = sess.messages.lastOrNull()
     val isWorking = isSessionWorking(sess, sending)
-    QuestionDismissals.load(androidx.compose.ui.platform.LocalContext.current)
-    // '무시'한 질문은 ? 표시도 내림
-    val ignored = last != null && QuestionDismissals.contains(last.id)
-    val hasQuestion = remember(last?.id, last?.content, isWorking, ignored, webQuestion) {
+    val hasQuestion = remember(last?.id, last?.content, isWorking, webQuestion) {
         hasPendingQuestion(sess, isWorking, webQuestion)
     }
     SessionBadgeIcon(sessionBadgeKind(isWorking, LimitedConnections.has(sess.connectionId), hasQuestion, unreadDone))
@@ -167,13 +163,9 @@ internal fun OrchFolderStatusBadge(
     v2Working: Boolean = false,
     v2Question: Boolean = false,
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    QuestionDismissals.load(context)
-    val last = folderMain?.messages?.lastOrNull()
     val isWorking = v2Working || (folderMain != null && isSessionWorking(folderMain, sending))
     val limitHit = folderMain != null && LimitedConnections.has(folderMain.connectionId)
-    val ignored = last != null && QuestionDismissals.contains(last.id)
-    val hasQuestion = v2Question || (folderMain != null && !ignored && hasPendingQuestion(folderMain, isWorking, webQuestion))
+    val hasQuestion = v2Question || (folderMain != null && hasPendingQuestion(folderMain, isWorking, webQuestion))
     SessionBadgeIcon(sessionBadgeKind(isWorking, limitHit, hasQuestion, unreadDone))
 }
 
@@ -188,8 +180,6 @@ internal fun FolderStatusBadge(
     unreadDoneSessions: Map<String, Boolean>,
     webQuestionMap: Map<String, String>
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    QuestionDismissals.load(context)
     val colors = remember(sessions, sendingMap.toMap(), unreadDoneSessions.toMap(), webQuestionMap.keys.toSet(), LimitedConnections.ids.keys.toSet()) {
         val kinds = sessions.map { sess ->
             val last = sess.messages.lastOrNull()

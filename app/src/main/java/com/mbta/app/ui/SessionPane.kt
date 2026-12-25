@@ -10,7 +10,6 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.StartOffset
 import androidx.compose.animation.core.animateFloat
@@ -20,7 +19,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.border
@@ -41,7 +39,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.layout.padding
@@ -95,7 +92,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -107,12 +103,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import com.mbta.app.chat.LiveQuestion
 import com.mbta.app.chat.attMarkerRegex
 import com.mbta.app.chat.codeFenceRegex
-import com.mbta.app.chat.detectQuestionPrompt
-import com.mbta.app.chat.dismissKey
-import com.mbta.app.chat.toggleChoice
-import com.mbta.app.chat.parseAskMarker
 import com.mbta.app.chat.stripAttMarker
 import com.mbta.app.model.supportsOrch
 import com.mbta.app.R
@@ -128,7 +121,6 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.mbta.app.agent.AgentGateway
 import com.mbta.app.agent.stripAskMarker
 import com.mbta.app.model.InterruptedMessages
-import com.mbta.app.agent.withAskMarker
 import com.mbta.app.chat.AttachmentEntry
 import com.mbta.app.chat.CollapsibleMessageParser
 import com.mbta.app.chat.HandoffText
@@ -159,7 +151,6 @@ import com.mbta.app.model.usesHiddenWebBridge
 import com.mbta.app.network.WorkspaceClient
 import com.mbta.app.model.WebQueries
 import com.mbta.app.webview.WebHost
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.IntOffset
 import kotlinx.coroutines.launch
@@ -280,18 +271,18 @@ private fun FileRefCards(refs: List<FileRef>, fromWeb: Boolean) {
     }
 }
 
-/** 앱에서 질문을 '무시/닫기' 하면 웹 화면의 질문 카드도 '건너뛰기'로 닫음 */
+/** 앱에서 질문을 건너뛰면 웹 화면의 질문 카드도 '건너뛰기'로 닫음 */
 private fun skipWebCard(
     context: android.content.Context,
     gateway: AgentGateway,
-    connection: AiConnection?,
+    connection: AiConnection,
     sessionId: String,
-    onClosed: () -> Unit
+    onDone: (Boolean) -> Unit
 ) {
-    if (connection == null || !connection.usesHiddenWebBridge()) return
+    if (!connection.usesHiddenWebBridge()) return onDone(false)
     gateway.skipWebQuestion(com.mbta.app.model.webSessionKey(connection.id, sessionId)) { ok ->
-        if (ok) onClosed()
-        else android.widget.Toast.makeText(context, "건너뛰지 못함 · 다시 시도", android.widget.Toast.LENGTH_SHORT).show()
+        onDone(ok)
+        if (!ok) android.widget.Toast.makeText(context, "건너뛰지 못함 · 다시 시도", android.widget.Toast.LENGTH_SHORT).show()
     }
 }
 
@@ -377,7 +368,7 @@ fun SessionPane(
     /** 웹이 작업 중일 때의 상태(JSON). 아니면 null */
     webActivity: String? = null,
     onWebQuestionClosed: () -> Unit = {},
-    /** 질문창에서 보낸 답 (웹·CLI 질문은 새 글로 보내지 않으므로 화면에 내 말풍선으로 남김) */
+    /** 질문 카드에서 보낸 답 (웹·CLI 질문은 새 글로 보내지 않으므로 화면에 내 말풍선으로 남김) */
     onQuestionAnswered: (String) -> Unit = {},
     /** 다시 켠 리모트 세션의 원격 주소가 바뀌었을 때 (Antigravity) */
     onWebUrlChanged: (String) -> Unit = {},
@@ -456,7 +447,6 @@ fun SessionPane(
     var showCustomModelDialog by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var showRoleDialog by remember { mutableStateOf(false) }
-    var dismissedQuestionMsgId by remember(session.id) { mutableStateOf("") }
     var showQuotaDetail by remember { mutableStateOf(false) }
     var showCompactConfirmDialog by remember { mutableStateOf(false) }
     // 로그인이 필요한 웹 연결이면 팝업으로 경고 (시작 직후 로그인 확인 중 깜빡임을 피하려고 잠깐 기다린 뒤 표시)
@@ -470,13 +460,9 @@ fun SessionPane(
             showLoginWarning = false
         }
     }
-    var expandedQuestionMsgId by remember(session.id) { mutableStateOf<String?>(null) }
-    // 질문이 여러 개일 때: 지금 몇 번째 질문인지와 앞에서 모은 답 (마지막 질문에서 한 번에 보냄). 새 메시지가 오면 처음부터
     val cliQuestion = com.mbta.app.terminal.CliPtyBridge.questionMap[session.id]
-    var askStep by remember(session.id, session.messages.lastOrNull()?.id, cliQuestion) { mutableStateOf(0) }
-    val askAnswers = remember(session.id, session.messages.lastOrNull()?.id, cliQuestion) { mutableStateListOf<String>() }
-    var autoOpenedQuestionMsgId by remember(session.id) { mutableStateOf("") }
-    var autoApprovedMsgId by remember(session.id) { mutableStateOf("") }
+    /** 이미 답한 권한 확인. 글로 판정한 것만 적음: 답한 뒤에도 그 글이 마지막으로 남아 있기 때문. 웹의 질문은 닫히면 사라지므로 적지 않음 */
+    var answeredPermission by remember(session.id) { mutableStateOf("") }
     val listState = remember(session.id) {
         androidx.compose.foundation.lazy.LazyListState(
             firstVisibleItemIndex = 0,
@@ -492,10 +478,6 @@ fun SessionPane(
         uiPrefs.edit().putFloat("chat_zoom_scale", clamped).apply()
     }
     val paneScope = rememberCoroutineScope()
-    // 질문창 손잡이를 끄는 동안: 질문창이 대화창 위를 덮어 그리고, 대화창은 같은 자리를 유지(아래 여백만큼 비워 둠)
-    val sheetStartPx = remember { floatArrayOf(0f) }
-    var sheetDragging by remember { mutableStateOf(false) }
-    val sheetDensity = androidx.compose.ui.platform.LocalDensity.current
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         val added = mutableListOf<PendingAttachment>()
@@ -801,6 +783,90 @@ fun SessionPane(
             val stalledWithNoDetail = webActivity == null || (!hasDetailedWebActivity(webActivity) && stalledSec >= 60L)
             val showStallInChat = isSending && !isSummarizing && stalledSec > 0L && webQuestion == null && stalledWithNoDetail
 
+            // 답을 기다리는 질문은 대화의 맨 아래에 A2UI 카드로 보임 (질문을 보이는 곳은 여기와 답에 실린 A2UI 카드뿐)
+            val lastMsg = session.messages.lastOrNull()
+            val liveQuestion = remember(webQuestion, cliQuestion, lastMsg?.id, lastMsg?.content, lastMsg?.isError) {
+                LiveQuestion.of(webQuestion, cliQuestion, lastMsg)
+            }?.takeIf { it.key != answeredPermission }
+            val questionKey = liveQuestion?.key.orEmpty()
+            val questionModel = remember(session.id, questionKey) { androidx.compose.runtime.mutableStateMapOf<String, Any?>() }
+            var answering by remember(session.id, questionKey) { mutableStateOf(false) }
+            LaunchedEffect(answering) {
+                // 웹 화면이 결과를 돌려주지 않아도 카드가 잠긴 채 남지 않게 함
+                if (answering) {
+                    kotlinx.coroutines.delay(20_000L)
+                    answering = false
+                }
+            }
+            LaunchedEffect(session.id, questionKey) {
+                if (questionKey.isNotEmpty()) listState.animateScrollToItem(0)
+            }
+            LaunchedEffect(session.id, questionKey, session.skipPermissions) {
+                val q = liveQuestion?.takeIf { it.isPermission && session.skipPermissions && connection.usesHiddenWebBridge() } ?: return@LaunchedEffect
+                // 권한 질문인지는 글을 보고 추측하므로, 웹에 실제 승인 버튼이 있을 때만 누름. 글을 대신 보내지 않음
+                gateway.clickWebActionButton(com.mbta.app.model.webSessionKey(connection.id, session.id), "허용") { clicked ->
+                    if (clicked) {
+                        if (q.source == LiveQuestion.Source.WEB) onWebQuestionClosed() else answeredPermission = q.key
+                        android.widget.Toast.makeText(context, "⚡ 권한 자동 승인됨", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            fun pickPermission(q: LiveQuestion, choice: String) {
+                val fromWeb = q.source == LiveQuestion.Source.WEB
+                if (!connection.usesHiddenWebBridge() || !(fromWeb || LiveQuestion.isApprove(choice) || LiveQuestion.isDeny(choice))) {
+                    answeredPermission = q.key
+                    onSendMessage(choice)
+                    return
+                }
+                val webKey = com.mbta.app.model.webSessionKey(connection.id, session.id)
+                answering = true
+                gateway.clickWebActionButton(webKey, choice) { clicked ->
+                    answering = false
+                    if (clicked) {
+                        if (fromWeb) onWebQuestionClosed() else answeredPermission = q.key
+                    } else if (!fromWeb) {
+                        answeredPermission = q.key
+                        onSendMessage(choice)
+                    } else paneScope.launch {
+                        // 웹에서 이미 답한 카드면 조용히 닫고, 카드가 남아 있을 때만 알림
+                        if (gateway.pendingQuestion(webKey) == null) onWebQuestionClosed()
+                        else android.widget.Toast.makeText(context, "웹에서 '$choice' 버튼을 찾지 못했습니다.", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            fun onQuestionAction(q: LiveQuestion, action: com.mbta.app.chat.A2UiAction, model: Map<String, Any?>) {
+                if (answering) return
+                when (action.name) {
+                    LiveQuestion.PICK -> com.mbta.app.chat.A2UiParser.resolveString(action.context["index"], model).toIntOrNull()
+                        ?.let { q.questions.first().options.getOrNull(it) }?.let { pickPermission(q, it) }
+                    LiveQuestion.SKIP -> if (q.source == LiveQuestion.Source.CLI) {
+                        com.mbta.app.terminal.CliPtyBridge.answerQuestion(session.id, null)
+                    } else {
+                        answering = true
+                        skipWebCard(context, gateway, connection, session.id) { ok ->
+                            answering = false
+                            if (ok) onWebQuestionClosed()
+                        }
+                    }
+                    LiveQuestion.SEND -> {
+                        val answer = q.answer(model) ?: return
+                        if (q.source == LiveQuestion.Source.CLI) {
+                            if (com.mbta.app.terminal.CliPtyBridge.answerQuestion(session.id, answer.text)) onQuestionAnswered(answer.text)
+                            return
+                        }
+                        // 웹 화면의 질문 카드에서 직접 선택/입력 (원본이 답을 기다리며 멈춰 있음). 실패하면 카드가 그대로 남아 다시 보낼 수 있음
+                        answering = true
+                        gateway.answerWebQuestion(com.mbta.app.model.webSessionKey(connection.id, session.id), q.questions.first().title, answer.indices, answer.custom) { ok ->
+                            answering = false
+                            if (ok) {
+                                onQuestionAnswered(answer.text)
+                                onWebQuestionClosed()
+                            } else android.widget.Toast.makeText(context, "답하지 못함 · 다시 시도", android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+
             LazyColumn(
                 state = listState,
                 reverseLayout = true,
@@ -821,9 +887,26 @@ fun SessionPane(
                             } while (event.changes.any { it.pressed })
                         }
                     },
-                contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 3.dp, bottom = 2.dp + (if (sheetDragging) with(sheetDensity) { sheetStartPx[0].toDp() } else 0.dp)),
+                contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 3.dp, bottom = 2.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.Top)
             ) {
+                if (liveQuestion != null) {
+                    item(key = "live_question") {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Box(modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)) {
+                                A2UiBlock(
+                                    remember(questionKey) { liveQuestion.card() },
+                                    fontScale = zoomScale,
+                                    live = A2UiLive(questionModel, answering) { action, model -> onQuestionAction(liveQuestion, action, model) }
+                                )
+                            }
+                        }
+                    }
+                }
                 if (showStallInChat) {
                     item(key = "chat_stall_notice") {
                         NoticeBar("${stalledSec}초째 멈춤 · 재시도 시 중복 가능") {
@@ -1456,29 +1539,6 @@ fun SessionPane(
                 }
             }
 
-            val lastMsg = session.messages.lastOrNull()
-            QuestionDismissals.load(context)
-            val a2uiRenderOn = com.mbta.app.data.AppPrefs.isA2UiRenderEnabled(context)
-            val detectedQuestion = remember(webQuestion, cliQuestion, lastMsg?.id, lastMsg?.content, isSending, dismissedQuestionMsgId, askStep, a2uiRenderOn) {
-                if (webQuestion != null) {
-                    parseAskMarker(withAskMarker("", webQuestion))
-                } else if (cliQuestion != null) {
-                    parseAskMarker(withAskMarker("", cliQuestion), askStep)?.copy(cliCard = true)
-                } else if (lastMsg == null || lastMsg.role != MessageRole.ASSISTANT || lastMsg.isError) {
-                    null
-                } else if (a2uiRenderOn && com.mbta.app.chat.A2UiParser.hasA2UiBlock(lastMsg.content)) {
-                    // 이미 A2UI 블록이 포함된 메시지는 하단 구형 질문창을 중복으로 띄우지 않음
-                    null
-                } else {
-                    val q = detectQuestionPrompt(lastMsg.content, structuredOnly = true, askStep = askStep)
-                    // A2UI 렌더링이 켜져 있으면 일반 <<ASK>> 질문도 말풍선 내 A2UI 카드로 통일 (권한 승인·웹 카드만 예외)
-                    val unifiedToA2Ui = a2uiRenderOn && q != null && !q.webCard && !q.isPermission &&
-                        com.mbta.app.chat.A2UiParser.askMarkerToA2UiJson(lastMsg.content) != null
-                    // 웹 카드는 webQuestion 으로만 보여줌 (예전에 대화에 저장된 카드는 무시)
-                    if (!unifiedToA2Ui && q != null && !q.webCard && (!isSending || q.isPermission) && q.dismissKey(lastMsg.id) != dismissedQuestionMsgId && !QuestionDismissals.contains(lastMsg.id)) q else null
-                }
-            }
-            val questionKey = detectedQuestion?.dismissKey(if (detectedQuestion.webCard) "web" else lastMsg?.id.orEmpty()).orEmpty()
             // Gemini 웹에서 자동 승인(빨간 방패)이 켜져 있으면 대기 중인 허용/승인 버튼을 자동으로 클릭
             LaunchedEffect(session.id, connection?.id, connection?.kind, session.skipPermissions, isSending) {
                 if (connection?.kind == ConnectionKind.GEMINI_WEB && session.skipPermissions) {
@@ -1496,443 +1556,6 @@ fun SessionPane(
                             kotlinx.coroutines.delay(2000L)
                         } else {
                             kotlinx.coroutines.delay(1500L)
-                        }
-                    }
-                }
-            }
-            LaunchedEffect(lastMsg?.id, questionKey, detectedQuestion?.isPermission, session.skipPermissions) {
-                if (detectedQuestion != null) {
-                    if (detectedQuestion.isPermission && session.skipPermissions && autoApprovedMsgId != questionKey &&
-                        connection != null && connection.usesHiddenWebBridge()
-                    ) {
-                        // 권한 질문인지는 글을 보고 추측하므로, 웹에 실제 승인 버튼이 있을 때만 누름. 글을 대신 보내지 않음
-                        autoApprovedMsgId = questionKey
-                        gateway.clickWebActionButton(com.mbta.app.model.webSessionKey(connection.id, session.id), "허용") { clicked ->
-                            if (clicked) {
-                                if (detectedQuestion.webCard) onWebQuestionClosed()
-                                dismissedQuestionMsgId = questionKey
-                                expandedQuestionMsgId = null
-                                android.widget.Toast.makeText(context, "⚡ 권한 자동 승인됨", android.widget.Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    } else if (autoOpenedQuestionMsgId != questionKey) {
-                        autoOpenedQuestionMsgId = questionKey
-                        expandedQuestionMsgId = questionKey
-                    }
-                }
-            }
-            // 질문창(접힘·펼침 같은 모양): 손잡이를 끄는 만큼 질문 본문 높이가 바뀜. 끄는 동안 대화창은 움직이지 않음
-            val sheetOpen = expandedQuestionMsgId == questionKey
-            val sheetFrac = remember(questionKey) { Animatable(if (sheetOpen) 1f else 0f) }
-            val sheetScope = rememberCoroutineScope()
-            val sheetHeightPx = remember { floatArrayOf(520f) }
-            val sheetDrawnPx = remember { floatArrayOf(0f) }
-            androidx.compose.runtime.LaunchedEffect(questionKey, sheetOpen) {
-                sheetFrac.animateTo(if (sheetOpen) 1f else 0f)
-            }
-
-            // 질문창이 떠 있는 동안에는 아래의 채팅 입력창을 가림
-            val questionPanelOpen = detectedQuestion != null && expandedQuestionMsgId == questionKey
-            if (detectedQuestion != null) {
-                var selectedOpts by remember(questionKey) { mutableStateOf<Set<Int>>(emptySet()) }
-                var customAnswer by remember(questionKey) { mutableStateOf("") }
-                // 위의 대화를 볼 수 있게 가운데 창이 아니라 입력창 위에 붙여 보여줌. 키보드는 '기타' 를 고를 때만 엶
-                var otherOpen by remember(questionKey) { mutableStateOf(false) }
-                val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
-                val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
-                val otherFocus = remember(questionKey) { androidx.compose.ui.focus.FocusRequester() }
-                androidx.compose.runtime.LaunchedEffect(questionKey) {
-                    keyboard?.hide()
-                    focusManager.clearFocus()
-                }
-                androidx.compose.runtime.LaunchedEffect(otherOpen) {
-                    if (otherOpen) otherFocus.requestFocus() else keyboard?.hide()
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .layout { measurable, constraints ->
-                            val placeable = measurable.measure(constraints)
-                            sheetDrawnPx[0] = placeable.height.toFloat()
-                            // 끄는 동안은 자리를 차지하지 않고 대화창 위를 덮음(대화창은 그만큼 아래 여백을 두어 그대로 있음)
-                            val reported = if (sheetDragging) 0 else placeable.height
-                            layout(placeable.width, reported) { placeable.placeRelative(0, reported - placeable.height) }
-                        }
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            // 손잡이: 위아래로 끌거나 탭해서 여닫음
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(24.dp)
-                                    .clickable { expandedQuestionMsgId = if (expandedQuestionMsgId == questionKey) null else questionKey }
-                                    .pointerInput(questionKey) {
-                                        detectVerticalDragGestures(
-                                            onDragStart = {
-                                                sheetStartPx[0] = sheetDrawnPx[0]
-                                                sheetDragging = true
-                                            },
-                                            onDragEnd = {
-                                                sheetDragging = false
-                                                sheetScope.launch {
-                                                    val wasOpen = expandedQuestionMsgId == questionKey
-                                                    val open = if (wasOpen) sheetFrac.value > 0.65f else sheetFrac.value > 0.35f
-                                                    expandedQuestionMsgId = if (open) questionKey else null
-                                                    sheetFrac.animateTo(if (open) 1f else 0f)
-                                                }
-                                            },
-                                            onDragCancel = {
-                                                sheetDragging = false
-                                                sheetScope.launch { sheetFrac.animateTo(if (expandedQuestionMsgId == questionKey) 1f else 0f) }
-                                            },
-                                            onVerticalDrag = { change, dy ->
-                                                change.consume()
-                                                sheetScope.launch {
-                                                    sheetFrac.snapTo((sheetFrac.value - dy / sheetHeightPx[0]).coerceIn(0f, 1f))
-                                                }
-                                            }
-                                        )
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(44.dp)
-                                        .height(5.dp)
-                                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f), RoundedCornerShape(3.dp))
-                                )
-                            }
-                            if (sheetOpen || sheetFrac.value > 0.01f) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 300.dp)
-                                    .clipToBounds()
-                                    .layout { measurable, constraints ->
-                                        val placeable = measurable.measure(constraints)
-                                        sheetHeightPx[0] = placeable.height.toFloat()
-                                        val h = (placeable.height * sheetFrac.value).roundToInt()
-                                        layout(placeable.width, h) { placeable.placeRelative(0, 0) }
-                                    }
-                                    .padding(horizontal = 14.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 80.dp)
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .verticalScroll(rememberScrollState())
-                                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                                ) {
-                                    Text(
-                                        text = detectedQuestion.title,
-                                        fontSize = 12.5.sp,
-                                        lineHeight = 18.sp,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                            }
-
-                            if (detectedQuestion.isPermission) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    detectedQuestion.options.forEach { choice ->
-                                        val lowChoice = choice.trim().lowercase()
-                                        val isDeny = lowChoice in setOf("허용 안 함", "허용안함", "거부", "취소", "안 함", "차단", "deny", "reject", "decline", "don't allow", "do not allow", "cancel", "block")
-                                        val isApprove = !isDeny && (
-                                            lowChoice.contains("허용") || lowChoice.contains("승인") || lowChoice in setOf("실행", "확인", "계속", "계속 진행", "run", "confirm", "continue", "proceed") ||
-                                                lowChoice.contains("allow") || lowChoice.contains("approve")
-                                            )
-                                        Surface(
-                                            onClick = {
-                                                dismissedQuestionMsgId = questionKey
-                                                expandedQuestionMsgId = null
-                                                if ((isApprove || isDeny || detectedQuestion.webCard) && connection != null && connection.usesHiddenWebBridge()) {
-                                                    gateway.clickWebActionButton(com.mbta.app.model.webSessionKey(connection.id, session.id), choice) { clicked ->
-                                                        if (clicked) {
-                                                            if (detectedQuestion.webCard) onWebQuestionClosed()
-                                                        } else if (!detectedQuestion.webCard) {
-                                                            onSendMessage(choice)
-                                                        } else {
-                                                            sheetScope.launch {
-                                                                // 웹에서 이미 답한 카드면 조용히 닫고, 카드가 남아 있을 때만 알림
-                                                                val webKey = com.mbta.app.model.webSessionKey(connection.id, session.id)
-                                                                if (gateway.pendingQuestion(webKey) == null) onWebQuestionClosed()
-                                                                else android.widget.Toast.makeText(context, "웹에서 '$choice' 버튼을 찾지 못했습니다.", android.widget.Toast.LENGTH_SHORT).show()
-                                                            }
-                                                        }
-                                                    }
-                                                } else {
-                                                    onSendMessage(choice)
-                                                }
-                                            },
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = when {
-                                                isApprove -> MaterialTheme.colorScheme.primaryContainer
-                                                isDeny -> MaterialTheme.colorScheme.errorContainer
-                                                else -> MaterialTheme.colorScheme.secondaryContainer
-                                            },
-                                            border = BorderStroke(
-                                                1.dp,
-                                                if (isApprove) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
-                                            ),
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp)
-                                            ) {
-                                                Text(
-                                                    text = choice,
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = if (isApprove) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            } else {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .weight(1f, fill = false)
-                                        .verticalScroll(rememberScrollState()),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text(
-                                        text = if (detectedQuestion.multiSelect) "선택지 (복수 선택 가능)" else "선택지 (하나만 선택)",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    detectedQuestion.options.forEachIndexed { idx, opt ->
-                                        val isSel = idx in selectedOpts
-                                        Surface(
-                                            onClick = {
-                                                selectedOpts = toggleChoice(selectedOpts, idx, detectedQuestion.multiSelect)
-                                                if (!detectedQuestion.multiSelect) otherOpen = false
-                                                // 웹의 단일 선택 질문은 선택지와 직접 입력 중 하나만 보낼 수 있음
-                                                if (detectedQuestion.webCard && !detectedQuestion.multiSelect && selectedOpts.isNotEmpty()) customAnswer = ""
-                                            },
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = if (isSel) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                                            border = BorderStroke(
-                                                if (isSel) 1.5.dp else 1.dp,
-                                                if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
-                                            ),
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                                verticalAlignment = Alignment.Top,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                Text(
-                                                    text = when {
-                                                        detectedQuestion.multiSelect -> if (isSel) "☑" else "☐"
-                                                        else -> if (isSel) "◉" else "○"
-                                                    },
-                                                    fontSize = 14.sp,
-                                                    color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                                Text(
-                                                    text = opt,
-                                                    fontSize = 13.sp,
-                                                    lineHeight = 18.sp,
-                                                    fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal,
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                            }
-                                        }
-                                    }
-                                    // 선택지에 없는 답: 고르면 직접 입력 칸이 열리고 키보드가 올라옴
-                                    Surface(
-                                        onClick = {
-                                            otherOpen = !otherOpen
-                                            if (otherOpen && detectedQuestion.webCard && !detectedQuestion.multiSelect) selectedOpts = emptySet()
-                                        },
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = if (otherOpen) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                                        border = BorderStroke(
-                                            if (otherOpen) 1.5.dp else 1.dp,
-                                            if (otherOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
-                                        ),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(
-                                            text = "✎ 기타 (직접 입력)",
-                                            fontSize = 13.sp,
-                                            fontWeight = if (otherOpen) FontWeight.SemiBold else FontWeight.Normal,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                        )
-                                    }
-                                }
-
-                                if (otherOpen) {
-                                    OutlinedTextField(
-                                        value = customAnswer,
-                                        onValueChange = {
-                                            customAnswer = it
-                                            if (detectedQuestion.webCard && !detectedQuestion.multiSelect && it.isNotBlank()) selectedOpts = emptySet()
-                                        },
-                                        label = { Text("직접 입력", fontSize = 12.sp) },
-                                        minLines = 2,
-                                        maxLines = 4,
-                                        modifier = Modifier.fillMaxWidth().focusRequester(otherFocus)
-                                    )
-                                }
-
-                            }
-                            }
-                            }
-                            // 제목 줄과 무시·답변 전송(접혀 있으면 열기)은 질문창 맨 아래. 접힘·펼침 모양이 같음
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = if (detectedQuestion.isPermission) "⚠️ 권한 · 실행 확인" else "📋 AI 질문 답변",
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (detectedQuestion.isPermission) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                                )
-                                if (!detectedQuestion.isPermission) {
-                                androidx.compose.runtime.CompositionLocalProvider(
-                                    androidx.compose.material3.LocalMinimumInteractiveComponentSize provides androidx.compose.ui.unit.Dp.Unspecified
-                                ) {
-                                Row(
-                                    horizontalArrangement = Arrangement.End,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    TextButton(
-                                        modifier = Modifier.height(34.dp),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                        onClick = {
-                                            expandedQuestionMsgId = null
-                                            if (detectedQuestion.cliCard) {
-                                                com.mbta.app.terminal.CliPtyBridge.answerQuestion(session.id, null)
-                                            } else if (!detectedQuestion.webCard) {
-                                                dismissedQuestionMsgId = questionKey
-                                                QuestionDismissals.add(context, lastMsg?.id.orEmpty())
-                                            }
-                                            else skipWebCard(context, gateway, connection, session.id, onWebQuestionClosed)
-                                        }
-                                    ) { Text(if (detectedQuestion.webCard || detectedQuestion.cliCard) "건너뛰기" else "무시", fontSize = 13.sp) }
-                                    Spacer(modifier = Modifier.size(6.dp))
-                                    if (!sheetOpen && sheetFrac.value < 0.5f) {
-                                        Button(
-                                            modifier = Modifier.height(34.dp),
-                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                                            onClick = { expandedQuestionMsgId = questionKey }
-                                        ) { Text("열기") }
-                                    } else {
-                                        val canSubmitAnswer = selectedOpts.isNotEmpty() || customAnswer.isNotBlank()
-                                        val canOrch = connection?.supportsOrch() == true
-                                        val showDualAskSend = canOrch && !detectedQuestion.webCard && !detectedQuestion.cliCard &&
-                                            detectedQuestion.step >= detectedQuestion.total - 1
-                                        fun submitAskAnswer(deliver: (String) -> Unit) {
-                                            val chosenText = selectedOpts.sorted().mapNotNull { detectedQuestion.options.getOrNull(it) }
-                                            val replyBody = buildString {
-                                                if (chosenText.isNotEmpty()) {
-                                                    if (chosenText.size == 1) {
-                                                        append(chosenText.first())
-                                                    } else {
-                                                        append("선택:\n")
-                                                        chosenText.forEachIndexed { i, c -> append("${i + 1}. $c\n") }
-                                                    }
-                                                }
-                                                if (customAnswer.isNotBlank()) {
-                                                    if (isNotEmpty()) append("\n\n")
-                                                    append(customAnswer.trim())
-                                                }
-                                            }.trim()
-                                            if (!detectedQuestion.webCard) dismissedQuestionMsgId = questionKey
-                                            expandedQuestionMsgId = null
-                                            if (detectedQuestion.webCard && connection != null) {
-                                                // 웹 화면의 질문 카드에서 직접 선택/입력 (원본이 답을 기다리며 멈춰 있음)
-                                                val webKey = com.mbta.app.model.webSessionKey(connection.id, session.id)
-                                                val idxs = selectedOpts.sorted()
-                                                gateway.answerWebQuestion(webKey, detectedQuestion.title, idxs, customAnswer.trim()) { ok ->
-                                                    if (!ok) {
-                                                        // 실패하면 질문창을 다시 살려 재시도/수동 선택이 가능하게 함
-                                                        expandedQuestionMsgId = questionKey
-                                                        android.widget.Toast.makeText(context, "답하지 못함 · 다시 시도", android.widget.Toast.LENGTH_LONG).show()
-                                                    } else {
-                                                        onQuestionAnswered("▪ ${detectedQuestion.title}\n→ $replyBody")
-                                                        onWebQuestionClosed()
-                                                    }
-                                                }
-                                            } else if (replyBody.isNotEmpty() && detectedQuestion.step < detectedQuestion.total - 1) {
-                                                // 아직 남은 질문이 있음: 이 답을 모아 두고 다음 질문을 같은 창에 띄움 (아직 보내지 않음)
-                                                askAnswers.add("▪ ${detectedQuestion.title}\n→ $replyBody")
-                                                dismissedQuestionMsgId = ""
-                                                askStep = detectedQuestion.step + 1
-                                                expandedQuestionMsgId = "${lastMsg?.id.orEmpty()}#${detectedQuestion.step + 1}"
-                                            } else if (replyBody.isNotEmpty()) {
-                                                // CLI 에는 늘 질문과 함께 보냄 (답이 `/`·`!` 로 시작해도 명령이 되지 않음)
-                                                val all = if (detectedQuestion.total > 1 || detectedQuestion.cliCard) {
-                                                    (askAnswers + "▪ ${detectedQuestion.title}\n→ $replyBody").joinToString("\n\n")
-                                                } else replyBody
-                                                askAnswers.clear()
-                                                if (detectedQuestion.cliCard) {
-                                                    if (com.mbta.app.terminal.CliPtyBridge.answerQuestion(session.id, all)) onQuestionAnswered(all)
-                                                } else deliver(all)
-                                            }
-                                        }
-                                        if (showDualAskSend) {
-                                            OutlinedButton(
-                                                modifier = Modifier.height(34.dp),
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                                enabled = canSubmitAnswer,
-                                                onClick = { submitAskAnswer(onSendOrch) }
-                                            ) {
-                                                Icon(
-                                                    Icons.Default.AccountTree,
-                                                    contentDescription = "오케로 전송",
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Spacer(Modifier.width(4.dp))
-                                                Text("오케", fontSize = 12.sp)
-                                            }
-                                            Spacer(modifier = Modifier.size(6.dp))
-                                            Button(
-                                                modifier = Modifier.height(34.dp),
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                                enabled = canSubmitAnswer,
-                                                onClick = { submitAskAnswer(onSendDirect) }
-                                            ) {
-                                                Text("전송", fontSize = 12.sp)
-                                            }
-                                        } else Button(
-                                            modifier = Modifier.height(34.dp),
-                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                                            enabled = canSubmitAnswer,
-                                            onClick = { submitAskAnswer(onSendMessage) }
-                                        ) {
-                                            Text("답변 전송")
-                                        }
-                                    }
-                                }
-                                }
-                                }
-                            }
                         }
                     }
                 }
@@ -2020,7 +1643,6 @@ fun SessionPane(
                     }
                 }
             }
-            if (!questionPanelOpen) {
             androidx.compose.runtime.CompositionLocalProvider(
                 androidx.compose.material3.LocalMinimumInteractiveComponentSize provides androidx.compose.ui.unit.Dp.Unspecified
             ) {
@@ -2161,7 +1783,6 @@ fun SessionPane(
                         }
                     }
                 }
-            }
             }
             }
         }
@@ -2969,22 +2590,19 @@ private fun ChatBubble(
                                     FormattedMessageContent(text = cleanBody, isCli = isCli, fontScale = fontScale, onA2UiAction = onA2UiAction)
                                 }
                             }
-                            if (isLastMessage && !isStreaming && !message.isError &&
-                                com.mbta.app.data.AppPrefs.isA2UiRenderEnabled(rawContext)
-                            ) {
-                                QuestionDismissals.load(rawContext)
-                                if (!QuestionDismissals.contains(message.id)) {
-                                    val askA2UiJson = remember(message.content, cleanBody) {
-                                        if (com.mbta.app.chat.A2UiParser.hasA2UiBlock(cleanBody)) null
-                                        else com.mbta.app.chat.A2UiParser.askMarkerToA2UiJson(message.content)
-                                    }
-                                    if (askA2UiJson != null) {
-                                        if (cleanBody.isNotEmpty()) Spacer(modifier = Modifier.height(6.dp))
-                                        SelectionContainer {
-                                            A2UiBlock(askA2UiJson, fontScale = fontScale, onAction = { text ->
-                                                if (text.isNotBlank()) onA2UiAction(text)
-                                            })
-                                        }
+                            // 질문 카드는 'A2UI 렌더링' 을 꺼도 보임 (질문에 답할 다른 곳이 없음)
+                            if (isLastMessage && !isStreaming && !message.isError) {
+                                val a2uiOn = com.mbta.app.data.AppPrefs.isA2UiRenderEnabled(rawContext)
+                                val askA2UiJson = remember(message.content, cleanBody, a2uiOn) {
+                                    if (a2uiOn && com.mbta.app.chat.A2UiParser.hasA2UiBlock(cleanBody)) null
+                                    else com.mbta.app.chat.A2UiParser.askMarkerToA2UiJson(message.content)
+                                }
+                                if (askA2UiJson != null) {
+                                    if (cleanBody.isNotEmpty()) Spacer(modifier = Modifier.height(6.dp))
+                                    SelectionContainer {
+                                        A2UiBlock(askA2UiJson, fontScale = fontScale, onAction = { text ->
+                                            if (text.isNotBlank()) onA2UiAction(text)
+                                        })
                                     }
                                 }
                             }

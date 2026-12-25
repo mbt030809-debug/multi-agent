@@ -19,7 +19,7 @@ internal const val MAX_NOTICE_ACTIONS = 3
 internal fun actionLabel(action: String): String = action.substringBefore(ACTION_SEP)
 internal fun actionReply(action: String): String = action.substringAfter(ACTION_SEP)
 
-/** 답에 실린 구조화된 질문. [actions] 가 비면 알림에서 바로 답할 수 없음 (앱의 질문창에서 답함) */
+/** 답에 실린 구조화된 질문. [actions] 가 비면 알림에서 바로 답할 수 없음 (앱의 질문 카드에서 답함) */
 internal data class QuestionSignal(val question: String, val actions: List<String>)
 
 /**
@@ -98,7 +98,7 @@ internal fun errorNotice(name: String, reason: String): AnswerNotice = AnswerNot
     listOf(RETRY_ACTION)
 )
 
-/** 웹 화면의 질문 카드 → 알림. 버튼으로는 답하지 않고 눌러서 질문창을 엶 */
+/** 웹 화면의 질문 카드 → 알림. 버튼으로는 답하지 않고 눌러서 앱의 질문 카드를 봄 */
 internal fun webQuestionNotice(name: String, card: String): AnswerNotice =
     AnswerNotice("❓ $name 확인 대기 중", parseAskMarker(withAskMarker("", card))?.title.orEmpty().take(140), true, emptyList())
 

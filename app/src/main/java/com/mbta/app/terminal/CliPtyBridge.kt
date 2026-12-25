@@ -72,7 +72,7 @@ object CliPtyBridge {
         @Volatile var hasSyncedSlash: Boolean = false,
         /** 사용자가 `/` 명령으로 연 메뉴가 남아 있음 (다음 전송 전에 닫아도 되는 것) */
         @Volatile var menuFromSlash: Boolean = false,
-        /** 질문 패널에서 온 답. 완료 대기 루프가 가져가 CLI 에 전달 */
+        /** 질문 카드에서 온 답. 완료 대기 루프가 가져가 CLI 에 전달 */
         @Volatile var questionReply: QuestionReply? = null,
         /** 턴 종료 시점에 실행 중인 백그라운드 태스크·서브에이전트가 남아 있는지 (폴링 전 onTrimMemory 슬립 보호용) */
         @Volatile var hasActiveBackgroundTasks: Boolean = false
@@ -459,13 +459,13 @@ object CliPtyBridge {
     /** Compose UI가 바로 구독하는 실시간 인터랙티브 TUI 오버레이(/config, /model, 도구 승인 등) */
     val overlayMap = mutableStateMapOf<String, CliTuiParser.TuiInteractiveOverlay>()
 
-    /** CLI 가 답을 기다리는 질문(AskUserQuestion 입력 JSON). 화면은 메뉴 카드 대신 질문 패널로 보여줌 */
+    /** CLI 가 답을 기다리는 질문(AskUserQuestion 입력 JSON). 화면은 메뉴 카드 대신 대화 안의 A2UI 카드로 보여줌(`LiveQuestion`) */
     val questionMap = mutableStateMapOf<String, String>()
 
     /** 사용자의 선택이나 답을 기다리는 세션들 */
     fun waitingForUser(): Set<String> = overlayMap.keys.toSet() + questionMap.keys.toSet()
 
-    /** 질문 패널의 답([answer] 가 null 이면 건너뜀). 질문창을 Esc 로 닫고 답을 글로 보냄. 기다리던 질문이 없으면 false */
+    /** 질문 카드의 답([answer] 가 null 이면 건너뜀). CLI 의 질문창을 Esc 로 닫고 답을 글로 보냄. 기다리던 질문이 없으면 false */
     fun answerQuestion(sessionId: String, answer: String?): Boolean {
         val managed = ptys[sessionId] ?: return false
         if (questionMap.remove(sessionId) == null) return false

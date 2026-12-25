@@ -40,7 +40,7 @@ gh run download <run-id> -n MbtA-release-apk -D _work/apk-<버전>
 
 - 사용자가 시키지 않은 화면 변경(크기·배치·문구·색, AI 에게 주는 표시 관련 지시)은 하지 않습니다. 다른 문제를 고치다 필요해지면 바꿀 값을 "전 → 후" 로 보여 주고 먼저 묻습니다.
 - 승인받은 변경에 값을 덧붙이지 않습니다. 덧붙일 것이 있으면 따로 묻습니다.
-- 질문창 양식은 `tests/architecture/question-panel.test.js` 가 고정합니다. 사용자가 바꾸라고 했을 때만 이 시험을 함께 고칩니다.
+- 질문은 대화 안의 A2UI 카드로만 보입니다(`chat/LiveQuestion.kt`). 따로 뜨는 질문창은 없앴고 다시 만들지 않습니다. `tests/architecture/question-panel.test.js` 가 고정합니다.
 
 ## 작업 기록
 

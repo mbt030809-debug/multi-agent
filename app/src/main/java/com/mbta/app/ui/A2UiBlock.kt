@@ -198,10 +198,21 @@ private fun rememberSent(context: android.content.Context, key: String) {
     edit.apply()
 }
 
+/**
+ * 지금 답을 기다리는 질문 카드의 연결. 누른 동작을 글로 바꿔 보내지 않고 [onAction] 에 그대로 넘기며, '전송됨' 으로 잠그지 않음
+ * (답을 전하지 못하면 다시 누를 수 있어야 함). [model] 은 화면이 들고 있어, 카드가 스크롤로 사라졌다 나와도 고른 것이 남음
+ */
+internal class A2UiLive(
+    val model: androidx.compose.runtime.snapshots.SnapshotStateMap<String, Any?>,
+    val busy: Boolean,
+    val onAction: (com.mbta.app.chat.A2UiAction, Map<String, Any?>) -> Unit
+)
+
 @Composable
 internal fun A2UiBlock(
     rawJson: String,
     fontScale: Float = 1f,
+    live: A2UiLive? = null,
     onAction: (String) -> Unit = {}
 ) {
     val surface = remember(rawJson) { A2UiParser.parse(rawJson) }
@@ -238,7 +249,7 @@ internal fun A2UiBlock(
             return
         }
 
-        val dataModel = remember(rawJson) {
+        val dataModel = live?.model ?: remember(rawJson) {
             mutableStateMapOf<String, Any?>().apply { putAll(surface.initialData) }
         }
         val context = LocalContext.current
@@ -249,7 +260,7 @@ internal fun A2UiBlock(
         val sentKey = "${LocalA2UiMessageId.current}:${rawJson.hashCode()}"
         var lastActionLabel by remember(sentKey) {
             mutableStateOf<String?>(
-                if (context.getSharedPreferences(SENT_PREFS, android.content.Context.MODE_PRIVATE).contains(sentKey)) "sent" else null
+                if (live == null && context.getSharedPreferences(SENT_PREFS, android.content.Context.MODE_PRIVATE).contains(sentKey)) "sent" else null
             )
         }
 
@@ -277,7 +288,7 @@ internal fun A2UiBlock(
             verticalArrangement = Arrangement.spacedBy(spacing.outerGap)
         ) {
                 androidx.compose.runtime.CompositionLocalProvider(
-                    LocalA2UiSent provides (lastActionLabel != null),
+                    LocalA2UiSent provides (lastActionLabel != null || live?.busy == true),
                     LocalA2UiPicks provides (if (questions.isEmpty()) null
                         else A2UiPicks(questions, picked) { picked = A2UiQuestions.pick(questions, picked, it) }),
                     LocalA2UiSpacing provides spacing,
@@ -303,6 +314,8 @@ internal fun A2UiBlock(
                             } else {
                                 android.widget.Toast.makeText(context, "열 수 없는 주소입니다", android.widget.Toast.LENGTH_SHORT).show()
                             }
+                        } else if (live != null) {
+                            live.onAction(act, dataModel)
                         } else {
                             val msg = A2UiParser.formatActionMessage(act, dataModel)
                             // 고른 것이 없으면 보내지 않으므로 '전송됨' 도 띄우지 않음

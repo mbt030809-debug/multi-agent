@@ -14,8 +14,6 @@ test('웹·터미널 제외 모든 세션의 입력바는 오케 보내기와 �
   assert.ok(pane.includes('contentDescription = "오케 보내기"'));
   assert.ok(pane.includes('"빠르게 보내기"'));
   assert.ok(pane.includes('submitInput(if (canOrch) onSendDirect else onSendMessage)'));
-  assert.ok(pane.includes('submitAskAnswer(onSendOrch)'));
-  assert.ok(pane.includes('submitAskAnswer(onSendDirect)'));
 });
 
 test('빠르게 보내기는 오케를 거치지 않는 sendDirect 로, 오케 보내기는 supportsOrch 검사 후 v2 로 이어진다', () => {

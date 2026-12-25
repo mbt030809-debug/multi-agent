@@ -33,7 +33,7 @@ object RemoteMerge {
     /** 반영한 새 목록. 바꿀 것이 없거나 위치를 찾지 못하면 null (앱의 대화를 지우거나 겹쳐 붙이지 않음) */
     fun merge(local: List<ChatMessage>, fetched: List<ChatMessage>): List<ChatMessage>? {
         if (fetched.isEmpty()) return null
-        // 질문창 답은 웹 화면에 사용자 글로 남지 않음: 읽은 목록에 없는 것은 빼고 맞춘 뒤 제자리에 되돌림
+        // 질문 카드의 답은 웹 화면에 사용자 글로 남지 않음: 읽은 목록에 없는 것은 빼고 맞춘 뒤 제자리에 되돌림
         val theirUsers = fetched.filter { it.role == MessageRole.USER }
         val hidden = local.filter { m -> m.id.startsWith(QUESTION_ANSWER_ID_PREFIX) && theirUsers.none { same(m, it) } }
         if (hidden.isNotEmpty()) {

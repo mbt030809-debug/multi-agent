@@ -42,7 +42,7 @@ fun stripAskMarker(text: String): String {
     return sb.toString().trim()
 }
 
-/** 메시지 끝에 질문 카드 표시를 붙임 (화면이 이 표시를 읽어 질문창을 그림) */
+/** 메시지 끝에 질문 카드 표시를 붙임 (이 표시를 읽어 질문을 A2UI 카드로 그림) */
 fun withAskMarker(text: String, cardJson: String?): String =
     if (cardJson == null) text else "$text\n\n<<ASK>>$cardJson<</ASK>>"
 

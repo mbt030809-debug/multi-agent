@@ -67,7 +67,7 @@ class ChatRunner(
         val run = state.liveWebRuns[sessionId]
         val switched = state.runningSends[sessionId]?.let { it.sessionConnId != session.connectionId } == true
         if (state.sendingMap[sessionId] == true && run != null && !switched && !text.startsWith("@")) {
-            // 질문 중에는 끼워넣지 않고 보관. 답은 질문창에서만
+            // 질문 중에는 끼워넣지 않고 보관. 답은 질문 카드에서만
             if (state.webQuestionMap[sessionId] != null) {
                 hold(sessionId, textRaw)
                 return
@@ -176,7 +176,7 @@ class ChatRunner(
                 return
             } }
         }
-        // 응답 중(일반 전송 또는 오케 실행 중)이거나 질문 카드가 떠 있으면 대기열에 보관 (질문은 사용자가 질문창에서 답하거나 건너뜀)
+        // 응답 중(일반 전송 또는 오케 실행 중)이거나 질문 카드가 떠 있으면 대기열에 보관 (질문은 사용자가 질문 카드에서 답하거나 건너뜀)
         com.mbta.app.util.AppEvents.emit("chat-send") { "session=${session.id.take(8)} len=${text.length} busy=${state.sendingMap[session.id] == true} orchBusy=${env.isOrchBusy(session.id)} folderMain=${session.isFolderMain}" }
         // 카드 버튼 글은 같은 것이 기다리는 중이거나 지금 처리 중이면 한 번 더 넣지 않음 (나중에 저절로 다시 실행되는 것을 막음)
         if (afterQueue && isRepeatedCardAction(session.id, textRaw)) {
@@ -283,7 +283,7 @@ class ChatRunner(
     }
 
     /**
-     * 질문창에서 보낸 답을 내 말풍선으로 남김. 답은 이미 AI 에게 전했으므로 새로 보내지 않음.
+     * 질문 카드에서 보낸 답을 내 말풍선으로 남김. 답은 이미 AI 에게 전했으므로 새로 보내지 않음.
      * 답을 쓰는 중인 말풍선이 있으면 그 앞에 넣어, 이어지는 답이 계속 그 말풍선에 채워지게 함
      */
     fun recordQuestionAnswer(sessionId: String, answer: String) {

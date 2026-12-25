@@ -36,10 +36,10 @@ const val FROM_LOG_ID_PREFIX = "log_"
  */
 const val IMPORTED_ID_PREFIX = "imp_"
 
-/** 질문창에서 보낸 답을 보여 주는 내 말풍선의 id 앞부분. 진행 중인 턴에 이미 전한 답이라 재시도 때 다시 보낼 글이 아님 */
+/** 질문 카드에서 보낸 답을 보여 주는 내 말풍선의 id 앞부분. 진행 중인 턴에 이미 전한 답이라 재시도 때 다시 보낼 글이 아님 */
 const val QUESTION_ANSWER_ID_PREFIX = "qa_"
 
-/** 사용자가 보낸 요청 글인지 (질문창 답은 요청이 아니라 진행 중인 턴의 일부) */
+/** 사용자가 보낸 요청 글인지 (질문 카드의 답은 요청이 아니라 진행 중인 턴의 일부) */
 val ChatMessage.isUserRequest: Boolean
     get() = role == MessageRole.USER && !id.startsWith(QUESTION_ANSWER_ID_PREFIX)
 
