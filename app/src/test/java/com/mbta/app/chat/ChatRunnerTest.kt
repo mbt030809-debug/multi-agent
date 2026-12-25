@@ -1164,6 +1164,22 @@ class ChatRunnerTest {
     }
 
     @Test
+    fun reattachedReplyEndsNewConversationOnlyWhenItWasSentAfterCompaction() = runBlocking {
+        fun session(compactedAt: Long) = AgentSession(
+            id = "s", projectId = "p", title = "t", connectionId = bridge.id, freshConversation = true, pendingRequestId = "req_1",
+            messages = listOf(compactSummary.copy(timestamp = compactedAt), ChatMessage(id = "u", role = MessageRole.USER, content = "이어서", timestamp = 2_000L))
+        )
+        for ((compactedAt, stillFresh) in listOf(1_000L to false, 3_000L to true)) {
+            val f = Fixture(this, bridge, initial = session(compactedAt))
+            f.runner.reattach(f.session, bridge)
+            until { f.direct.replies.size == 1 }
+            f.direct.replies[0].complete(AgentReply("답"))
+            until { f.state.sendingMap["s"] == false }
+            assertEquals(stillFresh, f.session.freshConversation)
+        }
+    }
+
+    @Test
     fun apiAfterCompactionGetsSummaryThroughHistoryNotPrompt() = runBlocking {
         val compacted = AgentSession(id = "s", projectId = "p", title = "t", connectionId = api.id, freshConversation = true, messages = listOf(compactSummary))
         val f = Fixture(this, api, initial = compacted)

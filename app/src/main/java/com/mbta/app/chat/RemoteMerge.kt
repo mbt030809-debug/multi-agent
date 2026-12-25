@@ -19,6 +19,17 @@ object RemoteMerge {
      */
     fun appliesTo(session: com.mbta.app.model.AgentSession): Boolean = !session.isFolderMain
 
+    /**
+     * 이 세션의 대화를 맞출 CLI 기록의 대화 ID. 읽을 것이 없으면 "".
+     * 압축·비우기 뒤 새 대화로 시작하기 전에는 [saved] 가 압축 전 대화이므로 읽지 않음.
+     * Claude 는 늘 [saved] 로 이어가므로 세션에 옛 ID 가 남아 있어도 [saved] 를 먼저 씀
+     */
+    fun cliIdToRead(session: com.mbta.app.model.AgentSession, kind: String, saved: String): String = when {
+        session.freshConversation -> ""
+        kind == "claude" -> saved.ifBlank { session.cliSessionId }
+        else -> session.cliSessionId.ifBlank { saved }
+    }
+
     /** 반영한 새 목록. 바꿀 것이 없거나 위치를 찾지 못하면 null (앱의 대화를 지우거나 겹쳐 붙이지 않음) */
     fun merge(local: List<ChatMessage>, fetched: List<ChatMessage>): List<ChatMessage>? {
         if (fetched.isEmpty()) return null

@@ -386,7 +386,7 @@ object CliPtyBridge {
     internal fun diedNotice(exitStatus: Int, partial: String, log: List<String>): String {
         val how = if (exitStatus < 0) "signal ${-exitStatus}" else "종료 코드 $exitStatus"
         val last = if (log.isEmpty()) "" else "마지막 작업:\n" + log.takeLast(5).joinToString("\n")
-        return listOf("⚠️ CLI 가 답을 끝내기 전에 종료되었습니다 ($how).", partial, last)
+        return listOf("${com.mbta.app.model.InterruptedMessages.CLI_DIED} ($how).", partial, last)
             .filter { it.isNotBlank() }.joinToString("\n\n")
     }
 

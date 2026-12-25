@@ -1316,6 +1316,13 @@ class OrchRuntimeTest {
     }
 
     @Test
+    fun deadCliIsRetriedEvenWhenItsLastWorkMentionsLimits() {
+        fun died(tail: String) = usageLimitOf(TurnResult("", "${com.mbta.app.model.InterruptedMessages.CLI_DIED} (signal 9).\n\n$tail", 0L, 0L, "c1"))
+        assertEquals(null, died("마지막 작업:\nRead(app/src/main/java/com/mbta/app/terminal/AgyQuota.kt)"))
+        assertEquals(null, died("사용량 한도 표시를 고치는 중입니다. resets 8:10am"))
+    }
+
+    @Test
     fun waitingWorkerDialogIsToldOncePerDialog(): Unit = runBlocking {
         val rig = Rig()
         val hold = CompletableDeferred<Unit>()

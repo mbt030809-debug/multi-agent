@@ -159,11 +159,11 @@ class OrchRuntime(
     @Volatile private var heldAnswers: List<String> = emptyList()
     /** 아직 답을 보여 주지 않은 명령들에 메인과 워커가 쓴 토큰 */
     private var roundInput = 0L
+    @Volatile private var roundOutput = 0L
     /** 이번 명령에서 이미 알린 한도 안내 (워커 여러 개가 같은 한도에 걸려도 한 번만 알림) */
     private val limitNoticed = HashSet<String>()
     /** 이미 알린 워커의 선택 창 (작업 id → 창 내용) */
     private val waitingNoticed = HashMap<String, String>()
-    @Volatile private var roundOutput = 0L
     /** 사용자 글을 어디로 보낼지 정하는 중: 그 사이에 다른 답을 '모두 끝남' 으로 내보내지 않음 */
     @Volatile private var classifying = false
     /** 마지막으로 보인 답이 작업 도중의 질문임: 알림을 미루지 않음 */
@@ -680,7 +680,6 @@ class OrchRuntime(
         }
     }
 
-    /** 재시도 대기 (30초 → 2분). 세 번째 실패는 대기 없이 바로 failed */
     /** 사용 한도에 걸린 작업: 재시도하지 않고 실패로 끝내고, 이유와 풀리는 시각을 대화에 바로 알림 (같은 안내는 한 번만) */
     private suspend fun stopOnLimit(taskId: String, gen: Int, error: String) {
         val line = "[작업 실패] $taskId: ${error.replace('\n', ' ').take(300)} " +
@@ -717,6 +716,7 @@ class OrchRuntime(
         }
     }
 
+    /** 재시도 대기 (30초 → 2분). 세 번째 실패는 대기 없이 바로 failed */
     private suspend fun scheduleRetry(taskId: String) {
         val attempts = lock.withLock { board.tasks[taskId]?.attempts ?: 0 }
         val delayMs = if (attempts > MAX_ATTEMPTS) 0L

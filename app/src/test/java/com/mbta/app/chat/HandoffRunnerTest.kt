@@ -316,6 +316,22 @@ class HandoffRunnerTest {
     }
 
     @Test
+    fun compactionExchangeIsDroppedFromRefetchedCliHistory() {
+        val request = ContextCompaction.buildCachedSummarizePrompt()
+        val fetched = talk + listOf(
+            ChatMessage(id = "q", role = MessageRole.USER, content = "\n\n<pasted_content id=\"3c13\">\n$request\n</pasted_content id=\"3c13\">\n"),
+            ChatMessage(id = "a", role = MessageRole.ASSISTANT, content = summary)
+        )
+        assertEquals(talk, HandoffText.withoutSummaryExchange(fetched))
+        // 요청 글을 인용한 사용자 글과 그 답은 남김
+        val quoted = talk + listOf(
+            ChatMessage(id = "q", role = MessageRole.USER, content = "[이전 대화 요약]\n$request\n\n[이번 요청]\n검토해"),
+            ChatMessage(id = "a", role = MessageRole.ASSISTANT, content = "검토했습니다")
+        )
+        assertEquals(quoted, HandoffText.withoutSummaryExchange(quoted))
+    }
+
+    @Test
     fun leftoverProgressNoticeIsClosedAfterRestart() {
         val session = AgentSession(
             id = "s", projectId = "p", title = "t", connectionId = "old",

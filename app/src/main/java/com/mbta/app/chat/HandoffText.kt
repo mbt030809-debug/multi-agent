@@ -38,11 +38,12 @@ object HandoffText {
         "오류와 주의점"
     )
 
-    /** 웹에서 다시 읽어 온 대화에서 요약 요청과 그 답을 뺌 */
+    /** 웹·CLI 에서 다시 읽어 온 대화에서 앱이 보낸 요약 요청(인수인계·압축)과 그 답을 뺌 */
     fun withoutSummaryExchange(messages: List<ChatMessage>): List<ChatMessage> {
         var skipReply = false
         return messages.filter { m ->
-            val isRequest = m.role == MessageRole.USER && m.content.contains(REQUEST_TAG)
+            val isRequest = m.role == MessageRole.USER &&
+                (m.content.contains(REQUEST_TAG) || ContextCompaction.isCachedSummarizePrompt(m.content))
             val isItsReply = skipReply && m.role == MessageRole.ASSISTANT
             if (m.role == MessageRole.USER) skipReply = isRequest
             !isRequest && !isItsReply

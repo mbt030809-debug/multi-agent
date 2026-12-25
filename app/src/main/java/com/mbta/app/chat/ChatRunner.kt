@@ -844,10 +844,15 @@ class ChatRunner(
                 // 브릿지·CLI 실행 오류나 시간 초과는 실제 오류를 표시하고 이어받기 종료
                 else -> if (error.startsWith("⚠️") || error.startsWith("❌")) error else "⚠️ $error"
             }
+            // 압축·비우기 뒤 첫 글의 답이면 새 대화가 시작된 것. 압축보다 먼저 보낸 글의 답이면 다음 전송이 여전히 새 대화여야 함
+            val startedFresh = error == null && !blank && limitNotice == null && session.messages.none {
+                it.id.startsWith(ContextCompaction.COMPACT_ID_PREFIX) && it.timestamp > session.messages[lastUser].timestamp
+            }
             repo.update { list ->
                 list.map { s ->
                     if (s.id != session.id) s else s.copy(
                         pendingRequestId = "",
+                        freshConversation = s.freshConversation && !(startedFresh && s.connectionId == session.connectionId),
                         cliSessionId = if (s.connectionId == session.connectionId) reply.cliSessionId.ifBlank { s.cliSessionId } else s.cliSessionId,
                         messages = s.messages.map { m ->
                             if (m.id != placeholderId) m

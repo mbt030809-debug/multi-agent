@@ -78,10 +78,10 @@ data class OrchV2ContractSnapshot(
     val changeRequestCount: Int,
 )
 
-/** 화면이 채우는 창구: 설정 읽기, 세션 읽기·말풍선 추가·고정 알림. 오케 v2 는 화면 객체를 직접 모른다 */
 /** 명령을 보낸 때부터 답을 보여 줄 때까지 걸린 시간과, 그동안 메인과 워커가 쓴 토큰 */
 data class OrchRoundWork(val elapsedMs: Long, val inputTokens: Long, val outputTokens: Long)
 
+/** 화면이 채우는 창구: 설정 읽기, 세션 읽기·말풍선 추가·고정 알림. 오케 v2 는 화면 객체를 직접 모른다 */
 interface OrchV2Host {
     fun session(folderSessionId: String): AgentSession?
     /** 폴더 메인의 빨간 방패(자동 승인)가 켜져 있는지: 켜져 있으면 승인 단계를 사용자에게 묻지 않고 실행 */

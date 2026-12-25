@@ -16,6 +16,19 @@ class RemoteMergeTest {
     private fun List<ChatMessage>.texts() = map { it.content }
 
     @Test
+    fun cliRecordBeforeCompactionIsNotReadAgain() {
+        val compacted = com.mbta.app.model.AgentSession(id = "s", projectId = "p", title = "t", freshConversation = true)
+        assertEquals("", RemoteMerge.cliIdToRead(compacted, "claude", "압축 전"))
+        assertEquals("", RemoteMerge.cliIdToRead(compacted, "agy", "압축 전"))
+        // 새 대화로 답을 받은 뒤에는 그 대화를 읽음. Claude 는 세션에 옛 ID 가 남아 있어도 저장된 ID 로 이어감
+        val stale = compacted.copy(freshConversation = false, cliSessionId = "압축 전")
+        assertEquals("새 대화", RemoteMerge.cliIdToRead(stale, "claude", "새 대화"))
+        assertEquals("압축 전", RemoteMerge.cliIdToRead(stale, "claude", ""))
+        assertEquals("불러온 대화", RemoteMerge.cliIdToRead(stale.copy(cliSessionId = "불러온 대화"), "agy", "저장된 대화"))
+        assertEquals("저장된 대화", RemoteMerge.cliIdToRead(stale.copy(cliSessionId = ""), "agy", "저장된 대화"))
+    }
+
+    @Test
     fun questionAnswerMissingFromWebKeepsItsPlaceAndDoesNotBlockMerge() {
         val answer = user("▪ 어느 쪽?\n→ 가").let { it.copy(id = com.mbta.app.model.QUESTION_ANSWER_ID_PREFIX + "1") }
         val local = listOf(user("하나"), answer, ai("답의 앞부분"))

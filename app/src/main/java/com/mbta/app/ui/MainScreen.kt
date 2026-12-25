@@ -1104,7 +1104,7 @@ fun MainScreen(
 
     /** 웹·CLI 에서 읽은 대화를 앱의 세션에 반영. 이 기록으로 더 바꿀 것이 없게 됐으면 그때의 앱 대화, 반영하지 못했으면 null */
     fun applyFetched(sessionId: String, raw: List<ChatMessage>): List<ChatMessage>? {
-        // 중지·실패한 인수인계 요약의 요청과 답은 앱 대화에 가져오지 않음
+        // 인수인계·압축 요약의 요청과 답은 앱 대화에 가져오지 않음
         val fetched = HandoffText.withoutSummaryExchange(raw)
         if (sendingMap[sessionId] == true) return null
         val latest = sessions.find { it.id == sessionId } ?: return null
@@ -1183,10 +1183,8 @@ fun MainScreen(
         } else if (!conn.usesHiddenWebBridge() && conn.kind == ConnectionKind.REMOTE_CONTROL) {
             if (isV2Active(sess)) return skip("오케 동작 중")
             val bridgeKind = conn.bridgeKind()
-            val effectiveCliId = sess.cliSessionId.ifBlank {
-                com.mbta.app.terminal.CliPtyBridge.savedCliId(sess.id, bridgeKind)
-            }
-            if (effectiveCliId.isBlank()) return skip("CLI 세션 ID 없음")
+            val effectiveCliId = RemoteMerge.cliIdToRead(sess, bridgeKind, com.mbta.app.terminal.CliPtyBridge.savedCliId(sess.id, bridgeKind))
+            if (effectiveCliId.isBlank()) return skip("읽을 CLI 대화 없음")
             scope.launch {
                 val fetched = WorkspaceClient.fetchSessionMessagesWithId(
                     kind = bridgeKind,
@@ -1486,9 +1484,7 @@ fun MainScreen(
         } else if (conn.kind == ConnectionKind.REMOTE_CONTROL) {
             if (isV2Active(sess)) return
             val bridgeKind = conn.bridgeKind()
-            val effectiveCliId = sess.cliSessionId.ifBlank {
-                com.mbta.app.terminal.CliPtyBridge.savedCliId(sess.id, bridgeKind)
-            }
+            val effectiveCliId = RemoteMerge.cliIdToRead(sess, bridgeKind, com.mbta.app.terminal.CliPtyBridge.savedCliId(sess.id, bridgeKind))
             if (effectiveCliId.isNotBlank()) {
                 pollTranscript(sess, bridgeKind, effectiveCliId, conn.name)
             }

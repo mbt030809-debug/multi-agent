@@ -74,6 +74,14 @@ object ContextCompaction {
 4. **남은 작업 / 미검증 항목**
     """.trimIndent()
 
+    private val pastedMark = Regex("""</?pasted_content[^>]*>""")
+
+    /** CLI 기록의 글이 [buildCachedSummarizePrompt] 로 보낸 요청인지. 앞뒤에 CLI 의 붙여넣기 표시가 붙을 수 있음. 이 요청을 인용한 글은 아님 */
+    fun isCachedSummarizePrompt(content: String): Boolean {
+        fun plain(text: String) = text.filterNot { it.isWhitespace() }
+        return plain(content.replace(pastedMark, "")) == plain(buildCachedSummarizePrompt())
+    }
+
     /** K 토큰 설정값을 토큰 수로 변환 (0 이하이면 0 = 크기 제한 없음) */
     fun minTokensFromK(minTokensK: Int): Long = minTokensK.coerceAtLeast(0).toLong() * 1_000L
 

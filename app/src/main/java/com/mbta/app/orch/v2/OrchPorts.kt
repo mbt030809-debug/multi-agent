@@ -1,6 +1,7 @@
 package com.mbta.app.orch.v2
 
 import com.mbta.app.model.FailureKind
+import com.mbta.app.model.InterruptedMessages
 import com.mbta.app.model.classifyFailure
 import com.mbta.app.model.limitNoticeOf
 import com.mbta.app.model.limitResetOf
@@ -82,12 +83,12 @@ private val shortRateLimit = Regex("""rate[ _-]?limit""", RegexOption.IGNORE_CAS
 
 /**
  * 사용 한도에 걸려 일을 못 한 턴이면 그 안내, 아니면 null. 리셋 전에는 다시 해도 같으므로 재시도하지 않음.
- * 리셋 시각이 없는 짧은 속도 제한(rate limit)은 전처럼 잠시 뒤 다시 시도함
+ * 리셋 시각이 없는 짧은 속도 제한(rate limit)과, CLI 가 죽은 것(쓰던 답에 "한도" 같은 말이 있을 수 있음)은 전처럼 잠시 뒤 다시 시도함
  */
 internal fun usageLimitOf(turn: TurnResult): String? {
     val error = turn.error
     if (error == null) return if (limitResetOf(turn.text) != null) limitNoticeOf(turn.text) else null
-    if (classifyFailure(error) != FailureKind.LIMIT_WAIT) return null
+    if (error.contains(InterruptedMessages.CLI_DIED) || classifyFailure(error) != FailureKind.LIMIT_WAIT) return null
     return error.takeIf { limitResetOf(it) != null || !shortRateLimit.containsMatchIn(it) }
 }
 
