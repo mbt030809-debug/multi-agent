@@ -1,5 +1,7 @@
 package com.mbta.app.ui
 
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -18,9 +20,13 @@ internal fun rememberChatSpacing(): TextSpacing {
     return live ?: remember(context) { AppPrefs.getChatSpacing(context) }
 }
 
-/** 이 글 모양에 줄 간격과 자간을 입힘. 원래 값이 정해져 있지 않은 것은 그대로 둠 */
-internal fun TextStyle.spaced(spacing: TextSpacing, textSize: Float): TextStyle = copy(
-    lineHeight = if (lineHeight.isSp) spacing.lineHeight(lineHeight.value, textSize).sp else lineHeight,
-    letterSpacing = if (letterSpacing.isSp) (letterSpacing.value + spacing.extraLetter).sp
-        else if (spacing.letterStep == 0) letterSpacing else spacing.extraLetter.sp
+/** 이 글 모양에 줄 간격과 자간을 입힘. [fontScale] 은 대화 글자의 확대. 줄 높이가 정해져 있지 않으면 그대로 둠 */
+internal fun TextStyle.spaced(spacing: TextSpacing, textSize: Float, fontScale: Float): TextStyle = copy(
+    lineHeight = if (lineHeight.isSp) spacing.lineHeight(lineHeight.value, textSize, fontScale).sp else lineHeight,
+    letterSpacing = spacing.letterSpacing(if (letterSpacing.isSp) letterSpacing.value else 0f, fontScale).sp
 )
+
+/** 줄 간격 설정은 따르지 않지만 글자와 함께 확대되는 글(코드 상자, A2UI 카드, 접힌 로그 등)의 줄 높이와 자간을 확대에 맞춤 */
+@Composable
+internal fun ZoomedText(fontScale: Float, content: @Composable () -> Unit) =
+    ProvideTextStyle(LocalTextStyle.current.spaced(TextSpacing(), 11.5f * fontScale, fontScale), content)

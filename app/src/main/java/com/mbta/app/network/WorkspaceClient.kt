@@ -94,10 +94,8 @@ object WorkspaceClient {
         return@withContext com.mbta.app.terminal.LocalWorkspaceOps.createDir(parent, name)
     }
 
-    suspend fun cancelSession(sessionId: String): Boolean = withContext(Dispatchers.IO) {
-        if (com.mbta.app.terminal.DirectCliClient.cancelSession(sessionId)) return@withContext true
-        false
-    }
+    /** 부른 스레드에서 바로 정지를 보냄 (기억에 표시하고 터미널에 키를 넣을 뿐이라 기다릴 것이 없음). 스레드를 옮기면 그 사이 턴이 끝나 정지가 빠짐 */
+    fun cancelSession(sessionId: String): Boolean = com.mbta.app.terminal.DirectCliClient.cancelSession(sessionId)
 
     suspend fun uploadFile(filename: String, bytes: ByteArray): String? = withContext(Dispatchers.IO) {
         if (com.mbta.app.terminal.DirectCliClient.isReady()) {

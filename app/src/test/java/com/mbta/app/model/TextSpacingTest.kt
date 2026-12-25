@@ -5,29 +5,42 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TextSpacingTest {
+    private val percents = TextSpacing.LINE_MIN..TextSpacing.LINE_MAX step TextSpacing.LINE_STEP
 
     @Test
-    fun defaultKeepsTheOriginalLookAtEveryZoom() {
-        for (size in listOf(8f, 11.5f, 20.7f, 28f)) assertEquals(24f, TextSpacing().lineHeight(24f, size), 0f)
-        assertEquals(0f, TextSpacing().extraLetter, 0f)
+    fun defaultKeepsTheOriginalLookAtNormalSize() {
+        for (size in listOf(9.5f, 11.5f, 15.5f)) assertEquals(24f, TextSpacing().lineHeight(24f, size, 1f), 0f)
+        assertEquals(0.5f, TextSpacing().letterSpacing(0.5f, 1f), 0f)
+        assertEquals(5f, TextSpacing().gap(5f, 1f), 0f)
     }
 
     @Test
-    fun lineHeightFollowsThePercentWithoutOverlapping() {
-        assertEquals(14.4f, TextSpacing(60).lineHeight(24f, 11.5f), 0.01f)
-        assertEquals(38.4f, TextSpacing(160).lineHeight(24f, 11.5f), 0.01f)
-        // 1.8배로 확대한 글: 60% 라도 글자보다 낮아지지 않음
-        assertEquals(23.8f, TextSpacing(60).lineHeight(24f, 20.7f), 0.01f)
-        // 좁힐수록 넓어지는 일이 없음
-        for (size in listOf(8f, 11.5f, 20.7f, 28f)) {
-            val heights = (TextSpacing.LINE_MIN..TextSpacing.LINE_MAX step TextSpacing.LINE_STEP).map { TextSpacing(it).lineHeight(24f, size) }
-            assertTrue(heights.toString(), heights == heights.sorted())
+    fun everythingGrowsAndShrinksWithTheText() {
+        for (percent in percents) for (step in listOf(-8, 0, 8)) for (scale in listOf(0.7f, 1.3f, 1.8f)) for (size in listOf(11.5f, 15.5f)) {
+            val s = TextSpacing(percent, step)
+            assertEquals(s.lineHeight(24f, size, 1f) * scale, s.lineHeight(24f, size * scale, scale), 0.01f)
+            assertEquals(s.letterSpacing(0.5f, 1f) * scale, s.letterSpacing(0.5f, scale), 0.001f)
+            assertEquals(s.gap(5f, 1f) * scale, s.gap(5f, scale), 0.001f)
         }
     }
 
     @Test
-    fun letterStepIsATenthAndSavedValuesAreLimited() {
-        assertEquals(-0.3f, TextSpacing(letterStep = -3).extraLetter, 0.001f)
+    fun linePercentAlsoChangesTheGapBetweenParagraphs() {
+        assertEquals(16.8f, TextSpacing(70).lineHeight(24f, 11.5f, 1f), 0.01f)
+        assertEquals(3.5f, TextSpacing(70).gap(5f, 1f), 0.01f)
+    }
+
+    @Test
+    fun narrowLinesDoNotOverlap() {
+        for (size in listOf(9.5f, 11.5f, 15.5f, 20f)) {
+            val heights = percents.map { TextSpacing(it).lineHeight(24f, size, 1f) }
+            assertTrue(heights.toString(), heights == heights.sorted() && heights.first() >= size * 1.14f)
+        }
+    }
+
+    @Test
+    fun letterLabelAndSavedValuesAreLimited() {
+        assertEquals(0.2f, TextSpacing(letterStep = -3).letterSpacing(0.5f, 1f), 0.001f)
         assertEquals(listOf("+2", "0", "-2"), listOf(2, 0, -2).map { TextSpacing(letterStep = it).letterLabel })
         assertEquals(TextSpacing(60, 8), TextSpacing(0, 99).limited())
         assertEquals(TextSpacing(160, -8), TextSpacing(999, -99).limited())

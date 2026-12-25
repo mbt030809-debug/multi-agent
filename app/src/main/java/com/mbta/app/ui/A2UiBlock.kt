@@ -281,7 +281,10 @@ internal fun A2UiBlock(
                     LocalA2UiPicks provides (if (questions.isEmpty()) null
                         else A2UiPicks(questions, picked) { picked = A2UiQuestions.pick(questions, picked, it) }),
                     LocalA2UiSpacing provides spacing,
-                    LocalMinimumInteractiveComponentSize provides spacing.minTouchSize
+                    LocalMinimumInteractiveComponentSize provides spacing.minTouchSize,
+                    // 카드 글도 대화 글자를 확대한 만큼 줄 높이와 자간이 함께 바뀜
+                    androidx.compose.material3.LocalTextStyle provides
+                        androidx.compose.material3.LocalTextStyle.current.spaced(com.mbta.app.model.TextSpacing(), 12f * fontScale, fontScale)
                 ) {
                 A2UiNode(
                     surface = surface,
@@ -511,7 +514,7 @@ private fun A2UiNodeBody(
                 "caption" -> Text(txt, fontSize = (10.5f * fontScale).sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 else -> {
                     if (txt.contains("#") || txt.contains("**") || txt.contains("`") || txt.contains("\n")) {
-                        MarkdownText(txt, fontScale)
+                        MarkdownText(txt, fontScale, spacing = null)
                     } else {
                         Text(txt, fontSize = (12f * fontScale).sp)
                     }

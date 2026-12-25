@@ -30,6 +30,7 @@ import com.mbta.app.model.supportsOrch
 import com.mbta.app.model.usesHiddenWebBridge
 import com.mbta.app.model.webSessionKey
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -924,13 +925,15 @@ class ChatRunner(
         var bridgeCancel: Job? = null
         val cancelledJob = state.activeJobs.remove(session.id)
         val running = runningConn(session.id, cancelledJob, conn)
+        // CLI 정지는 작업을 취소하기 전에 보냄: 작업이 먼저 끝나면 CLI 에는 멈출 턴이 없는 것으로 보여 Ctrl+C 가 가지 않고 CLI 가 계속 돎
+        if (running.kind == ConnectionKind.REMOTE_CONTROL || running.kind == ConnectionKind.TERMUX_CLI) {
+            bridgeCancel = scope.launch(start = CoroutineStart.UNDISPATCHED) { env.cancelBridgeSession(session.id) }
+        }
         cancelledJob?.cancel()
         state.sendingMap[session.id] = false
         if (running.usesHiddenWebBridge()) {
             val cancelKey = webSessionKey(running.id, session.id)
             env.cancelWebRequest(cancelKey)
-        } else if (running.kind == ConnectionKind.REMOTE_CONTROL || running.kind == ConnectionKind.TERMUX_CLI) {
-            bridgeCancel = scope.launch { env.cancelBridgeSession(session.id) }
         }
         repo.update { list ->
             list.map { s ->

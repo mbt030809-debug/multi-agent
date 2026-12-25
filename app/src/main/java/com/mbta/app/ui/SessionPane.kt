@@ -2734,7 +2734,8 @@ private fun ChatBubble(
                             text = message.content,
                             fontSize = (9.5f * fontScale).sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f),
+                            style = androidx.compose.material3.LocalTextStyle.current.spaced(com.mbta.app.model.TextSpacing(), 9.5f * fontScale, fontScale)
                         )
                         if (showRawButton) {
                             ActionSquareBadge("R") { openRaw(message) }
@@ -2778,12 +2779,14 @@ private fun ChatBubble(
                         } else bodyText
                         // 첨부 파일은 기본 접힘(첨부파일 N개), 누르면 이름·경로·썸네일 표시
                         if (parsedUser.attachments.isNotEmpty()) {
-                            CollapsibleAttachmentSection(
-                                messageId = message.id,
-                                atts = parsedUser.attachments,
-                                fontScale = fontScale,
-                                textColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
+                            ZoomedText(fontScale) {
+                                CollapsibleAttachmentSection(
+                                    messageId = message.id,
+                                    atts = parsedUser.attachments,
+                                    fontScale = fontScale,
+                                    textColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
                         }
                         if (shownText.isNotEmpty()) {
                             SelectionContainer(modifier = if (isHandoffBody) Modifier.clickable { expandedHandoff = !expandedHandoff } else Modifier) {
@@ -2792,7 +2795,7 @@ private fun ChatBubble(
                                     fontSize = (11.5f * fontScale).sp,
                                     fontFamily = if (isCli) FontFamily.Monospace else FontFamily.Default,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    style = androidx.compose.material3.LocalTextStyle.current.spaced(rememberChatSpacing(), 11.5f * fontScale)
+                                    style = androidx.compose.material3.LocalTextStyle.current.spaced(rememberChatSpacing(), 11.5f * fontScale, fontScale)
                                 )
                             }
                             val userUrls = remember(shownText) { extractHttpUrls(shownText) }
@@ -2946,11 +2949,13 @@ private fun ChatBubble(
                                     }
                                     Spacer(modifier = Modifier.height(4.dp))
                                 }
-                                CollapsibleProgressSection(
-                                    messageId = message.id,
-                                    section = progressSection,
-                                    fontScale = fontScale
-                                )
+                                ZoomedText(fontScale) {
+                                    CollapsibleProgressSection(
+                                        messageId = message.id,
+                                        section = progressSection,
+                                        fontScale = fontScale
+                                    )
+                                }
                                 val progressUrls = remember(cleanBody, progressSection.prefixText) {
                                     val prefixSet = extractHttpUrls(progressSection.prefixText).toSet()
                                     extractHttpUrls(cleanBody).filterNot { it in prefixSet }
@@ -3066,7 +3071,7 @@ private fun FormattedMessageContent(text: String, isCli: Boolean, fontScale: Flo
                     fontSize = (11.5f * fontScale).sp,
                     fontFamily = FontFamily.Monospace,
                     color = MaterialTheme.colorScheme.onSurface,
-                    style = androidx.compose.material3.LocalTextStyle.current.spaced(spacing, 11.5f * fontScale)
+                    style = androidx.compose.material3.LocalTextStyle.current.spaced(spacing, 11.5f * fontScale, fontScale)
                 )
                 // 글은 그대로 두고, 적힌 이미지만 아래에 그림
                 body.lines().flatMap { com.mbta.app.model.WebMedia.images(it) }.forEach { InlineImage(it.ref, it.alt, it.link) }
@@ -3113,12 +3118,14 @@ private fun FormattedMessageContent(text: String, isCli: Boolean, fontScale: Flo
                             }
                         }
                         Box(modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                            Text(
-                                text = body,
-                                fontSize = (10f * fontScale).sp,
-                                fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
+                            ZoomedText(fontScale) {
+                                Text(
+                                    text = body,
+                                    fontSize = (10f * fontScale).sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
                         }
                     }
                 }

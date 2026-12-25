@@ -78,9 +78,10 @@ internal val LocalWebFallbackUrl = androidx.compose.runtime.compositionLocalOf {
 /** 웹 세션의 로그인된 내장 WebView(웹 보기 창)를 바로 여는 콜백 */
 internal val LocalOpenSessionWeb = androidx.compose.runtime.compositionLocalOf<(() -> Unit)?>(defaultFactory = { null })
 
-/** 답변 본문을 제목·목록·인용·표의 모양으로 그림. [spacing] 은 대화 글에만 넘김 (A2UI 카드 안의 글은 원래 간격) */
+/** 답변 본문을 제목·목록·인용·표의 모양으로 그림. [spacing] 은 대화 글의 간격 설정. null 이면 둘러싼 글 모양을 그대로 씀 (A2UI 카드 안) */
 @Composable
-internal fun MarkdownText(text: String, fontScale: Float, spacing: TextSpacing = TextSpacing()) {
+internal fun MarkdownText(text: String, fontScale: Float, spacing: TextSpacing?) {
+    fun gap(base: Float) = (spacing ?: TextSpacing()).gap(base, fontScale).dp
     val fallbackUrl = LocalWebFallbackUrl.current
     val blocks = remember(text, fallbackUrl) { Markdown.blocks(text, fallbackUrl) }
     val color = MaterialTheme.colorScheme.onSurface
@@ -140,12 +141,12 @@ internal fun MarkdownText(text: String, fontScale: Float, spacing: TextSpacing =
             styled(source, colorBold, { tex -> formulaDrawable(tex, sizePx, textColor)?.let { inlineFormula(it, density, maxPx) } }, inline) to inline
         }
         // 줄 높이가 고정돼 있으면 높은 수식이 윗줄·아랫줄과 겹침
-        val spaced = LocalTextStyle.current.spaced(spacing, textSize)
+        val spaced = spacing?.let { LocalTextStyle.current.spaced(it, textSize, fontScale) } ?: LocalTextStyle.current
         val style = if (inline.isEmpty()) spaced else spaced.copy(lineHeight = TextUnit.Unspecified)
         Text(content, fontSize = textSize.sp, color = textColor, fontWeight = fontWeight, modifier = modifier, inlineContent = inline, style = style)
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(gap(5f))) {
         blocks.forEach { block ->
             when (block) {
                 is MdBlock.Paragraph -> Line(block.text, size, color)
@@ -161,13 +162,13 @@ internal fun MarkdownText(text: String, fontScale: Float, spacing: TextSpacing =
                         block.text,
                         size * scale,
                         colors.heading,
-                        Modifier.padding(top = 4.dp),
+                        Modifier.padding(top = gap(4f)),
                         fontWeight = FontWeight.Bold,
                         colorBold = false
                     )
                 }
                 is MdBlock.ListItem -> Row(modifier = Modifier.padding(start = (4 + block.depth * 14).dp)) {
-                    Text(block.marker, fontSize = size.sp, fontWeight = FontWeight.Bold, color = colors.marker, modifier = Modifier.padding(end = 6.dp), style = LocalTextStyle.current.spaced(spacing, size))
+                    Text(block.marker, fontSize = size.sp, fontWeight = FontWeight.Bold, color = colors.marker, modifier = Modifier.padding(end = 6.dp), style = spacing?.let { LocalTextStyle.current.spaced(it, size, fontScale) } ?: LocalTextStyle.current)
                     Line(block.text, size, color, maxFormulaWidth = (screenWidth - 120 - block.depth * 14).dp)
                 }
                 is MdBlock.Quote -> Box(
@@ -183,7 +184,7 @@ internal fun MarkdownText(text: String, fontScale: Float, spacing: TextSpacing =
                     // 열마다 가장 긴 칸에 맞춘 폭 (너무 넓으면 칸 안에서 줄바꿈)
                     val widths = List(columns) { c ->
                         val longest = block.rows.maxOf { row -> row.getOrNull(c)?.length ?: 0 }
-                        (longest * (size * 0.85f + spacing.extraLetter) + 16f).coerceIn(48f, 220f).dp
+                        (longest * (size * 0.85f + (spacing?.letterStep ?: 0) / 10f * fontScale) + 16f).coerceIn(48f, 220f).dp
                     }
                     Column(modifier = Modifier.border(1.dp, line)) {
                         block.rows.forEachIndexed { r, row ->

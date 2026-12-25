@@ -105,7 +105,9 @@ class ChatRunnerTest {
         }
         /** 정해 두면 CLI 중지가 이 신호를 받을 때까지 끝나지 않음 */
         var cancelGate: CompletableDeferred<Unit>? = null
-        override suspend fun cancelBridgeSession(sessionId: String) { cancelGate?.await() }
+        /** CLI 정지를 부른 순간에 할 일 */
+        var onCancelBridge: () -> Unit = {}
+        override suspend fun cancelBridgeSession(sessionId: String) { onCancelBridge(); cancelGate?.await() }
         override val webCancelDelayMs = 0L
         var wiki = false
         val wikiQueries = mutableListOf<String>()
@@ -207,6 +209,21 @@ class ChatRunnerTest {
         assertTrue("옛 AI 의 답" !in f.texts)
         assertEquals("새 답", f.texts.last())
         assertEquals(1, web.prompts.size)
+    }
+
+    @Test
+    fun stopReachesTheCliBeforeTheSendingJobIsCancelled() = runBlocking {
+        val f = Fixture(this, bridge)
+        f.runner.send(f.session, bridge, "글")
+        until { f.direct.replies.size == 1 }
+        val job = f.state.runningSends.getValue("s").job
+        var activeAtStop: Boolean? = null
+        f.env.onCancelBridge = { activeAtStop = job.isActive }
+        f.runner.cancelSessionTask(f.session, bridge)
+        // 돌아오기 전에 이미 보냈고, 그때 작업은 아직 살아 있었음
+        assertEquals(true, activeAtStop)
+        until { !job.isActive }
+        assertEquals(InterruptedMessages.CANCELLED, f.texts.last())
     }
 
     @Test
